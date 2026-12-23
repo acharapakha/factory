@@ -1,22 +1,35 @@
+import { approvalBindings } from "./approvals.ts";
 import type { VisibleProjects } from "./capabilities.ts";
 import { commandBindings } from "./commands.ts";
-import { databaseLogin, openDatabase } from "./database.ts";
-import { type IntakeSource, intakeBindings } from "./intake.ts";
+import { databaseLogin, openDatabase, StartError } from "./database.ts";
+import { intakeBindings } from "./intake.ts";
+import { logins } from "./logins.ts";
+import { type OpenTracker, projectSource } from "./project-source.ts";
+import { readApprovalCode } from "./step-up.ts";
 import { workBindings } from "./work.ts";
 
 const servingBuild = "api";
 
-/** Nothing reads a project's setup yet, so every start is refused with `project_not_set_up`. */
-const source = async (): Promise<IntakeSource | undefined> => undefined;
-
-/** The operations on items. Without `PGHOST` there are none. With it the database must work, or the process stops. */
-export async function openItems(env: NodeJS.ProcessEnv) {
+/**
+ * The operations on items. Without `PGHOST` there are none. With it the database must work, and the installation must
+ * have an owner, or the process stops.
+ */
+export async function openItems(env: NodeJS.ProcessEnv, tracker: OpenTracker) {
   if (env.PGHOST === undefined) return undefined;
-  const { db, close } = await openDatabase(await databaseLogin(env));
+  const login = await databaseLogin(env);
+  const owner = await logins.owner().catch(() => {
+    throw new StartError("The logins in FACTORY_LOGIN_ROOT can't be read");
+  });
+  const source = await projectSource(tracker);
+  const { db, close } = await openDatabase(login, 8);
   const bindings = [
     ...intakeBindings({ db, servingBuild, source }),
     ...workBindings(db, servingBuild),
     ...commandBindings(db),
+    // Before the first login there is nobody who could approve.
+    ...(owner
+      ? approvalBindings({ repositories: db, owner, credentials: () => readApprovalCode(env), servingBuild })
+      : []),
   ];
   // Clients choose among these. A project has no stored name, so its ID stands in for one.
   const visibleProjects: VisibleProjects = async (caller) =>

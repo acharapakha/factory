@@ -1,0 +1,43 @@
+import { startHttp } from "./http.ts";
+import { openItems } from "./items.ts";
+import { clientAuth } from "./logins.ts";
+import { startMcp } from "./mcp.ts";
+import { linearTracker, type OpenTracker } from "./project-source.ts";
+import { startRunnerAnswers } from "./runner.ts";
+
+/** The outside world of the service. A test on this machine brings its own tickets. */
+export interface Outside {
+  readonly tracker: OpenTracker;
+}
+
+/** Runs the service until a shutdown signal. */
+export async function serve(env: NodeJS.ProcessEnv, outside: Outside = { tracker: linearTracker(env) }) {
+  const host = env.FACTORY_API_HOST ?? "127.0.0.1";
+  const port = env.FACTORY_API_PORT ?? "8080";
+  if (!host.trim() || !/^\d+$/.test(port) || Number(port) > 65535) throw new Error("Invalid HTTP address");
+
+  const items = await openItems(env, outside.tracker);
+  const server = await startHttp(
+    { host, port: Number(port), clientAuth, ...(items && { visibleProjects: items.visibleProjects }) },
+    items?.bindings ?? [],
+  );
+  // Agents and the runner get an answer only once everything before works.
+  const tools = await startMcp(env);
+  const answers = await startRunnerAnswers(env);
+  const address = server.address();
+  if (address === null || typeof address === "string") throw new Error("No TCP listener");
+  const boundHost = address.family === "IPv6" ? `[${address.address}]` : address.address;
+  let stopping = false;
+  const stop = () => {
+    if (stopping) return;
+    stopping = true;
+    server.close(() => items?.close().catch(() => {}));
+    tools?.close().catch(() => {});
+    answers?.close().catch(() => {});
+    server.closeIdleConnections();
+    setTimeout(() => server.closeAllConnections(), 500).unref();
+  };
+  process.on("SIGINT", stop);
+  process.on("SIGTERM", stop);
+  process.stdout.write(`Listening on http://${boundHost}:${address.port}\n`);
+}

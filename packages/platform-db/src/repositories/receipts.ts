@@ -8,7 +8,7 @@ import {
 import { commandKey, digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
 import type { ProjectContext } from "../bindings.ts";
 import { COMMAND_RECEIPT_INITIAL, commandReceiptStep } from "../machines/command_receipt.generated.ts";
-import { accept, receipt, receiptByKey } from "../statements/delivery.ts";
+import { accept, deliveredCommand, receipt, receiptByKey } from "../statements/delivery.ts";
 import * as relay from "../statements/relay.ts";
 import type { Tx } from "../transaction.ts";
 import { rejectNul, repository } from "./activity.ts";
@@ -169,6 +169,12 @@ export function declineCommand(
 export async function replayCommand(ctx: ProjectContext, request: CommandRequest): Promise<CommandReceipt | undefined> {
   const { proposed } = proposal(ctx, request);
   return repository(ctx).run((tx) => lookup(tx, proposed));
+}
+
+/** A stored command of the project with what its target gets. Undefined also for one that was never sent anywhere. */
+export async function readDeliveredCommand(ctx: ProjectContext, commandKey: string) {
+  if (!validateId(commandKey)) throw new Error("Invalid command key");
+  return repository(ctx).run(async (tx) => (await tx.query(deliveredCommand, commandKey))[0]);
 }
 
 /** The caller's own command, or any command of the project by the key that its delivery carries. */

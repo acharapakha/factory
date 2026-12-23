@@ -33,6 +33,8 @@ const defaults: ResolutionInputs = {
 const file = `projectId: 0f0e0d0c-0b0a-4908-8706-050403020100
 provider: claude
 profileId: default
+model: claude-test-1
+effort: high
 workType: change
 allowedTeamIds: [team]
 configuration:
@@ -53,7 +55,7 @@ test("resolve a project and report gated changes", () => {
   assert(parsed.ok, JSON.stringify(parsed.ok ? null : parsed.error));
   assert.equal(parsed.value.values["project.parallelism.max_sessions"], 4);
   assert.equal(parsed.value.values["project.configuration"], "config");
-  assert.deepEqual(parsed.value.ownerProof, [{ key: "project.configuration", gate: "t3", line: 7 }]);
+  assert.deepEqual(parsed.value.ownerProof, [{ key: "project.configuration", gate: "t3", line: 9 }]);
 });
 
 // A diagnostic should point at the offending field without exposing its contents.
@@ -62,17 +64,17 @@ for (const [name, text, line] of [
   ["short project ID", file.replace(/projectId: .*/, "projectId: example"), 1],
   ["uppercase project ID", file.replace(/projectId: .*/, (line) => `projectId: ${line.slice(11).toUpperCase()}`), 1],
   ["provider", file.replace("claude", "codex"), 2],
-  ["unknown", `${file}\nsecret: hidden`, 17],
-  ["duplicate", `${file}\nprovider: claude`, 17],
-  ["nested", file.replace("baseRef: main", "baseRef: main\n      extra: hidden"), 13],
-  ["empty repos", file.replace(/repos:[\s\S]*?main/, "repos: []"), 8],
-  ["missing repos", file.replace(/ {2}repos:[\s\S]*?main\n/, ""), 6],
-  ["unknown setting", file.replace("project.parallelism.max_sessions", "unknown"), 16],
-  ["invalid setting", file.replace(": 4", ": -1"), 16],
+  ["unknown", `${file}\nsecret: hidden`, 19],
+  ["duplicate", `${file}\nprovider: claude`, 19],
+  ["nested", file.replace("baseRef: main", "baseRef: main\n      extra: hidden"), 15],
+  ["empty repos", file.replace(/repos:[\s\S]*?main/, "repos: []"), 10],
+  ["missing repos", file.replace(/ {2}repos:[\s\S]*?main\n/, ""), 8],
+  ["unknown setting", file.replace("project.parallelism.max_sessions", "unknown"), 18],
+  ["invalid setting", file.replace(": 4", ": -1"), 18],
   [
     "conflicting configuration",
     file.replace("project.parallelism.max_sessions: 4", "project.configuration: other"),
-    16,
+    18,
   ],
   // The agent's container gets no project secrets, and nothing scans its output for any.
   [
@@ -84,7 +86,7 @@ for (const [name, text, line] of [
       )
       .replace("connectors: [{", "connectors:\n    - {")
       .replace("}]\n", "}\n"),
-    15,
+    17,
   ],
   ["alias", file.replace("claude", "*other"), 2],
 ] as const)
@@ -98,7 +100,7 @@ for (const [name, text, line] of [
 // A schema-valid policy relaxation still requires an explicit widening.
 test("reject implicit widening", () => {
   const parsed = parseProjectFile(`${file}\n  project.ship_gate.policy: two_way_auto`, defaults);
-  assert.deepEqual(parsed, { ok: false, error: { code: "loosened_without_widen", line: 17 } });
+  assert.deepEqual(parsed, { ok: false, error: { code: "loosened_without_widen", line: 19 } });
 });
 
 // An explicit delta needs a citation and owner proof at its own source line.
@@ -119,7 +121,7 @@ test("locate a gated widening", () => {
   assert(parsed.ok, JSON.stringify(parsed.ok ? null : parsed.error));
   assert(
     parsed.value.ownerProof.some(
-      (p) => p.key === "project.ship_gate.policy" && p.gate === "t3_citation" && p.line === 18,
+      (p) => p.key === "project.ship_gate.policy" && p.gate === "t3_citation" && p.line === 20,
     ),
     JSON.stringify(parsed.value.ownerProof),
   );
@@ -136,8 +138,8 @@ test("locate individual threshold changes", () => {
   assert.deepEqual(
     parsed.value.ownerProof.filter((p) => p.key === key),
     [
-      { key, member: "review", gate: "t3", line: 18 },
-      { key, member: "triage", gate: "t3", line: 19 },
+      { key, member: "review", gate: "t3", line: 20 },
+      { key, member: "triage", gate: "t3", line: 21 },
     ],
   );
 });

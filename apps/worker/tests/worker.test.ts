@@ -22,22 +22,23 @@ describe("apps/worker process startup", () => {
     assert.match(out.stderr, /shared.*not supported/i);
   });
 
-  // Why: a worker without configured projects or with an invalid project ID must fail closed before connecting.
-  test("refuses missing or invalid FACTORY_PROJECTS at startup", () => {
-    const empty = runWorker({ FACTORY_PROJECTS: "" });
-    assert.equal(empty.status, 1);
-    assert.match(empty.stderr, /FACTORY_PROJECTS/);
-
-    const badId = runWorker({ FACTORY_PROJECTS: "../escape" });
-    assert.equal(badId.status, 1);
-    assert.match(badId.stderr, /invalid projectId/i);
+  // Why: a worker without its one project, or with an invalid project ID, must fail closed before connecting.
+  test("refuses missing, several or invalid projects at startup", () => {
+    for (const [projects, reason] of [
+      ["", /FACTORY_PROJECTS/],
+      [`${P1},${P1}`, /exactly one project/],
+      ["../escape", /invalid projectId/i],
+    ] as const) {
+      const out = runWorker({ FACTORY_PROJECTS: projects });
+      assert.equal(out.status, 1);
+      assert.match(out.stderr, reason);
+    }
   });
 
-  // Why: without control activities a workflow would start and then wait forever for its first call. This message comes
-  // after the workflow bundle was built, so it also proves that every feature's workflows bundle together.
-  test("refuses to start without control activities and names what is missing", () => {
-    const out = runWorker({ FACTORY_PROJECTS: P1, TEMPORAL_ADDRESS: "127.0.0.1:1" });
+  // Why: under another name than the runner's, scheduling would send every run to a machine that never answers.
+  test("refuses to start without the name of its machine", () => {
+    const out = runWorker({ FACTORY_PROJECTS: P1, FACTORY_WORKFLOW_BUILD: "build", FACTORY_INSTANCE_ID: "local" });
     assert.equal(out.status, 1);
-    assert.match(out.stderr, new RegExp(`no control activities are registered for proj-${P1} on queue "control"`));
+    assert.match(out.stderr, /Set FACTORY_HOST_ID/);
   });
 });

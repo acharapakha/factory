@@ -1,0 +1,180 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import type { ActorRef, ChangeSummary, ProjectId, WorkTypePackEntry } from "@acharapakha/factory-contracts";
+import { digest } from "@acharapakha/factory-contracts/digest";
+import type { BrokerResolver } from "@acharapakha/factory-features/broker/activities";
+import type { githubRepository } from "@acharapakha/factory-features/projects/api";
+import type { ShipResolver } from "@acharapakha/factory-features/ship/activities";
+import { type Reads, StorageRefusal } from "@acharapakha/factory-platform-db";
+
+export interface ShippingOptions {
+  readonly projectId: ProjectId;
+  readonly machineId: string;
+  readonly dataRoot: string;
+  /** The project's one repository, as its setup names it. */
+  readonly repository: {
+    readonly repoId: string;
+    readonly baseRef: string;
+    readonly connectorInstanceId: string;
+    readonly place: NonNullable<ReturnType<typeof githubRepository>>;
+  };
+  readonly workTypes: readonly WorkTypePackEntry[];
+  readonly service: ActorRef;
+}
+
+/** Plain texts, because the repository may be public and the ticket is not. The item's ID is a hash. */
+const titleOf = (itemId: string) => `Factory change ${itemId.slice(0, 12)}`;
+const BODY = "This change was made by the factory and approved by its owner.";
+/** The connector merges only when every check is green. The repository's rules name those that must exist. */
+const REQUIRED_CHECKS: string[] = [];
+/** The same name that the run was told to use. */
+const branchOf = (itemId: string) => `factory/${itemId}`;
+
+/**
+ * What the ship gate and the broker need to know of a change. Everything comes from storage and from the files of the
+ * host on this machine, and nothing from the workflow.
+ */
+export function shipping({
+  projectId,
+  machineId,
+  dataRoot,
+  repository,
+  workTypes,
+  service,
+}: ShippingOptions): BrokerResolver & Pick<ShipResolver, "source" | "facts"> {
+  const { repoId, baseRef, connectorInstanceId, place } = repository;
+  const repo = { ...place.repo, defaultBranch: baseRef };
+
+  /** The change of the last stage that ran before this traversal, and the host's sealed mirror of its commit. */
+  async function changeOf(itemId: string | undefined, traversalId: string | undefined, read: Reads) {
+    const [item, intake] = itemId ? await Promise.all([read.item(itemId), read.intake(itemId)]) : [];
+    if (!itemId || !item || intake?.repository !== repoId || !intake.baseRevision) return null;
+    const at = item.route.findIndex((step) => step.traversalId === traversalId);
+    for (const step of item.route.slice(0, Math.max(at, 0)).reverse()) {
+      const runs = await read.traversalRuns(itemId, step.traversalId);
+      if (runs.length === 0) continue;
+      const [run, ...others] = runs.filter(({ phase, headRevision }) => phase === "completed" && headRevision !== null);
+      // Two finished changes would need a choice, and nothing says which of them the owner means.
+      if (!run?.headRevision || others.length > 0) return null;
+      const { headRevision } = run;
+      const summary = await read.changeSummary(itemId, headRevision);
+      const journalId = await read.runResult(run.runId);
+      if (summary?.baseRevision !== intake.baseRevision || !journalId) return null;
+      const path = join(dataRoot, projectId, "host", `${journalId}.git`);
+      return { item, itemId, summary, headRevision, baseRevision: intake.baseRevision, mirrorPath: path };
+    }
+    return null;
+  }
+  async function settingsNow(read: Reads) {
+    const settings = await read.settingsSnapshot(machineId);
+    if (!settings) throw new StorageRefusal("invalid_request", "the project has no settings on this machine");
+    return settings;
+  }
+  const evidenceOf = ({ diffRef, diffDigest, labels }: ChangeSummary) => ({
+    variant: "diff" as const,
+    digest: diffDigest,
+    ref: {
+      projectId,
+      kind: "diff",
+      id: diffRef,
+      digest: diffDigest,
+      schemaId: "urn:factory:ship:ChangeSummary:1",
+      labels,
+      provenanceRef: diffRef,
+    },
+  });
+
+  return {
+    async source({ itemId, traversalId }, read) {
+      const change = await changeOf(itemId, traversalId, read);
+      if (!change) return null;
+      const { headRevision, baseRevision } = change;
+      const checkedAt = new Date().toISOString();
+      // The broker finds out what is true of the target, and nobody decides by these first words.
+      const destination = (targetRef: string) => ({
+        targetRef,
+        connectorInstanceId,
+        audience: "unknown",
+        reach: "outside" as const,
+        shipping: true,
+        triggersExecutor: "unknown" as const,
+        factsRevision: "setup",
+        checkedAt,
+      });
+      return {
+        repository: repoId,
+        repo,
+        branch: branchOf(itemId),
+        baseBranch: baseRef,
+        baseRevision,
+        headRevision,
+        // An item is shipped once, so a branch or a pull request that is already there is not its own.
+        expectedOldRevision: null,
+        openPr: null,
+        mergeMethod: "merge",
+        requiredChecks: REQUIRED_CHECKS,
+        textVisibility: { branch: "public", title: "public", body: "public" },
+        prDigest: digest([titleOf(itemId), BODY]),
+        destinations: { push: destination("branch"), pr: destination("pull-request"), merge: destination("base") },
+      };
+    },
+    async facts({ scope: { itemId, traversalId } }, source, read) {
+      const change = await changeOf(itemId, traversalId, read);
+      const { snapshot, snapshotId } = await settingsNow(read);
+      const { values, policyVersion } = snapshot;
+      const mergePolicy = workTypes.find(({ definition }) => definition.typeId === change?.item.workType)?.mergePolicy;
+      const current = change?.headRevision === source.headRevision ? change : null;
+      return {
+        ...(current && { mirrorPath: current.mirrorPath }),
+        changeSet: current && { headRevision: current.headRevision, labels: current.summary.labels },
+        // No setting names paths that can't be taken back. The gate has its own list of them.
+        policy: { version: String(policyVersion), protectedPaths: values["policy.protected_paths"], oneWayPaths: [] },
+        settings: mergePolicy ? { snapshotId, policy: values["project.ship_gate.policy"], mergePolicy } : null,
+        // This version has no validator, no declared scope and no steers. The gate names what is missing to the owner.
+        validation: { status: "missing" },
+        declaredScope: null,
+        steers: { status: "present", steers: [] },
+        amendments: [],
+        justifications: [],
+        actor: service,
+        evidence: current ? [evidenceOf(current.summary)] : [],
+      };
+    },
+    async resolve({ scope: { itemId, traversalId } }, read) {
+      const change = await changeOf(itemId, traversalId, read);
+      if (!change) throw new StorageRefusal("stale_revision", "the item has no finished change");
+      const { headRevision, baseRevision, summary, mirrorPath } = change;
+      return {
+        repo,
+        // The project's own repository. What it may receive is decided by its visibility and its readers.
+        destination: "inside",
+        branch: branchOf(change.itemId),
+        headRevision,
+        baseBranch: baseRef,
+        baseRevision,
+        expectedOldRevision: null,
+        title: titleOf(change.itemId),
+        body: BODY,
+        mergeMethod: "merge",
+        requiredChecks: REQUIRED_CHECKS,
+        labels: summary.labels,
+        provenanceDigest: summary.diffDigest,
+        openPr: null,
+        mirror: existsSync(mirrorPath) ? { path: mirrorPath, headSha: headRevision } : null,
+      };
+    },
+    async access({ scope: { itemId } }, _decision, read) {
+      const item = itemId ? await read.item(itemId) : null;
+      const { snapshot } = await settingsNow(read);
+      return {
+        identity: "valid",
+        access: "allow",
+        policyRevision: String(snapshot.policyVersion),
+        // Whoever stops or cancels the item takes the work back.
+        revocationClear: item?.status === "running",
+        // Only the owner's own login can decide, and storage checks that with the decision.
+        approverEligible: true,
+      };
+    },
+  };
+}

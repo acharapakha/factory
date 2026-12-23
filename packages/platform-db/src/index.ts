@@ -7,6 +7,7 @@ export function readiness(role: Service) {
 
 export type { ProjectContext } from "./bindings.ts";
 export { type RefusalCode, StorageError, StorageRefusal, TransactionError } from "./errors.ts";
+export { keepReady } from "./lasting.ts";
 export { isOwner, listPositions, openRepositories, readLedger, recordActivity } from "./repositories/activity.ts";
 export {
   listApprovals,
@@ -21,6 +22,7 @@ export {
   readChangeSummary,
   readLaunchBinding,
   readLaunchContent,
+  readRunSettings,
   recordAssembly,
   recordTranscript,
 } from "./repositories/assemblies.ts";
@@ -49,7 +51,7 @@ export {
   submitIntake,
 } from "./repositories/intakes.ts";
 export { readItem, readStageOutputs, readWork, recordItemTransition } from "./repositories/items.ts";
-export { readMailbox, redirectDelivery, scanMailbox } from "./repositories/mailbox.ts";
+export { readMailbox, readPresentation, redirectDelivery, scanMailbox } from "./repositories/mailbox.ts";
 export type { Intent } from "./repositories/outbox.ts";
 export {
   hasOpenItems,
@@ -70,6 +72,7 @@ export {
   acceptCommand,
   type CommandRequest,
   declineCommand,
+  readDeliveredCommand,
   readReceipt,
   replayCommand,
 } from "./repositories/receipts.ts";
@@ -103,7 +106,9 @@ export {
   abandonTurn,
   fenceAttempt,
   readCommittedTurn,
+  readEndedRuns,
   readReservation,
+  readRunItem,
   readRunState,
   readRunTransition,
   readTurn,

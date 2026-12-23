@@ -1,5 +1,12 @@
+import { isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ImplementedActivity, ProjectId } from "@acharapakha/factory-contracts";
+import {
+  type ImplementedActivity,
+  type ProjectId,
+  validateId,
+  validateProjectId,
+} from "@acharapakha/factory-contracts";
+import type { ActivityName } from "@acharapakha/factory-contracts/temporal";
 import {
   assertNamespaceMode,
   bundleWorkflows,
@@ -8,48 +15,73 @@ import {
   type SupportedNamespaceMode,
   type WorkerRegistration,
 } from "@acharapakha/factory-platform/temporal";
+import type { DatabasePlace } from "./database.ts";
 
-export interface WorkerShellConfig {
+export interface WorkerConfig {
   readonly temporalAddress: string;
   readonly namespaceMode: SupportedNamespaceMode;
-  readonly projectIds: readonly ProjectId[];
-  readonly buildId?: string;
+  readonly projectId: ProjectId;
+  /** Pins the workflows to this build. The project's release names the same one. */
+  readonly buildId: string;
+  readonly instanceId: string;
+  /** Scheduling reserves slots for this machine, and the runner answers under the same name. */
+  readonly hostId: string;
+  /** The runner's data folder on this machine. The worker reads it and writes only to the file store in it. */
+  readonly dataRoot: string;
+  readonly image: string;
+  readonly database: DatabasePlace;
 }
 
-/** Parses and validates control-worker environment variables. Refuses `shared` mode and empty project lists. */
-export function parseWorkerConfig(env: Readonly<Record<string, string | undefined>>): WorkerShellConfig {
+type Env = Readonly<Record<string, string | undefined>>;
+
+/** Parses and validates the worker's environment. Refuses `shared` mode and anything but one project. */
+export function parseWorkerConfig(env: Env): WorkerConfig {
   const namespaceMode = assertNamespaceMode(env.FACTORY_NAMESPACE_MODE?.trim() || NAMESPACE_MODE_PER_PROJECT);
-  const temporalAddress = env.TEMPORAL_ADDRESS?.trim() || "127.0.0.1:7233";
-  const rawProjects = env.FACTORY_PROJECTS?.trim() ?? "";
-  const projectIds = rawProjects
-    .split(",")
-    .map((entry) => entry.trim())
-    .filter((entry) => entry.length > 0) as ProjectId[];
-
-  if (projectIds.length === 0) {
-    throw new Error("FACTORY_PROJECTS must name at least one project ID");
-  }
-  for (const projectId of projectIds) {
-    projectNamespace(projectId);
-  }
-  const buildId = env.FACTORY_WORKFLOW_BUILD?.trim() || undefined;
-  return { temporalAddress, namespaceMode, projectIds, ...(buildId !== undefined ? { buildId } : {}) };
+  const setting = (name: string) => {
+    const value = env[name]?.trim();
+    if (!value) throw new Error(`Set ${name}`);
+    return value;
+  };
+  const named = (name: string) => {
+    const value = setting(name);
+    if (!validateId(value)) throw new Error(`${name} must be a valid identifier`);
+    return value;
+  };
+  const folder = (name: string) => {
+    const value = setting(name);
+    if (!isAbsolute(value)) throw new Error(`${name} must be an absolute path`);
+    return value;
+  };
+  const projectId = setting("FACTORY_PROJECTS");
+  if (projectId.includes(",")) throw new Error("The worker serves exactly one project. Name one in FACTORY_PROJECTS");
+  projectNamespace(projectId);
+  if (!validateProjectId(projectId)) throw new Error("FACTORY_PROJECTS names an invalid projectId");
+  const port = Number(env.PGPORT?.trim() || 5432);
+  if (!Number.isInteger(port) || port < 1 || port > 65_535) throw new Error("PGPORT is not a port");
+  return {
+    temporalAddress: env.TEMPORAL_ADDRESS?.trim() || "127.0.0.1:7233",
+    namespaceMode,
+    projectId,
+    buildId: named("FACTORY_WORKFLOW_BUILD"),
+    instanceId: named("FACTORY_INSTANCE_ID"),
+    hostId: named("FACTORY_HOST_ID"),
+    dataRoot: folder("FACTORY_DATA_ROOT"),
+    image: setting("FACTORY_SANDBOX_IMAGE"),
+    database: {
+      host: setting("PGHOST"),
+      port,
+      database: setting("PGDATABASE"),
+      secretsRoot: folder("FACTORY_SECRETS_ROOT"),
+    },
+  };
 }
 
-/**
- * Bundles the feature workflows and registers one control worker per configured project. A build ID
- * pins its workflows to this build; new items start on it once it is the deployment's current version.
- */
+/** Bundles the feature workflows and registers the project's control worker, pinned to its build. */
 export async function controlRegistrations(
-  config: WorkerShellConfig,
+  { projectId, buildId }: Pick<WorkerConfig, "projectId" | "buildId">,
   activities: readonly ImplementedActivity[],
+  calls: readonly ActivityName[],
 ): Promise<WorkerRegistration[]> {
   const workflowBundle = await bundleWorkflows(fileURLToPath(new URL("./workflows.ts", import.meta.url)));
-  return config.projectIds.map((projectId) => ({
-    role: "control",
-    projectId,
-    workflowBundle,
-    activities,
-    ...(config.buildId !== undefined ? { buildId: config.buildId } : {}),
-  }));
+  return [{ role: "control", projectId, workflowBundle, activities, calls, buildId }];
 }

@@ -448,6 +448,9 @@ describe("workers", () => {
       "no control activity": [{ ...control, activities: [teardown] }],
       "no host activities are registered": [{ ...host, activities: [] }],
       "no control activities are registered": [{ ...control, activities: [] }],
+      'nothing answers on queue "control": pipeline.assessStage.v1$': [
+        { ...control, calls: ["pipeline.recordTransition.v1", "pipeline.assessStage.v1"] },
+      ],
       "invalid hostId": [{ ...host, hostId: "../h1" }],
     };
     for (const [message, registrations] of Object.entries(wrong)) {

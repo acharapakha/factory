@@ -1,36 +1,54 @@
-import { toolCatalogue, validateActorRef } from "@acharapakha/factory-contracts";
+import { basename, dirname } from "node:path";
+import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
+import { toolCatalogue } from "@acharapakha/factory-contracts";
 import { gatewayStore, serveGateway } from "@acharapakha/factory-features/gateway/api";
 import { openScanner } from "@acharapakha/factory-platform/scan";
-import { databaseLogin, openDatabase, StartError } from "./database.ts";
+import { databaseLogin, gateway, openDatabase, optionalPort, StartError } from "./database.ts";
 
 const build = "api";
+
+/** What no tool call may store or show: the runner's key and the address of the Claude account. */
+async function protectedValues(env: NodeJS.ProcessEnv): Promise<string[]> {
+  const file = env.FACTORY_ACCOUNT_FILE ?? "";
+  const places = [
+    [env.FACTORY_SECRETS_ROOT ?? "", "runner/key", "The runner's key is not available"],
+    [dirname(file), basename(file), "The address of the account in FACTORY_ACCOUNT_FILE is not available"],
+  ] as const;
+  const values: string[] = [];
+  for (const [root, name, missing] of places) {
+    const found = await fileSecretStore({ root }).get(name);
+    if (!found.ok) throw new StartError(missing);
+    values.push(new TextDecoder().decode(found.value.reveal()).trimEnd());
+  }
+  return values;
+}
 
 /**
  * Serves the factory tools of running agents on their own loopback port. Without `FACTORY_MCP_PORT` there is no
  * tool server. With it, every other setting must work, or the process does not start.
  */
 export async function startMcp(env: NodeJS.ProcessEnv) {
-  const port = env.FACTORY_MCP_PORT;
+  const port = optionalPort(env, "FACTORY_MCP_PORT");
   if (port === undefined) return undefined;
-  if (!/^\d+$/.test(port) || Number(port) > 65535) throw new StartError("Invalid tool server port");
-  const principal = { instanceId: env.FACTORY_INSTANCE_ID, actorId: "gateway", kind: "service" };
-  if (!validateActorRef(principal)) throw new StartError("Set FACTORY_INSTANCE_ID to the instance of this service");
+  const principal = gateway(env);
   const login = await databaseLogin(env);
   const scanner = await openScanner({ binaryPath: env.FACTORY_SCANNER ?? "" });
   if (!scanner.ok) throw new StartError(`The scanner is not available: ${scanner.error.kind}`);
-  const { db, close: release } = await openDatabase(login);
+  const values = await protectedValues(env);
+  const { db, close } = await openDatabase(login, 8);
   try {
     const store = gatewayStore({ db, principal, servingBuild: build });
-    const server = await serveGateway({ ...store, catalogue: toolCatalogue, scanner: scanner.value }, Number(port));
+    const checks = { scanner: scanner.value, protectedValues: values };
+    const server = await serveGateway({ ...store, ...checks, catalogue: toolCatalogue }, port);
     return {
       url: server.url,
       async close() {
         await server.close();
-        await release();
+        await close();
       },
     };
   } catch (error) {
-    await release();
+    await close();
     throw error;
   }
 }

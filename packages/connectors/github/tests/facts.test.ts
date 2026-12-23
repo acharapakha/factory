@@ -865,6 +865,11 @@ describe("connector-github liveFacts", () => {
           "upstream_error",
         ] as const,
     ),
+    [
+      "knows nothing with a protection that is no object",
+      { "/repos/acme/widget/branches/main": json({ name: "main", protection: "on" }) },
+      "upstream_error",
+    ],
     ...(
       [
         [{ contexts: ["ci"], checks: [{ context: "ci", app_id: -1 }] }, "green"],

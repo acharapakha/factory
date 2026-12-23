@@ -1,0 +1,249 @@
+// One ticket from its start to the merge, through all programs as `pnpm factory:up` plans them. PostgreSQL, Temporal,
+// the containers and the approval code are real. The model, the code host and the tracker are stand-ins.
+// Run with node --test scripts/first-ticket.live.ts after building sandbox-base:local. It needs Docker and python3.
+
+import assert from "node:assert/strict";
+import { execFile, execFileSync } from "node:child_process";
+import { createHash, createHmac, randomBytes } from "node:crypto";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { type TestContext, test } from "node:test";
+import { promisify } from "node:util";
+import { seedRepository } from "../apps/worker/tests/stand-ins/code-host.ts";
+import { type Machine, plan, prepare, readProject, readStack } from "../deploy/local/factory.ts";
+import { type Program, supervise } from "../deploy/local/supervisor.ts";
+import {
+  ACCOUNT,
+  emptyHome,
+  inRepository,
+  installClaude,
+  ownerSteps,
+  ownersTerminal,
+  repository,
+  until,
+} from "./first-ticket-machine.ts";
+
+const run = promisify(execFile);
+
+/** The code that an authenticator shows for this secret now. */
+function codeOf(seed: Buffer): string {
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30_000)));
+  const mac = createHmac("sha1", seed).update(counter).digest();
+  return String((mac.readUInt32BE(mac.readUInt8(19) & 15) & 0x7fffffff) % 1_000_000).padStart(6, "0");
+}
+
+/** A machine with the owner's three steps done, and the outside world in a folder. */
+async function machine(t: TestContext) {
+  const { user, env, outside, at } = await emptyHome(t);
+  const node = async (...args: string[]) =>
+    (await run(process.execPath, args, { cwd: repository, env: { ...env, FACTORY_LOGIN_ROOT: at.logins } })).stdout;
+  await node("deploy/local/factory.ts", "secrets");
+  const { secret, account, approvalCode, project: writeProject } = ownerSteps(at);
+  for (const step of [account, approvalCode, writeProject]) step();
+
+  const repo = { owner: "octo", name: "widget", defaultBranch: "main" };
+  await seedRepository({ folder: outside, repo }, { "greeting.txt": "Hello\n" }, "sha1");
+  const ticket = { identifier: "EX-1", teamId: "team-1", title: "Greet the world", description: "Say hello to all." };
+  writeFileSync(join(outside, "tickets.json"), JSON.stringify([ticket]));
+
+  const { claude, turns, tokens } = installClaude(user);
+  const docker = (...args: string[]) =>
+    execFileSync("docker", args, { cwd: inRepository("deploy/local"), env, encoding: "utf8" });
+  const image = docker("image", "inspect", "sandbox-base:local", "--format", "{{index .RepoDigests 0}}").trim();
+  const dockerSocket = /^unix:\/\/(.*)$/.exec(process.env.DOCKER_HOST ?? "")?.[1] ?? "/var/run/docker.sock";
+  const scanner = (await node("packages/platform/scan/scripts/fetch-gitleaks.ts")).trim();
+  const project = readProject(at);
+  assert.ok(!Array.isArray(project), String(project));
+  const facts: Machine = {
+    project,
+    build: "build-1",
+    linearPlugin: "/none",
+    dockerSocket,
+    image,
+    scanner,
+    claudeProgram: claude,
+  };
+  const stack = readStack(docker("compose", "config", "--format", "json"));
+  const logins: string[] = [];
+  const login = async (device: string) => {
+    const token = (await node("apps/api/src/main.ts", "login", "create", device)).trim();
+    logins.push(token);
+    return token;
+  };
+  return { user, at, env, outside, turns, tokens, secret, facts, stack, project, login, logins };
+}
+
+// Why: every part is tested alone. Only this shows that what one program writes is what the next one reads, that the
+// owner's three steps are enough for a merge, and that a killed program costs neither the work nor a second push.
+test("a ticket is worked on, approved and merged once, though the runner and the worker are killed", {
+  timeout: 2_100_000,
+}, async (t) => {
+  const { user, at, env, outside, turns, tokens, secret, facts, stack, project, login, logins } = await machine(t);
+  const output: string[] = [];
+  const report = (line: string) => {
+    output.push(line);
+    if (process.env.FIRST_TICKET_LOG) console.error(`${new Date().toISOString()} ${line}`);
+  };
+  const started = new Set<string>();
+  /** The runner's key of each start. */
+  const keys: string[] = [];
+  const [local, ...rest] = plan(at, stack, facts, env, { stackRuns: false, token: "" });
+  assert.ok(local);
+  const shell = async (program: Program, command: readonly string[]) => {
+    const [file = "", ...args] = command;
+    const { stdout, stderr } = await run(file, args, { cwd: program.cwd, env: program.env, maxBuffer: 1e8 });
+    output.push(stdout, stderr);
+  };
+  t.after(() => shell(local, [local.command[0], "reset"]));
+  await shell(local, local.command);
+
+  const entry = inRepository("scripts/first-ticket-program.ts");
+  const standIns: Record<string, readonly [string, ...string[]]> = {
+    "project setup": [process.execPath, entry, "setup", project.file],
+    API: [process.execPath, entry, "api"],
+    worker: [process.execPath, entry, "worker"],
+  };
+  assert.deepEqual(
+    rest.map(({ name }) => name),
+    ["database migration", "project setup", "API", "proxy", "worker", "runner"],
+  );
+  /** What `pnpm factory:up` does with the plan. Gives the process IDs once everything is ready. */
+  async function start() {
+    prepare(at, stack);
+    keys.push(readFileSync(join(at.runner, "key"), "utf8"));
+    const programs = plan(at, stack, facts, env, { stackRuns: true, token: await login("factory-up") }).map(
+      (program) => ({
+        ...program,
+        command: standIns[program.name] ?? program.command,
+        env: {
+          ...program.env,
+          ...(program.name in standIns && { FIRST_TICKET_OUTSIDE: outside }),
+          ...(program.name === "runner" && {
+            FACTORY_TEST_STAND_INS: "allowed",
+            FACTORY_CLAUDE_PROGRAM: facts.claudeProgram,
+          }),
+        },
+      }),
+    );
+    const stop = new AbortController();
+    const ready = Promise.withResolvers<void>();
+    const pids = new Map<string, number>();
+    const ended = supervise({
+      programs,
+      signal: stop.signal,
+      report,
+      onReady: () => ready.resolve(),
+      running: (all) => {
+        for (const { name, pid } of all) {
+          pids.set(name, pid);
+          started.add(name);
+        }
+      },
+    }).then(
+      () => "stopped",
+      (error: Error) => error.message,
+    );
+    t.after(async () => {
+      stop.abort();
+      await ended;
+    });
+    const early = await Promise.race([ready.promise, ended]);
+    assert.equal(early, undefined, output.slice(-40).join("\n"));
+    return {
+      ended,
+      kill: (name: string) => process.kill(pids.get(name) ?? assert.fail(name), "SIGKILL"),
+      stop: () => {
+        stop.abort();
+        return ended;
+      },
+    };
+  }
+
+  const token = await login("desk");
+  const factory = ownersTerminal(user, env.FACTORY_PORT, token, output);
+  const writes = (): string[] => {
+    const remote = join(outside, "remote.json");
+    return existsSync(remote) ? JSON.parse(readFileSync(remote, "utf8")).writes : [];
+  };
+
+  const first = await start();
+  const intake = await factory(["start", "EX-1", "--json"]);
+  const itemId = /item-[0-9a-f]{64}/.exec(intake.text)?.[0];
+  assert.ok(itemId, intake.text);
+  const statusNow = async () => {
+    const { code, text } = await factory(["status", itemId, "--json"]);
+    return code === 0 ? JSON.parse(text) : undefined;
+  };
+  /** Waits for a state of the item, and gives up at once when the item or the factory has ended. */
+  const item = (what: string, within: number, factoryEnds: Promise<string>, is: (text: string) => boolean) => {
+    let over: string | undefined;
+    let last = "";
+    void factoryEnds.then((why) => {
+      over = why;
+    });
+    return until(what, within, async () => {
+      if (over !== undefined) throw new Error(`the factory ended: ${over}`);
+      const status = await statusNow();
+      const text = JSON.stringify(status);
+      if (text !== last) report(`status: ${text}`);
+      last = text;
+      if (status && is(text)) return status;
+      if (/"(failed|cancelled)"/.test(text)) throw new Error(`the item ended: ${text}`);
+      return undefined;
+    }).catch((error: Error) => {
+      // What each program said last, since the reason is seldom in the one that waits.
+      const said = [...started].flatMap((name) => output.filter((line) => line.startsWith(`[${name}]`)).slice(-5));
+      error.message += `\nstatus: ${last}\nwrites: ${writes().join(", ") || "none"}\n${said.join("\n")}`;
+      throw error;
+    });
+  };
+
+  await until("the first turn", 180_000, () => (existsSync(turns) ? true : undefined));
+  first.kill("runner");
+  assert.match(await first.ended, /^runner was stopped by SIGKILL/);
+
+  const second = await start();
+  const waiting = await item("the approval request", 300_000, second.ended, (text) =>
+    /"waitingApprovals":\["/.test(text),
+  );
+  assert.deepEqual(writes(), [], "something left before the approval");
+  const answer = JSON.stringify(waiting);
+  const approvalId = /"waitingApprovals":\["([^"]+)"/.exec(answer)?.[1] ?? "";
+  const wrong = await factory(["approve", approvalId], codeOf(randomBytes(20)));
+  assert.notEqual(wrong.code, 0, wrong.text);
+  assert.deepEqual(writes(), []);
+  // After the push is the hardest moment: it went out, and nothing here knows. FIRST_TICKET_WORKER_DIES names another.
+  const dying = join(outside, "worker-dies");
+  writeFileSync(dying, process.env.FIRST_TICKET_WORKER_DIES ?? "after the push");
+  const approved = await factory(["approve", approvalId], codeOf(secret));
+  assert.equal(approved.code, 0, approved.text);
+  assert.match(await second.ended, /^worker was stopped by SIGKILL/);
+  assert.equal(existsSync(dying), false, "the worker did not die where it should");
+
+  const third = await start();
+  // A write that never left is sent again only when it can't land any more, five minutes after its dispatch.
+  await item("the merge", 900_000, third.ended, (text) => /"status":"closed"/.test(text));
+  assert.deepEqual(
+    writes().map((line) => line.split(" ")[0]),
+    ["push", "open", "merge"],
+  );
+  const git = (...args: string[]) =>
+    execFileSync("git", ["-C", join(outside, "repository.git"), ...args], { encoding: "utf8" });
+  assert.equal(git("show", "main:greeting.txt"), "Hello, world\n");
+  assert.equal(await third.stop(), "stopped");
+
+  const said = output.join("\n");
+  const runTokens = [...new Set(readFileSync(tokens, "utf8").trim().split("\n"))];
+  // One run for the killed runner and one after it, or one that both attempts share with a token each.
+  assert.ok(runTokens.length >= 2 && runTokens.every((each) => each.length >= 43), "the run tokens were not collected");
+  assert.equal(new Set(keys).size, 3);
+  // Storage knows a login and a token by its digest, so a printed digest is a leak, too.
+  const digests = [...logins, ...runTokens].flatMap((each) => {
+    const digest = createHash("sha256").update(each).digest();
+    return [digest.toString("hex"), digest.toString("base64url")];
+  });
+  const hidden = [ACCOUNT, secret.toString("hex"), ...logins, ...Object.values(stack.passwords), ...keys];
+  hidden.push(...runTokens, ...digests);
+  for (const value of hidden) assert.ok(!said.includes(value), "a program printed a secret");
+});

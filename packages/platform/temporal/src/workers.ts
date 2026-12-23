@@ -4,7 +4,12 @@ import {
   type ProjectId,
   registerActivities,
 } from "@acharapakha/factory-contracts";
-import { CONTROL_QUEUE, activities as declaredActivities, hostQueue } from "@acharapakha/factory-contracts/temporal";
+import {
+  type ActivityName,
+  CONTROL_QUEUE,
+  activities as declaredActivities,
+  hostQueue,
+} from "@acharapakha/factory-contracts/temporal";
 import { Context } from "@temporalio/activity";
 import { ApplicationFailure } from "@temporalio/common";
 import {
@@ -17,6 +22,7 @@ import {
   type WorkerOptions,
   type WorkflowBundleOption,
 } from "@temporalio/worker";
+import { DEPLOYMENT_NAME } from "./deployment.ts";
 import { verifyContract } from "./places.ts";
 import {
   assertNamespaceMode,
@@ -27,9 +33,6 @@ import {
   RouteMismatchError,
   WORKFLOW_TYPE,
 } from "./routes.ts";
-
-/** Worker deployment name used for pinned workflow builds. */
-export const DEPLOYMENT_NAME = "factory-worker" as const;
 
 /** The part of Temporal's activity context that the guard checks, and the client it takes away. */
 export interface ActivityContext {
@@ -113,20 +116,24 @@ export function createActivityGuardInterceptor(
   };
 }
 
+interface RegisteredActivities {
+  readonly activities: readonly ImplementedActivity[];
+  /** What the workflows call on this queue. A call nobody answers waits for ever, so a missing one stops the start. */
+  readonly calls?: readonly ActivityName[];
+}
+
 export type WorkerRegistration =
-  | {
+  | (RegisteredActivities & {
       readonly role: "control";
       readonly projectId: ProjectId;
       readonly workflowBundle: WorkflowBundleOption;
-      readonly activities: readonly ImplementedActivity[];
       readonly buildId?: string;
-    }
-  | {
+    })
+  | (RegisteredActivities & {
       readonly role: "host";
       readonly projectId: ProjectId;
       readonly hostId: string;
-      readonly activities: readonly ImplementedActivity[];
-    };
+    });
 
 export interface ManagedWorker {
   run(): Promise<void>;
@@ -192,6 +199,13 @@ function planWorker(reg: WorkerRegistration): WorkerDescriptor & Omit<WorkerCrea
   const { role, projectId } = reg;
   const namespace = projectNamespace(projectId);
   const taskQueue = role === "control" ? CONTROL_QUEUE : hostQueue(assertSegment("hostId", reg.hostId));
+  const registered = new Set<string>(reg.activities.map(({ name }) => name));
+  const missing = (reg.calls ?? []).filter((name) => !registered.has(name));
+  if (missing.length > 0) {
+    throw new RouteMismatchError(
+      `the workflows of ${namespace} call activities that nothing answers on queue "${taskQueue}": ${missing.join(", ")}`,
+    );
+  }
   if (reg.activities.length === 0) {
     throw new RouteMismatchError(`no ${role} activities are registered for ${namespace} on queue "${taskQueue}"`);
   }
@@ -261,7 +275,8 @@ function groupOf(workers: readonly ManagedWorker[], descriptors: readonly Worker
 
 /**
  * Creates verified Temporal workers for control (`control`) and host (`run.<hostId>`) queues.
- * Refuses `shared` namespace mode, duplicate queues, activities of the other role and empty registrations.
+ * Refuses `shared` namespace mode, duplicate queues, activities of the other role, empty registrations and missing
+ * activities that `calls` names.
  * When one worker fails, the group stops the others and `run` rejects with the first error.
  */
 export async function createWorkers(config: CreateWorkersConfig): Promise<WorkerGroup> {
@@ -300,14 +315,35 @@ export async function bundleWorkflows(workflowsPath: string): Promise<WorkflowBu
 /**
  * The life of a worker process: check the registrations, connect, run until a shutdown signal or
  * the first failure, then close the connection. The SDK stops the
- * workers on SIGINT and SIGTERM, also when the signal comes before they run.
+ * workers on SIGINT and SIGTERM, also when the signal comes before they run. `onReady` is called once, when every
+ * worker is connected and starts to take work. It may go on working beside them: when its promise rejects, the workers
+ * stop and that error is the reason.
  */
-export async function runWorkers(address: string, config: Omit<CreateWorkersConfig, "connection">): Promise<void> {
+export async function runWorkers(
+  address: string,
+  config: Omit<CreateWorkersConfig, "connection">,
+  onReady: () => unknown = () => {},
+): Promise<void> {
   planWorkers(config);
   const connection = await NativeConnection.connect({ address });
   try {
     const group = await createWorkers({ ...config, connection });
-    await group.run();
+    let stopped = false;
+    const running = group.run().finally(() => {
+      stopped = true;
+    });
+    const failures: unknown[] = [];
+    const beside = (async () => onReady())().catch((error: unknown) => {
+      // Work that ends because the workers have stopped is no failure.
+      if (stopped) return;
+      failures.push(error);
+      group.shutdown();
+    });
+    await running;
+    if (failures.length > 0) {
+      await beside;
+      throw failures[0];
+    }
   } catch (error) {
     await connection.close().catch(() => {});
     throw error;

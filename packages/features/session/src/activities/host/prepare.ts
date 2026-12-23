@@ -103,6 +103,14 @@ export async function prepare(host: SessionHostOptions, check: Checks, receipt: 
     const tokenHash = hash(token);
     resources.move("issue");
     const sink = host.output(structuredClone(receipt));
+    /** Aborted once a protected value came out of the container. The turn that did it ends as failed. */
+    const exposed = new AbortController();
+    const values = (proxy: boolean) => ({
+      provider: [],
+      accountEmail: Buffer.from(host.accountEmail),
+      rotated: [...sink.rotated(), ...(proxy && proxyToken ? [Buffer.from(proxyToken)] : [])],
+      runToken: Buffer.from(token),
+    });
     const output = {
       store: sink.store,
       scanner: sink.scanner,
@@ -110,12 +118,7 @@ export async function prepare(host: SessionHostOptions, check: Checks, receipt: 
       contain: sink.contain.bind(sink),
       release: sink.release.bind(sink),
       projectId,
-      activeValues: () => ({
-        provider: [],
-        accountEmail: Buffer.from(host.accountEmail),
-        rotated: [...sink.rotated(), ...(proxyToken ? [Buffer.from(proxyToken)] : [])],
-        runToken: Buffer.from(token),
-      }),
+      activeValues: () => values(true),
     };
     requireHost(!(await scan(output, Buffer.alloc(0))), "values_unavailable");
     const tools = take(
@@ -125,6 +128,14 @@ export async function prepare(host: SessionHostOptions, check: Checks, receipt: 
         scan: async (bytes) => {
           const reason = await scan(output, bytes);
           if (reason) await withhold(output, bytes, reason);
+          // The proxy's login is in the container's environment, so a list of that shows nothing new.
+          if (reason === "exact_match" && (await scan({ ...output, activeValues: () => values(false) }, bytes))) {
+            host.report(
+              "protected_value_shown",
+              "The container held a value that no output may contain. The turn failed",
+            );
+            exposed.abort(new Refusal("protected_value_shown"));
+          }
           return reason;
         },
       }),
@@ -162,6 +173,7 @@ export async function prepare(host: SessionHostOptions, check: Checks, receipt: 
       output,
       view,
       tools,
+      exposed: exposed.signal,
       bound,
       async runToken(presented: Fence, signal: AbortSignal) {
         requireHost(resources.state === "running" && !signal.aborted, "token_unbound");

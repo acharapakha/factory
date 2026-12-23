@@ -10,7 +10,15 @@ import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { diff, type ResolutionInputs, resolve } from "@acharapakha/factory-domain/settings";
 import { isAlias, isMap, isNode, isScalar, LineCounter, parseDocument, visit } from "yaml";
 
-export { type Packs, type RuntimeFacts, repositoryPath, SERVED_TOOLS } from "../release.ts";
+export {
+  githubRepository,
+  machineDefaults,
+  type Packs,
+  type ReleaseChange,
+  type RuntimeFacts,
+  repositoryPath,
+  SERVED_TOOLS,
+} from "../release.ts";
 export {
   type SetupHost,
   type SetupInput,
@@ -21,7 +29,17 @@ export {
 } from "../store.ts";
 
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
-const fields = ["projectId", "provider", "profileId", "workType", "allowedTeamIds", "configuration", "settings"];
+const fields = [
+  "projectId",
+  "provider",
+  "profileId",
+  "model",
+  "effort",
+  "workType",
+  "allowedTeamIds",
+  "configuration",
+  "settings",
+];
 function mapping(input: unknown): input is Record<string, unknown> {
   return typeof input === "object" && input !== null && !Array.isArray(input);
 }
@@ -61,11 +79,14 @@ export function parseProjectFile(text: string, defaults: ResolutionInputs) {
   const input: unknown = doc.toJS();
   if (!mapping(input)) return fail("expected_project");
   for (const key of Object.keys(input)) if (!fields.includes(key)) return fail("unknown_key", key);
-  const { projectId, provider, profileId, workType, allowedTeamIds, configuration, settings = {} } = input;
+  const { projectId, provider, profileId, model, effort, workType, allowedTeamIds, configuration } = input;
+  const { settings = {} } = input;
   // The contract allows any text without spaces. The database knows a project by this exact form only.
   if (!validateProjectId(projectId) || !UUID.test(projectId)) return fail("invalid_project", "projectId");
   if (provider !== "claude") return fail("unsupported_provider", "provider");
   if (!validateId(profileId)) return fail("invalid_profile", "profileId");
+  if (!validateId(model)) return fail("invalid_model", "model");
+  if (!validateId(effort)) return fail("invalid_effort", "effort");
   if (!validateId(workType)) return fail("invalid_work_type", "workType");
   if (!Array.isArray(allowedTeamIds) || !allowedTeamIds.length || !allowedTeamIds.every(validateId))
     return fail("invalid_teams", "allowedTeamIds");
@@ -110,6 +131,8 @@ export function parseProjectFile(text: string, defaults: ResolutionInputs) {
     projectId,
     provider: "claude" as const,
     profileId,
+    /** What the profile runs. It belongs to the owner's settings, so it is not part of the project's own. */
+    model: { model, effort },
     workType,
     allowedTeamIds,
     configuration,

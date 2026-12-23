@@ -7,10 +7,10 @@
   "description": "Every feature, one folder each, with its workflow, control, host and API parts.",
   "exports": {
     "./accounting/activities": "./accounting/src/activities/index.ts",
+    "./broker/activities": "./broker/src/activities/index.ts",
     "./check-in/activities": "./check-in/src/activities/index.ts",
     "./context/activities": "./context/src/activities/index.ts",
     "./gateway/api": "./gateway/src/api/index.ts",
-    "./broker/activities": "./broker/src/activities/index.ts",
     "./human-desk/activities": "./human-desk/src/activities/index.ts",
     "./human-desk/api": "./human-desk/src/api/index.ts",
     "./human-desk/workflows": "./human-desk/src/workflows/index.ts",
@@ -25,10 +25,11 @@
     "./recovery/activities": "./recovery/src/activities/index.ts",
     "./resources/activities": "./resources/src/activities/index.ts",
     "./scheduling/activities": "./scheduling/src/activities/index.ts",
-    "./settings/activities": "./settings/src/activities/index.ts",
     "./session/activities": "./session/src/activities/index.ts",
     "./session/activities/host": "./session/src/activities/host/index.ts",
+    "./session/api": "./session/src/api/index.ts",
     "./session/workflows": "./session/src/workflows/index.ts",
+    "./settings/activities": "./settings/src/activities/index.ts",
     "./ship/activities": "./ship/src/activities/index.ts"
   },
   "scripts": {

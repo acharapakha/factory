@@ -363,7 +363,7 @@ test("a step whose facts can't be read waits under its approval", async () => {
 
 // If the change were undone while the host is busy, the old approval would merge something its owner never saw like that.
 test("a known change voids at once, whatever else can't be read", async () => {
-  for (const change of ["head", "base", "text", "closed"]) {
+  for (const change of ["head", "base", "text", "draft", "closed"]) {
     const f = await atMerge();
     const read = await f.host.liveFacts({ ...f.reads.at(-1), prNumber: 7 } as (typeof f.reads)[number]);
     assert.ok(read.ok && read.value.pr_state.status === "known");
@@ -372,6 +372,7 @@ test("a known change voids at once, whatever else can't be read", async () => {
       head: { headSha: old },
       base: { baseSha: old },
       text: { representationDigest: digest("other") },
+      draft: { draft: true },
       closed: { state: "closed" as const },
     }[change];
     Object.assign(f.remote.facts, { checks_on_head: unknown, ref_state: unknown, audience: unknown });
@@ -439,6 +440,7 @@ test("a refused merge keeps its approval only if the checks or a failed read exp
     ["ci_changed", {}, undefined],
     ["host_unreadable", {}, "host_unreadable"],
     ["host_unreadable", moved, "denied"],
+    ["host_unreadable", { ...moved, checks_on_head: unknown }, "denied"],
     ["head_sha_moved", pending, "denied"],
     ["github_refused_write", pending, "denied"],
     ["conflict", pending, "denied"],

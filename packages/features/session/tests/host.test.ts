@@ -14,6 +14,7 @@ import { test } from "node:test";
 import { validateAssemblyReceipt, validateJournalRequest } from "@acharapakha/factory-contracts";
 import { canonicalJson } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
+import { RuntimeFault } from "@acharapakha/factory-ports/worker-runtime";
 import { aRelease } from "@acharapakha/factory-testkit";
 import { ApplicationFailure, CancelledFailure } from "@temporalio/activity";
 import { MockActivityEnvironment } from "@temporalio/testing";
@@ -28,6 +29,80 @@ function lost(reason: string) {
     "reason" in error.details[0] &&
     error.details[0].reason === reason;
 }
+
+const exposed = {
+  fileRead: "blocked",
+  shell: "exposed",
+  web: "blocked",
+  patch: "blocked",
+  attachment: "blocked",
+  projectRules: "blocked",
+  hooks: "blocked",
+  toolServers: "blocked",
+  skills: "blocked",
+  environment: "blocked",
+  memory: "blocked",
+} as const;
+const fault = (reason: string) => ({ checkFault: new RuntimeFault("fatal", reason) });
+const causes: readonly (readonly [
+  name: string,
+  state: Partial<ReturnType<typeof fixtureHost>["state"]>,
+  code: string,
+])[] = [
+  ["no login", fault("login_missing"), "not_logged_in"],
+  ["a refused login", fault("login_refused"), "not_logged_in"],
+  ["the plan's limit", fault("provider_limit"), "plan_limit"],
+  ["no program", { pinsFault: new RuntimeFault("fatal", "program_missing") }, "program_unusable"],
+  ["another program", fault("program_version_unknown"), "program_unusable"],
+  ["an unavailable provider", fault("provider_unavailable"), "no_answer"],
+  ["the time limit", { check: "timeout" }, "no_answer"],
+  ["an own tool that answered", fault("host_tool_answered"), "own_tools_on"],
+  ["an open route", { check: "failed", evidence: { routeResults: exposed } }, "own_tools_on"],
+  ["a tool that isn't ours", { check: "failed", evidence: { reportedTools: ["Read"] } }, "own_tools_on"],
+  ["a tool that is missing", { check: "failed", evidence: { reportedTools: [] } }, "check_failed"],
+  ["a check that saw nothing", { check: "failed", evidence: { positiveControl: "missed" } }, "check_failed"],
+  ["no verdict", { check: "inconclusive" }, "check_failed"],
+  ["another code", fault("program_changed"), "check_failed"],
+];
+// The owner sees only what is reported. Without the cause, a missing login looks like a broken program.
+for (const [name, state, code] of causes)
+  test(`a check that fails for ${name} reports ${code} once, with what to do`, async (t) => {
+    const f = fixtureHost(t);
+    const a = await f.open(false);
+    const { pinsFault, ...rest } = state;
+    Object.assign(f.state, rest);
+    // The installed program goes away after the request was built.
+    const answer = await a.check(1, () => Object.assign(f.state, { pinsFault }));
+    assert.notEqual(answer.outcome, "isolated");
+    assert.deepEqual(f.errors, [code]);
+    assert.match(f.advice[0] ?? "", /start again/i);
+    assert.equal(f.advice[0]?.includes("Code: program_changed."), name === "another code");
+  });
+
+// The program is read before the first check, so a missing one is met there.
+test("reading a missing program reports the cause", async (t) => {
+  const f = fixtureHost(t);
+  const a = await f.open(false);
+  f.state.pinsFault = new RuntimeFault("fatal", "program_missing");
+  await assert.rejects(a.check(), { type: "program_unavailable" });
+  assert.deepEqual(f.errors, ["program_unusable"]);
+  assert.match(f.advice[0] ?? "", /claude --version/);
+});
+
+// An error can hold the program's output, and with it the account's address.
+test("a report about a failed check holds nothing from the error", async (t) => {
+  const f = fixtureHost(t);
+  f.state.checkFault = new Error(email);
+  assert.equal((await (await f.open(false)).check()).outcome, "inconclusive");
+  assert.deepEqual(f.errors, ["check_failed"]);
+  assert.match(f.advice[0] ?? "", /report it\.$/);
+});
+
+test("a check that passes reports nothing", async (t) => {
+  const f = fixtureHost(t);
+  await f.open();
+  assert.deepEqual(f.errors, []);
+});
 
 // A verdict must cover exactly the current executable, settings and tool set.
 for (const field of ["cliDigest", "configDigest", "cliVersion", "expectedTools"] as const)
@@ -439,6 +514,22 @@ for (const size of [65536, 65537]) {
   });
 }
 
+async function callTool(f: ReturnType<typeof fixtureHost>, command: string) {
+  const url = f.specs[0]?.workspaceToolsUrl;
+  assert.ok(url);
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { authorization: `Bearer ${f.state.token}`, "content-type": "application/json" },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "run", arguments: { command } },
+    }),
+  });
+  return response.text();
+}
+
 // An unconfirmed stop from the tool server must lead to forced removal, even when the CLI ends normally.
 test("a lost tool command forces removal and reports the failed close", async (t) => {
   const f = fixtureHost(t);
@@ -447,19 +538,7 @@ test("a lost tool command forces removal and reports the failed close", async (t
   f.options.containers.stop = async () => broken;
   f.state.turn = async function* () {
     yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
-    const url = f.specs[0]?.workspaceToolsUrl;
-    assert.ok(url);
-    const response = await fetch(url, {
-      method: "POST",
-      headers: { authorization: `Bearer ${f.state.token}`, "content-type": "application/json" },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "tools/call",
-        params: { name: "run", arguments: { command: "true" } },
-      }),
-    });
-    await response.text();
+    await callTool(f, "true");
     yield { type: "turn.completed", stopReason: "end" };
   };
   const a = await f.open();
@@ -467,6 +546,45 @@ test("a lost tool command forces removal and reports the failed close", async (t
   await assert.rejects(a.run(execution), lost("tools_close_failed"));
   assert.deepEqual(f.errors, ["tools_close_failed"]);
   assert.deepEqual(f.steps.slice(-6), ["remove-sandbox", "empty", "remove-empty", "network", "workspace", "view"]);
+});
+
+// Why: whoever printed a protected value has it in the container and could write it into a commit in another form. The
+// login of the run's own proxy is in the container's environment, so listing that must not cost the whole turn.
+test("an answer with a protected value ends the turn, and the proxy's login is only withheld", async (t) => {
+  for (const [printed, ends] of [
+    [() => email, true],
+    [(env: Record<string, string>) => JSON.stringify(env), false],
+  ] as const) {
+    const f = fixtureHost(t);
+    f.options.proxy = { containerId: "proxy", settingsFile: join(f.root, "settings.json") };
+    f.options.repository = async () => ({ path: f.workspace, hosts: ["registry.npmjs.org"] });
+    f.launch.workspace = { repository: "repo", baseRevision: "1".repeat(40) };
+    f.state.head = "1".repeat(40);
+    const { exec } = f.options.containers;
+    f.options.containers.exec = async (id, owner, command, ...rest) => {
+      const done = await exec(id, owner, command, ...rest);
+      if (!done.ok || !command.argv.includes("print")) return done;
+      const text = printed({ ...f.sandboxes[0]?.env });
+      const stdout = (async function* () {
+        yield Buffer.from(text);
+      })();
+      return { ok: true, value: { ...done.value, stdout } };
+    };
+    let answer = "";
+    f.state.turn = async function* () {
+      yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
+      answer = await callTool(f, "print");
+      yield { type: "turn.completed", stopReason: "end" };
+    };
+    const a = await f.open();
+    await a.ready();
+    if (ends) await assert.rejects(a.run(execution), lost("protected_value_shown"));
+    else assert.equal((await a.run(execution)).variant, "completed");
+    assert.match(answer, /withheld because it contains a protected value/);
+    assert.equal(f.steps.includes("interrupt"), ends);
+    assert.deepEqual(f.errors.slice(0, 1), ["exact_match"]);
+    await a.end();
+  }
 });
 
 // A new attempt on the same worker continues the session. A session the runtime no longer knows is never resumed:

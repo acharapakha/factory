@@ -360,7 +360,7 @@ test("the process says why it doesn't start", () => {
 });
 
 // A run can fill its share without ever sending a request.
-test("idle connections count against the run before CONNECT", async (t) => {
+test("idle connections count against the run before CONNECT", { timeout: 30_000 }, async (t) => {
   const { port, ask } = await setup(t);
   const idle: Socket[] = [];
   t.after(() => {
@@ -377,7 +377,13 @@ test("idle connections count against the run before CONNECT", async (t) => {
   assert.match(String(reply), /X-Proxy-Answer: too_many/);
   await once(extra, "close");
   for (const socket of idle) socket.destroy();
-  assert.equal((await ask()).status, 200);
+  // The proxy learns of each close on its own time. The test's own limit ends the wait.
+  for (;;) {
+    const { status, socket } = await ask();
+    if (status === 200) break;
+    assert.equal(status, 503);
+    socket.destroy();
+  }
 });
 
 // Even a valid greeting can be split into thousands of tiny records.

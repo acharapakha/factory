@@ -1,0 +1,205 @@
+import { randomUUID } from "node:crypto";
+import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
+import { dockerRuntime } from "@acharapakha/factory-connectors/container-docker";
+import { claudeRuntime } from "@acharapakha/factory-connectors/runtime-claude";
+import { workspaceClone } from "@acharapakha/factory-connectors/workspace-clone";
+import { type Digest, type ProjectId, registerActivities, toolCatalogue } from "@acharapakha/factory-contracts";
+import { canonicalJson, digestBytes, type JsonValue } from "@acharapakha/factory-contracts/digest";
+import { err, ok } from "@acharapakha/factory-contracts/kernel";
+import { contentReaders } from "@acharapakha/factory-features/messaging/activities/host";
+import {
+  createSessionHost,
+  liveAnswers,
+  Refusal,
+  removeEndedMirrors,
+} from "@acharapakha/factory-features/session/activities/host";
+import { openScanner } from "@acharapakha/factory-platform/scan";
+import type { HostSettings } from "./runner.ts";
+
+/** The login of the Claude program on this machine. The project's setup records the same name. */
+const ACCOUNT = "host-login";
+const SERVED_TOOLS = ["evidence_read", "get_work_context", "pipeline_read", "record_evidence"];
+
+/** Reads one short line that only this user may read. The error names the place and never the content. */
+async function privateText(path: string, missing: string): Promise<string> {
+  const info = await lstat(path).catch(() => undefined);
+  const text = info?.isFile() && info.size <= 4096 ? (await readFile(path, "latin1")).replace(/\n$/, "") : "";
+  if (!text) throw new Error(`${missing} (${path})`);
+  if (info?.uid !== process.getuid?.() || ((info?.mode ?? 0) & 0o7777) !== 0o600)
+    throw new Error(`Only you may read ${path}. Run: chmod 600 '${path}'`);
+  return text;
+}
+
+/**
+ * Opens the session host of one project on this machine and checks the installed program before any work is taken.
+ * The values that no output may contain are the run's token with its digest, the runner's key and the account's
+ * address. A sandbox gets no secret, so there is no secret store to read.
+ */
+export async function openSessionHost(
+  settings: HostSettings,
+  projectId: ProjectId,
+  hostId: string,
+  report: (line: string) => void,
+) {
+  const { dataRoot, live, proxy, image, claude } = settings;
+  const accountEmail = await privateText(
+    settings.accountFile,
+    "Write the e-mail address of the Claude account that this machine is logged in with into this file",
+  );
+  // Plain characters only: an address with anything else in it would never be found in an output.
+  if (!/^[!-?A-~]+@[!-?A-~]+$/.test(accountEmail))
+    throw new Error(`${settings.accountFile} must hold one e-mail address and nothing else`);
+  const key = await privateText(live.keyFile, "The runner has no key for the API");
+  const answers = liveAnswers({ url: live.url, key });
+  const root = join(dataRoot, projectId, "host");
+  const files = fsArtifactStore({ root: join(dataRoot, "artifacts") });
+  const stored = await files.health();
+  if (stored.status !== "ok") throw new Error("The file store in FACTORY_DATA_ROOT can't be used");
+  const readers = contentReaders(files);
+  const scanner = await openScanner({ binaryPath: settings.scanner });
+  if (!scanner.ok) throw new Error(`The scanner is not available: ${scanner.error.kind}`);
+  const container = proxy && (await readFile(proxy.idFile, "utf8").catch(() => "")).trim();
+  if (container === "") throw new Error("The proxy's container is not known. Start the proxy first");
+  const containers = dockerRuntime({
+    dataRoot,
+    socketPath: settings.dockerSocket,
+    // A runner that starts again finds the containers of the one before by this name.
+    instanceId: `factory-${hostId}`,
+    profileDir: fileURLToPath(new URL("../../../../images/sandbox-base", import.meta.url)),
+    imagePolicy: {
+      mode: "manifest",
+      approvedDigests: { "sandbox-base": [image], "sandbox-claude": [], "sandbox-codex": [], "sandbox-agy": [] },
+    },
+    ...(container && { proxyContainerId: container }),
+  });
+  if (!containers.ok) throw new Error(`The container settings are not valid: ${containers.error.kind}`);
+
+  async function keep(folder: string, name: string, bytes: Uint8Array | string) {
+    const path = join(root, folder);
+    await mkdir(path, { recursive: true, mode: 0o700 });
+    await writeFile(join(path, name), bytes, { mode: 0o600 });
+  }
+  async function put(bytes: Uint8Array) {
+    const kept = await files.put(projectId, bytes, digestBytes(bytes));
+    if (!kept.ok) throw new Error(`The file store refused the change: ${kept.error.kind}`);
+  }
+  /** The digest of the present run's token. The host names it each time it asks for the token's binding. */
+  let tokenDigest: string | undefined;
+  /** The program that passed the check at this start. */
+  let checked: Digest | undefined;
+  /** The program updates itself. What the check and the release named must still be what is installed. */
+  async function unchanged(approved = checked) {
+    if (checked && approved === checked && (await host.pins()).cliDigest === checked) return;
+    report(
+      "The Claude program is not the one that this start or the project's release checked. Start the factory again: it says how to go on",
+    );
+    throw new Refusal("program_changed");
+  }
+
+  /** What the owner can do about a failed check. It ends the start, so it belongs into the last line. */
+  const advice: string[] = [];
+  const host = await createSessionHost({
+    root,
+    projectId,
+    profileId: settings.profileId,
+    profile: { model: claude.model, effort: claude.effort },
+    providerAccountRef: ACCOUNT,
+    accountKind: "cli_login",
+    accountEmail,
+    gatewayUrl: settings.toolsUrl,
+    factoryTools: toolCatalogue.flatMap(({ name }) => (SERVED_TOOLS.includes(name) ? [name] : [])),
+    createRuntime: (options) => claudeRuntime({ ...options, program: claude.program }),
+    containers: containers.value,
+    image,
+    workspace: workspaceClone({ dataRoot }),
+    // Nobody can open a view yet, so nothing is shown.
+    view: { start: async () => ok({ id: randomUUID() }), append: () => ok(undefined), stop: async () => {} },
+    ...(proxy && container && { proxy: { containerId: container, settingsFile: proxy.settingsFile } }),
+    async repository(id) {
+      if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id)) throw new Error("Invalid repository");
+      return { path: join(dataRoot, "sources", projectId, id), hosts: proxy?.hosts ?? [] };
+    },
+    skill: async () => {
+      throw new Error("No skill is installed on this machine");
+    },
+    async readLaunch(receipt) {
+      const { cliDigest, ...launch } = await readers.readLaunch(receipt);
+      await unchanged(cliDigest);
+      return launch;
+    },
+    async readTurn(execution) {
+      // The host compares this with what it was told to run. A file can't tell what was reserved for this attempt.
+      const stored = await answers.turn(execution);
+      return { execution: stored, content: (await readers.readTurn(stored)).content };
+    },
+    original: answers.original,
+    async binding(request) {
+      // The host asks directly before it starts the program.
+      await unchanged();
+      tokenDigest = request.tokenHash.slice("sha256:".length);
+      return answers.binding(request);
+    },
+    output: ({ runId }) => ({
+      store: { list: async () => ok([]), get: async (name) => err({ kind: "not_found", name }) },
+      scanner: scanner.value,
+      rotated: () => [key, ...(tokenDigest ? [tokenDigest] : [])].map((value) => Buffer.from(value)),
+      release: (kind, bytes) => keep("outputs", `${runId}-${kind}-${randomUUID()}`, bytes),
+      quarantine: (bytes) => keep("quarantine", `${runId}-${randomUUID()}`, bytes),
+      contain: async (reason) => report(`Output of run ${runId} was withheld: ${reason}`),
+    }),
+    async facts(execution, usage, journalId) {
+      const stagedRequests = await answers.staged(execution);
+      await keep("usage", `${journalId}.json`, JSON.stringify(usage));
+      // No check of the factory runs on finished work yet, so none can have failed.
+      return { stagedRequests, failureObservations: [] };
+    },
+    async policy(execution, head) {
+      // Nothing records masked paths, contract tests or exploratory branches yet.
+      const none = { maskedPaths: [], contractTests: [], amendedTests: [], poc: [] };
+      return { ...(await answers.policy(execution)), diffRef: `diff-${head}`, ...none };
+    },
+    async stage(_journalId, summary, diff) {
+      const value: JsonValue = JSON.parse(JSON.stringify(summary));
+      await put(Buffer.from(canonicalJson(value)));
+      await put(diff);
+    },
+    report(code, next) {
+      if (next) advice.push(next);
+      report(`Session host: ${code}${next ? `. ${next}` : ""}`);
+    },
+  });
+
+  // The pass lives in this process and in the connector, so each start checks again, also with the same program.
+  const refused = (outcome: string) =>
+    new Error(
+      `The Claude program did not pass the check of its closed settings: ${outcome}. ${advice.join(" ")}`.trim(),
+    );
+  const pins = await host.pins().catch(() => {
+    throw refused("unusable");
+  });
+  const result = await registerActivities(host.activities)["session.probe.v1"]({
+    ...pins,
+    requestId: `start-${randomUUID()}`,
+    projectId,
+    profileId: settings.profileId,
+    probeGeneration: 1,
+    trigger: "probe_started",
+  });
+  if (result.outcome !== "isolated") throw refused(result.outcome);
+  checked = pins.cliDigest;
+
+  // A failure only leaves copies of the repository on the disk until the next round.
+  const tidy = () =>
+    removeEndedMirrors(root, (runIds) => answers.ended({ projectId, runIds })).then(
+      (unknown) => {
+        if (unknown.length > 0) report(`${unknown.length} Git mirrors in ${root} have no whole journal and stay`);
+      },
+      () => report("The Git mirrors of ended items could not be removed. The runner tries again in an hour"),
+    );
+  await tidy();
+  setInterval(tidy, 3_600_000).unref();
+  return host.activities;
+}

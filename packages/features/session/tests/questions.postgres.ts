@@ -1,0 +1,124 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { type BoundBatch, validateLogicalTurn } from "@acharapakha/factory-contracts";
+import { digestBytes } from "@acharapakha/factory-contracts/digest";
+import { deliveryTransition } from "@acharapakha/factory-domain/channel";
+import { bindBatch, recordSettingsLayer, reserveTurn } from "@acharapakha/factory-platform-db";
+import { aFence, testRunRules } from "@acharapakha/factory-testkit";
+import { now, openProject, startRun } from "@acharapakha/factory-testkit/live-run";
+import { hostStore } from "../src/api/index.ts";
+
+const objective = digestBytes(Buffer.from("objective"));
+
+// Why: these answers decide whether a turn starts, whether a lost turn counts as done and what a push may touch.
+test("the live attempt gets the stored facts of its own run, and a replaced one gets nothing", async (t) => {
+  const project = await openProject(t);
+  const { projectId, context, db, actor, asOwner } = project;
+  const run = await startRun(project, "one");
+  const { fence, logicalTurn, receipt, token, itemId } = run;
+  const host = hostStore({ db, principal: actor, projectId });
+  const batch = {
+    variant: "objective_only",
+    batchId: "batch",
+    logicalTurn,
+    objectiveRef: "objective",
+    possiblySeen: false,
+    refused: [],
+  } satisfies BoundBatch;
+  const lost = { projectId, runId: fence.runId, logicalTurn, originalAttemptId: fence.attemptId };
+  assert.equal(await host.original({ ...lost, fence }), undefined);
+  await bindBatch(context, { logicalTurn, fence }, batch, { deliveryTransition }, objective);
+  const execution = {
+    logicalTurn,
+    fence,
+    batchId: "batch",
+    objectiveRef: "objective",
+    deliveryIds: [],
+    turnContentDigest: objective,
+    possiblySeen: false,
+    abandonedStagedRequests: [],
+  };
+  // Whatever the question says, the answer is what was reserved. Only a possible disclosure can be added.
+  const other = {
+    ...execution,
+    batchId: "other",
+    objectiveRef: "other",
+    turnContentDigest: digestBytes(Buffer.from("x")),
+  };
+  assert.deepEqual(await host.turn(other), execution);
+  assert.deepEqual(await host.turn({ ...other, possiblySeen: true }), { ...execution, possiblySeen: true });
+  const later = { ...logicalTurn, logicalTurnSeq: logicalTurn.logicalTurnSeq + 1 };
+  assert.ok(validateLogicalTurn(later));
+  const unrelated = { ...execution, logicalTurn: later };
+  for (const ask of [host.turn, host.policy]) await assert.rejects(ask(unrelated), { code: "attempt_superseded" });
+  const binding = {
+    projectId,
+    fence,
+    assemblyDigest: receipt.assemblyDigest,
+    tokenHash: digestBytes(Buffer.from(token)),
+  };
+  assert.equal(await host.binding(binding), "bound");
+  assert.equal(await host.binding({ ...binding, tokenHash: objective }), "unbound");
+
+  const raised = () =>
+    asOwner("select count(*)::int as n from public.context_label_events where project_id=$1", [projectId]);
+  const before = await raised();
+  const first = await host.policy(execution);
+  assert.equal(first.branch, `factory/${itemId}`);
+  assert.ok(first.protectedPaths.includes(".github/**") && !first.protectedPaths.includes("secret/**"));
+  await recordSettingsLayer(
+    context,
+    { workflowId: "protect", effectSeq: 0 },
+    {
+      layer: "project",
+      subjectId: projectId,
+      values: { "policy.protected_paths": ["secret/**"] },
+      expectedRevision: 0,
+      effectiveFrom: now,
+    },
+  );
+  assert.ok((await host.policy(execution)).protectedPaths.includes("secret/**"));
+  assert.deepEqual(await host.staged(execution), []);
+  assert.deepEqual(await raised(), before);
+
+  const origin = { batchId: "batch", turnContentDigest: objective };
+  assert.deepEqual(await host.original({ ...lost, fence }), origin);
+  const next = await run.replace();
+  await assert.rejects(host.original({ ...lost, fence }), { code: "attempt_superseded" });
+  assert.equal(await host.binding(binding), "attempt_superseded");
+  await assert.rejects(host.policy(execution), { code: "attempt_superseded" });
+  await assert.rejects(host.turn(execution), { code: "attempt_superseded" });
+  await assert.rejects(host.staged(execution), { code: "attempt_superseded" });
+  // The next attempt looks for the journal of the one before it, and later for its own.
+  assert.deepEqual(await host.original({ ...lost, fence: next }), origin);
+  await run.resume(next);
+  const adoption = { variant: "adopt_native_resume", turn: logicalTurn, priorFence: fence } as const;
+  const { assignmentId } = run;
+  await reserveTurn(context, { projectId, assignmentId, fence: next, requestId: "adopt", adoption }, testRunRules);
+  assert.deepEqual(await host.original({ ...lost, originalAttemptId: next.attemptId, fence: next }), origin);
+  await assert.rejects(
+    host.original({ ...lost, originalAttemptId: aFence({ attemptId: "never" }).attemptId, fence: next }),
+    {
+      code: "attempt_superseded",
+    },
+  );
+
+  // A stopping item may still push, so what its runs left has to stay.
+  const asked = { projectId, runIds: [fence.runId, aFence({ runId: "unknown" }).runId] };
+  const setStatus = (status: string) =>
+    asOwner("update public.items_projection set status=$2 where item_id=$1", [itemId, status]);
+  for (const [status, runs] of [
+    ["running", []],
+    ["stopping", []],
+    ["failed", [fence.runId]],
+    ["closed", [fence.runId]],
+  ] as const) {
+    await setStatus(status);
+    assert.deepEqual(await host.ended(asked), runs, status);
+  }
+
+  // The service may open both projects, and the runner of one still can't ask about the other.
+  const wrong = hostStore({ db, principal: actor, projectId: (await openProject(t)).projectId });
+  await assert.rejects(wrong.binding(binding), { code: "scope_mismatch" });
+  await assert.rejects(wrong.ended(asked), { code: "scope_mismatch" });
+});

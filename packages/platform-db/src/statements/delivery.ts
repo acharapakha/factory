@@ -22,6 +22,21 @@ export const receiptByKey = declare<[string], CommandReceipt>(
   "select receipt from public.command_receipts where command_key=$1",
   decodeReceipt,
 );
+export interface DeliveredCommand {
+  readonly receipt: CommandReceipt;
+  /** Whose workflow gets the command. */
+  readonly target: string;
+  readonly payload: unknown;
+}
+export const deliveredCommand = declare<[string], DeliveredCommand>(
+  "callback",
+  `select c.receipt,o.target_ref,o.payload from public.command_receipts c
+ join public.outbox o on o.receipt_key=c.command_key and o.kind=1 where c.command_key=$1`,
+  ({ receipt, target_ref: target, payload }) => {
+    if (typeof target !== "string") throw new Error("Invalid outbox row");
+    return { receipt: decodeReceipt({ receipt }), target, payload };
+  },
+);
 type Delivery = [
   string,
   number,

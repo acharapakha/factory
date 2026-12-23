@@ -63,8 +63,15 @@ const errorMessages: Record<StepUpSetupErrorCode, string> = {
   invalid_code: "Invalid approval code. Nothing was changed.",
   cancelled: "Approval code setup cancelled. Nothing was changed.",
   not_enrolled: "Approval code is not set up.",
-  invalid_command: "Invalid step-up command. Use: stepup enroll",
+  invalid_command:
+    'Invalid step-up command. Use: FACTORY_SECRETS_ROOT="$HOME/.factory/secrets" node apps/api/src/main.ts stepup enroll',
 };
+
+const REPLACES = `Your approval code is already set up. Going on replaces it:
+- the Factory entry in your authenticator stops working, and you add a new one
+- all your recovery codes stop working, and you get new ones
+To keep what you have, press Ctrl-C now. Nothing changes until you have entered a code from the new entry.
+`;
 
 export function stepUpError(error: StepUpSetupError): string {
   return errorMessages[error.code];
@@ -186,6 +193,11 @@ export async function loadStepUpCredentials(root?: string): Promise<StepUpCreden
   return credentials;
 }
 
+/** The owner's approval code as it is stored now, or null while none is set up. */
+export async function readApprovalCode(env: NodeJS.ProcessEnv): Promise<StepUpCredentials | null> {
+  return (await readStepUpCredentials(openSecretsStore(env.FACTORY_SECRETS_ROOT))) ?? null;
+}
+
 export function createProcessTerminal(
   input: HiddenInputStream = process.stdin,
   output: OutputStream = process.stdout,
@@ -298,6 +310,7 @@ export async function enrollStepUp(options: EnrollStepUpOptions = {}): Promise<v
 
   const existing = await readStepUpCredentials(store);
   if (existing !== undefined) {
+    terminal.write(REPLACES);
     const currentCode = await terminal.readHidden("Enter current approval or recovery code: ");
     const currentAt = now();
     if (!isValidTime(currentAt)) throw new StepUpSetupError("clock");

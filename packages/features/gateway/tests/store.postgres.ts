@@ -17,7 +17,12 @@ import { gatewayStore, serveGateway } from "../src/api/index.ts";
 /** The real tool server over the real database. Every answer it gives is kept, to look for a leaked token. */
 async function serve(t: TestContext, { db, actor }: Pick<LiveProject, "db" | "actor">) {
   const store = gatewayStore({ db, principal: actor, servingBuild: "test" });
-  const server = await serveGateway({ ...store, catalogue: toolCatalogue, scanner: { scan: async () => ok([]) } });
+  const server = await serveGateway({
+    ...store,
+    catalogue: toolCatalogue,
+    scanner: { scan: async () => ok([]) },
+    protectedValues: [],
+  });
   t.after(() => server.close());
   const seen: string[] = [];
   /** The status and code of a refusal before any tool runs. */

@@ -5,6 +5,7 @@ purpose: Start the HTTP service and bind operations to feature handlers.
 imports:
   - connector-client-auth-file
   - connector-github
+  - connector-linear-agent
   - connector-runtime-claude
   - connector-secrets-file
   - connector-stepup-local
@@ -58,9 +59,16 @@ Set `FACTORY_MCP_PORT` to serve the factory tools of running agents at `http://1
 - `PGHOST`, `PGPORT` and `PGDATABASE` name the migrated database.
 - `FACTORY_SECRETS_ROOT` holds `postgres/factory_app`.
 - `FACTORY_SCANNER` is the absolute path of the pinned scanner binary.
+- `runner/key` in `FACTORY_SECRETS_ROOT` and the address in `FACTORY_ACCOUNT_FILE` (mode 0600) can be read. No tool call may contain one of them.
 - `FACTORY_INSTANCE_ID` names the instance. The service identity `gateway` of that instance needs a grant on each project.
 
 While the database is down every tool call is refused. The service connects again by itself.
+
+### Answers for the runner
+
+The runner has no database. Set `FACTORY_RUNNER_PORT` to answer its questions about live runs at `http://127.0.0.1:<port>`. Without it there is no such address. It needs `FACTORY_INSTANCE_ID`, the `PG` settings and `postgres/factory_app` as above, and `runner/key` in `FACTORY_SECRETS_ROOT`. The runner sends that key with every question. Use a new one at each start.
+
+The address reads and never writes: is a token bound to the live attempt, what was a lost attempt told to run, what must a push respect, and which messages has a turn staged. While the database is down there is no answer, and the runner then doesn't go on.
 
 ### Local device logins
 
@@ -82,7 +90,7 @@ If a command crashes, first confirm that no login command is running. Then remov
 
 ### Approvals
 
-`approvalBindings({ repositories, owner, credentials, servingBuild })` binds `GetApproval`, `GetInbox`, `IssueApprovalChallenge`, `GetApprovalChallenge` and `SubmitApprovalDecision`. `owner` is the person who set up the authenticator. The terminal's `approve` and `reject` also need `GetCommand` from `commandBindings`. The service doesn't start them yet: the terminal reports the operations as unavailable. `packages/platform-db/tests/postgres.sh` proves them on PostgreSQL, also from the terminal program, with a secret made for the test.
+`approvalBindings({ repositories, owner, credentials, servingBuild })` binds `GetApproval`, `GetInbox`, `IssueApprovalChallenge`, `GetApprovalChallenge` and `SubmitApprovalDecision`. `owner` is the person who set up the authenticator. The terminal's `approve` and `reject` also need `GetCommand` from `commandBindings`. The service binds them once the installation has a login. `packages/platform-db/tests/postgres.sh` proves them on PostgreSQL, also from the terminal program, with a secret made for the test.
 
 ## State
 
@@ -108,20 +116,28 @@ The owner sets up a project from a file:
 node apps/api/src/main.ts project setup project.yaml
 ```
 
-| Variable                                                                  | Meaning                                                                                                            |
-| ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `FACTORY_TOKEN`, `FACTORY_LOGIN_ROOT`                                     | The owner's own login. A delegated login is refused. The first login that sets up a project owns the installation. |
-| `FACTORY_SECRETS_ROOT`                                                    | Holds `postgres/factory_migrator` and `postgres/factory_app`.                                                      |
-| `PGHOST`, `PGPORT` (`5432`), `PGDATABASE`                                 | The migrated database.                                                                                             |
-| `TEMPORAL_ADDRESS` (`127.0.0.1:7233`)                                     | Where the project's namespace is registered.                                                                       |
-| `FACTORY_DATA_ROOT`                                                       | Absolute folder with mode 0700 for artifacts and repository copies.                                                |
-| `FACTORY_INSTANCE_ID`                                                     | Names the instance. Its `worker` and `gateway` get access to the project.                                          |
-| `FACTORY_HOST_ID`                                                         | The same as the runner's. The project gets one run slot on this machine.                                           |
-| `FACTORY_WORKFLOW_BUILD`                                                  | The same as the worker's. The release names this build.                                                            |
-| `FACTORY_CLAUDE_PROGRAM`, `FACTORY_CLAUDE_MODEL`, `FACTORY_CLAUDE_EFFORT` | The installed program and the one model profile. The program is asked for its version only.                        |
-| `FACTORY_SANDBOX_IMAGE`                                                   | `<name>@sha256:<digest>`.                                                                                          |
-| `FACTORY_DECISION_ENDPOINT`, `FACTORY_DECISION_MODEL`                     | Optional. Nothing uses them yet.                                                                                   |
+| Variable                                  | Meaning                                                                                                            |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `FACTORY_TOKEN`, `FACTORY_LOGIN_ROOT`     | The owner's own login. A delegated login is refused. The first login that sets up a project owns the installation. |
+| `FACTORY_SECRETS_ROOT`                    | Holds `postgres/factory_migrator` and `postgres/factory_app`.                                                      |
+| `PGHOST`, `PGPORT` (`5432`), `PGDATABASE` | The migrated database.                                                                                             |
+| `TEMPORAL_ADDRESS` (`127.0.0.1:7233`)     | Where the project's namespace is registered.                                                                       |
+| `FACTORY_DATA_ROOT`                       | Absolute folder with mode 0700 for artifacts and repository copies.                                                |
+| `FACTORY_INSTANCE_ID`                     | Names the instance. Its `worker` and `gateway` get access to the project.                                          |
+| `FACTORY_HOST_ID`                         | The same as the runner's. The project gets one run slot on this machine.                                           |
+| `FACTORY_WORKFLOW_BUILD`                  | The same as the worker's. The release names this build.                                                            |
+| `FACTORY_CLAUDE_PROGRAM`                  | The installed program. It is asked for its version only.                                                           |
+| `FACTORY_SANDBOX_IMAGE`                   | `<name>@sha256:<digest>`.                                                                                          |
+| `FACTORY_LINEAR_PLUGIN`                   | The folder of the Claude plugin with Linear. Needed when the file names a `work-source` connector.                 |
 
 In the file, a GitHub repository has the `codeHostInstanceId` `github:gh:<hostname>:<account>` and the `externalRepoId` `<owner>:<name>`. The installed `gh` supplies the login, and only the remote Git calls receive it.
+
+A `work-source` connector has the `connectorInstanceId` `linear:agent:<organization ID>:<organization name>`. Before a project opens, its login is asked for the organization and every team. An active project isn't asked again.
+
+`project check <file>` says whether the file is well formed. It needs no login, no database and no network.
+
+While tickets are open, a project keeps the release they started with, also when Claude, the image or the factory changed. The command then succeeds, writes nothing and says what is different, what still works and how to go back.
+
+A changed file is taken as long as no ticket was ever started. Afterwards it is refused, with the way to a new project.
 
 A failed step is named, and the same command repeats it. A second run changes nothing. The output holds fixed text, setting names, line numbers and the project ID. The command loads its parts only when it runs, so the service itself never holds the operator's functions or a Temporal client.

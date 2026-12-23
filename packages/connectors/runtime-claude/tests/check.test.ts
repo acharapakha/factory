@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { checkRules, checkSessionProbeResult, type SessionProbeResult } from "@acharapakha/factory-contracts";
 import { RuntimeFault } from "@acharapakha/factory-ports/worker-runtime";
-import { alive, type Installed, install, TOOLS, until } from "./fake.ts";
+import { alive, type Control, type Installed, install, TOOLS, until } from "./fake.ts";
 
 let fake: Installed;
 beforeEach(() => {
@@ -157,6 +157,23 @@ describe("what is not proven closed is no pass", () => {
     assert.equal(result.evidence, undefined);
     assertClean();
   });
+});
+
+// Why: the owner can only act on a cause that is told. The first two are recordings of the real program.
+const causes: readonly (readonly [cause: string, control: Partial<Control>])[] = [
+  ["login_missing", { scenario: "logged-out" }],
+  ["provider_limit", { scenario: "limit" }],
+  ["login_refused", { scenario: "result_override", result: { is_error: true, api_error_status: 401 } }],
+  ["provider_unavailable", { scenario: "result_override", result: { is_error: true, api_error_status: 529 } }],
+  ["host_tool_answered", { scenario: "host_tool", text: "contents" }],
+];
+describe("a check that ends in a turn with the installed login names the cause", () => {
+  for (const [cause, control] of causes)
+    test(cause, async () => {
+      fake.set({ ...control, leaks: ["liveScenario"] });
+      await assert.rejects(fake.probe(), refusal(cause));
+      assertClean();
+    });
 });
 
 describe("a pass holds for one program and one set of settings", () => {

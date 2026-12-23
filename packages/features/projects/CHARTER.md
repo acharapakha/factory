@@ -25,7 +25,7 @@ The caller supplies host and pack defaults and verifies owner proof before apply
 
 ## Interface
 
-`parseProjectFile(text, defaults)` accepts one YAML mapping with projectId, provider (claude), profileId, workType, allowedTeamIds, configuration (ProjectConfiguration with at least one repository) and optional settings (project patch). The project ID is a UUID in lower case. The configuration ID binds the resolved settings. Success includes ownerProof requirements with source lines. Failure gives a code and line without echoing file values.
+`parseProjectFile(text, defaults)` accepts one YAML mapping with projectId, provider (claude), profileId, model, effort, workType, allowedTeamIds, configuration (ProjectConfiguration with at least one repository) and optional settings (project patch). The project ID is a UUID in lower case. The configuration ID binds the resolved settings. Success includes ownerProof requirements with source lines. Failure gives a code and line without echoing file values.
 
 `setUpProject(input, host)` sets up a project from a parsed file: identities and grants, Temporal namespace, folders, repository copies, settings snapshot, runtime release, one run slot on this host, then `active`. The order and the names of the steps follow the project lifecycle in the settings domain. A failed step throws `SetupStepFailed` with its name and leaves the project in `provisioning_failed`. The same call repeats it. A repeated call with the same input writes nothing. A failure while the project is active changes nothing about its state. The release, the slot and the settings are checked before the first of them is written, so an active project keeps all its rows when one of them is refused. A setup that loses its lock stops before the next step.
 
@@ -35,13 +35,14 @@ The caller supplies host and pack defaults and verifies owner proof before apply
 - A work type with a validator is refused, because no session can be assembled for one yet.
 - Every skill, and every tool outside `SERVED_TOOLS`, that the packs or the settings name goes on the project's hard-deny list.
 - An entry of `policy.hard_deny` or `policy.protected_paths` that is stored stays, even if a retry's file no longer names it. A tool that is served later stays denied to projects set up before.
-- A revoked release is refused. Open items keep their release, so another one is refused while they are open.
+- A revoked release is refused. Open items keep their release: `setUpProject` then writes nothing and answers with the changes of the parts that differ. It answers `undefined` when the project has what is installed.
+- `host.checkTracker()` is asked in the step `ticket_tracker`, only while the project isn't active yet, because it can cost a call of the model.
 - `serviceIdentities(instanceId)` names the worker and the `gateway`, the server of the run's tools. Each gets member access to the project, the lowest right that opens one. They get it in the last step, so a setup that fails adds no access. A repeated setup adds a missing grant. Another instance ID adds that instance's services and closes none.
 - The model belongs to the owner's settings, which all projects share. Setup adds the profile there and keeps a copy with the project, because services can't open the owner's settings. That copy holds every profile of the owner, also one that another project added. The first version runs one project.
 - A stored machine layer is part of the snapshot made here. Services get no copy of it, so later snapshots on that machine fail. Nothing writes a machine layer yet.
 - `repositoryPath(dataRoot, projectId, repoId)` names the bare copy of a repository.
 - Owner settings that change after setup don't reach the project in the first version: its services read the copy made by the last setup that finished.
-- A changed file for an active project is refused before anything is written, so a project never looks active with settings it doesn't have. Archiving or deleting a project is not supported.
+- A changed file takes an active project back into provisioning, so it never looks active with settings it doesn't have. Once a ticket was started it is refused before anything is written. Archiving or deleting a project is not supported.
 
 ## State
 

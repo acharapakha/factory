@@ -27,7 +27,7 @@ const CONTROL = /[^\P{Cc}\n\t]|\p{Cf}/u;
 test("the executable prints help and exits 0", () => {
   const run = spawn(join(APP, "src/main.ts"), ["--help"]);
   assert.equal(run.status, 0);
-  assert.match(run.stdout, /^Usage: factory \[--project <id>\] <command> \[--json\]/);
+  assert.match(run.stdout, /^Usage: node apps\/cli\/src\/main\.ts \[--project <id>\] <command> \[--json\]/);
   assert.equal(run.stderr, "");
 });
 
@@ -39,7 +39,7 @@ test("help lists each added verb", () => {
   assert.match(run.stdout, /^ {2}wait +Synthetic wait\.$/m);
   assert.equal(
     factory(["say", "--help"]).stdout,
-    "Usage: factory [--project <id>] say [--loud] [--json]\nSynthetic say.\n",
+    "Usage: node apps/cli/src/main.ts [--project <id>] say [--loud] [--json]\nSynthetic say.\n",
   );
 });
 

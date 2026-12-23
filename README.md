@@ -59,6 +59,10 @@ The defaults need no setup. Once it is up: Temporal UI at <http://localhost:8080
 
 **Secrets:** `deploy/local/.runtime/` holds only the generated NATS provisioning credentials. The file-based secret store needs a root of its own outside the checkout, owned by the service's user with mode `0700` ([its charter](packages/connectors/secrets-file/CHARTER.md)).
 
+## Start the factory
+
+`pnpm factory:up` starts everything on this machine and stops it on Ctrl-C. It first says everything that is missing. [The page for the first start](deploy/local/README.md) has the four steps, what each prints and what to do for each message.
+
 Skills and the tools they call live in [acharapakha/skills](https://github.com/acharapakha/skills).
 
 ## Contributing

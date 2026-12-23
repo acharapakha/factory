@@ -41,7 +41,9 @@ a given item and traversal. It answers false on a miss and throws when storage f
 - `gate.assess.v1` commits the assessment before returning a failure or a single gate
   scope for owner review. The stored findings name unresolved inputs.
 - `gate.recordAccepted.v1` binds a verified merge to its decision and carries forward
-  labels from the approved change and accepted first parent.
+  labels from the approved change and accepted first parent. An approval that a cancel
+  voided still counts for the complete operation it was used for: the merge was sent before
+  the cancel. Any other voided approval is refused.
 
 ## State
 

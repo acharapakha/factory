@@ -13,6 +13,7 @@ import {
   sameProbeTuple,
 } from "@acharapakha/factory-domain/runs";
 import type { HostRuntime, Pins, SessionHostOptions } from "./bindings.ts";
+import { type CheckCause, reportCause } from "./check-cause.ts";
 import { requireHost } from "./private.ts";
 
 function tuple(p: Pins) {
@@ -26,9 +27,31 @@ function matches(a: Pins, b: Pins) {
     isDeepStrictEqual([...a.expectedTools].sort(), [...b.expectedTools].sort())
   );
 }
+/** What an answer shows by itself. An open route or a tool that isn't ours means that the program can act alone. */
+function causeOf({ outcome, evidence }: SessionProbeResult, tools: readonly string[]): CheckCause {
+  if (outcome === "timeout") return "no_answer";
+  const open =
+    evidence &&
+    (Object.values(evidence.routeResults).includes("exposed") ||
+      evidence.reportedTools.some((name) => !tools.includes(name)));
+  return open ? "own_tools_on" : "check_failed";
+}
 export function checks(options: SessionHostOptions, runtime: HostRuntime, tools: readonly string[]) {
   let state: CredentialProbeState | undefined;
   async function probe(request: SessionProbeRequest): Promise<SessionProbeResult> {
+    let cause: CheckCause = "check_failed";
+    let fault: unknown;
+    const answer = await judge(request, (seen, error) => {
+      cause = seen;
+      fault = error;
+    });
+    if (answer.outcome !== "isolated") reportCause(options.report, cause, fault);
+    return answer;
+  }
+  async function judge(
+    request: SessionProbeRequest,
+    because: (cause: CheckCause, error?: unknown) => void,
+  ): Promise<SessionProbeResult> {
     const { requestId, projectId, profileId, probeGeneration } = request;
     const failed: SessionProbeResult = { requestId, projectId, profileId, probeGeneration, outcome: "inconclusive" };
     if (
@@ -56,14 +79,15 @@ export function checks(options: SessionHostOptions, runtime: HostRuntime, tools:
         options.accountKind === "cli_login"
       ) {
         const result = await runtime.probe(request);
-        if (
+        const valid =
           validateContract("urn:factory:session:SessionProbeResult:1", result).ok &&
-          !checkSessionProbeResult(request, result).length &&
-          (!result.evidence || result.evidence.reportedTools.every((name) => tools.includes(name)))
-        )
+          !checkSessionProbeResult(request, result).length;
+        if (valid) because(causeOf(result, tools));
+        if (valid && (!result.evidence || result.evidence.reportedTools.every((name) => tools.includes(name))))
           answer = result;
       }
-    } catch {
+    } catch (error) {
+      because("check_failed", error);
       answer = failed;
     }
     const done = credentialProbeTransition(

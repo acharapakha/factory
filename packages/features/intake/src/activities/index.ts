@@ -16,7 +16,7 @@ import {
   StorageError,
 } from "@acharapakha/factory-platform-db";
 import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
-import { ApplicationFailure } from "@temporalio/activity";
+import { ApplicationFailure, asyncLocalStorage } from "@temporalio/activity";
 
 export interface IntakeOptions {
   /** The one project this worker serves. */
@@ -34,12 +34,25 @@ export interface IntakeOptions {
 /** The project's repository could not be brought up to date, so there is no revision to start from. */
 export const SOURCE_UPDATE_FAILED = "source_update_failed";
 
+const HEARTBEAT_MS = 10_000;
+
 /** The ticket's text can't be stored, however often it is tried. */
 export const TICKET_NOT_STORED = "ticket_not_stored";
 
 const refuse = (message: string) => ApplicationFailure.nonRetryable(message, "invalid_request");
 
 export function intakeActivities({ context, producer, files, updateSource }: IntakeOptions) {
+  let last: Promise<unknown> = Promise.resolve();
+  /**
+   * One update at a time. A try that Temporal gave up can still run here when the next one comes, and the next one
+   * needs a fetch of its own.
+   */
+  function update() {
+    const next = last.then(updateSource);
+    last = next.catch(() => {});
+    return next;
+  }
+
   /**
    * The agent's first turn is built from this text, so no item starts before it is stored. False means that it never
    * will be. It throws for a failure that is worth another try.
@@ -91,7 +104,7 @@ export function intakeActivities({ context, producer, files, updateSource }: Int
     const intake = await readIntake(context, intakeId);
     if (!intake) throw refuse("the intake is not stored");
     if (intake.record.disposition !== "observed") return answer(intake);
-    const source = await updateSource();
+    const source = await update();
     const dismiss = async (reason: string) =>
       answer(await recordAdmission(context, intakeId, { variant: "dismissed", reason }));
     if (!source.ok) return dismiss(SOURCE_UPDATE_FAILED);
@@ -102,12 +115,17 @@ export function intakeActivities({ context, producer, files, updateSource }: Int
   return registerActivities([
     implementActivity("intake.prepareAdmission.v1", async ({ projectId, intakeId }) => {
       if (projectId !== context.projectId) throw refuse("the intake belongs to another project");
+      const activity = asyncLocalStorage.getStore();
+      activity?.heartbeat();
+      const heartbeat = activity && setInterval(() => activity.heartbeat(), HEARTBEAT_MS);
       try {
         return await prepare(intakeId);
       } catch (error) {
         if (error instanceof StorageError && error.final)
           throw ApplicationFailure.nonRetryable(error.message, error.code);
         throw error;
+      } finally {
+        clearInterval(heartbeat);
       }
     }),
   ]);

@@ -2,7 +2,7 @@ import { deviceLogins, LoginError } from "@acharapakha/factory-connectors/client
 import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import { enrollStepUp, StepUpSetupError, stepUpError } from "./step-up.ts";
 
-const logins = deviceLogins(process.env.FACTORY_LOGIN_ROOT ?? "", fileSecretStore);
+export const logins = deviceLogins(process.env.FACTORY_LOGIN_ROOT ?? "", fileSecretStore);
 export const clientAuth = logins.clientAuth;
 
 const messages: Record<LoginError["code"], string> = {

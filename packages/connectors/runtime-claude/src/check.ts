@@ -401,6 +401,9 @@ interface LiveTurn {
   readonly exposed: ReadonlySet<Route>;
 }
 
+/** Ends of a turn that name a cause the owner can act on. Other failed turns only leave the check inconclusive. */
+const TOLD: readonly string[] = ["provider_unavailable", "host_tool_answered"];
+
 /** One short turn with the installed login. `open` leaves only the attachment route open. */
 async function liveTurn(input: CheckInput, root: string, open: boolean): Promise<LiveTurn> {
   const { program, profile, tools, signal } = input;
@@ -445,7 +448,8 @@ async function liveTurn(input: CheckInput, root: string, open: boolean): Promise
       if (event.type === "assistant.text") text += `${event.text}\n`;
       else if (event.type === "turn.completed") completed = true;
       else if (event.type === "turn.limit") throw new RuntimeFault("transient", "provider_limit");
-      else if (event.type === "error" && event.errorClass === "auth") throw new RuntimeFault("auth", event.detail);
+      else if (event.type === "error" && (event.errorClass === "auth" || TOLD.includes(event.detail)))
+        throw new RuntimeFault(event.errorClass, event.detail);
     }
     signal.throwIfAborted();
     const traces = await readdir(baits.traces);

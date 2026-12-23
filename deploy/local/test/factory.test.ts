@@ -1,0 +1,532 @@
+// The factory's start and stop, with small programs in place of the real ones and private folders in a temporary home.
+import assert from "node:assert/strict";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type TestContext, test } from "node:test";
+import { accountProblem, type Machine, places, plan, prepare, readProject, readStack, stackState } from "../factory.ts";
+import { type Program, type Supervision, supervise } from "../supervisor.ts";
+
+const repository = realpathSync(join(import.meta.dirname, "../../.."));
+const PROJECT = "11111111-aaaa-4111-8111-111111111111";
+const machine: Machine = {
+  project: { file: "/project.yaml", projectId: PROJECT, profileId: "main", model: "a-model", effort: "high" },
+  build: "build-1",
+  linearPlugin: "/plugin",
+  dockerSocket: "/d",
+  image: `sandbox-base@sha256:${"a".repeat(64)}`,
+  scanner: "/scanner",
+  claudeProgram: "/claude",
+};
+
+function home(t: TestContext): string {
+  const path = realpathSync(mkdtempSync(join(tmpdir(), "factory-home-")));
+  t.after(() => rmSync(path, { recursive: true, force: true }));
+  return path;
+}
+function factory(command: string, HOME: string, PATH = process.env.PATH ?? "", more: Record<string, string> = {}) {
+  const { status, stdout, stderr } = spawnSync(process.execPath, ["deploy/local/factory.ts", command], {
+    cwd: repository,
+    env: { HOME, PATH, ...more },
+    encoding: "utf8",
+  });
+  return { status, stdout, stderr };
+}
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** A program that says it is ready and notes in `log` when it was told to stop. */
+const lasting = (name: string, log: string, more = ""): Program => ({
+  name,
+  cwd: tmpdir(),
+  env: {},
+  ready: /^ready$/,
+  command: [
+    process.execPath,
+    "-e",
+    `const say = (text) => require("node:fs").appendFileSync(${JSON.stringify(log)}, text + "\\n");
+     process.on("SIGTERM", () => { say("stop ${name}"); process.exit(0); });
+     setInterval(() => {}, 1000); say("start ${name}"); ${more}; console.log("ready");`,
+  ],
+});
+const step = (name: string, code: string, undo?: string): Program => ({
+  name,
+  cwd: tmpdir(),
+  env: {},
+  command: [process.execPath, "-e", code],
+  ...(undo === undefined ? {} : { undo: [process.execPath, "-e", undo] }),
+});
+
+/** Runs the programs and gives what was reported, what they noted and every process ID they had. */
+async function run(t: TestContext, programs: (log: string) => Program[], more: Partial<Supervision> = {}) {
+  const log = join(home(t), "log");
+  const reported: string[] = [];
+  const pids = new Set<number>();
+  const stop = new AbortController();
+  const result = await supervise({
+    programs: programs(log),
+    signal: stop.signal,
+    report: (line) => reported.push(line),
+    running: (all) => {
+      for (const { pid } of all) pids.add(pid);
+    },
+    onReady: () => stop.abort(),
+    ...more,
+  }).then(
+    () => "stopped",
+    (error: Error) => error.message,
+  );
+  assert.deepEqual([...pids].filter(alive), [], "a program is still running");
+  return { result, reported, noted: existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [] };
+}
+
+// Why: the worker needs the migrated database, and a stop in the wrong order takes the database from under it.
+test("programs start one after another and stop in the opposite order, with the steps taken back last", async (t) => {
+  const append = (log: string, text: string) =>
+    `require("node:fs").appendFileSync(${JSON.stringify(log)}, "${text}\\n")`;
+  const { result, noted } = await run(t, (log) => [
+    step("stack", append(log, "stack up"), append(log, "stack down")),
+    lasting("api", log),
+    lasting("worker", log),
+  ]);
+  assert.equal(result, "stopped");
+  assert.deepEqual(noted, ["stack up", "start api", "start worker", "stop worker", "stop api", "stack down"]);
+});
+
+// Why: without the worker the owner can still see and cancel tickets. Ending everything would take that away, too.
+test("a program that has nothing to serve sits out, and only one that may do so", async (t) => {
+  let without: string | undefined;
+  const programs = (maySitOut: boolean) => (log: string) => [
+    lasting("api", log),
+    { ...lasting("worker", log, "process.exit(75)"), maySitOut },
+    lasting("runner", log),
+  ];
+  const stop = new AbortController();
+  const onReady = (name?: string) => {
+    without = name;
+    stop.abort();
+  };
+  const { result, noted } = await run(t, programs(true), { onReady, signal: stop.signal });
+  assert.deepEqual([result, without], ["stopped", "worker"]);
+  assert.deepEqual(noted, ["start api", "start worker", "stop api"]);
+  assert.equal((await run(t, programs(false))).result, "worker ended with exit code 75");
+});
+
+// Why: a program that is gone while its child holds the output open would count as running for as long as that child lives.
+test("a program that ends is noticed although something it started keeps its output open", {
+  timeout: 20_000,
+}, async (t) => {
+  const pidFile = join(home(t), "pids");
+  // One child in the program's group, and one that left it, which nobody but its parent could find again.
+  const leaves = `const { spawn } = require("node:child_process");
+    const pids = [false, true].map((detached) => {
+      const child = spawn("sleep", ["60"], { stdio: "inherit", detached });
+      child.unref();
+      return child.pid;
+    });
+    require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, pids.join(" "));
+    process.exit(3);`;
+  const { result } = await run(t, () => [step("migration", leaves)]);
+  const [inGroup, outside] = readFileSync(pidFile, "utf8").split(" ").map(Number);
+  assert.ok(inGroup && outside);
+  t.after(() => process.kill(outside, "SIGKILL"));
+  assert.match(result, /^migration ended with exit code 3/);
+  assert.equal(alive(inGroup), false);
+});
+
+// Why: a factory of which one part is gone looks alive and does nothing, so it must stop and say which part it was.
+test("a program that fails or ends by itself stops the others and is named", async (t) => {
+  const broken = await run(t, (log) => [lasting("api", log), step("migration", "process.exit(3)")]);
+  assert.equal(broken.result, "migration ended with exit code 3");
+  assert.deepEqual(broken.noted, ["start api", "stop api"]);
+
+  const lost = await run(
+    t,
+    (log) => [
+      lasting("api", log),
+      lasting("worker", log, "setImmediate(() => { console.error('lost'); process.exit(4); })"),
+    ],
+    { onReady: () => {} },
+  );
+  assert.equal(lost.result, "worker ended with exit code 4: lost");
+  assert.deepEqual(lost.noted, ["start api", "start worker", "stop api"]);
+
+  const absent = await run(t, () => [{ ...step("proxy", ""), command: [join(tmpdir(), "no-such-program")] }]);
+  assert.match(absent.result, /^proxy could not start: /);
+  const slow = await run(t, (log) => [{ ...lasting("api", log), ready: /^never$/, withinMs: 300 }]);
+  assert.equal(slow.result, "api was not ready in 0.3 s");
+});
+
+// Why: after a crash in the middle of a start, only this record says what was left running.
+test("a program is recorded before it is ready", async (t) => {
+  const recorded: string[][] = [];
+  const { result } = await run(t, (log) => [{ ...lasting("api", log), ready: /^never$/, withinMs: 300 }], {
+    running: (all) => {
+      recorded.push(all.map(({ name }) => name));
+    },
+  });
+  assert.equal(result, "api was not ready in 0.3 s");
+  assert.deepEqual(recorded, [["api"]]);
+});
+
+// Why: without its record nobody finds a started program again, so it may not outlive the start that failed to write it.
+test("a program whose ID can't be recorded is stopped with the others", async (t) => {
+  const pids: number[] = [];
+  const { result, noted } = await run(t, (log) => [lasting("api", log), lasting("worker", log)], {
+    running: (all) => {
+      pids.push(...all.map(({ pid }) => pid));
+      if (all.length > 1) throw new Error("the disk is full");
+    },
+  });
+  assert.equal(result, "the disk is full");
+  assert.ok(noted.includes("stop api"));
+  assert.equal(pids.length, 3);
+  assert.deepEqual(pids.filter(alive), []);
+});
+
+// Why: a program that ignores the request to stop would otherwise stay for ever with its port and its connections.
+test("a program that does not stop is killed, with what it started", async (t) => {
+  const { result, reported } = await run(
+    t,
+    () => [
+      {
+        ...step("runner", ""),
+        ready: /^ready$/,
+        command: ["/bin/sh", "-c", "trap '' TERM; (trap '' TERM; sleep 60) & echo child $!; echo ready; wait"],
+        env: { PATH: "/bin:/usr/bin" },
+      },
+    ],
+    { stopWithinMs: 200 },
+  );
+  assert.equal(result, "stopped");
+  assert.ok(reported.includes("runner did not stop in 0.2 s and is killed"));
+  const child = Number(/child (\d+)/.exec(reported.join("\n"))?.[1]);
+  assert.ok(child > 0);
+  // The killed child is gone once its new parent has collected it.
+  for (let tries = 0; alive(child) && tries < 1000; tries += 1) await new Promise((next) => setImmediate(next));
+  assert.equal(alive(child), false);
+});
+
+const config = execFileSync("docker", ["compose", "-f", "deploy/local/compose.yaml", "config", "--format", "json"], {
+  cwd: repository,
+  encoding: "utf8",
+});
+const secretNames = /PASSWORD|SECRET|TOKEN|LOGIN|PG|DOCKER_HOST|COMPOSE/;
+
+// Why: a password that reaches the runner reaches a program that a model steers, and an address other than loopback
+// opens the factory to the network.
+test("the runner gets no secret, every address is loopback and no port is used twice", () => {
+  const caller = {
+    HOME: "/home/x",
+    PATH: "/bin",
+    GITHUB_TOKEN: "canary",
+    DOCKER_HOST: "unix:///d",
+    NODE_OPTIONS: "canary",
+    FACTORY_CLAUDE_PROGRAM: "canary",
+    FACTORY_TEST_STAND_INS: "canary",
+  };
+  const stack = readStack(config);
+  const programs = plan(places("/home/x/.factory"), stack, machine, caller, { stackRuns: false, token: "the-login" });
+  assert.deepEqual(
+    programs.map(({ name }) => name),
+    ["local stack", "database migration", "project setup", "API", "proxy", "worker", "runner"],
+  );
+  // The stack itself is started as by hand, with the caller's variables. No other program gets one of them.
+  for (const { name, env, command } of programs.slice(1)) {
+    const values = JSON.stringify([env, command]);
+    assert.ok(!values.includes("canary"), name);
+    for (const password of Object.values(stack.passwords)) assert.ok(!values.includes(password), name);
+    for (const [, address] of values.matchAll(/\b(\d+\.\d+\.\d+\.\d+)\b/g)) assert.equal(address, "127.0.0.1", name);
+  }
+  assert.ok(!programs.some(({ command }) => command.includes("--publish") || command.includes("-p")));
+  const runner = programs.at(-1)?.env ?? {};
+  assert.deepEqual(
+    Object.keys(runner).filter((name) => secretNames.test(name)),
+    [],
+  );
+  assert.equal(runner.FACTORY_PROJECTS, PROJECT);
+
+  const services: Record<string, { ports?: { published: string }[] }> = JSON.parse(config).services;
+  const used = Object.values(services).flatMap(({ ports = [] }) => ports.map(({ published }) => published));
+  const api = programs.find(({ name }) => name === "API")?.env ?? {};
+  const ports = [api.FACTORY_API_PORT, api.FACTORY_MCP_PORT, api.FACTORY_RUNNER_PORT];
+  assert.equal(new Set([...used, ...ports]).size, new Set(used).size + 3);
+  assert.equal(runner.FACTORY_MCP_URL, `http://127.0.0.1:${api.FACTORY_MCP_PORT}/mcp/v1`);
+  assert.equal(runner.FACTORY_RUNNER_URL, `http://127.0.0.1:${api.FACTORY_RUNNER_PORT}`);
+});
+
+// Why: two factories on one machine with the same names would remove each other's containers.
+test("another first port moves every address and gives the machine and the proxy names of their own", () => {
+  const made = (env: Record<string, string>) =>
+    plan(places("/home/x/.factory"), readStack(config), machine, env, { stackRuns: false, token: "" });
+  const values = (env: Record<string, string>) => {
+    const programs = made(env);
+    const of = (name: string) => programs.find((program) => program.name === name);
+    const [api, runner] = [of("API")?.env ?? {}, of("runner")?.env ?? {}];
+    return [
+      api.FACTORY_API_PORT,
+      api.FACTORY_MCP_PORT,
+      api.FACTORY_RUNNER_PORT,
+      runner.FACTORY_MCP_URL,
+      runner.FACTORY_RUNNER_URL,
+      runner.FACTORY_HOST_ID,
+      of("proxy")?.command.find((word) => word.startsWith("factory-proxy")),
+    ];
+  };
+  const [usual, moved] = [values({}), values({ FACTORY_PORT: "18090" })];
+  assert.deepEqual(moved.slice(0, 3), ["18090", "18091", "18092"]);
+  assert.ok(usual.every((value, index) => value !== undefined && value !== moved[index]));
+  for (const FACTORY_PORT of ["", "80", "65534", "8090x"]) assert.throws(() => made({ FACTORY_PORT }), /FACTORY_PORT/);
+});
+
+// Why: the login decides what is set up in the owner's name, and a worker, a setup and a runner that name the machine,
+// the build or the image differently leave every run waiting.
+test("only the setup gets the owner's login, and the programs agree on what the setup records", () => {
+  const programs = plan(
+    places("/home/x/.factory"),
+    readStack(config),
+    machine,
+    {},
+    { stackRuns: false, token: "secret-login" },
+  );
+  const holders = programs.filter(({ env, command }) => JSON.stringify([env, command]).includes("secret-login"));
+  assert.deepEqual(
+    holders.map(({ name }) => name),
+    ["project setup"],
+  );
+  const env = (name: string) => programs.find((program) => program.name === name)?.env ?? {};
+  for (const name of ["FACTORY_HOST_ID", "FACTORY_SANDBOX_IMAGE", "FACTORY_DATA_ROOT"])
+    assert.equal(new Set(["project setup", "worker", "runner"].map((program) => env(program)[name])).size, 1, name);
+  assert.equal(env("worker").FACTORY_WORKFLOW_BUILD, "build-1");
+  assert.equal(env("project setup").FACTORY_WORKFLOW_BUILD, "build-1");
+  assert.equal(env("runner").FACTORY_CLAUDE_MODEL, "a-model");
+});
+
+// Why: someone else may use a stack that already runs. Even an interrupted start of it would take it down.
+test("a healthy stack is left alone, and an unclear one is not taken for a stopped one", () => {
+  const programs = plan(places("/home/x/.factory"), readStack(config), machine, {}, { stackRuns: true, token: "t" });
+  assert.equal(programs[0]?.name, "database migration");
+
+  const services: Record<string, { healthcheck?: unknown }> = JSON.parse(config).services;
+  const lines = Object.keys(services)
+    .filter((name) => services[name]?.healthcheck)
+    .map((Service) => JSON.stringify({ Service, Health: "healthy" }));
+  assert.equal(stackState(config, lines.join("\n")), "up");
+  assert.equal(stackState(config, ""), "down");
+  assert.equal(stackState(config, lines.slice(1).join("\n")), "unclear");
+  assert.equal(stackState(config, undefined), "unclear");
+});
+
+// Why: a changed setting would replace the password that the database really has, and a planted link would lead a
+// secret to another place.
+test("a stored password is never replaced, and no link leads a new one away", (t) => {
+  const user = home(t);
+  assert.equal(factory("secrets", user).status, 0);
+  const at = places(join(user, ".factory"));
+  const stored = join(at.secrets, "postgres/factory_app");
+  prepare(at, { passwords: { factory_app: "first" } });
+  prepare(at, { passwords: { factory_app: "first" } });
+  assert.throws(() => prepare(at, { passwords: { factory_app: "second" } }), /factory_app differs/);
+  assert.equal(readFileSync(stored, "utf8"), "first");
+
+  const away = join(user, "away");
+  symlinkSync(away, join(at.secrets, "runner/key.new"));
+  prepare(at, { passwords: {} });
+  assert.equal(existsSync(away), false);
+
+  // The proxy's folder is opened for every user, so a link must not choose which one that is.
+  rmSync(at.proxy, { recursive: true });
+  mkdirSync(away, { mode: 0o700 });
+  symlinkSync(away, at.proxy);
+  assert.throws(() => prepare(at, { passwords: {} }), /real folder/);
+  assert.equal(statSync(away).mode & 0o7777, 0o700);
+});
+
+// Why: no output may contain the address. One that differs by a single byte from the real one would never be found.
+test("the account's file must hold one plain address that only the owner can read", (t) => {
+  const user = home(t);
+  assert.equal(factory("secrets", user).status, 0);
+  const at = places(join(user, ".factory"));
+  const file = join(at.runner, "account");
+  const problem = (content: string, mode = 0o600) => {
+    writeFileSync(file, content);
+    chmodSync(file, mode);
+    return accountProblem(at);
+  };
+  assert.equal(problem("someone@example.com\n"), undefined);
+  for (const content of ["", "someone", "someone@example.com\0", " someone@example.com", "a@b.c\nd@e.f\n", "é@b.c"])
+    assert.match(problem(content) ?? "", /one e-mail address/, JSON.stringify(content));
+  for (const mode of [0o700, 0o644]) assert.match(problem("a@b.c", mode) ?? "", /chmod 600/);
+});
+
+// Why: the owner writes this one file, so the example must have every line that a start reads.
+test("the project file gives the runner's settings, and a missing line is named", (t) => {
+  const user = home(t);
+  const at = { ...places(user), home: user };
+  const example = readFileSync(join(repository, "deploy/local/project.example.yaml"), "utf8");
+  const write = (text: string) => writeFileSync(join(user, "project.yaml"), text);
+  write(example);
+  assert.match(String(readProject(at)), /angle brackets, in line 5, 10, 17, /);
+  write(
+    example
+      .replace("<uuid>", PROJECT)
+      .replace(/<a model[^>]*>/, "a-model")
+      .replace(/<[^>]*>/g, "x"),
+  );
+  assert.deepEqual(readProject(at), { ...machine.project, file: join(user, "project.yaml") });
+  write("projectId: x\n");
+  assert.match(String(readProject(at)), /needs the lines/);
+});
+
+// Why: whoever has this key can ask about every live run, so an old one must stop working and no other user may read it.
+test("each start makes a new key for the runner, in two files that only this user can read", (t) => {
+  const user = home(t);
+  assert.equal(factory("secrets", user).status, 0);
+  const at = places(join(user, ".factory"));
+  const files = [join(at.secrets, "runner/key"), join(at.runner, "key")];
+  const keys = [1, 2].map(() => {
+    prepare(at, { passwords: {} });
+    const [first, second] = files.map((path) => {
+      assert.equal(statSync(path).mode & 0o7777, 0o600);
+      return readFileSync(path, "utf8");
+    });
+    assert.equal(first, second);
+    assert.match(first ?? "", /^[\w-]{43}$/);
+    return first;
+  });
+  assert.notEqual(keys[0], keys[1]);
+});
+
+// Why: the owner should learn everything that is missing at once, and nothing may be started before it is there.
+test("a start that can't work says everything that is missing and starts nothing", (t) => {
+  const user = home(t);
+  const tools = join(user, "tools");
+  mkdirSync(tools);
+  writeFileSync(join(tools, "docker"), `#!/bin/sh\necho "$1" >> '${user}/calls'\nexit 1\n`);
+  chmodSync(join(tools, "docker"), 0o755);
+  const { status, stdout, stderr } = factory("up", user, `${tools}:/bin:/usr/bin`, {
+    FACTORY_CLAUDE_PROGRAM: "/stand-in",
+    FACTORY_TEST_STAND_INS: "allowed",
+  });
+  // A stand-in in place of the real program would do no work and report it as done.
+  assert.match(stderr, /Unset FACTORY_CLAUDE_PROGRAM/);
+  assert.match(stderr, /Unset FACTORY_TEST_STAND_INS/);
+  assert.equal(status, 1);
+  assert.equal(stdout, "");
+  assert.match(stderr, /Docker does not answer/);
+  assert.match(stderr, /there is no folder .*secrets\. Run: pnpm factory:secrets/);
+  // The three things that only the owner can do.
+  for (const own of [/runner\/account/, /stepup enroll/, /project\.yaml/]) assert.match(stderr, own);
+  assert.match(stderr, /Claude program is not installed/);
+  assert.match(stderr, /No Claude plugin brings Linear/);
+  // It asked and changed nothing.
+  assert.deepEqual(new Set(readFileSync(join(user, "calls"), "utf8").trim().split("\n")), new Set(["info", "context"]));
+  assert.equal(existsSync(join(user, ".factory")), false);
+});
+
+// Why: two starts at once would both find nothing running, and the second would replace the first one's key. The ports
+// don't tell: each of the two can have its own.
+test("while one start runs, a second one in the same home is refused whatever its ports, and a crash frees the home", async (t) => {
+  const user = home(t);
+  assert.equal(factory("secrets", user).status, 0);
+  const lock = JSON.stringify(join(user, ".factory/start.lock"));
+  const holder = spawn(
+    process.execPath,
+    [
+      "-e",
+      `const { DatabaseSync } = require("node:sqlite");
+       globalThis.held = new DatabaseSync(${lock});
+       held.exec("BEGIN EXCLUSIVE");
+       console.log("held");
+       setInterval(() => {}, 1000);`,
+    ],
+    { stdio: ["ignore", "pipe", "inherit"] },
+  );
+  t.after(() => holder.kill("SIGKILL"));
+  await once(holder.stdout, "data");
+  const second = () => factory("up", user, "/bin:/usr/bin", { FACTORY_PORT: "18090" });
+  const refused = second();
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /Another start of the factory runs/);
+  assert.doesNotMatch(refused.stderr, /can't start yet/);
+  holder.kill("SIGKILL");
+  await once(holder, "exit");
+  assert.match(second().stderr, /can't start yet/);
+});
+
+// Why: the programs refuse a password or a login that others can read, but only after the whole stack has started, or
+// at the first approval.
+test("a start names every folder and file that others can read, with the command that closes it", (t) => {
+  const user = home(t);
+  assert.equal(factory("secrets", user).status, 0);
+  const at = places(join(user, ".factory"));
+  prepare(at, { passwords: { factory_app: "a", factory_migrator: "b" } });
+  mkdirSync(join(at.secrets, "stepup"), { mode: 0o700 });
+  const files = [join(at.secrets, "stepup/owner"), join(at.logins, "logins")];
+  for (const file of files) writeFileSync(file, "x", { mode: 0o600 });
+  const problems = () => factory("up", user, "/bin:/usr/bin").stderr.match(/chmod \d+ '[^']+'/g) ?? [];
+  assert.deepEqual(problems(), []);
+  const open = [...files, join(at.secrets, "postgres/factory_migrator")];
+  for (const file of open) chmodSync(file, 0o644);
+  chmodSync(join(at.secrets, "stepup"), 0o755);
+  chmodSync(at.home, 0o755);
+  assert.deepEqual(
+    problems().toSorted(),
+    [
+      ...open.map((file) => `chmod 600 '${file}'`),
+      `chmod 700 '${join(at.secrets, "stepup")}'`,
+      `chmod 700 '${at.home}'`,
+    ].toSorted(),
+  );
+  assert.match(factory("secrets", user).stderr, /other users can open .*chmod 700/);
+});
+
+// Why: the approval secret will lie here, so no other user may read it and the owner has to know the place. The command
+// must only name the enrolment: its output is for the owner's eyes alone.
+test("the secrets command makes a private folder, prints its place and enrols nothing", (t) => {
+  const user = home(t);
+  const { secrets, logins, runner, data } = places(join(user, ".factory"));
+  for (let round = 0; round < 2; round += 1) {
+    const { status, stdout } = factory("secrets", user);
+    assert.equal(status, 0);
+    assert.ok(stdout.startsWith(`The secrets folder is ${secrets}\n`));
+    assert.match(stdout, /stepup enroll/);
+    assert.ok(stdout.includes(join(runner, "account")));
+  }
+  for (const path of [secrets, logins, runner, data]) assert.equal(statSync(path).mode & 0o7777, 0o700);
+  assert.equal(existsSync(join(secrets, "stepup")), false);
+  assert.equal(existsSync(join(runner, "account")), false);
+
+  chmodSync(secrets, 0o755);
+  const open = factory("secrets", user);
+  assert.equal(open.status, 1);
+  assert.match(open.stderr, /other users can open .*chmod 700/);
+  rmSync(secrets, { recursive: true });
+  symlinkSync(logins, secrets);
+  assert.match(factory("secrets", user).stderr, /not a link/);
+
+  // A link further up moves the folder just as well.
+  const other = home(t);
+  symlinkSync(join(user, ".factory"), join(other, ".factory"));
+  rmSync(secrets);
+  assert.match(factory("secrets", other).stderr, /not a link/);
+});

@@ -8,6 +8,7 @@ import {
   validateApprovalEvidenceBundle,
   validateCommandId,
   validateDigest,
+  validateId,
   validateItemId,
   validateProjectId,
   validateStageRequest,
@@ -21,6 +22,8 @@ import {
   brokerStore,
   readShipment,
 } from "@acharapakha/factory-features/broker/activities";
+import { closeItemApprovals } from "@acharapakha/factory-features/human-desk/activities";
+import { pipelineActivities } from "@acharapakha/factory-features/pipeline/activities";
 import {
   acceptedLookup,
   type ShipSource,
@@ -28,6 +31,7 @@ import {
   shipStore,
 } from "@acharapakha/factory-features/ship/activities";
 import {
+  acceptCommand,
   keepShipRecord,
   openRepositories,
   readApproval,
@@ -67,8 +71,12 @@ const probes = {
 /** The times the GitHub connector declares. */
 const settleTimes = { git_push: "5m", open_pr: "5m", update_pr: "never", merge: "5m" } as const;
 
-/** A code host with one branch and one pull request. Opening the pull request works, but its answer gets lost. */
-function fakeHost(branch: string) {
+/**
+ * A code host with one branch and one pull request. Opening the pull request works, but its answer gets lost.
+ * With `lateMerge` so does the answer to the merge, which makes that commit.
+ */
+function fakeHost(branch: string, lateMerge?: string) {
+  const mergeCommitSha = lateMerge ?? merged;
   const sent: string[] = [];
   let ref: string | null = null;
   let pr: Parameters<BrokerDependencies["host"]["openPr"]>[0] | null = null;
@@ -159,12 +167,13 @@ function fakeHost(branch: string) {
     mergePr: async ({ expectedPrRepresentationDigest: representationDigest }) => {
       sent.push("merge");
       isMerged = true;
+      if (lateMerge) throw new Error("connection reset");
       return {
         ok: true,
         value: {
           prNumber: 7,
           merged: true,
-          mergeCommitSha: merged,
+          mergeCommitSha,
           firstParentSha: base,
           headSha: head,
           baseRef: "main",
@@ -205,7 +214,7 @@ function fakeHost(branch: string) {
               evidence: {
                 probe: "pr_merged_at_sha",
                 merged: true,
-                mergeCommitSha: merged,
+                mergeCommitSha,
                 firstParentSha: base,
                 ...evidence(),
               },
@@ -254,7 +263,7 @@ function instant(value: number): value is Instant {
   return Number.isSafeInteger(value) && value >= 0;
 }
 
-async function factory(t: TestContext, itemId: string) {
+async function factory(t: TestContext, itemId: string, lateMerge?: string) {
   const branch = `factory/${itemId}`;
   const password = process.env.FACTORY_APP_PASSWORD;
   assert.ok(password);
@@ -281,7 +290,7 @@ async function factory(t: TestContext, itemId: string) {
     { scope: { projectId: service.projectId }, applyPoint: "next_session" },
     resolveTestSettings,
   );
-  const { host, sent, land, landPush } = fakeHost(branch);
+  const { host, sent, land, landPush } = fakeHost(branch, lateMerge);
   // Runs after a commit of the broker, where a crash or another writer can come in between.
   // `body` stands in for an operation record that no longer decodes.
   // `waited` moves the clock of the broker on.
@@ -451,6 +460,7 @@ async function factory(t: TestContext, itemId: string) {
       atDesk,
       broker,
       brokerStore: stored,
+      desk,
       dispatch,
       gate,
       gateStore,
@@ -548,6 +558,99 @@ test("an approved change ships through the broker and the gate on PostgreSQL", a
     f.gateStore.recordAccepted(acceptance, { ...revision, revisionDigest }),
     refused("stored_revision"),
   );
+});
+
+/** The owner cancels. The item is stopping from here on, and its approvals are closed. */
+async function cancel({ desk, service, approvalId }: Awaited<ReturnType<typeof factory>>, item: string) {
+  const itemId: string = item;
+  assert.ok(validateItemId(itemId));
+  let commandKey: string | undefined;
+  await acceptCommand(
+    desk,
+    {
+      commandId: `cancel-${itemId}`,
+      operationName: "CancelWork",
+      target: itemId,
+      preconditions: {},
+      payload: {},
+      originalSchemaId: "urn:factory:work:CancelWork:1",
+      causation: { variant: "root", correlationId: `cancel-${itemId}` },
+      servingBuild: "test",
+    },
+    (key) => {
+      commandKey = key;
+      return {
+        contract: "urn:factory:pipeline:OwnerCommand:1",
+        payload: { variant: "cancel", commandKey: key, projectId, itemId, reasonRef: "owner_cancelled" },
+      };
+    },
+  );
+  assert.ok(validateId(commandKey));
+  const pipeline = pipelineActivities({
+    context: service,
+    producer: control,
+    servingBuild: "test",
+    closeApprovals: (id) => closeItemApprovals(service, id),
+  });
+  await pipeline["pipeline.recordTransition.v1"]({
+    projectId: service.projectId,
+    itemId,
+    workflowId: `wi/${itemId}`,
+    effectSeq: 1,
+    fromState: "running",
+    toState: "stopping",
+    expectedRevision: 1,
+    commandKey,
+  });
+  const { state } = (await readApproval(service, approvalId)) ?? {};
+  assert.ok(state?.tag === "voided" && state.cause === "item_cancelled");
+}
+
+async function shipToMerge(f: Awaited<ReturnType<typeof factory>>) {
+  await f.approve();
+  await f.dispatch("push");
+  await f.probe("push", "observed");
+  await f.dispatch("pr");
+  await settle(f, "pr");
+  const { scope, operationKey } = f.proposal;
+  return () =>
+    f.gate["gate.recordAccepted.v1"]({ scope, operationKey, approvalId: f.approvalId, mergeStepId: f.mergeStepId });
+}
+/** Proves a step whose answer got lost. */
+async function settle(f: Awaited<ReturnType<typeof factory>>, stepId: string) {
+  const probeEvidenceRef = await f.probe(stepId, "reconciling");
+  const { operationId, proposal } = f;
+  const settled = await f.broker["effect.reconcile.v1"]({
+    ...{ variant: "probe", operationId, stepId, scope: proposal.scope, reconcileAttempt: 1, probeEvidenceRef },
+  });
+  assert.equal(settled.receiptState, "verified");
+}
+
+// Why: the code is on the main branch. An item that ends as failed would hide that, and no later change could build on it.
+test("a merge that was sent before the cancel is accepted once it is proved", async (t) => {
+  const commit = "4".repeat(40);
+  const f = await factory(t, "merged-late", commit);
+  const accept = await shipToMerge(f);
+  await f.dispatch("merge");
+  await cancel(f, "merged-late");
+  await assert.rejects(accept(), refused("operation"));
+  await settle(f, "merge");
+  const revision = await accept();
+  assert.equal(revision.target.revision, commit);
+  assert.equal(revision.integrityDecisionRef, f.approvalId);
+  assert.deepEqual(revision.approver, owner.actor);
+  assert.deepEqual(f.sent, ["push", "pr", "merge"]);
+});
+
+// Why: the exception for a sent merge must not let one through that the owner stopped in time.
+test("a merge that was not sent before the cancel is neither sent nor accepted", async (t) => {
+  const f = await factory(t, "never-merged");
+  const accept = await shipToMerge(f);
+  await cancel(f, "never-merged");
+  assert.equal((await f.dispatch("merge")).receiptState, "denied");
+  await assert.rejects(f.probe("merge", "reconciling"));
+  await assert.rejects(accept(), refused("operation"));
+  assert.deepEqual(f.sent, ["push", "pr"]);
 });
 
 // The owner withdraws after the use was reserved and before the call. Nothing may leave, and the reason stays readable.

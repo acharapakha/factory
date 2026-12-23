@@ -1,0 +1,45 @@
+# Copy this file to ~/.factory/project.yaml and replace the values in angle brackets.
+# `pnpm factory:up` reads it at each start. It holds no password: logins stay with the installed programs.
+
+# Any new UUID in lower case. It is this project's name for ever. Make one with: uuidgen | tr A-F a-f
+projectId: <uuid>
+
+# The Claude account of this machine, and what it runs with.
+provider: claude
+profileId: main
+model: <a model name that the Claude program knows>
+effort: high
+
+# Implement a ticket and ship it after your approval. No second agent validates the work.
+workType: ticket_without_validation
+
+# The Linear teams whose tickets may be started, by their IDs.
+allowedTeamIds: [<team ID>]
+
+configuration:
+  configId: main
+  repos:
+    - repoId: main
+      codeHostInstanceId: github:gh:github.com:<account that gh is logged in with>
+      externalRepoId: <owner>:<repository>
+      baseRef: main
+  connectors:
+    - port: code-host
+      connector: connector-github
+      slot: main
+      requiredCapabilities: []
+      connectorInstanceId: github:gh:github.com:<account that gh is logged in with>
+      enrollmentGeneration: 1
+      configDigest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+    - port: work-source
+      connector: connector-linear
+      slot: main
+      requiredCapabilities: []
+      # The organization's ID, then its name as it stands in Linear's addresses.
+      connectorInstanceId: linear:agent:<organization ID>:<organization name>
+      enrollmentGeneration: 1
+      configDigest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  profileImports: []
+
+settings:
+  project.parallelism.max_sessions: 1

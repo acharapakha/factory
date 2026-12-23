@@ -32,6 +32,8 @@ import { renderPr } from "./render.ts";
 import { verifyWebhook } from "./webhook.ts";
 import type { OpenWriter } from "./write.ts";
 
+/** For a stand-in of this host, which has to judge its checks in the same way. */
+export { judgeChecks } from "@acharapakha/factory-ports/code-host";
 export type { GhExec, GhLogin } from "./gh.ts";
 export type { GitExec } from "./git-runner.ts";
 export type { HttpTransport } from "./http.ts";

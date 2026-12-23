@@ -23,6 +23,7 @@ export class RuntimeLoss extends Error {
   }
 }
 export function interrupted(signal: AbortSignal) {
+  if (signal.aborted && signal.reason instanceof Refusal) throw signal.reason;
   if (signal.aborted)
     throw new Refusal(signal.reason instanceof Error && signal.reason.name === "TimeoutError" ? "deadline" : "stopped");
 }

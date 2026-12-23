@@ -1,4 +1,7 @@
+import { existsSync } from "node:fs";
+import { delimiter, isAbsolute, join } from "node:path";
 import type { ImplementedActivity, ProjectId } from "@acharapakha/factory-contracts";
+import { type ActivityName, activities as declared } from "@acharapakha/factory-contracts/temporal";
 import {
   assertNamespaceMode,
   NAMESPACE_MODE_PER_PROJECT,
@@ -9,9 +12,25 @@ import {
 
 /** The only variables a runner may be started with: its own settings and what a plain login shell sets. */
 const ALLOWED_ENV: ReadonlySet<string> = new Set([
+  "FACTORY_ACCOUNT_FILE",
+  "FACTORY_ALLOWED_HOSTS",
+  "FACTORY_CLAUDE_EFFORT",
+  "FACTORY_CLAUDE_MODEL",
+  "FACTORY_CLAUDE_PROGRAM",
+  "FACTORY_DATA_ROOT",
+  "FACTORY_DOCKER_SOCKET",
   "FACTORY_HOST_ID",
+  "FACTORY_MCP_URL",
   "FACTORY_NAMESPACE_MODE",
+  "FACTORY_PROFILE_ID",
   "FACTORY_PROJECTS",
+  "FACTORY_PROXY_ID_FILE",
+  "FACTORY_PROXY_SETTINGS",
+  "FACTORY_RUNNER_KEY_FILE",
+  "FACTORY_RUNNER_URL",
+  "FACTORY_SANDBOX_IMAGE",
+  "FACTORY_SCANNER",
+  "FACTORY_TEST_STAND_INS",
   "TEMPORAL_ADDRESS",
   "HOME",
   "LANG",
@@ -39,6 +58,73 @@ export interface RunnerShellConfig {
   readonly temporalAddress: string;
   readonly namespaceMode: SupportedNamespaceMode;
   readonly projectIds: readonly ProjectId[];
+}
+
+/** What the session host needs. Every path is absolute. */
+export interface HostSettings {
+  readonly dataRoot: string;
+  readonly dockerSocket: string;
+  readonly image: string;
+  readonly scanner: string;
+  readonly profileId: string;
+  readonly claude: { readonly program: string; readonly model: string; readonly effort: string };
+  /** The factory tools of the agents. */
+  readonly toolsUrl: string;
+  /** Where the API answers this runner, and the file with the key for it. */
+  readonly live: { readonly url: string; readonly keyFile: string };
+  readonly accountFile: string;
+  /** With an empty list of hosts a sandbox reaches no network at all. A run of an earlier start may have had some. */
+  readonly proxy?: { readonly hosts: readonly string[]; readonly idFile: string; readonly settingsFile: string };
+}
+
+/** The installed Claude program. Another one is only for tests, which have to say so. */
+function claudeProgram(env: Readonly<Record<string, string | undefined>>): string {
+  const other = env.FACTORY_CLAUDE_PROGRAM?.trim();
+  if (other) {
+    if (env.FACTORY_TEST_STAND_INS !== "allowed")
+      throw new Error("Unset FACTORY_CLAUDE_PROGRAM. The runner uses the installed program");
+    if (!isAbsolute(other)) throw new Error("FACTORY_CLAUDE_PROGRAM must be an absolute path");
+    return other;
+  }
+  const folders = (env.PATH ?? "").split(delimiter).filter((folder) => isAbsolute(folder));
+  const found = folders.map((folder) => join(folder, "claude")).find((path) => existsSync(path));
+  if (!found) throw new Error("The Claude program is not in PATH. Install it");
+  return found;
+}
+
+export function parseHostSettings(env: Readonly<Record<string, string | undefined>>): HostSettings {
+  const setting = (name: string) => {
+    const value = env[name]?.trim();
+    if (!value) throw new Error(`Set ${name}`);
+    return value;
+  };
+  const path = (name: string) => {
+    const value = setting(name);
+    if (!isAbsolute(value)) throw new Error(`${name} must be an absolute path`);
+    return value;
+  };
+  const image = setting("FACTORY_SANDBOX_IMAGE");
+  if (!/^[\w./:-]+@sha256:[a-f0-9]{64}$/.test(image))
+    throw new Error("FACTORY_SANDBOX_IMAGE must name the image by digest: <name>@sha256:<digest>");
+  const hosts = (env.FACTORY_ALLOWED_HOSTS ?? "").split(",").flatMap((host) => host.trim() || []);
+  return {
+    dataRoot: path("FACTORY_DATA_ROOT"),
+    dockerSocket: path("FACTORY_DOCKER_SOCKET"),
+    image,
+    scanner: path("FACTORY_SCANNER"),
+    profileId: setting("FACTORY_PROFILE_ID"),
+    claude: {
+      program: claudeProgram(env),
+      model: setting("FACTORY_CLAUDE_MODEL"),
+      effort: setting("FACTORY_CLAUDE_EFFORT"),
+    },
+    toolsUrl: setting("FACTORY_MCP_URL"),
+    live: { url: setting("FACTORY_RUNNER_URL"), keyFile: path("FACTORY_RUNNER_KEY_FILE") },
+    accountFile: path("FACTORY_ACCOUNT_FILE"),
+    ...((hosts.length > 0 || env.FACTORY_PROXY_ID_FILE || env.FACTORY_PROXY_SETTINGS) && {
+      proxy: { hosts, idFile: path("FACTORY_PROXY_ID_FILE"), settingsFile: path("FACTORY_PROXY_SETTINGS") },
+    }),
+  };
 }
 
 const HOST_ID = /^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$/;
@@ -71,10 +157,16 @@ export function parseRunnerConfig(env: Readonly<Record<string, string | undefine
   return { hostId, temporalAddress, namespaceMode, projectIds };
 }
 
+const isActivity = (name: string): name is ActivityName => Object.hasOwn(declared, name);
+/** Everything a workflow can call on a host's queue. The start is refused while one of them has no answer. */
+const calls = Object.keys(declared)
+  .filter(isActivity)
+  .filter((name) => declared[name].execution === "host");
+
 /** One unversioned host worker per configured project on `run.<hostId>`, with no workflows. */
 export function hostRegistrations(
   config: RunnerShellConfig,
   activities: readonly ImplementedActivity[],
 ): WorkerRegistration[] {
-  return config.projectIds.map((projectId) => ({ role: "host", projectId, hostId: config.hostId, activities }));
+  return config.projectIds.map((projectId) => ({ role: "host", projectId, hostId: config.hostId, activities, calls }));
 }

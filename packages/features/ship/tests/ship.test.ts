@@ -474,6 +474,18 @@ test("requires completed evidence bound to the exact approved operation and merg
     ({ merge }) => {
       merge.approval = { ...merge.approval, tag: "denied" };
     },
+    // Only a cancel leaves a sent merge valid. This approval was withdrawn for what it allowed.
+    ({ merge }) => {
+      merge.approval = { ...merge.approval, tag: "voided", cause: "revoked" };
+    },
+    ({ merge }) => {
+      merge.approval = { ...merge.approval, tag: "voided", cause: "item_cancelled" };
+      merge.state = "in_progress";
+    },
+    ({ merge }) => {
+      merge.approval = { ...merge.approval, tag: "voided", cause: "item_cancelled" };
+      merge.completion.approvalId = "other";
+    },
     ({ merge }) => {
       merge.assessment.operationKey = "other";
     },

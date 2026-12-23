@@ -62,7 +62,7 @@ const command = `
   import { mkdirSync } from "node:fs";
   import { once } from "node:events";
   import { projectCommand, setupMessage } from "./src/bindings/projects.ts";
-  const { args, fail, wait, live } = JSON.parse(process.argv[1]);
+  const { args, fail, wait, live, tracker } = JSON.parse(process.argv[1]);
   const pause = async () => {
     process.stdout.write("waiting\\n");
     process.stdin.resume();
@@ -76,6 +76,12 @@ const command = `
       if (repo.owner + "/" + repo.name + " " + branch !== "octo/widget main") return broken();
       mkdirSync(path, { recursive: true, mode: 0o700 });
     },
+    tracker: () => ({
+      health: async () => {
+        console.log("Linear was asked");
+        return tracker ? { status: "unavailable", reason: tracker } : { status: "ok" };
+      },
+    }),
     ...(fail === "namespace"
       ? { namespace: broken }
       : wait === "namespace"
@@ -93,6 +99,8 @@ const command = `
 interface Conditions {
   fail?: "copy" | "namespace";
   wait?: "copy" | "namespace";
+  /** Why the ticket tracker can't be used. */
+  tracker?: string;
   env?: Record<string, string>;
 }
 function start(args: string[], { env, ...conditions }: Conditions = {}) {
@@ -144,8 +152,6 @@ const environment = () => ({
   FACTORY_INSTANCE_ID: "local",
   FACTORY_WORKFLOW_BUILD: "build-1",
   FACTORY_CLAUDE_PROGRAM: program,
-  FACTORY_CLAUDE_MODEL: "claude-test-1",
-  FACTORY_CLAUDE_EFFORT: "high",
   FACTORY_SANDBOX_IMAGE: `example/sandbox@sha256:${"b".repeat(64)}`,
 });
 /** One project file with its command. */
@@ -153,12 +159,18 @@ function project(name: string) {
   const projectId: string = crypto.randomUUID();
   assert.ok(validateProjectId(projectId));
   const file = join(root, `${name}.yaml`);
-  const write = (settings = "project.parallelism.max_sessions: 1", workType = "ticket_without_validation") =>
+  const write = (
+    settings = "project.parallelism.max_sessions: 1",
+    workType = "ticket_without_validation",
+    model = "claude-test-1",
+  ) =>
     writeFileSync(
       file,
       `projectId: ${projectId}
 provider: claude
 profileId: main
+model: ${model}
+effort: high
 workType: ${workType}
 allowedTeamIds: [team]
 configuration:
@@ -236,7 +248,7 @@ async function open(who: keyof typeof services, projectId: ProjectId, instance =
 test("a second run changes nothing, and only the project's own services can read it", async () => {
   const [first, second] = [project("first"), project("second")];
   const said = await first.run();
-  assert.match(said, /restart the worker and the runner/);
+  assert.match(said, /worker and a runner that already run must be started again/);
   assert.ok(said.includes(first.projectId));
   const once = await rows(first.projectId);
   assert.equal(await first.run(), said);
@@ -411,16 +423,16 @@ test("a retry keeps every stored protection, and denies what the settings add an
 
 // Half an update would run new work with the old settings, so everything that can refuse comes before the first write.
 test("an active project refuses another slot or a revoked release and keeps every row", async (t) => {
-  const { projectId, run, refused } = project("refusing");
+  const { projectId, write, run, refused } = project("refusing");
   await run();
   const unchanged = async (expected: RegExp, conditions?: Conditions) => {
     const before = await rows(projectId);
     assert.match(await refused(conditions), expected);
     assert.deepEqual(await rows(projectId), before);
   };
-  await unchanged(/capacity.*stays active/, {
-    env: { FACTORY_HOST_ID: "elsewhere", FACTORY_CLAUDE_MODEL: "claude-test-2" },
-  });
+  write(undefined, undefined, "claude-test-2");
+  await unchanged(/capacity.*stays active/, { env: { FACTORY_HOST_ID: "elsewhere" } });
+  write();
   await within(projectId, "update public.capacity_pools set total_slots=2");
   await unchanged(/capacity.*stays active/);
   await within(projectId, "update public.capacity_pools set total_slots=1");
@@ -468,7 +480,7 @@ test("setup refuses other logins, closed identities, changed files and loosened 
       `}, {port: secret-store, connector: connector-secrets-file, slot: main, requiredCapabilities: [], connectorInstanceId: files, enrollmentGeneration: 1, configDigest: "sha256:${"a".repeat(64)}"}]`,
     ),
   );
-  assert.match(await refused(), /line 13: configuration\.connectors.*secret-store/);
+  assert.match(await refused(), /line 15: configuration\.connectors.*secret-store/);
 
   write(undefined, "ticket");
   assert.match(await refused(), /needs a validator/);
@@ -476,9 +488,6 @@ test("setup refuses other logins, closed identities, changed files and loosened 
 
   write();
   await run();
-  write("project.parallelism.max_sessions: 2");
-  assert.match(await refused(), /its file changed/);
-  write();
   await operator.query(
     "update public.project_grants set state=2,revision=revision+1 where target_project_id=$1 and grant_kind=2",
     [projectId],
@@ -496,9 +505,43 @@ test("setup refuses other logins, closed identities, changed files and loosened 
   await operator.query("delete from public.project_grants where principal_id=sha256('other')");
 });
 
+// A wrong organization or team would show only when the first ticket is started, and then the file was fixed for ever.
+test("the tracker is asked before the project opens, and a typo can be repaired until a ticket was started", async () => {
+  const { projectId, file, write, run, refused } = project("tracked");
+  const linear = (reference: string) =>
+    writeFileSync(
+      file,
+      readFileSync(file, "utf8").replace(
+        "connectors: [",
+        `connectors: [{port: work-source, connector: connector-linear, slot: main, requiredCapabilities: [], connectorInstanceId: "${reference}", enrollmentGeneration: 1, configDigest: "sha256:${"a".repeat(64)}"}, `,
+      ),
+    );
+  linear("linear:example");
+  assert.match(await refused(), /linear:agent:<organization ID>:<organization name>/);
+  assert.equal(await lifecycle(projectId), undefined);
+  write();
+  linear("linear:agent:0b1c:example");
+  assert.match(await refused({ tracker: "forbidden" }), /step ticket_tracker.*every team.*isn't open yet/);
+  assert.equal(await lifecycle(projectId), 5);
+  assert.match(await run(), /Linear was asked/);
+  assert.doesNotMatch(await run({ tracker: "forbidden" }), /Linear was asked/);
+
+  write();
+  linear("linear:agent:0b1c:renamed");
+  assert.match(await refused({ tracker: "scope_violation" }), /another organization.*isn't open yet/);
+  assert.equal(await lifecycle(projectId), 5);
+  await run();
+  assert.equal(await lifecycle(projectId), 2);
+  const { db, scope } = await open("worker", projectId);
+  assert.ok(scope.ok);
+  const stored = await readProjectSetup(scope.value);
+  await db.close();
+  assert.match(JSON.stringify(stored?.setup), /linear:agent:0b1c:renamed/);
+});
+
 // Nothing but this command prepares a project, so what it stores has to be enough for a first run.
 test("a run of the small ticket type is admitted, gets its profile and is assembled from what setup stored", async (t) => {
-  const { projectId, run, refused } = project("runnable");
+  const { projectId, write, run, refused } = project("runnable");
   // The owner forbids something for all projects before this one is set up.
   const directory = openRepositories(service);
   t.after(() => directory.close());
@@ -668,8 +711,22 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
     { scope: { ...stage, runId, sessionId: "session" }, applyPoint: "next_turn" },
   );
   assert.ok(values["policy.hard_deny"].includes("skill:owner-denied"));
-  // The open item keeps its release, so another model is refused before anything of it is stored.
+  // Claude updates itself. The owner must still see and cancel the open ticket, so setup says what changed and goes on.
   const kept = await rows(projectId);
-  assert.match(await refused({ env: { FACTORY_CLAUDE_MODEL: "claude-test-3" } }), /runtime_release.*Open items/);
+  const newer = join(root, "newer-claude");
+  writeFileSync(newer, "#!/bin/sh\necho '2.1.0 (Claude Code)'\n", { mode: 0o755 });
+  const env = {
+    FACTORY_CLAUDE_PROGRAM: newer,
+    FACTORY_SANDBOX_IMAGE: `example/sandbox@sha256:${"c".repeat(64)}`,
+  };
+  const said = await run({ env });
+  assert.match(said, /Claude is version 2\.1\.0, and they started with 2\.0\.0/);
+  assert.match(said, new RegExp(`FACTORY_SANDBOX_IMAGE=example/sandbox@sha256:${"b".repeat(64)}`));
+  assert.match(said, /status, approve, reject and cancel work/);
+  assert.match(await run({ env: { FACTORY_WORKFLOW_BUILD: "build-2" } }), /git checkout build\b.*\n.*are stored/);
+  write(undefined, undefined, "claude-test-3");
+  assert.match(await run(), /The model, its effort or the tools are different/);
+  write("project.parallelism.max_sessions: 2");
+  assert.match(await refused(), /new projectId/);
   assert.deepEqual(await rows(projectId), kept);
 });
