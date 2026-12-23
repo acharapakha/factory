@@ -116,7 +116,11 @@ test("status says why an item ended and until when it waits for CI", async (t) =
     ],
     [
       "ci-wait",
-      "Item item-1: running\nPull request: https://github.com/example-org/example-repo/pull/12\nWaiting for the checks on the pull request until 2099-01-02 05:04 UTC. The change is merged only when they are green. If they fail or take longer, nothing is merged and the item ends. No check has appeared for the commit yet.\n",
+      "Item item-1: running\nPull request: https://github.com/example-org/example-repo/pull/12\nWaiting for the checks on the pull request until 2099-01-02 05:04 UTC. The change is merged only when they are green. If one fails, there is a short time to run it again. If they are not green in time, nothing is merged and the item ends. No check has appeared for the commit yet.\n",
+    ],
+    [
+      "red-wait",
+      "Item item-1: running\nPull request: https://github.com/example-org/example-repo/pull/12\nA check on the pull request failed: unit_test, ci-ok. The factory waits until 2099-01-02 05:04 UTC for a new run. You can run the failed check again at the code host, or end the item with: ",
     ],
     [
       "host-wait",
@@ -135,8 +139,22 @@ test("status says why an item ended and until when it waits for CI", async (t) =
     const { stdout } = await run("status", "item-1");
     assert.ok(stdout.startsWith(line), stdout);
   }
+  const failed = (await (await setup(t, "red-wait")).run("status", "item-1")).stdout;
+  assert.match(
+    failed,
+    / cancel item-1\n.*only when all checks are green\. If they are not green in time, nothing is merged and the item ends\.$/m,
+  );
   const { run } = await setup(t, "ended");
   assert.equal(JSON.parse((await run("status", "item-1", "--json")).stdout).endReason, "ci_failed");
+});
+
+// Why: the end after a failure and the end of the whole wait come from different moments, an hour or more apart.
+test("status names the end that belongs to the failed check", async (t) => {
+  const { stdout } = await (await setup(t, "red-between")).run("status", "item-1");
+  assert.match(
+    stdout,
+    /^A check on the pull request failed: unit_test\. The factory waits until 2099-01-02 05:04 UTC /m,
+  );
 });
 
 // Why: the merge is known a moment before the item stops waiting. Two lines must not say opposite things.

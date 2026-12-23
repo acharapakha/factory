@@ -177,5 +177,5 @@ export function github(folder: string) {
     git(other, "commit", "--quiet", "--message", "Another change");
     git(other, "push", "--quiet", "origin", "main");
   }
-  return { host, writes, tip, commitToBase };
+  return { host, writes, pulls, tip, commitToBase };
 }

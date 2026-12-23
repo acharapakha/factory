@@ -2,10 +2,18 @@ import {
   validateDigest,
   validateEffectProposal,
   validateId,
+  validateInstant,
   validateOperationState,
   validateStepScopeFacts,
 } from "@acharapakha/factory-contracts";
 import type { BrokerOperation } from "./activities/types.ts";
+
+/** How long after its first failed check a merge waits for a new run. Only a person can start one. */
+const RED_WAIT_MS = 30 * 60_000;
+
+/** Until when a new run of the failed checks still counts, or undefined while none has failed. */
+export const redUntil = ({ redSince }: Pick<BrokerOperation, "redSince">) =>
+  redSince === undefined ? undefined : Date.parse(redSince) + RED_WAIT_MS;
 
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -19,7 +27,8 @@ const count = (value: unknown) => typeof value === "number" && Number.isSafeInte
 // Only this feature writes these bodies, and storage compares one with its own columns before use.
 export function isOperation(body: unknown): body is BrokerOperation {
   if (!record(body)) return false;
-  const { operationId, proposal, plan, source, bindingDigest, steps, attempts, observations, verifiedPrNumber } = body;
+  const { operationId, proposal, plan, source, bindingDigest, steps, attempts, observations } = body;
+  const { verifiedPrNumber, redSince, failedChecks } = body;
   return (
     validateId(operationId) &&
     validateEffectProposal(proposal) &&
@@ -32,6 +41,10 @@ export function isOperation(body: unknown): body is BrokerOperation {
     text(source.repo.name) &&
     (source.openPr === null || count(source.openPr)) &&
     optional(verifiedPrNumber, count) &&
+    optional(redSince, validateInstant) &&
+    optional(failedChecks, (checks) =>
+      all(checks, ({ name, kind, appId, times }) => text(name) && text(kind) && optional(appId, count) && count(times)),
+    ) &&
     validateDigest(bindingDigest) &&
     all(steps, ({ action, facts }) => text(action) && validateStepScopeFacts(facts)) &&
     all(

@@ -823,6 +823,9 @@ describe("connector-github liveFacts", () => {
     ["repeated ID", CHECK_RUN],
     ["foreign repository", { ...CHECK_RUN, id: 2, url: "https://api.github.com/repos/other/widget/check-runs/2" }],
     ["missing identity", { ...CHECK_RUN, id: undefined, url: undefined }],
+    // Storage takes neither, and what can't be stored would stop the work item.
+    ["name with a zero character", { ...CHECK_RUN, id: 2, url: `${CHECK_RUN.url.slice(0, -1)}2`, name: "a\u0000b" }],
+    ["name with half a sign", { ...CHECK_RUN, id: 2, url: `${CHECK_RUN.url.slice(0, -1)}2`, name: "a\ud800" }],
     ["distinct run", { ...CHECK_RUN, id: 2, url: "https://api.github.com/repos/acme/widget/check-runs/2" }],
   ] as const) {
     test(`verifies paged check runs with a ${label}`, async () => {

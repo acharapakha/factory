@@ -15,11 +15,18 @@ import {
 } from "@acharapakha/factory-domain/policy";
 import {
   baseMoved,
+  type CheckEntry,
+  type ChecksSummary,
+  CI_FAILED,
   type CodeHostLiveFacts,
   HOST_REFUSED_MERGE,
   HOST_UNREADABLE,
+  hasFailed,
+  hasSucceeded,
+  missingCheck,
   unreadForNow,
 } from "@acharapakha/factory-ports/code-host";
+import { redUntil } from "../stored-operation.ts";
 import { unread } from "./facts.ts";
 import { move, Refusal, receipt, required, step } from "./records.ts";
 import type { Attempt, BrokerAccess, BrokerApproval, BrokerOperation, Snapshot } from "./types.ts";
@@ -144,15 +151,45 @@ export function targetChanged(op: BrokerOperation, planned: Snapshot, current: S
   return targetFacts(op, planned, current).includes(false);
 }
 
+const sameCheck = (a: Pick<CheckEntry, "name" | "kind" | "appId">) => (b: CheckEntry) =>
+  a.name === b.name && a.kind === b.kind && a.appId === b.appId;
+
+/** Keeps which checks of the merge failed and since when, whatever else that look found. */
+export function noteFailure(op: BrokerOperation, { headSha, overall, entries }: ChecksSummary, at: string) {
+  if (overall !== "failed" || headSha !== op.source.headRevision) return;
+  op.redSince ??= at;
+  op.failedChecks ??= [];
+  const known = op.failedChecks;
+  for (const entry of entries.filter(hasFailed)) {
+    if (known.some((check) => sameCheck(check)(entry))) continue;
+    const { name, kind, appId } = entry;
+    const times = entries.filter((each) => sameCheck(entry)(each) && (hasFailed(each) || hasSucceeded(each))).length;
+    known.push({ name, kind, ...(appId !== undefined && { appId }), times });
+  }
+}
+
+/** A check that failed before and has not passed since. It can be gone from the list, which then looks green. */
+const notPassedSince = ({ failedChecks = [] }: BrokerOperation, entries: readonly CheckEntry[]) =>
+  failedChecks.find((check) => entries.filter((e) => sameCheck(check)(e) && hasSucceeded(e)).length < check.times);
+
 /**
- * What the checks of a merge still wait for, or null if they are green or failed. A wait that needs more words than
- * "a check runs" goes to the workflow as `recoveryRef`, so its end can be explained.
+ * What the checks of a merge still wait for, or null if they are green or failed for good. A failure waits for a while,
+ * because a person may run the check again. A check that failed has to be seen as passed itself. A wait that needs more words than "a check runs" goes to the workflow as
+ * `recoveryRef`, so its end can be explained.
  */
-export function awaitedChecks({ facts, live }: Snapshot): string | null {
+export function awaitedChecks(op: BrokerOperation, { facts, live }: Snapshot): string | null {
   const fact = live?.checks_on_head;
   if (facts.action !== "merge" || !facts.checks || fact?.status !== "known") return null;
-  const { overall, awaited = CI_PENDING } = fact.checks;
-  return overall === "pending" || overall === "none" ? awaited : null;
+  const { overall, awaited, entries } = fact.checks;
+  if (overall === "green") {
+    const open = notPassedSince(op, entries);
+    return open ? missingCheck(open.name) : null;
+  }
+  if (overall === "failed") {
+    const until = redUntil(op);
+    return until !== undefined && Date.parse(facts.observedAt) < until ? (awaited ?? CI_FAILED) : null;
+  }
+  return awaited ?? CI_PENDING;
 }
 
 /** Whether what the owner approved is no longer what the step would do. */
@@ -174,7 +211,7 @@ export function waitAfterRefusal(op: BrokerOperation, planned: Snapshot, current
   if (targetChanged(op, planned, current)) return null;
   if (unread(current, planned)) return HOST_UNREADABLE;
   if (Object.values(changes(op, planned, current)).includes(false)) return null;
-  const awaited = awaitedChecks(current);
+  const awaited = awaitedChecks(op, current);
   if (awaited || reason === HOST_REFUSED_MERGE) return awaited;
   if (reason === HOST_UNREADABLE) return reason;
   return current.facts.checks?.status === "green" ? CI_PENDING : null;
@@ -216,7 +253,8 @@ export function check(
 
   const same = changes(op, planned, current);
   const { targetPreconditionsMatch, digestMatches, audienceMatches } = same;
-  const conditionsSatisfied = action !== "merge" || current.facts.checks?.status === "green";
+  const conditionsSatisfied =
+    action !== "merge" || (current.facts.checks?.status === "green" && awaitedChecks(op, current) === null);
   const changed = Object.values(same).includes(false);
   const result =
     access.revocationClear !== true
@@ -245,9 +283,9 @@ export function check(
   };
   attempt.check = final;
   const event = finalCheckEvent(auth, final);
-  // The workflow waits for running checks before making another attempt.
+  // The workflow waits for running or failed checks before making another attempt.
   if (event.type === "final_check_condition_unmet") {
-    const awaited = awaitedChecks(current);
+    const awaited = awaitedChecks(op, current);
     if (awaited) return awaited;
   }
   attempt.authorization = advance(auth, event);

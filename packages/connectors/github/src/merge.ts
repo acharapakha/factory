@@ -100,7 +100,8 @@ export function prepareMerge(req: MergePrRequest, now: () => number) {
       const ids: (number | null)[] = [];
       const checks = await fetchChecksOnHead(s, target, ids);
       if (checks.status !== "known") return unreadable();
-      if (checks.checks.overall !== "green" || checks.checks.headSha !== headSha) return precondition(CHECKS_NOT_GREEN);
+      if (checks.checks.overall !== "green" || checks.checks.headSha !== headSha)
+        return precondition(CHECKS_NOT_GREEN, { checks: checks.checks });
       const current = JSON.stringify([ids, checks.checks.entries]);
       if (previous !== undefined && current !== previous) return precondition(CHECKS_CHANGED);
       previous = current;

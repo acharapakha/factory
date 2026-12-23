@@ -256,10 +256,12 @@ test("invalid broker calls terminate activity retries", async () => {
   await rejects(f.propose(), "operation_already_started");
 });
 
-// Red CI leaves the exact partial operation for gate diagnosis, including on replay.
+// Red CI that is no longer waited for leaves the exact partial operation for gate diagnosis, including on replay.
 test("red CI supersedes the operation and cannot turn into a merge on replay", async () => {
   const f = await beforeMerge();
   f.remote.ci = "failed";
+  assert.equal((await f.dispatch(f.request("merge"))).receiptState, "proposed");
+  f.time.value += 30 * 60_000;
   const req = f.request("merge");
   const answer = await f.dispatch(req);
   assert.equal(answer.receiptState, "denied");
