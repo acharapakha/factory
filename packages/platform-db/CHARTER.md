@@ -94,6 +94,13 @@ The machine definitions live in `machines/` and their generated tables live in `
 - `recordItemTransition(context, request, change, fact, intents?, addWaitForEdge?)` receives the workflow's accepted transition, expected item revision, incoming links, edge taken and traversal entered. For a new `blocks` link, pass the work domain’s `addWaitForEdge` as the sixth argument. Storage checks the project graph under the label lock and refuses a missing rule or a cycle. Stage evidence belongs to the traversal being left. Re-entering a stage replaces its route suffix. The fact carries the transition request in its registered data and the canonical projection change in its statement. `readItem(context, itemId)` includes incoming links and edge counts. `readStageOutputs(context, itemId)` returns the latest visible artifact per output on that route.
 - `recordCitation(context, identity, citation, provenance)` checks the authenticated actor and the verified channel retained at scope resolution. It appends the citation and its evidence node together. `listCitations(context, itemId)` reads through a scoped view.
 
+### Project outbox relay
+
+- `pollRelay(context, targets, signal, report)` runs two dispatch pollers and two wake pollers. It checks the bus project before each publish. Aborting stops new claims and waits for active calls. Each attempt shares one deadline at 80% of its lease.
+- `relayOnce(context, targets, leaseMs = 60000, kind?)` returns null when idle. Otherwise it reports the row ID, kind, attempt, state, outcome, safe failure code and whether the row was at least a minute old when claimed. Use `listRelayProblems(context, limit = 100)` for dead rows and pending rows at least a minute old, oldest first. SQL declarations live in `src/statements/relay.ts`.
+- A claim locks the directory authorization join (`FOR SHARE` on principal, grant or binding, and project), then one due pending row by `(next_try, id)` with `FOR UPDATE SKIP LOCKED`. Commit the fresh claim ID, expiry and incremented attempt before any external call. The finish transaction takes the same directory locks, then locks the same pending row by project, row ID and claim ID with `FOR UPDATE SKIP LOCKED`. It checks expiry after locking and before writing. A lost claim changes nothing. Only a winning completion can then update the matching accepted receipt by command key through `settle_receipt`. Its new disposition and the outbox outcome commit together. No transaction holds two outbox rows. Receipt acceptance inserts the new receipt before the outbox row, so a relay can only see the pair after commit.
+- Retry delay doubles from one second to a minute. Check the original delivery before every repeat dispatch, including recovery of abandoned claims. Only explicit absence permits a resend. An ended item refuses new intake even while its workflow is settling. Wakes can repeat and carry no state.
+- Permanent errors end the row immediately. After 24 hours the relay can recover a recorded answer but sends nothing. A command acknowledgement without a disposition stays uncertain until resolved or expired. Failed commands decline with the row's code (`invalid_request` for refusal, `unroutable` for expiry). The outcome retains the specific failure. An applied command references its content-free Update result by operation ID, with the delivery ID as provenance. A consumer decline retains its recovery.
 ### Run storage
 
 The statement allowlist also includes `runs`, `assemblies` and `channel`. Control passes the domain functions to the repository. The database opens no connection to a host. Control authenticates the workflow cause and host results, verifies admission and runtime selection, and supplies sealed journals and authorized publication inputs. It receives no SQL capability.
@@ -104,7 +111,6 @@ The statement allowlist also includes `runs`, `assemblies` and `channel`. Contro
 - `reserveTurn(ctx, request, runs, journal?)` allocates the next number or adopts the exact prior reservation. Supply the verified completion journal to adopt without provisioning. `abandonTurn(ctx, request, runs)` keeps the number and only changes the turn. Staged rows of an abandoned turn cannot be reused or promoted.
 - `bindBatch(ctx, request, batch, channel, objectiveDigest?)` saves one immutable binding, including empty results. `readBinding(ctx, request)` reads it under the reservation. `stageMessage(ctx, request, proposal, channel)` reuses a tool and input digest within a turn.
 - `commitTurn(ctx, command, prepared, rules)` takes the channel functions and the runs domain's `logicalTurnTransition`. Supply the checked completion, labels and any accepted result reference, publications, facts and dispatch intents. Only this checkpoint can publish a turn's messages and acknowledge its deliveries together. Questions, spawns and approval requests are refused. Their table names are reserved in the registry. `readTurn(ctx, request)` returns a committed outcome only.
-
 #### Lock order
 
 After the scope check, claim the activity identity where used. A bump takes a transaction advisory lock on the project and run, including first creation. A reservation takes one on the project and reservation request ID. Each uses a separate command before reading. Then take only the following locks needed by the operation, in order.
@@ -114,9 +120,7 @@ After the scope check, claim the activity identity where used. A bump takes a tr
 3. At commit lock staged rows for update in ascending slot order. Concurrent staging inserts use unique slots. Retry a slot collision in a new transaction.
 4. Lock the affected deliveries for update in ascending delivery ID order. Binding locks pending recipients and stores the resolution. Commit locks only this turn's deliveries.
 5. Checkpoint locks the project label head, updates the turn, staged requests and deliveries, then inserts messages and recipient deliveries in slot order. Append evidence and outbox intents. Lock aggregate counters by kind and ID, then the project feed head last.
-
-Transactions use the five-second lock timeout. Retry the whole activity on a lock conflict.
-
+   Transactions use the five-second lock timeout. Retry the whole activity on a lock conflict.
 ### Releases and capacity
 
 These writes take the same project label lock as item transitions before reading state. Activation, revocation and stage resolution claim the activity first. A retry of that activity returns its saved answer without writing. Creation, revocation, admission and pin times come from the first write.

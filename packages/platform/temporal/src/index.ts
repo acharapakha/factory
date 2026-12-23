@@ -13,6 +13,7 @@ export {
   dispatchSink,
 } from "./dispatch.ts";
 export { type EnsureNamespaceOptions, ensureProjectNamespace } from "./namespace.ts";
+export { outboxSink } from "./outbox.ts";
 export { type ContractKind, type ContractPlaces, contractPlaces, type StartName } from "./places.ts";
 export {
   assertNamespaceMode,
