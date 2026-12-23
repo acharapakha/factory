@@ -1271,19 +1271,25 @@ async function readFacts(
   const baseBranch = target.baseBranch ?? defaultBranch;
   let baseRefLookup: RefLookupResult | null = null;
   let ref_state: RefStateFact;
+  let base_ref: RefStateFact = unknownFact(
+    repo_visibility.status === "unknown" ? repo_visibility.reason : "upstream_error",
+  );
   if (!session.canQuery("contents")) {
     ref_state = unknownFact("missing_permission");
+    base_ref = ref_state;
   } else {
     const defaultRef = defaultBranch ? await lookup(defaultBranch) : null;
-    const branchRef = await lookup(target.branch);
-    if (branchRef.state === "present" && branchRef.sha !== undefined) {
-      ref_state = { status: "known", state: "present", sha: branchRef.sha };
-    } else if (branchRef.state === "absent_404" && defaultRef?.state === "present") {
-      ref_state = { status: "known", state: "absent" };
-    } else {
-      ref_state = unknownFact(branchRef.error ? mapErrorReason(branchRef.error) : "upstream_error");
+    // An absence counts only when the same login can read another branch.
+    const stateOf = ({ state, sha, error }: RefLookupResult): RefStateFact => {
+      if (state === "present" && sha !== undefined) return { status: "known", state, sha };
+      if (state === "absent_404" && defaultRef?.state === "present") return { status: "known", state: "absent" };
+      return unknownFact(error ? mapErrorReason(error) : "upstream_error");
+    };
+    ref_state = stateOf(await lookup(target.branch));
+    if (baseBranch) {
+      baseRefLookup = await lookup(baseBranch);
+      base_ref = stateOf(baseRefLookup);
     }
-    if (baseBranch) baseRefLookup = await lookup(baseBranch);
   }
 
   // Resolve the subject once for workflows, checks and ancestry. A push replaces the current ref.
@@ -1320,6 +1326,7 @@ async function readFacts(
     triggers_executor,
     integrations,
     ref_state,
+    base_ref,
     branch_protection,
     checks_on_head,
     pr_state,

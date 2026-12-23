@@ -14,6 +14,7 @@ import {
   widerReach,
 } from "@acharapakha/factory-domain/policy";
 import {
+  baseMoved,
   type CodeHostLiveFacts,
   HOST_REFUSED_MERGE,
   HOST_UNREADABLE,
@@ -117,6 +118,7 @@ function targetFacts(op: BrokerOperation, planned: Snapshot, current: Snapshot):
     isDeepStrictEqual(facts.targetRef, planned.facts.targetRef),
     repo_visibility.status === "known" ? repo_visibility.defaultBranch !== source.branch : null,
     ref_state.status === "known" ? (facts.branchHead ?? null) === head : null,
+    live.base_ref.status === "known" ? !baseMoved(live, source.baseRevision) : null,
     headIncludesBase.status === "known" ? facts.headIncludesBase === true : null,
     pull(),
     sameJobs(planned, live),

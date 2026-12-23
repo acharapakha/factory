@@ -116,6 +116,7 @@ function fakeHost(branch: string, lateMerge?: string) {
         integrations: { status: "known", webhooks: [], appInstallations: [] },
         triggers_executor: { status: "known", triggeredJobs: [] },
         ref_state: ref ? { status: "known", state: "present", sha: ref } : { status: "known", state: "absent" },
+        base_ref: { status: "known", state: "present", sha: base },
         branch_protection: { status: "unknown", reason: "missing_permission" },
         headIncludesBase: { status: "known", headSha: head, baseSha: base, baseBranch: "main", includesBase: true },
         checks_on_head: {

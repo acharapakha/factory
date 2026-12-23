@@ -3,6 +3,8 @@ import type { StepDispatchRequest, StepDisposition } from "@acharapakha/factory-
 import type { Instant } from "@acharapakha/factory-contracts/kernel";
 import { operationTransition } from "@acharapakha/factory-domain/effects";
 import {
+  BASE_MOVED,
+  baseMoved,
   CALL_LEAVES_WITHIN_MS,
   CHECKS_CHANGED,
   CHECKS_NOT_GREEN,
@@ -181,7 +183,11 @@ async function reserve(
   const access = await tx.access(request, attempt.snapshot.decision);
   const reason = check(op, attempt, grant, access, attempt.snapshot);
   if (reason && reason === awaitedChecks(attempt.snapshot)) return wait(attempt, reason);
-  if (reason) return refuse(reason);
+  if (reason) {
+    const { live } = attempt.snapshot;
+    const moved = reason === "final_check_reassessment_required" && live && baseMoved(live, op.source.baseRevision);
+    return Object.assign(refuse(reason), moved ? { recoveryRef: BASE_MOVED } : {});
+  }
   const send = prepare(deps, op, planned, required(mirror, "mirror_not_on_host").path);
   // A step has one use. The released one of an earlier attempt is taken again.
   const others = grant.rows.filter((r) => r.stepScopeDigest !== key.stepScopeDigest || r.state !== "released");

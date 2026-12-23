@@ -272,6 +272,7 @@ export function fixture(existing = false) {
           ref_state: remote.ref
             ? { status: "known", state: "present", sha: remote.ref }
             : { status: "known", state: "absent" },
+          base_ref: { status: "known", state: "present", sha: base },
           branch_protection: { status: "unknown", reason: "missing_permission" },
           headIncludesBase: { status: "known", headSha: head, baseSha: base, baseBranch: "main", includesBase: true },
           checks_on_head: {

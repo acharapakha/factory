@@ -441,6 +441,10 @@ export async function openReferenceCodeHost(fault?: FaultyConnectorName): Promis
           refSha !== undefined
             ? { status: "known", state: "present", sha: refSha }
             : { status: "known", state: "absent" },
+        base_ref:
+          liveBaseSha !== undefined
+            ? { status: "known", state: "present", sha: liveBaseSha }
+            : { status: "known", state: "absent" },
         branch_protection: {
           status: "known",
           branch: target.baseBranch ?? repo.defaultBranch,

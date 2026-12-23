@@ -60,7 +60,7 @@ function change(t: TestContext, base: Files, changed: Files = {}, seen = false) 
   const shown = () => jobLines(f.store.op.steps, JSON.stringify);
   const send = async (step: (typeof STEPS)[number]) => {
     const { receiptState, recoveryRef } = await f.dispatch(f.request(step));
-    if (receiptState !== "observed") return [receiptState, recoveryRef];
+    if (receiptState !== "observed") return [receiptState, recoveryRef, f.store.grant?.state.tag];
     const proof = await f.probe(step);
     return ["variant" in proof && proof.variant];
   };
@@ -78,6 +78,7 @@ test("a commit that only the local copy has gives the facts that a proposal need
     const facts = {
       integrations: { status: "unknown", reason: "missing_permission" },
       ref_state: { status: "known", state: "absent" },
+      base_ref: { status: "known", state: "present", sha: f.baseRevision },
       checks_on_head: { status: "unknown", reason: "upstream_error" },
       branch_protection: { status: "unknown", reason: "missing_permission" },
       pr_state: { status: "not_applicable" },
@@ -147,16 +148,19 @@ for (const [name, base, changed, card] of [
       assert.equal(f.store.grant?.state.tag, "consumed");
     });
 
-// Why: the jobs that the owner saw came from the target branch, too.
-for (const sent of [0, 1, 2])
-  test(`the approval falls when somebody changes the workflows of the target branch after ${sent} steps`, async (t) => {
-    const f = change(t, { [CI]: workflow("ubuntu-latest") });
-    await f.propose();
-    f.store.approve();
-    for (const step of STEPS.slice(0, sent)) assert.deepEqual(await f.send(step), ["present_matching"]);
-    f.commitToBase(CI, workflow("ubuntu-latest", "[push, pull_request]", "another"));
-    const [state] = await f.send(STEPS[sent] ?? "merge");
-    assert.equal(state, "denied");
-    assert.equal(f.store.grant?.state.tag, "voided");
-    assert.equal(f.writes.length, sent);
-  });
+// Why: the owner approved the change for the target branch as it was, and saw the jobs that its workflows start. Before
+// the push, the local copy doesn't have the new commit, so nothing can tell what it includes.
+for (const [what, path, content] of [
+  ["a file", "other.txt", "Another file"],
+  ["the workflows", CI, workflow("ubuntu-latest", "[push, pull_request]", "another")],
+] as const)
+  for (const sent of [0, 1, 2])
+    test(`the approval falls when somebody changes ${what} of the target branch after ${sent} steps`, async (t) => {
+      const f = change(t, { [CI]: workflow("ubuntu-latest") });
+      await f.propose();
+      f.store.approve();
+      for (const step of STEPS.slice(0, sent)) assert.deepEqual(await f.send(step), ["present_matching"]);
+      f.commitToBase(path, content);
+      assert.deepEqual(await f.send(STEPS[sent] ?? "merge"), ["denied", "base_moved", "voided"]);
+      assert.equal(f.writes.length, sent);
+    });

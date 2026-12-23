@@ -68,6 +68,8 @@ A fact that can't be read says nothing about the target. The step is then `propo
 its action, and the approval stays. A known change of the target voids it at once, whatever else can't be read.
 The approval also falls when a step could start a workflow job that the plan doesn't name. If the plan said that the jobs
 are unknown, only the reach counts.
+The change was made for one commit of the target branch. Once that branch is read to be elsewhere, or gone, the approval
+falls at once, before any step, and the denied step says `base_moved`. Only a target branch that can't be read waits.
 A proposal isn't stored without facts that are only late: the activity ends with `host_unreadable`, and the workflow
 asks again.
 If a write is refused because something couldn't be read before it, because of its checks, or by the host's own rules

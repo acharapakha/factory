@@ -333,6 +333,33 @@ test("a merge waits for its checks and passes on what for", async () => {
   }
 });
 
+// Why: the change was made and approved for one commit of the target branch. When that branch has moved, waiting can't
+// help, also when nobody can tell yet what the new commit is. A target branch that can't be read says nothing.
+test("a target branch that moved voids the approval at once and says so", async () => {
+  const ancestry = { status: "unknown", reason: "ancestry_unverified" } as const;
+  for (const step of ["push", "pr", "merge"]) {
+    for (const [base_ref, state, reason, approval] of [
+      [{ status: "known", state: "present", sha: old }, "denied", "base_moved", "voided"],
+      [{ status: "known", state: "absent" }, "denied", "base_moved", "voided"],
+      [{ status: "unknown", reason: "timeout" }, "proposed", "host_unreadable", "approved"],
+    ] as const) {
+      const f = fixture();
+      await f.ready();
+      if (step !== "push") await f.send("push");
+      if (step === "merge") await f.send("pr");
+      const { length } = f.sends;
+      Object.assign(f.remote.facts, { base_ref, headIncludesBase: ancestry });
+      const request = f.request(step);
+      const answer = await f.dispatch(request);
+      assert.deepEqual([step, answer.receiptState, answer.recoveryRef], [step, state, reason]);
+      assert.deepEqual(await f.dispatch(request), answer);
+      assert.equal(f.store.grant?.state.tag, approval);
+      if (f.store.grant?.state.tag === "voided") assert.equal(f.store.grant.state.cause, "target_changed");
+      assert.equal(f.sends.length, length);
+    }
+  }
+});
+
 const unknown = { status: "unknown", reason: "upstream_error" } as const;
 // A busy host says nothing about the target. Taking that for a change would void an approval the owner has given.
 test("a step whose facts can't be read waits under its approval", async () => {

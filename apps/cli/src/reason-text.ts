@@ -17,7 +17,14 @@ const REASONS = new Map<string, string>([
     "The merge was refused, and no failed check or moved branch was found that explains it. Check the repository's merge rules.",
   ],
   ["ci_failed", "CI failed. Nothing was merged."],
-  ["head_moved", "The code or its target changed after the approval. Nothing was merged."],
+  [
+    "base_moved",
+    "The target branch has moved since the work began, so the change no longer fits it. Nothing was merged. Start the ticket again.",
+  ],
+  [
+    "head_moved",
+    "The target branch has moved since the work began, or somebody changed the pushed code. Nothing was merged. Start the ticket again.",
+  ],
   ["nothing_to_ship", "The work left no commit to ship."],
   ["no_change_summary", "The agent ended without a stored change."],
   ["rejected", "You rejected the change. Nothing was merged."],

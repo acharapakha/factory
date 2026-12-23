@@ -10,7 +10,7 @@ import {
 } from "@acharapakha/factory-contracts";
 import type { GateFacts } from "@acharapakha/factory-domain/decisions";
 import { joinLabels, matchProtected, outsideScope } from "@acharapakha/factory-domain/policy";
-import { type CodeHost, host_unreadable, unreadForNow } from "@acharapakha/factory-ports/code-host";
+import { baseMoved, type CodeHost, host_unreadable, unreadForNow } from "@acharapakha/factory-ports/code-host";
 import { fingerprint, isJson } from "./identity.ts";
 import { matchPlan, stepProblem } from "./plan.ts";
 import type { ShipSnapshot } from "./types.ts";
@@ -53,16 +53,25 @@ async function observe(
   });
   // A verdict on such a read would end the work, though nothing is wrong with it.
   // Before the push there is nothing to learn from the checks.
-  if (unreadForNow(live, ["headIncludesBase", "ref_state", ...(diagnosis ? (["checks_on_head"] as const) : [])]))
+  // Then the commit doesn't fit any more, whether or not anybody can tell what it includes.
+  const moved = live.ok && baseMoved(live.value, baseRevision);
+  if (
+    unreadForNow(live, [
+      ...(moved ? [] : (["headIncludesBase"] as const)),
+      "ref_state",
+      ...(diagnosis ? (["checks_on_head"] as const) : []),
+    ])
+  )
     throw new host_unreadable("The code host can't be read now");
   if (!live.ok) return "liveFacts";
   const { headIncludesBase: ancestry, ref_state: ref, checks_on_head: checks } = live.value;
   if (
-    ancestry.status !== "known" ||
-    typeof ancestry.includesBase !== "boolean" ||
-    ancestry.headSha !== headRevision ||
-    ancestry.baseBranch !== baseBranch ||
-    (ancestry.includesBase && ancestry.baseSha !== baseRevision)
+    !moved &&
+    (ancestry.status !== "known" ||
+      typeof ancestry.includesBase !== "boolean" ||
+      ancestry.headSha !== headRevision ||
+      ancestry.baseBranch !== baseBranch ||
+      (ancestry.includesBase && ancestry.baseSha !== baseRevision))
   )
     return "headIncludesBase";
   if (ref.status !== "known") return "branchHead";
@@ -78,7 +87,7 @@ async function observe(
       status: "observed",
       branchHead: ref.state === "present" ? ref.sha : null,
       expectation: diagnosis ? { kind: "at_head" } : { kind: "before_push", expectedOldRevision },
-      headIncludesBase: ancestry.includesBase,
+      headIncludesBase: !moved && ancestry.status === "known" && ancestry.includesBase,
     },
     ci: { status },
   };

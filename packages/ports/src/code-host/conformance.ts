@@ -1582,6 +1582,8 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
         baseSha: thirdSha,
         includesBase: false,
       });
+      assert.deepEqual(includesInitial.base_ref, { status: "known", state: "present", sha: baseSha });
+      assert.deepEqual(afterBaseMoved.base_ref, { status: "known", state: "present", sha: thirdSha });
     });
 
     // Why: inbound webhooks cross an unauthenticated boundary; any host connector must validate its native signed/authenticated fixtures in constant time, reject invalid or tampered payloads as webhook_invalid, and normalize events without mutating state.

@@ -86,7 +86,7 @@ export interface CodeHostCapabilities {
 /**
  * Connector effect declaration structurally matching `urn:factory:security:EffectDeclaration:1`.
  * `live_facts` lists the reach-evaluation facts known to `domain-policy`; precondition and merge
- * facts (`ref_state`, `branch_protection`, `checks_on_head`, `pr_state`) are returned alongside
+ * facts (`ref_state`, `base_ref`, `branch_protection`, `checks_on_head`, `pr_state`) are returned alongside
  * them by `liveFacts(target)` without inflating reach floors when safe.
  */
 export interface CodeHostEffectDeclaration {
@@ -233,6 +233,12 @@ export function unreadForNow(
     return fact.status === "unknown" && PASSING_REASONS.has(fact.reason);
   });
 }
+
+/** The target branch is no longer at the commit that the change was made for. Only new work can be merged. */
+export const BASE_MOVED = "base_moved";
+/** Whether that was read. A target branch that can't be read says nothing. */
+export const baseMoved = ({ base_ref: base }: CodeHostLiveFacts, baseRevision: string) =>
+  base.status === "known" && (base.state === "absent" || base.sha !== baseRevision);
 
 /** Ends an activity that would decide on such a read. Temporal takes the class name as the type of the failure. */
 export class host_unreadable extends Error {
@@ -397,6 +403,8 @@ export interface CodeHostLiveFacts {
   readonly triggers_executor: TriggersExecutorFact;
   readonly integrations: IntegrationsFact;
   readonly ref_state: RefStateFact;
+  /** Where the target branch is now. Known also when nothing can tell whether the change includes that commit. */
+  readonly base_ref: RefStateFact;
   readonly branch_protection: BranchProtectionFact;
   readonly checks_on_head: ChecksOnHeadFact;
   readonly pr_state: PrStateFact;
