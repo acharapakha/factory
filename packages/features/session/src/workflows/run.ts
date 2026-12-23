@@ -32,6 +32,8 @@ interface Continued {
 }
 type Cause = Pick<wire.RunTransitionRequest, "commandKey" | "causeRef" | "causation">;
 
+/** The host found a value in an output that none may contain. The agent has it, so no other try is allowed. */
+const PROTECTED_VALUE = "protected_value_shown";
 /** How long a recovery waits for the rest of a journal before the run ends. */
 const INGESTION_WAIT_MS = 5 * 60_000;
 
@@ -120,6 +122,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     recoveries = 0;
   /** A turn was given up after it may have reached the agent, and nothing was committed since. */
   let unfinished = false;
+  /** A protected value was in an output, which ends the run. */
+  let protectedValue = false;
   let resultRef: string | undefined;
   let approvalPending = false;
   let successorRunId: wire.RunId | undefined;
@@ -575,6 +579,12 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     return move({ type: "recovery_exhausted" });
   }
 
+  /** Ends the run for good. Its outcome has no word for this reason, so the run fails with it once all is closed. */
+  async function shown() {
+    protectedValue = true;
+    return exhausted();
+  }
+
   async function settled({ logicalTurn, checkpointId, turnOutcome }: wire.CommittedTurn) {
     if (state.tag === "recovering") await move({ type: "attempt_started", turn: logicalTurn, providerEligible: true });
     await move({ type: "turn_committed", outcome: turnOutcome }, { causeRef: checkpointId });
@@ -601,6 +611,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         if (!(failure(error) instanceof TimeoutFailure)) throw error;
         return { variant: "host_unreachable" } as const;
       });
+    if (journal.variant === "found" && journal.loss?.reason === PROTECTED_VALUE && patched(PROTECTED_VALUE))
+      return shown();
     const finished = journal.variant === "found" && journal.phase === "completed";
     if (interrupted() && !(finished && finishFirst)) return;
     // A finished turn needs no recovery, only its commit.
@@ -735,6 +747,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       if (interrupted() && isCancellation(error)) return;
       const loss = turn.lose(error);
       await move({ type: "turn_lost" });
+      if (loss.reason === PROTECTED_VALUE && patched(PROTECTED_VALUE)) return shown();
       if (loss.failoverCause && !interrupted()) {
         turn.step({ type: loss.failoverCause });
         await move({ type: "failover_decided" });
@@ -846,6 +859,14 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     return outcome;
   }
 
+  function failed(outcome: wire.RunOutcome) {
+    if (!protectedValue) return outcome;
+    throw ApplicationFailure.nonRetryable(
+      "An output of the agent contained a protected value, such as a login or the address of the account. It was withheld, and the run was ended",
+      PROTECTED_VALUE,
+    );
+  }
+
   async function loop(): Promise<wire.RunOutcome> {
     while (true) {
       switch (state.tag) {
@@ -855,7 +876,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         case "cancelled":
           return finish({ variant: "cancelled", runId });
         case "failed":
-          return finish({ variant: "failed", runId, cause: state.reason });
+          return failed(await finish({ variant: "failed", runId, cause: state.reason }));
         case "superseded":
           return finish(
             successorRunId

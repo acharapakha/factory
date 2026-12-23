@@ -190,15 +190,18 @@ export function workspaceTools({ scan, ...sandbox }: ToolOptions) {
 
   /** `note` is the host's own text. `scanned` is all that was kept, and `shown` what the model gets of it. */
   async function answer(note: string, scanned: readonly string[], shown: string, isError: boolean) {
+    let found: ScanReason | undefined;
+    // Every part, also after a match: the caller judges each match, and a later part can hold a worse one.
     for (const part of scanned) {
-      const found = await scan(Buffer.from(part)).catch(() => "scan_failed" as const);
-      if (found !== undefined)
-        return refusal(
-          found === "exact_match"
-            ? "the output is withheld because it contains a protected value"
-            : "the output is withheld because it could not be checked for protected values",
-        );
+      const reason = await scan(Buffer.from(part)).catch(() => "scan_failed" as const);
+      found ??= reason;
     }
+    if (found !== undefined)
+      return refusal(
+        found === "exact_match"
+          ? "the output is withheld because it contains a protected value"
+          : "the output is withheld because it could not be checked for protected values",
+      );
     // The text can't close its own frame, since it can't know the number.
     const id = randomBytes(8).toString("hex");
     const frame = `<untrusted-output id="${id}">\n${shown}\n</untrusted-output id="${id}">`;

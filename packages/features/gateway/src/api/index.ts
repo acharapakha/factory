@@ -108,7 +108,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, option
   }
   // A reply can repeat the ID and the protocol version.
   const repeated = ["id" in message ? message.id : null, ...headers.values()];
-  if (!clean(Buffer.from(JSON.stringify(repeated)), token, options)) return refuse(response, "invalid_request");
+  if (!clean(repeated, token, options)) return refuse(response, "invalid_request");
   const tools = toolsFor(run, options, token, message);
   if (!tools.ok) return refuse(response, tools.error);
   const handler = createMcpHandler(() => tools.value.server);

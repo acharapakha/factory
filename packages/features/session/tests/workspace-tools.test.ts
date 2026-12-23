@@ -91,7 +91,7 @@ async function serve(t: TestContext, script: Script = {}, scan: WorkspaceToolsOp
     const { result, error } = JSON.parse(await reply.text());
     return error ? `${error.code} ${error.message}` : result.content[0].text;
   }
-  return { url, log, post, call, close: server.value.close };
+  return { url, log, post, call, close: server.value.close, endCalls: server.value.endCalls };
 }
 
 // Why: other programs and web pages on the same machine can reach a loopback address.
@@ -267,6 +267,27 @@ test("closing reports a container that could not be stopped", async (t) => {
   assert.match(await call("run", { command: "one", timeout_seconds: 1 }), /container is stopped or can't be reached/);
   assert.deepEqual(await close(), { ok: false, error: { kind: "container_not_stopped" } });
   assert.deepEqual(await (await serve(t)).close(), { ok: true, value: undefined });
+});
+
+// Why: the caller seals the turn after this, so nothing of an earlier call may still be under way then.
+test("ending the calls waits for a check whose client is gone, and later calls still work", async (t) => {
+  const checking = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let checked = false;
+  const { call, endCalls } = await serve(t, {}, async () => {
+    checking.resolve();
+    await release.promise;
+    checked = true;
+    return undefined;
+  });
+  const answer = call("run", { command: "one" });
+  // The connection is ended first, and only then is the check let go.
+  const gone = assert.rejects(answer).then(() => release.resolve());
+  await checking.promise;
+  await endCalls();
+  assert.ok(checked);
+  await gone;
+  assert.match(await call("run", { command: "two" }), /Exit code 0/);
 });
 
 // Why: a refused write must leave the workspace as it was.

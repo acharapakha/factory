@@ -417,13 +417,18 @@ describe("WorkItemWorkflow", () => {
       });
     });
 
-    test("a run that needs another provider ends the item with that reason", async () => {
-      await lab.item({ stagePlans: { build: stage(task("t1", "moves"), task("t2", "held")) } }, {}, async (item) => {
-        const { item: end, lastEscalation } = await item.result();
-        assert.deepEqual([end.tag, lastEscalation], ["failed", "run_needs_another_provider"]);
-        assert.deepEqual(releases(item), ["task_cancelled", "task_cancelled"]);
+    // Why: the owner can do something about these, so "failed too often" would mislead them.
+    for (const [profile, reason] of [
+      ["moves", "run_needs_another_provider"],
+      ["shows", "protected_value_shown"],
+    ] as const)
+      test(`a run that ends by ${reason} ends the item with that reason`, async () => {
+        await lab.item({ stagePlans: { build: stage(task("t1", profile), task("t2", "held")) } }, {}, async (item) => {
+          const { item: end, lastEscalation } = await item.result();
+          assert.deepEqual([end.tag, lastEscalation], ["failed", reason]);
+          assert.deepEqual(releases(item), ["task_cancelled", "task_cancelled"]);
+        });
       });
-    });
 
     test("a stopped run that asks for a successor is ended with its item", async () => {
       await lab.item({ stagePlans: { build: stage(task("t1", "held")) } }, {}, async (item) => {

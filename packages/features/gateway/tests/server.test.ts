@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { validateProblem, validateProjectId, validateToolOutput } from "@acharapakha/factory-contracts";
+import {
+  validateProblem,
+  validateProjectId,
+  validateToolOutput,
+  type WorkContext,
+} from "@acharapakha/factory-contracts";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { briefing, claim, connect, entry, held, listen, names, options, run, token } from "./fixture.ts";
@@ -96,7 +101,11 @@ test("a claim with a protected value is refused before it is stored", async (t) 
   const client = await connect(t, { ...opts, handlers: { record_evidence: record } });
   const say = async (statement: string) =>
     client.callTool({ name: "record_evidence", arguments: { ...claim, statement } });
-  for (const text of [`Ask ${held}`, Buffer.from(held).toString("hex")]) {
+  // JSON writes a line break as two characters, which would split the encoded value.
+  const wrapped = Buffer.from(held)
+    .toString("base64")
+    .replace(/(.{8})/g, "$1\n");
+  for (const text of [`Ask ${held}`, Buffer.from(held).toString("hex"), wrapped]) {
     const result = await say(text);
     assert.ok(validateProblem(result.structuredContent));
     assert.equal(result.structuredContent.code, "quarantined");
@@ -120,6 +129,24 @@ test("contract, labels, size and token checks block output before the scanner", 
   assert.ok(validateToolOutput("get_work_context", large).ok);
   const projectId = "another";
   assert.ok(validateProjectId(projectId));
+  // JSON escapes the quote.
+  const quoted = '"quoted"@example.invalid';
+  const told: WorkContext["entries"][number] = {
+    ref: {
+      projectId: briefing.projectId,
+      kind: "ledger_entry",
+      id: "entry",
+      schemaId: "urn:factory:evidence:LedgerEntryView:1",
+      labels: briefing.labels,
+      provenanceRef: "entry",
+    },
+    kind: "fact",
+    statement: "Ready",
+    disputed: false,
+    observedAt: "2026-01-01T00:00:00.000Z",
+    producer: { instanceId: "instance", actorId: "run", kind: "run" },
+  };
+  assert.ok(validateToolOutput("get_work_context", { ...briefing, entries: [told] }).ok);
   for (const output of [
     { ...briefing, projectId },
     { ...briefing, status: "private status" },
@@ -127,10 +154,12 @@ test("contract, labels, size and token checks block output before the scanner", 
     { ...briefing, asOfRevision: Buffer.from(token).toString("hex") },
     { ...briefing, asOfRevision: digestBytes(Buffer.from(token)).slice(7) },
     { ...briefing, asOfRevision: Buffer.from(held).toString("base64") },
+    { ...briefing, entries: [{ ...told, statement: `Ask ${quoted}` }] },
     large,
   ]) {
     const client = await connect(t, {
       ...opts,
+      protectedValues: [held, quoted],
       scanner: { scan },
       handlers: { get_work_context: async () => ok(output) },
     });

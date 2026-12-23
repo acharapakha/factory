@@ -148,6 +148,8 @@ export async function createSessionHost(options: SessionHostOptions) {
       if (p.resources.state === "binding_token") p.resources.move("bound");
       p.resources.move("start");
       const events = await execute(host, runtime, sessions, p, request, text, signal);
+      // A call can outlive the program that made it, and what its output shows decides about the turn.
+      await p.tools.endCalls();
       interrupted(signal);
       const { result, summaryDigest, final } = await finish(host, p, request, record.journalId, events);
       interrupted(signal);
@@ -159,7 +161,10 @@ export async function createSessionHost(options: SessionHostOptions) {
       else p.resources.move("finish");
       return result;
     } catch (error) {
-      const loss = lossOf(error, started);
+      if (owned && p) await p.tools.endCalls();
+      let loss = lossOf(error, started);
+      // Whatever else went wrong would let the run try again.
+      if (owned && p?.exposed.aborted && loss.reason !== "stopped") loss = lossOf(p.exposed.reason, started);
       if (started && p)
         await p.resources.step("journal_write_failed", async () => {
           // A directory sync can fail after the completed record became visible.
