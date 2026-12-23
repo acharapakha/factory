@@ -151,14 +151,17 @@ export function boardFixture(queue = noQueue) {
     ["GetTicketQueue", (_caller, input) => queue(scenario, input as { refresh?: string })],
     [
       "ListWork",
-      () => ({
-        projectId: "proj-1",
-        items:
-          scenario === "empty"
-            ? []
-            : ITEMS.map((told, index) => row(index + 1, told)).slice(scenario === "all-ended" ? 9 : 0),
-        ...(["usual", "all-ended"].includes(scenario) && { next: "aXRlbS0x" }),
-      }),
+      () => {
+        if (scenario === "no-work-list") throw new Error("The list of work is away");
+        return {
+          projectId: "proj-1",
+          items:
+            scenario === "empty"
+              ? []
+              : ITEMS.map((told, index) => row(index + 1, told)).slice(scenario === "all-ended" ? 9 : 0),
+          ...(["usual", "all-ended"].includes(scenario) && { next: "aXRlbS0x" }),
+        };
+      },
     ],
     [
       "GetInbox",

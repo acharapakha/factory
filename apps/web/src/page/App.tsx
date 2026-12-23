@@ -261,7 +261,7 @@ function Shown({ board, problem, now }: { board: Board; problem: Problem | undef
           </>
         )}
         {unknown.length > 0 && <Group title="State unknown" none="" count="" cards={unknown} now={now} />}
-        <Queue board={board} now={now} />
+        <Queue board={board} fresh={fresh} now={now} />
         <Ended cards={ended} now={now} />
         {board.older && (
           <p className="quiet">

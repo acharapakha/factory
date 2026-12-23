@@ -87,6 +87,8 @@ async function setup(t: TestContext) {
       await changed;
       // The next question of the page comes a while after its last answer.
       await page.clock.runFor(11_000);
+      // The factory's clock was not turned forward, and to a page that is ahead of it every answer is old.
+      await page.clock.setSystemTime(new Date());
     },
   };
 }
@@ -102,26 +104,29 @@ async function clean(page: Page) {
 }
 
 // Why: from this list the owner picks what to start. A ticket that waits must not look ready, one that waits for ever
-// must be seen, and nobody should start what already runs.
+// must be seen with the reason, and nobody should start what already runs.
 test("the queue shows what is ready, and what every other ticket waits for", { timeout: 120_000 }, async (t) => {
-  const { page, queue } = await setup(t);
+  const { page, queue, answers } = await setup(t);
   const cards = queue.locator(".card");
   await cards.first().waitFor();
-  assert.deepEqual(await cards.locator("h4 code").allTextContents(), [
-    "EX-31",
-    "EX-32",
-    "EX-1",
-    "EX-33",
-    "EX-35",
-    "EX-36",
-  ]);
+  // EX-1 is marked as to do as well, but the factory works on it.
+  await queue.getByText("Not in these lists, because the factory works on them: EX-1.").waitFor();
+  assert.deepEqual(
+    (await cards.locator("h4 code").allTextContents()).join(" "),
+    "EX-31 EX-32 EX-33 EX-35 EX-36 EX-37 EX-38 EX-39 EX-41",
+  );
+  const look = "▲ Somebody should look";
   assert.deepEqual(await cards.locator(".stateWord").allTextContents(), [
-    "○ Ready",
-    "○ Ready",
-    "○ Ready",
+    ...Array(2).fill("○ Ready"),
+    ...Array(2).fill("◷ Waiting"),
+    ...Array(4).fill(look),
     "◷ Waiting",
-    "◷ Waiting",
-    "▲ Somebody should look",
+  ]);
+  const circle = "These tickets wait for each other: EX-37, EX-38, EX-39. Somebody has to remove one link.";
+  assert.deepEqual(await cards.filter({ hasText: circle }).locator("h4 code").allTextContents(), [
+    "EX-37",
+    "EX-38",
+    "EX-39",
   ]);
   const waits = (key: string) => queue.getByRole("list", { name: `${key} waits for` }).getByRole("listitem");
   const texts = async (key: string) =>
@@ -144,11 +149,17 @@ test("the queue shows what is ready, and what every other ticket waits for", { t
   // A title is text, and a link leads to the tracker or is not there.
   await queue.getByText("<img src=x onerror=alert(1)>").waitFor();
   const links = await queue.locator('a[target="_blank"]').evaluateAll((all) => all.map((a) => a.getAttribute("href")));
-  assert.equal(links.length, 5);
+  assert.equal(links.length, 8);
   for (const link of links) assert.match(link ?? "", /^https:\/\/linear\.app\/example\//);
 
-  // By keyboard: copy the command, and go to a ticket that waits.
+  // The board has older items that it hasn't read, so it can't know that nobody started this one.
   const first = cards.first();
+  await first.getByText("It may already have been started.").waitFor();
+  assert.equal(await queue.locator("pre").count(), 0);
+  await answers("all-read");
+  await first.getByText("It may already have been started.").waitFor({ state: "hidden" });
+
+  // By keyboard: copy the command, and go to a ticket that waits.
   await first.getByRole("button", { name: "Copy the command that starts EX-31" }).press("Enter");
   await first.getByText("Copied.").waitFor();
   assert.equal(
@@ -157,9 +168,6 @@ test("the queue shows what is ready, and what every other ticket waits for", { t
   );
   await first.getByRole("link", { name: "EX-33", exact: true }).press("Enter");
   assert.equal(await page.evaluate(() => document.querySelector(":target")?.id), "ticket-EX-33");
-  const running = cards.filter({ hasText: "Keep the export" });
-  await running.getByText("The factory has already started it.").waitFor();
-  assert.equal(await running.locator("pre").count(), 0);
   assert.equal(await queue.getByText(/next/i).count(), 0, "nothing says what is started next");
 
   await clean(page);
@@ -184,6 +192,8 @@ test("the queue says how old and how complete it is, and what a failed question 
     .getByText(/^Linear gave no answer at the last question, 4 min ago\. It took too long\. .* from before that/)
     .waitFor();
   await queue.getByText(/^Old: this is how it was at .* 1 h 15 min ago\./).waitFor();
+  await queue.getByRole("heading", { name: "Were ready then 2" }).waitFor();
+  assert.equal(await queue.getByText("○ Ready").count(), 0);
   await clean(page);
   await answers("queue-away");
   await queue.getByText("The board can't read the queue at the moment. This is its last answer.").waitFor();
@@ -197,6 +207,51 @@ test("the queue says how old and how complete it is, and what a failed question 
   await queue.getByText("This project has no ticket tracker that the factory can read.").waitFor();
 });
 
+// Why: a command that is shown says "you can start this now". A page that doesn't know it must not say it.
+test("a command is there only while the page knows how it is now", { timeout: 120_000 }, async (t) => {
+  const { page, queue, answers } = await setup(t);
+  const commands = queue.locator("pre");
+  const usual = async () => {
+    await answers("all-read");
+    await commands.first().waitFor();
+    assert.equal(await commands.count(), 2);
+  };
+  for (const scenario of ["old", "just-failed", "queue-away", "no-work-list"]) {
+    await usual();
+    await answers(scenario);
+    await queue.getByText("Whether one of these can be started now is unknown").waitFor();
+    assert.equal(await commands.count(), 0, scenario);
+  }
+  // The board's server was started anew for another project, and the queue on the page is still the old one's.
+  await usual();
+  await page.evaluate(() => {
+    const real = window.fetch;
+    window.fetch = async (path, init) => {
+      if (path !== "/data/board") return new Promise(() => {});
+      const board = await (await real(path, init)).json();
+      return Response.json({ ...board, projectId: "proj-2" });
+    };
+  });
+  await page.locator("header").getByText("proj-2").waitFor();
+  assert.equal((await commands.count()) + (await queue.locator(".card").count()), 0);
+});
+
+// Why: the page changes by itself. Whoever uses it by keyboard or by ear must not lose the place or miss the change.
+test("a new answer keeps the place and says the new numbers", { timeout: 120_000 }, async (t) => {
+  const { page, queue, answers } = await setup(t);
+  const spoken = queue.locator(".spoken");
+  const place = () => page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName);
+  await answers("all-read");
+  await queue.getByRole("button", { name: "Copy the command that starts EX-31" }).focus();
+  assert.match(await spoken.innerText(), /^2 tickets ready to pick up, 7 waiting$/);
+  await answers("one-waits");
+  await queue.getByText("1 ticket ready to pick up, 8 waiting").waitFor();
+  assert.equal(await place(), "ticket-EX-31");
+  await answers("no-tickets");
+  await queue.getByText("0 tickets ready to pick up, 0 waiting").waitFor();
+  assert.equal(await place(), "H2");
+});
+
 // Why: each question to the tracker uses up a part of the owner's plan.
 test("only the button asks for a new answer, and a page out of sight asks nothing", { timeout: 120_000 }, async (t) => {
   const { page, queue, asked } = await setup(t);
@@ -206,15 +261,19 @@ test("only the button asks for a new answer, and a page out of sight asks nothin
     .first()
     .waitFor();
   const settled = () => page.waitForLoadState("networkidle");
+  const presses = () => asked.filter((path) => path.endsWith("/now")).length;
   await button.press("Enter");
   await queue.getByText(/^As of .* just now\./).waitFor();
+  await settled();
+  assert.equal(presses(), 1);
   assert.equal(await button.evaluate((element) => element === document.activeElement), true);
   await button.press("Enter");
   await queue.getByText("Linear was asked less than a minute ago.").waitFor();
-  const presses = asked.filter((path) => path.endsWith("/now")).length;
+  await settled();
+  assert.equal(presses(), 2);
   await button.press("Enter");
   await settled();
-  assert.equal(asked.filter((path) => path.endsWith("/now")).length, presses);
+  assert.equal(presses(), 2);
 
   const pressed = asked.length;
   await page.clock.runFor(60_000);

@@ -35,6 +35,11 @@ const FEW: readonly Ticket[] = [
   ticket(1, { priority: "medium", title: "Keep the export of a large project from timing out" }),
   ticket(35, { title: "Remind of an invoice that is not paid", dependsOn: after([33, "open"], [90, "open"]) }),
   ticket(36, { title: "Remove the old invoice page", dependsOn: after([91, "cancelled"], [92, "unknown"]) }),
+  // A circle of three, and one that only waits for it.
+  ticket(37, { title: "Count the open invoices", dependsOn: after([38, "open"]) }),
+  ticket(38, { title: "List the open invoices", dependsOn: after([39, "open"]) }),
+  ticket(39, { title: "Mark an invoice as open", dependsOn: after([37, "open"]) }),
+  ticket(41, { title: "Show the count on the first page", dependsOn: after([37, "open"]) }),
 ];
 /** Every third is ready, and the others wait for one to three tickets before them. */
 const MANY: readonly Ticket[] = Array.from({ length: 60 }, (_, index) => {
@@ -73,6 +78,16 @@ export function queueAnswers() {
           answer: { at: ago(75), list: list(FEW) },
           failure: { at: ago(4), reason: "timeout" },
         };
+      case "one-waits": {
+        const [first, ...others] = FEW;
+        if (!first) throw new Error("The fixture has no ticket");
+        const moved = { ...first, ready: false, dependsOn: after([32, "open"]) };
+        return { ...queue, answer: { ...answer, list: list([moved, ...others]) } };
+      }
+      case "old":
+        return { ...queue, answer: { ...answer, at: ago(75) } };
+      case "just-failed":
+        return { ...queue, answer, failure: { at: ago(1), reason: "timeout" } };
       case "queue-away":
         throw new Error("The queue is away");
       default:

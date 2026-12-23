@@ -45,6 +45,11 @@
   outline: 3px solid var(--color-border-emphasized);
   outline-offset: 2px;
 }
+.queue .card:focus-visible,
+.queue h2:focus-visible {
+  outline: 3px solid var(--focus-outline-color);
+  outline-offset: 3px;
+}
 .queue .card pre {
   margin-top: auto;
 }
