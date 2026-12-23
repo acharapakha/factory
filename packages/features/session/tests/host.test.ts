@@ -540,37 +540,25 @@ test("host exceptions and provider diagnostics stay out of activity failures and
   }
 });
 
-// The trusted check, never the assistant's text, contributes failure observations and bounded evidence.
-for (const size of [65536, 65537]) {
-  test(`validator output bound ${size}`, async (t) => {
-    const f = fixtureHost(t);
-    const finding = {
-      logicalTurn: execution.logicalTurn,
-      checkId: "tests",
-      targetId: "target",
-      failureClass: "failed",
-      resultRef: "result",
-    };
-    f.options.facts = async () => ({
-      failureObservations: [finding],
-      stagedRequests: [],
-      validatorOutput: Buffer.alloc(size, 65),
-    });
-    const a = await f.open();
-    await a.ready();
-    if (size > 65536) {
-      await assert.rejects(a.run(execution), lost("validator_output_too_large"));
-      assert.equal(f.released.length, 1);
-    } else {
-      const result = await a.run(execution);
-      assert.equal(result.variant, "completed");
-      assert.deepEqual(result.failureObservations, [finding]);
-      assert.equal(f.released[1]?.length, size);
-      assert.deepEqual(await a.run(execution), result);
-      assert.equal(f.specs.length, 1);
-    }
-  });
-}
+// The trusted check, never the assistant's text, contributes failure observations.
+test("the result carries the failures that the host observed", async (t) => {
+  const f = fixtureHost(t);
+  const finding = {
+    logicalTurn: execution.logicalTurn,
+    checkId: "tests",
+    targetId: "target",
+    failureClass: "failed",
+    resultRef: "result",
+  };
+  f.options.facts = async () => ({ failureObservations: [finding], stagedRequests: [] });
+  const a = await f.open();
+  await a.ready();
+  const result = await a.run(execution);
+  assert.equal(result.variant, "completed");
+  assert.deepEqual(result.failureObservations, [finding]);
+  assert.deepEqual(await a.run(execution), result);
+  assert.equal(f.specs.length, 1);
+});
 
 async function callTool(f: ReturnType<typeof fixtureHost>, command: string) {
   const url = f.specs[0]?.workspaceToolsUrl;

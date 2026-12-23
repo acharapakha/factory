@@ -7,6 +7,7 @@ import type {
   AssemblyReceipt,
   LaunchContent,
   PackManifest,
+  ReviewAnswer,
   TurnContent,
   TurnExecution,
   WorkTypePackEntry,
@@ -34,7 +35,7 @@ import {
 } from "../generated/validators/common.js";
 import { validatePackManifest, validateWorkTypePackEntry } from "../generated/validators/packs.js";
 import { validateApprovalScope, validateApprovalStepScope } from "../generated/validators/security.js";
-import { validateLaunchContent, validateTurnContent } from "../generated/validators/session.js";
+import { validateLaunchContent, validateReviewAnswer, validateTurnContent } from "../generated/validators/session.js";
 import { canonicalJson, type JsonValue, plainJson, sortSet } from "./canonical.ts";
 import { checkRules } from "./rules.ts";
 import { declaredFiles, type PackFile } from "./rules-pack.ts";
@@ -74,6 +75,22 @@ export function verifyLaunchContent(receipt: AssemblyReceipt, content: unknown):
   return validateLaunchContent(snapshot) &&
     checkRules(snapshot, { schemaId: "urn:factory:session:LaunchContent:1" }).length === 0 &&
     digest(snapshot) === receipt.launchContentDigest
+    ? snapshot
+    : undefined;
+}
+
+/**
+ * A reviewer's answer counts only for the change that its run was started for, and only if it doesn't contradict itself:
+ * an approval has no reason to ask, and a question has one. Everything else is no answer.
+ */
+export function verifyReviewAnswer({ workspace, review }: LaunchContent, answer: unknown): ReviewAnswer | undefined {
+  const snapshot = contentSnapshot(answer);
+  return workspace &&
+    review &&
+    validateReviewAnswer(snapshot) &&
+    snapshot.headRevision === workspace.baseRevision &&
+    snapshot.diffDigest === review.diffDigest &&
+    (snapshot.answer === "approve") === (snapshot.reasons.length === 0)
     ? snapshot
     : undefined;
 }

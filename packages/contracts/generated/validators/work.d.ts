@@ -18,6 +18,7 @@ import type { TaskStatus } from "../types/work/TaskStatus.ts";
 import type { WorkDefinition } from "../types/work/WorkDefinition.ts";
 import type { WorkProgress } from "../types/work/WorkProgress.ts";
 import type { WorkReason } from "../types/work/WorkReason.ts";
+import type { WorkReview } from "../types/work/WorkReview.ts";
 import type { WorkStatus } from "../types/work/WorkStatus.ts";
 
 /** A standalone Ajv validator: a type guard that leaves its errors on the function. */
@@ -45,4 +46,5 @@ export declare const validateTaskStatus: Validator<TaskStatus>;
 export declare const validateWorkDefinition: Validator<WorkDefinition>;
 export declare const validateWorkProgress: Validator<WorkProgress>;
 export declare const validateWorkReason: Validator<WorkReason>;
+export declare const validateWorkReview: Validator<WorkReview>;
 export declare const validateWorkStatus: Validator<WorkStatus>;

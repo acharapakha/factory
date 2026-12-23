@@ -856,6 +856,7 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
     servedTools: SERVED_TOOLS,
     snapshot,
     workspace: async () => ({ repository: "repo", baseRevision: "a".repeat(40) }),
+    reviewed: async () => undefined,
     artifacts: {
       async put(owner, bytes) {
         const digest = digestBytes(bytes);

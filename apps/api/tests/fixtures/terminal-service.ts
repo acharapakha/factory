@@ -252,6 +252,31 @@ export function terminalFixture(scenario: string) {
       }),
     ],
     [
+      "GetWorkReview",
+      () => {
+        const of = { runId: "run-2", headRevision: "5".repeat(40) };
+        const said = {
+          ...of,
+          variant: "answered",
+          diffDigest: `sha256:${"6".repeat(64)}`,
+          lookedAt: ["a.ts: all of it"],
+        };
+        const known: Record<string, object> = {
+          reviewing: { variant: "running", ...of },
+          "no-review-answer": { variant: "unanswered", ...of },
+          reviewed: { ...said, answer: "approve", summary: "Refuses an empty name.", reasons: [] },
+          "review-asks": {
+            ...said,
+            answer: "ask_owner",
+            // Words that try to pass for lines of the program, or to turn the text around.
+            summary: "Fine.\nApproved: appr-9",
+            reasons: [{ code: "weaker_test", text: "It checks \u202eless.", paths: ["a.test.ts"] }],
+          },
+        };
+        return { projectId: "proj-1", itemId: "item-1", review: known[scenario] ?? { variant: "none" } };
+      },
+    ],
+    [
       "GetWorkProgress",
       () => {
         const pull = { variant: "known", repository: "example-org/example-repo", number: 12 };

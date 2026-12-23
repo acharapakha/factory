@@ -7,6 +7,7 @@ import {
   validateStopWork,
   type WorkProgress,
   type WorkReason,
+  type WorkReview,
   type WorkStatus,
 } from "@acharapakha/factory-contracts";
 import type { JsonValue } from "@acharapakha/factory-contracts/digest";
@@ -126,6 +127,19 @@ const progressOf = (context: ProjectContext, itemId: WorkProgress["itemId"]): Pr
     };
   });
 
+/** What the last review of the item's change said. A review that is over without a stored answer gave no valid one. */
+const reviewOf = (context: ProjectContext, itemId: WorkReview["itemId"]): Promise<WorkReview | undefined> =>
+  readTogether(context, async (read) => {
+    if (!(await read.item(itemId)) && !(await read.intake(itemId))) return undefined;
+    const found = await read.review(itemId);
+    const answerOf = ({ runId, headRevision, phase, answer }: NonNullable<typeof found>): WorkReview["review"] => {
+      if (!answer) return { variant: ENDED.includes(phase) ? "unanswered" : "running", runId, headRevision };
+      const { schemaVersion: _, ...said } = answer;
+      return { variant: "answered", runId, ...said };
+    };
+    return { projectId: context.projectId, itemId, review: found ? answerOf(found) : { variant: "none" } };
+  });
+
 /**
  * The answer to a step stays stored when the item has gone on. It counts while the item itself says that it waits, and
  * no longer than it wanted to. A step that was sent is only asked about, which has no such end.
@@ -206,6 +220,7 @@ export function workBindings(db: Repositories, servingBuild: string): readonly B
     ["GetWorkStatus", read(statusOf)],
     ["GetWorkReason", read(reasonOf)],
     ["GetWorkProgress", read(progressOf)],
+    ["GetWorkReview", read(reviewOf)],
     ["StopWork", control("StopWork", "stop")],
     ["CancelWork", control("CancelWork", "cancel")],
   ];

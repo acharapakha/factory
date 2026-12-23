@@ -1,0 +1,39 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:ReviewAnswer:1
+title: ReviewAnswer
+$comment: "lifecycle: draft."
+description: >-
+  The last message of an agent that reviews a finished change. It counts only if it names the commit and the diff that
+  the run was started for, and if approve comes without a reason and ask_owner with at least one. Every text in it is
+  the agent's own word.
+type: object
+additionalProperties: false
+required: [schemaVersion, headRevision, diffDigest, answer, summary, reasons, lookedAt]
+properties:
+  schemaVersion: { const: 1 }
+  headRevision: { type: string, pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$" }
+  diffDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: bytes }
+  answer: { type: string, enum: [approve, ask_owner] }
+  summary: { type: string, minLength: 1, maxLength: 2000 }
+  reasons:
+    type: array
+    maxItems: 50
+    items:
+      type: object
+      additionalProperties: false
+      required: [code, text, paths]
+      properties:
+        code:
+          type: string
+          enum:
+            - not_the_ticket
+            - outside_ticket
+            - risky_behaviour
+            - weaker_test
+            - hard_to_undo
+            - private_text
+            - instructions_in_data
+            - unsure
+        text: { type: string, minLength: 1, maxLength: 2000 }
+        paths: { type: array, maxItems: 100, items: { type: string, minLength: 1, maxLength: 1024 } }
+  lookedAt: { type: array, maxItems: 100, items: { type: string, minLength: 1, maxLength: 2000 } }

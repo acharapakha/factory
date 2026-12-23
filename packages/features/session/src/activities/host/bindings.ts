@@ -55,13 +55,11 @@ export interface LaunchBinding {
   receipt: AssemblyReceipt;
   content: unknown;
   profileId: string;
-  validator: boolean;
 }
 export interface TurnFacts {
   stagedRequests: RequestIdentity[];
   failureObservations: FailureObservations;
   waiting?: boolean;
-  validatorOutput?: Uint8Array;
 }
 export interface SessionHostOptions {
   /** Dedicated to this worker slot. Never mounted in a sandbox. */
@@ -133,6 +131,8 @@ export interface SessionHostOptions {
     mirrorPath: string,
     summaryDigest: Digest,
   ): Promise<void>;
+  /** Keeps a reviewer's checked answer in the project's file store. The journal covers its digest. */
+  keepAnswer(bytes: Uint8Array): Promise<void>;
   /** `next` tells the owner in plain words what happened and what to do. A failed check of the program always has it. */
   report(code: string, next?: string): void;
 }

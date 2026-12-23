@@ -9,6 +9,7 @@ import { startVerb } from "./intake.ts";
 import { commandLine, PROGRAM } from "./program.ts";
 import { reasonText } from "./reason-text.ts";
 import { ID } from "./receipt-store.ts";
+import { reviewLines } from "./review-text.ts";
 import { withdrawVerb } from "./withdraw.ts";
 
 type Commands = ReturnType<typeof createCommands>;
@@ -174,6 +175,7 @@ function workText(
   work: Work,
   reason: Partial<Reason>,
   progress: Partial<Progress>,
+  review: readonly string[],
   approvals: readonly string[] | null,
   cancel: string,
 ): string {
@@ -195,13 +197,18 @@ function workText(
         // Only a recorded merge proves one.
         `${progress.pullRequest?.variant === "known" && progress.pullRequest.mergeRevision !== undefined ? "The change is merged. " : ""}The work on this ticket is done.`,
         ...pullRequestLines(progress, true),
+        ...review,
         spent,
       ].join("\n");
     case "failed":
     case "cancelled":
-      return [`Item ${itemId}: ${status}`, `Why it ended: ${why}`, ...pullRequestLines(progress, true), spent].join(
-        "\n",
-      );
+      return [
+        `Item ${itemId}: ${status}`,
+        `Why it ended: ${why}`,
+        ...pullRequestLines(progress, true),
+        ...review,
+        spent,
+      ].join("\n");
   }
   const taskLines =
     tasks.variant === "unknown"
@@ -217,6 +224,7 @@ function workText(
   return [
     `Item ${itemId}: ${stateLabel(status)}`,
     ...pullRequestLines(progress, false),
+    ...review,
     ...waitLines(work, reason, progress, approvals, cancel),
     `Waiting for your approval: ${approvals === null ? "Unknown" : approvals.join(", ") || "None"}`,
     `Stage: ${stage ? `${stage.stageId} (${stateLabel(stage.state)}, traversal ${stage.traversalSeq})` : "Unknown"}`,
@@ -498,6 +506,7 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
               if (tries === 3) return { status: "refused", code: "request_failed" };
             }
           }
+          const review = operations.includes("GetWorkReview") ? await client.getWorkReview(id, call) : {};
           const approvals = operations.includes("GetInbox") ? await waitingApprovals(client, id, call) : null;
           const given = operations.includes("GetInbox") ? await givenApprovals(client, id, call) : null;
           const givenLines = (given ?? []).map(
@@ -506,10 +515,11 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
           );
           return {
             status: "ok",
-            data: { ...work, ...reason, ...progress, waitingApprovals: approvals, approved: given },
-            text: [workText(work, reason, progress, approvals, commandLine(project, "cancel", id)), ...givenLines].join(
-              "\n",
-            ),
+            data: { ...work, ...reason, ...progress, ...review, waitingApprovals: approvals, approved: given },
+            text: [
+              workText(work, reason, progress, reviewLines(review), approvals, commandLine(project, "cancel", id)),
+              ...givenLines,
+            ].join("\n"),
           };
         });
       },

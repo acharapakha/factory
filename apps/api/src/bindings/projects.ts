@@ -308,7 +308,8 @@ const projectSecrets =
 const refusals: Record<SetupRefused["code"], string> = {
   owner_proof: "This setting loosens a protection and needs the owner's proof. Setup doesn't support that yet.",
   unknown_work_type: "No shipped pack has this workType.",
-  needs_validator: "This work type needs a validator, and runs of one aren't supported yet.",
+  needs_validator:
+    "This work type needs a validator whose report is stored for the later stages, and that isn't supported yet.",
   repository_ids: "Two repository IDs differ only in upper and lower case.",
   model_profile: "The profile ID, its model or its effort isn't valid.",
 };

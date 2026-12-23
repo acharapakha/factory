@@ -10,6 +10,7 @@ import {
   pullRequestText,
 } from "@acharapakha/factory-features/broker/activities";
 import type { githubRepository } from "@acharapakha/factory-features/projects/api";
+import type { AssemblyHost } from "@acharapakha/factory-features/session/activities";
 import type { ShipResolver } from "@acharapakha/factory-features/ship/activities";
 import { type Reads, StorageRefusal } from "@acharapakha/factory-platform-db";
 import { approverStillCounts, criticalFacts } from "./critical.ts";
@@ -61,7 +62,11 @@ export function shipping({
   writes,
   criticalPaths,
   passthrough,
-}: ShippingOptions): BrokerResolver & Pick<ShipResolver, "source" | "facts"> {
+}: ShippingOptions): BrokerResolver &
+  Pick<ShipResolver, "source" | "facts"> & {
+    /** What a review in this stage is about: the same finished change that would be shipped. */
+    reviewed(itemId: string, traversalId: string, read: Reads): ReturnType<AssemblyHost["reviewed"]>;
+  } {
   const { repoId, baseRef, connectorInstanceId, place } = repository;
   const repo = { ...place.repo, defaultBranch: baseRef };
 
@@ -89,7 +94,17 @@ export function shipping({
       const named = { identifier: ticket.identifier, id: record.sourceObject.sourceObjectId };
       const { uSources: ownSources } = ticket.objective.labels;
       const { baseRevision } = intake;
-      return { item, itemId, ticket: named, ownSources, summary, headRevision, baseRevision, mirrorPath: path };
+      return {
+        item,
+        itemId,
+        ticket: named,
+        ownSources,
+        summary,
+        headRevision,
+        baseRevision,
+        journalId,
+        mirrorPath: path,
+      };
     }
     return null;
   }
@@ -125,6 +140,15 @@ export function shipping({
   });
 
   return {
+    async reviewed(itemId, traversalId, read) {
+      const change = await changeOf(itemId, traversalId, read);
+      if (!change) return undefined;
+      const { headRevision, baseRevision, journalId, summary } = change;
+      return {
+        workspace: { repository: repoId, baseRevision: headRevision },
+        review: { baseRevision, diffDigest: summary.diffDigest, journalId },
+      };
+    },
     async source({ itemId, traversalId }, read) {
       const change = await changeOf(itemId, traversalId, read);
       if (!change) return null;

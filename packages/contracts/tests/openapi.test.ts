@@ -79,7 +79,7 @@ test("a resolved input cannot give the caller authority", () => {
 test("the gate reports each missing schema and only ready operations are published", () => {
   const r = spawnSync(process.execPath, [CLI, "check", "--only", "http"], { encoding: "utf8" });
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.equal(rows.length, 73);
+  assert.equal(rows.length, 74);
   const pending = rows.filter((row) => row.includes("pending: true"));
   assert.equal(pending.length, 11);
   for (const row of pending) {
@@ -106,6 +106,7 @@ test("the gate reports each missing schema and only ready operations are publish
           "work/{id}/drafts/{draftId}/discard",
           "work/{id}/progress",
           "work/{id}/reason",
+          "work/{id}/review",
           "work/{id}/commands/steer",
           "work/{id}/commands/pause",
           "work/{id}/commands/stop",

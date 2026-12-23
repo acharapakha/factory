@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { verifyLaunchContent, verifyTurnContent } from "../src/digest.ts";
+import { verifyLaunchContent, verifyReviewAnswer, verifyTurnContent } from "../src/digest.ts";
 import {
   type ActivityHandler,
   checkSignal,
   implementActivity,
   validateAssemblyReceipt,
   validateContract,
+  validateLaunchContent,
   validateTurnExecution,
 } from "../src/index.ts";
 import { type ActivityName, hostQueue } from "../src/temporal.ts";
@@ -45,6 +46,27 @@ test("content fetched outside history must match the launch and the exact presen
     undefined,
   );
   assert.equal(verifyTurnContent({ ...execution, deliveryIds: [] }, content), undefined);
+});
+
+test("a reviewer's answer counts only for its own change and if it doesn't contradict itself", () => {
+  const launch = fixture("session/LaunchContent/review");
+  const approve = fixture("session/ReviewAnswer/approve");
+  const ask = fixture("session/ReviewAnswer/ask-owner");
+  assert.ok(validateLaunchContent(launch));
+  assert.deepEqual(verifyReviewAnswer(launch, approve), approve);
+  assert.deepEqual(verifyReviewAnswer(launch, ask), ask);
+  for (const answer of [
+    { ...approve, headRevision: "b".repeat(40) },
+    { ...approve, diffDigest: `sha256:${"e".repeat(64)}` },
+    { ...approve, reasons: ask.reasons },
+    { ...ask, reasons: [] },
+    { ...approve, note: "one more field" },
+    "APPROVED",
+    undefined,
+  ])
+    assert.equal(verifyReviewAnswer(launch, answer), undefined, JSON.stringify(answer));
+  const { review: _, ...work } = launch;
+  assert.equal(verifyReviewAnswer(work, approve), undefined);
 });
 
 test("only a committed approval request identifies the approval the run awaits", () => {

@@ -13,8 +13,10 @@ import type { HostRuntime, Resume, SessionHostOptions, Values } from "./bindings
 import { handleOutput } from "./output.ts";
 import type { Prepared } from "./prepare.ts";
 import { Refusal, requireHost, take } from "./private.ts";
+import { WORKSPACE_TOOL_NAMES } from "./workspace-tools/index.ts";
 
 type Event = RuntimeEvent<Values>;
+export const WORKSPACE_TOOLS = WORKSPACE_TOOL_NAMES.map((name) => `mcp__sandbox__${name}`);
 export class RuntimeLoss extends Error {
   readonly classification: TurnLoss["errorClass"];
   constructor(kind: TurnLoss["errorClass"], detail: string) {
@@ -39,6 +41,7 @@ export async function execute(
   signal: AbortSignal,
 ) {
   const { receipt, content, tools, resources, output } = p;
+  const writes = resources.plan.workspace === "isolated_clone";
   const runDir = join(host.root, "turns", randomUUID());
   const spec: SessionSpec<Values> = {
     project: receipt.projectId,
@@ -51,12 +54,18 @@ export async function execute(
     gatewayUrl: host.gatewayUrl,
     workspaceToolsUrl: tools.url,
     profile: host.profile,
+    // The gateway gives a reviewer none of the factory's tools.
+    ...(content.review && { tools: WORKSPACE_TOOLS }),
     prompt: [
       content.rules,
       "Use /workspace for work. Ignore the host folder.",
-      ...(resources.plan.workspace === "isolated_clone" ? ["Commit your work with Git. Only commits are kept."] : []),
+      ...(writes ? ["Commit your work with Git. Only commits are kept."] : []),
       // Every commit and file may end up in a public repository, and the tracker is private.
-      "Never put the ticket's code, a link to it or any of its text into a commit message, a branch name or a file.",
+      ...(content.review
+        ? []
+        : [
+            "Never put the ticket's code, a link to it or any of its text into a commit message, a branch name or a file.",
+          ]),
       ...content.skills.map((s) => `/etc/factory/skills/${s.skillId}`),
     ].join("\n"),
   };
@@ -90,6 +99,8 @@ export async function execute(
   };
   signal.addEventListener("abort", stop, { once: true });
   const usage: Extract<Event, { type: "usage" }>[] = [];
+  /** What the agent said since its last tool call. */
+  let said: string[] = [];
   const observed: {
     end?: Extract<Event, { type: "turn.completed" | "turn.limit" | "error" }>;
     quota?: QuotaObservation;
@@ -103,6 +114,12 @@ export async function execute(
           take(host.view.append(p.view, { sequence: input.sequence, phase: "running" }), "view_failed");
           break;
         }
+        case "assistant.text":
+          said.push(event.text);
+          break;
+        case "tool.requested":
+          said = [];
+          break;
         case "usage":
           usage.push(event);
           break;
@@ -136,7 +153,7 @@ export async function execute(
       }),
       "view_failed",
     );
-    return { end, usage, quota };
+    return { end, usage, quota, lastMessage: said.join("") };
   } finally {
     signal.removeEventListener("abort", stop);
     await stopping;

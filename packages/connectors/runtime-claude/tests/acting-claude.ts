@@ -73,6 +73,36 @@ async function act(): Promise<void> {
     return answer;
   };
 
+  const end = (last: string) => {
+    say({
+      type: "assistant",
+      parent_tool_use_id: null,
+      message: { role: "assistant", content: [{ type: "text", text: last }] },
+    });
+    say({
+      type: "result",
+      subtype: "success",
+      is_error: false,
+      api_error_status: null,
+      stop_reason: "end_turn",
+      terminal_reason: "completed",
+      num_turns: calls + 1,
+      usage: { input_tokens: 10, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 10 },
+      result: last,
+    });
+  };
+
+  // A run that reviews names the command that shows the change, and the form of the answer.
+  const [, show] = /^The commit under review is .*: (git diff [0-9a-f]+ [0-9a-f]+)$/m.exec(prompt) ?? [];
+  if (show !== undefined) {
+    if ([...tools.keys()].some((name) => name.startsWith("mcp__factory__"))) throw new Error("a review got a tool");
+    const seen = await use("mcp__sandbox__run", { command: `touch new-file 2>/dev/null && echo WRITABLE; ${show}` });
+    if (seen.includes("WRITABLE") || !seen.includes(`+${new_text}`)) throw new Error(`not the change: ${seen}`);
+    const form: Json = JSON.parse(prompt.split("\n").find((line) => line.startsWith("{")) ?? "");
+    const reasons = [{ code: "unsure", text: "Is this the wanted greeting?", paths: [path] }];
+    return end(JSON.stringify({ ...form, answer: "ask_owner", summary: "It changes the greeting.", reasons }));
+  }
+
   const [itemId] = /\bitem-[0-9a-f]{64}\b/.exec(prompt) ?? [];
   if (itemId === undefined) throw new Error("neither the prompt nor the turn names the work item");
   await use("mcp__factory__get_work_context", { itemId, depth: "summary" });
@@ -87,22 +117,7 @@ async function act(): Promise<void> {
     basis: { variant: "unverified", verifyBy: "Read the commit." },
     evidence: [{ variant: "command", command, exitCode: 0, excerpt: "" }],
   });
-  say({
-    type: "assistant",
-    parent_tool_use_id: null,
-    message: { role: "assistant", content: [{ type: "text", text: "Done." }] },
-  });
-  say({
-    type: "result",
-    subtype: "success",
-    is_error: false,
-    api_error_status: null,
-    stop_reason: "end_turn",
-    terminal_reason: "completed",
-    num_turns: calls + 1,
-    usage: { input_tokens: 10, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 10 },
-    result: "Done.",
-  });
+  end("Done.");
 }
 
 /** Opens one tool server the way the program does. A reply is one JSON text or a stream of events. */

@@ -104,6 +104,8 @@ export interface SessionSpec<V extends RuntimeValues> {
   readonly profile: SessionProfile;
   /** The original authority ceiling. */
   readonly ceiling: V["ref"];
+  /** The checked tools that this session gets, when it is not all of them. A name outside the checked list is refused. */
+  readonly tools?: readonly string[];
 }
 
 /** One message as presented to the model, in presentation order. */

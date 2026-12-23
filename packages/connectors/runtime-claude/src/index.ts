@@ -155,13 +155,17 @@ export function claudeRuntime(options: ClaudeRuntimeOptions): ClaudeRuntime {
     if (spec.profile.model !== profile.model || spec.profile.effort !== profile.effort)
       throw new RuntimeFault("fatal", "profile_not_checked");
     if (spec.prompt.trim() === "") throw new RuntimeFault("fatal", "prompt_missing");
+    // Fewer tools than were checked are less power, so the pass still covers the session.
+    const own = spec.tools ?? tools;
+    if (own.length === 0 || !own.every((tool) => tools.includes(tool)))
+      throw new RuntimeFault("fatal", "tools_not_checked");
     const urls: ServerUrls = { factory: spec.gatewayUrl, sandbox: spec.workspaceToolsUrl };
     checkUrls(urls);
     const { digest } = await checkedProgram(expected);
     return openSession<ClaudeValues>({
       native,
       profile,
-      tools,
+      tools: own,
       runDir: spec.runDir,
       program: () => checkedProgram(digest),
       stillChecked: () => {
