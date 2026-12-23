@@ -312,7 +312,10 @@ test("every state recovers, with containment from each registered state", () => 
     for (const failure of [fail(2), { ...fail(2), type: "image_promoted_probe_failed" }] as const) {
       const disabled = accept(providerHealthTransition, state, failure);
       assert.equal(disabled.state.tag, "disabled");
-      assert.equal(disabled.effects.at(-1)?.type, "contain_provider");
+      assert.deepEqual(
+        disabled.effects.map((e) => e.type),
+        ["withdraw_selection", "contain_provider"],
+      );
       assert.deepEqual(accept(providerHealthTransition, disabled.state, failure).effects, []);
     }
   }
