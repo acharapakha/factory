@@ -6,10 +6,5 @@ packages:
 allowBuilds:
   "@swc/core": false
   protobufjs: false
-# Temporary supply-chain exception, pinned to this exact version: 0.1.0 was published on
-# 2026-12-21 at 23:23 UTC, inside the release-age window. Remove it once that window has passed.
-minimumReleaseAgeExclude:
-  - "@acharapakha/statechart@0.1.0"
-  - marked@18.4.4
 # Two packages that need each other can be neither built nor moved alone.
 disallowWorkspaceCycles: true
