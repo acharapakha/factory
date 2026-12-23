@@ -16,8 +16,6 @@ Step merge: vcs.pull_request.merge
   Pull request: https://github.com/example-org/example-repo/pull/42
 Why approval is required
   Assessment findings unavailable in this view
-  Approval would: Do these steps:
-    1. Push\\u001b[2J
 Can it be undone? Not judged in this view
 Is it risky? Not judged in this view
 Behind a toggle? Not judged in this view
@@ -26,6 +24,8 @@ Evidence
   check_result: ci-1 (sha256:4444444444444444444444444444444444444444444444444444444444444444)
   Contains untrusted content
 Approved. No step has started.
+Approval would: Do these steps:
+  1. Push\\u001b[2J
 Digest: sha256:b4fd5d4611ff14e43eec6847ddf9bbbc0008bdaab65a6c93da7595bdce7b6c19
 factory: refused: approval_closed. This approval request is closed.
 
@@ -55,8 +55,6 @@ Step merge: vcs.pull_request.merge
   Pull request: https://github.com/example-org/example-repo/pull/42
 Why approval is required
   Assessment findings unavailable in this view
-  Approval would: Do these steps:
-    1. Push\\u001b[2J
 Can it be undone? Not judged in this view
 Is it risky? Not judged in this view
 Behind a toggle? Not judged in this view
@@ -64,6 +62,8 @@ Evidence
   diff: diff-1 (sha256:8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4)
   check_result: ci-1 (sha256:4444444444444444444444444444444444444444444444444444444444444444)
   Contains untrusted content
+Approval would: Do these steps:
+  1. Push\\u001b[2J
 Digest: sha256:b4fd5d4611ff14e43eec6847ddf9bbbc0008bdaab65a6c93da7595bdce7b6c19
 factory: this needs an answer typed at a terminal
 
@@ -87,7 +87,6 @@ Step merge: vcs.pull_request.merge
   Pull request: https://github.com/example-org/example-repo/pull/42
 Why approval is required
   Assessment findings unavailable in this view
-  Approval would: Apply changes
 Can it be undone? Not judged in this view
 Is it risky? Not judged in this view
 Behind a toggle? Not judged in this view
@@ -97,6 +96,7 @@ Evidence
   Contains untrusted content
 Approval revoked. This request is closed.
 Replacement approval: appr-2
+Approval would: Apply changes
 Digest: sha256:b4fd5d4611ff14e43eec6847ddf9bbbc0008bdaab65a6c93da7595bdce7b6c19
 factory: refused: approval_closed. This approval request is closed.
 
@@ -120,8 +120,6 @@ Step merge: vcs.pull_request.merge
   Pull request: https://github.com/example-org/example-repo/pull/42
 Why approval is required
   Assessment findings unavailable in this view
-  Approval would: Do these steps:
-    1. Push\\u001b[2J
 Can it be undone? Not judged in this view
 Is it risky? Not judged in this view
 Behind a toggle? Not judged in this view
@@ -131,6 +129,8 @@ Evidence
   Contains untrusted content
 Approved.
 Already started: push
+Approval would: Do these steps:
+  1. Push\\u001b[2J
 Digest: sha256:b4fd5d4611ff14e43eec6847ddf9bbbc0008bdaab65a6c93da7595bdce7b6c19
 factory: refused: approval_closed. This approval request is closed.
 
@@ -154,8 +154,6 @@ Step merge: vcs.pull_request.merge
   Pull request: https://github.com/example-org/example-repo/pull/42
 Why approval is required
   Assessment findings unavailable in this view
-  Approval would: Do these steps:
-    1. Push\\u001b[2J
 Can it be undone? Not judged in this view
 Is it risky? Not judged in this view
 Behind a toggle? Not judged in this view
@@ -164,6 +162,8 @@ Evidence
   check_result: ci-1 (sha256:4444444444444444444444444444444444444444444444444444444444444444)
   Contains untrusted content
 Approval is unavailable. The evidence may be unreadable or access may have changed.
+Approval would: Do these steps:
+  1. Push\\u001b[2J
 Digest: sha256:b4fd5d4611ff14e43eec6847ddf9bbbc0008bdaab65a6c93da7595bdce7b6c19
 factory: refused: approval_unavailable. The decision is unavailable. Review the current request and its evidence.
 
@@ -187,7 +187,6 @@ Step merge: vcs.pull_request.merge
   Pull request: https://github.com/example-org/example-repo/pull/42
 Why approval is required
   Assessment findings unavailable in this view
-  Approval would: Apply changes
 Can it be undone? Not judged in this view
 Is it risky? Not judged in this view
 Behind a toggle? Not judged in this view
@@ -197,6 +196,7 @@ Evidence
   Contains untrusted content
 The request was voided. Review the current request before deciding.
 Replacement approval: appr-2
+Approval would: Apply changes
 Digest: sha256:b4fd5d4611ff14e43eec6847ddf9bbbc0008bdaab65a6c93da7595bdce7b6c19
 factory: refused: approval_closed. This approval request is closed.
 

@@ -14,6 +14,7 @@ import { type HttpOperation, operations } from "@acharapakha/factory-contracts/o
 import type { ClientAuth } from "@acharapakha/factory-ports/client-auth";
 import { capabilityBindings, type VisibleProjects } from "./capabilities.ts";
 import { readInput, readStepUp, type StepUp } from "./http-input.ts";
+import { isLocalCall } from "./local-call.ts";
 
 export type Handler = (
   principal: ClientPrincipal,
@@ -233,6 +234,7 @@ export async function startHttp(
   });
 
   async function dispatch(request: IncomingMessage, response: ServerResponse) {
+    if (!isLocalCall(request)) return problem(request, response, "invalid_request");
     const url = request.url ?? "";
     const separator = url.indexOf("?");
     const path = separator < 0 ? url : url.slice(0, separator);

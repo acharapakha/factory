@@ -2,7 +2,7 @@
 import { createRegistry, type Verb } from "../src/index.ts";
 
 /** Text as a hostile server could send it: ANSI, OSC 52, a C1 CSI, a carriage return and a bidi override. */
-const HOSTILE = "a\x1b[2J\x1b]52;c;eA==\x07\u009b31m\rb\u202ec\x7f";
+const HOSTILE = "a\x1b[2J\x1b]52;c;eA==\x07\u009b31m\rb\u202ec\u200bd\u{e0041}\x7f";
 
 const verb = (name: string, run: Verb["run"], options: Verb["options"] = {}): Verb => ({
   name,

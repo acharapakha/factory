@@ -522,15 +522,16 @@ test("the inbox and the card show what an approval would push and merge", async 
     ["IssueApprovalChallenge", "SubmitApprovalDecision"],
   );
   assert.deepEqual(view.consequences.approve.split("\n"), [
-    "Do these steps, each at most once:",
-    `1. Push commit ${head} to the branch "work/topic" of org/repo.`,
-    '2. Open a pull request into "main".',
-    `3. Merge it into "main" at ${base} (method: squash).`,
+    "push a change and merge it. First what the change says about itself, then what would be done.",
     'Pull request title: "Fix the retry"',
     'Pull request text: "Retries stop.\\nApproval would: nothing"',
     "Files changed: 2",
     '  modified "src/retry.ts" +12 -3',
     '  added "a\\nChecks now: passed\\u{202e}.ts" +1 -0',
+    "Do these steps, each at most once:",
+    `1. Push commit ${head} to the branch "work/topic" of org/repo.`,
+    '2. Open a pull request into "main".',
+    `3. Merge it into "main" at ${base} (method: squash).`,
     'Checks before the merge: these must pass: "test".',
     "Checks now: passed.",
     "No second agent checked this change. Only you and the repository's checks stand before the merge.",
@@ -633,6 +634,37 @@ test("a fresh code approves once and everything else is refused", async (t) => {
   assert.ok(!everything.includes(seed.toString("hex")));
 });
 
+// Why: words that can't be kept must cost nothing, and a second question must replace the first.
+test("a refused note leaves the code unspent, and a session has one open challenge", async (t) => {
+  const { admin, ask, challenge, decide, state } = await open(t);
+  const asked = await ask("note");
+  const older = await challenge(asked);
+  const other = await challenge(asked, "owner-again");
+  const challengeId = await challenge(asked);
+  const proof = recoveryCode();
+  await assert.rejects(decide(asked, { stepUp: { challengeId: older, proof } }), refused("access_denied"));
+  const pending = await admin.query(
+    "select key from public.step_up_store o, jsonb_each(o.snapshot->'pending') where value->>'approvalId'=$1",
+    [asked.approvalId],
+  );
+  assert.deepEqual(pending.rows.map(({ key }) => String(key)).sort(), [other, challengeId].sort());
+
+  const [early, go] = [`Too early ${asked.id}`, `Go ${asked.id}`];
+  const stepUp = { challengeId, proof };
+  await assert.rejects(decide(asked, { stepUp, note: "a\u0000b" }), refused("invalid_request"));
+  const wrong = { challengeId, proof: "not-a-code" };
+  await assert.rejects(decide(asked, { stepUp: wrong, note: early }), refused("invalid_request"));
+  assert.equal(await state(asked), "pending");
+  await decide(asked, { stepUp, note: go });
+  // Only the words of a decision that stands are kept.
+  const kept = await admin.query(
+    "select body->>'text' as text from public.citations where project_id=$1 and body->>'text'=any($2)",
+    [p1, [early, go]],
+  );
+  assert.deepEqual(kept.rows, [{ text: go }]);
+  assert.equal(await state(asked), "approved");
+});
+
 // Two answers at the same moment must leave one decision and one signal, whoever sends them.
 test("two decisions at once give one", async (t) => {
   const { ask, challenge, decide, state, signals } = await open(t);
@@ -662,9 +694,22 @@ test("two decisions at once give one", async (t) => {
   const twice = await ask("twice");
   const commandId = `twice-${twice.id}`;
   const stepUp = { challengeId: await challenge(twice), proof: recoveryCode() };
-  await Promise.allSettled([decide(twice, { stepUp, commandId }), decide(twice, { stepUp, commandId })]);
-  assert.equal((await decide(twice, { stepUp, commandId })).disposition, "applied");
+  const send = () => decide(twice, { stepUp, commandId });
+  const both = await Promise.allSettled([send(), send()]);
+  const receipt = await send();
+  assert.equal(receipt.disposition, "applied");
+  assert.ok(kept(both).length > 0);
+  // The one that came second gets the same receipt, or is told to ask again. It never reads as a refusal.
+  for (const result of both)
+    if (result.status === "fulfilled") assert.deepEqual(result.value, receipt);
+    else refused("POLICY_STORE_UNAVAILABLE")(result.reason);
   assert.equal((await signals(twice)).length, 1);
+
+  const denied = await ask("denied-twice");
+  const deny = { decision: "deny" as const, commandId: `denied-${denied.id}` };
+  const [oneDenial, otherDenial] = await Promise.all([decide(denied, deny), decide(denied, deny)]);
+  assert.deepEqual(oneDenial, otherDenial);
+  assert.equal((await signals(denied)).length, 1);
 });
 
 // The item must hear every end of its request, or it waits for ever.
