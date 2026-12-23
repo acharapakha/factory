@@ -1,5 +1,6 @@
 import { fileURLToPath } from "node:url";
 import type { ImplementedActivity, ProjectId } from "@acharapakha/factory-contracts";
+import type { ActivityName } from "@acharapakha/factory-contracts/temporal";
 import {
   assertNamespaceMode,
   bundleWorkflows,
@@ -43,6 +44,7 @@ export function parseWorkerConfig(env: Readonly<Record<string, string | undefine
 export async function controlRegistrations(
   config: WorkerShellConfig,
   activities: readonly ImplementedActivity[],
+  calls: readonly ActivityName[],
 ): Promise<WorkerRegistration[]> {
   const workflowBundle = await bundleWorkflows(fileURLToPath(new URL("./workflows.ts", import.meta.url)));
   return config.projectIds.map((projectId) => ({
@@ -50,6 +52,7 @@ export async function controlRegistrations(
     projectId,
     workflowBundle,
     activities,
+    calls,
     ...(config.buildId !== undefined ? { buildId: config.buildId } : {}),
   }));
 }

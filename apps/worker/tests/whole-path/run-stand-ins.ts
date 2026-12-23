@@ -133,19 +133,6 @@ function runOf(world: World, fence: RunRow["fence"], assignmentId: string): RunR
   return run;
 }
 
-export const quotaState: StandIn<"usage.quotaState.v1"> = () => async (account) => ({
-  ...account,
-  schemaVersion: 1,
-  revision: 0,
-  windows: [],
-  observedAt: AT,
-  freshness: "unknown",
-  availability: "unknown",
-  reservation: "none",
-  measurementQuality: "reported",
-  evidenceRef: "quota-1",
-});
-
 export const admit: StandIn<"scheduling.admit.v1"> =
   (world: World) =>
   async ({ requestId, fence, assignmentId, profileId }) => {

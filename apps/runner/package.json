@@ -12,5 +12,8 @@
   "dependencies": {
     "@acharapakha/factory-contracts": "workspace:*",
     "@acharapakha/factory-platform": "workspace:*"
+  },
+  "devDependencies": {
+    "yaml": "2.9.1"
   }
 }

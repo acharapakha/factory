@@ -21,6 +21,8 @@
     "agents-layout": "node packages/platform/agents-layout/src/cli.ts",
     "sim:check": "node packages/tooling/sim/src/cli.ts check",
     "sim:scenarios": "node packages/tooling/sim/src/cli.ts scenarios",
+    "factory:up": "node deploy/local/factory.ts up",
+    "factory:secrets": "node deploy/local/factory.ts secrets",
     "stack:up": "deploy/local/stack.sh up",
     "stack:down": "deploy/local/stack.sh down",
     "stack:reset": "deploy/local/stack.sh reset",

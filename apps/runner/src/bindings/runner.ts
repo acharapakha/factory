@@ -1,4 +1,5 @@
 import type { ImplementedActivity, ProjectId } from "@acharapakha/factory-contracts";
+import type { ActivityName } from "@acharapakha/factory-contracts/temporal";
 import {
   assertNamespaceMode,
   NAMESPACE_MODE_PER_PROJECT,
@@ -75,6 +76,7 @@ export function parseRunnerConfig(env: Readonly<Record<string, string | undefine
 export function hostRegistrations(
   config: RunnerShellConfig,
   activities: readonly ImplementedActivity[],
+  calls: readonly ActivityName[],
 ): WorkerRegistration[] {
-  return config.projectIds.map((projectId) => ({ role: "host", projectId, hostId: config.hostId, activities }));
+  return config.projectIds.map((projectId) => ({ role: "host", projectId, hostId: config.hostId, activities, calls }));
 }

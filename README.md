@@ -59,6 +59,16 @@ The defaults need no setup. Once it is up: Temporal UI at <http://localhost:8080
 
 **Secrets:** `deploy/local/.runtime/` holds only the generated NATS provisioning credentials. The file-based secret store needs a root of its own outside the checkout, owned by the service's user with mode `0700` ([its charter](packages/connectors/secrets-file/CHARTER.md)).
 
+## Start the factory
+
+`pnpm factory:up` starts everything on this machine and stops it on Ctrl-C: the local stack, the database migration, the API on `127.0.0.1:8090`, the proxy's container, the worker and the runner, one after another. It first says everything that is missing. When one program ends by itself, all of them stop and the last line says which one and why.
+
+- `pnpm factory:secrets` makes the private folders in `~/.factory` (mode `0700`), prints where the secrets are and how to set up your approval code. Run that second command yourself, in your own terminal: its output is secret.
+- `FACTORY_PROJECTS` names the projects, separated by commas. Without one, only the stack, the migration and the API start.
+- **The worker and the runner don't start yet:** some activities that the workflows call are still missing, and each program names them.
+- A stack that already ran keeps running afterwards. Otherwise it is taken down, and its data stays.
+- After a crash of `factory:up` itself, the next start names what is still running and how to stop it. It stops nothing by itself.
+
 Skills and the tools they call live in [acharapakha/skills](https://github.com/acharapakha/skills).
 
 ## Contributing

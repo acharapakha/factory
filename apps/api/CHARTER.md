@@ -2,7 +2,7 @@
 kind: app
 name: api
 purpose: Start the HTTP service and bind operations to feature handlers.
-imports: [connector-client-auth-file, connector-secrets-file, contracts, ports]
+imports: [connector-client-auth-file, connector-secrets-file, contracts, feature-intake, ports]
 external: []
 ---
 

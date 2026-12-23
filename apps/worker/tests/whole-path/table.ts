@@ -4,6 +4,8 @@
 
 import { type ActivityHandler, type ImplementedActivity, implementActivity } from "@acharapakha/factory-contracts";
 import type { ActivityName } from "@acharapakha/factory-contracts/temporal";
+import { quotaStateActivity } from "@acharapakha/factory-features/accounting/activities";
+import { releaseLeasesActivity } from "@acharapakha/factory-features/resources/activities";
 import * as item from "./item-stand-ins.ts";
 import * as run from "./run-stand-ins.ts";
 import type { World } from "./world.ts";
@@ -19,7 +21,7 @@ function standIn<N extends ActivityName>(name: N, answer: (world: World) => Acti
 }
 
 /** The activity a feature registers, given what it needs from the world. */
-export function real<N extends ActivityName>(name: N, bind: (world: World) => ImplementedActivity<N>): Line {
+function real<N extends ActivityName>(name: N, bind: (world: World) => ImplementedActivity<N>): Line {
   return { name, bind };
 }
 
@@ -35,7 +37,7 @@ export const TABLE: readonly Line[] = [
   standIn("releases.resolveItemManifest.v1", item.resolveItemManifest),
   standIn("pipeline.recordTransition.v1", item.recordTransition),
   standIn("pipeline.assessStage.v1", item.assessStage),
-  standIn("lease.release.v1", item.releaseLeases),
+  real("lease.release.v1", () => releaseLeasesActivity),
   standIn("gate.planShip.v1", item.planShip),
   standIn("effect.propose.v1", item.propose),
   standIn("gate.assess.v1", item.assessGate),
@@ -55,7 +57,7 @@ export const TABLE: readonly Line[] = [
   // Called by the run, on the control queue.
   standIn("session.fenceAttempt.v1", run.fenceAttempt),
   standIn("scheduling.chooseProfile.v1", run.chooseProfile),
-  standIn("usage.quotaState.v1", run.quotaState),
+  real("usage.quotaState.v1", () => quotaStateActivity),
   standIn("scheduling.admit.v1", run.admit),
   standIn("scheduling.release.v1", run.release),
   standIn("session.recordAssembly.v1", run.recordAssembly),
