@@ -44,7 +44,7 @@ If you run it again, it warns you first. Going on replaces the entry in your aut
 cp deploy/local/project.example.yaml ~/.factory/project.yaml
 ```
 
-Open the copy and replace every value in angle brackets. The comments say what each one is. Linear's teams and organization are named by their IDs, not by their short keys. The file holds no password. The first start asks Linear whether the organization and the teams are right.
+Open the copy and replace every value in angle brackets. The comments say what each one is. Linear's teams and organization are named by their IDs, not by their short keys. Linear doesn't show the organization's ID. Write `linear:agent:unknown:unknown`: the first start then stops at step `ticket_tracker` and names the right value. Put it into the file and start again. The file holds no password. The first start asks Linear whether the organization and the teams are right.
 
 Until you start the first ticket you can correct the file as often as you like. After that the project keeps it.
 

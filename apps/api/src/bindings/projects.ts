@@ -127,7 +127,7 @@ async function ensureNamespace(address: string, projectId: string) {
 }
 
 const trackerReasons: Record<string, string> = {
-  scope_violation: "The login of the Linear plugin is for another organization than connectorInstanceId names.",
+  scope_violation: "The login of the Linear plugin and connectorInstanceId don't name the same organization.",
   forbidden: "The login of the Linear plugin can't read every team in allowedTeamIds. Teams are named by their IDs.",
   not_found: "Linear doesn't know every team in allowedTeamIds. Teams are named by their IDs.",
 };
@@ -136,8 +136,14 @@ async function askTracker(tracker: OpenTracker, connectorInstanceId: string, all
   const reader = tracker({ connectorInstanceId, allowedTeamIds });
   if (!reader) throw new SetupProblem("Set FACTORY_LINEAR_PLUGIN to the folder of the Claude plugin with Linear.");
   const health = await reader.health();
-  if (health.status !== "ok")
-    throw new SetupProblem(trackerReasons[health.reason] ?? `Linear gave no usable answer (${health.reason}).`);
+  if (health.status === "ok") return;
+  // The connector lets only letters, digits, dashes and underscores through.
+  const [, found] = /^other_organization:([\w-]+:[\w-]+)$/.exec(health.reason) ?? [];
+  if (found)
+    throw new SetupProblem(
+      `The login of the Linear plugin belongs to another organization. If that is the right one, set connectorInstanceId to linear:agent:${found}.`,
+    );
+  throw new SetupProblem(trackerReasons[health.reason] ?? `Linear gave no usable answer (${health.reason}).`);
 }
 
 type Defaults = ReturnType<typeof machineDefaults>;

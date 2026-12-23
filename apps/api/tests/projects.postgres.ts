@@ -528,7 +528,10 @@ test("the tracker is asked before the project opens, and a typo can be repaired 
 
   write();
   linear("linear:agent:0b1c:renamed");
-  assert.match(await refused({ tracker: "scope_violation" }), /another organization.*isn't open yet/);
+  assert.match(
+    await refused({ tracker: "other_organization:0b1c:own" }),
+    /set connectorInstanceId to linear:agent:0b1c:own\..*isn't open yet/,
+  );
   assert.equal(await lifecycle(projectId), 5);
   await run();
   assert.equal(await lifecycle(projectId), 2);
