@@ -118,6 +118,7 @@ export function installClaude(user: string) {
   const control = join(user, "control.json");
   const turns = join(user, "turns");
   const tokens = join(user, "tokens");
+  const faults = join(user, "faults");
   const work = { path: "greeting.txt", old_text: "Hello", new_text: "Hello, world", message: "Say hello to the world" };
   // Its old text is there only when the turn goes on from the first change.
   const corrected = {
@@ -145,14 +146,20 @@ if (args.includes("--mcp-config") && !args.includes("--no-session-persistence") 
   if (first) process.exit(1);
 }
 process.argv.splice(1, 1, ${JSON.stringify(inRepository("packages/connectors/runtime-claude/tests/acting-claude.ts"))}, ${JSON.stringify(control)});
-await import(process.argv[1]);
+try {
+  await import(process.argv[1]);
+} catch (error) {
+  // The runner keeps what the program says to itself, so a failed turn would name no reason.
+  appendFileSync(${JSON.stringify(faults)}, String(error) + "\\n", { mode: 0o600 });
+  throw error;
+}
 `,
     { mode: 0o700 },
   );
   /** Claude updates itself. */
   const update = (version: string) =>
     writeFileSync(control, JSON.stringify({ version, scenario: "completed", leaks: [], work, corrected }));
-  return { claude, turns, tokens, update };
+  return { claude, turns, tokens, faults, update };
 }
 
 /** Asks again until the answer is there. Another process gives it, so there is nothing to wait on. */

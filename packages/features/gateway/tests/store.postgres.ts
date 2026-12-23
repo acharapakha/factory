@@ -175,6 +175,24 @@ test("a run lists its tools, records evidence and reads it back with its standin
   assert.equal(await code("pipeline_read", {}), "answered");
 });
 
+// Why: a change that the owner sent back is worked on by a second run of the same task. It has to be able to use its
+// tools although the item already holds a claim of the first run.
+test("a second run of the same task reads its item and records evidence like the first", async (t) => {
+  const project = await openProject(t);
+  const { connect } = await serve(t, project);
+  const command = (message: string) => ({
+    ...claim("The file is changed and committed"),
+    evidence: [{ variant: "command", command: `git commit --message '${message}'`, exitCode: 0, excerpt: "" }],
+  });
+  for (const name of ["first", "second"]) {
+    const run = await startRun(project, name, { assignment: "build", item: "again" });
+    const { context, record } = await connect(run.token);
+    await context(run.itemId, "summary");
+    assert.equal((await record(command(name))).variant, "committed", name);
+    await project.asOwner("update public.turns set reserved=false where run_id=$1", [run.runId]);
+  }
+});
+
 // Why: a lost reply makes the agent send the call again. It must not count twice or replace what was recorded.
 test("a repeated record gets the first answer and changed content conflicts", async (t) => {
   const project = await openProject(t);

@@ -50,7 +50,7 @@ async function machine() {
   const ticket = { identifier: "EX-1", teamId: "team-1", title: "Greet the world", description: "Say hello to all." };
   writeFileSync(join(outside, "tickets.json"), JSON.stringify([ticket]));
 
-  const { claude, turns, tokens } = installClaude(user);
+  const { claude, turns, tokens, faults } = installClaude(user);
   const docker = (...args: string[]) =>
     execFileSync("docker", args, { cwd: inRepository("deploy/local"), env, encoding: "utf8" });
   const image = docker("image", "inspect", "sandbox-base:local", "--format", "{{index .RepoDigests 0}}").trim();
@@ -74,7 +74,7 @@ async function machine() {
     logins.push(token);
     return token;
   };
-  return { user, at, env, outside, turns, tokens, secret, facts, stack, project, login, logins };
+  return { user, at, env, outside, turns, tokens, faults, secret, facts, stack, project, login, logins };
 }
 
 // Why: every part is tested alone. Only this shows that what one program writes is what the next one reads, that the
@@ -82,7 +82,8 @@ async function machine() {
 test("a ticket is worked on, sent back, corrected, approved and merged once, though the runner and the worker are killed", {
   timeout: 2_100_000,
 }, async (t) => {
-  const { user, at, env, outside, turns, tokens, secret, facts, stack, project, login, logins } = await machine();
+  const { user, at, env, outside, turns, tokens, faults, secret, facts, stack, project, login, logins } =
+    await machine();
   const output: string[] = [];
   const report = (line: string) => {
     output.push(line);
@@ -197,7 +198,7 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
     }).catch((error: Error) => {
       // What each program said last, since the reason is seldom in the one that waits.
       const said = [...started].flatMap((name) => output.filter((line) => line.startsWith(`[${name}]`)).slice(-5));
-      error.message += `\nstatus: ${last}\nwrites: ${writes().join(", ") || "none"}\n${said.join("\n")}`;
+      error.message += `\nstatus: ${last}\nwrites: ${writes().join(", ") || "none"}\nagent: ${existsSync(faults) ? readFileSync(faults, "utf8") : "no fault"}\n${said.join("\n")}`;
       throw error;
     });
   };
