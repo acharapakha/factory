@@ -13,8 +13,13 @@ import {
   type VoidCause,
   widerReach,
 } from "@acharapakha/factory-domain/policy";
+import { HOST_REFUSED_MERGE, HOST_UNREADABLE } from "@acharapakha/factory-ports/code-host";
+import { unread } from "./facts.ts";
 import { move, Refusal, receipt, required, step } from "./records.ts";
 import type { Attempt, BrokerAccess, BrokerApproval, BrokerOperation, Snapshot } from "./types.ts";
+
+/** A check still runs. */
+export const CI_PENDING = "ci_pending";
 
 function advance(state: AuthorizationState, event: AuthorizationEvent) {
   const result = authorize(state, event);
@@ -113,32 +118,40 @@ function targetMatches(op: BrokerOperation, planned: Snapshot, current: Snapshot
   return !pr.draft && pr.prNumber === op.verifiedPrNumber && pr.representationDigest === planned.rendered?.digest;
 }
 
-const CI_PENDING = "ci_pending";
-
 /**
- * Why a merge waits for its checks, or null if there is nothing to wait for. An answer that names more than
- * `ci_pending` goes to the workflow as `recoveryRef`, so the end of the wait can be explained.
+ * What the checks of a merge still wait for, or null if they are green or failed. A wait that needs more words than
+ * "a check runs" goes to the workflow as `recoveryRef`, so its end can be explained.
  */
-export function awaitedChecks({ source }: BrokerOperation, { facts, live }: Snapshot): string | null {
+export function awaitedChecks({ facts, live }: Snapshot): string | null {
   const fact = live?.checks_on_head;
   if (facts.action !== "merge" || !facts.checks || fact?.status !== "known") return null;
-  const { overall, entries, missingRequired = [] } = fact.checks;
-  // A new pull request has no check for some seconds. That is no result, neither a good nor a bad one.
-  if (overall === "none") return "ci_never_started";
-  if (facts.checks.status !== "running" && facts.checks.status !== "missing") return null;
-  // While others still run, a check that isn't there yet is nothing special.
-  const missing =
-    overall === "green"
-      ? source.requiredChecks.filter((name) => !entries.some((e) => e.name === name))
-      : missingRequired;
-  // The name comes from outside, and the reason has to be a plain identifier.
-  if (missing[0] !== undefined)
-    return `ci_check_missing:${missing[0].replace(/[^A-Za-z0-9._:~-]+/g, "_")}`.slice(0, 128);
-  return facts.checks.status === "running" ? CI_PENDING : null;
+  const { overall, awaited = CI_PENDING } = fact.checks;
+  return overall === "pending" || overall === "none" ? awaited : null;
 }
 
-/** The answer to an attempt that waits: nothing is reserved, and the workflow asks again. */
-export const waitRef = (reason: string) => (reason === CI_PENDING ? {} : { recoveryRef: reason });
+/** Whether what the owner approved is no longer what the step would do. */
+function changes(op: BrokerOperation, planned: Snapshot, current: Snapshot) {
+  const { reach } = planned.destination;
+  return {
+    targetPreconditionsMatch: targetMatches(op, planned, current),
+    digestMatches: current.facts.finalRepresentationDigest === planned.facts.finalRepresentationDigest,
+    audienceMatches:
+      current.facts.audience === planned.facts.audience && widerReach(current.destination.reach, reach) === reach,
+  };
+}
+
+/**
+ * Whether a refused write may be asked for again under the same approval, and what for. The connector's own refusals
+ * came before anything was sent. The host's refusal has no reason we could trust, so only awaited checks explain it.
+ */
+export function waitAfterRefusal(op: BrokerOperation, planned: Snapshot, current: Snapshot, reason: string) {
+  if (unread(current, planned)) return HOST_UNREADABLE;
+  if (Object.values(changes(op, planned, current)).includes(false)) return null;
+  const awaited = awaitedChecks(current);
+  if (awaited || reason === HOST_REFUSED_MERGE) return awaited;
+  if (reason === HOST_UNREADABLE) return reason;
+  return current.facts.checks?.status === "green" ? CI_PENDING : null;
+}
 
 /** Gate approval is compulsory even where the per-effect minimum is lower. */
 export function check(
@@ -174,13 +187,10 @@ export function check(
   }
   if (auth.tag !== "rechecking") throw new Refusal("authorization_incomplete");
 
-  const targetPreconditionsMatch = targetMatches(op, planned, current);
-  const digestMatches = current.facts.finalRepresentationDigest === finalRepresentationDigest;
-  const audienceMatches =
-    current.facts.audience === planned.facts.audience &&
-    widerReach(current.destination.reach, planned.destination.reach) === planned.destination.reach;
+  const same = changes(op, planned, current);
+  const { targetPreconditionsMatch, digestMatches, audienceMatches } = same;
   const conditionsSatisfied = action !== "merge" || current.facts.checks?.status === "green";
-  const changed = !targetPreconditionsMatch || !digestMatches || !audienceMatches;
+  const changed = Object.values(same).includes(false);
   const result =
     access.revocationClear !== true
       ? "denied"
@@ -210,7 +220,7 @@ export function check(
   const event = finalCheckEvent(auth, final);
   // The workflow waits for running checks before making another attempt.
   if (event.type === "final_check_condition_unmet") {
-    const awaited = awaitedChecks(op, current);
+    const awaited = awaitedChecks(current);
     if (awaited) return awaited;
   }
   attempt.authorization = advance(auth, event);

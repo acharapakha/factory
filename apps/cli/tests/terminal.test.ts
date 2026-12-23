@@ -106,7 +106,7 @@ test("status says why an item ended and until when it waits for CI", async (t) =
   for (const [scenario, line] of [
     ["ended", "Why it ended: CI failed. Nothing was merged. (ci_failed)"],
     ["new-reason", "Why it ended: from_a_newer_server"],
-    ["ci-wait", "Waiting for CI to finish. The item ends without a merge at 2026-01-02 05:04 UTC."],
+    ["ci-wait", "Waiting for CI or for the code host. The item ends without a merge at 2026-01-02 05:04 UTC."],
   ] as const) {
     const { run } = await setup(t, scenario);
     assert.equal((await run("status", "item-1")).stdout.split("\n")[1], line);

@@ -31,6 +31,7 @@ import {
   type TaskState,
   type ValidWorkType,
 } from "@acharapakha/factory-domain/work";
+import type { EndReason } from "./reasons.ts";
 import type { Approval, MigrationTarget, ShipPhase, StagePlan, TaskPlan } from "./types.ts";
 
 // Before the item starts
@@ -228,8 +229,13 @@ export function leaseRelease(
 export type GateExit =
   | { readonly result: "clean"; readonly evidence?: StageEvidence }
   | { readonly result: "shipped"; readonly revisionRef: Id; readonly evidence?: StageEvidence }
-  | { readonly result: "finding"; readonly findingId: Id; readonly kind: FindingDisposition; readonly reason?: string }
-  | { readonly result: "escalated"; readonly findingId: Id; readonly reason: string };
+  | {
+      readonly result: "finding";
+      readonly findingId: Id;
+      readonly kind: FindingDisposition;
+      readonly reason?: EndReason;
+    }
+  | { readonly result: "escalated"; readonly findingId: Id; readonly reason: EndReason };
 
 /** How long a merge waits for CI under one approval, and how often it is asked for meanwhile. */
 export const CI_WAIT = { pollMs: 60_000, maxMs: 2 * 60 * 60_000 } as const;
@@ -274,7 +280,7 @@ export function shipTransition(phase: ShipPhase, event: ShipEvent, mayAskAgain: 
 }
 
 /** Why a planned ship operation cannot be carried out, or null. Checked before the owner is asked for anything. */
-export function shipPlanProblem(def: ValidWorkType, { proposal, mergeStepId }: ShipPlan): string | null {
+export function shipPlanProblem(def: ValidWorkType, { proposal, mergeStepId }: ShipPlan): EndReason | null {
   const planned = planOperation(effectIntent(proposal), null);
   if (!planned.ok) return `ship_plan_${planned.error.problem}`;
   const classes = [proposal.effectClass, ...proposal.steps.map(({ destination }) => destination.effectClass)];
@@ -310,7 +316,7 @@ export function gateDecision(
   verdict: GateVerdict,
   operation: EffectProposal,
 ): { readonly next: "ask"; readonly scope: ApprovalScope } | { readonly next: "leave"; readonly exit: GateExit } {
-  const escalate = (reason: string) =>
+  const escalate = (reason: EndReason) =>
     ({ next: "leave", exit: { result: "escalated", findingId: verdict.assessmentRef, reason } }) as const;
   switch (verdict.variant) {
     case "failed": {
@@ -375,7 +381,7 @@ export const unanswered = (at: Instant): readonly StepEvent[] => [
 export type NextStage =
   | { readonly to: "stage"; readonly stageId: string; readonly counters: EdgeCounters }
   | { readonly to: "delivered"; readonly evidence: StageEvidence; readonly counters: EdgeCounters }
-  | { readonly to: "stopped"; readonly reason: string; readonly counters: EdgeCounters };
+  | { readonly to: "stopped"; readonly reason: EndReason; readonly counters: EdgeCounters };
 
 /** Where an exited stage leads. A route this workflow cannot take stops the item with its reason. */
 export function nextStage(
@@ -391,7 +397,7 @@ export function nextStage(
   const { outcome } = resolved;
   // What was found says more than the name of the outcome or of the end it leads to.
   const reason = ("reason" in exit ? exit.reason : undefined) ?? resolved.reason;
-  const stop = (why: string) => ({ to: "stopped", reason: why, counters }) as const;
+  const stop = (why: EndReason) => ({ to: "stopped", reason: why, counters }) as const;
   const routed = route({ def, stageId: exited.traversal.stageId, outcome, counters, extensions: [] });
   if (!routed.ok || routed.value.decision === "choose") return stop("route_needs_a_choice");
   if (routed.value.decision === "escalate")

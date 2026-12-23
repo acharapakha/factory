@@ -361,7 +361,7 @@ test("classifies both halves of a rename using policy and scope globs", async ()
 
 // Why: an already pushed branch after denial needs a CI finding and must never receive new authority.
 test("a denied merge can report red CI on the pushed head only", async () => {
-  const { store, snapshot, assess } = await fixture();
+  const { store, snapshot, assess } = await fixture({ requiredChecks: ["ci-ok"] });
   assert.ok(snapshot.operation);
   snapshot.operation.state = "needs_owner";
   snapshot.operation.mergeDenied = true;
@@ -371,6 +371,7 @@ test("a denied merge can report red CI on the pushed head only", async () => {
     checks_on_head: { status: "known", checks: { headSha: head, overall: "failed", entries: [] } },
   };
   assert.partialDeepStrictEqual(await assess(), { variant: "failed", reasonCode: "ci_failed" });
+  assert.deepEqual(store.targets.at(-1)?.requiredChecks, ["ci-ok"]);
   store.live = {
     ...store.live,
     checks_on_head: { status: "known", checks: { headSha: head, overall: "green", entries: [] } },

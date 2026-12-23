@@ -4,6 +4,7 @@
 
 import type { Id, RequestIdentity } from "@acharapakha/factory-contracts";
 import { err, ok, type Result } from "@acharapakha/factory-contracts/kernel";
+import type { PlanRejection } from "./effects.ts";
 import type { StageState } from "./stage-traversal.ts";
 import type { ValidWorkType } from "./work-type.ts";
 
@@ -30,9 +31,23 @@ export interface TraversalSignals {
 
 export type RoutingOutcome = FindingDisposition | "passed" | "escalated";
 
+export type RoutingReason =
+  | FindingDisposition
+  | "clean_pass"
+  | "conflicting_findings"
+  | "owner_clearance_required"
+  | `plan_rejected_${PlanRejection}`
+  | "remediation_closed"
+  | "remediation_unresolved"
+  | "ship_refused"
+  | "ship_unresolved"
+  | "ship_verified"
+  | "task_failed_after_retries"
+  | "unclassified_finding";
+
 export interface ResolvedRoutingOutcome {
   readonly outcome: RoutingOutcome;
-  readonly reason: string;
+  readonly reason: RoutingReason;
 }
 
 function conflictingFindings(): ResolvedRoutingOutcome {

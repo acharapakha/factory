@@ -47,6 +47,7 @@ async function observe(
     baseBranch,
     headSha: headRevision,
     effectClass: diagnosis ? "merge" : "git_push",
+    ...(source.requiredChecks === undefined ? {} : { requiredChecks: source.requiredChecks }),
     ...(source.openPr === null ? {} : { prNumber: source.openPr }),
     ...(!data.mirrorPath ? {} : { pushedCommitTree: { commitSha: headRevision, mirrorPath: data.mirrorPath } }),
   });

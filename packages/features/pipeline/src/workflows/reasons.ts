@@ -1,0 +1,85 @@
+// Every reason this workflow can end an item with. The compiler refuses one that isn't here, and a test in `scripts/`
+// refuses one without words for the owner.
+
+import type { GateReasonCode, Id } from "@acharapakha/factory-contracts";
+
+type Gate = Record<GateReasonCode, true>;
+/** Spelled out, because a type can't be listed. */
+const GATE: Gate = {
+  ci_failed: true,
+  contract_unamended: true,
+  head_moved: true,
+  inputs_unbound: true,
+  merge_forbidden: true,
+  out_of_scope: true,
+  unsupported_gate_kind: true,
+  validation_failed: true,
+};
+
+const REASONS = [
+  // Before the approval.
+  "nothing_to_ship",
+  "ship_not_planned",
+  "proposal_not_allowed",
+  "gate_not_assessed",
+  "no_approval",
+  "approval_scope_incomplete",
+  "approval_reused",
+  "approvals_exhausted",
+  "approval_mismatch",
+  "approval_expired",
+  "approval_voided_repeatedly",
+  // While shipping.
+  "approval_lost_midway",
+  "ci_wait_exhausted",
+  "merge_refused",
+  "acceptance_not_recorded",
+  // What the broker says a step waited for.
+  "ci_never_started",
+  "ci_only_skipped",
+  "host_unreadable",
+  // Stages and routes.
+  "no_change_summary",
+  "run_needs_another_provider",
+  "stage_assessment_escalated",
+  "route_needs_a_choice",
+  "successful_end_without_a_pass",
+  "no_route",
+  "max_transitions",
+  "clean_pass",
+  "ship_verified",
+  "remediation_closed",
+  "conflicting_findings",
+  "unclassified_finding",
+  "task_failed_after_retries",
+  "owner_clearance_required",
+  "remediation_unresolved",
+  "ship_unresolved",
+  "ship_refused",
+  "not_ready",
+  "local_fix",
+  "systemic_redesign",
+  "rejected",
+  "ship_condition_unmet",
+  "still_active",
+  "cleared_false_positive",
+  // The end of a cancel or of a broken workflow.
+  "cancelled_with_ship_operation_in_progress",
+  "cancelled_after_merge",
+  "workflow_failed",
+] as const;
+
+/** Reasons that begin like this name their case after it. */
+const FAMILIES = ["ci_check_missing:", "dispatch_", "operation_", "ship_plan_", "plan_rejected_", "route_to_"] as const;
+
+export type EndReason = GateReasonCode | (typeof REASONS)[number] | `${(typeof FAMILIES)[number]}${string}`;
+
+/** The reasons, with one example of every family. */
+export const END_REASONS: readonly string[] = [
+  ...Object.keys(GATE),
+  ...REASONS,
+  ...FAMILIES.map((family) => `${family}example`),
+];
+
+/** A reason that an activity gave. It crossed a contract, which knows it only as an identifier. */
+export const reported = (reason: Id) => reason as EndReason;

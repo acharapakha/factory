@@ -53,7 +53,7 @@ function workText(work: Work, reason: Partial<Reason>, approvals: readonly strin
     ...(reason.endReason === undefined ? [] : [`Why it ended: ${reasonText(reason.endReason)}`]),
     ...(reason.ciWaitUntil === undefined
       ? []
-      : [`Waiting for CI to finish. The item ends without a merge at ${minute(reason.ciWaitUntil)}.`]),
+      : [`Waiting for CI or for the code host. The item ends without a merge at ${minute(reason.ciWaitUntil)}.`]),
     `Stage: ${stage ? `${stage.stageId} (${stateLabel(stage.state)}, traversal ${stage.traversalSeq})` : "Unknown"}`,
     ...taskLines,
     `Waiting for your approval: ${approvals === null ? "Unknown" : approvals.join(", ") || "None"}`,

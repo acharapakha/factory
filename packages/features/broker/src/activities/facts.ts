@@ -1,4 +1,5 @@
 import { isAbsolute } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import {
   type Destination,
   type EffectProposal,
@@ -15,12 +16,7 @@ import {
   type LiveFacts,
   reachOf,
 } from "@acharapakha/factory-domain/policy";
-import {
-  type ChecksSummary,
-  type CodeHostLiveFacts,
-  GIT_BRANCH_NAME,
-  GIT_OBJECT_ID,
-} from "@acharapakha/factory-ports/code-host";
+import { type CodeHostLiveFacts, GIT_BRANCH_NAME, GIT_OBJECT_ID } from "@acharapakha/factory-ports/code-host";
 import { Refusal, required } from "./records.ts";
 import type { BrokerDependencies, ShipSource, Snapshot } from "./types.ts";
 
@@ -92,20 +88,26 @@ function paths(
   };
 }
 
-function checkStatus({ overall, entries }: ChecksSummary, requiredChecks: readonly string[]) {
-  if (overall === "failed") return "red";
-  if (overall === "pending") return "running";
-  if (overall !== "green") return "missing";
-  const required = entries.filter((e) => requiredChecks.includes(e.name));
-  if (required.some((e) => e.status === "completed" && e.conclusion !== "success" && e.conclusion !== "pending"))
-    return "red";
-  if (required.some((e) => e.status !== "completed" || e.conclusion === "pending")) return "running";
-  if (
-    !entries.some((e) => e.status === "completed" && e.conclusion === "success") ||
-    requiredChecks.some((name) => !required.some((e) => e.name === name))
-  )
-    return "missing";
-  return "green";
+const CHECK_STATUS = { green: "green", failed: "red", pending: "running", none: "missing" } as const;
+
+/**
+ * Whether a fact the step depends on couldn't be read. That says nothing about the target: it is neither a change nor a
+ * reason to refuse. The last three may stay unknown as they were when the owner approved.
+ */
+export function unread({ live, action }: Snapshot, planned: Snapshot) {
+  if (!live) return true;
+  const { repo_visibility, ref_state, headIncludesBase, pr_state, checks_on_head } = live;
+  const needed = [
+    repo_visibility,
+    ref_state,
+    headIncludesBase,
+    pr_state,
+    ...(action === "merge" ? [checks_on_head] : []),
+  ];
+  if (needed.some(({ status }) => status === "unknown")) return true;
+  return (["audience", "integrations", "triggers_executor"] as const).some(
+    (name) => live[name].status === "unknown" && !isDeepStrictEqual(live[name], planned.live?.[name]),
+  );
 }
 
 export async function inspect(
@@ -140,6 +142,7 @@ export async function inspect(
       headSha: headRevision,
       effectClass: action,
       pushedCommitTree: { commitSha: headRevision, mirrorPath: required(source.mirror, "mirror_not_on_host").path },
+      requiredChecks: source.requiredChecks,
       ...(prNumber === null ? {} : { prNumber }),
     })
     .catch(() => null);
@@ -215,7 +218,7 @@ export async function inspect(
   )
     facts.headIncludesBase = ancestry.includesBase;
   if (checks?.status === "known" && checks.checks.headSha === headRevision) {
-    facts.checks = { status: checkStatus(checks.checks, source.requiredChecks), evidenceRef: factsRevision };
+    facts.checks = { status: CHECK_STATUS[checks.checks.overall], evidenceRef: factsRevision };
   }
   if (!validateContract("urn:factory:effects:StepScopeFacts:1", facts).ok) throw new Refusal("invalid_step_facts");
   return { facts, destination, decision, action, live, ...(rendered ? { rendered } : {}) };

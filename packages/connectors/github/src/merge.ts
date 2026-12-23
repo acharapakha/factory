@@ -1,4 +1,10 @@
-import type { CheckEntry, CodeHostResult, MergePrRequest, MergeReceipt } from "@acharapakha/factory-ports/code-host";
+import {
+  CHECKS_CHANGED,
+  CHECKS_NOT_GREEN,
+  type CodeHostResult,
+  type MergePrRequest,
+  type MergeReceipt,
+} from "@acharapakha/factory-ports/code-host";
 import {
   fetchChecksOnHead,
   fetchHeadIncludesBase,
@@ -9,7 +15,7 @@ import {
 import { invalid, ok, record } from "./http.ts";
 import { readPr, sha } from "./pr-read.ts";
 import { differences, probeMerge, validMerge } from "./probes.ts";
-import { ambiguous, precondition, violation, type Writer } from "./write.ts";
+import { ambiguous, precondition, unreadable, violation, type Writer } from "./write.ts";
 
 export function mergeGuard(req: MergePrRequest) {
   const { commitTitle, commitMessage, requiredChecksOnHead: checks } = req;
@@ -34,10 +40,11 @@ export function mergeGuard(req: MergePrRequest) {
   if (/co-authored-by\s*:/i.test(`${commitTitle ?? ""}\n${commitMessage ?? ""}`)) return violation("coauthor_trailer");
 }
 
-// "Green" allows skipped and neutral checks. A required name needs every one of its checks to succeed.
-function passed(entries: readonly CheckEntry[], all = false) {
-  const success = (e: CheckEntry) => e.conclusion === "success";
-  return entries.some(success) && (!all || entries.every(success));
+/** Whether the branch is where the approval saw it. */
+async function moved(s: ReadSession, branch: string, expected: string, reason: string) {
+  const ref = await lookupBranchRef(s, branch);
+  if (ref.state !== "present") return unreadable();
+  return ref.sha === expected ? undefined : precondition(reason);
 }
 
 // Keep the first assessment across an authentication retry, even if a replacement check also passed.
@@ -54,7 +61,7 @@ export function prepareMerge(req: MergePrRequest, now: () => number) {
       expectedPrRepresentationDigest: representationDigest,
     } = req;
     const initial = await readPr(s, repo, prNumber);
-    if (!initial.ok) return precondition("pr_unverified");
+    if (!initial.ok) return unreadable();
     const { headRef } = initial.value.pr;
     const validatePr = ({ pr, marker }: typeof initial.value) => {
       if (pr.headRef.startsWith("poc/")) return violation("poc_merge_forbidden");
@@ -69,42 +76,37 @@ export function prepareMerge(req: MergePrRequest, now: () => number) {
     originalMarker ??= initial.value.marker;
     const refusal = validatePr(initial.value);
     if (refusal) return refusal;
-    const target = { repo, branch: headRef, headSha, baseBranch: baseRef, effectClass: "merge" as const, prNumber };
+    const target = {
+      repo,
+      branch: headRef,
+      headSha,
+      baseBranch: baseRef,
+      effectClass: "merge" as const,
+      prNumber,
+      requiredChecks: req.requiredChecksOnHead,
+    };
     const visibility = await fetchRepoVisibility(s, repo.owner, repo.name);
-    if (visibility.status !== "known") return precondition("repo_unverified");
+    if (visibility.status !== "known") return unreadable();
     for (let pass = 0; pass < 2; pass++) {
       const live = await lookupBranchRef(s, baseRef);
+      if (live.state !== "present") return unreadable();
       if (live.sha !== baseSha) return precondition("base_sha_moved");
       const ancestry = await fetchHeadIncludesBase(s, target, baseRef, live);
-      if (
-        ancestry.status !== "known" ||
-        !ancestry.includesBase ||
-        ancestry.baseSha !== baseSha ||
-        ancestry.headSha !== headSha
-      )
+      if (ancestry.status !== "known") return unreadable();
+      if (!ancestry.includesBase || ancestry.baseSha !== baseSha || ancestry.headSha !== headSha)
         return precondition("ancestry_unverified");
       const ids: (number | null)[] = [];
       const checks = await fetchChecksOnHead(s, target, ids);
-      if (
-        checks.status !== "known" ||
-        checks.checks.overall !== "green" ||
-        checks.checks.headSha !== headSha ||
-        !passed(checks.checks.entries) ||
-        !req.requiredChecksOnHead.every((name) =>
-          passed(
-            checks.checks.entries.filter((e) => e.name === name),
-            true,
-          ),
-        )
-      )
-        return precondition("ci_not_green_on_head");
+      if (checks.status !== "known") return unreadable();
+      if (checks.checks.overall !== "green" || checks.checks.headSha !== headSha) return precondition(CHECKS_NOT_GREEN);
       const current = JSON.stringify([ids, checks.checks.entries]);
-      if (previous !== undefined && current !== previous) return precondition("ci_changed");
+      if (previous !== undefined && current !== previous) return precondition(CHECKS_CHANGED);
       previous = current;
-      if ((await lookupBranchRef(s, headRef)).sha !== headSha) return precondition("head_sha_moved");
-      if ((await lookupBranchRef(s, baseRef)).sha !== baseSha) return precondition("base_sha_moved");
+      const drift =
+        (await moved(s, headRef, headSha, "head_sha_moved")) ?? (await moved(s, baseRef, baseSha, "base_sha_moved"));
+      if (drift) return drift;
       const latest = await readPr(s, repo, prNumber);
-      if (!latest.ok) return precondition("pr_unverified");
+      if (!latest.ok) return unreadable();
       const refusal = validatePr(latest.value);
       if (refusal) return refusal;
     }

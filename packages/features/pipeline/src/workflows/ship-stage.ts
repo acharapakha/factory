@@ -35,6 +35,7 @@ import {
 } from "./decisions.ts";
 import { NOTHING_TO_SHIP, orFailure, orNull } from "./io.ts";
 import type { ItemRun } from "./item-run.ts";
+import { type EndReason, reported } from "./reasons.ts";
 
 /** A void sends the operation back to the gate with fresh facts; at this many the owner has to look. */
 const MAX_VOIDS = 3;
@@ -162,7 +163,7 @@ function leave(run: ItemRun, event: ShipEvent, exit: GateExit): GateExit {
   return exit;
 }
 
-const escalated = (reason: string, findingId: Id): GateExit => ({ result: "escalated", findingId, reason });
+const escalated = (reason: EndReason, findingId: Id): GateExit => ({ result: "escalated", findingId, reason });
 
 const assessGate = (run: ItemRun, scope: Scope, operationKey: Id, previousApprovalId: Id | undefined) =>
   run.during(
@@ -193,7 +194,7 @@ async function dispatchAll(
   const { operationId, approvalId } = authority;
   const { operationKey } = proposal;
   const planned = planOperation(effectIntent(proposal), null);
-  if (!planned.ok) return leave(run, "operation_stopped", escalated(planned.error.problem, approvalId));
+  if (!planned.ok) return leave(run, "operation_stopped", escalated(`ship_plan_${planned.error.problem}`, approvalId));
   let plan: OperationPlan = planned.value;
   state.operation = plan;
   /** Applies one event and gives the time of the next probe, if the machine asks for one. */
@@ -219,8 +220,8 @@ async function dispatchAll(
       : leave(run, "approval_lost", escalated("approval_lost_midway", approvalId));
   };
 
-  // Why the last answer about CI was no result. The broker names it only when no check exists at all.
-  let noCi: Id | undefined;
+  // What the last answer waited for. The broker names it unless a check simply still runs.
+  let awaited: Id | undefined;
   for (let next = nextStep(plan); next !== "done"; next = nextStep(plan)) {
     if (next === "blocked") return leave(run, "operation_stopped", escalated(`operation_${plan.tag}`, approvalId));
     // A pause holds the next step back, but not what a void means for the stage.
@@ -230,7 +231,7 @@ async function dispatchAll(
     const targetRef = proposal.steps.find((step) => step.stepId === stepId)?.targetRef;
     if (state.approval?.state !== "approved" || digest === undefined || targetRef === undefined) return lost();
     if (state.ciWaitUntil !== null && now() >= state.ciWaitUntil) {
-      return leave(run, "wait_exhausted", escalated(noCi ?? "ci_wait_exhausted", approvalId));
+      return leave(run, "wait_exhausted", escalated(awaited ? reported(awaited) : "ci_wait_exhausted", approvalId));
     }
     // Not `during`: a cancel must not leave between the dispatch and what is known of it.
     const dispatched = await orFailure(
@@ -251,11 +252,11 @@ async function dispatchAll(
       return leave(run, "operation_stopped", escalated(`dispatch_${failure}`, approvalId));
     }
     const receipt = answer.receiptState;
-    if (stepId === mergeStepId && receipt === "proposed") {
-      // Nothing was sent: CI has not finished. The same approval is asked for again until it has.
+    if (receipt === "proposed") {
+      // Nothing was sent: CI has not finished, or the host could not be read. The step is asked for again.
       apply(stepId, { type: "final_check_reassessment_required" });
       move(run, "ci_pending");
-      noCi = answer.recoveryRef;
+      awaited = answer.recoveryRef;
       const until = state.ciWaitUntil ?? ((now() + CI_WAIT.maxMs) as Instant);
       await run.waitsForCi(until);
       const wait = Math.min(CI_WAIT.pollMs, until - now());
@@ -275,7 +276,13 @@ async function dispatchAll(
           return leave(run, reason === "ci_failed" ? "ci_failed" : "target_moved", decision.exit);
         }
       }
-      return leave(run, "denial_stands", escalated(reason ?? `operation_${plan.tag}`, approvalId));
+      // The assessment found nothing that explains it, so the host's or the project's rules refused it.
+      const unexplained = verdict !== null && (reason === null || reason === "inputs_unbound");
+      return leave(
+        run,
+        "denial_stands",
+        escalated(unexplained ? "merge_refused" : (reason ?? "gate_not_assessed"), approvalId),
+      );
     }
     const events = dispatchEvents(receipt, now());
     if (events.length === 0)

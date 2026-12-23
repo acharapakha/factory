@@ -289,13 +289,19 @@ function open(gh?: typeof login & { exec?: GhExec }) {
         if (path.endsWith("/check-runs")) {
           const runs = entries
             .filter((e) => e.kind === "check_run")
-            .map((e, i) => ({ ...e, id: i + 1, url: `${root}/check-runs/${i + 1}`, head_sha: sha }));
+            .map(({ appId, ...e }, i) => ({
+              ...e,
+              app: { id: appId ?? 1 },
+              id: i + 1,
+              url: `${root}/check-runs/${i + 1}`,
+              head_sha: sha,
+            }));
           return json({ total_count: runs.length, check_runs: runs });
         }
         if (path.endsWith("/check-suites")) {
           const runs = entries.filter((e) => e.kind === "check_run");
           const status = runs.every((e) => e.status === "completed") ? "completed" : "in_progress";
-          const suite = { id: 1, head_sha: sha, status, latest_check_runs_count: runs.length };
+          const suite = { id: 1, head_sha: sha, status, conclusion: null, latest_check_runs_count: runs.length };
           return json({ total_count: 1, check_suites: [suite] });
         }
         const statuses = entries
@@ -597,7 +603,6 @@ for (const [name, login_] of [
   test(`never merges between two jobs, read through ${name}`, async () => {
     const h = open(login_);
     h.pulls.set(1, { ...text, baseSnapshot: baseSha, draft: false, merged: false, merge_commit_sha: null });
-    Object.assign(h.protection, { requiredCheckOnDefaultBranch: "ci-ok" });
     const job = (i: number, more: Partial<CheckEntry> = {}): CheckEntry => ({ ...success, name: `job-${i}`, ...more });
     const first = [job(1), job(2)];
     const rest = Array.from({ length: 70 }, (_, i) => job(i + 3));
@@ -605,7 +610,7 @@ for (const [name, login_] of [
     let status = "in_progress";
     let runs = 0;
     h.overrides.set(`GET /commits/${nextSha}/check-suites`, () => {
-      const suite = (id: number, more: object) => ({ id, head_sha: nextSha, ...more });
+      const suite = (id: number, more: object) => ({ id, head_sha: nextSha, conclusion: null, ...more });
       return json({
         total_count: 2,
         // Some apps are given a suite and never start it.
@@ -625,7 +630,7 @@ for (const [name, login_] of [
       runs = entries.length;
       const checks = value(await h.host.getChecks(repo, nextSha));
       assert.equal(checks.overall, "pending");
-      assert.equal(checks.missingRequired, undefined);
+      assert.equal(checks.awaited, undefined);
       const refused = await h.host.mergePr(request);
       assert.ok(!refused.ok && refused.error.kind === "precondition_failed");
       assert.ok(!h.calls.includes(put));
@@ -657,13 +662,63 @@ test("a check the target branch requires is awaited by name, also without admini
       assert.ok(fact.status === "known");
       return fact.checks;
     };
-    assert.partialDeepStrictEqual(await read(), { overall: "pending", missingRequired: ["ci-ok"] });
+    assert.partialDeepStrictEqual(await read(), { overall: "pending", awaited: "ci_check_missing:ci-ok" });
     assert.ok(!(await h.host.mergePr(merge)).ok);
     assert.ok(!h.calls.includes(put));
+    if (source === "ruleset") {
+      // The ruleset names the app that has to report the check.
+      h.checks.set(nextSha, [success, { ...success, name: "ci-ok" }]);
+      assert.equal((await read()).awaited, "ci_check_missing:ci-ok");
+    }
     // The host accepts a skipped check as present.
-    h.checks.set(nextSha, [success, { ...success, name: "ci-ok", conclusion: "skipped" }]);
+    h.checks.set(nextSha, [success, { ...success, name: "ci-ok", conclusion: "skipped", appId: 15368 }]);
     assert.equal((await read()).overall, "green");
     value(await h.host.mergePr(merge));
+  }
+});
+
+// Why: a hiccup of the host before the write says nothing about the change. As a changed target it would end the work.
+test("a write that can't check its target first says so and sends nothing", async () => {
+  for (const path of [
+    "/pulls/1",
+    "",
+    "/git/ref/heads/main",
+    "/git/ref/heads/topic",
+    `/compare/${baseSha}...${nextSha}`,
+    `/commits/${nextSha}/check-runs`,
+    `/commits/${nextSha}/check-suites`,
+    "/rules/branches/main",
+  ]) {
+    const h = seeded();
+    h.overrides.set(`GET ${path}`, () => json({}, 502));
+    const result = await h.host.mergePr(merge);
+    assert.ok(!result.ok && result.error.kind === "precondition_failed", path);
+    assert.equal(result.error.reason, "host_unreadable", path);
+    assert.ok(!h.calls.includes(put));
+  }
+  for (const path of ["/pulls", "/git/ref/heads/topic"]) {
+    const h = open();
+    h.overrides.set(`GET ${path}`, () => json({}, 502));
+    const result = await h.host.openPr(create);
+    assert.ok(!result.ok && result.error.kind === "precondition_failed", path);
+    assert.equal(result.error.reason, "host_unreadable", path);
+    assert.ok(!h.calls.includes("POST /pulls"));
+  }
+});
+
+// Why: only a refusal of the merge itself can come from a check that isn't there yet.
+test("the host's own refusal of a merge is told apart from other refused writes", async () => {
+  for (const [status, reason] of [
+    [405, "host_refused_merge"],
+    [422, "host_refused_merge"],
+    [404, "github_refused_write"],
+    [400, "github_refused_write"],
+  ] as const) {
+    const h = seeded();
+    h.overrides.set(put, () => json({}, status));
+    const result = await h.host.mergePr(merge);
+    assert.ok(!result.ok && result.error.kind === "precondition_failed");
+    assert.equal(result.error.reason, reason);
   }
 });
 

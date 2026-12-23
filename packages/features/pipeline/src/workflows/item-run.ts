@@ -39,6 +39,7 @@ import { ApplicationFailure, condition, ParentClosePolicy, uuid4, WorkflowIdReus
 import { commandRefusal, isOver, leaseRelease, runEnded } from "./decisions.ts";
 import { signalExternal, startChild } from "./generated/calls.ts";
 import { declaredCalls } from "./io.ts";
+import type { EndReason } from "./reasons.ts";
 import type { WorkItemState } from "./types.ts";
 
 /** Thrown at a wait once the item has ended or is being cancelled, to leave whatever was going on. */
@@ -236,7 +237,7 @@ export class ItemRun {
   }
 
   /** Ends the cancelled item under the command that cancelled it. `left` says what stayed behind in its repository. */
-  async finishCancel(left: Id | null): Promise<void> {
+  async finishCancel(left: EndReason | null): Promise<void> {
     for (const { command, answer } of Object.values(this.state.commands)) {
       if (command.variant !== "cancel" || command.runId !== undefined || answer?.variant !== "applied") continue;
       const reason = left ?? command.reasonRef;
@@ -328,7 +329,7 @@ export class ItemRun {
   }
 
   /** The item stops for good, as failed. */
-  async stop(reason: string): Promise<never> {
+  async stop(reason: EndReason): Promise<never> {
     this.state.lastEscalation = reason;
     await this.item({ type: "pipeline_stopped", reasonRef: reason });
     throw new ItemEnded();

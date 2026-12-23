@@ -358,6 +358,59 @@ describe("the ship stage", () => {
       });
     }
 
+    // The code of the assessment would tell the owner nothing about the refusal.
+    test("a denial nothing explains ends it as a refused merge", async () => {
+      const { host, fakes } = codeHost(["red"]);
+      const { "gate.assess.v1": assess } = fakes;
+      assert.ok(assess);
+      const blind: Fakes = {
+        ...fakes,
+        "gate.assess.v1": async (request) =>
+          host.sent.length === 0
+            ? assess(request)
+            : { variant: "failed", assessmentRef: "assess-2", reasonCode: "inputs_unbound" },
+      };
+      await lab.item(given, blind, async (item) => {
+        await approve(item, "appr-1");
+        await endsWith(item, "merge_refused");
+        assert.deepEqual(host.sent, PREPARED);
+      });
+    });
+
+    // A busy host says nothing about the change. The step goes out as soon as the host answers again.
+    for (const [step, before] of [
+      ["push", 0],
+      ["pr", 1],
+      ["merge", 2],
+    ] as const) {
+      for (const back of [true, false]) {
+        test(`a host that can't be read before ${step} ${back ? "only delays it" : "ends it with that reason"}`, async () => {
+          const { host, fakes } = codeHost(["green"]);
+          const { "effect.dispatch.v1": dispatch } = fakes;
+          assert.ok(dispatch);
+          let asked = 0;
+          const busy: Fakes = {
+            ...fakes,
+            "effect.dispatch.v1": async (request) => {
+              if (request.stepId !== step || (back && ++asked > 3)) return dispatch(request);
+              const { operationId, stepId } = request;
+              const observationRefs: string[] = [];
+              return { operationId, stepId, receiptState: "proposed", recoveryRef: "host_unreadable", observationRefs };
+            },
+          };
+          await lab.item(given, busy, async (item) => {
+            await approve(item, "appr-1");
+            if (back) {
+              assert.equal((await item.result()).item.tag, "closed");
+              assert.equal(asked, 4);
+              assert.equal(item.inputs("approval.request.v1").length, 1);
+            } else await endsWith(item, "host_unreadable");
+            assert.equal(host.sent.length, back ? 3 : before);
+          });
+        });
+      }
+    }
+
     // The owner must learn that CI never ran at all, but not when a check did appear and only was too slow.
     for (const appears of [false, true]) {
       test(`a commit ${appears ? "whose first check is late and slow" : "without any check"} ends it unmerged`, async () => {
@@ -697,7 +750,7 @@ describe("the ship stage", () => {
       reason: "operation_refused",
     },
     {
-      name: "a step before the merge is said to wait for CI",
+      name: "a step before the merge can never be sent",
       fakes: {
         "effect.dispatch.v1": async ({ operationId, stepId }) => ({
           operationId,
@@ -706,7 +759,7 @@ describe("the ship stage", () => {
           observationRefs: [],
         }),
       },
-      reason: "dispatch_answer_proposed",
+      reason: "ci_wait_exhausted",
     },
     {
       name: "the broker never answers",

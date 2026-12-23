@@ -106,6 +106,7 @@ const suites = (list: readonly Record<string, unknown>[], total = list.length) =
       id: i + 1,
       head_sha: SHA_B,
       status: "completed",
+      conclusion: "success",
       latest_check_runs_count: 1,
       ...suite,
     })),
@@ -850,7 +851,11 @@ describe("connector-github liveFacts", () => {
       "green",
     ],
     ["waits when a suite appears meanwhile", changing(suites([{}]), suites([{}, {}])), "pending"],
-    ["waits when a suite was completed meanwhile", changing(suites([second]), suites([{ id: 9 }])), "pending"],
+    [
+      "waits when a suite ended differently meanwhile",
+      changing(suites([{}]), suites([{ conclusion: "failure" }])),
+      "pending",
+    ],
     ["waits when a suite got more runs", changing(suites([{}]), suites([{ latest_check_runs_count: 2 }])), "pending"],
     [
       "waits for a suite on the second page",
@@ -863,6 +868,22 @@ describe("connector-github liveFacts", () => {
     ["trusts no short list", { [path]: suites([{}], 2) }, "truncated_checks"],
     ["trusts no suite of another commit", { [path]: suites([{ head_sha: SHA_A }]) }, "upstream_error"],
     ["trusts no suite without a count", { [path]: suites([{ latest_check_runs_count: "1" }]) }, "upstream_error"],
+    ["knows nothing while the host is busy", { [path]: json({}, 429) }, "upstream_error"],
+    [
+      "knows nothing while the rules can't be read",
+      { "/repos/acme/widget/rules/branches/main?per_page=100": json({}, 502) },
+      "upstream_error",
+    ],
+    [
+      "knows nothing while the branch can't be read",
+      { "/repos/acme/widget/branches/main": json({}, 500) },
+      "upstream_error",
+    ],
+    [
+      "needs no rules where the host has none",
+      { "/repos/acme/widget/rules/branches/main?per_page=100": json({}, 403) },
+      "green",
+    ],
     ["needs the permission", { [path]: json({}, 403) }, "missing_permission"],
   ] as const) {
     test(`check suites: ${label}`, async () => {
