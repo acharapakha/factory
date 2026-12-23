@@ -520,11 +520,14 @@ export function readStack(config: string): Stack {
   };
 }
 
-const portFree = (port: number) =>
+const portFree = (port: number, host = LOOPBACK) =>
   new Promise<boolean>((done) => {
     const server = createServer();
-    server.once("error", () => done(false));
-    server.listen(port, LOOPBACK, () => server.close(() => done(true)));
+    // A machine without the second loopback address has no program there either.
+    server.once("error", ({ code }: NodeJS.ErrnoException) =>
+      done(code === "EADDRNOTAVAIL" || code === "EAFNOSUPPORT"),
+    );
+    server.listen(port, host, () => server.close(() => done(true)));
   });
 
 /** A process ID is used again after a while, so the start time belongs to it. */
@@ -668,8 +671,9 @@ async function problems(at: Places, env: NodeJS.ProcessEnv, docker: boolean): Pr
         `Stop it with: kill ${(first.length > 0 ? first : old).map(({ pid }) => pid).join(" ")}`,
     );
   }
+  // The board listens on both addresses, because a browser may try either one first.
   for (const port of old.length > 0 ? [] : [own.api, own.tools, own.runner, own.board])
-    if (!(await portFree(port)))
+    if (!(await portFree(port)) || (port === own.board && !(await portFree(port, "::1"))))
       found.push(`Another program uses port ${port}, which the factory needs. Stop it, or set FACTORY_PORT.`);
   if (docker && (await ask("docker", ["ps", "-aq", "--filter", `name=^${own.proxy}$`], forDocker(env))))
     found.push(`The proxy's container of an earlier start is still there. Remove it with: docker rm -f ${own.proxy}`);

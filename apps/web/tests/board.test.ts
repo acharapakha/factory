@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { type ChildProcess, execFile, execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { request } from "node:http";
@@ -7,7 +7,10 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { DatabaseSync } from "node:sqlite";
 import { type TestContext, test } from "node:test";
+import { setTimeout } from "node:timers/promises";
+import { promisify } from "node:util";
 import { AxeBuilder } from "@axe-core/playwright";
 import { type Browser, chromium, type Page } from "playwright-core";
 
@@ -77,6 +80,7 @@ async function setup(t: TestContext) {
     address: `http://factory.localhost:${port}`,
     folder: env.FACTORY_BOARD_ROOT,
     start,
+    newCodeLater: () => promisify(execFile)(process.execPath, [MAIN, "code"], { env }),
     newCode: () =>
       /[A-Z0-9]{4}-[A-Z0-9]{4}/.exec(execFileSync(process.execPath, [MAIN, "code"], { env, encoding: "utf8" }))?.[0] ??
       "",
@@ -110,7 +114,7 @@ function send(port: number, method: string, path: string, headers: Record<string
 // project, and no answer may give the factory's login away.
 test("only the page itself, opened with a one-time code, gets the project's data", { timeout: 60_000 }, async (t) => {
   const board = await setup(t);
-  const { port, address, folder, newCode } = board;
+  const { port, address, folder, newCode, newCodeLater } = board;
   const first = await board.start();
   const own = { Host: `factory.localhost:${port}`, "Sec-Fetch-Site": "same-origin" };
   const login = { ...own, Origin: address, "Content-Type": "application/json" };
@@ -126,23 +130,28 @@ test("only the page itself, opened with a one-time code, gets the project's data
   assert.equal((await enter("AAAA-AAAA")).status, 403);
   const entered = await enter(code.toLowerCase());
   assert.equal(entered.status, 200);
+  const { key } = JSON.parse(entered.body);
   const [set] = entered.headers["set-cookie"] ?? [];
   assert.match(set ?? "", /; HttpOnly; SameSite=Strict; /);
   const Cookie = set?.split(";")[0] ?? "";
   assert.equal((await enter(code)).status, 403, "a code works once");
+  const signedIn = { ...own, Cookie, "X-Board-Key": key };
 
-  const good = await read({ ...own, Cookie });
+  const good = await read(signedIn);
   assert.equal(good.status, 200);
   assert.equal(JSON.parse(good.body).items.length, 12);
   const refused = [
-    [421, await read({ ...own, Cookie, Host: `evil.example:${port}` })],
-    [421, await read({ ...own, Cookie, Host: `127.0.0.1:${port}` })],
-    [403, await read({ ...own, Cookie, "Sec-Fetch-Site": "same-site" })],
-    [403, await read({ Host: own.Host, Cookie })],
-    [401, await read({ ...own, Cookie: `${Cookie}x` })],
-    [405, await send(port, "POST", "/data/board", { ...login, Cookie })],
-    [404, await send(port, "GET", "/v1/projects/proj-1/work", { ...own, Cookie })],
-    [404, await send(port, "GET", "/../package.json", { ...own, Cookie })],
+    [421, await read({ ...signedIn, Host: `evil.example:${port}` })],
+    [421, await read({ ...signedIn, Host: `127.0.0.1:${port}` })],
+    [403, await read({ ...signedIn, "Sec-Fetch-Site": "same-site" })],
+    [403, await read({ Host: own.Host, Cookie, "X-Board-Key": key })],
+    [401, await read({ ...signedIn, Cookie: `${Cookie}x` })],
+    // Another program on this machine that serves the same name gets the cookie, and only that.
+    [401, await read({ ...own, Cookie })],
+    [401, await read({ ...own, Cookie, "X-Board-Key": "x" })],
+    [405, await send(port, "POST", "/data/board", { ...signedIn, ...login })],
+    [404, await send(port, "GET", "/v1/projects/proj-1/work", signedIn)],
+    [404, await send(port, "GET", "/../package.json", signedIn)],
   ] as const;
   for (const [status, reply] of refused) {
     assert.equal(reply.status, status);
@@ -161,6 +170,16 @@ test("only the page itself, opened with a one-time code, gets the project's data
   for (let tries = 0; tries < 5; tries += 1) assert.equal((await enter("AAAA-AAAA")).status, 403);
   assert.equal((await enter(next)).status, 403);
 
+  // While one program changes the code, another waits. Else a sign-in could remove the code that was just made.
+  const lock = new DatabaseSync(join(folder, "lock"));
+  lock.exec("BEGIN EXCLUSIVE");
+  let free = false;
+  const made = newCodeLater().then(() => free);
+  await setTimeout(1_000);
+  free = true;
+  lock.close();
+  assert.equal(await made, true, "a code was made while another change was under way");
+
   // Neither the code nor the session can be read from the folder, and a restart signs nobody out.
   const stored = readdirSync(folder).map((name) => readFileSync(join(folder, name), "utf8"));
   assert.ok(!stored.join().includes(Cookie.split("=")[1] ?? ""));
@@ -168,7 +187,7 @@ test("only the page itself, opened with a one-time code, gets the project's data
   first.kill("SIGTERM");
   assert.deepEqual(await closed, [0, null]);
   await board.start();
-  assert.equal((await read({ ...own, Cookie })).status, 200);
+  assert.equal((await read(signedIn)).status, 200);
 });
 
 const sidewaysScroll = (page: Page) =>
@@ -181,12 +200,15 @@ test("the page shows what waits for the owner, and says so when it no longer kno
 }, async (t) => {
   const board = await setup(t);
   await board.start();
+  /** Every file that the browser loads from the board. */
+  const loaded = new Set<string>();
   // The installed browser: a download of one would cost every test run more than all the rest.
   const browser: Browser = await chromium.launch({ channel: "chrome" });
   t.after(() => browser.close());
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   const page = await context.newPage();
   const problems: string[] = [];
+  page.on("response", (response) => loaded.add(response.url()));
   page.on("pageerror", (error) => problems.push(error.message));
   page.on("console", (message) => {
     // The browser itself reports the answers before the login.
@@ -232,9 +254,45 @@ test("the page shows what waits for the owner, and says so when it no longer kno
   assert.equal(await sidewaysScroll(page), 0);
   await clean();
   assert.deepEqual(problems, []);
+  const files = [...loaded].filter((url) => !url.endsWith("/login") && !url.endsWith("/data/board"));
+  assert.ok(files.length > 2 && files.some((url) => url.endsWith(".js")));
+  for (const url of files) {
+    const { pathname, host } = new URL(url);
+    assert.equal(host, new URL(board.address).host);
+    const { status, body } = await send(board.port, "GET", pathname, { Host: host });
+    assert.equal(status, 200);
+    assert.ok(!body.includes(LOGIN), `${pathname} holds the factory's login`);
+  }
+
+  // A page that comes back after hours says so at once, before any answer and before its clock ticks again.
+  // The clock belongs to a whole context, so this page gets its own, signed in as the first.
+  const asleep = await browser.newContext({ storageState: await context.storageState() });
+  const slept = await asleep.newPage();
+  await slept.clock.install();
+  await slept.goto(board.address);
+  await slept.getByText("Critical change", { exact: true }).waitFor();
+  await slept.route("**/data/board", () => {});
+  await slept.clock.pauseAt(Date.now() + 1_000);
+  await slept.clock.setSystemTime(Date.now() + 3 * 3_600_000);
+  assert.equal(await slept.getByText(/^Old: /).count(), 0);
+  await slept.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await slept
+    .getByText("Old: this is how it was 2 h 59 min ago")
+    .or(slept.getByText(/^Old: .* 3 h 0 min/))
+    .waitFor();
+  await asleep.close();
 
   await board.answers("no-inbox");
   await page.getByText("Unknown: the inbox can't be read, so an approval may be waiting.").waitFor();
+  // The numbers are heard as well as seen.
+  const spoken = page.getByRole("status");
+  await board.answers("usual");
+  await spoken.getByText("2 approvals wait for you").waitFor({ state: "attached" });
+  await board.answers("all-ended");
+  await spoken.getByText("0 approvals wait for you").waitFor({ state: "attached" });
+  const none = /^None of the 3 tickets that were started last is under way\. An older one can still be open\.$/;
+  await region("Under way").getByText(none).waitFor();
+  assert.equal(await page.getByText("Nothing is under way.").count(), 0);
   await board.answers("empty");
   await page.getByText("No approval waits for you.").waitFor();
   await board.answers("revoked");

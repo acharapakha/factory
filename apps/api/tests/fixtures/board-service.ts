@@ -148,8 +148,11 @@ export function boardFixture() {
       "ListWork",
       () => ({
         projectId: "proj-1",
-        items: scenario === "empty" ? [] : ITEMS.map((told, index) => row(index + 1, told)),
-        ...(scenario === "usual" && { next: "aXRlbS0x" }),
+        items:
+          scenario === "empty"
+            ? []
+            : ITEMS.map((told, index) => row(index + 1, told)).slice(scenario === "all-ended" ? 9 : 0),
+        ...(["usual", "all-ended"].includes(scenario) && { next: "aXRlbS0x" }),
       }),
     ],
     [
@@ -159,7 +162,7 @@ export function boardFixture() {
         const page = valid<Page>("human-desk/DeskPage/basic");
         const [entry] = page.entries;
         if (!entry) throw new Error("The inbox fixture has no entry");
-        const entries = (scenario === "empty" ? [] : ASKED).map((each) => {
+        const entries = (["empty", "all-ended"].includes(scenario) ? [] : ASKED).map((each) => {
           const shown = viewOf(each);
           const { projectId, entryId, revision, labels, provenanceRef, disclosureScopeRef } = shown;
           const value = { variant: "inline", data: { variant: "approval", view: shown } };

@@ -11,11 +11,17 @@ export type Connection =
   | { readonly state: "shown"; readonly board: Board; readonly problem?: Problem };
 
 const EVERY_MS = 5_000;
+/** Kept for this origin alone, so no other port gets it. The cookie opens nothing without it. */
+const KEY = "board-key";
+export const keepKey = (key: string) => localStorage.setItem(KEY, key);
 
 type Answer = { readonly board: Board } | { readonly problem: Problem | "signed_out" };
 async function ask(): Promise<Answer> {
   try {
-    const response = await fetch("/data/board", { signal: AbortSignal.timeout(15_000) });
+    const response = await fetch("/data/board", {
+      headers: { "X-Board-Key": localStorage.getItem(KEY) ?? "" },
+      signal: AbortSignal.timeout(15_000),
+    });
     if (response.ok) return { board: await response.json() };
     if (response.status === 401) return { problem: "signed_out" };
     const { problem } = await response.json();
@@ -62,12 +68,19 @@ export function useBoard(): readonly [Connection, signedIn: () => void] {
   return [connection, useCallback(() => set({ state: "loading" }), [])];
 }
 
-/** The present moment, for the ages on the page. */
+/** The present moment, for the ages on the page. A page that comes back into sight knows at once how old it is. */
 export function useNow(everyMs: number): number {
   const [now, set] = useState(Date.now);
   useEffect(() => {
-    const timer = setInterval(() => set(Date.now()), everyMs);
-    return () => clearInterval(timer);
+    const look = () => set(Date.now());
+    const timer = setInterval(look, everyMs);
+    document.addEventListener("visibilitychange", look);
+    addEventListener("pageshow", look);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", look);
+      removeEventListener("pageshow", look);
+    };
   }, [everyMs]);
   return now;
 }

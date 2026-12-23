@@ -32,10 +32,14 @@ What isn't known is said to be unknown. An answer older than a minute, or one th
 - `factory-web` builds the page and serves it on both loopback addresses, as `http://factory.localhost:<port>`. A page that can't be built is replaced by one that says so. Settings: `FACTORY_API_URL`, `FACTORY_TOKEN`, `FACTORY_PROJECT`, `FACTORY_BOARD_PORT` and `FACTORY_BOARD_ROOT`, a private folder.
 - `factory-web code` prints a new one-time code. It works once, for five minutes and five tries.
 - `GET /` and the files of the page need no login. They hold nothing of the project.
-- `POST /login` with `{"code"}` opens a session of 30 days in a cookie that no script can read. Only the page itself may send it.
-- `GET /data/board` gives the newest items, the open approvals and whether each is critical. It needs a session. All tabs share an answer for 4 seconds.
+- `POST /login` with `{"code"}` opens a session of 30 days. It needs two values: a cookie that no script can read, and a key that the page keeps for its own origin and sends along. A browser gives the cookie to every port of `factory.localhost`, so the cookie alone opens nothing. Only the page itself may send this request.
+- `GET /data/board` gives the newest items, the open approvals and whether each is critical. It needs a session. All tabs share an answer for 4 seconds, and one question at a time.
 - Nothing else is served. Another `Host` is refused, so a foreign name that points at this machine reaches nothing.
+
+## Limit
+
+The factory has no login yet that can only read. The one this server holds is the owner's, so whoever takes over the server's process could do what the owner can in the terminal: start and cancel work, and approve where no code is asked for. This code calls only three reads: `ListWork`, `GetInbox` and `GetApprovalMark`. The login has a name of its own, `web`, so it can be ended alone.
 
 ## State
 
-`code.json` and `sessions.json` in `FACTORY_BOARD_ROOT`: digests of the present code and of the open sessions. Whoever removes `sessions.json` signs out every browser.
+`code.json` and `sessions.json` in `FACTORY_BOARD_ROOT`: digests of the present code and of the open sessions. `lock` keeps two changes of them apart. Whoever removes `sessions.json` signs out every browser.

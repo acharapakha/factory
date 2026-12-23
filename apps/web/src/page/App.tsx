@@ -9,6 +9,7 @@ import { type ApprovalCard, age, type Card, looks, type State, viewOf } from "./
 /** An answer older than this no longer says how it is now. */
 const FRESH_MS = 60_000;
 const TICK_MS = 5_000;
+const OLDER = "An older one can still be open.";
 
 const PROBLEMS: Readonly<Record<Problem, string>> = {
   offline: "The board doesn't answer. Check that the factory runs.",
@@ -117,14 +118,16 @@ function Approval({ approval, projectId, now }: { approval: ApprovalCard; projec
 interface GroupProps {
   readonly title: string;
   readonly none: string;
+  /** What stands for a number when there is no card. */
+  readonly count: string;
   readonly cards: readonly Card[];
   readonly now: number;
 }
-function Group({ title, none, cards, now }: GroupProps) {
+function Group({ title, none, count, cards, now }: GroupProps) {
   return (
     <section>
       <h2>
-        {title} <span className="count">{cards.length}</span>
+        {title} <span className="count">{cards.length > 0 ? cards.length : count}</span>
       </h2>
       {cards.length === 0 ? (
         <p className="quiet">{none}</p>
@@ -204,11 +207,19 @@ function Shown({ board, problem, now }: { board: Board; problem: Problem | undef
   const { approvals, look, underWay, unknown, ended } = viewOf(board, now);
   const fresh = problem === undefined && now - Date.parse(board.asOf) < FRESH_MS;
   const open = approvals.length;
+  const among = `None of the ${board.items.length} tickets that were started last`;
+  const count = board.older ? "?" : "0";
   useEffect(() => {
     document.title = `${open > 0 ? `(${open}) ` : ""}Factory board`;
   }, [open]);
   return (
     <>
+      {/* It stays on the page, so that a screen reader says each new number. */}
+      <p role="status" className="spoken">
+        {board.approvals && board.allApprovals
+          ? `${open} ${open === 1 ? "approval waits" : "approvals wait"} for you`
+          : "It is unknown how many approvals wait for you"}
+      </p>
       <header>
         <h1>Factory board</h1>
         <p>
@@ -232,16 +243,29 @@ function Shown({ board, problem, now }: { board: Board; problem: Problem | undef
           <p className="quiet">No ticket of this project was started yet.</p>
         ) : (
           <>
-            <Group title="Needs a look" none="No ticket here is stuck or has a question." cards={look} now={now} />
-            <Group title="Under way" none="Nothing is under way." cards={underWay} now={now} />
+            <Group
+              title="Needs a look"
+              none={board.older ? `${among} needs a look. ${OLDER}` : "No ticket is stuck or has a question."}
+              count={count}
+              cards={look}
+              now={now}
+            />
+            <Group
+              title="Under way"
+              none={board.older ? `${among} is under way. ${OLDER}` : "Nothing is under way."}
+              count={count}
+              cards={underWay}
+              now={now}
+            />
           </>
         )}
-        {unknown.length > 0 && <Group title="State unknown" none="" cards={unknown} now={now} />}
+        {unknown.length > 0 && <Group title="State unknown" none="" count="" cards={unknown} now={now} />}
         <Ended cards={ended} now={now} />
         {board.older && (
           <p className="quiet">
-            Only the {board.items.length} tickets that were started last are here. An older one can still be open. This
-            lists them all: <code>node apps/cli/src/main.ts --project {board.projectId} list</code>
+            Only the {board.items.length} tickets that were started last are here. {OLDER} This lists the same ones and
+            ends with the command for the next older ones:{" "}
+            <code>node apps/cli/src/main.ts --project {board.projectId} list</code>
           </p>
         )}
       </main>

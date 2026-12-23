@@ -28,6 +28,8 @@ const HEADERS = {
   "X-Content-Type-Options": "nosniff",
 };
 const LOGIN_BYTES = 1024;
+/** Any program that serves another port of the same name gets the cookie. This value it never sees. */
+const KEY_HEADER = "x-board-key";
 
 async function codeIn(request: IncomingMessage): Promise<string | undefined> {
   const parts: Buffer[] = [];
@@ -76,14 +78,16 @@ function answer({ port, files, sessions, read }: BoardServer) {
       const age = SESSION_MS / 1000;
       return say(
         200,
-        {},
+        { key: entry.key },
         { "Set-Cookie": `${cookie}=${entry.session}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${age}` },
       );
     }
     if (method !== "GET") return say(405, { problem: "method" }, { Allow: "GET" });
     if (path === "/data/board") {
       if (!ownPage) return say(403, { problem: "other_page" });
-      if (!sessions.knows(sessionOf(request))) return say(401, { problem: "signed_out" });
+      const key = headers[KEY_HEADER];
+      if (!sessions.knows(sessionOf(request), typeof key === "string" ? key : undefined))
+        return say(401, { problem: "signed_out" });
       try {
         return say(200, (await read()) as object);
       } catch (error) {

@@ -1,6 +1,7 @@
 import { Button } from "@astryxdesign/core/Button";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { type FormEvent, useState } from "react";
+import { keepKey } from "./connection.ts";
 
 const PROBLEMS: Readonly<Record<string, string>> = {
   wrong_code: "This code is not right. Look at it again.",
@@ -15,7 +16,9 @@ async function send(code: string): Promise<string | undefined> {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ code }),
     });
-    return response.ok ? undefined : (await response.json()).problem;
+    const { key, problem } = await response.json();
+    if (response.ok) keepKey(key);
+    return response.ok ? undefined : problem;
   } catch {
     return "offline";
   }

@@ -14,6 +14,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -669,6 +670,22 @@ test("a start names every folder and file that others can read, with the command
     ].toSorted(),
   );
   assert.match(factory("secrets", user).stderr, /other users can open .*chmod 700/);
+});
+
+// Why: the board listens on both loopback addresses. Found only by the board itself, a program on the second one would
+// stop the start after the migration and the setup.
+test("a start names a program that uses the board's port on the second loopback address", async (t) => {
+  const other = createServer();
+  try {
+    await once(other.listen(18_793, "::1"), "listening");
+  } catch {
+    return t.skip("this machine has no free ::1");
+  }
+  t.after(() => other.close());
+  const user = home(t);
+  assert.equal(factory("secrets", user).status, 0);
+  const { stderr } = factory("up", user, "/bin:/usr/bin", { FACTORY_PORT: "18790" });
+  assert.match(stderr, /Another program uses port 18793/);
 });
 
 // Why: the approval secret will lie here, so no other user may read it and the owner has to know the place. The command

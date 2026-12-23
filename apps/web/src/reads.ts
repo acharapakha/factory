@@ -121,9 +121,16 @@ export function boardReads(
     told = reason;
   }
 
-  let last: { readonly at: number; readonly answer: Promise<Board> } | undefined;
+  let last: { readonly answer: Promise<Board>; readonly at: number; over: boolean } | undefined;
   return (): Promise<Board> => {
-    if (!last || performance.now() - last.at > keepMs) last = { at: performance.now(), answer: ask() };
-    return last.answer;
+    // However long the factory takes, all tabs together ask it one question at a time.
+    if (last && (!last.over || performance.now() - last.at <= keepMs)) return last.answer;
+    const asked = { answer: ask(), at: performance.now(), over: false };
+    const end = () => {
+      asked.over = true;
+    };
+    asked.answer.then(end, end);
+    last = asked;
+    return asked.answer;
   };
 }
