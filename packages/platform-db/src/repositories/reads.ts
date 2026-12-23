@@ -13,7 +13,7 @@ import { lastSnapshot } from "../statements/settings.ts";
 import * as ship from "../statements/ship.ts";
 import type { Tx } from "../transaction.ts";
 import { page, repository } from "./activity.ts";
-import { intakeOf } from "./intakes.ts";
+import { intakeOf, ticketsAtWork } from "./intakes.ts";
 import { workOf, worksOf } from "./items.ts";
 import { invalid } from "./refusal.ts";
 import { latest, type Source, snapshotId } from "./settings.ts";
@@ -87,6 +87,8 @@ export function reads(tx: Tx, projectId: string) {
     shipRecords: (kind: ship.ShipRecordKind, subject: string) => tx.query(ship.bySubject, kind, subject),
     /** Each time that the item's finished change went back to its agent, the oldest first. */
     sentBack: (itemId: string) => tx.query(ship.sentBack, known(itemId)),
+    /** The keys of the tracker's tickets whose item can still do something. */
+    ticketsAtWork: (connectorInstanceId: string) => ticketsAtWork(tx, known(connectorInstanceId)),
   });
 }
 export type Reads = ReturnType<typeof reads>;

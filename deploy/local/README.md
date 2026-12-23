@@ -67,7 +67,7 @@ The screen leads you through it:
 
 It worked when it prints `Approval code saved.` and your recovery codes. One of them replaces the 6-digit code if you lose the app or the device. Each approves once, but even a used one still allows a new setup, so keep all of them secret. Store them somewhere safe: they are shown once.
 
-If you run it again, it warns you first. Going on replaces the entry in your authenticator and all recovery codes; Ctrl-C keeps them. Afterwards delete the old entry from your app.
+If you run it again, it warns you first. To go on, you need the current 6-digit code or one of your recovery codes; if you have neither, delete `~/.factory/secrets/stepup/owner` and run the command again, which then asks for neither. Going on replaces the entry in your authenticator and all recovery codes; Ctrl-C keeps them. Afterwards delete the old entry from your app.
 
 You can change the line whenever you like, also while a ticket is open. It counts from the next start. Without the line the factory asks for a code. If the code should be there and its file is missing or damaged, the factory doesn't start. It never goes on without the code by itself.
 

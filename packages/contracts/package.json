@@ -20,7 +20,7 @@
     "compat": "node scripts/cli.ts compat",
     "baseline": "node scripts/cli.ts baseline",
     "generate": "node scripts/cli.ts generate",
-    "test": "node --test 'tests/**/*.test.ts' 'kernel/tests/**/*.test.ts'"
+    "test": "node --test --test-timeout=600000 --test-force-exit 'tests/**/*.test.ts' 'kernel/tests/**/*.test.ts'"
   },
   "dependencies": {
     "ajv": "8.20.0",

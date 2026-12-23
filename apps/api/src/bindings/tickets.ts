@@ -6,9 +6,9 @@ import {
   validateTicketQueueInput,
 } from "@acharapakha/factory-contracts";
 import { readQueue } from "@acharapakha/factory-features/intake/api";
-import type { ProjectContext } from "@acharapakha/factory-platform-db";
+import { type ProjectContext, readTogether } from "@acharapakha/factory-platform-db";
 import { open, type Repositories } from "./commands.ts";
-import type { Binding } from "./http.ts";
+import { type Binding, OperationProblem } from "./http.ts";
 
 interface Tracker {
   readonly name: string;
@@ -84,6 +84,28 @@ type Source = (
   { readonly reader: Tracker["reader"]; readonly project: { readonly connectorInstanceId: string } } | undefined
 >;
 
+async function ownWork(context: ProjectContext, tracker: string): Promise<ReadonlySet<string>> {
+  try {
+    return await readTogether(context, (read) => read.ticketsAtWork(tracker));
+  } catch {
+    throw new OperationProblem("POLICY_STORE_UNAVAILABLE");
+  }
+}
+
+/**
+ * A ticket that this factory works on is started, whatever the tracker says. The tracker's answer can be ten minutes
+ * old, so this is looked up for every caller. Without it nobody could tell what may be started, so a failure is one.
+ */
+async function withOwnWork(context: ProjectContext, tracker: string, queue: TicketQueue): Promise<TicketQueue> {
+  const { answer } = queue;
+  if (!answer?.list.tickets.length) return queue;
+  const working = await ownWork(context, tracker);
+  const tickets = answer.list.tickets.map((ticket) =>
+    working.has(ticket.key) ? { ...ticket, state: "started" as const } : ticket,
+  );
+  return { ...queue, answer: { ...answer, list: { ...answer.list, tickets } } };
+}
+
 /** Reads what waits in the project's tracker. Nothing of it is stored or started. */
 export function ticketBindings(db: Repositories, source: Source, queue = ticketQueues()): readonly Binding[] {
   return [
@@ -96,7 +118,8 @@ export function ticketBindings(db: Repositories, source: Source, queue = ticketQ
         const setup = await source(context);
         // The rest of the instance's name says whose workspace it is, which a reader has no need to know.
         const [name = ""] = setup?.project.connectorInstanceId.split(":") ?? [];
-        const answer = await queue(context.projectId, setup && { name, reader: setup.reader }, input.refresh === "now");
+        const last = await queue(context.projectId, setup && { name, reader: setup.reader }, input.refresh === "now");
+        const answer = setup ? await withOwnWork(context, setup.project.connectorInstanceId, last) : last;
         // The project file may have changed meanwhile and not allow these tickets any more. The next call asks anew.
         const same = (await source(context))?.reader === setup?.reader;
         return same ? answer : { projectId: context.projectId, source: name, asking: true };
