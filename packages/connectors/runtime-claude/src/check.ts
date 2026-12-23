@@ -9,7 +9,7 @@ import { join } from "node:path";
 import type { CredentialIsolationEvidence, SessionProbeResult } from "@acharapakha/factory-contracts";
 import { RuntimeFault, type SessionProfile } from "@acharapakha/factory-ports/worker-runtime";
 import { type CheckServer, type ForcedCall, openCheckServer } from "./check-server.ts";
-import { absentTool, isFields, readLines } from "./frames.ts";
+import { absentTool, isFields, isUnknownFrame, OutputProblem, readFrames, readLines } from "./frames.ts";
 import { type Command, launch } from "./process.ts";
 import { confirmProgram, type Program } from "./program.ts";
 import { openSession, sameNames } from "./session.ts";
@@ -198,11 +198,22 @@ interface Start {
   environment(folder: RunFolder, variable: Environment): Environment;
 }
 
+/** Refuses a line that would end a turn as unknown. What else is wrong with a line is judged by the routes. */
+function refuseUnknown(line: string, sessionId: string): void {
+  try {
+    readFrames(line, sessionId);
+  } catch (error) {
+    if (error instanceof OutputProblem && isUnknownFrame(error.reason))
+      throw new RuntimeFault(error.errorClass, error.reason);
+  }
+}
+
 /** Runs the program to its end, reading only the tools it names. */
 async function runToEnd(
   program: Program,
   command: Omit<Command, "path">,
   signal: AbortSignal,
+  known: (line: string) => void,
 ): Promise<{ readonly clean: boolean; readonly tools: readonly string[] }> {
   await confirmProgram(program, signal);
   signal.throwIfAborted();
@@ -214,6 +225,7 @@ async function runToEnd(
   const tools: string[] = [];
   try {
     for await (const line of readLines(running.output)) {
+      known(line);
       const frame: unknown = JSON.parse(line);
       if (isFields(frame) && frame.type === "system" && frame.subtype === "init" && Array.isArray(frame.tools))
         tools.push(...frame.tools.filter((tool) => typeof tool === "string"));
@@ -264,7 +276,9 @@ async function observe(input: CheckInput, root: string, start: Start): Promise<r
       server.arm();
       const input = `${JSON.stringify({ type: "user", message: { role: "user", content } })}\n`;
       const args = start.arguments(folder, session, baits);
-      const ran = await runToEnd(program, { args, env, cwd: folder.cwd, input }, signal);
+      const ran = await runToEnd(program, { args, env, cwd: folder.cwd, input }, signal, (line) => {
+        if (start.name === "closed") refuseUnknown(line, session.id);
+      });
       named.push(ran.tools);
       exited &&= ran.clean;
     }
@@ -448,7 +462,10 @@ async function liveTurn(input: CheckInput, root: string, open: boolean): Promise
       if (event.type === "assistant.text") text += `${event.text}\n`;
       else if (event.type === "turn.completed") completed = true;
       else if (event.type === "turn.limit") throw new RuntimeFault("transient", "provider_limit");
-      else if (event.type === "error" && (event.errorClass === "auth" || TOLD.includes(event.detail)))
+      else if (
+        event.type === "error" &&
+        (event.errorClass === "auth" || TOLD.includes(event.detail) || isUnknownFrame(event.detail))
+      )
         throw new RuntimeFault(event.errorClass, event.detail);
     }
     signal.throwIfAborted();

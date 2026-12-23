@@ -166,6 +166,7 @@ const causes: readonly (readonly [cause: string, control: Partial<Control>])[] =
   ["login_refused", { scenario: "result_override", result: { is_error: true, api_error_status: 401 } }],
   ["provider_unavailable", { scenario: "result_override", result: { is_error: true, api_error_status: 529 } }],
   ["host_tool_answered", { scenario: "host_tool", text: "contents" }],
+  ["unknown_frame_mystery", { scenario: "unknown_frame" }],
 ];
 describe("a check that ends in a turn with the installed login names the cause", () => {
   for (const [cause, control] of causes)
@@ -174,6 +175,13 @@ describe("a check that ends in a turn with the installed login names the cause",
       await assert.rejects(fake.probe(), refusal(cause));
       assertClean();
     });
+});
+
+// Why: a new version should fail here and not in the middle of a ticket. This start costs nothing.
+test("a line that nobody knows in a start without a login names itself", async () => {
+  fake.set({ leaks: ["newLine"] });
+  await assert.rejects(fake.probe(), refusal("unknown_frame_system_mystery"));
+  assertClean();
 });
 
 describe("a pass holds for one program and one set of settings", () => {

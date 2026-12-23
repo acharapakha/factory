@@ -10,6 +10,7 @@ import type { AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { after, test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { type ClaudeValues, claudeRuntime } from "@acharapakha/factory-connectors/runtime-claude";
 import {
   type AssignmentId,
@@ -54,6 +55,8 @@ const server = createServer(async (request, response) => {
   if (method === "tools/call") {
     calls.push(params.name);
     lookAtProgram(join(root, "runs", "one"));
+    // Some lines come only while a call takes long: the first one after 30 seconds.
+    if (params.name === "read_file") await delay(35_000);
   }
   const results: Record<string, object> = {
     initialize: {

@@ -793,4 +793,13 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
   write("project.parallelism.max_sessions: 2");
   assert.match(await refused(), /new projectId/);
   assert.deepEqual(await rows(projectId), kept);
+  // An update of the factory can change how it starts Claude. Nobody changed the model then, so it isn't blamed.
+  write();
+  await within(
+    projectId,
+    `update public.runtime_releases set manifest=regexp_replace(manifest::text,'claude-host-\\d+','claude-host-0','g')::jsonb`,
+  );
+  const updated = await run({ env: { FACTORY_WORKFLOW_BUILD: "build-2" } });
+  assert.match(updated, /starts Claude in another way \(claude-host-[1-9]\d*\) than they began with \(claude-host-0\)/);
+  assert.doesNotMatch(updated, /The model/);
 });

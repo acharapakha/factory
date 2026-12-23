@@ -83,6 +83,7 @@ const FAMILIES = [
   "ship_plan_",
   "plan_rejected_",
   "route_to_",
+  "unknown_frame:",
 ] as const;
 
 export type EndReason = GateReasonCode | (typeof REASONS)[number] | `${(typeof FAMILIES)[number]}${string}`;
