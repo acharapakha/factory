@@ -39,7 +39,7 @@ test("a confidently typed item runs to delivered and closes after the observe wi
       { itemId: waiter, disposition: { variant: "resume", criteriaRef: "c-1", inputRefs: ["input-1", "input-2"] } },
     ],
   });
-  assert.deepEqual(delivered.state, { tag: "delivered", itemId: item, workType: bugFix });
+  assert.deepEqual(delivered.state, { tag: "delivered", itemId: item });
   assert.deepEqual(delivered.effects, [
     {
       kind: "signal_waiter",
@@ -96,17 +96,32 @@ test("delivery supersedes one waiter and leaves an unnamed one unresolved", () =
 });
 
 // Why: cancel reaches every child; each open task is cancelled (and through it its run and human step),
-// open approvals are voided, and the waiter learns the item ended unresolved.
-test("a cancelled running item cancels its open tasks, voids approvals and tells its waiter", () => {
+// open approvals are voided, and once they are over the waiter learns the item ended unresolved.
+test("a cancel stops the open tasks and voids approvals, and the item ends when they are over", () => {
   const tasks = [assignmentId("a-1"), assignmentId("a-2")];
   const next = step(running, { type: "human_cancel", openTasks: tasks });
-  assert.deepEqual(next.state, { tag: "cancelled", itemId: item });
+  assert.deepEqual(next.state, { ...running, tag: "stopping" });
   assert.deepEqual(next.effects, [
     { kind: "cancel_task", assignmentId: tasks[0] },
     { kind: "cancel_task", assignmentId: tasks[1] },
     { kind: "void_approvals", itemId: item, reason: "item_cancelled" },
-    { kind: "signal_waiter", waiter, source: item, signal: "linked_ended_unresolved" },
   ]);
+  assert.deepEqual(step(next.state, { type: "cancel_finished" }), {
+    state: { tag: "cancelled", itemId: item },
+    effects: [{ kind: "signal_waiter", waiter, source: item, signal: "linked_ended_unresolved" }],
+  });
+});
+
+// Why: a merge that was already sent can't be taken back. An item that says cancelled would hide the change it made.
+test("an item that is being cancelled can still be delivered, though not without a work type", () => {
+  const completed: ItemEvent = {
+    type: "pipeline_completed",
+    committedOutputs: bugFix.requiredOutputs,
+    dispositions: [],
+  };
+  const stopping: ItemState = { ...running, tag: "stopping" };
+  assert.deepEqual(step(stopping, completed).state, { tag: "delivered", itemId: item });
+  assert.equal(itemTransition({ tag: "stopping", itemId: item, waiters: [] }, completed).ok, false);
 });
 
 // Why: a stopped pipeline fails the item, and its waiter must hear it rather than wait forever.
@@ -114,6 +129,26 @@ test("a stopped pipeline fails the item and leaves its waiter unresolved", () =>
   const next = step(running, { type: "pipeline_stopped", reasonRef: "stop-1" });
   assert.deepEqual(next.state, { tag: "failed", itemId: item, reasonRef: "stop-1" });
   assert.deepEqual(next.effects, [{ kind: "signal_waiter", waiter, source: item, signal: "linked_ended_unresolved" }]);
+});
+
+// Why: an item can lose what works on it at any point. One left open would block the next ticket for ever.
+test("a stop fails an item in every state before its outcome", () => {
+  const { itemId, waiters } = running;
+  const open: ItemState[] = [
+    { tag: "received", itemId, waiters },
+    { tag: "triaging", itemId, waiters },
+    { tag: "awaiting_type", itemId, waiters, proposed: bugFix },
+    { ...running, tag: "ready" },
+    { ...running, tag: "paused", by: "human" },
+    { ...running, tag: "parked_migration" },
+    { ...running, tag: "parked_runtime" },
+    { ...running, tag: "stopping" },
+  ];
+  for (const state of open)
+    assert.deepEqual(step(state, { type: "pipeline_stopped", reasonRef: "stop-1" }), {
+      state: { tag: "failed", itemId: item, reasonRef: "stop-1" },
+      effects: [{ kind: "signal_waiter", waiter, source: item, signal: "linked_ended_unresolved" }],
+    });
 });
 
 // Why: a pause records who paused, so status can tell an owner pause from a check-in stop.

@@ -34,6 +34,15 @@ test("the service stops and names the setting its tool server lacks", (t) => {
     assert.deepEqual(start({ ...env, ...change }), [1, "", `API stopped. ${cause}\n`]);
 });
 
+// Why: without its database the service would refuse the owner's every command, and nobody would know why.
+test("the service stops when the database it was given can't be used", () => {
+  assert.deepEqual(start({ PGHOST: "127.0.0.1", FACTORY_SECRETS_ROOT: "/missing" }), [
+    1,
+    "",
+    "API stopped. The database credential is not available\n",
+  ]);
+});
+
 // Why: a tool server left running behind a failed start would keep its database connections and answer agents.
 test("no tool server starts when the API port is taken", async (t) => {
   const other = createServer().listen(0, "127.0.0.1");

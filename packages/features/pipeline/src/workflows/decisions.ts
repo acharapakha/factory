@@ -98,6 +98,8 @@ export interface CommandRefusal {
 
 const ENDED: readonly ItemState["tag"][] = ["delivered", "failed", "closed", "cancelled"];
 export const hasEnded = (item: ItemState): boolean => ENDED.includes(item.tag);
+/** Nothing new starts for the item: it ended, or it was cancelled and what it had started is still being ended. */
+export const isOver = (item: ItemState): boolean => item.tag === "stopping" || hasEnded(item);
 
 /** Why the item refuses a command now, or null. A command this workflow cannot carry out is refused, never faked. */
 export function commandRefusal(
@@ -113,8 +115,8 @@ export function commandRefusal(
   const refuse = (message: string, code: ProblemCode = "invalid_request"): CommandRefusal => ({ code, message });
   if (command.projectId !== now.projectId) return refuse("the command names another project");
   if (command.itemId !== now.itemId) return refuse(`the command names item ${command.itemId}, not ${now.itemId}`);
-  if (command.expectedRevision !== undefined && command.expectedRevision !== String(now.revision)) {
-    return refuse(`the item is at revision ${now.revision}, not ${command.expectedRevision}`, "stale_revision");
+  if (command.expectedRevision !== undefined && command.expectedRevision !== String(now.revision ?? 0)) {
+    return refuse(`the item is at revision ${now.revision ?? 0}, not ${command.expectedRevision}`, "stale_revision");
   }
   const { tag } = now.item;
   const notNow = refuse(`item is ${tag}; cannot ${command.variant}`);
@@ -130,7 +132,7 @@ export function commandRefusal(
       return tag === "paused" ? null : notNow;
     case "cancel":
     case "request_migration":
-      return hasEnded(now.item) ? notNow : null;
+      return isOver(now.item) ? notNow : null;
     case "approve":
       return refuse("an approval takes effect only when the human desk reports it with its scope digest");
     case "steer":

@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
-import type { ReleaseRevoked } from "@acharapakha/factory-contracts";
+import type { ReleaseRevoked, TransitionRecordRequest } from "@acharapakha/factory-contracts";
 import { ApplicationFailure } from "@temporalio/workflow";
 import type { WorkItemSnapshot } from "../src/workflows/index.ts";
 import type { Fakes } from "./contract-checks.ts";
@@ -27,6 +27,8 @@ import {
 
 const running = (count: number) => (state: WorkItemSnapshot) => state.heldTurnSlots === count;
 const approvalPending = (state: WorkItemSnapshot) => state.approval?.state === "pending";
+
+const records = (item: Item) => item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
 
 const revocation: ReleaseRevoked = {
   revocationId: "revo-1",
@@ -317,6 +319,8 @@ describe("the ship stage", () => {
       const { item: end, lastEscalation } = await item.result();
       assert.partialDeepStrictEqual(end, { tag: "failed", reasonRef: reason });
       assert.equal(lastEscalation, reason);
+      // The owner reads the stored end, not the workflow.
+      assert.partialDeepStrictEqual(records(item).at(-1), { toState: "failed", reasonRef: reason });
       assert.equal((await item.runStarts()).length, 1);
     };
 
@@ -326,6 +330,14 @@ describe("the ship stage", () => {
         await approve(item, "appr-1");
         assert.equal((await item.result()).item.tag, "closed");
         assert.deepEqual(host.sent, MERGED);
+        // The wait is stored when it begins and gone once the merge was sent, not only at the end.
+        const waits = records(item).map(({ toState, ciWaitUntil }) => [toState, ciWaitUntil !== undefined]);
+        assert.deepEqual(waits.slice(-4), [
+          ["running", true],
+          ["running", false],
+          ["delivered", false],
+          ["closed", false],
+        ]);
       });
     });
 
@@ -341,6 +353,7 @@ describe("the ship stage", () => {
           assert.deepEqual(host.sent, PREPARED);
           // Two steps, then the merge asked for at once and every minute, but not at the limit itself.
           if (reason === "ci_wait_exhausted") assert.equal(item.inputs("effect.dispatch.v1").length, 122);
+          assert.equal(records(item).filter(({ ciWaitUntil }) => ciWaitUntil !== undefined).length, 1);
         });
       });
     }
@@ -386,18 +399,20 @@ describe("the ship stage", () => {
         await item.until("over", (s) => s.item.tag === over);
         const reason = end === "cancel" ? "cancelled_with_ship_operation_in_progress" : "approval_lost_midway";
         assert.equal((await item.result()).lastEscalation, reason);
+        assert.partialDeepStrictEqual(records(item).at(-1), { toState: over, reasonRef: reason });
         assert.deepEqual(host.sent, PREPARED);
       });
     });
   }
 
-  // Why: a step that was sent may have changed the repository. A cancel must not close the item before that is known
-  // and a merge is recorded, and nothing further may be sent.
-  for (const [stepId, reason, sent] of [
-    ["push", "cancelled_with_ship_operation_in_progress", ["op-key-1 push"]],
-    ["merge", "cancelled_after_merge", MERGED],
+  // Why: a step that was sent may have changed the repository. A cancel must not end the item before that is known, and
+  // nothing further may be sent. A change that was merged is delivered or failed: "cancelled" would hide it.
+  for (const [stepId, accepted, end, reason, sent] of [
+    ["push", true, "cancelled", "cancelled_with_ship_operation_in_progress", ["op-key-1 push"]],
+    ["merge", true, "closed", null, MERGED],
+    ["merge", false, "failed", "acceptance_not_recorded", MERGED],
   ] as const) {
-    test(`a cancel while the ${stepId} is being sent waits for its proof`, async () => {
+    test(`a cancel while the ${stepId} is being sent waits for its proof and ends as ${end}`, async () => {
       const { host, fakes } = codeHost(["green"]);
       const { "effect.dispatch.v1": dispatch, "effect.probe.v1": probe } = fakes;
       assert.ok(dispatch && probe);
@@ -417,6 +432,9 @@ describe("the ship stage", () => {
           if (request.stepId === stepId) probes += 1;
           return request.stepId === stepId && probes === 1 ? { code: "unavailable", retryable: true } : probe(request);
         },
+        ...(!accepted && {
+          "gate.recordAccepted.v1": () => Promise.reject(ApplicationFailure.nonRetryable("refused", "access_denied")),
+        }),
       };
       await lab.item({ stagePlans }, slow, async (item) => {
         await approve(item, "appr-1");
@@ -426,8 +444,12 @@ describe("the ship stage", () => {
         await item.until("cancel accepted", ({ commands }) => Object.hasOwn(commands, key));
         answered.resolve();
         await cancelled;
-        const { item: end, lastEscalation } = await item.result();
-        assert.deepEqual([end.tag, lastEscalation], ["cancelled", reason]);
+        const { item: last, lastEscalation } = await item.result();
+        assert.deepEqual([last.tag, lastEscalation], [end, reason]);
+        const states = records(item).map(({ toState }) => toState);
+        const over = end === "closed" ? ["delivered", "closed"] : [end];
+        assert.deepEqual(states.slice(states.indexOf("stopping")), ["stopping", ...over]);
+        assert.equal(records(item).at(-1)?.reasonRef, reason ?? undefined);
         assert.deepEqual(host.sent, sent);
         assert.equal(probes, 2);
         assert.equal(item.inputs("gate.recordAccepted.v1").length, stepId === "merge" ? 1 : 0);
@@ -491,7 +513,14 @@ describe("the ship stage", () => {
   test("a state carried on without the newer fields still ships", async () => {
     const { host, fakes } = codeHost(["green"]);
     const given = { stagePlans: { build: stage(task("t1")), check: stage(task("t2")), ship: SHIP } };
-    await lab.item({ ...given, historySoftLimit: 1 }, fakes, async (item) => {
+    // The item goes on from a state that storage has left behind, which no real item does.
+    let revision = 0;
+    const record: Fakes["pipeline.recordTransition.v1"] = async ({ itemId }) => {
+      revision += 1;
+      return { itemId, revision, recordedAt: AT };
+    };
+    const all = { ...fakes, "pipeline.recordTransition.v1": record };
+    await lab.item({ ...given, historySoftLimit: 1 }, all, async (item) => {
       await item.called("approval.request.v1");
       await item.until("approval pending", approvalPending);
       await item.command({ variant: "cancel" });

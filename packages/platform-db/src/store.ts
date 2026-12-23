@@ -1,6 +1,7 @@
 import { type ActorRef, validateProjectId } from "@acharapakha/factory-contracts";
 import { err, ok, type ProjectId, type Result } from "@acharapakha/factory-contracts/kernel";
 import { instanceProject } from "./directory.ts";
+import { openProjects } from "./statements/core.ts";
 import {
   type Authority,
   authorize,
@@ -20,7 +21,7 @@ export interface ProjectContext {
 
 export function openStore(options: Options, grant: "grant" | "setup" = "grant") {
   const { close, transact } = connect(options);
-  const issued = new WeakMap<ProjectContext, Authority & { readonly version: string }>();
+  const issued = new WeakMap<ProjectContext, Authority & { readonly version: string; readonly owner: boolean }>();
   return {
     close,
     withMachineTx: <T>(fn: (tx: Tx) => Promise<T>): Promise<T> =>
@@ -41,18 +42,36 @@ export function openStore(options: Options, grant: "grant" | "setup" = "grant") 
         project: projectId,
       };
       try {
-        const version = await transact(
+        const { version, owner } = await transact(
           "",
           (run) => authorize(run, authority),
-          async (_tx, held) => held.version,
+          async (_tx, held) => held,
         );
         const context = Object.freeze({ projectId });
-        issued.set(context, { ...authority, version });
+        issued.set(context, { ...authority, version, owner });
         return ok(context);
       } catch (error) {
         if (error instanceof TransactionError && error.code === "not_found") return err("not_found");
         throw error;
       }
+    },
+
+    /** Whether the caller owns the project. A member may open it, too. */
+    isOwner: (context: ProjectContext) => issued.get(context)?.owner === true,
+
+    /** The projects a person, an agent or a service has a grant on. */
+    async listProjects(principal: ActorRef): Promise<readonly ProjectId[]> {
+      const key = principalKey(principal);
+      if (!key) return [];
+      const ids = await transact(
+        "",
+        async (run) => ({ readOnly: true, ids: await run(openProjects, key) }),
+        async (_tx, held) => held.ids,
+      );
+      return ids.map((id) => {
+        if (!validateProjectId(id)) throw new Error("Invalid project");
+        return id;
+      });
     },
 
     /**

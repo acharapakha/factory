@@ -16,6 +16,7 @@ import type {
   RunCommandSignal,
   RunOutcome,
   StageEvidence,
+  TransitionRecordRequest,
 } from "@acharapakha/factory-contracts";
 import type { AssignmentId, CommandId, Result, RunId } from "@acharapakha/factory-contracts/kernel";
 import {
@@ -35,12 +36,12 @@ import {
   type WorkEffect,
 } from "@acharapakha/factory-domain/work";
 import { ApplicationFailure, condition, ParentClosePolicy, uuid4, WorkflowIdReusePolicy } from "@temporalio/workflow";
-import { commandRefusal, hasEnded, leaseRelease, runEnded } from "./decisions.ts";
+import { commandRefusal, isOver, leaseRelease, runEnded } from "./decisions.ts";
 import { signalExternal, startChild } from "./generated/calls.ts";
 import { declaredCalls } from "./io.ts";
 import type { WorkItemState } from "./types.ts";
 
-/** Thrown at a wait once the item has ended, to leave whatever was going on. */
+/** Thrown at a wait once the item has ended or is being cancelled, to leave whatever was going on. */
 export class ItemEnded extends Error {}
 
 /** Thrown at a wait once the stage's runtime was revoked, so nothing done under it goes on. */
@@ -83,6 +84,8 @@ export class ItemRun {
   readonly #inbox: { readonly rank: Rank; readonly job: () => Promise<void> }[] = [];
   /** A revocation took the stage back to selecting its runtime, and the traversal has not yet noticed. */
   #revoked: ResolutionScope["trigger"] | null = null;
+  /** Settles when the child of each run started here has closed. */
+  readonly #closed: Promise<unknown>[] = [];
   /** The setup requests the desk has not answered yet. */
   #setupRequests = 0;
 
@@ -132,8 +135,8 @@ export class ItemRun {
 
   /** `settle` for work in progress: throws `ItemEnded` or `RuntimeRevoked` once it must not go on. */
   async waitUntil(done: () => boolean, ms?: number): Promise<void> {
-    await this.settle(() => hasEnded(this.state.item) || this.#revoked !== null || done(), ms);
-    if (hasEnded(this.state.item)) throw new ItemEnded();
+    await this.settle(() => isOver(this.state.item) || this.#revoked !== null || done(), ms);
+    if (isOver(this.state.item)) throw new ItemEnded();
     const revoked = this.#revoked;
     if (revoked === null) return;
     this.#revoked = null;
@@ -167,27 +170,81 @@ export class ItemRun {
     return this.waitUntil(() => this.state.item.tag === "running");
   }
 
+  /** `running` for what follows a merge: a cancel can't take that back, so it is carried on to its end. */
+  runningAfterMerge(): Promise<void> {
+    return this.settle(() => this.state.item.tag === "running" || isOver(this.state.item));
+  }
+
   // Machines
 
+  /** The item moves only once the move is stored, so a refused record leaves it where storage has it. */
   async item(event: ItemEvent, cause?: Cause, stageEvidence?: StageEvidence): Promise<void> {
     const { state } = this;
-    const from = state.item.tag;
     const { state: next, effects } = accepted<ItemState>(itemTransition(state.item, event));
-    state.item = next;
-    const { projectId, itemId, correlationId } = state;
-    const receipt = await this.call.recordTransition({
-      projectId,
-      itemId,
-      fromState: from,
-      toState: next.tag,
+    const reasonRef =
+      event.type === "pipeline_stopped"
+        ? event.reasonRef
+        : event.type === "cancel_finished" && cause && "commandKey" in cause
+          ? cause.reason
+          : undefined;
+    await this.#record(next, {
       // The stored command holds its own causation.
       ...(cause && "commandKey" in cause
         ? { commandKey: cause.commandKey }
-        : { causation: { variant: "root", correlationId } as const }),
+        : { causation: { variant: "root", correlationId: state.correlationId } as const }),
       ...(stageEvidence === undefined ? {} : { stageEvidence }),
+      ...(reasonRef === undefined ? {} : { reasonRef }),
+    });
+    state.item = next;
+    await this.#perform(effects, cause);
+  }
+
+  /** Stores the move from the item's present state. Until when it waits for CI is stored with every move, so none outlives it. */
+  async #record(
+    to: ItemState,
+    what: Pick<TransitionRecordRequest, "commandKey" | "causation" | "stageEvidence" | "reasonRef" | "enteredStage">,
+  ): Promise<void> {
+    const { state } = this;
+    const { projectId, itemId, item, ciWaitUntil } = state;
+    const receipt = await this.call.recordTransition({
+      projectId,
+      itemId,
+      fromState: item.tag,
+      toState: to.tag,
+      expectedRevision: state.revision ?? 0,
+      ...what,
+      ...(ciWaitUntil === null || isOver(to) ? {} : { ciWaitUntil: new Date(ciWaitUntil).toISOString() }),
     });
     state.revision = receipt.revision;
-    await this.#perform(effects, cause);
+  }
+
+  /** The running item goes into a stage. Its owner sees which, and the stage's evidence is checked against it. */
+  enterStage(enteredStage: NonNullable<TransitionRecordRequest["enteredStage"]>): Promise<void> {
+    return this.#record(this.state.item, {
+      causation: { variant: "root", correlationId: this.state.correlationId },
+      enteredStage,
+    });
+  }
+
+  /** Sets until when the item waits for CI, or null. A pause or an end in the meantime is stored on its own. */
+  async waitsForCi(until: WorkItemState["ciWaitUntil"]): Promise<void> {
+    const { state } = this;
+    if (state.ciWaitUntil === until) return;
+    state.ciWaitUntil = until;
+    if (state.item.tag === "running")
+      await this.#record(state.item, { causation: { variant: "root", correlationId: state.correlationId } });
+  }
+
+  /** Ends the cancelled item under the command that cancelled it. `left` says what stayed behind in its repository. */
+  async finishCancel(left: Id | null): Promise<void> {
+    for (const { command, answer } of Object.values(this.state.commands)) {
+      if (command.variant !== "cancel" || command.runId !== undefined || answer?.variant !== "applied") continue;
+      const reason = left ?? command.reasonRef;
+      if (left !== null) this.state.lastEscalation = left;
+      const { commandKey } = command;
+      return this.item({ type: "cancel_finished" }, { commandKey, ...(reason === undefined ? {} : { reason }) });
+    }
+    throw ApplicationFailure.nonRetryable("no command cancelled the item", "invalid_transition");
   }
 
   async stage(event: StageEvent): Promise<StageState> {
@@ -252,9 +309,10 @@ export class ItemRun {
         case "create_assignments":
         case "request_gates":
         case "start_observe_window":
+        // The stored end does it: `recordTransition` closes the approvals of an item that has ended.
+        case "void_approvals":
         // No declared call carries these.
         case "record_fact":
-        case "void_approvals":
         case "admit_linked":
         case "signal_waiter":
           break;
@@ -271,7 +329,6 @@ export class ItemRun {
 
   /** The item stops for good, as failed. */
   async stop(reason: string): Promise<never> {
-    await this.running();
     this.state.lastEscalation = reason;
     await this.item({ type: "pipeline_stopped", reasonRef: reason });
     throw new ItemEnded();
@@ -305,7 +362,7 @@ export class ItemRun {
    */
   async revoke({ revocationId, componentDigest, affectedManifestRefs }: ReleaseRevoked): Promise<void> {
     const { stage, operation } = this.state;
-    if (stage === null || stage.tag === "pending" || stage.tag === "exited" || hasEnded(this.state.item)) return;
+    if (stage === null || stage.tag === "pending" || stage.tag === "exited" || isOver(this.state.item)) return;
     if (operation !== null && operation.tag !== "planned") return;
     if (stage.tag !== "blocked_runtime") {
       const { tag } = await this.stage({ type: "runtime_revoked", digests: affectedManifestRefs });
@@ -332,10 +389,16 @@ export class ItemRun {
 
   /** Follows a started child to its end; whatever that is, the run is closed once. */
   follow(runId: RunId, result: Promise<unknown>): void {
+    this.#closed.push(result.catch(() => {}));
     result.then(
       (outcome) => this.post("result", () => this.#closeRun(runId, outcome as RunOutcome)),
       () => this.post("result", () => this.#closeRun(runId, null)),
     );
+  }
+
+  /** Waits for the runs alone, without the jobs, which may be what failed. */
+  async runsClosed(): Promise<void> {
+    await Promise.all(this.#closed);
   }
 
   async #closeRun(runId: RunId, outcome: RunOutcome | null): Promise<void> {

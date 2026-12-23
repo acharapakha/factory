@@ -340,6 +340,7 @@ test("the transition fact preserves its scoped request and projection change", a
     if (sql.includes("feed_heads")) return [{ position: "1" }];
     if (sql.includes("activity_results")) return [{}];
     if (sql.includes("items_projection") || sql.includes("fact_feed")) return [];
+    if (sql.includes("public.intakes") || sql.includes("item_manifests")) return [];
     throw new Error("unexpected query");
   });
   const itemId = "one";

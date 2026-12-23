@@ -33,6 +33,7 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
     fanOut: plan.fanOut ?? false,
     previousRuntimeDigest: state.previousRuntime,
   };
+  await run.enterStage({ stageId, traversalId: scope.traversalId });
   await run.stage({ type: "stage_entered" });
 
   let exit: GateExit | null = null;
@@ -84,28 +85,33 @@ async function assess(
   exit: Extract<GateExit, { result: "clean" | "shipped" }>,
 ): Promise<GateExit> {
   const { state } = run;
-  const accepted = exit.result === "shipped" ? { acceptedRevisionRef: exit.revisionRef } : {};
+  const shipped = exit.result === "shipped";
+  const accepted = shipped ? { acceptedRevisionRef: exit.revisionRef } : {};
   for (let misses = 0; ; misses += 1) {
-    await run.running();
-    const assessment = await run.during(
-      run.call.assessStage({
-        projectId,
-        itemId,
-        traversalId,
-        stageId: state.nextStageId,
-        requestId: uuid4(),
-        ...accepted,
-      }),
-    );
+    await (shipped ? run.runningAfterMerge() : run.running());
+    const call = run.call.assessStage({
+      projectId,
+      itemId,
+      traversalId,
+      stageId: state.nextStageId,
+      requestId: uuid4(),
+      ...accepted,
+    });
+    const assessment = await (shipped ? run.finish(call) : run.during(call));
     state.awaitedEvidence = assessment.variant === "pending" ? assessment.evidenceRef : null;
     switch (assessment.variant) {
       case "passed":
         return { ...exit, evidence: assessment.evidence };
       case "pending":
-        await run.waitUntil(() => false, reconcileBackoffMs(misses));
+        await (shipped ? run.settle : run.waitUntil).call(run, () => false, reconcileBackoffMs(misses));
         break;
       case "finding":
-        return { result: "finding", findingId: assessment.findingId, kind: assessment.kind };
+        return {
+          result: "finding",
+          findingId: assessment.findingId,
+          kind: assessment.kind,
+          ...(assessment.reasonRef === undefined ? {} : { reason: assessment.reasonRef }),
+        };
       case "escalated":
         return { result: "escalated", findingId: assessment.findingId, reason: "stage_assessment_escalated" };
     }
@@ -184,6 +190,7 @@ async function runTasks(run: ItemRun, plan: StagePlan, runtime: StageRuntime): P
     if (state.unfinishable !== null) {
       await run.cancelTasks("unfinishable");
       await run.joinRuns();
+      await run.running();
       await run.stop(state.unfinishable);
     }
     switch (taskMove(plan.tasks, state.tasks)) {

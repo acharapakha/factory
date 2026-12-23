@@ -140,12 +140,24 @@ The workflow interprets the run, turn and fence machines. It exchanges reference
 `./activities` exports `sessionActivities(options)`. It takes every dependency as an argument and returns the validated handlers of one project. Each write calls one stored function in one transaction. The runs and channel domains hold the rules.
 
 - `context` is the project's resolved storage scope. `service` names the worker and build recorded with each fact.
-- `files.readJournal(journalId)` returns the journal file as the host wrote it. `files.readSummary(journalId, digest)` returns the change summary stored under the digest in the seal. Return `undefined` when a file is not there, and the call is repeated. Worker and host must share these files.
+- `files.readJournal(journalId)` returns the journal file as the host wrote it. `files.readSummary(journalId, digest)` returns the change summary stored under the digest in the seal. Return `undefined` when a file is not there. The call is repeated, and after at least five misses over five minutes it fails for good with `journal_not_found` or `summary_not_found`, which ends the run. A read that throws is no miss and is repeated without a limit. Worker and host must share these files.
 - `tokenLifetimeMs` bounds a run token. A new attempt gets a new token.
-- `interruption(request)` answers what the stored command, cancel or fence named by the request asked for: a stop, a cancel, a fence with its reason or a resume. The request itself doesn't say. Without an answer the transition is refused with `invalid_request`.
-- `session.prepareCommit.v1` checks the live reservation, the batch and the seal, stores the change summary, and derives the command from the journal. The checkpoint ID depends only on the turn. `session.commitTurn.v1` reads the seal again.
+- `interruption(request)` answers what the stored command, cancel or fence named by the request asked for: a stop, a cancel, a fence with its reason, a resume or a successor. The request itself doesn't say. Without an answer the transition is refused with `invalid_request` before anything is recorded, so every fence signal needs its `causeRef`. A cancel by Temporal names the run itself and needs no lookup.
+- `session.prepareCommit.v1` checks the live reservation, the batch and the seal, and derives the command from the journal. It stores nothing. The change summary is stored with the commit. It refuses a journal that this attempt neither wrote nor took over. The checkpoint ID covers the turn and the seal, so `session.commitTurn.v1` can't store another completion than the prepared one.
 - A turn that waits, asks for approval or posts messages is refused before anything is written.
-- A new attempt commits a journal that the lost one sealed, under the same turn number. Nothing runs again.
+- Nothing sends messages between runs yet, so a run ends without unread ones and needs no hand-over. A redirect is refused with `invalid_request`.
+- A repeated call gets its stored answer first, before any file or fact is looked up.
+- **A finished turn is committed once, or the run ends with a reason.** A new attempt commits a journal that the lost one sealed, under the same turn number, also after a second crash and at the recovery limit. A stop or fence that arrives before the commit comes after it. If storage is already fenced, the run ends with `attempt_superseded`.
+- A turn that was lost before it finished is given up with its stored reason. The next one has a new number and says that the agent may have seen the input. No turn continues in an old agent session, so a turn that hits a plan limit is given up too and starts again after the reset.
+- A recovery waits at most five minutes for a journal that stays incomplete. Then the run ends with `recovery_exhausted`. A stop or cancel ends the wait at once and gives the turn up.
+- Every end of a run ends its tokens, also an end by an error.
+
+Known limits:
+
+- The workflow is a trusted caller. Apart from an interruption, a committed turn and the final result, which must be stored, the handlers take its word for the state it asks for.
+- The link to a predecessor run is not verified. No activity gets it.
+- A failed provision is always recorded as `provision_failed`. The outcome of the run has the exact cause.
+- A stop during a running turn gives the turn up, even if the host finishes it at that moment.
 
 `./activities` also exports `recordAssembly(host)`. It implements `session.recordAssembly.v1` for one project. It builds the session from the stage's pinned release, the item's stage and a settings snapshot. Before it returns the receipt, it writes two files to the project's file store as canonical JSON:
 
@@ -190,6 +202,8 @@ The session host can check both without a token. A tool outside `servedTools`, a
 - **Limits:** 40,000 bytes shown of each output, 1 MiB for a file, 64 MiB written by a command, 30 seconds for a file tool, 120 seconds for a command unless it asks for up to an hour. An answer says when it is cut.
 - **Output** passes `scan` whole, with a margin around each cut, before it leaves the host. Anything but a clean scan withholds it. It is framed as untrusted under a random number. The caller's `scan` also starts containment. The margin is 256 KiB, which covers every encoding the scan undoes, with one exception: a value in base64 lines with so much indentation that it is longer than the margin. Across a cut, a part of it can be shown.
 - Not offered: more than one call at a time, processes that outlive their command, images and other binary files.
+
+`removeMirrors(root, journalIds)` deletes the Git mirrors that the turns of an ended item left at `<root>/<journalId>.git`. Call it on the host after the item's workflow has closed, because a push can read a mirror until then. It can be repeated, and it refuses a name that could lead out of the folder. The root itself is trusted: it is a private folder of the owner, and a link in its place is followed.
 
 `emptyRunFolders(runtime, sandbox)` empties a run's home, and its workspace if the agent could write there, as the sandbox user in a new container. Call it after the run's own container is removed and before its network and folders are.
 

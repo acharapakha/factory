@@ -7,8 +7,11 @@ imports:
   - connector-github
   - connector-runtime-claude
   - connector-secrets-file
+  - connector-stepup-local
   - contracts
   - feature-gateway
+  - feature-human-desk
+  - feature-intake
   - feature-projects
   - feature-session
   - platform-db
@@ -18,6 +21,8 @@ imports:
   - ports
 external:
   - { name: "@temporalio/client", verdict: direct, reason: Connect to register a project's namespace during setup }
+  - { name: pg, verdict: direct, dev: true, reason: the live approval proof arranges and reads the database }
+  - { name: yaml, verdict: direct, dev: true, reason: Reads the shipped work type in the item test }
 ---
 
 # api (app)
@@ -30,9 +35,21 @@ Owns process startup, configuration, HTTP registration, authentication binding, 
 
 ## Interface
 
-`pnpm start` listens on `FACTORY_API_HOST` (default `127.0.0.1`) and `FACTORY_API_PORT` (default `8080`). The process closes the listener on SIGINT or SIGTERM. Public `GET /versions` reports the HTTP families served by registered operations.
+`pnpm start` listens on `FACTORY_API_HOST` (default `127.0.0.1`) and `FACTORY_API_PORT` (default `8080`). It answers only a request whose `Host` is the address and port it was called on and that has no `Origin`, so a web page in a browser gets nothing. A client must therefore use the address that the process prints, not `localhost`. The process closes the listener on SIGINT or SIGTERM. Public `GET /versions` reports the HTTP families served by registered operations.
 
-The HTTP binding accepts an injected request-bound client authenticator. Without one, protected requests answer unauthenticated. The binding checks login before version, route and input. Credentials stay in the authentication binding and verifier. Protected handlers receive the validated client principal, parsed input and path parameters. A handler returns no value for either missing or forbidden targets, which produces the same access problem. Request bodies are limited to 64 KiB and a five-second read deadline, with the connection closed on refusal.
+The HTTP binding accepts an injected request-bound client authenticator. Without one, protected requests answer unauthenticated. The binding checks login before version, route and input. Credentials stay in the authentication binding and verifier. Protected handlers receive the validated client principal, parsed input and path parameters. A handler returns no value for either missing or forbidden targets, which produces the same access problem. It throws `OperationProblem` with a declared code for any other refusal. Any other error closes the connection without an answer. Request bodies are limited to 64 KiB and a five-second read deadline, with the connection closed on refusal.
+
+### Items
+
+Set `PGHOST` to serve items. Then `PGHOST`, `PGPORT`, `PGDATABASE` and `FACTORY_SECRETS_ROOT` must name a working database, as for the factory tools, or the process does not start. Without `PGHOST` these operations are refused.
+
+- `SubmitIntake` reads the ticket and stores its start with the receipt. A repeat of the command answers from storage. While the tracker gives no answer (a limit, a timeout, an outage), nothing is stored and the caller can repeat the command. Until something supplies a project's setup, each start is declined with `project_not_set_up`.
+- `GetWorkStatus` answers what is stored and says `unknown` for the rest. `GetWorkReason` has why the item ended and until when it waits for CI.
+- `StopWork` and `CancelWork` store the command for the item's workflow, which decides. `GetCommand` shows the answer. Only a person who owns the project can start, stop or cancel. A member can read.
+- `GetCapabilities` lists the projects the client has a grant on. A project has no stored name yet, so it is called `project-<projectId>`.
+- Every other command on an item is not registered, so clients report that it is not available.
+
+A decline has no field for a reason. Its code is in `recovery.recoveryRef`, such as `closed_ticket` or `open_item:<itemId>`.
 
 ### Factory tools
 
@@ -62,6 +79,10 @@ For a delegated client, use `login create bot --via bridge` with the intermediar
 The first creation initializes the store. A presented credential gets `login_unavailable` when the service cannot check the store within one second, including when the root or file is missing or unsafe. If the file goes missing after setup, restore it before issuing more logins.
 
 If a command crashes, first confirm that no login command is running. Then remove the empty lock folder with `rmdir "$FACTORY_LOGIN_ROOT/.writer"` and retry the command. If creation stopped before printing the credential, create the same device again to replace it.
+
+### Approvals
+
+`approvalBindings({ repositories, owner, credentials, servingBuild })` binds `GetApproval`, `GetInbox`, `IssueApprovalChallenge`, `GetApprovalChallenge` and `SubmitApprovalDecision`. `owner` is the person who set up the authenticator. The terminal's `approve` and `reject` also need `GetCommand` from `commandBindings`. The service doesn't start them yet: the terminal reports the operations as unavailable. `packages/platform-db/tests/postgres.sh` proves them on PostgreSQL, also from the terminal program, with a secret made for the test.
 
 ## State
 

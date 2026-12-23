@@ -37,6 +37,23 @@ test("a view-only label warns and the quoted title sits below the code requireme
   assert.equal(result.stderr.split("\n")[1], 'Title: "Fix typo (no code required)"');
 });
 
+// Why: long or invisible text from outside must not push what would really happen out of the owner's sight.
+test("long text is cut with a way to read it, and the facts stand right above the digest", async (t) => {
+  const { run } = await setup(t, "long-text");
+  const cut = (await run("approve", "appr-1")).stderr;
+  assert.match(
+    cut,
+    /^Title: "Fix\\u200b\\udb40\\udc41x+ \[cut: 200 of \d+ characters shown\. .*approve appr-1 --full\]$/m,
+  );
+  assert.match(cut, /^ {2}Text: "y+ \[cut: 2000 of 5008 characters shown\. .*approve appr-1 --full\]$/m);
+  assert.match(cut, /^ {2}1\. Push commit 1{40}\.\nDigest: sha256:/m);
+  assert.doesNotMatch(cut, /\p{Cf}/u);
+  const whole = (await run("approve", "appr-1", "--full")).stderr;
+  assert.match(whole, /x{5000}"$/m);
+  assert.match(whole, /y{5000}"$/m);
+  assert.doesNotMatch(whole, /\[cut:/);
+});
+
 // Why: an owner must never be asked to approve a merge whose base is not named.
 test("a merge without its base revision is refused before the card", async (t) => {
   const { run, observed } = await setup(t, "incomplete");
@@ -63,11 +80,77 @@ test("status renders work progress", async (t) => {
   assert.match(result.stdout, /1\.25 USD/);
 });
 
+// Why: the ID is what the owner needs to approve. Another item's approval or a cut list must never pass for "none".
+for (const [scenario, line] of [
+  ["empty", "appr-1"],
+  ["other-item", "None"],
+  ["more-inbox", "Unknown"],
+] as const) {
+  test(`status names the waiting approval: ${line}`, async (t) => {
+    const { run } = await setup(t, scenario);
+    const result = await run("status", "item-1");
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, new RegExp(`^Waiting for your approval: ${line}$`, "m"));
+  });
+}
+
 test("status writes unknown when facts are unavailable", async (t) => {
   const { run } = await setup(t, "unknown");
   const result = await run("status", "item-1");
   assert.equal(result.status, 0, result.stderr);
   for (const field of ["Stage", "Tasks", "Spend"]) assert.match(result.stdout, new RegExp(`${field}: Unknown`));
+});
+
+// Why: the owner must learn why work ended, or that it waits and for how long, without reading logs.
+test("status says why an item ended and until when it waits for CI", async (t) => {
+  for (const [scenario, line] of [
+    ["ended", "Why it ended: CI failed. Nothing was merged. (ci_failed)"],
+    ["new-reason", "Why it ended: from_a_newer_server"],
+    ["ci-wait", "Waiting for CI to finish. The item ends without a merge at 2026-01-02 05:04 UTC."],
+  ] as const) {
+    const { run } = await setup(t, scenario);
+    assert.equal((await run("status", "item-1")).stdout.split("\n")[1], line);
+  }
+  const { run } = await setup(t, "ended");
+  assert.equal(JSON.parse((await run("status", "item-1", "--json")).stdout).endReason, "ci_failed");
+});
+
+// Why: two reads can meet the item before and after its end. A failed item without a reason would tell the owner nothing.
+test("status and reason describe the same state of an item that ends in between", async (t) => {
+  const { run } = await setup(t, "ends-meanwhile");
+  const { status, endReason } = JSON.parse((await run("status", "item-1", "--json")).stdout);
+  assert.deepEqual([status, endReason], ["failed", "ci_failed"]);
+});
+
+// Why: a second start must not look like a second item, and a refusal must say what to change.
+test("start says that a ticket is already at work and why one was refused", async (t) => {
+  const running = await (await setup(t, "running")).run("start", "DEMO-1", "--command-id", "intake-1");
+  assert.match(running.stdout, /already at work as item item-1\. Nothing new was started\./);
+  const refused = await (await setup(t, "closed-ticket")).run("start", "DEMO-1");
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /The ticket is closed or archived\. \(closed_ticket\)/);
+  const busy = await (await setup(t, "open-item")).run("start", "DEMO-1");
+  assert.match(busy.stderr, /Another ticket of this project is still at work\..*\(open_item:item-9\)/);
+});
+
+test("stop names the open run and cancel the revision that the status showed", async (t) => {
+  const { run, observed } = await setup(t);
+  assert.equal((await run("stop", "item-1", "run-other")).status, 1);
+  for (const args of [
+    ["stop", "item-1"],
+    ["cancel", "item-1", "not needed"],
+  ]) {
+    const result = await run(...args);
+    assert.equal(result.status, 0, result.stderr);
+  }
+  const { writes } = await observed();
+  assert.deepEqual(
+    writes.map(({ operationName, payload }) => [operationName, payload]),
+    [
+      ["StopWork", { runId: "run-1" }],
+      ["CancelWork", { target: { variant: "item" }, reason: "not needed" }],
+    ],
+  );
 });
 
 test("start submits the ticket reference and recovers the item receipt", async (t) => {

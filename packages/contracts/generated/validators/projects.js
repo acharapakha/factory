@@ -1277,6 +1277,7 @@ const schema44 = {
     "GetSettingsChallenge",
     "GetSpend",
     "GetWorkContext",
+    "GetWorkReason",
     "GetWorkStatus",
     "HumanReport",
     "IssueApprovalChallenge",

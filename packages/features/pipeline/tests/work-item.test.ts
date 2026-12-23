@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
+import { inspect } from "node:util";
 import type {
   LeaseReleaseActivityInput,
   MigrationDisposition,
@@ -32,6 +33,9 @@ const revocation: ReleaseRevoked = {
   affectedManifestRefs: ["rt-1"],
 };
 
+const records = (item: Item) => item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
+const NEVER_RAN = { fromState: "received", toState: "failed", reasonRef: "workflow_failed" };
+
 describe("WorkItemWorkflow", () => {
   let lab: Lab;
   before(async () => {
@@ -56,8 +60,11 @@ describe("WorkItemWorkflow", () => {
           const { item: end, intake } = await item.result();
           assert.equal(intake.tag, "admitted");
           assert.equal(end.tag, "closed");
-          const steps = (item.inputs("pipeline.recordTransition.v1") as { toState: string }[]).map((t) => t.toState);
-          assert.deepEqual(steps, ["triaging", "ready", "running", "delivered", "closed"]);
+          const steps = item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
+          assert.deepEqual(
+            steps.map(({ toState, enteredStage }) => enteredStage?.stageId ?? toState),
+            ["triaging", "ready", "running", "build", "delivered", "closed"],
+          );
         },
       );
     });
@@ -85,9 +92,21 @@ describe("WorkItemWorkflow", () => {
     test("a gate this workflow does not carry is refused at the start", async () => {
       await lab.item({ stagePlans: { build: { gates: ["validator"], tasks: [task("t1")] } } }, {}, async (item) => {
         await assert.rejects(item.result());
-        assert.deepEqual(item.calls, []);
+        assert.partialDeepStrictEqual(records(item), [NEVER_RAN]);
+        assert.equal(item.calls.length, 1);
       });
     });
+
+    // Why: one item is open in a project at a time. One that failed before it ran would keep every ticket from starting.
+    for (const call of ["intake.prepareAdmission.v1", "releases.resolveItemManifest.v1"] as const) {
+      test(`an item that fails at ${call} is stored as failed`, async () => {
+        const refused = () => Promise.reject(ApplicationFailure.nonRetryable("refused", "invalid_request"));
+        await lab.item({ stagePlans: { build: stage(task("t1")) } }, { [call]: refused }, async (item) => {
+          await assert.rejects(item.result());
+          assert.partialDeepStrictEqual(item.inputs("pipeline.recordTransition.v1"), [NEVER_RAN]);
+        });
+      });
+    }
   });
 
   describe("tasks", () => {
@@ -193,6 +212,47 @@ describe("WorkItemWorkflow", () => {
       });
     });
 
+    // Why: a run can push until it has closed. The item's end lets the next ticket start, so it must come after that.
+    test("an item that fails is stored as failed only when its runs have closed", async () => {
+      const refused = () => Promise.reject(ApplicationFailure.nonRetryable("refused", "invalid_request"));
+      const plan = stage(task("t1", "lingers"), task("t2"));
+      await lab.item({ stagePlans: { build: plan } }, { "lease.release.v1": refused }, async (item) => {
+        await item.called("lease.release.v1", 2);
+        const { runs } = await item.until("told", ({ tasks }) => JSON.stringify(tasks).includes("cancelled"));
+        assert.deepEqual(Object.values(runs), ["t1"]);
+        assert.equal(records(item).at(-1)?.toState, "running");
+        await item.finishRun("t1");
+        await assert.rejects(item.result());
+        assert.partialDeepStrictEqual(records(item).at(-1), { toState: "failed", reasonRef: "workflow_failed" });
+      });
+    });
+
+    // Why: storage decides what the item is. An end that it refused is not one, and the item must get another.
+    for (const [refused, end, told] of [
+      [["delivered"], "failed", /refused/],
+      [["closed"], "closed", /refused/],
+      [["delivered", "failed"], "failed", /the end of the item is not stored/],
+    ] as const) {
+      test(`an item whose move to ${refused.join(" and ")} is refused goes to ${end}`, async () => {
+        const left: string[] = [...refused];
+        let revision = 0;
+        const record: Fakes["pipeline.recordTransition.v1"] = async ({ itemId, toState }) => {
+          const at = left.indexOf(toState);
+          if (at >= 0) {
+            left.splice(at, 1);
+            throw ApplicationFailure.nonRetryable("refused", "invalid_request");
+          }
+          revision += 1;
+          return { itemId, revision, recordedAt: AT };
+        };
+        const stagePlans = { build: stage(task("t1")) };
+        await lab.item({ stagePlans }, { "pipeline.recordTransition.v1": record }, async (item) => {
+          await assert.rejects(item.result(), (error: Error) => told.test(inspect(error)));
+          assert.equal(records(item).at(-1)?.toState, end);
+        });
+      });
+    }
+
     // Why: the desk may refuse a setup step; that must be visible and must not become a wait nobody ends.
     test("a refused setup step is kept and the task goes on", async () => {
       const setup = {
@@ -241,6 +301,23 @@ describe("WorkItemWorkflow", () => {
         for (const runId of Object.keys(runs)) assert.equal(await item.child(`run/${runId}`), "COMPLETED");
         assert.equal(await item.child(`hs/${stepId}`), "COMPLETED");
         assert.deepEqual(releases(item), ["run_enters_wait", "run_enters_wait", "task_cancelled"]);
+      });
+    });
+
+    // Why: a cancelled run can push until it has closed. Until then no other ticket may start, and the owner sees why.
+    test("a cancelled item is stopping until its runs have closed", async () => {
+      await lab.item({ stagePlans: { build: stage(task("t1", "lingers")) } }, {}, async (item) => {
+        await item.until("running", running(1));
+        const commandKey = crypto.randomUUID();
+        await item.command({ variant: "cancel", reasonRef: "owner_cancelled" }, commandKey);
+        const { item: now, runs } = await item.state();
+        assert.deepEqual([now.tag, Object.values(runs)], ["stopping", ["t1"]]);
+        assert.partialDeepStrictEqual(records(item).at(-1), { fromState: "running", toState: "stopping", commandKey });
+        await assert.rejects(item.command({ variant: "cancel" }), "it is being cancelled already");
+        await item.finishRun("t1");
+        assert.equal((await item.result()).item.tag, "cancelled");
+        const end = { fromState: "stopping", toState: "cancelled", commandKey, reasonRef: "owner_cancelled" };
+        assert.partialDeepStrictEqual(records(item).at(-1), end);
       });
     });
 
@@ -353,6 +430,9 @@ describe("WorkItemWorkflow", () => {
         async (item) => {
           await assert.rejects(item.result());
           assert.equal(item.inputs("pipeline.assessStage.v1").length, 1);
+          // Without a stored end the ticket could never be started again.
+          const last = item.inputs("pipeline.recordTransition.v1").at(-1);
+          assert.partialDeepStrictEqual(last, { toState: "failed", reasonRef: "workflow_failed" });
         },
       );
     });
@@ -695,6 +775,20 @@ describe("WorkItemWorkflow", () => {
         const records = item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
         const delivered = records.find(({ toState }) => toState === "delivered");
         assert.equal(delivered?.stageEvidence?.assessmentRef, "sa-1");
+      });
+    });
+
+    test("a finding without a way back ends the item with the finding's reason", async () => {
+      const assess: Assess = async () => ({
+        variant: "finding",
+        findingId: "find-1",
+        kind: "local_fix",
+        reasonRef: "no_change_summary",
+      });
+      await lab.item({ stagePlans }, { "pipeline.assessStage.v1": assess }, async (item) => {
+        await item.result();
+        const last = item.inputs("pipeline.recordTransition.v1").at(-1);
+        assert.partialDeepStrictEqual(last, { toState: "failed", reasonRef: "no_change_summary" });
       });
     });
 

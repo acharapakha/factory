@@ -437,6 +437,103 @@
         ]
       }
     },
+    "/v1/projects/{projectId}/work/{id}/reason": {
+      "get": {
+        "operationId": "GetWorkReason",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          { "name": "id", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WorkReason_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE, login_unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["reader"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "login_unavailable"
+        ]
+      }
+    },
     "/v1/projects/{projectId}/work/{id}/context": {
       "get": {
         "operationId": "GetWorkContext",
@@ -8347,6 +8444,7 @@
           "GetSettingsChallenge",
           "GetSpend",
           "GetWorkContext",
+          "GetWorkReason",
           "GetWorkStatus",
           "HumanReport",
           "IssueApprovalChallenge",
@@ -9070,6 +9168,7 @@
           "paused",
           "parked_migration",
           "parked_runtime",
+          "stopping",
           "delivered",
           "failed",
           "closed",
@@ -9202,6 +9301,19 @@
           "cancelled",
           "unknown"
         ]
+      },
+      "WorkReason_v1": {
+        "title": "WorkReason",
+        "description": "Why an item ended, or until when it waits for CI. Both are absent while neither applies. endReason is a code such as ci_failed. Show an unknown code as it is. The item ends at ciWaitUntil unless CI finished before.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["projectId", "itemId"],
+        "properties": {
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+          "itemId": { "$ref": "#/components/schemas/ItemId_v1" },
+          "endReason": { "$ref": "#/components/schemas/Id_v1" },
+          "ciWaitUntil": { "$ref": "#/components/schemas/Instant_v1" }
+        }
       },
       "WorkStatus_v1": {
         "title": "WorkStatus",

@@ -117,6 +117,7 @@ import {
   validateResumeWork,
   validateStopWork,
   validateSubmitSteer,
+  validateWorkReason,
   validateWorkStatus,
 } from "../generated/validators/work.js";
 import type { Command, MachineCommand } from "../src/generics.ts";
@@ -196,6 +197,18 @@ export function createClient(options: ClientOptions) {
         (result) => result.itemId === id,
         undefined,
         { schemaId: "urn:factory:work:WorkStatus:1" },
+      );
+    },
+    async getWorkReason(id: string, call?: CallOptions) {
+      return request(
+        `/v1/projects/${segment(projectId)}/work/${segment(id)}/reason`,
+        "GET",
+        200,
+        validateWorkReason,
+        call,
+        (result) => result.itemId === id,
+        undefined,
+        { schemaId: "urn:factory:work:WorkReason:1" },
       );
     },
     async getWorkContext(id: string, depth: WorkContext["depth"], call?: CallOptions) {

@@ -87,7 +87,15 @@ describe("the whole path", () => {
       const { item } = await ticket.end();
       assert.equal(item.tag, "closed");
       assert.equal(world.codeHost.main, mergeOf(commit("a")));
-      assert.deepEqual([world.count("session.runTurn.v1"), world.turns.length, world.runs.size], [2, 1, 1]);
+      assert.deepEqual([world.count("session.runTurn.v1"), world.runs.size], [2, 1]);
+      // No session is resumed: the lost turn is given up and its work is done under a new number.
+      assert.deepEqual(
+        world.turns.map(({ turn, state }) => [turn.logicalTurnSeq, state]),
+        [
+          [1, "abandoned"],
+          [2, "committed"],
+        ],
+      );
       clean(ticket);
     });
   });
@@ -154,11 +162,8 @@ describe("the whole path", () => {
     });
   });
 
-  // Why: a ticket that was merged must not be worked on again when its start comes twice. Not so today: the client
-  // sets no rule for reusing the ID of an ended workflow, so the item runs again. Remove `todo` when it does.
-  test("a second start of an ended ticket does not run it again", {
-    todo: "needs a workflow ID reuse rule",
-  }, async () => {
+  // Why: a ticket that was merged must not be worked on again when its start comes twice.
+  test("a second start of an ended ticket does not run it again", async () => {
     await lab.ticket(TABLE, async (ticket) => {
       await ticket.start();
       await ticket.resolve(await ticket.asked(), "denied");

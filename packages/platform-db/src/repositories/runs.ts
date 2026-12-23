@@ -6,7 +6,7 @@ import type { ProjectContext } from "../bindings.ts";
 import { binding, labelSources } from "../statements/channel.ts";
 import * as sql from "../statements/runs.ts";
 import type { Tx } from "../transaction.ts";
-import { recordActivityWith, repository } from "./activity.ts";
+import { priorAnswer, recordActivityWith, repository } from "./activity.ts";
 import type { LedgerEntry } from "./evidence.ts";
 import { conflict, invalid, stale, superseded } from "./refusal.ts";
 
@@ -128,7 +128,10 @@ const activity = recordActivityWith((tx, project) => ({
     return run;
   },
   async transition(runId: C.RunId, to: sql.StoredRunState) {
-    return (await tx.query(sql.transition, runId, JSON.stringify(to)))[0] ?? stale();
+    const receipt = (await tx.query(sql.transition, runId, JSON.stringify(to)))[0] ?? stale();
+    // An ended run keeps its fence, so the gateway would go on accepting its token.
+    if (sql.hasEnded(to)) await tx.query(sql.endTokens, runId);
+    return receipt;
   },
   labels(runId: C.RunId, own: C.Labels, { joinLabels }: LabelRules) {
     return joinedLabels(tx, runId, own, joinLabels);
@@ -178,46 +181,58 @@ export async function recordRunTransition<E>(
   )
     invalid("run transition");
   const source = structuredClone(fact);
-  const result = await activity(
-    ctx,
-    {
-      workflowId: request.workflowId,
-      effectSeq: request.effectSeq,
-      operation: "session.recordTransition.v1",
-      input: json(request),
-    },
-    async ({ area, labelCursor }) => {
-      const run = await area.current(request);
-      const { event } = decide(run.state, run.turn);
-      const next = event === undefined ? undefined : rules.runTransition(run.state, event);
-      // The machine refused the event or took none. The fact is kept and the state stays.
-      const to = next?.ok ? next.value.state : run.state;
-      if (to.tag !== toState || to.runId !== runId) invalid("run transition");
-      if (run.fence.generation === 0 && !["requested", "stopped", "cancelled"].includes(toState))
-        stale("the run has no attempt");
-      const receipt = await area.transition(runId, to);
-      const labels = await area.labels(runId, source.labels, rules);
-      const entry: LedgerEntry = {
-        ...source,
-        aggregate: { kind: "run", id: runId },
-        inputs: [],
-        labelCursor: await labelCursor(),
-        labels,
-        provenance: { ...source.provenance, labels: rules.joinLabels(source.provenance.labels, labels) },
-        body: {
-          variant: "fact",
-          factType: "run.transition",
-          subjectId: runId,
-          statement: JSON.stringify(event ?? null),
-          data: { schemaId, value: { ...request } },
-          evidence: [],
-        },
-      };
-      return { result: json(receipt), entries: [entry] };
-    },
-  );
+  const result = await activity(ctx, transitionIdentity(request), async ({ area, labelCursor }) => {
+    const run = await area.current(request);
+    const { event } = decide(run.state, run.turn);
+    const next = event === undefined ? undefined : rules.runTransition(run.state, event);
+    // The machine refused the event or took none. The fact is kept and the state stays.
+    const to = next?.ok ? next.value.state : run.state;
+    if (to.tag !== toState || to.runId !== runId) invalid("run transition");
+    if (run.fence.generation === 0 && !["requested", "stopped", "cancelled"].includes(toState))
+      stale("the run has no attempt");
+    const receipt = await area.transition(runId, to);
+    const labels = await area.labels(runId, source.labels, rules);
+    const entry: LedgerEntry = {
+      ...source,
+      aggregate: { kind: "run", id: runId },
+      inputs: [],
+      labelCursor: await labelCursor(),
+      labels,
+      provenance: { ...source.provenance, labels: rules.joinLabels(source.provenance.labels, labels) },
+      body: {
+        variant: "fact",
+        factType: "run.transition",
+        subjectId: runId,
+        statement: JSON.stringify(event ?? null),
+        data: { schemaId, value: { ...request } },
+        evidence: [],
+      },
+    };
+    return { result: json(receipt), entries: [entry] };
+  });
   if (!C.validateRunTransitionReceipt(result)) throw new Error("Invalid run transition receipt");
   return result;
+}
+
+const transitionIdentity = (request: C.RunTransitionRequest) => ({
+  workflowId: request.workflowId,
+  effectSeq: request.effectSeq,
+  operation: "session.recordTransition.v1",
+  input: json(request),
+});
+/** The receipt of an identical earlier call. A caller asks for it before it looks up facts, which may be gone. */
+export async function readRunTransition(ctx: ProjectContext, input: C.RunTransitionRequest) {
+  const request = structuredClone(input);
+  if (!C.validateRunTransitionRequest(request) || request.projectId !== ctx.projectId) invalid("run transition");
+  const receipt = await repository(ctx).run((tx) => priorAnswer(tx, transitionIdentity(request)));
+  if (receipt !== undefined && !C.validateRunTransitionReceipt(receipt))
+    throw new Error("Invalid run transition receipt");
+  return receipt;
+}
+/** The committed turn of the run that a checkpoint or result reference names. It never changes again. */
+export async function readCommittedTurn(ctx: ProjectContext, runId: C.RunId, reference: string) {
+  if (!C.validateRunId(runId) || !C.validateId(reference)) invalid("checkpoint");
+  return repository(ctx).run(async (tx) => (await tx.query(sql.committedTurn, runId, reference))[0]);
 }
 
 /** The full machine state, the fence with the reason of its last bump, and the turn the run still holds. */
@@ -326,6 +341,60 @@ async function take(tx: Tx, request: C.TurnReservationRequest, runs: RecoveryRul
   return turn;
 }
 
+async function priorReservation(tx: Tx, request: C.TurnReservationRequest) {
+  const [prior] = await tx.query(sql.reservation, request.requestId);
+  if (!prior) return undefined;
+  await assertFence(tx, request.fence);
+  if (!isDeepStrictEqual(prior.request, request)) conflict();
+  return prior.turn;
+}
+/** The turn of an identical earlier reservation. A caller asks for it before it reads the proof, which may be gone. */
+export async function readReservation(ctx: ProjectContext, input: C.TurnReservationRequest) {
+  const request = structuredClone(input);
+  if (!C.validateTurnReservationRequest(request) || request.projectId !== ctx.projectId) invalid("reservation");
+  return repository(ctx).run((tx) => priorReservation(tx, request));
+}
+
+/** A turn of the live run, whichever of its attempts holds it. */
+async function held(tx: Tx, project: string, turn: C.LogicalTurn, fence: C.Fence) {
+  if (turn.projectId !== project) superseded();
+  await assertFence(tx, fence);
+  const [row] = await tx.query(sql.shareTurn, ...key(turn));
+  if (!row || row.fence.runId !== fence.runId) superseded();
+  return row;
+}
+/** The attempt that wrote the turn's journal and, once a later attempt adopted it, the digest of its completion. */
+export async function readTurnSeal(ctx: ProjectContext, input: C.BatchRequest) {
+  const request = structuredClone(input);
+  if (!C.validateBatchRequest(request)) invalid("turn");
+  return repository(ctx).run(async (tx) => {
+    const { lineage, sealed } = await held(tx, ctx.projectId, request.logicalTurn, request.fence);
+    // Later attempts only adopt what the first one sealed.
+    const [writer] = lineage;
+    if (!writer) throw new Error("Invalid turn");
+    return { writer, sealed };
+  });
+}
+/**
+ * What the original attempt was given, read by a later attempt under its own live fence. `undefined` means only that
+ * nothing was bound. An attempt that never held the turn, or that only adopted its sealed journal, is refused: no
+ * journal is stored under it, and "missing" would make a finished turn run again.
+ */
+export async function readTurnOrigin(ctx: ProjectContext, input: C.JournalRequest) {
+  const request = structuredClone(input);
+  const { projectId, runId, logicalTurn, originalAttemptId, fence } = request;
+  if (!C.validateJournalRequest(request) || projectId !== ctx.projectId || runId !== fence.runId) invalid("journal");
+  return repository(ctx).run(async (tx) => {
+    const { lineage, sealed } = await held(tx, projectId, logicalTurn, fence);
+    if (!(sealed ? lineage.slice(0, 1) : lineage).some((f) => f.attemptId === originalAttemptId)) superseded();
+    const [found] = await tx.query(binding, ...key(logicalTurn));
+    if (!found) return undefined;
+    const { batch, objectiveDigest: turnContentDigest } = found;
+    if (batch.variant === "empty" || !turnContentDigest) return undefined;
+    return { batchId: batch.batchId, turnContentDigest };
+  });
+}
+
 export async function reserveTurn(
   ctx: ProjectContext,
   input: C.TurnReservationRequest,
@@ -341,12 +410,8 @@ export async function reserveTurn(
     invalid("reservation");
   return repository(ctx).run(async (tx) => {
     await tx.query(sql.lockCreation, JSON.stringify([ctx.projectId, "reservation", request.requestId]));
-    const [prior] = await tx.query(sql.reservation, request.requestId);
-    if (prior) {
-      await assertFence(tx, request.fence);
-      if (!isDeepStrictEqual(prior.request, request)) conflict();
-      return prior.turn;
-    }
+    const prior = await priorReservation(tx, request);
+    if (prior) return prior;
     const turn = await take(tx, request, runs, journal);
     if (!C.validateLogicalTurn(turn)) throw new Error("Invalid logical turn");
     await tx.query(sql.rememberReservation, ctx.projectId, request.requestId, ...key(turn), JSON.stringify(request));

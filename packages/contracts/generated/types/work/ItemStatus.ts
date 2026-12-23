@@ -10,6 +10,7 @@ export type ItemStatus =
   | "paused"
   | "parked_migration"
   | "parked_runtime"
+  | "stopping"
   | "delivered"
   | "failed"
   | "closed"

@@ -13,6 +13,10 @@ description: >-
   requires the final assessment and all earlier required outputs and checkpoints on this route.
   For delivery, failure or cancellation, enqueue the stored outcome for every registered waiter
   in the same transaction. An omitted or unsuccessful disposition ends that wait unresolved.
+  reasonRef says why the item ended as it did, as a code. The stored item keeps the last one.
+  expectedRevision is the item's number after this workflow's last record, or 0 before the first.
+  A new record is refused as stale_revision when the stored number is another one.
+  ciWaitUntil is the end of the wait for CI the item is in. Omit it while the item does not wait.
 type: object
 additionalProperties: false
 required: [projectId, itemId, workflowId, effectSeq, fromState, toState]
@@ -23,6 +27,17 @@ properties:
   effectSeq: { type: integer, minimum: 0, maximum: 9007199254740991 }
   fromState: { $ref: "urn:factory:pipeline:ItemState:1" }
   toState: { $ref: "urn:factory:pipeline:ItemState:1" }
+  expectedRevision: { type: integer, minimum: 0, maximum: 9007199254740991 }
   commandKey: { type: string, format: uuid }
   causation: { $ref: "urn:factory:common:Causation:1" }
   stageEvidence: { $ref: "urn:factory:pipeline:StageEvidence:1" }
+  enteredStage:
+    description: The traversal the item enters with this record. It becomes the active one.
+    type: object
+    additionalProperties: false
+    required: [stageId, traversalId]
+    properties:
+      stageId: { $ref: "urn:factory:common:Id:1" }
+      traversalId: { $ref: "urn:factory:common:Id:1" }
+  reasonRef: { $ref: "urn:factory:common:Id:1" }
+  ciWaitUntil: { $ref: "urn:factory:common:Instant:1" }

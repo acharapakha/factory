@@ -51,7 +51,7 @@ export async function ship(run: ItemRun, def: ValidWorkType, scope: StageScope):
   for (let voids = 0; ; ) {
     state.approval = null;
     state.operation = null;
-    state.ciWaitUntil = null;
+    await run.waitsForCi(null);
     await run.running();
 
     // Planned again at every pass: the same head has the same operation key, a new head a new key and approval.
@@ -253,8 +253,9 @@ async function dispatchAll(
       // Nothing was sent: CI has not finished. The same approval is asked for again until it has.
       apply(stepId, { type: "final_check_reassessment_required" });
       move(run, "ci_pending");
-      state.ciWaitUntil ??= (now() + CI_WAIT.maxMs) as Instant;
-      const wait = Math.min(CI_WAIT.pollMs, state.ciWaitUntil - now());
+      const until = state.ciWaitUntil ?? ((now() + CI_WAIT.maxMs) as Instant);
+      await run.waitsForCi(until);
+      const wait = Math.min(CI_WAIT.pollMs, until - now());
       await run.waitUntil(() => state.approval?.state !== "approved", wait);
       move(run, "wait_ended");
       continue;
@@ -276,8 +277,8 @@ async function dispatchAll(
     const events = dispatchEvents(receipt, now());
     if (events.length === 0)
       return leave(run, "operation_stopped", escalated(`dispatch_answer_${receipt}`, approvalId));
-    state.ciWaitUntil = null;
     for (const event of events) apply(stepId, event);
+    await run.waitsForCi(null);
     await prove(run, scope, operationId, { stepId, targetRef }, () => plan, apply);
   }
   move(run, "all_steps_verified");

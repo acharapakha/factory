@@ -306,10 +306,14 @@ test("server conflicts and declined receipts use fixed text in both formats", as
     status: "refused",
     commandId: "cmd-conflict",
     code: "IDEMPOTENCY_CONFLICT",
-    message: "This command ID is already bound to different input.",
+    message:
+      "This command ID was already used for something else. Run the command again with a new --command-id, or without one.",
   });
   const plain = await f.send("cmd-conflict", REVISION, []);
-  assert.match(plain.stderr, /IDEMPOTENCY_CONFLICT.*This command ID is already bound to different input\./);
+  assert.match(
+    plain.stderr,
+    /IDEMPOTENCY_CONFLICT.*This command ID was already used for something else\. Run the command again with a new --command-id/,
+  );
   assert.doesNotMatch(plain.stderr, /server-text-canary/);
   f.setMode("declined");
   const declined = await f.send("cmd-declined");

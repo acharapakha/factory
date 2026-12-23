@@ -17,6 +17,7 @@ import { type ValidWorkType, validateWorkType } from "@acharapakha/factory-domai
 import { ApplicationFailure, allHandlersFinished, defineQuery, setHandler, workflowInfo } from "@temporalio/workflow";
 import {
   commandRefusal,
+  hasEnded,
   intakeEvaluation,
   migrationTarget,
   planProblem,
@@ -85,13 +86,19 @@ function initialState(start: WorkItemStart, initialStage: string): WorkItemState
 
 export async function WorkItemWorkflow(input: WorkItemInput): Promise<WorkItemResult> {
   const config = input.kind === "start" ? input : input.state;
-  const def = validWorkType(config.workDefinition);
-  const problem = planProblem(def, config.stagePlans);
-  if (problem !== null) throw ApplicationFailure.nonRetryable(problem, "invalid_request");
-
   const state =
-    input.kind === "start" ? initialState(input, def.definition.initialStage) : { ...added(), ...input.state };
+    input.kind === "start" ? initialState(input, config.workDefinition.initialStage) : { ...added(), ...input.state };
   const run = new ItemRun(state);
+  let def: ValidWorkType;
+  try {
+    def = validWorkType(config.workDefinition);
+    const problem = planProblem(def, config.stagePlans);
+    if (problem !== null) throw ApplicationFailure.nonRetryable(problem, "invalid_request");
+  } catch (error) {
+    const [unstored] = await recordFailure(run);
+    if (unstored === undefined) throw error;
+    throw ApplicationFailure.nonRetryable(`${reasonOf(error)}; ${unstored}`, "cleanup_failed");
+  }
 
   setHandler(receiveSignal("pipeline.intakeReceived.v1"), (raw) => {
     const signal = raw as BoundIntakeSignal;
@@ -148,74 +155,99 @@ export async function WorkItemWorkflow(input: WorkItemInput): Promise<WorkItemRe
     heldTurnSlots: run.taskStates().filter((task) => task.tag === "running").length,
   }));
 
+  let goesOn = false;
   try {
-    if (state.item.tag !== "received" || (await admit(run, def))) {
-      for (;;) {
-        await migrate(run);
-        const next = await traverse(run, def);
-        state.edgeCounters = next.counters;
-        await run.running();
-        if (next.to === "stopped") await run.stop(next.reason);
-        if (next.to === "delivered") {
-          await run.item(
-            { type: "pipeline_completed", committedOutputs: [], dispositions: [] },
-            undefined,
-            next.evidence,
-          );
-          throw new ItemEnded();
-        }
-        if (next.to === "stage") state.nextStageId = next.stageId;
-        const { historyLength, continueAsNewSuggested } = workflowInfo();
-        if (historyLength < state.historySoftLimit && !continueAsNewSuggested) continue;
-        // No run is open here; with every handler answered, `state` is all there is to carry.
-        await run.waitUntil(allHandlersFinished);
-        state.continuedRuns += 1;
-        await continueAsNew({ kind: "continue", state } satisfies WorkItemInput);
-      }
+    try {
+      goesOn = await work(run, def);
+    } catch (error) {
+      if (!(error instanceof ItemEnded)) throw error;
+    }
+    if (state.item.tag === "stopping") await finishCancel(run);
+    if (state.item.tag === "delivered") {
+      await run.settle(() => false, state.observeWindowMs);
+      await run.item({ type: "observe_window_elapsed" });
     }
   } catch (error) {
-    if (!(error instanceof ItemEnded)) {
-      // A defect or a refused call: nothing the item owns may outlive it, and what could not be ended is named.
-      const left = await run.cancelTasks("workflow_failed").then(
-        () => null,
-        (cleanup: Error) => cleanup.message,
-      );
-      if (left !== null && error instanceof Error) {
-        throw ApplicationFailure.create({
-          message: `${reasonOf(error)}; ${left}`,
-          type: "cleanup_failed",
-          nonRetryable: true,
-          cause: error,
-        });
-      }
-      throw error;
+    // A defect or a refused call: nothing the item owns may outlive it, and what could not be ended is named.
+    const left: string[] = await run.cancelTasks("workflow_failed").then(
+      () => [],
+      (cleanup: Error) => [cleanup.message],
+    );
+    // A run can still push, so the next item must not start before.
+    await run.runsClosed();
+    left.push(...(await recordFailure(run)));
+    if (left.length > 0 && error instanceof Error) {
+      throw ApplicationFailure.create({
+        message: [reasonOf(error), ...left].join("; "),
+        type: "cleanup_failed",
+        nonRetryable: true,
+        cause: error,
+      });
     }
+    throw error;
   }
-  if (state.item.tag === "delivered") {
-    await run.settle(() => false, state.observeWindowMs);
-    await run.item({ type: "observe_window_elapsed" });
+  if (goesOn) {
+    state.continuedRuns += 1;
+    // Outside every catch: this throws, and it is no failure.
+    await continueAsNew({ kind: "continue", state } satisfies WorkItemInput);
   }
-  if (state.item.tag === "cancelled") {
-    state.ciWaitUntil = null;
-    state.lastEscalation = cancelledShip(state) ?? state.lastEscalation;
-  }
-  // The item has ended for everyone else; it stays only to close its runs and withdraw a step the desk still opens.
+  // The item has ended for everyone else; it stays only to withdraw a step the desk still opens.
   await run.settle(() => run.openRuns().length === 0 && !run.asksForSetup() && allHandlersFinished());
   const { item, effectSeq, edgeCounters, continuedRuns, lastEscalation } = state;
   return { intake: state.intake, item, effectSeq, edgeCounters, continuedRuns, lastEscalation };
 }
 
-/** Why a cancelled item left something behind in its repository, or null. */
-function cancelledShip({ operation, shipPhase }: WorkItemState): string | null {
-  switch (operation?.tag) {
-    case "in_progress":
-    case "needs_owner":
-      return "cancelled_with_ship_operation_in_progress";
-    case "complete":
-      return shipPhase === "shipped" ? "cancelled_after_merge" : "cancelled_after_unrecorded_merge";
-    default:
-      return null;
+/** Takes the item through its stages. True when its history is long enough to go on as a new run, which holds no run. */
+async function work(run: ItemRun, def: ValidWorkType): Promise<boolean> {
+  const { state } = run;
+  if (state.item.tag === "received" && !(await admit(run, def))) return false;
+  for (;;) {
+    await migrate(run);
+    const next = await traverse(run, def);
+    state.edgeCounters = next.counters;
+    const merged = state.operation?.tag === "complete" && next.to !== "stage";
+    await (merged ? run.runningAfterMerge() : run.running());
+    if (next.to === "stopped") await run.stop(next.reason);
+    if (next.to === "delivered") {
+      await run.item({ type: "pipeline_completed", committedOutputs: [], dispositions: [] }, undefined, next.evidence);
+      return false;
+    }
+    if (next.to === "stage") state.nextStageId = next.stageId;
+    const { historyLength, continueAsNewSuggested } = workflowInfo();
+    if (historyLength < state.historySoftLimit && !continueAsNewSuggested) continue;
+    // No run is open here; with every handler answered, `state` is all there is to carry.
+    await run.waitUntil(allHandlersFinished);
+    return true;
   }
+}
+
+/**
+ * Stores that this workflow failed, whatever the item was doing, and gives what kept that from being stored. Without a
+ * stored end the item would look at work for ever, and no other could start. A delivery stays one, and closes.
+ */
+async function recordFailure(run: ItemRun): Promise<string[]> {
+  const { item } = run.state;
+  if (item.tag !== "delivered" && hasEnded(item)) return [];
+  const end = item.tag === "delivered" ? "observe_window_elapsed" : "pipeline_stopped";
+  return run.item(end === "pipeline_stopped" ? { type: end, reasonRef: "workflow_failed" } : { type: end }).then(
+    () => [],
+    (error: unknown) => [`the end of the item is not stored (${reasonOf(error)})`],
+  );
+}
+
+/**
+ * Ends the cancelled item. The project is free for the next one from then on, so every run that could still push has
+ * closed. What was sent was proved before the workflow came here.
+ */
+async function finishCancel(run: ItemRun): Promise<void> {
+  const { state } = run;
+  await run.settle(() => run.openRuns().length === 0);
+  state.ciWaitUntil = null;
+  const { operation, shipPhase } = state;
+  const underWay = operation?.tag === "in_progress" || operation?.tag === "needs_owner";
+  // A merge that ends the item delivers it. Here stages were left to do after it.
+  const merged = shipPhase === "shipped" ? "cancelled_after_merge" : null;
+  await run.finishCancel(underWay ? "cancelled_with_ship_operation_in_progress" : merged);
 }
 
 /** Takes the item from its intake signal to its first stage; false when intake turns it away. */

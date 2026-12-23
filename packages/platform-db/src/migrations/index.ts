@@ -5,11 +5,13 @@ import { capacity } from "./capacity.ts";
 import { channel } from "./channel.ts";
 import { citations } from "./citations.ts";
 import { effects } from "./effects.ts";
+import { intakes } from "./intakes.ts";
 import { items } from "./items.ts";
 import { platform } from "./platform.ts";
 import { projects } from "./projects.ts";
 import { relay } from "./relay.ts";
 import { releases } from "./releases.ts";
+import { runEnd } from "./run-end.ts";
 import { runEvidence } from "./run-evidence.ts";
 import { runs } from "./runs.ts";
 import { settings } from "./settings.ts";
@@ -32,5 +34,7 @@ export const migrations: readonly Expansion[] = [
   ship,
   relay,
   runEvidence,
+  intakes,
   projects,
+  runEnd,
 ];

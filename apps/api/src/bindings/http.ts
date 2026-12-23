@@ -14,8 +14,9 @@ import { type HttpOperation, operations } from "@acharapakha/factory-contracts/o
 import type { ClientAuth } from "@acharapakha/factory-ports/client-auth";
 import { capabilityBindings, type VisibleProjects } from "./capabilities.ts";
 import { readInput, readStepUp, type StepUp } from "./http-input.ts";
+import { isLocalCall } from "./local-call.ts";
 
-type Handler = (
+export type Handler = (
   principal: ClientPrincipal,
   input: unknown,
   params: Readonly<Record<string, string>>,
@@ -32,8 +33,22 @@ const titles = {
   access_denied: "Access denied",
   client_too_old: "Client too old",
   unsupported_version: "Unsupported version",
+  IDEMPOTENCY_CONFLICT: "The command ID was already used with other input",
+  stale_revision: "The target has changed",
+  cursor_expired: "The cursor has expired",
+  POLICY_STORE_UNAVAILABLE: "The service could not read or save its records",
 };
 type ProblemCode = keyof typeof titles;
+
+/** Thrown by a handler to answer with one of the operation's declared problems. It carries the code and nothing else. */
+export class OperationProblem extends Error {
+  readonly code: ProblemCode;
+  constructor(code: ProblemCode) {
+    super(code);
+    this.name = "OperationProblem";
+    this.code = code;
+  }
+}
 
 function problemBody(code: ProblemCode): BootstrapProblem {
   return {
@@ -41,7 +56,7 @@ function problemBody(code: ProblemCode): BootstrapProblem {
     title: titles[code],
     status: HTTP_STATUS[code],
     code,
-    retryable: code === "login_unavailable",
+    retryable: code === "login_unavailable" || code === "POLICY_STORE_UNAVAILABLE",
     correlationId: randomUUID(),
     ...(code === "client_too_old"
       ? { minimumSupportedMajor: 1, currentMajor: 1, upgradeHint: "Use a client that supports API major 1." }
@@ -219,6 +234,7 @@ export async function startHttp(
   });
 
   async function dispatch(request: IncomingMessage, response: ServerResponse) {
+    if (!isLocalCall(request)) return problem(request, response, "invalid_request");
     const url = request.url ?? "";
     const separator = url.indexOf("?");
     const path = separator < 0 ? url : url.slice(0, separator);
@@ -255,7 +271,7 @@ export async function startHttp(
     const input = await readInput(route, params, query, request, response, bodyTimeout, security.stepUp);
     if (response.destroyed) return;
     if (!input) return problem(request, response, "invalid_request");
-    const result = security.stepUp
+    const result: unknown = security.stepUp
       ? await route.handler(principal, input.value, params, security.stepUp)
       : await route.handler(principal, input.value, params);
     if (result === undefined) return problem(request, response, "access_denied");
@@ -264,7 +280,10 @@ export async function startHttp(
 
   function handle(request: IncomingMessage, response: ServerResponse) {
     request.on("error", () => response.destroy());
-    void dispatch(request, response).catch(() => response.destroy());
+    void dispatch(request, response).catch((error: unknown) => {
+      if (error instanceof OperationProblem && !response.headersSent) problem(request, response, error.code);
+      else response.destroy();
+    });
   }
   server.on("request", handle);
   server.on("checkContinue", handle);

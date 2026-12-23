@@ -10,6 +10,7 @@ interface Pending {
   readonly aggregateDigest: string;
   readonly issuedAt: number;
   readonly issuedTick: number;
+  readonly session?: string;
 }
 interface OwnerState {
   readonly pending: Map<string, Pending>;
@@ -59,7 +60,8 @@ function restore(raw: unknown): OwnerState {
       typeof p.approvalId !== "string" ||
       typeof p.aggregateDigest !== "string" ||
       !count(p.issuedAt) ||
-      !count(p.issuedTick)
+      !count(p.issuedTick) ||
+      !(p.session === undefined || typeof p.session === "string")
     )
       throw new Error("Invalid pending challenge");
     pending.set(id, {
@@ -67,6 +69,7 @@ function restore(raw: unknown): OwnerState {
       aggregateDigest: p.aggregateDigest,
       issuedAt: p.issuedAt,
       issuedTick: p.issuedTick,
+      ...(p.session !== undefined && { session: p.session }),
     });
   }
   return {

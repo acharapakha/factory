@@ -6,7 +6,10 @@ export { declareForLiveProofOnly, isDeclared, isForCallbacks, type Statement, se
 
 const writable: readonly unknown[] = [lifecycle.active, lifecycle.suspended];
 const authority = (held: string, kind: string, kinds: readonly unknown[], opening = writable) =>
-  declare<[principal: string, project: string], { readonly readOnly: boolean; readonly version: string } | undefined>(
+  declare<
+    [principal: string, project: string],
+    { readonly readOnly: boolean; readonly version: string; readonly owner: boolean } | undefined
+  >(
     "private",
     `select p.lifecycle, ${kind} as grant_kind, g.revision
      from public.principals a join ${held}=a.id join public.projects p on p.id=g.target_project_id
@@ -17,7 +20,7 @@ const authority = (held: string, kind: string, kinds: readonly unknown[], openin
       const readOnly = opening === writable && row.lifecycle === lifecycle.archived;
       const opens = readOnly || opening.includes(row.lifecycle);
       if (!opens || !kinds.includes(row.grant_kind) || !Number.isSafeInteger(row.revision)) return undefined;
-      return { readOnly, version: `${row.grant_kind}:${row.revision}` };
+      return { readOnly, version: `${row.grant_kind}:${row.revision}`, owner: row.grant_kind === grantKind.owner };
     },
   );
 const grants = "public.project_grants g on g.principal_id";
@@ -30,6 +33,19 @@ export const authorities = Object.freeze({
   // The setup command alone asks for this one. No service serves a project before it is active.
   setup: authority(grants, "g.grant_kind", [grantKind.owner], [lifecycle.provisioning, lifecycle.active]),
 });
+
+/** The projects that `grant` opens for a principal, without the reserved one. */
+export const openProjects = declare<[principal: string], string>(
+  "private",
+  `select distinct p.id from public.principals a join ${grants}=a.id join public.projects p on p.id=g.target_project_id
+   where a.id=decode($1,'hex') and a.state=${live} and g.state=${live} and p.kind<>${projectKind.instance}
+     and g.grant_kind in (${[grantKind.owner, grantKind.member].join()})
+     and p.lifecycle in (${[...writable, lifecycle.archived].join()}) order by p.id`,
+  ({ id }) => {
+    if (typeof id !== "string") throw new Error("Invalid project");
+    return id;
+  },
+);
 
 export const recordAudit = declare<
   [correlation: string, principal: string, reason: number, outcome: number, projects: readonly string[]],

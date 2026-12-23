@@ -8,6 +8,9 @@ machines: [ship_stage]
 tables:
   owns: [item_links, items_projection, edge_counter_projection, stage_outputs]
 external:
+  - name: "@temporalio/activity"
+    verdict: direct
+    reason: final activity failures
   - name: "@temporalio/workflow"
     verdict: direct
     reason: the workflow SDK its generated calls.ts uses
@@ -24,7 +27,13 @@ external:
     dev: true
     reason: reads the shipped work types in tests
 entries:
+  - ./activities
   - ./workflows
+activities:
+  imports: [contracts, platform-db]
+  implements:
+    - pipeline.assessStage.v1
+    - pipeline.recordTransition.v1
 workflow:
   imports:
     - kernel
@@ -81,9 +90,9 @@ workflow:
 
 ## Boundary
 
-- **Owns:** the workflow and its state, the owner-command Update, the task runs and human-step waits of a stage, the ship stage, and continue-as-new at a stage boundary.
-- **Does not own:** transition rules (`domain-work`, `domain-effects`), any activity, the run and human-step workflows, or API command dispatch.
-- **May import:** `kernel`, `contracts`, `domain-work`, `domain-effects` and `@temporalio/workflow` at runtime; `@temporalio/testing` and `@temporalio/worker` in tests.
+- **Owns:** the workflow and its state, the owner-command Update, the task runs and human-step waits of a stage, the ship stage, continue-as-new at a stage boundary, and the two activities that store what the workflow decided and check what a stage left behind.
+- **Does not own:** transition rules (`domain-work`, `domain-effects`), any other activity, the run and human-step workflows, or API command dispatch.
+- **May import:** `kernel`, `contracts`, `domain-work`, `domain-effects` and `@temporalio/workflow` in the workflow; `contracts`, `platform-db` and `@temporalio/activity` in the activities; `@temporalio/testing` and `@temporalio/worker` in tests.
 
 ## Files
 
@@ -101,6 +110,9 @@ workflow:
 ## Interface
 
 - `./workflows` exports `WorkItemWorkflow`, its input, result and query types, and `decisions` for tests.
+- `./activities` exports `pipelineActivities({ context, producer, servingBuild, isAccepted? })` for one project's control worker.
+  - `pipeline.recordTransition.v1` stores a transition once and answers with its number. A repeat gets the same number. An owner command is named by its delivery key and must be stored. That the stored command is of this item and of this kind is not checked: the workflow is trusted.
+  - `pipeline.assessStage.v1` passes a stage of agents when the run that worked last in each assignment is completed and committed a change with its summary. An earlier run doesn't count. Otherwise it answers with the finding `no_change_summary`. A shipped stage passes when `isAccepted` finds the stored acceptance. Without that function, or without the acceptance, it goes to a person.
 - Update `pipeline.ownerCommand.v1`: pause, resume, stop, cancel and request_migration; stop, cancel and resume may name one run. A key runs once, also for concurrent Updates. approve is refused: an approval counts only as the desk's signal. steer, extend, confirm_type and resolve_operation are refused until this workflow carries them out.
 - Signals: intake received, approval resolved, human step requested and closed, runtime revoked, migration required, check-in due, successor requested.
 - Queries: `pipeline.cursor.v1` (`{ effectSeq, awaitingEvidenceIds }`) and `pipeline.state.v1` (the whole state and the held turn slots).
@@ -108,16 +120,20 @@ workflow:
 ## Rules
 
 - **One writer, one order.** Handlers put jobs in an inbox. At its waits, also while paused, the workflow runs them one at a time: revocations and owner commands first, then human steps, then run results.
+- **The item moves when its move is stored.** Each record names the number of the last one, so a record that arrives late is refused. After a refusal the workflow still knows what storage has.
 - **Ownership follows from state.** Held slots are the running tasks, waiters are the tasks waiting for a step, and each change of a task owes at most one lease release.
 - **A ship stage passes one way:** the approval with the asked ID and digest, a dispatch under it, a probe that finds each step's effect on its own target, and a stored acceptance that names the same approval. An approval ID is asked for once in the item's life. Everything else reworks or stops the item.
 - **What ships is planned when it ships.** `gate.planShip.v1` is asked at every pass, so a new head has a new operation key and needs a new approval. Without a head no approval is asked for.
 - **The merge waits for CI under its approval.** While the broker answers `proposed`, the merge is asked for again every minute with a new attempt ID, for at most two hours. That limit is checked before every dispatch, also after a pause; past it the item ends with `ci_wait_exhausted`. A void or a cancel ends the wait at once, a void also while the item is paused.
 - **A refused merge is assessed once more.** Red CI gives `ci_failed` and a target that moved gives `head_moved`. Neither is ever merged under the old approval. A refused step before the merge stops the operation.
 - **One attempt, one answer.** A dispatch without an answer is repeated as the same request with the same attempt ID, five times in all, and then stops the item. Only a step the broker says it sent is probed.
-- **What was sent is proved.** A cancel sends nothing more, but the item closes only once the last sent step is proved or its time for that is over, and a merge that happened is recorded.
+- **What was sent is proved.** A cancel sends nothing more. The item is `stopping` until its runs have closed and the last sent step is proved or its time for that is over. If the change was merged, the item is assessed and delivered, or fails with the reason why that could not be recorded. Otherwise it ends as `cancelled`. While it is `stopping` no other item of the project starts.
 - **An item asks for at most 20 approvals**, so approvals that are revoked again and again cannot grow its history without end.
 - **A run gets an answer to what it waits for.** No accepted stage has a check-in gate, so a due check-in is released and recorded in `releasedCheckIns`: nobody looked. This workflow starts no successor on another provider, so a run that needs one ends the item with `run_needs_another_provider`.
-- **An item ends with the exact reason**, such as `ci_failed`, not with the name of the outcome. It is in the state query and in the result; the transition record has no field for it.
+- **An item ends with the exact reason**, such as `ci_failed`, not with the name of the outcome. It is stored with the end, and it is in the state query and in the result. A workflow that fails before its item has an outcome stores `workflow_failed` once its runs have closed, also when it never ran, because an open item keeps the next one from starting. If storage refuses that end, too, the failure of the workflow says so and the item stays open.
+- **Never terminate the workflow of an item by hand.** It would store no end. The item then keeps its last status, a cancel is declined with `unroutable` or `invalid_request`, and every other start of the project is refused with `open_item`. Nothing in the program frees the project yet. Use `cancel` instead.
+- A cancel that leaves a ship operation behind has that as its reason.
+- **What the owner should see is recorded when it changes:** the stage the item enters, and until when it waits for CI.
 - **A stage passes only on its assessment.** A stage whose tasks and ship operation succeeded is assessed by `pipeline.assessStage.v1`; pending evidence is asked for again, a finding is routed, and the delivery is recorded with the evidence of the last pass.
 - **A setup step is owed by the task, not its run.** It is asked for until a human ended the step or the desk refused it, also for a run that replaces a revoked one, and no result counts before.
 - **A wait that is over stays over.** A late request for a step already closed or withdrawn for that assignment starts none.

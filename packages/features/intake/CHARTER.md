@@ -4,9 +4,16 @@ name: intake
 purpose: Read a scoped issue and prepare an item for admission.
 owner: core
 imports: []
-entries: ["./api"]
+entries: ["./activities", "./api"]
 api:
   imports: [contracts, kernel, domain-work, ports/work-source]
+activities:
+  imports: [contracts, kernel, platform-db, ports/artifact-store]
+  implements: [intake.prepareAdmission.v1]
+tables:
+  owns: [intakes]
+external:
+  - { name: "@temporalio/activity", verdict: direct, reason: Final activity failures }
 ---
 
 # Intake
@@ -15,13 +22,15 @@ Prepare reproducible starts without trusting external ticket text.
 
 ## Boundary
 
-The app supplies a project-scoped reader. The reader must refuse incomplete pages and cut fields. Intake retains at most 64 KiB of quoted JSON including labels and provenance. Storage, dispatch and shipping belong to the caller and workflow.
+The app supplies a project-scoped reader. The reader must refuse incomplete pages and cut fields. Intake retains at most 64 KiB of quoted JSON including labels and provenance. `platform-db` holds the storage of a start and its hand-over to the relay (`submitIntake`). The admission belongs here. The caller and the workflow do the rest.
 
 ## Interface
 
 - `readTicket(reader, scope, identifier)` asks for one issue. Scope selects the connector and allowed teams. Only the quoted objective carries external text.
 - `buildWorkItemStart(project, workType, ticket, tryNumber = 1)` uses the project's chosen profile and type. Each single execution stage gets one assignment. A ship stage gets no agent: the item workflow plans the ship step from the work. A work type with required outputs, checkpoints, completion predicates, parallel agents or a gate other than `ship_gate` is refused with `unsupported_work_type` and the reason. Item identity stays stable across ticket edits within a try. Increment the try number to restart an ended item.
 
+- `./activities` exports `intakeActivities({ context, producer, files, updateSource })` for one project's control worker. `intake.prepareAdmission.v1` brings the repository's copy up to date with `updateSource`, stores the ticket's text for the first turn with its untrusted labels, and admits the intake with the fetched revision as its base. An error of `updateSource` ends the start with `source_update_failed`; an old copy is never used. A file store that can never keep the text ends it with `ticket_not_stored`. A thrown failure is tried again. The first outcome stays.
+
 ## State
 
-None.
+The `intakes` table: one row for each start of a ticket, with its text, its try and its outcome.

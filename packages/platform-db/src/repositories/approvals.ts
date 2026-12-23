@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import * as C from "@acharapakha/factory-contracts";
-import { verifyApprovalScopeDigest } from "@acharapakha/factory-contracts/digest";
+import { digest, verifyApprovalScopeDigest } from "@acharapakha/factory-contracts/digest";
 import type { Instant, Result } from "@acharapakha/factory-contracts/kernel";
 import type { ProjectContext } from "../bindings.ts";
 import { type RefusalCode, StorageRefusal } from "../errors.ts";
@@ -8,6 +8,8 @@ import * as sql from "../statements/approvals.ts";
 import { clock } from "../statements/step-up.ts";
 import { principalKey, type Tx } from "../transaction.ts";
 import { recordActivityWith, repository } from "./activity.ts";
+import { enqueueIntent } from "./outbox.ts";
+import { type CommandRequest, disposeWithin } from "./receipts.ts";
 
 type Binding = { challengeId: string; approvalId: string; aggregateDigest: string };
 type Proof = Binding & ({ method: "recovery" } | { method: "totp"; timeStep: number });
@@ -42,22 +44,24 @@ function refuse(code: RefusalCode, detail?: string): never {
 function instant(n: number): n is Instant {
   return Number.isSafeInteger(n) && n >= 0;
 }
+function challengeOwner(ctx: ProjectContext, client?: C.ClientPrincipal) {
+  const repo = repository(ctx);
+  const key = principalKey(repo.actor);
+  if (
+    !key ||
+    !client ||
+    !C.validateClientPrincipal(client) ||
+    !client.verifiedOwnerChannel ||
+    repo.ownerChannel !== client.channel ||
+    repo.principalScopeId !== client.principalScopeId ||
+    !isDeepStrictEqual(repo.actor, client.actor)
+  )
+    refuse("invalid_request", "challenge owner");
+  return [key, client.principalScopeId, client.sessionId] as const;
+}
 function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
   const repo = repository(ctx);
-  function owner() {
-    const key = principalKey(repo.actor);
-    if (
-      !key ||
-      !client ||
-      !C.validateClientPrincipal(client) ||
-      !client.verifiedOwnerChannel ||
-      repo.ownerChannel !== client.channel ||
-      repo.principalScopeId !== client.principalScopeId ||
-      !isDeepStrictEqual(repo.actor, client.actor)
-    )
-      refuse("invalid_request", "challenge owner");
-    return [key, client.principalScopeId, client.sessionId] as const;
-  }
+  const owner = () => challengeOwner(ctx, client);
   return (tx: Tx, project: string) => {
     // Two approvals locked in either order could deadlock, so an activity locks one besides those it opened itself.
     const opened = new Set<string>();
@@ -118,6 +122,7 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
         )
           refuse("invalid_request", "approval");
         if (previousApprovalId !== undefined) await lockApproval(previousApprovalId);
+        if ((await tx.query(sql.itemEnded, w.itemId))[0]) refuse("stale_revision", "the item is over or stopping");
         if (
           !(
             await tx.query(
@@ -142,8 +147,8 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
         if (!C.validateId(challengeId) || variant !== "approval") refuse("invalid_request", "challenge");
         const subject: Subject = { variant, approvalId, expectedDigest };
         const state = await lockApproval(approvalId);
-        if (state.tag !== "pending" || state.scope.scopeDigest !== expectedDigest)
-          refuse("invalid_request", "challenge subject");
+        if (state.tag !== "pending") refuse("late_answer", "challenge subject");
+        if (state.scope.scopeDigest !== expectedDigest) refuse("digest_mismatch", "challenge subject");
         const [issuedAt] = await tx.query(clock);
         if (!issuedAt) throw new Error("Clock unavailable");
         const { challenge } = policy.issueChallenge({
@@ -181,15 +186,18 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
         );
         if (!result.ok) refuse(result.error.rejected);
         if (proof) await use({ variant: "approval", approvalId, expectedDigest }, commandId, proof);
-        await saveApproval(tx, result.value.state, repo.actor, response);
+        await saveApproval(tx, project, result.value.state, repo.actor, response);
         return result.value.state.tag;
       },
       async close(approvalId: string, type: "ttl_elapsed" | NonNullable<C.ApprovalView["voidCause"]>) {
         const result = policy.approval(await lockApproval(approvalId), { type });
         if (!result.ok) refuse(result.error.rejected);
-        await saveApproval(tx, result.value.state);
+        await saveApproval(tx, project, result.value.state);
         return result.value.state.tag;
       },
+      /** The receipt of a command whose whole effect is this write. */
+      apply: (request: CommandRequest, resultingRef: C.Ref) =>
+        disposeWithin(tx, ctx, request, async () => ({ variant: "applied", resultingRef })),
       async release(receiptId: string, body: C.ReleaseReceipt) {
         if (!C.validateId(receiptId) || !C.validateReleaseReceipt(body) || C.checkRules(body).length)
           refuse("invalid_request", "release receipt");
@@ -198,26 +206,42 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
     };
   };
 }
+/** The one place where a stored approval changes. A waiting item learns of it in the same transaction. */
 export async function saveApproval(
   tx: Tx,
+  project: string,
   state: sql.ApprovalState,
   actor?: C.ActorRef,
   response?: C.ApprovalResponse,
 ) {
-  if (
-    !(
-      await tx.query(
-        sql.update,
-        state.scope.approvalId,
-        state.tag,
-        state.tag === "voided" ? state.cause : null,
-        actor ? JSON.stringify(actor) : null,
-        response ? JSON.stringify(response) : null,
-        response?.stepUpEvidenceRef ?? null,
-      )
-    )[0]
-  )
-    refuse("approval_incomplete");
+  const { approvalId, scopeDigest } = state.scope;
+  const [waiter] = await tx.query(
+    sql.update,
+    approvalId,
+    state.tag,
+    state.tag === "voided" ? state.cause : null,
+    actor ? JSON.stringify(actor) : null,
+    response ? JSON.stringify(response) : null,
+    response?.stepUpEvidenceRef ?? null,
+  );
+  if (!waiter) refuse("approval_incomplete");
+  // A use is not an answer. A run that waits has no receiver for its answer yet.
+  if (waiter.kind !== "item" || state.tag === "pending" || state.tag === "consumed") return;
+  // The item ended first, and an ended item takes no signals.
+  if (state.tag === "voided" && state.cause === "item_cancelled") return;
+  await enqueueIntent(tx, project, {
+    kind: "dispatch",
+    target: waiter.itemId,
+    contract: "urn:factory:pipeline:PipelineApprovalResolved:1",
+    dedupeKey: digest([approvalId, state.tag]),
+    payload: {
+      projectId: project,
+      approvalId,
+      scopeDigest,
+      state: state.tag,
+      ...(state.tag === "voided" ? { voidCause: state.cause } : {}),
+    },
+  });
 }
 type RecordApproval = ReturnType<typeof recordActivityWith<ReturnType<ReturnType<typeof bind>>>>;
 export function recordApproval(
@@ -242,6 +266,25 @@ export function recordApproval(
     },
     write,
   );
+}
+/** Approvals an item waits or waited for, newest change first. `after` is the last one of the page before. */
+export function listApprovals(
+  ctx: ProjectContext,
+  { open, limit, after }: { open: boolean; limit: number; after?: { changedAt: number; approvalId: string } },
+) {
+  if (!Number.isInteger(limit) || limit < 1 || limit > 101) throw new Error("Invalid approval page");
+  return repository(ctx).run((tx) =>
+    tx.query(sql.list, open, after?.changedAt ?? null, after?.approvalId ?? null, limit),
+  );
+}
+/** The approvals of an item that are pending, or approved and not used up. */
+export function listOpenApprovals(ctx: ProjectContext, itemId: string) {
+  return repository(ctx).run((tx) => tx.query(sql.openOfItem, itemId));
+}
+/** The challenge this session would answer, or null. Another session or person gets null too. */
+export function readApprovalChallenge(ctx: ProjectContext, approvalId: string, client: C.ClientPrincipal) {
+  const owner = challengeOwner(ctx, structuredClone(client));
+  return repository(ctx).run(async (tx) => (await tx.query(sql.latestChallenge, approvalId, ...owner))[0] ?? null);
 }
 export function readReleaseReceipt(ctx: ProjectContext, id: string) {
   return repository(ctx).run(async (tx) => (await tx.query(sql.receipt, id))[0] ?? null);

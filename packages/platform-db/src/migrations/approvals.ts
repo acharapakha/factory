@@ -21,6 +21,8 @@ export const approvals: Expansion = {
         decision: "jsonb",
         challenge_id: id,
         bundle: "jsonb",
+        opened_at: "bigint",
+        changed_at: "bigint",
       },
       ["approval_id"],
       {
@@ -38,7 +40,7 @@ export const approvals: Expansion = {
         unique: [{ columns: key("previous_approval_id") }, { columns: key("challenge_id") }],
         indexes: [{ columns: key("item_id", "approval_id") }],
       },
-      ["state", "void_cause", "voided_at", "approver", "decision", "challenge_id"],
+      ["state", "void_cause", "voided_at", "approver", "decision", "challenge_id", "changed_at"],
     ),
     step_up_challenges: scoped(
       desk,

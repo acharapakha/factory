@@ -2,12 +2,23 @@ import type { Client } from "./commands.ts";
 
 export type Approval = Awaited<ReturnType<Client["getApproval"]>>;
 
-/** The contract already refuses a ship step without its commit and a merge without its base. */
-export function approvalCard(view: Approval): string[] {
+const TITLE_LIMIT = 200;
+const LINE_LIMIT = 2_000;
+
+/**
+ * The contract already refuses a ship step without its commit and a merge without its base. What would be done stands
+ * last, right above the digest and the question. `full` shows long text whole; the digest always covers all of it.
+ */
+export function approvalCard(view: Approval, full = false): string[] {
+  const cut = (text: string, limit: number) => {
+    const signs = [...text];
+    if (full || signs.length <= limit) return text;
+    return `${signs.slice(0, limit).join("")} [cut: ${limit} of ${signs.length} characters shown. Read all of it with factory approve ${view.scope.approvalId} --full]`;
+  };
   const { scope } = view;
   const lines = [
     `${scope.kind === "gate" ? "Ship" : "Approval"} ${scope.approvalId}${view.state === "pending" && view.stepUpRequired ? "  (code required)" : ""}`,
-    `Title: ${JSON.stringify(view.title)}`,
+    `Title: ${cut(JSON.stringify(view.title), TITLE_LIMIT)}`,
   ];
   for (const { stepId, action, targetRef, artifactRevision, conditions } of scope.steps) {
     const { system, object, revision } = targetRef;
@@ -27,7 +38,6 @@ export function approvalCard(view: Approval): string[] {
   }
   lines.push("Why approval is required");
   if (scope.kind === "gate") lines.push("  Assessment findings unavailable in this view");
-  lines.push(`  Approval would: ${view.consequences.approve}`);
   if (scope.kind === "gate") {
     lines.push(
       "Can it be undone? Not judged in this view",
@@ -59,6 +69,9 @@ export function approvalCard(view: Approval): string[] {
   }
   if (view.withdrawal?.reason === "already_started")
     lines.push(`Already started: ${view.withdrawal.startedSteps.join(", ") || "Unknown"}`);
+  // The service writes one fact per line and quotes everything that comes from outside.
+  const [first = "", ...more] = view.consequences.approve.split("\n");
+  lines.push(`Approval would: ${cut(first, LINE_LIMIT)}`, ...more.map((line) => `  ${cut(line, LINE_LIMIT)}`));
   lines.push(`Digest: ${scope.scopeDigest}`);
   return lines;
 }

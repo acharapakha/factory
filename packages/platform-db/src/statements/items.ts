@@ -1,11 +1,15 @@
 import {
+  type AssignmentId,
   type Cohort,
   type ItemLink,
   type ItemState,
+  type RunId,
+  validateAssignmentId,
   validateCohort,
   validateId,
   validateItemLink,
   validateItemState,
+  validateRunId,
 } from "@acharapakha/factory-contracts";
 import { counter } from "./core.ts";
 import { declare } from "./declare.ts";
@@ -13,6 +17,8 @@ import { declare } from "./declare.ts";
 export interface Traversal {
   stageId: string;
   traversalId: string;
+  /** Which traversal of the item this is, counted from 1. Absent for one that was recorded without it. */
+  traversalSeq?: number;
 }
 export interface Item {
   status: ItemState;
@@ -25,6 +31,9 @@ export interface Item {
   route: Traversal[];
   edges: { edgeId: string; count: number; cap: number | null; revision: number }[];
   links: ItemLink[];
+  /** Why the item ended, as a code. */
+  endReason: string | null;
+  ciWaitUntil: string | null;
 }
 export function traversal(v: unknown): v is Traversal {
   return (
@@ -33,13 +42,14 @@ export function traversal(v: unknown): v is Traversal {
     "stageId" in v &&
     validateId(v.stageId) &&
     "traversalId" in v &&
-    validateId(v.traversalId)
+    validateId(v.traversalId) &&
+    (!("traversalSeq" in v) || Number.isSafeInteger(v.traversalSeq))
   );
 }
 export const item = declare<[string], Item>(
   "callback",
   `
-select status,depth,work_type,cohort,manifest_id,route,revision,fact_ref,
+select status,depth,work_type,cohort,manifest_id,route,revision,fact_ref,end_reason,ci_wait_until,
  array(select jsonb_build_object('edgeId',edge_id,'count',taken,'cap',cap,'revision',e.revision)
  from public.edge_counter_projection e where e.project_id=i.project_id and e.item_id=i.item_id order by edge_id) edges,
  array(select jsonb_build_object('projectId',project_id,'sourceItemId',from_item,'targetItemId',to_item,'kind',kind,'evidenceRef',cause)
@@ -56,6 +66,8 @@ select status,depth,work_type,cohort,manifest_id,route,revision,fact_ref,
       edges,
       links,
       fact_ref: factRef,
+      end_reason: endReason,
+      ci_wait_until: ciWaitUntil,
     } = row;
     if (
       !validateItemState(status) ||
@@ -64,6 +76,8 @@ select status,depth,work_type,cohort,manifest_id,route,revision,fact_ref,
       !validateId(factRef) ||
       (workType !== null && !validateId(workType)) ||
       (manifestId !== null && !validateId(manifestId)) ||
+      (endReason !== null && !validateId(endReason)) ||
+      (ciWaitUntil !== null && !(ciWaitUntil instanceof Date)) ||
       !Array.isArray(route) ||
       !route.every(traversal) ||
       !Array.isArray(edges) ||
@@ -89,17 +103,33 @@ select status,depth,work_type,cohort,manifest_id,route,revision,fact_ref,
       factRef,
       edges,
       links,
+      endReason,
+      ciWaitUntil: ciWaitUntil?.toISOString() ?? null,
     };
   },
 );
 export const saveItem = declare<
-  [string, string, string | null, string, number, string, string | null, string, number, string],
+  [
+    string,
+    string,
+    string | null,
+    string,
+    number,
+    string,
+    string | null,
+    string,
+    number,
+    string,
+    string | null,
+    string | null,
+  ],
   void
 >(
   "callback",
-  `insert into public.items_projection values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+  `insert into public.items_projection values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
  on conflict (project_id,item_id) do update set work_type=excluded.work_type,status=excluded.status,
- cohort=excluded.cohort,manifest_id=excluded.manifest_id,route=excluded.route,revision=excluded.revision,fact_ref=excluded.fact_ref`,
+ cohort=excluded.cohort,manifest_id=excluded.manifest_id,route=excluded.route,revision=excluded.revision,fact_ref=excluded.fact_ref,
+ end_reason=excluded.end_reason,ci_wait_until=excluded.ci_wait_until`,
   () => {},
 );
 export interface WaitForEdge {
@@ -167,5 +197,33 @@ export const outputs = declare<[string], Output>(
     )
       throw new Error("Invalid output");
     return { outputId, outputRef, traversalId, headRevision };
+  },
+);
+
+export interface TraversalRun {
+  readonly runId: RunId;
+  readonly assignmentId: AssignmentId;
+  /** The state of the run machine. */
+  readonly phase: string;
+  /** The commit that the run's stored change summary is of. Null for a run that committed no change. */
+  readonly headRevision: string | null;
+}
+/** Turns are numbered within an assignment, so the last run of each assignment is the one that worked last. */
+export const traversalRuns = declare<[string, string], TraversalRun>(
+  "callback",
+  `select r.run_id,r.assignment_id,f.run_state->>'tag' as phase,s.head_revision
+ from public.runs r join public.run_fences f on (f.project_id,f.run_id)=(r.project_id,r.run_id)
+ left join public.visible_change_summaries s on (s.project_id,s.item_id,s.head_revision)=(r.project_id,r.item_id,r.head_revision)
+ where r.item_id=$1 and r.traversal_id=$2
+ order by r.assignment_id,(select max(t.logical_turn_seq) from public.turns t where t.run_id=r.run_id) nulls first,r.run_id`,
+  ({ run_id: runId, assignment_id: assignmentId, phase, head_revision: headRevision }) => {
+    if (
+      !validateRunId(runId) ||
+      !validateAssignmentId(assignmentId) ||
+      typeof phase !== "string" ||
+      (headRevision !== null && !validateId(headRevision))
+    )
+      throw new Error("Invalid stored run");
+    return { runId, assignmentId, phase, headRevision };
   },
 );

@@ -54,7 +54,24 @@ export async function openProject(t: TestContext) {
         [runId],
       )
     ).map((row) => String(row.source));
-  return { ...project, db, ready, context: scope.value, provenance, received };
+  /** The project as a logged-in client of the same identity opens it. Only a client can give commands. */
+  const openAsClient = async (): Promise<ProjectContext> => {
+    const { actorId } = project.actor;
+    const ids = { principalScopeId: actorId, accountId: actorId, clientId: actorId, sessionId: actorId };
+    const opened = await db.resolveScope(
+      {
+        kind: "client",
+        actor: { ...project.actor, kind: "service" },
+        ...ids,
+        verifiedOwnerChannel: false,
+        origin: "connector",
+      },
+      project.projectId,
+    );
+    assert.ok(opened.ok);
+    return opened.value;
+  };
+  return { ...project, db, ready, context: scope.value, provenance, received, openAsClient };
 }
 export type LiveProject = Awaited<ReturnType<typeof openProject>>;
 

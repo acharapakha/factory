@@ -12,7 +12,7 @@ import { logicalTurnTransition } from "@acharapakha/factory-domain/runs";
 import * as db from "@acharapakha/factory-platform-db";
 import { type ControlOptions, none } from "./control.ts";
 import { refuse } from "./failures.ts";
-import { readSealed, readSummary, type Sealed } from "./journal.ts";
+import { json, readSealed, readSummary, type Sealed } from "./journal.ts";
 
 const channelRules = {
   checkpointMutations,
@@ -23,19 +23,22 @@ const channelRules = {
   stagedMessageTransition,
 };
 
-/** The command is a function of the seal, so a repeat gives the same one and a new attempt keeps the checkpoint. */
+/**
+ * The command is a function of the seal, so a repeat gives the same one and a new attempt keeps the checkpoint. The
+ * checkpoint ID covers the seal, so a commit with any other completion than the prepared one is another command.
+ */
 function commandFor({ record, completion }: Sealed, fence: TurnCommit["fence"]): TurnCommit {
   if (completion.turnOutcome === "waiting_for" || completion.turnOutcome === "approval_requested")
     refuse("invalid_request", "A turn that waits for an answer or an approval can't be committed yet");
   if (completion.stagedRequests.length)
     refuse("invalid_request", "A turn that posts messages or asks can't be committed yet");
-  const { logicalTurn, batchId, journalId } = record;
+  const { logicalTurn, batchId, journalId, digest: seal } = record;
   const { projectId, assignmentId, logicalTurnSeq } = logicalTurn;
   return {
     logicalTurn,
     fence,
     batchId,
-    checkpointId: `checkpoint-${digest({ projectId, assignmentId, logicalTurnSeq }).slice(7)}`,
+    checkpointId: `checkpoint-${digest({ projectId, assignmentId, logicalTurnSeq, seal }).slice(7)}`,
     consumedDeliveryIds: completion.consumedDeliveryIds,
     stagedRequestIds: [],
     evidenceIds: [],
@@ -53,24 +56,34 @@ export async function prepareCommit({ context, files }: ControlOptions, request:
   const sealed = await readSealed(files, logicalTurn, journalRef);
   if (sealed.record.digest !== journalDigest || sealed.record.batchId !== batchId)
     refuse("IDEMPOTENCY_CONFLICT", "The sealed journal differs from the reported one");
+  // Only the attempt that ran the turn, or the exact completion that this attempt adopted, may commit.
+  const { writer, sealed: adopted } = await db.readTurnSeal(context, { logicalTurn, fence });
+  if (!isDeepStrictEqual(sealed.record.fence, writer) || (adopted && adopted !== digest(json(sealed.completion))))
+    refuse("attempt_superseded", "The journal is not the one that this attempt holds");
   const command = commandFor(sealed, fence);
-  // Stored before the commit: a committed result without its summary could never ship. Alone it changes nothing.
-  // It isn't part of the commit activity, because a repeated commit no longer holds the turn.
-  const summary = await readSummary(files, sealed);
-  if (summary) await db.recordChangeSummary(context, { logicalTurn, fence }, summary);
   return command;
 }
 
 export async function commitTurn({ context, files }: ControlOptions, command: TurnCommit) {
+  // The answer comes first: after the commit the journal may be gone.
+  const stored = await db.readCommit(context, command);
+  if (stored) return stored;
   const { logicalTurn, fence, journalRef } = command;
   const sealed = await readSealed(files, logicalTurn, journalRef);
   if (!isDeepStrictEqual(commandFor(sealed, fence), command))
     refuse("IDEMPOTENCY_CONFLICT", "The checkpoint differs from the sealed journal");
   const { completion } = sealed;
+  // Stored with the commit: a turn that is given up must not leave its change behind.
+  const summary = await readSummary(files, sealed);
   return db.commitTurn(
     context,
     command,
-    { completion, labels: none, ...(completion.turnOutcome === "result" && { resultRef: journalRef }) },
+    {
+      completion,
+      labels: none,
+      ...(summary && { summary }),
+      ...(completion.turnOutcome === "result" && { resultRef: journalRef }),
+    },
     channelRules,
   );
 }

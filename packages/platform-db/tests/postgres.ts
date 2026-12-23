@@ -43,16 +43,21 @@ import {
   type ProjectContext,
   ProvisionError,
   readCapacityPools,
+  readIntake,
   readItem,
+  readItemIntake,
   readItemManifest,
   readiness,
   readLedger,
   readProjectSetup,
+  readReceipt,
   readRuntimeProfile,
   readSettingsLayer,
   readStageOutputs,
   readStageRuntime,
+  readWork,
   recordActivity,
+  recordAdmission,
   recordCapacityPool,
   recordCitation,
   recordItemManifest,
@@ -65,6 +70,7 @@ import {
   revokeRuntimeRelease,
   type SettingsLayerRevision,
   type SnapshotPlacement,
+  submitIntake,
 } from "../src/index.ts";
 import { type Expansion, migrationPlan } from "../src/migrate.ts";
 import { openDirectory, openSetupRepositories } from "../src/provision.ts";
@@ -942,6 +948,189 @@ async function repositories(t: TestContext) {
   t.after(() => owner.end());
   return { db, owner };
 }
+
+// A ticket with two items at work would be built twice and merged twice. An ended one must be startable again.
+test("a ticket has one item at work, and a new try after its end", async (t) => {
+  const { relayOnce } = await import("../src/index.ts");
+  const { db, owner } = await repositories(t);
+  const project = "40000000-0000-4000-8000-0000000000a1";
+  await owner.query("insert into public.projects values ($1,1,2,1)", [project]);
+  const who = actor("starter", "human");
+  await enrol(owner, who, [[project, "owner"]]);
+  await enrol(owner, actor("item-writer", "service"), [[project, "member"]]);
+  const client = {
+    kind: "client",
+    actor: { ...who, kind: "human" },
+    principalScopeId: "starter",
+    accountId: "starter",
+    clientId: "starter",
+    sessionId: "session",
+    verifiedOwnerChannel: false,
+    origin: "human",
+  } as const;
+  const scope = await db.resolveScope(client, project);
+  const service = await db.resolveScope(actor("item-writer", "service"), project);
+  assert.ok(scope.ok && service.ok);
+  const [ctx, control] = [scope.value, service.value];
+  const { projectId } = ctx;
+  await owner.query(`set app.project_id='${project}'`);
+
+  const builds: number[] = [];
+  const start = (commandId: string, sourceObjectId = "ticket-1", refusal?: string) =>
+    submitIntake(
+      ctx,
+      {
+        commandId,
+        operationName: "SubmitIntake",
+        target: sourceObjectId,
+        preconditions: {},
+        payload: { ticketRef: sourceObjectId },
+        originalSchemaId: "urn:factory:intake:SubmitIntake:1",
+        causation: observation.causation,
+        servingBuild: "test",
+      },
+      {
+        connectorInstanceId: "tracker",
+        sourceObjectId,
+        ticket: { identifier: sourceObjectId, objective: { text: "quoted text", labels: marked } },
+        workType: "task",
+      },
+      (tryNumber) => {
+        builds.push(tryNumber);
+        return refusal === undefined
+          ? { ok: true, value: { itemId: `item-${sourceObjectId}-${tryNumber}`, kind: "start" } }
+          : { ok: false, error: refusal };
+      },
+      (reason) => ({ code: "invalid_request", recovery: { variant: "ref", recoveryRef: reason } }),
+    );
+  const item = ({ disposition, resultingRef }: Awaited<ReturnType<typeof start>>) => [
+    disposition,
+    resultingRef?.kind,
+    resultingRef?.id,
+  ];
+  const intents = async () =>
+    (await owner.query("select target_ref as target,receipt_key,preconditions from public.outbox order by created_at"))
+      .rows;
+
+  const [one, two] = await Promise.all([start("One"), start("Two")]);
+  assert.deepEqual([item(one), item(two)].sort(), [
+    ["applied", "item", "item-ticket-1-1"],
+    ["applied", "running_item", "item-ticket-1-1"],
+  ]);
+  assert.deepEqual(await intents(), [
+    {
+      target: "item-ticket-1-1",
+      receipt_key: null,
+      preconditions: { start: { itemId: "item-ticket-1-1", kind: "start" } },
+    },
+  ]);
+  // The same command gives the same receipt and starts nothing.
+  assert.deepEqual(await start("One"), one);
+  assert.deepEqual(await readReceipt(ctx, { commandId: "One" }), one);
+  await assert.rejects(start("One", "ticket-2"), /IDEMPOTENCY_CONFLICT/);
+  assert.deepEqual(builds, [1]);
+  const second = item(one)[1] === "item" ? two : one;
+  const duplicate = await readIntake(control, second.resultingRef?.provenanceRef ?? "");
+  assert.deepEqual(
+    [duplicate?.record.disposition, duplicate?.record.rejectionRef, duplicate?.tryNumber],
+    ["dismissed", "duplicate_start", null],
+  );
+
+  // Another ticket waits for the end of this one, and its refusal names the open item.
+  const early = await start("Early", "ticket-2");
+  assert.deepEqual(early.decline?.recovery, { variant: "ref", recoveryRef: "open_item:item-ticket-1-1" });
+
+  // Only an end opens the ticket again.
+  const itemId = "item-ticket-1-1";
+  assert.ok(validateItemId(itemId));
+  type State = "received" | "running" | "delivered" | "closed" | "failed";
+  const move = (effectSeq: number, fromState: State, toState: State, item: string = itemId, more: object = {}) => {
+    assert.ok(validateItemId(item));
+    return recordItemTransition(
+      control,
+      {
+        projectId,
+        itemId: item,
+        workflowId: `wi/${item}`,
+        effectSeq,
+        fromState,
+        toState,
+        causation: observation.causation,
+        ...more,
+      },
+      {},
+      { ...observation, eventId: `${item}-${effectSeq}` },
+    );
+  };
+  await move(1, "received", "running");
+  assert.deepEqual(item(await start("Three")), ["applied", "running_item", itemId]);
+  await move(2, "running", "failed");
+  assert.deepEqual(item(await start("Four")), ["applied", "item", "item-ticket-1-2"]);
+
+  // An admission that was refused starts no work, and its first outcome stays.
+  const refused = await readItemIntake(control, "item-ticket-1-2");
+  assert.ok(refused);
+  assert.deepEqual(refused.ticket.objective, { text: "quoted text", labels: marked });
+  const { intakeId } = refused.record;
+  await recordAdmission(control, intakeId, { variant: "dismissed", reason: "source_update_failed" });
+  const late = await recordAdmission(control, intakeId, {
+    variant: "admitted",
+    repository: "repo",
+    baseRevision: "base",
+  });
+  assert.deepEqual([late.record.disposition, late.baseRevision], ["dismissed", null]);
+  assert.deepEqual(item(await start("Five")), ["applied", "item", "item-ticket-1-3"]);
+  const admitted = await readItemIntake(control, "item-ticket-1-3");
+  await recordAdmission(control, admitted?.record.intakeId ?? "", {
+    variant: "admitted",
+    repository: "repo",
+    baseRevision: "base",
+  });
+  assert.equal((await readItemIntake(control, "item-ticket-1-3"))?.baseRevision, "base");
+  assert.deepEqual(item(await start("Six")), ["applied", "running_item", "item-ticket-1-3"]);
+
+  // A delivered item is still observed.
+  await move(1, "received", "running", "item-ticket-1-3");
+  const stage = { stageId: "ship", traversalId: "ship-1" };
+  await move(2, "running", "running", "item-ticket-1-3", { enteredStage: stage });
+  const evidence = {
+    projectId,
+    itemId: "item-ticket-1-3",
+    ...stage,
+    assessmentRef: "passed",
+    acceptedRevisionRef: "accepted",
+    outputs: [],
+    checkpoints: [],
+  };
+  await move(3, "running", "delivered", "item-ticket-1-3", { stageEvidence: evidence });
+  assert.equal((await start("Still", "ticket-2")).disposition, "declined");
+  await move(4, "delivered", "closed", "item-ticket-1-3");
+  // Two tickets at the same moment: one gets in, and a repeat of the other still gets its first answer.
+  const pair = await Promise.all([start("Left", "ticket-4"), start("Right", "ticket-5")]);
+  assert.deepEqual(pair.map(({ disposition }) => disposition).sort(), ["applied", "declined"]);
+  const winner = pair.find(({ disposition }) => disposition === "applied")?.resultingRef?.id ?? "";
+  await move(1, "received", "failed", winner);
+  assert.deepEqual([await start("Left", "ticket-4"), await start("Right", "ticket-5")], pair);
+
+  // A start that the relay gave up never ran.
+  await start("Seven", "ticket-2");
+  await owner.query("update public.outbox set next_try=now()+interval '1 day' where target_ref<>'item-ticket-2-1'");
+  const target = {
+    check: async () => "absent" as const,
+    dispatch: async () => "target_rejected" as const,
+    publishWake: async () => {},
+  };
+  assert.equal((await relayOnce(control, target))?.state, "dead");
+  assert.equal((await readWork(control, "item-ticket-2-1"))?.intake?.undelivered, true);
+  assert.deepEqual(item(await start("Eight", "ticket-2")), ["applied", "item", "item-ticket-2-2"]);
+
+  await move(1, "received", "failed", "item-ticket-2-2");
+  // A start that can't be built is a stored refusal and leaves the ticket open.
+  const declined = await start("Nine", "ticket-3", "unsupported_work_type");
+  assert.deepEqual(declined.decline?.recovery, { variant: "ref", recoveryRef: "unsupported_work_type" });
+  assert.deepEqual(await start("Nine", "ticket-3"), declined);
+  assert.deepEqual(item(await start("Ten", "ticket-3")), ["applied", "item", "item-ticket-3-1"]);
+});
 
 // A lost response or competing writer must never publish a second intent or reuse another principal's receipt.
 test("command receipts and dispatch are atomic and scoped to the principal", async (t) => {
@@ -2060,10 +2249,12 @@ async function rebuild(ctx: ProjectContext) {
         stages.set(request.itemId, recorded);
       }
       const route = previous?.route ?? [];
-      if (delta.enter) {
-        const cut = route.findIndex((r) => r.stageId === delta.enter?.stageId);
+      const enter = delta.enter ?? request.enteredStage;
+      if (enter) {
+        const traversalSeq = (route.at(-1)?.traversalSeq ?? 0) + 1;
+        const cut = route.findIndex((r) => r.stageId === enter.stageId);
         if (cut !== -1) route.length = cut;
-        route.push(delta.enter);
+        route.push({ ...enter, traversalSeq });
       }
       const edges = previous?.edges ?? [];
       if (delta.edge) {
@@ -2085,6 +2276,8 @@ async function rebuild(ctx: ProjectContext) {
         factRef: eventId,
         edges,
         links,
+        endReason: request.reasonRef ?? previous?.endReason ?? null,
+        ciWaitUntil: request.ciWaitUntil ?? null,
       });
     }
   }
@@ -2289,6 +2482,25 @@ test("item facts rebuild the route, lineage and edge counts within each project"
       { outputId: "code", outputRef: proof, traversalId: "verify1", headRevision: "verified-head" },
       { outputId: "report", outputRef, traversalId: "build2", headRevision: null },
     ]);
+    // One writer in order needs no expected revision. The wait for CI ends with the next record, the reason stays.
+    const again = { stageId: "build", traversalId: "build3" };
+    const move = (effectSeq: number, change: Partial<TransitionRecordRequest>) =>
+      recordItemTransition(ctx, { ...rework, effectSeq, ...change }, {}, fact(`move-${effectSeq}`));
+    assert.equal((await move(8, { enteredStage: again })).revision, 8);
+    const ciWaitUntil = "2030-01-01T00:00:00.000Z";
+    await move(9, { ciWaitUntil });
+    const waiting = await readWork(ctx, itemId);
+    assert.deepEqual(waiting?.traversal, { ...again, traversalSeq: 4 });
+    assert.deepEqual([waiting.item?.ciWaitUntil, waiting.item?.endReason], [ciWaitUntil, null]);
+    const end = () => move(10, { toState: "failed", reasonRef: "ci_failed" });
+    assert.deepEqual(await end(), await end());
+    await move(11, { fromState: "failed", toState: "failed" });
+    const over = (await readWork(ctx, itemId))?.item;
+    assert.deepEqual(
+      [over?.status, over?.ciWaitUntil, over?.endReason, over?.revision],
+      ["failed", null, "ci_failed", 11],
+    );
+    await assert.rejects(move(12, {}), /STALE_ITEM/);
     const rebuilt = await rebuild(ctx);
     assert.equal(rebuilt.size, 3);
     for (const [id, { item, outputs }] of rebuilt) {
@@ -2722,7 +2934,7 @@ test("one owner session may spend a matching approval proof once before expiry",
   await open(scope);
   await assert.rejects(
     write(async ({ area }) => ({ result: await area.issue("bad", { ...subject, expectedDigest: digest("wrong") }) })),
-    /invalid_request: challenge subject/,
+    /digest_mismatch: challenge subject/,
   );
   await write(issue);
   const other = proofChannels("different-owner");
@@ -3973,15 +4185,45 @@ test("assemblies pin run identity, launch content and per-head change summaries"
     labels: clear,
   };
   const logicalTurn = await reserve("summary");
-  const turn = { logicalTurn, fence: base.fence };
-  await assert.rejects(session.recordChangeSummary(ctx, turn, { ...summary, baseRevision: "stale" }), /STALE_BASE/);
-  const hash = await session.recordChangeSummary(ctx, turn, summary);
-  assert.equal(await session.recordChangeSummary(ctx, turn, summary), hash);
-  await assert.rejects(
-    session.recordChangeSummary(ctx, turn, { ...summary, diffDigest: digest("changed") }),
-    /IDEMPOTENCY_CONFLICT/,
-  );
-  assert.deepEqual(await session.readChangeSummary(ctx, request.itemId, summary.headRevision), summary);
+  const { batch, command } = turnInput(logicalTurn, base.fence);
+  await session.bindBatch(ctx, { logicalTurn, fence: base.fence }, batch, channelRules, digest("objective"));
+  const commit = (change?: typeof summary, intents: { kind: "wake"; topic: string; eventId: string }[] = []) => {
+    const { completion: open } = completion(command);
+    const result = { ...open, turnOutcome: "result", wipCommit: summary.headRevision } as const;
+    const prepared = {
+      labels: clear,
+      completion: result,
+      resultRef: "result",
+      ...(change && { summary: change }),
+      intents,
+    };
+    return session.commitTurn(ctx, command, prepared, channelRules);
+  };
+  const saved = () => session.readChangeSummary(ctx, request.itemId, summary.headRevision);
+  await assert.rejects(commit(), /invalid_request/);
+  await assert.rejects(commit({ ...summary, headRevision: "c".repeat(40) }), /invalid_request/);
+  await assert.rejects(commit({ ...summary, baseRevision: "stale" }), /STALE_BASE/);
+  // This one fails only after the summary was written, and takes it back.
+  await assert.rejects(commit(summary, [{ kind: "wake", topic: "", eventId: "" }]), /Invalid|invalid/);
+  assert.equal(await saved(), undefined);
+  const head = async () =>
+    (await owner.query("select head_revision from public.runs where run_id=$1", [base.fence.runId])).rows[0]
+      ?.head_revision;
+  assert.equal(await head(), null);
+  // An item transition takes the label lock, then the item. A commit in the other order would deadlock with it.
+  await owner.query("begin");
+  await owner.query("select from public.label_heads for update");
+  const committing = commit(summary);
+  const blocked = "select from pg_locks where not granted and pg_backend_pid()=any(pg_blocking_pids(pid))";
+  while (!(await owner.query(blocked)).rows.length) await setTimeout(5);
+  await owner.query("select from public.items_projection where item_id=$1 for update nowait", [request.itemId]);
+  await owner.query("commit");
+  const stored = await committing;
+  assert.deepEqual(await commit(summary), stored);
+  await assert.rejects(commit({ ...summary, diffDigest: digest("changed") }), /IDEMPOTENCY_CONFLICT/);
+  assert.deepEqual(await saved(), summary);
+  // The stage check finds the work of a run by this link.
+  assert.equal(await head(), summary.headRevision);
   const foreign = (await repositories(t)).db;
   const other = await foreign.resolveScope(worker, p2);
   assert.ok(other.ok);
@@ -4245,7 +4487,8 @@ test("a sealed checkpoint survives attempt replacement without a second launch",
   const turn = await reserve("original");
   const { command, batch } = turnInput(turn, base.fence);
   await session.bindBatch(ctx, commandForBatch(command), batch, channelRules, digest("objective"));
-  const { completion: result } = completion(command);
+  const { completion: open } = completion(command);
+  const result = { ...open, turnOutcome: "result", wipCommit: "c".repeat(40) } as const;
   const second = await bump("recovered");
   const journal = {
     variant: "found",
@@ -4298,18 +4541,17 @@ test("a sealed checkpoint survives attempt replacement without a second launch",
     commitCount: 1,
     labels: clear,
   };
-  await session.recordChangeSummary(ctx, { logicalTurn: turn, fence }, summary);
-  assert.deepEqual(await session.readChangeSummary(ctx, request.itemId, summary.headRevision), summary);
   const adopted = { ...command, fence };
+  const prepared = { labels: clear, completion: result, resultRef: "result", summary };
   await assert.rejects(
-    session.commitTurn(ctx, adopted, { labels: clear, completion: { ...result, usageRef: "changed" } }, channelRules),
+    session.commitTurn(ctx, adopted, { ...prepared, completion: { ...result, usageRef: "changed" } }, channelRules),
     /attempt_superseded/,
   );
   await assert.rejects(
     session.commitTurn(
       ctx,
       adopted,
-      { labels: clear, completion: { ...result, journalDigest: digest("wrong") } },
+      { ...prepared, completion: { ...result, journalDigest: digest("wrong") } },
       channelRules,
     ),
     /attempt_superseded/,
@@ -4318,7 +4560,8 @@ test("a sealed checkpoint survives attempt replacement without a second launch",
   await owner.query("select public.raise_labels($1)", [
     JSON.stringify({ kind: "run", id: fence.runId, labels: marked, source: "source" }),
   ]);
-  const stored = await session.commitTurn(ctx, adopted, { labels: clear, completion: result }, channelRules);
+  const stored = await session.commitTurn(ctx, adopted, prepared, channelRules);
+  assert.deepEqual(await session.readChangeSummary(ctx, request.itemId, summary.headRevision), summary);
   assert.deepEqual(stored.committedFence, fence);
   assert.deepEqual(stored.labels, marked);
 });

@@ -7,8 +7,14 @@ export function readiness(role: Service) {
 
 export type { ProjectContext } from "./bindings.ts";
 export { type RefusalCode, StorageError, StorageRefusal, TransactionError } from "./errors.ts";
-export { listPositions, openRepositories, readLedger, recordActivity } from "./repositories/activity.ts";
-export { readReleaseReceipt, recordApproval } from "./repositories/approvals.ts";
+export { isOwner, listPositions, openRepositories, readLedger, recordActivity } from "./repositories/activity.ts";
+export {
+  listApprovals,
+  listOpenApprovals,
+  readApprovalChallenge,
+  readReleaseReceipt,
+  recordApproval,
+} from "./repositories/approvals.ts";
 export {
   bindRunToken,
   checkRunTokenBinding,
@@ -16,7 +22,6 @@ export {
   readLaunchBinding,
   readLaunchContent,
   recordAssembly,
-  recordChangeSummary,
   recordTranscript,
 } from "./repositories/assemblies.ts";
 export {
@@ -27,11 +32,23 @@ export {
   recordCapacityPool,
   releaseCapacitySlot,
 } from "./repositories/capacity.ts";
-export { bindBatch, commitTurn, readBinding, stageMessage } from "./repositories/channel.ts";
+export { bindBatch, commitTurn, readBinding, readCommit, stageMessage } from "./repositories/channel.ts";
 export { listCitations, recordCitation } from "./repositories/citations.ts";
 export { effectTransaction } from "./repositories/effects.ts";
 export type { Artifact, LedgerEntry } from "./repositories/evidence.ts";
-export { readItem, readStageOutputs, recordItemTransition } from "./repositories/items.ts";
+export {
+  type AdmissionOutcome,
+  DUPLICATE_START,
+  type Intake,
+  type IntakeTicket,
+  OPEN_ITEM,
+  readIntake,
+  readItemIntake,
+  recordAdmission,
+  START_NOT_DELIVERED,
+  submitIntake,
+} from "./repositories/intakes.ts";
+export { readItem, readStageOutputs, readWork, recordItemTransition } from "./repositories/items.ts";
 export { readMailbox, redirectDelivery, scanMailbox } from "./repositories/mailbox.ts";
 export type { Intent } from "./repositories/outbox.ts";
 export {
@@ -49,7 +66,13 @@ export {
   type StoredSetup,
 } from "./repositories/projects.ts";
 export { type Reads, readApproval, readEffect, readTogether } from "./repositories/reads.ts";
-export { acceptCommand } from "./repositories/receipts.ts";
+export {
+  acceptCommand,
+  type CommandRequest,
+  declineCommand,
+  readReceipt,
+  replayCommand,
+} from "./repositories/receipts.ts";
 export { listRelayProblems, pollRelay, type RelayAnswer, type RelayTargets, relayOnce } from "./repositories/relay.ts";
 export {
   type RuntimeProfile,
@@ -79,8 +102,13 @@ export {
 export {
   abandonTurn,
   fenceAttempt,
+  readCommittedTurn,
+  readReservation,
   readRunState,
+  readRunTransition,
   readTurn,
+  readTurnOrigin,
+  readTurnSeal,
   recordRunTransition,
   reserveTurn,
 } from "./repositories/runs.ts";

@@ -2,6 +2,7 @@ import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 import { parseArgs } from "node:util";
 import { InputCancelled, NoTerminal } from "./input-errors.ts";
+import { reasonText } from "./reason-text.ts";
 import { refusalMessage } from "./refusal-message.ts";
 
 export { commandVerb, createCommands, environmentBinding } from "./commands.ts";
@@ -24,8 +25,16 @@ export type Outcome =
       readonly commandId: string;
       readonly project: string;
       readonly result: { readonly kind: string; readonly id: string };
+      /** Said instead of naming the result, when the command came to something else than asked. */
+      readonly note?: string;
     }
-  | { readonly status: "declined"; readonly code: string; readonly commandId: string }
+  | {
+      readonly status: "declined";
+      readonly code: string;
+      readonly commandId: string;
+      /** The exact reason, as a code. */
+      readonly reason?: string | undefined;
+    }
   | {
       readonly status: "refused";
       readonly code: string;
@@ -71,10 +80,13 @@ const PROJECT_ID = /^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$/;
 const CREDENTIAL =
   /token|bearer|secret|password|passwd|passphrase|pwd|credential|(api|access|private|auth)[-_]?key|^(key|code|otp)$/i;
 
-/** Shows every control and bidirectional code instead of sending it; a block of text keeps its newlines and tabs. */
+/** Shows every control and invisible format code instead of sending it; a block of text keeps its newlines and tabs. */
 function escaped(text: string, block: boolean): string {
-  return text.replace(/\p{Cc}|\p{Bidi_Control}|[\u2028\u2029]/gu, (code) =>
-    block && (code === "\n" || code === "\t") ? code : `\\u${code.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  return text.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, (code) =>
+    block && (code === "\n" || code === "\t")
+      ? code
+      : // Each half of a pair on its own, which is also how JSON writes it.
+        code.replace(/./gs, (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`),
   );
 }
 
@@ -216,12 +228,13 @@ export function createRegistry(): { add(verb: Verb): void; run(argv: readonly st
               commandId,
               project,
               result: { kind, id },
+              note,
             } = outcome;
             writeLine(
               io.out,
               json
                 ? JSON.stringify({ status, commandId, project, result: { kind, id } })
-                : `Applied: ${commandId} (${project}). Result: ${kind} ${id}.`,
+                : `Applied: ${commandId} (${project}). ${note ?? `Result: ${kind} ${id}.`}`,
             );
             break;
           }
@@ -244,12 +257,13 @@ export function createRegistry(): { add(verb: Verb): void; run(argv: readonly st
           case "declined": {
             const { status, code, commandId } = outcome;
             const projects = status === "refused" ? outcome.projects : undefined;
-            const message = refusalMessage(code);
+            const reason = status === "declined" ? outcome.reason : undefined;
+            const message = reason === undefined ? refusalMessage(code) : reasonText(reason);
             const details = [commandId && `Command ${commandId}.`, projects && `Projects: ${projects.join(", ")}.`];
             writeLine(
               io.err,
               json
-                ? JSON.stringify({ status, commandId, code, message, projects })
+                ? JSON.stringify({ status, commandId, code, reason, message, projects })
                 : [`factory: ${status}: ${code}. ${message}`, ...details].filter(Boolean).join(" "),
             );
             break;

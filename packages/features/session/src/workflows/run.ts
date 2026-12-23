@@ -32,6 +32,9 @@ interface Continued {
 }
 type Cause = Pick<wire.RunTransitionRequest, "commandKey" | "causeRef" | "causation">;
 
+/** How long a recovery waits for the rest of a journal before the run ends. */
+const INGESTION_WAIT_MS = 5 * 60_000;
+
 export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Promise<wire.RunOutcome> {
   requireValid(
     start?.stageRuntime &&
@@ -115,6 +118,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   let turn: Turn | undefined;
   let commits = 0,
     recoveries = 0;
+  /** A turn was given up after it may have reached the agent, and nothing was committed since. */
+  let unfinished = false;
   let resultRef: string | undefined;
   let approvalPending = false;
   let successorRunId: wire.RunId | undefined;
@@ -224,6 +229,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       );
       await boundaryIO.close(logicalTurn);
     }
+    // The agent may have changed files, so the next turn is told.
+    if (!committed && event !== "nothing_presented") unfinished = true;
     turn = undefined;
     return committed;
   }
@@ -274,7 +281,10 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         case "interrupt_turn": {
           if (!turn) break;
           if (turn.state.tag === "attempt_superseded_exit") {
-            await abandon("stop_or_cancel");
+            const committed = await abandon("stop_or_cancel");
+            // Nobody stored the finished turn, and it can't be stored any more. Going on would do its work again.
+            if (!committed && effect.interrupt.kind !== "cancel" && patched("finished-turn-first"))
+              throw ApplicationFailure.nonRetryable("A finished turn was not committed", "attempt_superseded");
             break;
           }
           const i = effect.interrupt;
@@ -489,6 +499,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     });
   }
 
+  /** The turn is finished work. A waiting command comes after its commit, or a later turn would do it again. */
   async function commit(result: Completion) {
     requireValid(turn?.batchId && fenceState?.tag === "live");
     const { fence } = fenceState;
@@ -498,7 +509,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     let prepared: wire.TurnCommit;
     try {
       prepared = await io.prepareCommit({ logicalTurn, fence, batchId: turn.batchId, journalRef, journalDigest });
-      if (interrupted()) return;
+      if (interrupted() && !patched("finished-turn-first")) return;
       stored = await io.commitTurn(prepared);
     } catch (error) {
       const cause = failure(error);
@@ -523,6 +534,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     await move({ type: "turn_committed", outcome }, { causeRef: stored.checkpointId });
     await read({ logicalTurn, checkpointId: stored.checkpointId }, outcome);
     turn = undefined;
+    unfinished = false;
   }
 
   async function limit(result: Extract<wire.TurnExecutionResult, { variant: "limit_hit" }>) {
@@ -536,6 +548,22 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       skipped: [],
       ...(result.resetsAt ? { resetsAt: result.resetsAt } : {}),
     };
+    if (patched("finished-turn-first")) {
+      // No turn continues in an old session, so after the wait it starts again under a new number, like any lost turn.
+      const { turn: logicalTurn } = turn.state;
+      const { collection } = pending;
+      await release("limit");
+      const committed = await abandon("fresh_rehydration");
+      if (committed) return settled(committed);
+      if (!collection) pending.mailbox = true;
+      if (state.tag === "recovering")
+        await move({ type: "attempt_started", turn: logicalTurn, providerEligible: true });
+      await move({ type: "turn_abandoned", waitingFor: false });
+      session.native = false;
+      requireValid(fenceState);
+      if (runs.isCurrent(session.fence, fenceState.fence)) await attempt();
+      return move({ type: "binding_exhausted" });
+    }
     turn.step({ type: "policy_wait_reset" });
     const handoff = turn.state;
     requireValid(handoff.tag === "suspended_handoff");
@@ -554,7 +582,9 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
 
   async function recover() {
     requireValid(session && turn && settings);
-    if (++recoveries > settings.values["run.max_recoveries"]) return exhausted();
+    const finishFirst = patched("finished-turn-first");
+    const spent = ++recoveries > settings.values["run.max_recoveries"];
+    if (spent && !finishFirst) return exhausted();
     const previous = turn;
     const { turn: logicalTurn, fence: priorFence } = turn.state;
     const { hostId } = session;
@@ -571,15 +601,21 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         if (!(failure(error) instanceof TimeoutFailure)) throw error;
         return { variant: "host_unreachable" } as const;
       });
-    if (interrupted()) return;
+    const finished = journal.variant === "found" && journal.phase === "completed";
+    if (interrupted() && !(finished && finishFirst)) return;
+    // A finished turn needs no recovery, only its commit.
+    if (spent && !finished) return exhausted();
     if (journal.variant === "found") {
       requireValid(runs.isCurrent(priorFence, journal.fence) && journal.batchId === turn.batchId);
+      const until = Date.now() + INGESTION_WAIT_MS;
       while (true) {
         const ingestion = await io.ingestJournal(base);
         requireValid(ingestion.projectId === projectId && (ingestion.runId === undefined || ingestion.runId === runId));
-        if (interrupted()) return;
+        if (interrupted() && !(finished && finishFirst)) return;
         if (ingestion.entries.some((e) => e.variant !== "committed")) return exhausted();
         if (ingestion.status === "complete") break;
+        // Nothing says when the journal will be complete, so a command ends the wait, and so does the limit.
+        if (finishFirst && Date.now() >= until) return exhausted();
         if (await condition(interrupted, "5s")) return;
       }
       if (journal.result?.quotaObservation) await io.observe(journal.result.quotaObservation);
@@ -589,7 +625,9 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         return limit(journal.result);
       }
     }
+    // A lost turn never continues in its old session. It starts again under a new number.
     session.native =
+      !finishFirst &&
       session.native &&
       settings.values["pack.runs.resume_policy"] === "resume_same_session" &&
       (journal.variant === "missing" || (journal.variant === "found" && !!journal.resumeRef));
@@ -620,7 +658,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     }
     const sealed = continuation === "adopt_completed_journal";
     const replacement = sealed && patched("commit-sealed-before-provision") ? current : await setup({ current });
-    if (!replacement || interrupted()) return;
+    if (!replacement || (interrupted() && !(sealed && finishFirst))) return;
     if (continuation === "fresh_rehydration" && (collection || pending.due.length)) {
       if (!collection) pending.mailbox = true;
       await move({ type: "attempt_started", turn: logicalTurn, providerEligible: true });
@@ -644,7 +682,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     }
     turn.adopted = continuation === "adopt_native_resume";
     await move({ type: "attempt_started", turn: reserved, providerEligible: true });
-    if (sealed && !interrupted()) {
+    if (sealed && (finishFirst || !interrupted())) {
       requireValid(journal.variant === "found" && journal.result?.variant === "completed");
       await commit(journal.result);
     }
@@ -659,7 +697,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       (!offered ||
         Date.parse(offered.collectUntil) <= Date.now() ||
         pending.gates.some((g) => g.triggerId === pending.collection && g.variant !== "offer"));
-    const invocation = await turn.present(io, () => interrupted() || withdrawn());
+    const invocation = await turn.present(io, () => interrupted() || withdrawn(), unfinished);
     if (interrupted()) return;
     if (!invocation) {
       turn.step({ type: "inbox_empty", objectiveWaiting: pending.asks.length > 0 });
@@ -705,7 +743,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     } finally {
       execution = undefined;
     }
-    if (interrupted()) return;
+    if (interrupted() && !(result.variant === "completed" && patched("finished-turn-first"))) return;
     turn.step({ type: "adapter_turn_started" });
     if (result.quotaObservation) await io.observe(result.quotaObservation);
     if (result.variant === "limit_hit") {
@@ -912,6 +950,11 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     } catch (error) {
       // A failed call does not prove the reservation is uncommitted. Leave it for reconciliation.
       if (error instanceof ActivityFailure || error instanceof ApplicationFailure) {
+        // The fence takes the run's token with it. The first error stays the reason, whatever happens here.
+        if (fenceState?.tag === "live" && patched("finished-turn-first"))
+          await bump({ type: "fence_stop" }).catch((cause: unknown) =>
+            log.warn("The run's token was not ended", { runId, cause: String(cause) }),
+          );
         await release("interrupted");
         await teardown(true);
       }

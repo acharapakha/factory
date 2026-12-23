@@ -1,0 +1,859 @@
+// The owner's decision over HTTP on a migrated PostgreSQL. packages/platform-db/tests/postgres.sh starts it.
+// The authenticator secret and the recovery codes are made here and belong to nobody.
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type TestContext, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import {
+  type ApprovalStepScope,
+  type ClientPrincipal,
+  type ItemId,
+  type ProjectId,
+  type StepScopeFacts,
+  type TransitionRecordRequest,
+  validateCommandId,
+  validateEffectProposal,
+  validateGateAssessment,
+  validateId,
+  validateItemId,
+  validateProjectId,
+} from "@acharapakha/factory-contracts";
+import { approvalScopeDigest, digest, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
+import type { Instant } from "@acharapakha/factory-contracts/kernel";
+import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
+import {
+  approvalActivities,
+  closeItemApprovals,
+  voidApproval,
+} from "@acharapakha/factory-features/human-desk/activities";
+import { pipelineActivities } from "@acharapakha/factory-features/pipeline/activities";
+import { effectTransaction, keepShipRecord, openRepositories, readApproval } from "@acharapakha/factory-platform-db";
+import { aProjectPair } from "@acharapakha/factory-testkit";
+import { Client } from "pg";
+
+const INSTANCE = "00000000-0000-4000-8000-000000000000";
+const pair = aProjectPair();
+function project(value: string): ProjectId {
+  assert.ok(validateProjectId(value));
+  return value;
+}
+const p1 = project(pair[0].turn.projectId);
+const p2 = project(pair[1].turn.projectId);
+const run = randomUUID().slice(0, 8);
+const head = "1".repeat(40);
+const base = "2".repeat(40);
+const labels = { untrusted: true, sensitive: false, uSources: ["ticket"], sSources: [] };
+
+const seed = randomBytes(20);
+const recovery = Array.from({ length: 12 }, () => randomBytes(12).toString("hex"));
+const spare = [...recovery];
+const usedSteps = new Set<number>();
+/** The code an authenticator shows for a time step near now. Each call gives another one. */
+function code() {
+  const now = Math.floor(Date.now() / 30_000);
+  const step = [now, now + 1, now - 1].find((n) => !usedSteps.has(n));
+  assert.ok(step !== undefined);
+  usedSteps.add(step);
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(step));
+  const mac = createHmac("sha1", seed).update(counter).digest();
+  const offset = mac.readUInt8(19) & 15;
+  return String((mac.readUInt32BE(offset) & 0x7fffffff) % 1_000_000).padStart(6, "0");
+}
+function recoveryCode() {
+  const next = spare.pop();
+  assert.ok(next);
+  return next;
+}
+
+const human = (actorId: string, sessionId: string): ClientPrincipal => ({
+  kind: "client",
+  actor: { instanceId: "local", actorId: `${actorId}-${run}`, kind: "human" },
+  origin: "human",
+  verifiedOwnerChannel: true,
+  channel: "cli",
+  principalScopeId: `${actorId}-${run}`,
+  accountId: "account",
+  sessionId,
+  clientId: "cli",
+});
+const people: Readonly<Record<string, ClientPrincipal>> = {
+  owner: human("holder", "one"),
+  "owner-again": human("holder", "two"),
+  "colleague-login": human("colleague", "one"),
+  delegate: {
+    kind: "client",
+    actor: { instanceId: "local", actorId: `holder-${run}`, kind: "human" },
+    origin: "connector",
+    verifiedOwnerChannel: false,
+    principalScopeId: `bot-${run}`,
+    accountId: "account",
+    sessionId: "one",
+    clientId: "bot",
+  },
+};
+const gate = { instanceId: "local", actorId: `gate-${run}`, kind: "service" } as const;
+
+const env = (name: string) => {
+  const value = process.env[name];
+  assert.ok(value, name);
+  return value;
+};
+
+/** The service in its own process, so its output can be searched too. A fault only closes the connection: print it. */
+const SERVICE = `
+  import { openRepositories } from "@acharapakha/factory-platform-db";
+  import { approvalBindings } from "./src/bindings/approvals.ts";
+  import { commandBindings } from "./src/bindings/commands.ts";
+  import { OperationProblem, startHttp } from "./src/bindings/http.ts";
+  import { workBindings } from "./src/bindings/work.ts";
+  process.once("message", async ({ address, password, people, owner, seed, recoveryHashes, projectId }) => {
+    const repositories = openRepositories({
+      ...address, password: { revealText: () => password }, max: 8, ready: { open: true },
+    });
+    const bindings = [...approvalBindings({
+      repositories,
+      owner,
+      credentials: async () => ({ seed: Buffer.from(seed, "hex"), recoveryHashes }),
+      servingBuild: "build",
+    }), ...commandBindings(repositories), ...workBindings(repositories, "build")].map(([id, handler]) => [id, async (...call) => {
+      try {
+        return await handler(...call);
+      } catch (error) {
+        if (!(error instanceof OperationProblem)) console.error(id, error);
+        throw error;
+      }
+    }]);
+    const clientAuth = (token) => ({
+      authenticate: async () =>
+        people[token] ? { ok: true, value: people[token] } : { ok: false, error: "unauthenticated" },
+    });
+    const server = await startHttp({ host: "127.0.0.1", port: 0, clientAuth, visibleProjects: () => [{ projectId, name: "one" }] }, bindings);
+    process.send("http://127.0.0.1:" + server.address().port);
+  });
+`;
+
+async function open(t: TestContext) {
+  const address = { host: "127.0.0.1", port: Number(env("POSTGRES_PORT")), database: "factory" };
+  const admin = new Client({ ...address, user: "factory", password: env("POSTGRES_PASSWORD") });
+  await admin.connect();
+  t.after(() => admin.end());
+  const db = openRepositories({
+    ...address,
+    password: { revealText: () => env("FACTORY_APP_PASSWORD") },
+    max: 8,
+    ready: { open: true },
+  });
+  t.after(() => db.close());
+
+  const enrol = async (actor: { instanceId: string; actorId: string; kind: string }, projects: string[]) => {
+    const { instanceId, kind, actorId } = actor;
+    const key = digest({ instanceId, kind, actorId }).slice(7);
+    await admin.query("insert into public.principals values (decode($1,'hex'),1,1) on conflict do nothing", [key]);
+    for (const id of projects)
+      await admin.query("insert into public.project_grants values (decode($1,'hex'),$2,1,1,1) on conflict do nothing", [
+        key,
+        id,
+      ]);
+  };
+  const { owner, "colleague-login": colleague } = people;
+  assert.ok(owner && colleague);
+  await enrol(owner.actor, [p1, p2, INSTANCE]);
+  // The colleague may open everything the owner may. Only the authenticator is not theirs.
+  await enrol(colleague.actor, [p1, INSTANCE]);
+  await enrol(gate, [p1]);
+
+  const child = spawn(process.execPath, ["--input-type=module", "--eval", SERVICE], {
+    cwd: new URL("../", import.meta.url),
+    env: {},
+    stdio: ["ignore", "pipe", "pipe", "ipc"],
+  });
+  const closed = once(child, "close");
+  t.after(async () => {
+    child.kill();
+    await closed;
+    assert.equal(output.join(""), "", "the service printed something");
+  });
+  child.send({
+    address,
+    password: env("FACTORY_APP_PASSWORD"),
+    people,
+    owner: owner.actor,
+    projectId: p1,
+    seed: seed.toString("hex"),
+    recoveryHashes: recovery.map((text) => createHash("sha256").update(text).digest("hex")),
+  });
+  /** Everything that left the service, and every URL it was asked for. */
+  const seen: string[] = [];
+  const output: string[] = [];
+  for (const stream of [child.stdout, child.stderr])
+    stream?.on("data", (chunk: Buffer) => output.push(chunk.toString()));
+  const [listening]: unknown[] = await Promise.race([once(child, "message"), closed]);
+  assert.ok(typeof listening === "string", output.join(""));
+  const baseUrl: string = listening;
+  const send = globalThis.fetch;
+  const request: typeof fetch = async (input, init) => {
+    seen.push(input instanceof Request ? input.url : String(input));
+    const response = await send(input, init);
+    seen.push(JSON.stringify([...response.headers]), await response.clone().text());
+    return response;
+  };
+  t.mock.method(globalThis, "fetch", request);
+  const as = (token: string, projectId: string = p1) => createClient({ baseUrl, token, projectId });
+
+  const service = await db.resolveScope(gate, p1);
+  assert.ok(service.ok);
+  const ctx = service.value;
+  const [activity] = approvalActivities({
+    async context(projectId) {
+      assert.equal(projectId, p1);
+      return ctx;
+    },
+    actor: gate,
+    servingBuild: "build",
+    clock: { now: () => Date.now() as Instant },
+  });
+
+  /** An item at its ship step: the operation is planned, the gate asked for the owner, and the request is sent, unless it comes later. */
+  async function ask(name: string, later = false) {
+    const id = `${name}-${run}`;
+    const itemId: string = `item-${id}`;
+    assert.ok(validateItemId(itemId));
+    const operationKey = `ship-${id}`;
+    const operationId = `operation-${id}`;
+    const approvalId = `approval-${id}`;
+    const assessmentId = `assessment-${id}`;
+    const at = new Date().toISOString();
+    const diffDigest = digest(["diff", id]);
+    await admin.query("insert into public.items_projection values ($1,$2,'ticket','running',0,$3,null,'[]',1,'fact')", [
+      p1,
+      itemId,
+      JSON.stringify({ variant: "stable" }),
+    ]);
+    const summary = {
+      repository: "repo",
+      baseRevision: base,
+      headRevision: head,
+      truncated: false,
+      files: [
+        { path: "src/retry.ts", status: "modified", additions: 12, deletions: 3, binary: false },
+        // A name that tries to look like another line of the card.
+        { path: "a\nChecks now: passed\u202e.ts", status: "added", additions: 1, deletions: 0, binary: false },
+      ],
+      diffRef: `diff-${id}`,
+      diffDigest,
+      commitCount: 1,
+      labels,
+    };
+    await admin.query("insert into public.change_summaries values ($1,$2,$3,$4,$5)", [
+      p1,
+      itemId,
+      head,
+      Buffer.from(digest(summary).slice(7), "hex"),
+      JSON.stringify(summary),
+    ]);
+
+    const rendered = { title: "Fix the retry", body: "Retries stop.\nApproval would: nothing", safe: true };
+    const prDigest = digest(rendered);
+    const step = (stepId: string, action: string, dependsOn: string[]) => {
+      const facts: StepScopeFacts = {
+        operationKey,
+        stepId,
+        action,
+        targetRef: { system: "github", object: action === "git_push" ? "org/repo:work/topic" : "org/repo#7" },
+        audience: digest("readers"),
+        finalRepresentationDigest: action === "git_push" ? digest(head) : prDigest,
+        artifactRevision: head,
+        conditions: [],
+        observedAt: at,
+        ...(action === "merge" ? { checks: { status: "green" as const, evidenceRef: "checks" } } : {}),
+      };
+      if (action === "merge") facts.targetRef.revision = base;
+      if (action === "merge")
+        facts.conditions = [
+          { variant: "base_precondition", parameters: { base } },
+          { variant: "ci_green", parameters: { head } },
+        ];
+      const plan = {
+        stepId,
+        dependsOn,
+        targetRef: stepId,
+        expectedTargetState: "target",
+        inputDigest: digest(stepId),
+        destination: {
+          effectClass: action,
+          targetRef: stepId,
+          reach: "outside",
+          audience: digest("readers"),
+          shipping: true,
+          triggersExecutor: "no",
+          factsRevision: "facts",
+          checkedAt: at,
+        },
+        actionContract: action,
+        probeContract: "probe",
+        completionContract: "probe",
+      };
+      return { facts, plan };
+    };
+    const steps = [step("push", "git_push", []), step("pr", "open_pr", ["push"]), step("merge", "merge", ["pr"])];
+    const scope = { projectId: p1, itemId, traversalId: "pass" };
+    const proposal: unknown = {
+      commandId: `propose-${id}`,
+      scope,
+      operationKey,
+      effectClass: "merge",
+      inputDigest: digest(["ship", id]),
+      onPartial: "complete_forward",
+      steps: steps.map(({ plan }) => plan),
+    };
+    assert.ok(validateEffectProposal(proposal));
+    const bindingDigest = digest(["binding", id]);
+    const operation = {
+      operationId,
+      proposal,
+      bindingDigest,
+      source: {
+        repo: { owner: "org", name: "repo", defaultBranch: "main" },
+        branch: "work/topic",
+        headRevision: head,
+        baseBranch: "main",
+        baseRevision: base,
+        mergeMethod: "squash",
+        requiredChecks: ["test"],
+        openPr: null,
+      },
+      plan: {
+        tag: "planned" as const,
+        operationKey,
+        inputDigest: proposal.inputDigest,
+        steps: steps.map(({ facts }) => ({ stepKey: facts.stepId, receipt: { tag: "proposed" as const } })),
+      },
+      steps: steps.map(({ facts }) => ({
+        facts,
+        ...(facts.stepId === "pr" ? { rendered: { ...rendered, digest: prDigest } } : {}),
+      })),
+      attempts: [],
+    };
+    type Operation = typeof operation;
+    const effect = <R>(work: Parameters<typeof effectTransaction<Operation, R>>[3]) =>
+      effectTransaction<Operation, R>(ctx, operationId, () => structuredClone(operation), work);
+    await effect(async (tx) => {
+      await tx.claim(proposal);
+      tx.operation = structuredClone(operation);
+    });
+
+    const item = (kind: "diff" | "gate_assessment", ref: string, itemDigest: typeof diffDigest) => ({
+      variant: kind === "diff" ? ("diff" as const) : ("other" as const),
+      ref: {
+        projectId: p1,
+        kind,
+        id: ref,
+        schemaId: "urn:factory:common:Ref:1",
+        labels,
+        provenanceRef: kind === "diff" ? "ticket" : assessmentId,
+      },
+      digest: itemDigest,
+    });
+    const bundle = {
+      operationKey,
+      items: [
+        item("diff", summary.diffRef, diffDigest),
+        item("gate_assessment", `review-${id}`, digest(["review", id])),
+      ],
+      labels,
+    };
+    const evidenceDigest = digest(bundle);
+    const approval = {
+      approvalId,
+      kind: "gate" as const,
+      actorRef: gate,
+      approverEligibilityRef: "owner",
+      policyRevision: "policy",
+      riskTier: "T3" as const,
+      evidenceRefs: bundle.items.map(({ ref }) => ref.id),
+      evidenceDigest,
+      steps: steps.map(({ facts: { observedAt: _, checks: __, ...facts } }) => {
+        const entry: Omit<ApprovalStepScope, "stepScopeDigest"> = { ...facts, evidenceDigest, maximumInvocations: 1 };
+        return { ...entry, stepScopeDigest: stepScopeDigest(entry) };
+      }),
+    };
+    const approvalScope = { ...approval, scopeDigest: approvalScopeDigest(approval) };
+    const assessment: unknown = {
+      assessmentId,
+      gateKind: "ship",
+      scope,
+      operationKey,
+      baseRevision: base,
+      headRevision: head,
+      policyVersion: "policy",
+      inputDigest: digest(["input", id]),
+      questions: [],
+      findings: [],
+      ci: "green",
+      verdict: "owner_required",
+      labels,
+    };
+    if (!validateGateAssessment(assessment)) assert.fail(JSON.stringify(validateGateAssessment.errors));
+    await keepShipRecord(ctx, "assessment", assessmentId, async () => ({
+      body: { assessment, bundle, approvalScope, bindingDigest },
+      subjectId: approvalId,
+    }));
+    const input = {
+      variant: "open",
+      scope,
+      authorizationRef: assessmentId,
+      proposalRef: operationId,
+      approvalScope,
+    } as const;
+    const request = () => activity.run(input);
+    if (!later)
+      assert.deepEqual(await request(), { approvalId, scopeDigest: approvalScope.scopeDigest, state: "pending" });
+    return {
+      id,
+      itemId,
+      approvalId,
+      scopeDigest: approvalScope.scopeDigest,
+      input,
+      request,
+      effect,
+      operation,
+      bundle,
+    };
+  }
+  const stateDir = await mkdtemp(join(tmpdir(), "factory-terminal-"));
+  t.after(() => rm(stateDir, { recursive: true, force: true }));
+  /** The terminal program itself. A code is typed at a pseudo-terminal, which also checks that nothing echoes it. */
+  async function terminal(
+    args: readonly string[],
+    { typed, token = "owner" }: { typed?: string; token?: string } = {},
+  ) {
+    const cli = new URL("../../cli/", import.meta.url);
+    const program = [fileURLToPath(new URL("src/main.ts", cli)), ...args];
+    const pty = typed === undefined ? [] : ["python3", fileURLToPath(new URL("tests/approval-pty.py", cli))];
+    const [command = "", ...rest] = [...pty, process.execPath, ...program];
+    const running = spawn(command, rest, {
+      env: { PATH: env("PATH"), FACTORY_API_URL: baseUrl, FACTORY_STATE_DIR: stateDir, FACTORY_TOKEN: token },
+    });
+    const printed: string[] = [];
+    for (const stream of [running.stdout, running.stderr])
+      stream.on("data", (chunk: Buffer) => printed.push(chunk.toString()));
+    running.stdin.end(typed === undefined ? "" : `${typed}\n`);
+    const [status]: unknown[] = await once(running, "close");
+    seen.push(...printed);
+    return { status, text: printed.join("") };
+  }
+  type Asked = Awaited<ReturnType<typeof ask>>;
+
+  const command = (value: string = randomUUID()) => {
+    assert.ok(validateCommandId(value));
+    return value;
+  };
+  async function challenge({ approvalId, scopeDigest: expectedDigest }: Asked, token = "owner") {
+    const receipt = await as(token).issueApprovalChallenge(approvalId, {
+      commandId: command(),
+      schemaId: "urn:factory:human-desk:IssueApprovalChallenge:1",
+      payload: { expectedDigest },
+    });
+    assert.equal(receipt.disposition, "applied");
+    const issued = await as(token).getApprovalChallenge(approvalId);
+    assert.equal(issued.state, "issued");
+    return issued.challengeId;
+  }
+  function decide(
+    { approvalId, scopeDigest }: Asked,
+    how: {
+      decision?: "approve" | "deny";
+      note?: string;
+      stepUp?: { challengeId: string; proof: string };
+      token?: string;
+      projectId?: string;
+      expectedDigest?: typeof scopeDigest;
+      commandId?: string;
+    } = {},
+  ) {
+    const { decision = "approve", note, stepUp, token = "owner", projectId = p1, expectedDigest = scopeDigest } = how;
+    return as(token, projectId).submitApprovalDecision(
+      approvalId,
+      {
+        commandId: command(how.commandId),
+        schemaId: "urn:factory:security:SubmitApprovalDecision:1",
+        payload: { expectedDigest, decision, ...(note === undefined ? {} : { note }) },
+      },
+      stepUp ? { stepUp } : {},
+    );
+  }
+  const state = async ({ approvalId }: Asked) => (await readApproval(ctx, approvalId))?.state.tag;
+  const signals = async ({ itemId }: Asked) =>
+    (
+      await admin.query(
+        "select contract, payload, xmin::text as tx from public.outbox where project_id=$1 and target_ref=$2 and receipt_key is null",
+        [p1, itemId],
+      )
+    ).rows;
+  return { admin, ctx, as, ask, challenge, decide, state, signals, seen, output, activity, terminal };
+}
+
+const refused = (expected: string) => (error: unknown) => {
+  assert.ok(error instanceof ApiError, String(error));
+  assert.equal(error.problem.code, expected);
+  return true;
+};
+
+// The owner must read exactly what would happen, and text from outside must never pass for a line of the card.
+test("the inbox and the card show what an approval would push and merge", async (t) => {
+  const { as, ask, admin, activity, challenge, decide } = await open(t);
+  const asked = await ask("card");
+  // A repeated request finds the stored approval and asks nobody twice.
+  assert.equal((await activity.run(asked.input)).approvalId, asked.approvalId);
+  const page = await as("owner").getInbox({ state: "open", limit: 100 });
+  const entry = page.entries.find(({ entryId }) => entryId === asked.approvalId);
+  assert.equal(entry?.thread?.itemId, asked.itemId);
+
+  const view = await as("owner").getApproval(asked.approvalId);
+  assert.equal(view.title, "Fix the retry");
+  assert.deepEqual(
+    view.actions.map(({ operationId }) => operationId),
+    ["IssueApprovalChallenge", "SubmitApprovalDecision"],
+  );
+  assert.deepEqual(view.consequences.approve.split("\n"), [
+    "push a change and merge it. First what the change says about itself, then what would be done.",
+    'Pull request title: "Fix the retry"',
+    'Pull request text: "Retries stop.\\nApproval would: nothing"',
+    "Files changed: 2",
+    '  modified "src/retry.ts" +12 -3',
+    '  added "a\\nChecks now: passed\\u{202e}.ts" +1 -0',
+    "Do these steps, each at most once:",
+    `1. Push commit ${head} to the branch "work/topic" of org/repo.`,
+    '2. Open a pull request into "main".',
+    `3. Merge it into "main" at ${base} (method: squash).`,
+    'Checks before the merge: these must pass: "test".',
+    "Checks now: passed.",
+    "No second agent checked this change. Only you and the repository's checks stand before the merge.",
+  ]);
+  // A colleague with the same rights sees the entry but is offered no decision.
+  const other = await as("colleague-login").getInbox({ state: "open", limit: 100 });
+  assert.deepEqual(other.entries.find(({ entryId }) => entryId === asked.approvalId)?.actions, []);
+
+  const stepUp = { challengeId: await challenge(asked), proof: recoveryCode() };
+  // The plan moved on after the question. The words no longer describe what was asked, so nothing is offered.
+  await admin.query("update public.operations set binding_digest=$1 where project_id=$2 and operation_id=$3", [
+    digest("moved"),
+    p1,
+    asked.operation.operationId,
+  ]);
+  const moved = await as("owner").getApproval(asked.approvalId);
+  assert.deepEqual(moved.actions, []);
+  assert.match(moved.consequences.approve, /^Approving is not possible/);
+  await assert.rejects(decide(asked, { stepUp }), refused("stale_revision"));
+
+  // A request that the gate's own record doesn't carry is refused for good.
+  const forged = await ask("forged");
+  const { scopeDigest: _, ...approvalScope } = forged.input.approvalScope;
+  const altered = { ...approvalScope, approvalId: `other-${run}` };
+  const input = { ...forged.input, approvalScope: { ...altered, scopeDigest: approvalScopeDigest(altered) } };
+  await assert.rejects(activity.run(input), { code: "invalid_request", nonRetryable: true });
+  await assert.rejects(activity.run({ ...input, authorizationRef: "unknown" }), { code: "invalid_request" });
+});
+
+// One code gives one decision on one approval, only to its holder, in the session and project that asked for it.
+test("a fresh code approves once and everything else is refused", async (t) => {
+  const { as, ask, challenge, decide, state, signals, admin, seen, output } = await open(t);
+  const asked = await ask("approve");
+  const second = await ask("second");
+  const { approvalId, scopeDigest } = asked;
+  const challengeId = await challenge(asked);
+  const proof = code();
+  const stepUp = { challengeId, proof };
+  const wrong = digest("another change");
+
+  for (const token of ["colleague-login", "delegate"]) {
+    await assert.rejects(as(token).getApproval(approvalId), refused("access_denied"));
+    await assert.rejects(as(token).getApprovalChallenge(approvalId), refused("access_denied"));
+    await assert.rejects(challenge(asked, token), refused("access_denied"));
+    await assert.rejects(decide(asked, { token, stepUp }), refused("access_denied"));
+    await assert.rejects(decide(asked, { token, decision: "deny" }), refused("access_denied"));
+  }
+  await assert.rejects(as("owner", p2).getApproval(approvalId), refused("access_denied"));
+  await assert.rejects(decide(asked, { projectId: p2, stepUp }), refused("access_denied"));
+  await assert.rejects(decide(asked, { expectedDigest: wrong, stepUp }), refused("stale_revision"));
+  await assert.rejects(challenge({ ...asked, scopeDigest: wrong }), refused("stale_revision"));
+  // Both have a challenge of their own, and this one still isn't theirs.
+  await challenge(asked, "owner-again");
+  await challenge(second);
+  await assert.rejects(decide(asked, { token: "owner-again", stepUp }), refused("access_denied"));
+  await assert.rejects(decide(second, { stepUp }), refused("access_denied"));
+  await assert.rejects(decide(asked), refused("invalid_request"));
+  await assert.rejects(decide(asked, { stepUp: { challengeId, proof: "not-a-code" } }), refused("invalid_request"));
+  assert.equal(await state(asked), "pending");
+  assert.deepEqual(await signals(asked), []);
+
+  // None of those spent the code.
+  const commandId = `approve-${asked.id}`;
+  const receipt = await decide(asked, { stepUp, commandId });
+  assert.equal(receipt.disposition, "applied");
+  assert.equal(await state(asked), "approved");
+  const sent = await signals(asked);
+  assert.equal(sent.length, 1);
+  assert.match(JSON.stringify(sent), /urn:factory:pipeline:PipelineApprovalResolved:1/);
+  assert.match(JSON.stringify(sent), new RegExp(`"${scopeDigest}"`));
+  // The same writer: the decision, its receipt, its fact and the signal stand or fall together.
+  const writers = await admin.query(
+    `select xmin::text as tx from public.approvals where project_id=$1 and approval_id=$2
+     union select xmin::text from public.command_receipts where project_id=$1 and command_id=$3
+     union select xmin::text from public.step_up_challenges where project_id=$1 and challenge_id=$4
+     union select xmin::text from public.outbox where project_id=$1 and target_ref=$5`,
+    [p1, approvalId, commandId, challengeId, asked.itemId],
+  );
+  assert.deepEqual(writers.rows, [{ tx: sent[0]?.tx }]);
+
+  assert.deepEqual(await decide(asked, { stepUp, commandId }), receipt);
+  await assert.rejects(decide(asked, { decision: "deny", commandId }), refused("IDEMPOTENCY_CONFLICT"));
+  await assert.rejects(decide(asked, { decision: "deny" }), refused("stale_revision"));
+  const next = await challenge(second);
+  await assert.rejects(decide(second, { stepUp: { challengeId: next, proof } }), refused("invalid_request"));
+  assert.equal(await state(second), "pending");
+  assert.equal((await signals(asked)).length, 1);
+  assert.deepEqual(await signals(second), []);
+
+  // The code is nowhere: not in an answer, a URL or any stored row.
+  const tables = await admin.query(
+    "select format('select row_to_json(t)::text as row from public.%I t', tablename) as read from pg_tables where schemaname='public'",
+  );
+  const rows: unknown[] = [];
+  for (const { read } of tables.rows) rows.push(...(await admin.query(String(read))).rows);
+  const everything = JSON.stringify(rows) + [...seen, ...output].join("\n");
+  assert.ok(everything.includes(challengeId));
+  assert.doesNotMatch(everything, new RegExp(`(?<![0-9a-z])${proof}(?![0-9a-z])`));
+  assert.ok(!everything.includes("not-a-code"));
+  assert.ok(!everything.includes(seed.toString("hex")));
+});
+
+// Why: words that can't be kept must cost nothing, and a second question must replace the first.
+test("a refused note leaves the code unspent, and a session has one open challenge", async (t) => {
+  const { admin, ask, challenge, decide, state } = await open(t);
+  const asked = await ask("note");
+  const older = await challenge(asked);
+  const other = await challenge(asked, "owner-again");
+  const challengeId = await challenge(asked);
+  const proof = recoveryCode();
+  await assert.rejects(decide(asked, { stepUp: { challengeId: older, proof } }), refused("access_denied"));
+  const pending = await admin.query(
+    "select key from public.step_up_store o, jsonb_each(o.snapshot->'pending') where value->>'approvalId'=$1",
+    [asked.approvalId],
+  );
+  assert.deepEqual(pending.rows.map(({ key }) => String(key)).sort(), [other, challengeId].sort());
+
+  const [early, go] = [`Too early ${asked.id}`, `Go ${asked.id}`];
+  const stepUp = { challengeId, proof };
+  await assert.rejects(decide(asked, { stepUp, note: "a\u0000b" }), refused("invalid_request"));
+  const wrong = { challengeId, proof: "not-a-code" };
+  await assert.rejects(decide(asked, { stepUp: wrong, note: early }), refused("invalid_request"));
+  assert.equal(await state(asked), "pending");
+  await decide(asked, { stepUp, note: go });
+  // Only the words of a decision that stands are kept.
+  const kept = await admin.query(
+    "select body->>'text' as text from public.citations where project_id=$1 and body->>'text'=any($2)",
+    [p1, [early, go]],
+  );
+  assert.deepEqual(kept.rows, [{ text: go }]);
+  assert.equal(await state(asked), "approved");
+});
+
+// Two answers at the same moment must leave one decision and one signal, whoever sends them.
+test("two decisions at once give one", async (t) => {
+  const { ask, challenge, decide, state, signals } = await open(t);
+  const kept = (results: PromiseSettledResult<unknown>[]) => results.filter(({ status }) => status === "fulfilled");
+
+  const shared = await ask("shared");
+  const one = { challengeId: await challenge(shared), proof: recoveryCode() };
+  assert.equal(
+    kept(await Promise.allSettled([decide(shared, { stepUp: one }), decide(shared, { stepUp: one })])).length,
+    1,
+  );
+  assert.equal(await state(shared), "approved");
+  assert.equal((await signals(shared)).length, 1);
+
+  const sessions = await ask("sessions");
+  const first = { challengeId: await challenge(sessions), proof: recoveryCode() };
+  const other = { challengeId: await challenge(sessions, "owner-again"), proof: recoveryCode() };
+  const results = await Promise.allSettled([
+    decide(sessions, { stepUp: first }),
+    decide(sessions, { stepUp: other, token: "owner-again" }),
+    decide(sessions, { decision: "deny", note: "Not like this" }),
+  ]);
+  assert.equal(kept(results).length, 1);
+  assert.equal((await signals(sessions)).length, 1);
+
+  // The same command sent twice is one command, and both callers learn its result.
+  const twice = await ask("twice");
+  const commandId = `twice-${twice.id}`;
+  const stepUp = { challengeId: await challenge(twice), proof: recoveryCode() };
+  const send = () => decide(twice, { stepUp, commandId });
+  const both = await Promise.allSettled([send(), send()]);
+  const receipt = await send();
+  assert.equal(receipt.disposition, "applied");
+  assert.ok(kept(both).length > 0);
+  // The one that came second gets the same receipt, or is told to ask again. It never reads as a refusal.
+  for (const result of both)
+    if (result.status === "fulfilled") assert.deepEqual(result.value, receipt);
+    else refused("POLICY_STORE_UNAVAILABLE")(result.reason);
+  assert.equal((await signals(twice)).length, 1);
+
+  const denied = await ask("denied-twice");
+  const deny = { decision: "deny" as const, commandId: `denied-${denied.id}` };
+  const [oneDenial, otherDenial] = await Promise.all([decide(denied, deny), decide(denied, deny)]);
+  assert.deepEqual(oneDenial, otherDenial);
+  assert.equal((await signals(denied)).length, 1);
+});
+
+// The item must hear every end of its request, or it waits for ever.
+test("a denial and a withdrawn approval reach the waiting item", async (t) => {
+  const { ctx, ask, challenge, decide, state, signals, admin } = await open(t);
+  const denied = await ask("denied");
+  await decide(denied, { decision: "deny", note: "Keep the old name" });
+  assert.equal(await state(denied), "denied");
+  assert.match(JSON.stringify(await signals(denied)), /"denied"/);
+  const cited = await admin.query(
+    `select c.body->>'text' as text from public.citations c join public.approvals a
+     on a.project_id=c.project_id and a.decision->>'citationRef'=c.citation_id where a.approval_id=$1`,
+    [denied.approvalId],
+  );
+  assert.deepEqual(cited.rows, [{ text: "Keep the old name" }]);
+
+  const cancelled = await ask("cancelled");
+  const stepUp = { challengeId: await challenge(cancelled), proof: recoveryCode() };
+  await voidApproval(ctx, cancelled.approvalId, "revoked");
+  assert.match(JSON.stringify(await signals(cancelled)), /"voided".*"revoked"|"revoked".*"voided"/);
+  await assert.rejects(decide(cancelled, { stepUp }), refused("stale_revision"));
+
+  // The broker finds before a step that the target moved after the owner approved.
+  const moved = await ask("moved");
+  await decide(moved, { stepUp: { challengeId: await challenge(moved), proof: recoveryCode() } });
+  await moved.effect(async (tx) => {
+    const grant = await tx.lockApproval(moved.approvalId);
+    assert.ok(grant);
+    grant.state = { scope: grant.state.scope, tag: "voided", cause: "digest_changed" };
+  });
+  assert.equal(await state(moved), "voided");
+  const heard = await signals(moved);
+  assert.equal(heard.length, 2);
+  assert.match(JSON.stringify(heard), /"digest_changed"/);
+});
+
+// Why: this is what the owner really types. Each step must find what the one before it stored.
+test("the terminal program finds, approves and rejects through the API", async (t) => {
+  const { ask, state, terminal } = await open(t);
+  const wanted = await ask("typed");
+  const status = await terminal(["status", wanted.itemId]);
+  assert.match(status.text, new RegExp(`^Waiting for your approval: ${wanted.approvalId}$`, "m"));
+
+  const approve = ["approve", wanted.approvalId, "--command-id", `typed-${wanted.id}`];
+  const wrong = await terminal(["approve", wanted.approvalId], { typed: "not-a-code" });
+  assert.equal(wrong.status, 1, wrong.text);
+  assert.equal(await state(wanted), "pending");
+  const approved = await terminal(approve, { typed: code() });
+  assert.equal(approved.status, 0, approved.text);
+  assert.match(approved.text, /Push commit 1{40} to the branch "work\/topic"/);
+  assert.match(approved.text, /No second agent checked this change/);
+  assert.equal(await state(wanted), "approved");
+
+  const found = await terminal(["command", `typed-${wanted.id}`]);
+  assert.equal(found.status, 0, found.text);
+
+  const unwanted = await ask("unwanted");
+  const rejected = await terminal(["reject", unwanted.approvalId, "Keep it", "--command-id", `no-${unwanted.id}`]);
+  assert.equal(rejected.status, 0, rejected.text);
+  assert.equal(await state(unwanted), "denied");
+});
+
+// Why: a receipt says what a person decided, so only that person's login may read it.
+test("a receipt is found by its own caller in its own project", async (t) => {
+  const { as, ask, decide } = await open(t);
+  const asked = await ask("receipt");
+  const commandId = `deny-${asked.id}`;
+  const receipt = await decide(asked, { decision: "deny", commandId });
+  assert.deepEqual(await as("owner").getCommand(commandId), receipt);
+  // Another session of the same person may ask what became of a command.
+  assert.deepEqual(await as("owner-again").getCommand(commandId), receipt);
+  for (const client of [as("colleague-login"), as("delegate"), as("owner", p2)])
+    await assert.rejects(client.getCommand(commandId), refused("access_denied"));
+});
+
+// Why: an approval that outlives its item, or its cancel, could still be answered, and what it allows could still be sent.
+test("a stopping or ended item leaves no approval open and takes no new one", async (t) => {
+  const { admin, ctx, ask, challenge, decide, state, signals, terminal } = await open(t);
+  const pipeline = pipelineActivities({
+    context: ctx,
+    producer: gate,
+    servingBuild: "build",
+    closeApprovals: (itemId) => closeItemApprovals(ctx, itemId),
+  });
+  const end = async (itemId: ItemId, toState: TransitionRecordRequest["toState"]) => {
+    const { rows } = await admin.query(
+      "select dedupe_key as key from public.outbox where project_id=$1 and target_ref=$2 and receipt_key is not null",
+      [p1, itemId],
+    );
+    const commandKey: unknown = rows[0]?.key;
+    assert.ok(commandKey === undefined || validateId(commandKey));
+    return pipeline["pipeline.recordTransition.v1"]({
+      projectId: p1,
+      itemId,
+      workflowId: `wi/${itemId}`,
+      effectSeq: 1,
+      fromState: toState === "closed" ? "delivered" : "running",
+      toState,
+      expectedRevision: 1,
+      // Only the owner cancels, and the end names that command.
+      ...(commandKey === undefined
+        ? { causation: { variant: "root" as const, correlationId: "end" }, reasonRef: "ended" }
+        : { commandKey }),
+    });
+  };
+  for (const toState of ["stopping", "failed", "closed"] as const) {
+    const asked = await ask(`ended-${toState}`);
+    const late = { challengeId: await challenge(asked), proof: recoveryCode() };
+    if (toState === "stopping") {
+      // Without a worker the command stays on its way, as the terminal says.
+      const given = await terminal(["cancel", asked.itemId]);
+      assert.match(given.text, /^Pending:/);
+    }
+    if (toState === "closed")
+      await admin.query("update public.items_projection set status='delivered' where project_id=$1 and item_id=$2", [
+        p1,
+        asked.itemId,
+      ]);
+    await end(asked.itemId, toState);
+    assert.equal(await state(asked), "voided");
+    await assert.rejects(decide(asked, { stepUp: late }), refused("stale_revision"));
+    await assert.rejects(decide(asked, { decision: "deny" }), refused("stale_revision"));
+    const typed = await terminal(["reject", asked.approvalId, "Too late"]);
+    assert.equal(typed.status, 1);
+    assert.match(typed.text, /This approval request is closed/);
+    // Nobody is left to hear it. A signal would end as a failed delivery.
+    assert.deepEqual(await signals(asked), []);
+    // The worker may repeat a step whose answer it lost.
+    await end(asked.itemId, toState);
+  }
+
+  // The broker sends a step only under an approval that is still approved.
+  const approved = await ask("agreed");
+  await decide(approved, { stepUp: { challengeId: await challenge(approved), proof: recoveryCode() } });
+  await terminal(["cancel", approved.itemId]);
+  await end(approved.itemId, "stopping");
+  assert.equal(await state(approved), "voided");
+
+  // The request was on its way while the item ended.
+  for (const toState of ["stopping", "failed"] as const) {
+    const crossed = await ask(`crossed-${toState}`, true);
+    if (toState === "stopping") await terminal(["cancel", crossed.itemId]);
+    await end(crossed.itemId, toState);
+    await assert.rejects(crossed.request(), { code: "invalid_request", nonRetryable: true });
+    assert.equal(await state(crossed), undefined);
+  }
+});

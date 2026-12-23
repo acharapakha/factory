@@ -11,6 +11,7 @@ import {
   recoveryPlan,
   runFenceTransition,
   runTransition,
+  type TurnOutcome,
 } from "@acharapakha/factory-domain/runs";
 import * as db from "@acharapakha/factory-platform-db";
 import { refuse } from "./failures.ts";
@@ -38,10 +39,18 @@ export const none = { untrusted: false, sensitive: false, uSources: [], sSources
 
 export async function reserveTurn({ context, files }: ControlOptions, request: TurnReservationRequest) {
   const { adoption } = request;
-  if (adoption?.variant !== "adopt_completed_journal") return db.reserveTurn(context, request, runRules);
-  const { turn, priorFence, journalDigest } = adoption;
-  const { record } = await readSealed(files, turn, journalIdOf(turn, priorFence));
-  if (record.digest !== journalDigest) refuse("IDEMPOTENCY_CONFLICT", "The sealed journal has another digest");
+  if (!adoption) return db.reserveTurn(context, request, runRules);
+  // A finished turn would run again in the old session, and no session outlives its worker.
+  if (adoption.variant !== "adopt_completed_journal")
+    refuse("invalid_request", "A turn continues only from its completed journal");
+  // The answer comes first: after the reservation the journal may be gone.
+  const reserved = await db.readReservation(context, request);
+  if (reserved) return reserved;
+  const { turn } = adoption;
+  // The attempt before this one may itself have adopted the journal, so the file is named after the writer.
+  const { writer } = await db.readTurnSeal(context, { logicalTurn: turn, fence: request.fence });
+  // Storage compares the digest, the batch and the prior fence with the request and the binding.
+  const { record } = await readSealed(files, turn, journalIdOf(turn, writer));
   return db.reserveTurn(context, request, runRules, record);
 }
 
@@ -59,24 +68,29 @@ function causation({ runId, causation, commandKey, causeRef }: RunTransitionRequ
 
 export async function recordTransition(options: ControlOptions, request: RunTransitionRequest) {
   const { context, service } = options;
-  const { runId, workflowId, effectSeq, toState, causeRef } = request;
+  const { runId, workflowId, effectSeq, fromState, toState, causeRef } = request;
+  // The receipt comes first: a repeated call may name facts that the run has left behind.
+  const stored = await db.readRunTransition(context, request);
+  if (stored) return stored;
   let interruption: Interruption | undefined;
-  if (interrupts(request))
+  let committed: TurnOutcome | undefined;
+  if (interrupts(request)) {
     interruption = causeRef === runId ? { type: "run_cancelled" } : await options.interruption(request);
-  // Read before the transaction. On a repeated call the run may have moved on, and then nothing below is used.
-  const run = await db.readRunState(context, runId);
-  const committed =
-    causeRef && run?.state.tag === "in_turn" && !interruption
-      ? (await db.readTurn(context, { logicalTurn: run.state.turn, checkpointId: causeRef })).turnOutcome
-      : undefined;
+    if (!interruption) refuse("invalid_request", "Nothing stored explains this interruption");
+  } else if (toState === "completed" || (fromState === "in_turn" && causeRef)) {
+    const turn = causeRef ? await db.readCommittedTurn(context, runId, causeRef) : undefined;
+    if (!turn || causeRef !== (toState === "completed" ? turn.resultRef : turn.checkpointId))
+      refuse("invalid_request", "No committed turn of this run has this reference");
+    committed = turn.turnOutcome;
+  }
   const eventId = `transition-${digest({ workflowId, effectSeq }).slice(7)}`;
   return db.recordRunTransition(
     context,
     request,
     (from, reserved) => {
       const event = eventFor(from, toState, { reserved, committed, interruption });
-      if (event) return { event };
-      return from.tag === toState ? {} : refuse("invalid_request", `No stored fact explains ${from.tag} to ${toState}`);
+      // Storage accepts a call without an event only when the state stays as it is.
+      return event ? { event } : {};
     },
     runRules,
     {

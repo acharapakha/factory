@@ -117,6 +117,12 @@ export const insertSummary = declare<[string, string, string, Buffer, string], b
   "insert into public.change_summaries values ($1,$2,$3,$4,$5) on conflict do nothing returning true",
   () => true,
 );
+/** The head a run leaves behind. A later summary of the same run replaces it. */
+export const saveHead = declare<[string, string], void>(
+  "callback",
+  "update public.runs set head_revision=$2 where run_id=$1",
+  () => {},
+);
 export const sameSummary = declare<[string, string, Buffer], boolean>(
   "callback",
   "select from public.change_summaries where item_id=$1 and head_revision=$2 and summary_digest=$3",
