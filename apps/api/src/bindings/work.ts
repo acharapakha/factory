@@ -58,11 +58,13 @@ function tasksOf({ runs }: Work): WorkStatus["tasks"] {
   return { variant: "known", items: rows.slice(0, MAX_TASKS), omitted: Math.max(0, rows.length - MAX_TASKS) };
 }
 
-function statusOf(projectId: WorkStatus["projectId"], itemId: WorkStatus["itemId"], work: Work): WorkStatus {
+async function statusOf(context: ProjectContext, itemId: WorkStatus["itemId"]): Promise<WorkStatus | undefined> {
+  const work = await readWork(context, itemId);
+  if (!work) return undefined;
   const { item, intake, traversal } = work;
   const workTypeId = item?.workType ?? intake?.workType;
   return {
-    projectId,
+    projectId: context.projectId,
     itemId,
     revision: String(item?.revision ?? 0),
     status: item?.status ?? (neverBegan(work) === undefined ? "received" : "failed"),
@@ -76,10 +78,25 @@ function statusOf(projectId: WorkStatus["projectId"], itemId: WorkStatus["itemId
   };
 }
 
-function reasonOf(projectId: WorkReason["projectId"], itemId: WorkReason["itemId"], work: Work): WorkReason {
+/** Until when the item waits. After a failed check that can be earlier than the end that the item stored. */
+const endOf = (ciWaitUntil: string | null, wait: StoredWait | undefined) =>
+  ciWaitUntil !== null && wait?.until !== undefined && Date.parse(wait.until) < Date.parse(ciWaitUntil)
+    ? wait.until
+    : ciWaitUntil;
+
+async function reasonOf(context: ProjectContext, itemId: WorkReason["itemId"]): Promise<WorkReason | undefined> {
+  const work = await readWork(context, itemId);
+  if (!work) return undefined;
   const endReason = work.item?.endReason ?? neverBegan(work);
-  const ciWaitUntil = work.item?.ciWaitUntil;
-  return { projectId, itemId, ...(endReason && { endReason }), ...(ciWaitUntil && { ciWaitUntil }) };
+  const own = work.item?.ciWaitUntil ?? null;
+  const effect = own === null ? null : await readTogether(context, (read) => read.itemEffect(itemId));
+  const ciWaitUntil = endOf(own, effect ? readChange(effect.body).wait : undefined);
+  return {
+    projectId: context.projectId,
+    itemId,
+    ...(endReason && { endReason }),
+    ...(ciWaitUntil && { ciWaitUntil }),
+  };
 }
 
 /** The states of an item in which it waits for nothing any more. */
@@ -113,10 +130,10 @@ const progressOf = (context: ProjectContext, itemId: WorkProgress["itemId"]): Pr
  * The answer to a step stays stored when the item has gone on. It counts while the item itself says that it waits, and
  * no longer than it wanted to. A step that was sent is only asked about, which has no such end.
  */
-const waitsNow = ({ step }: StoredWait, { status, ciWaitUntil }: { status: string; ciWaitUntil: string | null }) =>
-  step === "sent"
-    ? ciWaitUntil === null
-    : status === "running" && ciWaitUntil !== null && Date.parse(ciWaitUntil) > Date.now();
+function waitsNow(wait: StoredWait, { status, ciWaitUntil }: { status: string; ciWaitUntil: string | null }) {
+  const end = endOf(ciWaitUntil, wait);
+  return wait.step === "sent" ? end === null : status === "running" && end !== null && Date.parse(end) > Date.now();
+}
 
 function shown({
   connectorInstanceId,
@@ -137,12 +154,10 @@ function shown({
 /** Reads items, stops a run and cancels work. Every other command on an item stays unregistered, so clients say so. */
 export function workBindings(db: Repositories, servingBuild: string): readonly Binding[] {
   const read =
-    <T>(answer: (projectId: WorkStatus["projectId"], itemId: WorkStatus["itemId"], work: Work) => T): Handler =>
+    <T>(answer: (context: ProjectContext, itemId: WorkStatus["itemId"]) => Promise<T>): Handler =>
     async (caller, _input, { projectId, id }) => {
       const context = await open(db, caller, projectId);
-      if (!context || !validateItemId(id)) return undefined;
-      const work = await readWork(context, id);
-      return work && answer(context.projectId, id, work);
+      return context && validateItemId(id) ? answer(context, id) : undefined;
     };
 
   /** Stores the command with its delivery to the item's workflow, which decides. */
@@ -190,13 +205,7 @@ export function workBindings(db: Repositories, servingBuild: string): readonly B
   return [
     ["GetWorkStatus", read(statusOf)],
     ["GetWorkReason", read(reasonOf)],
-    [
-      "GetWorkProgress",
-      async (caller, _input, { projectId, id }) => {
-        const context = await open(db, caller, projectId);
-        return context && validateItemId(id) ? progressOf(context, id) : undefined;
-      },
-    ],
+    ["GetWorkProgress", read(progressOf)],
     ["StopWork", control("StopWork", "stop")],
     ["CancelWork", control("CancelWork", "cancel")],
   ];
