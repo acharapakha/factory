@@ -17,7 +17,17 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { accountProblem, type Machine, places, plan, prepare, readProject, readStack, stackState } from "../factory.ts";
+import {
+  accountProblem,
+  type Machine,
+  places,
+  plan,
+  prepare,
+  readBuild,
+  readProject,
+  readStack,
+  stackState,
+} from "../factory.ts";
 import { type Program, type Supervision, supervise } from "../supervisor.ts";
 
 const repository = realpathSync(join(import.meta.dirname, "../../.."));
@@ -623,4 +633,58 @@ test("the secrets command makes a private folder, prints its place and enrols no
   symlinkSync(join(user, ".factory"), join(other, ".factory"));
   rmSync(secrets);
   assert.match(factory("secrets", other).stderr, /not a link/);
+});
+
+// Why: an open ticket stays with the build it started on. A new file is new code, so it must not pass for the same build.
+test("the build's name changes with every file that Git doesn't ignore, and only then", async (t) => {
+  const folder = home(t);
+  const git = (...args: string[]) =>
+    execFileSync("git", ["-C", folder, "-c", "user.name=x", "-c", "user.email=x@example.com", ...args]);
+  const write = (name: string, text: string) => writeFileSync(join(folder, name), text);
+  const build = () => readBuild(process.env, folder);
+  git("init", "--quiet");
+  write(".gitignore", "*.log\n");
+  write("code.ts", "1");
+  git("add", ".");
+  git("-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "x");
+
+  const clean = await build();
+  assert.match(clean ?? "", /^[0-9a-f]{12}$/);
+  write("run.log", "ignored");
+  assert.equal(await build(), clean);
+
+  const seen = [clean];
+  const isNew = async () => {
+    const now = await build();
+    assert.match(now ?? "", /^[0-9a-f]{12}-[0-9a-f]{12}$/);
+    assert.ok(!seen.includes(now));
+    assert.equal(await build(), now);
+    seen.push(now);
+  };
+  write("new.ts", "1");
+  await isNew();
+  write("new.ts", "2");
+  await isNew();
+  rmSync(join(folder, "new.ts"));
+  write("other name.ts", "2");
+  await isNew();
+  write("code.ts", "2");
+  await isNew();
+  write("code.ts", "1");
+  rmSync(join(folder, "other name.ts"));
+  assert.equal(await build(), clean);
+  // A link names what runs, also when it leads nowhere. A file that holds the same words is something else.
+  symlinkSync("nowhere", join(folder, "link.ts"));
+  await isNew();
+  rmSync(join(folder, "link.ts"));
+  write("link.ts", "nowhere");
+  await isNew();
+  chmodSync(join(folder, "link.ts"), 0o755);
+  await isNew();
+  rmSync(join(folder, "link.ts"));
+  // Git lists this name first, and it begins with a space.
+  write(" first.ts", "1");
+  await isNew();
+  write(" first.ts", "2");
+  await isNew();
 });

@@ -11,6 +11,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -439,10 +440,10 @@ export function prepare(at: Places, { passwords }: Pick<Stack, "passwords">): vo
   writePrivate(join(proxy, "settings.json"), JSON.stringify({ version: 1, runs: [] }), 0o644);
 }
 
-function ask(file: string, args: readonly string[], env: Env): Promise<string | undefined> {
+function ask(file: string, args: readonly string[], env: Env, raw = false): Promise<string | undefined> {
   return new Promise((done) => {
     const options = { env, cwd: join(REPOSITORY, "deploy/local"), timeout: 30_000, maxBuffer: 1 << 24 };
-    execFile(file, args, options, (error, out) => done(error ? undefined : out.trim()));
+    execFile(file, args, options, (error, out) => done(error ? undefined : raw ? out : out.trim()));
   });
 }
 const compose = (env: NodeJS.ProcessEnv, ...args: string[]) => ask("docker", ["compose", ...args], forStack(env));
@@ -524,13 +525,27 @@ function linearPlugin(home: string): string | undefined {
     .find((folder) => existsSync(join(folder, ".claude-plugin/plugin.json")));
 }
 
-/** The commit that runs, with what was changed in it. */
-async function readBuild(env: NodeJS.ProcessEnv): Promise<string | undefined> {
-  const git = (...args: string[]) => ask("git", ["-C", REPOSITORY, ...args], pick(env, PLAIN));
+/** The commit that runs, with what was changed in it or added to it. Files that Git ignores don't count. */
+export async function readBuild(env: NodeJS.ProcessEnv, repository = REPOSITORY): Promise<string | undefined> {
+  const git = (...args: string[]) => ask("git", ["-C", repository, ...args], pick(env, PLAIN));
   const [head, changes] = [await git("rev-parse", "HEAD"), await git("diff", "HEAD")];
-  if (head === undefined || changes === undefined) return undefined;
-  const changed = changes && `-${createHash("sha256").update(changes).digest("hex").slice(0, 12)}`;
-  return `${head.slice(0, 12)}${changed}`;
+  // A name can begin with a space.
+  const list = ["-C", repository, "ls-files", "--others", "--exclude-standard", "-z"];
+  const added = await ask("git", list, pick(env, PLAIN), true);
+  if (head === undefined || changes === undefined || added === undefined) return undefined;
+  const hash = createHash("sha256").update(changes);
+  for (const name of added.split("\0").filter(Boolean)) {
+    const file = join(repository, name);
+    const stats = lstatSync(file, { throwIfNoEntry: false });
+    const [kind, content] = stats?.isFile()
+      ? [stats.mode & 0o100 ? "program" : "file", readFileSync(file)]
+      : stats?.isSymbolicLink()
+        ? ["link", readlinkSync(file)]
+        : ["other", ""];
+    // With its length, so that no content can pass for the next file's name.
+    hash.update(`\0${name}\0${kind}\0${content.length}\0`).update(content);
+  }
+  return `${head.slice(0, 12)}${changes || added ? `-${hash.digest("hex").slice(0, 12)}` : ""}`;
 }
 
 /** Asks the setup command whether the file is well formed, so its rules are written once. */

@@ -3,8 +3,10 @@ import {
   CHECKS_CHANGED,
   CHECKS_NOT_GREEN,
   type CodeHostResult,
+  HEAD_SHA_MOVED,
   type MergePrRequest,
   type MergeReceipt,
+  PR_CHANGED,
   PR_NOT_OPEN,
 } from "@acharapakha/factory-ports/code-host";
 import {
@@ -73,7 +75,7 @@ export function prepareMerge(req: MergePrRequest, now: () => number) {
         pr.headRef !== headRef ||
         differences(pr, headSha, baseRef, representationDigest).length
       )
-        return precondition("pr_representation_changed");
+        return precondition(PR_CHANGED);
     };
     originalMarker ??= initial.value.marker;
     const refusal = validatePr(initial.value);
@@ -106,7 +108,7 @@ export function prepareMerge(req: MergePrRequest, now: () => number) {
       if (previous !== undefined && current !== previous) return precondition(CHECKS_CHANGED);
       previous = current;
       const drift =
-        (await moved(s, headRef, headSha, "head_sha_moved")) ?? (await moved(s, baseRef, baseSha, BASE_SHA_MOVED));
+        (await moved(s, headRef, headSha, HEAD_SHA_MOVED)) ?? (await moved(s, baseRef, baseSha, BASE_SHA_MOVED));
       if (drift) return drift;
       const latest = await readPr(s, repo, prNumber);
       if (!latest.ok) return unreadable();
