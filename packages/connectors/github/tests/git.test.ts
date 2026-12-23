@@ -359,7 +359,7 @@ for (const format of ["sha1", "sha256"]) {
     const evidence = { probe: "ref_equals_sha", observedAtMs: now, branch };
     assert.deepEqual(await read(first), {
       ok: true,
-      result: { variant: "absent", authoritative: false, observedAt: now, evidence: { ...evidence, headSha: null } },
+      result: { variant: "absent", authoritative: true, observedAt: now, evidence: { ...evidence, headSha: null } },
     });
     assert.deepEqual(await write(first, null), { ok: true, value: { branch, headSha: first, previousSha: null } });
     assert.equal(failure(await write(second, null)).kind, "precondition_failed");

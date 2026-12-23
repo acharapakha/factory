@@ -177,7 +177,7 @@ test("lost probe replies leave matching evidence reusable independently of count
   f.remote.target = "wrong";
   await f.probe();
   await f.probe("push", "reconciling");
-  f.remote.target = "refs/heads/work/topic";
+  f.remote.target = "refs/heads/factory/item";
   const proof = await f.probe("push", "reconciling");
   assert.ok("variant" in proof && proof.variant === "present_matching");
   assert.deepEqual(await f.probe("push", "reconciling"), proof);

@@ -169,6 +169,19 @@ const REJECTIONS = new Set<CodeHostError["kind"]>([
   "unsupported",
 ]);
 
+/**
+ * The host refuses a push whose branch is no longer as expected. If the step was sent before, that is most likely the
+ * first push, which landed after all. A probe tells: it adopts the approved commit, and any other one goes to the owner.
+ */
+function landedBefore(op: BrokerOperation, stepId: string, refusal: CodeHostError["kind"]) {
+  const { action } = step(op, stepId);
+  return (
+    action === "git_push" &&
+    receipt(op, stepId).attempts > 1 &&
+    (refusal === "precondition_failed" || refusal === "conflict")
+  );
+}
+
 function rejectWrite(op: BrokerOperation, attempt: Attempt, grant: BrokerApproval, reason: string) {
   const { stepId } = attempt.request;
   attempt.reason = reason;
@@ -228,7 +241,10 @@ export async function dispatch(deps: BrokerDependencies, request: StepDispatchRe
     // A success is kept even when a probe came first: a write that was answered is never repeated.
     if (result?.ok) attempt.receipt = result.value;
     if (!inFlight(op, attempt)) return attempt.answer ?? answer(request, "uncertain");
-    if (!result || (!result.ok && !REJECTIONS.has(result.error.kind))) {
+    if (
+      !result ||
+      (!result.ok && (!REJECTIONS.has(result.error.kind) || landedBefore(op, stepId, result.error.kind)))
+    ) {
       attempt.reason = result?.error.kind ?? (late ? "sender_held_up" : "connector_exception");
       move(op, stepId, { type: "call_ambiguous" });
       attempt.answer = answer(request, "uncertain");

@@ -228,7 +228,7 @@ test("a retried observation verifies the step even when the previous probe misse
   await f.dispatch(f.request());
   f.remote.target = "refs/heads/another";
   await f.probe();
-  f.remote.target = "refs/heads/work/topic";
+  f.remote.target = "refs/heads/factory/item";
   const result = await f.probe();
   assert.ok("variant" in result && result.variant === "present_matching");
   assert.equal(f.store.op.plan.steps[0]?.receipt.tag, "verified");
@@ -263,7 +263,7 @@ test("the verified pull request must agree with the recorded receipt", async () 
 });
 
 // A call that never left must not wait for the owner. Before the settle time nothing is released; after it, once.
-for (const stepId of ["pr", "merge"]) {
+for (const stepId of ["push", "pr", "merge"]) {
   test(`a ${stepId} whose sender died before the call is sent once, after the settle time`, async () => {
     const f = fixture();
     const { show, sent } = await dies(f, stepId);
@@ -287,6 +287,7 @@ for (const stepId of ["pr", "merge"]) {
 // The connector's declaration decides, and only together with a complete read.
 test("an absence is no proof for a class that declares never, or after a partial read", async () => {
   const f = fixture();
+  f.settleTimes.git_push = "never";
   await dies(f, "push");
   f.time.value += 60 * MINUTE;
   const found = await f.probe("push", "reconciling");
@@ -322,6 +323,52 @@ test("a write that lands before the settle time is adopted", async () => {
   await f.api["effect.reconcile.v1"]({ ...by, operationId, stepId: "pr", scope: f.proposal.scope });
   assert.equal(f.sends.length, sent);
   assert.equal(uses(f), "consumed");
+});
+
+// Git outlives its worker, so the first push can land after its absence was proved, before or after the new check. The
+// host refuses the second one. That must end in the approved commit being adopted, not in a refusal of the operation.
+for (const when of ["before the check", "during the push"]) {
+  test(`a push that lands ${when} of the second attempt is adopted`, async () => {
+    const f = fixture();
+    const { show } = await dies(f, "push");
+    f.time.value += 5 * MINUTE;
+    await f.probe("push", "reconciling");
+    show();
+    if (when === "before the check") f.remote.ref = head;
+    f.host.pushBranch = async () => {
+      f.remote.ref = head;
+      return { ok: false, error: { kind: "precondition_failed", expected: "absent", actual: "different" } };
+    };
+    assert.equal((await f.dispatch(f.request("push"))).receiptState, "uncertain");
+    const found = await f.probe("push", "reconciling");
+    assert.ok("variant" in found && found.variant === "present_matching");
+    const { operationId } = f.store.op;
+    const by = { variant: "probe", probeEvidenceRef: found.evidenceRef, reconcileAttempt: 1 } as const;
+    await f.api["effect.reconcile.v1"]({ ...by, operationId, stepId: "push", scope: f.proposal.scope });
+    assert.equal(uses(f), "consumed");
+    assert.equal(f.sends.length, 0);
+    await f.send("pr");
+  });
+}
+
+// Before anything was sent, nobody here can have put the commit there. That is a changed target like any other.
+test("a first push does not take over a branch that already has the commit", async () => {
+  const f = fixture();
+  await f.ready();
+  f.remote.ref = head;
+  assert.equal((await f.dispatch(f.request("push"))).receiptState, "denied");
+  assert.equal(f.store.grant?.state.tag, "voided");
+});
+
+// On a branch that others use, a push that lands late would be more than a leftover.
+test("an absent push is no proof on a branch that is not the item's own", async () => {
+  const f = fixture();
+  f.store.source.branch = "factory/another";
+  await dies(f, "push");
+  f.time.value += 60 * MINUTE;
+  const found = await f.probe("push", "reconciling");
+  assert.ok("variant" in found && found.variant === "absent" && !found.authoritative);
+  assert.equal(uses(f), "reserved");
 });
 
 // What was seen to succeed and is gone later was removed by someone. That is for the owner, never for a second write.

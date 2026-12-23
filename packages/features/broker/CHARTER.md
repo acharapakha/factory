@@ -54,6 +54,9 @@ The write runs outside the transaction. A lost result leaves the invocation rese
 An attempt whose result is unknown is answered as `uncertain`, one that was seen to succeed as `observed`.
 An absence releases a reserved use only when the connector's probe read everything, its settle time for
 that kind of write has passed since the recorded dispatch, and the write was never answered as done.
+An absent push counts only on the item's own branch, `factory/<itemId>`. If the first push lands after the
+proof, the host refuses the second one, and the probe adopts the approved commit. If the item was cancelled
+or its approval voided by then, the branch with the approved commit stays on the host. Nothing removes it.
 The broker alone judges that and passes the judgment on as `authoritative`. The step is then `proposed`
 again, and a new attempt goes through the whole check. A call may leave within one minute of its record,
 so a sender that was held up cannot act after the settle time. If the settle time ends before the next

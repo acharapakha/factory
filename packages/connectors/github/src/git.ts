@@ -264,7 +264,7 @@ export function gitOperations(
         if (code === 2 && stdout === "")
           return {
             ok: true,
-            result: { variant: "absent", authoritative: false, observedAt, evidence: { ...evidence, headSha: null } },
+            result: { variant: "absent", authoritative: true, observedAt, evidence: { ...evidence, headSha: null } },
           };
         if (code !== 0) return failure("upstream_unavailable", true);
         const actual = stdout.split("\t")[0];

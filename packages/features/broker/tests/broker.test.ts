@@ -20,7 +20,7 @@ test("push, open, wait, merge and verify with one invocation per step", async ()
   await f.send("pr");
   assert.deepEqual(sends[0], {
     repo: store.source.repo,
-    branch: "work/topic",
+    branch: "factory/item",
     headSha: head,
     expectedOldSha: null,
     mirrorPath: "/checked/mirror",
@@ -141,7 +141,7 @@ test("repository allowlist, checked mirror and base branch are mandatory", async
   for (const [code, change] of [
     ["repository_not_allowed", { repo: { owner: "org", name: "other" } }],
     ["base_branch_push", { branch: "main" }],
-    ["base_branch_push", { baseBranch: "work/topic" }],
+    ["base_branch_push", { baseBranch: "factory/item" }],
     ["mirror_not_on_host", { mirror: null }],
     ["mirror_not_on_host", { mirror: { path: "/mirror", headSha: old } }],
   ] as const) {

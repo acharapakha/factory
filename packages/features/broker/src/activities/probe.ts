@@ -107,12 +107,16 @@ async function settle(tx: BrokerTransaction, op: BrokerOperation, stepId: string
 
 /**
  * The connector's settle time for the step. A write that was answered as done is never repeated, so its absence proves
- * nothing, however long ago it was.
+ * nothing, however long ago it was. A push can land after its worker died. That is harmless only on the item's own branch,
+ * so on any other branch its absence proves nothing either.
  */
 function settleTime(deps: BrokerDependencies, op: BrokerOperation, stepId: string, state: StepState) {
   const answered = state.tag !== "reconciling" || state.invocation !== "reserved" || openAttempt(op, stepId)?.receipt;
   if (answered) return { absenceAuthoritativeAfter: "never" };
   const { action } = step(op, stepId);
+  const { itemId } = op.proposal.scope;
+  if (action === "git_push" && (itemId === undefined || op.source.branch !== `factory/${itemId}`))
+    return { absenceAuthoritativeAfter: "never" };
   return required(
     deps.host.manifest().find(({ effectClass }) => effectClass === action),
     "undeclared_effect",

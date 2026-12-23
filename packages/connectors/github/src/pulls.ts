@@ -36,10 +36,13 @@ const rebaseRefusal = "The GitHub connector cannot verify the base of a rebase. 
  *   https://docs.github.com/en/rest/using-the-rest-api/troubleshooting-the-rest-api#timeouts
  * - GitHub refuses a second open pull request for the same two branches, and a merge whose head isn't `sha`.
  *
- * `git_push` stays `never`: Git goes on alone when its host is killed, and GitHub states no time limit for a push.
+ * For `git_push` the probe reads the refs themselves. Git can go on alone when its host is killed, and GitHub states no
+ * time limit for a push, so one can still land later. The lease and the exact commit rule out a second effect: a late
+ * push only leaves the approved commit on the branch it names. The caller must therefore own that branch.
+ *
  * `update_pr` stays `never`: the request carries no condition, and an update that is missing looks like a conflict.
  */
-const SETTLE_TIME = { git_push: "never", open_pr: "5m", update_pr: "never", merge: "5m" } as const;
+const SETTLE_TIME = { git_push: "5m", open_pr: "5m", update_pr: "never", merge: "5m" } as const;
 
 function manifest(): CodeHostEffectDeclaration[] {
   const probes = {

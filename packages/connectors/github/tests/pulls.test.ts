@@ -995,7 +995,7 @@ test("an absence is authoritative after a complete read only, and only where the
   assert.deepEqual(
     h.host.manifest().map((entry) => [entry.effectClass, entry.absenceAuthoritativeAfter]),
     [
-      ["git_push", "never"],
+      ["git_push", "5m"],
       ["open_pr", "5m"],
       ["update_pr", "never"],
       ["merge", "5m"],

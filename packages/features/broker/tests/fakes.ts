@@ -35,7 +35,7 @@ export const base = "2".repeat(40);
 export const old = "3".repeat(40);
 export const merged = "4".repeat(40);
 const repo = { owner: "org", name: "repo", defaultBranch: "main" };
-const branch = "work/topic";
+const branch = "factory/item";
 const now = "2026-01-01T00:00:00.000Z";
 const probes = {
   git_push: "ref_equals_sha",
@@ -201,7 +201,7 @@ export function fixture(existing = false) {
   const sends: (PushBranchRequest | OpenPrRequest | UpdatePrRequest | MergePrRequest)[] = [];
   const reservations: string[] = [];
   const settleTimes: Record<CodeHostEffectClass, string> = {
-    git_push: "never",
+    git_push: "5m",
     open_pr: "5m",
     update_pr: "never",
     merge: "5m",
@@ -218,7 +218,7 @@ export function fixture(existing = false) {
     bodyDigest: digest("previous"),
     ci: "green",
     checksHead: head,
-    target: "refs/heads/work/topic",
+    target: "refs/heads/factory/item",
     facts: {},
   };
   const writes = (input: (typeof sends)[number]) => {

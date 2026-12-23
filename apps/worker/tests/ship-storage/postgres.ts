@@ -44,7 +44,6 @@ const merged = "3".repeat(40);
 const at = Date.now();
 const checkedAt = new Date(at).toISOString();
 const repo = { owner: "org", name: "repo", defaultBranch: "main" };
-const branch = "work/topic";
 const labels = { untrusted: true, sensitive: false, uSources: ["text"], sSources: [] };
 const control: ActorRef = { instanceId: "local", actorId: "control", kind: "service" };
 const owner: ClientPrincipal = {
@@ -66,10 +65,10 @@ const probes = {
 } as const;
 
 /** The times the GitHub connector declares. */
-const settleTimes = { git_push: "never", open_pr: "5m", update_pr: "never", merge: "5m" } as const;
+const settleTimes = { git_push: "5m", open_pr: "5m", update_pr: "never", merge: "5m" } as const;
 
 /** A code host with one branch and one pull request. Opening the pull request works, but its answer gets lost. */
-function fakeHost() {
+function fakeHost(branch: string) {
   const sent: string[] = [];
   let ref: string | null = null;
   let pr: Parameters<BrokerDependencies["host"]["openPr"]>[0] | null = null;
@@ -145,6 +144,8 @@ function fakeHost() {
       value: { ...payload, safe: true, stripped: [], digest: digest({ ...payload }) },
     }),
     pushBranch: async ({ headSha, expectedOldSha }) => {
+      if (ref !== expectedOldSha)
+        return { ok: false, error: { kind: "precondition_failed", expected: "absent", actual: "different" } };
       sent.push("push");
       ref = headSha;
       return { ok: true, value: { branch, headSha, previousSha: expectedOldSha } };
@@ -215,10 +216,14 @@ function fakeHost() {
   const land = (representationDigest: ReturnType<typeof digest>) => {
     landed = representationDigest;
   };
-  return { host, sent, land };
+  /** Git outlived its worker, and its push lands. */
+  const landPush = () => {
+    ref = head;
+  };
+  return { host, sent, land, landPush };
 }
 
-function shipSource(): ShipSource {
+function shipSource(branch: string): ShipSource {
   const destination = (targetRef: string) => ({
     targetRef,
     connectorInstanceId: "host",
@@ -250,6 +255,7 @@ function instant(value: number): value is Instant {
 }
 
 async function factory(t: TestContext, itemId: string) {
+  const branch = `factory/${itemId}`;
   const password = process.env.FACTORY_APP_PASSWORD;
   assert.ok(password);
   const ready = { open: true };
@@ -275,13 +281,13 @@ async function factory(t: TestContext, itemId: string) {
     { scope: { projectId: service.projectId }, applyPoint: "next_session" },
     resolveTestSettings,
   );
-  const { host, sent, land } = fakeHost();
+  const { host, sent, land, landPush } = fakeHost(branch);
   // Runs after a commit of the broker, where a crash or another writer can come in between.
   // `body` stands in for an operation record that no longer decodes.
   // `waited` moves the clock of the broker on.
   const after: { commit?: () => Promise<unknown>; body?: object; waited: number } = { waited: 0 };
   const gateStore = shipStore(service, {
-    source: async () => shipSource(),
+    source: async () => shipSource(branch),
     async facts(_input, source, read) {
       const settings = await read.settingsSnapshot(machineId);
       assert.ok(settings);
@@ -317,7 +323,7 @@ async function factory(t: TestContext, itemId: string) {
       // Proves that a resolver can read the item on the operation's own transaction.
       const { traversalId } = proposal.scope;
       assert.equal((await read.item(itemId))?.route.at(-1)?.traversalId, traversalId);
-      const { repository, textVisibility, prDigest, destinations, ...source } = shipSource();
+      const { repository, textVisibility, prDigest, destinations, ...source } = shipSource(branch);
       return {
         ...source,
         destination: "inside",
@@ -435,7 +441,20 @@ async function factory(t: TestContext, itemId: string) {
       land(approved.digest);
     });
   return {
-    ...{ appear, after, approvalId, approve, assess, atDesk, broker, brokerStore: stored, dispatch, gate, gateStore },
+    ...{
+      appear,
+      landPush,
+      after,
+      approvalId,
+      approve,
+      assess,
+      atDesk,
+      broker,
+      brokerStore: stored,
+      dispatch,
+      gate,
+      gateStore,
+    },
     ...{ mergeStepId, operation, operationId, probe, proposal, ready, request, sent, service, verdict },
   };
 }
@@ -595,6 +614,7 @@ const spent = (count: number) => Array.from({ length: count }, () => "consumed")
 // Nothing left the worker, so the host has nothing to find. Only stored rows can tell that from a lost answer: the use
 // stays reserved until the connector's time is over, and then the step is sent once under the same approval.
 for (const [stepId, before] of [
+  ["push", 0],
   ["pr", 1],
   ["merge", 2],
 ] as const) {
@@ -617,18 +637,18 @@ for (const [stepId, before] of [
   });
 }
 
-// Git can go on without its worker and the host states no limit, so an absent push is never taken for one that is over.
-test("a worker that dies before the push leaves it to the owner", async (t) => {
-  const f = await unsent(t, "unsent-push", "push");
-  f.after.waited = 119 * MINUTE;
-  const found = await f.look();
-  assert.ok("variant" in found && found.variant === "absent" && !found.authoritative);
-  assert.deepEqual(await f.uses(), ["reserved"]);
-  f.after.waited = 121 * MINUTE;
+// Git can go on without its worker and land after the proof. The lease lets no second push through, and the approved
+// commit is then adopted under the same approval.
+test("a push that lands between the proof and the second push is adopted", async (t) => {
+  const f = await unsent(t, "push-landed", "push");
+  f.after.waited = 5 * MINUTE;
   await f.look();
-  assert.equal((await f.operation()).state, "needs_owner");
-  assert.equal((await f.dispatch("push")).receiptState, "denied");
+  assert.deepEqual(await f.uses(), ["released"]);
+  f.after.commit = async () => f.landPush();
+  assert.equal((await f.dispatch("push")).receiptState, "uncertain");
+  await f.settle("push");
   assert.deepEqual(f.sent, []);
+  assert.deepEqual(await f.uses(), ["consumed"]);
 });
 
 // A request that lands late is the approved write. It is taken over, and a second one never goes out.
