@@ -171,7 +171,8 @@ test("the screen says what the code is for, and its QR code gives an app the sam
 
     for (const size of [{ columns: code.columns - 1, rows: 24 }, { columns: 80, rows: code.lines + 1 }, {}]) {
       const { text } = await screen(size);
-      assert.doesNotMatch(text, /[▀▄█]|QR/, "no code, and no word about one");
+      // The entry's random name may hold the letters "QR", too.
+      assert.doesNotMatch(text, /[▀▄█]|QR code/, "no code, and no word about one");
       assert.match(text, new RegExp("Key: +" + base32));
     }
   `);
