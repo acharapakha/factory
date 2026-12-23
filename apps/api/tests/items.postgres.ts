@@ -365,6 +365,36 @@ test("a review is under way only while its item is in that stage", async (t) => 
     await assert.rejects(hidden, problem("access_denied"));
 });
 
+// Why: the item went on without the review, so its late answer would look like one that the owner could count on.
+test("an answer that a reviewer gave too late isn't shown as one", async (t) => {
+  const { owner, ...project } = await setup(t);
+  const { projectId, asOwner } = project;
+  const headRevision = "a".repeat(40);
+  const { itemId, runId, logicalTurn } = await startRun(project, "review", { reviews: headRevision });
+  const said = {
+    ...{ headRevision, diffDigest: digest("diff"), answer: "approve", summary: "It is fine." },
+    ...{ reasons: [], lookedAt: ["name.js"] },
+  };
+  await asOwner(
+    `update public.turns set reserved=false,checkpoint_id='checkpoint',command_digest=$3,checkpoint=$4
+     where project_id=$1 and run_id=$2 and logical_turn_seq=$5`,
+    [
+      ...[projectId, runId, Buffer.alloc(32), JSON.stringify({ review: { schemaVersion: 1, ...said } })],
+      logicalTurn.logicalTurnSeq,
+    ],
+  );
+  const ends = (tag: string) =>
+    asOwner("update public.run_fences set run_state=$3 where project_id=$1 and run_id=$2", [
+      projectId,
+      runId,
+      JSON.stringify({ tag }),
+    ]);
+  await ends("cancelled");
+  assert.deepEqual((await owner.getWorkReview(itemId)).review, { variant: "unanswered", runId, headRevision });
+  await ends("completed");
+  assert.deepEqual((await owner.getWorkReview(itemId)).review, { variant: "answered", runId, ...said });
+});
+
 // Why: a run that was killed keeps its request. The next item must not seem to wait because of it.
 test("a run that an ended item left behind doesn't count for the next item", async (t) => {
   const { open, owner } = await slotProject(t);
