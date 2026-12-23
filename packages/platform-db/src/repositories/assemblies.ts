@@ -3,9 +3,11 @@ import * as C from "@acharapakha/factory-contracts";
 import { digest, sortSet, verifyLaunchContent } from "@acharapakha/factory-contracts/digest";
 import type { ProjectContext } from "../bindings.ts";
 import * as sql from "../statements/assemblies.ts";
+import * as releases from "../statements/releases.ts";
 import type { Tx } from "../transaction.ts";
 import { repository } from "./activity.ts";
-import { conflict, invalid, stale, superseded } from "./refusal.ts";
+import { labelCursor } from "./evidence.ts";
+import { conflict, invalid, revoked, stale, superseded } from "./refusal.ts";
 import { assertFence, bytes, execution, isLive, json, reserved } from "./runs.ts";
 
 type Assembly = { assembly: C.SessionAssembly; content: C.LaunchContent; snapshotId: string };
@@ -70,6 +72,12 @@ export async function recordAssembly(
       if (!isDeepStrictEqual(prior.request, request) || !isDeepStrictEqual(prior.result, result)) conflict();
       if ("assembly" in data && !isDeepStrictEqual((await tx.query(sql.session, sessionId))[0], data)) conflict();
       return prior.result;
+    }
+    if ("assembly" in data) {
+      // A revocation takes this lock too, so none can come between this check and the write.
+      await labelCursor(tx);
+      const [release] = await tx.query(releases.release, null, request.runtimeManifestRef);
+      if (release && release.reason !== null) revoked();
     }
     const [manifest] = await tx.query(sql.activeItem, itemId, traversalId);
     // A traversal the item has left never becomes active again. Another manifest needs a new selection.

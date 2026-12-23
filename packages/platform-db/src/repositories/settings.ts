@@ -45,7 +45,7 @@ function checkLayer(layer: Layer, values: unknown): asserts values is Partial<C.
       (value) => value === null || (typeof value === "object" && Object.values(value).includes(null)),
     )
   )
-    throw new Error("Invalid settings layer");
+    invalid("Invalid settings layer");
 }
 
 export async function latest(
@@ -66,7 +66,7 @@ export async function latest(
   if (!row) return;
   const { values, hash, revision } = row;
   checkLayer(layer, values);
-  if (!C.validateDigest(hash) || digest(values as JsonValue) !== hash) throw new Error("Invalid layer hash");
+  if (!C.validateDigest(hash) || digest(values as JsonValue) !== hash) invalid("Invalid layer hash");
   return { layer, subjectId, values, revision, hash };
 }
 export function readSettingsLayer(ctx: ProjectContext, source: Source) {
@@ -103,7 +103,7 @@ const activity = recordActivityWith((tx, project) => ({
   ) => {
     const { values, provenance } = resolved;
     if (!C.validateSettingsValues(values) || !C.validateSettingsProvenance(provenance))
-      throw new Error("Invalid resolved settings");
+      invalid("Invalid resolved settings");
     const policy = Object.fromEntries(
       Object.entries(C.settingsKeyMeta)
         .filter(([, meta]) => !meta.machineSettable)
@@ -135,7 +135,7 @@ const activity = recordActivityWith((tx, project) => ({
       provenance,
       resolvedAt,
     };
-    if (!C.validateSettingsSnapshot(snapshot)) throw new Error("Invalid settings snapshot");
+    if (!C.validateSettingsSnapshot(snapshot)) invalid("Invalid settings snapshot");
     const id = snapshotId(snapshot);
     await tx.query(
       sql.insertSnapshot,
@@ -186,10 +186,10 @@ function narrowLayer(key: string): key is NarrowLayer {
 function selectSubjects(subjects: SnapshotPlacement["subjects"]) {
   const sources: { layer: NarrowLayer; subjectId: string }[] = [];
   for (const layer of Object.keys(subjects ?? {}).sort()) {
-    if (!narrowLayer(layer)) throw new Error("Invalid local layer");
+    if (!narrowLayer(layer)) invalid("Invalid local layer");
     const subjectId = subjects?.[layer];
     if (subjectId === undefined) continue;
-    if (!C.validateId(subjectId)) throw new Error("Invalid settings scope");
+    if (!C.validateId(subjectId)) invalid("Invalid settings scope");
     sources.push({ layer, subjectId });
   }
   return sources;
@@ -202,7 +202,8 @@ export interface SnapshotPlacement extends Identity {
   provenanceRef: string;
   labels: C.Labels;
   subjects?: Partial<Record<NarrowLayer, string | undefined>>;
-  machine?: SettingsLayerRevision;
+  /** Null when the caller can't read the machine layers. A machine that has one is then refused. */
+  machine?: SettingsLayerRevision | null;
   user?: SettingsLayerRevision;
 }
 
@@ -223,8 +224,8 @@ export async function recordSnapshot(
     !C.validateId(machineId) ||
     (input.machineId ?? machineId) !== machineId
   )
-    throw new Error("Invalid snapshot placement");
-  if (input.packRef || input.expectedSnapshotRef) throw new Error("Snapshot pins unsupported");
+    invalid("Invalid snapshot placement");
+  if (input.packRef || input.expectedSnapshotRef) invalid("Snapshot pins unsupported");
   const result = await activity(
     ctx,
     {
@@ -236,6 +237,7 @@ export async function recordSnapshot(
     async ({ area }) => {
       await area.lock(machineId);
       const pointer = await area.pointer(machineId);
+      if (pointer && machine === null) invalid("this machine has settings the caller can't read");
       if (
         pointer?.revision !== machine?.revision ||
         pointer?.hash !== machine?.hash ||
@@ -245,11 +247,11 @@ export async function recordSnapshot(
         throw new Error("STALE_SHARED_LAYER");
       const layers: SnapshotLayers = {};
       const refs: C.Ref[] = [];
-      const add = (row?: SettingsLayerRevision) => {
+      const add = (row?: SettingsLayerRevision | null) => {
         if (!row) return;
         const { layer, revision, subjectId, values, hash } = row;
         checkLayer(layer, values);
-        if (hash !== digest(values as JsonValue)) throw new Error("Invalid layer hash");
+        if (hash !== digest(values as JsonValue)) invalid("Invalid layer hash");
         Object.assign(layers, { [layer]: { revision, values } });
         refs.push({
           projectId,
@@ -287,7 +289,7 @@ export async function recordSnapshot(
         effectiveScope: { projectId, machineId },
       };
       if (!C.validateSettingsSnapshotResult(output) || C.checkRules(output, { projectId }).length)
-        throw new Error("Invalid snapshot result");
+        invalid("Invalid snapshot result");
       return { result: output as unknown as JsonValue };
     },
   );
@@ -296,6 +298,6 @@ export async function recordSnapshot(
     result.effectiveScope.projectId !== projectId ||
     result.effectiveScope.machineId !== machineId
   )
-    throw new Error("Invalid saved snapshot");
+    invalid("Invalid saved snapshot");
   return result;
 }

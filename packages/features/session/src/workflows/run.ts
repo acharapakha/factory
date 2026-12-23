@@ -6,9 +6,11 @@ import {
   ApplicationFailure,
   CancellationScope,
   condition,
+  defineQuery,
   isCancellation,
   log,
   patched,
+  setHandler,
   TimeoutFailure,
   uuid4,
   workflowInfo,
@@ -118,6 +120,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   let successorRunId: wire.RunId | undefined;
   let polling: Extract<wire.ProfileChoice, { variant: "binding_exhausted" }> | undefined;
   let misses = 0;
+  let slotHeldBy: readonly wire.RunId[] = [];
+  setHandler(defineQuery<readonly wire.RunId[]>("slotHeldBy"), () => slotHeldBy);
   let execution: CancellationScope | undefined;
   const offer = () => pending.due[0]?.offer;
   const enqueue = handlers(
@@ -321,7 +325,14 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       fence: current,
       runtimeManifestRef: resolution.runtimeManifestRef,
       selectionRevision: resolution.selectionRevision,
+      provider: start.provider,
+      profileId: start.profileId,
     });
+    if (choice.variant === "selected" && (choice.provider !== start.provider || choice.profileId !== start.profileId))
+      throw ApplicationFailure.nonRetryable(
+        `The run needs profile ${start.profileId} of ${start.provider}, but was given ${choice.profileId} of ${choice.provider}`,
+        "contract_violation",
+      );
     return { resolution, choice };
   }
   async function admit(current: wire.Fence, profile: Selected) {
@@ -332,6 +343,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     slot = { ...base, requestId, fence: current };
     while (!interrupted()) {
       const answer = await io.admit({ ...base, requestId, assignmentId, fence: current, profileId });
+      slotHeldBy = answer.variant === "unavailable" ? (answer.heldBy ?? []) : [];
       if (answer.variant === "granted") {
         slot = { ...slot, reservationIds: answer.reservationIds, generation: answer.generation };
         requireValid(!session || session.hostId === answer.hostId);
@@ -417,11 +429,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         const sessionId = kept?.sessionId ?? uuid4();
         const { resolution, choice } = await select(current, sessionId);
         if (interrupted()) return;
-        if (
-          choice?.variant !== "selected" ||
-          choice.provider !== start.provider ||
-          choice.profileId !== start.profileId
-        ) {
+        if (choice?.variant !== "selected") {
           if (resume) return move({ type: "resume_explicit", providerEligible: false }, resume);
           if (choice?.variant === "binding_exhausted" && (state.tag === "requested" || state.tag === "admitting")) {
             polling = choice;
@@ -723,6 +731,11 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     await io.observe(reading);
     const quota = await io.quotaState({ provider, providerAccountRef });
     requireValid(quota.provider === provider && quota.providerAccountRef === providerAccountRef);
+    if (reading.variant === "unavailable" && quota.freshness === "unknown")
+      throw ApplicationFailure.nonRetryable(
+        `The run hit a plan limit of ${provider}, and nothing here can read when the limit ends`,
+        "quota_unreadable",
+      );
     if (quota.freshness !== "fresh" || quota.availability !== "available") {
       misses++;
       return;

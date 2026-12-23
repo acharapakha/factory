@@ -1,4 +1,4 @@
-import { validateId } from "@acharapakha/factory-contracts";
+import { type RunId, validateId, validateRunId } from "@acharapakha/factory-contracts";
 import { counter } from "./core.ts";
 import { declare } from "./declare.ts";
 
@@ -111,6 +111,22 @@ export const available = declare<[string, string | null], ReturnType<typeof pool
                           where r.pool_id=p.pool_id and r.released_at is null)
    order by p.pool_id limit 1`,
   pool,
+);
+
+/** Who holds the slots of a profile, and whether the stored state of that run is final. */
+export const holders = declare<[string, string | null], { requestId: string; runId: RunId; ended: boolean }>(
+  "callback",
+  `select r.request_id,r.run_id,
+          coalesce(f.run_state->>'tag' in ('completed','failed','superseded','cancelled'),false) as ended
+   from public.capacity_reservations r join public.capacity_pools p using(project_id,pool_id)
+   left join public.run_fences f using(project_id,run_id)
+   where p.profile_id=$1 and ($2::text is null or p.host_id=$2) and r.released_at is null
+   order by r.request_id`,
+  ({ request_id: requestId, run_id: runId, ended }) => {
+    if (!validateId(requestId) || !validateRunId(runId) || typeof ended !== "boolean")
+      throw new Error("Invalid slot holder");
+    return { requestId, runId, ended };
+  },
 );
 
 export const grantSlot = declare<[string, string, string, string], boolean>(
