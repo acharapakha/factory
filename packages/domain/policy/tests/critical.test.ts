@@ -241,7 +241,7 @@ test("in the larger files only the code that decides who approves needs the owne
     ["packages/features/broker/src/activities/dispatch.ts", 1],
     ["packages/features/ship/src/activities/assess.ts", 3],
     ["packages/features/ship/src/activities/bind.ts", 2],
-    ["packages/features/ship/src/activities/store.ts", 3],
+    ["packages/features/ship/src/activities/store.ts", 4],
     ["packages/features/session/src/activities/host/push.ts", 4],
     ["packages/features/projects/src/api/index.ts", 4],
     ["apps/api/src/bindings/approvals.ts", 3],
@@ -358,6 +358,7 @@ const facts: CriticalGateFacts = {
   ownSources: ["ticket", "comment"],
   ticketNamed: [],
   takenBack: false,
+  sentBack: false,
 };
 
 // Why: these findings stand on every change today, so counting them would make every change critical.
@@ -384,6 +385,7 @@ test("the usual findings of the gate are not critical, and every other open one 
     assert.equal(found?.rule, "taken_back");
     assert.match(found?.reason ?? "", reason);
   }
+  assert.deepEqual(said({ sentBack: true }), [["sent_back", "Your words to the agent"]]);
 });
 
 // Why: the wire takes 50 subjects, and the owner must still see that there are more.

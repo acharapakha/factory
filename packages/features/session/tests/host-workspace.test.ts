@@ -76,8 +76,13 @@ test("freezes the sandbox, checks the commit, and keeps only the mirror after te
 
 // Why: a change that was sent back is corrected, not begun anew. The approval must cover the whole of it, and an agent
 // that changed nothing must not get the old change asked about again as if it were new.
-for (const corrects of [true, false])
-  test(`a second attempt starts from the first one's commit and ${corrects ? "adds to it" : "adds nothing"}`, async (t) => {
+// An agent may also throw its change away and build another. What is checked and shown is then that whole change.
+for (const [corrects, does, files] of [
+  [true, "adds to it", ["file", "more"]],
+  [true, "builds something else", ["more"]],
+  [false, "adds nothing", []],
+] as const)
+  test(`a second attempt starts from the first one's commit and ${does}`, async (t) => {
     const first = changed(t);
     let mirror = "";
     first.options.stage = async (_id, _summary, _diff, path) => {
@@ -103,6 +108,7 @@ for (const corrects of [true, false])
       git(f.workspace, "init", "--quiet", "--template=", "--initial-branch=work");
       git(f.workspace, "fetch", "--quiet", "--", request.repository.path, request.repository.baseRevision);
       git(f.workspace, "reset", "--quiet", "--hard", request.repository.baseRevision);
+      if (files.length === 1) git(f.workspace, "reset", "--quiet", "--hard", `${earlier}~1`);
       if (corrects) {
         writeFileSync(join(f.workspace, "more"), "third");
         git(f.workspace, "add", "more");
@@ -125,11 +131,11 @@ for (const corrects of [true, false])
         repository: "repo",
         baseRevision: first.launch.workspace.baseRevision,
         headRevision: f.state.head,
-        commitCount: 2,
+        commitCount: files.length,
       });
       assert.deepEqual(
         summary?.files.map(({ path }) => path),
-        ["file", "more"],
+        files,
       );
     } else {
       assert.equal(result.wipCommit, undefined);

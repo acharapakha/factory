@@ -2822,6 +2822,8 @@ function deskWrite(ctx: ProjectContext, client: C.ClientPrincipal) {
     );
 }
 const itemWait = { kind: "item", itemId: "ticket" } as const;
+/** An item of its own, because one has a single open request. */
+const waitOf = (approvalId: string) => ({ kind: "item", itemId: `ticket-${approvalId}` }) as const;
 const bindingDigest = digest("binding");
 const operationKey = "publish";
 const destination = {
@@ -2955,7 +2957,7 @@ test("one owner session may spend a matching approval proof once before expiry",
   const { issue, approve, proof, response, subject } = proofFor(scope);
   const open = (scope: C.ApprovalScope) =>
     write(async ({ area }) => {
-      await area.open({ scope, waiter: itemWait, bindingDigest });
+      await area.open({ scope, waiter: waitOf(scope.approvalId), bindingDigest });
       return { result: true };
     });
   await open(scope);
@@ -3182,7 +3184,7 @@ test("approval storage locks in one order and lets one of two racing decisions w
   const write = deskWrite(ctx, client);
   const open = (approvalId: string) =>
     write(async ({ area }) => {
-      await area.open({ scope: gateScope(approvalId), waiter: itemWait, bindingDigest });
+      await area.open({ scope: gateScope(approvalId), waiter: waitOf(approvalId), bindingDigest });
       return { result: true };
     });
   for (const id of ["order-one", "order-two", "race-close", "race-answer"]) await open(id);
@@ -3255,7 +3257,7 @@ interface ProofOperation {
   approvalId?: string;
 }
 function proposed(projectId: C.ProjectId, scope: C.ApprovalScope): ProofOperation {
-  const itemId = itemWait.itemId;
+  const { itemId } = waitOf(scope.approvalId);
   assert.ok(validateItemId(itemId));
   const proposal: C.EffectProposal = {
     operationKey,
@@ -3340,7 +3342,7 @@ test("approval reservations serialize per step and settle only on definite resul
     refresh.steps.map((s) => s.facts),
   );
   await write(async ({ area }) => {
-    await area.open({ scope, waiter: itemWait, bindingDigest });
+    await area.open({ scope, waiter: waitOf(scope.approvalId), bindingDigest });
     return { result: true };
   });
   const at = await write(issue);
@@ -3462,7 +3464,7 @@ test("approval reservations serialize per step and settle only on definite resul
   // The broker can record definite failure and deny the next dispatch in the same commit.
   const secondDesk = deskWrite(foreign, client);
   await secondDesk(async ({ area }) => {
-    await area.open({ scope, waiter: itemWait, bindingDigest });
+    await area.open({ scope, waiter: waitOf(scope.approvalId), bindingDigest });
     return { result: true };
   });
   await secondDesk(issue);
@@ -3497,7 +3499,7 @@ test("approval reservations serialize per step and settle only on definite resul
     const desk = deskWrite(racing, client);
     await start(racing, proposed(racing.projectId, scope));
     await desk(async ({ area }) => {
-      await area.open({ scope, waiter: itemWait, bindingDigest });
+      await area.open({ scope, waiter: waitOf(scope.approvalId), bindingDigest });
       return { result: true };
     });
     await desk(issue);
@@ -3552,7 +3554,7 @@ test("reads inside an effect transaction and in one snapshot see one state", asy
 
   const scope = gateScope("snapshot");
   await write(async ({ area }) => {
-    await area.open({ scope, waiter: itemWait, bindingDigest });
+    await area.open({ scope, waiter: waitOf(scope.approvalId), bindingDigest });
     return { result: true };
   });
   const close = outside.bind(null, () =>
@@ -3568,7 +3570,7 @@ test("reads inside an effect transaction and in one snapshot see one state", asy
 
   // A record is built from one commit, although another one lands meanwhile. The first of two writers wins.
   await write(async ({ area }) => {
-    await area.open({ scope: gateScope("pinned"), waiter: itemWait, bindingDigest });
+    await area.open({ scope: gateScope("pinned"), waiter: waitOf("pinned"), bindingDigest });
     return { result: true };
   });
   const closePinned = () => write(async ({ area }) => ({ result: await area.close("pinned", "revoked") }));

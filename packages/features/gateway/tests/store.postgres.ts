@@ -195,6 +195,21 @@ test("a second run of the same task reads its item and records evidence like the
   }
 });
 
+// Why: the owner's login has another instance than the services, and an answer with both is refused by its contract. One
+// entry that cites their note would then make the item unreadable for every later run.
+test("an entry that cites the owner's note is refused and the item stays readable", async (t) => {
+  const project = await openProject(t);
+  const run = await startRun(project, "cites");
+  const { code, read, context } = await (await serve(t, project)).connect(run.token);
+  await citeOwner(project, run.itemId, "note-cited", "Keep the old name");
+  const cites = { evidence: [{ variant: "citation", citationId: "note-cited" }] };
+  const reading = { variant: "interpretation", citationId: "note-cited", quote: "Keep the old name" };
+  for (const more of [cites, { ...cites, ...reading }])
+    assert.equal(await code("record_evidence", claim("The name is kept", more)), "access_denied");
+  assert.deepEqual((await read({ kinds: ["claim", "interpretation"] })).entries, []);
+  await context(run.itemId, "full");
+});
+
 // Why: a lost reply makes the agent send the call again. It must not count twice or replace what was recorded.
 test("a repeated record gets the first answer and changed content conflicts", async (t) => {
   const project = await openProject(t);

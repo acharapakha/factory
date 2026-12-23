@@ -272,8 +272,13 @@ async function open(
     marked?: { mark: object; covered: ReturnType<typeof digest> },
     /** The change itself, for its digest. */
     change?: Uint8Array,
-    /** Whether the work type leads back, and the item when this is not its first request. */
-    { mayReturn = false, item: of = name, head = revision } = {},
+    /** Whether the work type leads back, the item when this is not its first request, and the request before it. */
+    {
+      mayReturn = false,
+      item: of = name,
+      head = revision,
+      after,
+    }: { mayReturn?: boolean; item?: string; head?: string; after?: string } = {},
   ) {
     const id = `${name}-${run}`;
     const itemId: string = `item-${of}-${run}`;
@@ -478,6 +483,7 @@ async function open(
       ci: "green",
       verdict: "owner_required",
       labels,
+      ...(after !== undefined && { previousApprovalId: after }),
     };
     if (!validateGateAssessment(assessment)) assert.fail(JSON.stringify(validateGateAssessment.errors));
     await keepShipRecord(ctx, "assessment", assessmentId, async () => ({
@@ -1375,7 +1381,7 @@ test("a denial and a withdrawn approval reach the waiting item", async (t) => {
 // Why: what the owner sent back must never ship, and the item must hear of it once. With the request closed and the
 // item not told, or the other way round, a crash would leave a ticket that waits for ever or a change that still ships.
 test("the owner sends a change back with their words, twice a ticket and never the same one again", async (t) => {
-  const { admin, ctx, as, ask, challenge, decide, withdraw, sendBack, state, signals } = await open(t, {
+  const { admin, as, ask, challenge, decide, withdraw, sendBack, state, signals } = await open(t, {
     approvalCode: false,
   });
   const attempt = (number: number) =>
@@ -1406,16 +1412,21 @@ test("the owner sends a change back with their words, twice a ticket and never t
   assert.partialDeepStrictEqual(signal?.payload, { approvalId: first.approvalId, state: "denied", sentBack: true });
   assert.deepEqual(more, []);
   const { rows } = await admin.query(
-    `select r.xmin::text as tx, r.body::text as record, c.body->>'text' as said, c.body->>'kind' as kind, a.state::text as closed
+    `select r.xmin::text as tx, c.xmin::text as noted, r.body::text as record, c.body->>'text' as said, c.body->>'kind' as kind, a.state::text as closed
      from public.ship_records r
      join public.citations c on c.project_id=r.project_id and c.citation_id=r.body->>'citationRef'
      join public.approvals a on a.project_id=r.project_id and a.approval_id=r.record_id
      where r.kind='sent_back' and r.record_id=$1`,
     [first.approvalId],
   );
-  // One transaction for the closed request, the record and the signal, and the words stand in none of them.
+  // One transaction for the closed request, the record, the words and the signal, and only one place has the words.
   assert.equal(rows.length, 1);
-  assert.partialDeepStrictEqual(rows[0], { tx: signal?.tx, said: "Keep the old name", kind: "owner_verbatim" });
+  assert.partialDeepStrictEqual(rows[0], {
+    tx: signal?.tx,
+    noted: signal?.tx,
+    said: "Keep the old name",
+    kind: "owner_verbatim",
+  });
   for (const text of [rows[0]?.record, rows[0]?.closed, JSON.stringify(signal)])
     assert.doesNotMatch(String(text), /old name/);
 
@@ -1440,7 +1451,15 @@ test("the owner sends a change back with their words, twice a ticket and never t
     await sendBack(await attempt(4));
   }
 
+  // A note belongs to a return. One that lost the race must not wait in storage for a run that never comes.
+  const notes = await admin.query("select body->>'text' as said from public.citations where body->>'itemId'=$1", [
+    first.itemId,
+  ]);
+  assert.deepEqual(notes.rows, [{ said: "Keep the old name" }, { said: "Keep the old name" }]);
+
   const third = await attempt(3);
+  const { consequences } = await as("owner").getApproval(third.approvalId);
+  assert.match(consequences.approve, /^Not searched for: what you wrote when you sent this work back\./m);
   assert.deepEqual(await returns(third), ["used_up", 2, 2]);
   const before = await admin.query("select count(*) from public.citations where project_id=$1", [p1]);
   await assert.rejects(sendBack(third), refused("invalid_request"));
@@ -1460,12 +1479,44 @@ test("the owner sends a change back with their words, twice a ticket and never t
   assert.equal(await state(older), "pending");
 
   // It crossed with the end of the item. No run would come to read the words.
+  const ending = await ask("return-ending", false, undefined, undefined, undefined, undefined, { mayReturn: true });
+  assert.deepEqual(await returns(ending), ["possible", 0, 2]);
   await admin.query("update public.items_projection set status='failed' where project_id=$1 and item_id=$2", [
     p1,
-    older.itemId,
+    ending.itemId,
   ]);
-  await assert.rejects(sendBack(older), refused("invalid_request"));
-  assert.equal(await readApproval(ctx, older.approvalId).then((now) => now?.state.tag), "pending");
+  await assert.rejects(sendBack(ending), refused("stale_revision"));
+  assert.equal(await state(ending), "pending");
+});
+
+// Why: with two open requests the owner could answer the one that nobody waits for, and use up a return with it.
+test("an item has one open request, and its last return is given once", async (t) => {
+  const { admin, ask, sendBack, state } = await open(t, { approvalCode: false });
+  const attempt = (name: string, head: string, more: { item?: string; after?: string } = {}, later = false) =>
+    ask(name, later, undefined, undefined, undefined, undefined, { mayReturn: true, head: head.repeat(40), ...more });
+  const waiting = await attempt("one-a", "1");
+  const second = await attempt("one-b", "2", { item: "one-a" }, true);
+  await assert.rejects(second.request(), { code: "invalid_request" });
+  assert.equal(await state(second), undefined);
+  // The stage started again under another runtime and asks anew. The request it left behind is closed first.
+  const next = await attempt("one-c", "3", { item: "one-a", after: waiting.approvalId });
+  assert.deepEqual([await state(waiting), await state(next)], ["voided", "pending"]);
+
+  // The check above keeps this from happening. The count must hold without it, too.
+  await sendBack(next);
+  const pair = [await attempt("one-d", "4"), await attempt("one-e", "5")];
+  await admin.query("update public.approvals set item_id=$1 where project_id=$2 and approval_id=any($3)", [
+    waiting.itemId,
+    p1,
+    pair.map(({ approvalId }) => approvalId),
+  ]);
+  const both = await Promise.allSettled(pair.map((asked) => sendBack(asked)));
+  assert.equal(both.filter(({ status }) => status === "fulfilled").length, 1);
+  const { rows } = await admin.query(
+    "select (body->>'number')::int as number from public.ship_records where kind='sent_back' and subject_id=$1 order by 1",
+    [waiting.itemId],
+  );
+  assert.deepEqual(rows, [{ number: 1 }, { number: 2 }]);
 });
 
 // Why: the words are orders to an agent. A program that could send them would steer it past everybody.

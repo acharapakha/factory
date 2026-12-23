@@ -1,4 +1,4 @@
-import { validateId, validateInstant } from "@acharapakha/factory-contracts";
+import { validateId } from "@acharapakha/factory-contracts";
 import { declare } from "./declare.ts";
 
 export type ShipRecordKind = "plan" | "assessment" | "accepted" | "sent_back";
@@ -24,17 +24,18 @@ export const bySubject = declare<[ShipRecordKind, string], unknown>(
 export interface SentBack {
   readonly approvalId: string;
   readonly citationRef: string;
-  readonly at: string;
+  /** Which return of the ticket it was, from 1. A clock could run backwards. */
+  readonly number: number;
 }
 /** The oldest first. */
 export const sentBack = declare<[string], SentBack>(
   "callback",
-  `select body from public.ship_records where kind='sent_back' and subject_id=$1 order by body->>'at',record_id`,
+  `select body from public.ship_records where kind='sent_back' and subject_id=$1 order by (body->>'number')::int`,
   ({ body }) => {
     if (typeof body !== "object" || body === null) throw new Error("Invalid stored return");
-    const { approvalId, citationRef, at }: Partial<Record<keyof SentBack, unknown>> = body;
-    if (!validateId(approvalId) || !validateId(citationRef) || !validateInstant(at))
+    const { approvalId, citationRef, number }: Partial<Record<keyof SentBack, unknown>> = body;
+    if (!validateId(approvalId) || !validateId(citationRef) || typeof number !== "number")
       throw new Error("Invalid stored return");
-    return { approvalId, citationRef, at };
+    return { approvalId, citationRef, number };
   },
 );

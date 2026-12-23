@@ -554,6 +554,12 @@ test("send-back is offered, sent once with the owner's words, and refused where 
     assert.match(stderr, new RegExp(code), returns);
     assert.deepEqual((await observed()).writes, []);
   }
+  // The answer to a named command got lost. The server knows the command, so it is asked and not this program.
+  const lost = await setup(t, "returns:sent_back:1");
+  const again = await lost.run("send-back", "appr-1", "Keep the old name", "--command-id", "return-1");
+  assert.equal(again.status, 0, again.stderr);
+  assert.match(again.stdout, /send it back once more\./);
+
   const { run, observed } = await setup(t, "returns:possible:0");
   for (const args of [["appr-1"], ["appr-1", " "], ["appr-1", "two", "notes"]])
     assert.equal((await run("send-back", ...args)).status, 2);

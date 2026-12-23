@@ -177,6 +177,7 @@ export async function fixture(overrides: Partial<ShipSource> = {}) {
       ownSources: ["text"],
       ticketNamed: [],
       takenBack: false,
+      sentBack: false,
     },
     evidence: [
       {

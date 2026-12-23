@@ -158,6 +158,7 @@ function describe(
   summary: ChangeSummary,
   checks: StepScopeFacts["checks"],
   mark: Mark,
+  wasSentBack: boolean,
   messageLimit: number,
 ): string {
   const { requiredChecks: names, openPr } = op;
@@ -207,6 +208,11 @@ function describe(
       ? []
       : ["The ticket's code and address were searched for in all of this and in every added line, and not found."]),
     "Not searched for: other words of the ticket. Compare the texts above and the files yourself.",
+    ...(wasSentBack
+      ? [
+          "Not searched for: what you wrote when you sent this work back. Check that the texts above and the files don't repeat it.",
+        ]
+      : []),
     // The check before the push gets no list for any of these yet, so it can't find them.
     "Not checked: changes to files that were hidden from the agent, changes to contract tests that nobody agreed to, and code taken over from an experiment.",
     ...(mark.state === "critical" ? [] : [OTHER_MARKS[mark.state]]),
@@ -257,7 +263,9 @@ async function build(read: Reads, { state, waiter, bindingDigest, bundle }: Stor
     return unshown("the list of changed files cannot be read.");
   // A long message must not keep the owner from deciding. It is shortened, and the card says how long it is.
   const mark = await markOf(read, { state, bundle });
-  const text = MESSAGE_LIMITS.map((limit) => describe(operation, summary, effect.steps[2]?.checks, mark, limit)).find(
+  const wasSentBack = (await read.sentBack(waiter.itemId)).length > 0;
+  const { checks } = effect.steps[2] ?? {};
+  const text = MESSAGE_LIMITS.map((limit) => describe(operation, summary, checks, mark, wasSentBack, limit)).find(
     (each) => lengthOf(each) <= MAX_TEXT,
   );
   if (text === undefined) return unshown("the change is too large to show in full.");

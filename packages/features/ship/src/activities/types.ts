@@ -72,6 +72,7 @@ export interface ShipSnapshot {
     ownSources: readonly string[];
     ticketNamed: readonly string[];
     takenBack: boolean | "unknown";
+    sentBack: boolean;
   } | null;
   /** Whether the item's kind of work goes back to its agent when the owner sends this change back. */
   mayReturn: boolean;

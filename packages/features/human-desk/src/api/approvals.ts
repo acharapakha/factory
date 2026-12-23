@@ -342,7 +342,10 @@ export function approvalApi(deps: ApprovalApiDeps) {
     );
   }
 
-  /** The owner's reason word for word, checked. `store` keeps it before the decision that names it. Null when it can't be kept. */
+  /**
+   * The owner's reason word for word, checked. `quote` goes into the write that names it, and `store` keeps it before one.
+   * Null when it can't be kept.
+   */
   function reason(ctx: ProjectContext, principal: ClientPrincipal, itemId: ItemId, text: string) {
     if (!principal.verifiedOwnerChannel) throw new Error("Not an owner channel");
     const { actor, channel } = principal;
@@ -363,16 +366,25 @@ export function approvalApi(deps: ApprovalApiDeps) {
       provenanceRef: citationId,
     });
     if (!citation.ok) return null;
-    const store = () =>
-      recordCitation(ctx, { workflowId: `approval-note/${citationId}`, effectSeq: 0 }, citation.value, {
+    const quote = {
+      citation: citation.value,
+      provenance: {
         provenanceId: citationId,
-        sourceKind: "owner_verbatim",
+        sourceKind: "owner_verbatim" as const,
         producer: actor,
         parentRefs: [],
         observedAt: receivedAt,
         labels: PLAIN,
-      });
-    return { store };
+      },
+    };
+    const store = () =>
+      recordCitation(
+        ctx,
+        { workflowId: `approval-note/${citationId}`, effectSeq: 0 },
+        quote.citation,
+        quote.provenance,
+      );
+    return { quote, store };
   }
 
   return {
@@ -617,21 +629,14 @@ export function approvalApi(deps: ApprovalApiDeps) {
         const earlier = await replayCommand(ctx, request);
         if (earlier) return ok(earlier);
         if (stale(stored, command)) return err("stale_revision");
-        // Asked before the words are stored. The transaction below asks again.
-        if (!(await readTogether(ctx, (read) => mayReturn(read, stored)))) return err("invalid_request");
-        const citationRef = await said.store();
+        const citationRef = said.quote.citation.citationId;
         let receipt: CommandReceipt | undefined;
         await recordApproval(
           ctx,
           identity,
           approvalPolicy,
           async ({ area, labelCursor }) => {
-            const at = iso(Date.now());
-            await area.sendBack(
-              { commandId, approvalId, expectedDigest, decision: "deny", citationRef },
-              at,
-              mayReturn,
-            );
+            await area.sendBack({ commandId, approvalId, expectedDigest, decision: "deny", citationRef }, mayReturn);
             receipt = await area.apply(request, resultingRef);
             const fact = approvalFact({
               approvalId,
@@ -641,11 +646,11 @@ export function approvalApi(deps: ApprovalApiDeps) {
               labels: PLAIN,
               actor: principal.actor,
               servingBuild: deps.servingBuild,
-              at,
+              at: iso(Date.now()),
               causation: request.causation,
               labelCursor: await labelCursor(),
             });
-            return { result: approvalId, entries: [fact] };
+            return { result: approvalId, entries: [fact], quotes: [said.quote] };
           },
           principal,
         );

@@ -84,8 +84,11 @@ async function request(deps: ApprovalRequestDeps, input: PolicyApprovalRequest):
     !isDeepStrictEqual(effect.proposal.scope, scope)
   )
     return refuse("the operation is not the one that was assessed");
+  // After a revoked runtime the stage asks again while its first request still waits. Only the new one has a listener.
+  const overtaken = previous?.state.tag === "pending" && previous.waiter.itemId === itemId;
+  const closed = overtaken && (await closeOvertaken(ctx, previous.state.scope.approvalId));
   // Only a voided approval is replaced. One that was used up stands on its own.
-  const replaced = previous?.state.tag === "voided" ? previous.state.scope.approvalId : undefined;
+  const replaced = closed || previous?.state.tag === "voided" ? previous.state.scope.approvalId : undefined;
   const { actor, servingBuild } = deps;
   const correlationId = authorizationRef;
   try {
@@ -144,6 +147,17 @@ export async function voidApproval(
     approvalPolicy,
     async ({ area }) => ({ result: await area.close(approvalId, cause) }),
   );
+}
+
+/** False when it was answered in the meantime. Then the new request stands on its own. */
+async function closeOvertaken(ctx: ProjectContext, approvalId: string) {
+  try {
+    await voidApproval(ctx, approvalId, "digest_changed");
+    return true;
+  } catch (error) {
+    if (!(error instanceof StorageError && error.code === "invalid_transition")) throw error;
+    return false;
+  }
 }
 
 /**

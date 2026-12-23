@@ -807,6 +807,7 @@ test("the mark is stored with the assessment and is part of what the approval co
     [{ critical: { ...critical, ownSources: [] } }, "open_finding"],
     [{ critical: { ...critical, ticketNamed: ["title: x"] } }, "private_text"],
     [{ critical: { ...critical, takenBack: true } }, "taken_back"],
+    [{ critical: { ...critical, sentBack: true } }, "sent_back"],
     // The change itself is not private, but the evidence is.
     [{ evidence }, "private_text"],
   ];

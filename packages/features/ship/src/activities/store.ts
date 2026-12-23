@@ -34,7 +34,7 @@ export interface ShipResolver {
     read: Reads,
   ): Promise<
     Omit<ShipSnapshot, "source" | "operation" | "steps" | "summary" | "critical"> & {
-      critical: Omit<NonNullable<ShipSnapshot["critical"]>, "ticketNamed" | "takenBack"> | null;
+      critical: Omit<NonNullable<ShipSnapshot["critical"]>, "ticketNamed" | "takenBack" | "sentBack"> | null;
     }
   >;
   /** The broker's reader of its own operation record. */
@@ -149,6 +149,8 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
               ...critical,
               ticketNamed,
               takenBack: await takenBack(read, input.previousApprovalId),
+              // Asked of the item: a new commit is another operation, and no approval before it tells of the return.
+              sentBack: (await read.sentBack(itemId)).length > 0,
             },
             source,
             operation: { proposal, state, bindingDigest, mergeDenied },

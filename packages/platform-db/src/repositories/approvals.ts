@@ -128,7 +128,10 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
         )
           refuse("invalid_request", "approval");
         if (previousApprovalId !== undefined) await lockApproval(previousApprovalId);
-        if ((await tx.query(sql.itemEnded, w.itemId))[0]) refuse("stale_revision", "the item is over or stopping");
+        if ((await tx.query(sql.itemEndedAlone, w.itemId))[0]) refuse("stale_revision", "the item is over or stopping");
+        // An item asks about one change at a time. With two open requests the owner could answer the one nobody waits for.
+        if (scope.kind === "gate" && !run && (await tx.query(sql.gateWaits, w.itemId))[0])
+          refuse("approval_conflict", "the item already waits for its owner");
         if (
           !(
             await tx.query(
@@ -232,7 +235,6 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
        */
       async sendBack(
         input: C.ApprovalResponse,
-        at: C.Instant,
         mayReturn: (read: Reads, approval: sql.StoredApproval) => Promise<boolean>,
       ) {
         const response = structuredClone(input);
@@ -246,11 +248,13 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
         const { itemId } = now.waiter;
         if (state.tag !== "pending") refuse("late_answer", "return");
         if (state.scope.scopeDigest !== expectedDigest) refuse("digest_mismatch", "return");
-        if ((await tx.query(sql.itemEnded, itemId))[0]) refuse("stale_revision", "the item is over or stopping");
+        // Two requests of one item could otherwise both see its last return as free.
+        if ((await tx.query(sql.itemEndedAlone, itemId))[0]) refuse("stale_revision", "the item is over or stopping");
         if (!(await mayReturn(read, now))) refuse("invalid_request", "this change can't go back");
         const result = policy.approval(state, { type: "deny" });
         if (!result.ok) refuse(result.error.rejected);
-        const record: SentBack = { approvalId, citationRef, at };
+        const number = (await read.sentBack(itemId)).length + 1;
+        const record: SentBack = { approvalId, citationRef, number };
         if (!(await tx.query(save, project, "sent_back", approvalId, itemId, JSON.stringify(record)))[0])
           refuse("approval_conflict", "already sent back");
         await saveApproval(tx, project, result.value.state, repo.actor, response, true);

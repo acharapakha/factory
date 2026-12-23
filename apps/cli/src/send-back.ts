@@ -68,7 +68,9 @@ export function sendBackVerb(commands: ReturnType<typeof createCommands>): Verb 
         });
         show(approvalCard(view, project, { full: false, readable: false }));
         const returns = await scope.client.getApprovalReturns(id, call);
-        if (returns.state !== "possible") return { status: "refused", code: REFUSALS[returns.state] };
+        // A named command can be one whose answer got lost. The server knows it and gives that answer again.
+        if (returns.state !== "possible" && options["command-id"] === undefined)
+          return { status: "refused", code: REFUSALS[returns.state] };
         const outcome = await commands.submit({
           project: scope.project,
           commandId,
@@ -83,7 +85,7 @@ export function sendBackVerb(commands: ReturnType<typeof createCommands>): Verb 
         });
         if (outcome.status !== "applied") return outcome;
         const item = await itemOfApproval(scope.client, id, call);
-        const left = returns.limit - returns.used - 1;
+        const left = returns.limit - returns.used - (returns.state === "possible" ? 1 : 0);
         return {
           ...outcome,
           note: `Sent back. This request is closed, and nothing of the change is pushed. The agent goes on from it with your words, and then the factory asks you again. After that you can send it back ${left === 0 ? "no more: approve it or reject it" : left === 1 ? "once more" : `${left} more times`}. See how far it is with: ${commandLine(project, "status", item ?? "<item>")}`,

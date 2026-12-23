@@ -149,7 +149,7 @@ test("a run after a return is told the owner's words, all of them, and quoted", 
   const cite = (number: number, text: string) => citeOwner(s, first.itemId, `said-${number}`, text);
   const record = (number: number) =>
     keepShipRecord(s.context, "sent_back", `approval-${number}`, async () => ({
-      body: { approvalId: `approval-${number}`, citationRef: `said-${number}`, at: `2026-01-0${number}T00:00:00.000Z` },
+      body: { approvalId: `approval-${number}`, citationRef: `said-${number}`, number },
       subjectId: first.itemId,
     }));
 

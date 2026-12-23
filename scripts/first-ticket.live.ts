@@ -215,6 +215,9 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
     return approvalIn(JSON.stringify(waiting)) ?? "";
   };
   const firstId = await request("the first approval request");
+  // Were every real change critical, nobody could ever approve for the owner.
+  const firstCard = await factory(["approve", firstId, "--full"]);
+  assert.match(firstCard.text, /No fixed rule calls this change critical/, firstCard.text);
   const back = await factory(["send-back", firstId, OWNERS_NOTE]);
   assert.equal(back.code, 0, back.text);
   // The next run gets the owner's words and goes on from the first change, or it would have nothing new to commit.
@@ -228,8 +231,10 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
     /Commits: 2, published with these messages:\n\s+[0-9a-f]{12} "Say hello to the world"\n\s+[0-9a-f]{12} "Say how big the world is"\n/,
   );
   assert.match(shown.text, /ticket's code and address were searched for/);
-  // Were every real change critical, nobody could ever approve for the owner.
-  assert.match(shown.text, /No fixed rule calls this change critical/, shown.text);
+  // Only the owner can say whether the corrected change does what they wrote.
+  assert.match(shown.text, /MAKE A CRITICAL CHANGE.*You sent this ticket's change back/s, shown.text);
+  const unlessCritical = await factory(["approve", approvalId, "--unless-critical"], codeOf(secret));
+  assert.notEqual(unlessCritical.code, 0, unlessCritical.text);
   const wrong = await factory(["approve", approvalId], codeOf(randomBytes(20)));
   assert.notEqual(wrong.code, 0, wrong.text);
   assert.deepEqual(writes(), []);
@@ -237,7 +242,7 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
   const dying = join(outside, "worker-dies");
   const moment = process.env.FIRST_TICKET_WORKER_DIES ?? "after the push";
   writeFileSync(dying, moment);
-  const approved = await factory(["approve", approvalId, "--unless-critical"], codeOf(secret));
+  const approved = await factory(["approve", approvalId], codeOf(secret));
   assert.equal(approved.code, 0, approved.text);
   assert.match(await second.ended, /^worker was stopped by SIGKILL/);
   assert.equal(existsSync(dying), false, "the worker did not die where it should");
