@@ -141,7 +141,7 @@ test("an attempt that comes late is refused everywhere and changes nothing", asy
   const run = p.f.fakes["session.runTurn.v1"];
   assert.ok(run);
   let prepared: TurnCommit | undefined;
-  let sealedFirst = "";
+  let restore = () => {};
   const late = async (old: Fence, current: Fence) => {
     const { control } = p;
     const stale = refused("attempt_superseded");
@@ -172,7 +172,7 @@ test("an attempt that comes late is refused everywhere and changes nothing", asy
     const abandon = { logicalTurn, fence: old, event: "nothing_presented" } as const;
     await assert.rejects(control["session.abandonTurn.v1"](abandon), refused("IDEMPOTENCY_CONFLICT"));
     await assert.rejects(control["session.commitTurn.v1"](prepared), refused("IDEMPOTENCY_CONFLICT"));
-    p.host.journals.set(journalRef, sealedFirst);
+    restore();
     await assert.rejects(control["session.commitTurn.v1"](prepared), stale);
     // These requests name no attempt. A repeat gets the first answer, and a new one must fit the stored state.
     assert.deepEqual(await control["session.fenceAttempt.v1"](fencing), old);
@@ -199,7 +199,14 @@ test("an attempt that comes late is refused everywhere and changes nothing", asy
         journalRef,
         journalDigest,
       });
-      sealedFirst = p.host.journals.get(journalRef) ?? assert.fail();
+      // Work that is given up must not count as the run's change.
+      assert.deepEqual(await p.rows("select from public.change_summaries"), []);
+      const journal = p.host.journals.get(journalRef) ?? assert.fail();
+      const summary = p.host.summaries.get(journalRef) ?? assert.fail();
+      restore = () => {
+        p.host.journals.set(journalRef, journal);
+        p.host.summaries.set(journalRef, summary);
+      };
       p.host.journals.delete(journalRef);
       return lost();
     }
@@ -524,7 +531,7 @@ test("a finished turn outlives a second crash, and only its own attempt and seal
   const reserve = control["session.reserveTurn.v1"];
   await assert.rejects(
     reserve({ ...take, requestId: crypto.randomUUID(), fence: b, adoption: native }),
-    refused("invalid_request"),
+    /only from its completed journal/,
   );
   assert.deepEqual(await reserve({ ...take, requestId: crypto.randomUUID(), fence: b, adoption }), logicalTurn);
   const c = await fence();
@@ -614,12 +621,10 @@ test("a journal that isn't the sealed one, or that asks something, is refused be
   await assert.rejects(prepare({ ...request, batchId: "other", journalDigest: unbound.digest }), other);
   p.host.journals.set(journalRef, raw);
   p.host.summaries.set(journalRef, { ...summary, commitCount: 2 });
-  await assert.rejects(prepare(request), other);
-  assert.deepEqual(await p.rows("select from public.change_summaries"), []);
-
-  p.host.summaries.set(journalRef, summary);
   const command = await prepare(request);
   const commit = p.control["session.commitTurn.v1"];
+  await assert.rejects(commit(command), other);
+  p.host.summaries.set(journalRef, summary);
   await assert.rejects(commit({ ...command, checkpointId: "other" }), other);
   p.host.journals.set(journalRef, changed);
   await assert.rejects(commit(command), other);
@@ -628,6 +633,7 @@ test("a journal that isn't the sealed one, or that asks something, is refused be
   await assert.rejects(commit(command), other);
   const [row] = await turnsOf(p);
   assert.deepEqual([row?.reserved, row?.checkpoint_id], [true, null]);
+  assert.deepEqual(await p.rows("select from public.change_summaries"), []);
 });
 
 // Why: two workers can hold the same commit after a timeout, and a new attempt can start in between.

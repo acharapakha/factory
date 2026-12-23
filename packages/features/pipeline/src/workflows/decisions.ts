@@ -98,6 +98,8 @@ export interface CommandRefusal {
 
 const ENDED: readonly ItemState["tag"][] = ["delivered", "failed", "closed", "cancelled"];
 export const hasEnded = (item: ItemState): boolean => ENDED.includes(item.tag);
+/** Nothing new starts for the item: it ended, or it was cancelled and what it had started is still being ended. */
+export const isOver = (item: ItemState): boolean => item.tag === "stopping" || hasEnded(item);
 
 /** Why the item refuses a command now, or null. A command this workflow cannot carry out is refused, never faked. */
 export function commandRefusal(
@@ -130,7 +132,7 @@ export function commandRefusal(
       return tag === "paused" ? null : notNow;
     case "cancel":
     case "request_migration":
-      return hasEnded(now.item) ? notNow : null;
+      return isOver(now.item) ? notNow : null;
     case "approve":
       return refuse("an approval takes effect only when the human desk reports it with its scope digest");
     case "steer":

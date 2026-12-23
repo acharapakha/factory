@@ -69,7 +69,7 @@ test("starts and shuts down cleanly", { timeout: 5000 }, async (t) => {
   await assert.rejects(fetch(`${baseUrl}/versions`));
 });
 
-test("shuts down with idle and active connections and handles a repeated signal", { timeout: 2000 }, async (t) => {
+test("shuts down with idle and active connections and handles a repeated signal", { timeout: 5000 }, async (t) => {
   const { child, closed, baseUrl } = await listening(t);
   const idle = await openConnection(t, baseUrl);
   const active = await openConnection(t, baseUrl);

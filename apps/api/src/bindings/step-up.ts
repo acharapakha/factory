@@ -186,6 +186,11 @@ export async function loadStepUpCredentials(root?: string): Promise<StepUpCreden
   return credentials;
 }
 
+/** The owner's approval code as it is stored now, or null while none is set up. */
+export async function readApprovalCode(env: NodeJS.ProcessEnv): Promise<StepUpCredentials | null> {
+  return (await readStepUpCredentials(openSecretsStore(env.FACTORY_SECRETS_ROOT))) ?? null;
+}
+
 export function createProcessTerminal(
   input: HiddenInputStream = process.stdin,
   output: OutputStream = process.stdout,

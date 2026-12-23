@@ -785,8 +785,8 @@ test("a receipt is found by its own caller in its own project", async (t) => {
     await assert.rejects(client.getCommand(commandId), refused("access_denied"));
 });
 
-// Why: an approval that outlives its item could still be answered, and what it allows could still be sent.
-test("an ended item leaves no approval open and takes no new one", async (t) => {
+// Why: an approval that outlives its item, or its cancel, could still be answered, and what it allows could still be sent.
+test("a stopping or ended item leaves no approval open and takes no new one", async (t) => {
   const { admin, ctx, ask, challenge, decide, state, signals, terminal } = await open(t);
   const pipeline = pipelineActivities({
     context: ctx,
@@ -808,16 +808,17 @@ test("an ended item leaves no approval open and takes no new one", async (t) => 
       effectSeq: 1,
       fromState: toState === "closed" ? "delivered" : "running",
       toState,
+      expectedRevision: 1,
       // Only the owner cancels, and the end names that command.
       ...(commandKey === undefined
         ? { causation: { variant: "root" as const, correlationId: "end" }, reasonRef: "ended" }
         : { commandKey }),
     });
   };
-  for (const toState of ["cancelled", "failed", "closed"] as const) {
+  for (const toState of ["stopping", "failed", "closed"] as const) {
     const asked = await ask(`ended-${toState}`);
     const late = { challengeId: await challenge(asked), proof: recoveryCode() };
-    if (toState === "cancelled") {
+    if (toState === "stopping") {
       // Without a worker the command stays on its way, as the terminal says.
       const given = await terminal(["cancel", asked.itemId]);
       assert.match(given.text, /^Pending:/);
@@ -840,14 +841,19 @@ test("an ended item leaves no approval open and takes no new one", async (t) => 
     await end(asked.itemId, toState);
   }
 
+  // The broker sends a step only under an approval that is still approved.
   const approved = await ask("agreed");
   await decide(approved, { stepUp: { challengeId: await challenge(approved), proof: recoveryCode() } });
-  await end(approved.itemId, "failed");
+  await terminal(["cancel", approved.itemId]);
+  await end(approved.itemId, "stopping");
   assert.equal(await state(approved), "voided");
 
   // The request was on its way while the item ended.
-  const crossed = await ask("crossed", true);
-  await end(crossed.itemId, "failed");
-  await assert.rejects(crossed.request(), { code: "invalid_request", nonRetryable: true });
-  assert.equal(await state(crossed), undefined);
+  for (const toState of ["stopping", "failed"] as const) {
+    const crossed = await ask(`crossed-${toState}`, true);
+    if (toState === "stopping") await terminal(["cancel", crossed.itemId]);
+    await end(crossed.itemId, toState);
+    await assert.rejects(crossed.request(), { code: "invalid_request", nonRetryable: true });
+    assert.equal(await state(crossed), undefined);
+  }
 });

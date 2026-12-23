@@ -12,8 +12,6 @@ import {
 } from "@acharapakha/factory-contracts";
 import {
   type ProjectContext,
-  readItemIntake,
-  readItemManifest,
   readReceipt,
   readWork,
   recordItemTransition,
@@ -27,7 +25,10 @@ export interface PipelineOptions {
   /** The identity this worker writes under. */
   readonly producer: ActorRef;
   readonly servingBuild: string;
-  /** Closes the approvals an ended item left open. It runs after the end is stored, and again when that is repeated. */
+  /**
+   * Closes the approvals an item left open when it was cancelled or ended. It runs after that is stored, and again when
+   * that is repeated.
+   */
   readonly closeApprovals: (itemId: ItemId) => Promise<void>;
   /** Whether this revision is stored as accepted for the traversal. Without it no shipped stage passes. */
   readonly isAccepted?: (request: StageRequest & { readonly acceptedRevisionRef: string }) => Promise<boolean>;
@@ -52,7 +53,8 @@ async function settle<T>(work: Promise<T>): Promise<T> {
   }
 }
 
-const ENDED: readonly TransitionRecordRequest["toState"][] = ["delivered", "failed", "closed", "cancelled"];
+/** Nothing new may be sent for the item from here on. */
+const OVER: readonly TransitionRecordRequest["toState"][] = ["stopping", "delivered", "failed", "closed", "cancelled"];
 
 export function pipelineActivities({ context, producer, servingBuild, closeApprovals, isAccepted }: PipelineOptions) {
   /** The command whose delivery key the workflow was given. Its receipt is stored before it is delivered. */
@@ -65,7 +67,8 @@ export function pipelineActivities({ context, producer, servingBuild, closeAppro
 
   async function record(request: TransitionRecordRequest) {
     const { workflowId, effectSeq, itemId, commandKey } = request;
-    const [manifest, intake] = await Promise.all([readItemManifest(context, itemId), readItemIntake(context, itemId)]);
+    // Without it a late record could undo a newer one.
+    if (request.expectedRevision === undefined) return fail("invalid_request", "the transition names no revision");
     const eventId = `transition-${createHash("sha256")
       .update(JSON.stringify([context.projectId, workflowId, effectSeq]))
       .digest("hex")}`;
@@ -74,7 +77,7 @@ export function pipelineActivities({ context, producer, servingBuild, closeAppro
     const receipt = await recordItemTransition(
       context,
       request,
-      { ...(manifest && { manifestId: manifest.manifestId }), ...(intake && { workType: intake.workType }) },
+      {},
       {
         eventId,
         contexts: [{ kind: "item", id: itemId }],
@@ -92,7 +95,7 @@ export function pipelineActivities({ context, producer, servingBuild, closeAppro
       },
     );
     // Not in one transaction: a failure here fails the activity, and its repeat finds the stored transition.
-    if (ENDED.includes(request.toState)) await closeApprovals(itemId);
+    if (OVER.includes(request.toState)) await closeApprovals(itemId);
     return receipt;
   }
 

@@ -2,8 +2,8 @@
 import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
 import { type TransitionRecordRequest, validateItemId } from "@acharapakha/factory-contracts";
-import { acceptCommand, readWork } from "@acharapakha/factory-platform-db";
-import { openProject, startRun } from "@acharapakha/factory-testkit/live-run";
+import { acceptCommand, readWork, submitIntake } from "@acharapakha/factory-platform-db";
+import { clean, openProject, startRun } from "@acharapakha/factory-testkit/live-run";
 import { type PipelineOptions, pipelineActivities } from "../src/activities/index.ts";
 
 async function setup(t: TestContext, options: Partial<PipelineOptions> = {}) {
@@ -16,21 +16,26 @@ async function setup(t: TestContext, options: Partial<PipelineOptions> = {}) {
     closeApprovals: async () => {},
     ...options,
   });
+  const store = activities["pipeline.recordTransition.v1"];
+  const request = (change: Partial<TransitionRecordRequest>): TransitionRecordRequest => {
+    const itemId = "item-1";
+    assert.ok(validateItemId(itemId));
+    return {
+      projectId,
+      itemId,
+      workflowId: `wi/${itemId}`,
+      effectSeq: 1,
+      fromState: "received",
+      toState: "running",
+      expectedRevision: 0,
+      ...change,
+    };
+  };
   return {
     ...project,
-    record: (change: Partial<TransitionRecordRequest>) => {
-      const itemId = "item-1";
-      assert.ok(validateItemId(itemId));
-      return activities["pipeline.recordTransition.v1"]({
-        projectId,
-        itemId,
-        workflowId: `wi/${itemId}`,
-        effectSeq: 1,
-        fromState: "received",
-        toState: "running",
-        ...change,
-      });
-    },
+    store,
+    request,
+    record: (change: Partial<TransitionRecordRequest>) => store(request(change)),
     assess: activities["pipeline.assessStage.v1"],
   };
 }
@@ -39,12 +44,13 @@ const final = (type: string) => ({ type, nonRetryable: true });
 
 // Why: the workflow repeats a record whose answer was lost. A second row would give it a wrong revision.
 test("a transition is stored once and its number is the answer", async (t) => {
-  const { context, record, asOwner, projectId } = await setup(t);
+  const { context, record, request, store, asOwner, projectId } = await setup(t);
   const [first, again] = await Promise.all([record({ causation: root }), record({ causation: root })]);
   assert.deepEqual([first.revision, again], [1, first]);
   const enteredStage = { stageId: "implement", traversalId: "trv-1" };
   const wait = "2030-01-01T00:00:00.000Z";
-  const second = await record({ effectSeq: 2, fromState: "running", causation: root, enteredStage, ciWaitUntil: wait });
+  const move = { fromState: "running", causation: root } as const;
+  const second = await record({ ...move, effectSeq: 2, expectedRevision: 1, enteredStage, ciWaitUntil: wait });
   assert.equal(second.revision, 2);
   const work = await readWork(context, "item-1");
   assert.deepEqual([work?.traversal?.stageId, work?.item?.ciWaitUntil], ["implement", wait]);
@@ -53,8 +59,42 @@ test("a transition is stored once and its number is the answer", async (t) => {
     final("IDEMPOTENCY_CONFLICT"),
   );
   await assert.rejects(record({ effectSeq: 3, causation: root }), final("stale_revision"));
+  // It arrives late: the stage and the wait stored since would be lost.
+  await assert.rejects(record({ ...move, effectSeq: 3, expectedRevision: 1 }), final("stale_revision"));
+  const { expectedRevision: _, ...unnumbered } = request({ ...move, effectSeq: 3 });
+  await assert.rejects(store(unnumbered), final("invalid_request"));
   const facts = await asOwner("select count(*)::int as n from public.fact_feed where project_id=$1", [projectId]);
   assert.deepEqual(facts, [{ n: 2 }]);
+});
+
+// Why: a record is repeated word for word. What storage learned about the item since must not turn it into another one.
+test("a repeated transition keeps its answer when the item's intake is stored in between", async (t) => {
+  const { openAsClient, context, record } = await setup(t);
+  const first = await record({ causation: root });
+  await submitIntake(
+    await openAsClient(),
+    {
+      commandId: "start-1",
+      operationName: "SubmitIntake",
+      target: "EX-1",
+      preconditions: {},
+      payload: {},
+      originalSchemaId: "urn:factory:intake:SubmitIntake:1",
+      causation: { variant: "root", correlationId: "start-1" },
+      servingBuild: "test",
+    },
+    {
+      connectorInstanceId: "tracker",
+      sourceObjectId: "id-1",
+      ticket: { identifier: "EX-1", objective: { text: "Title", labels: clean } },
+      workType: "ticket-first",
+    },
+    () => ({ ok: true, value: { itemId: "item-1" } }),
+    () => ({ code: "invalid_request", recovery: { variant: "none" } }),
+  );
+  assert.deepEqual(await record({ causation: root }), first);
+  await record({ causation: root, effectSeq: 2, fromState: "running", expectedRevision: 1 });
+  assert.equal((await readWork(context, "item-1"))?.item?.workType, "ticket-first");
 });
 
 // Why: the record of a cancel must lead to who asked for it. A key without a stored command proves nobody.
@@ -81,19 +121,23 @@ test("a cancel is recorded with its command, and an unknown key is refused", asy
   const [row] = await asOwner("select command_key as key from public.command_receipts where project_id=$1", [
     projectId,
   ]);
-  const cancel = { effectSeq: 2, fromState: "running", toState: "cancelled", reasonRef: "owner_cancelled" } as const;
+  const cancel = { effectSeq: 2, expectedRevision: 1, fromState: "running", toState: "stopping" } as const;
   await assert.rejects(
     record({ ...cancel, commandKey: "00000000-0000-4000-8000-000000000001" }),
     final("invalid_request"),
   );
-  await record({ ...cancel, commandKey: String(row?.key) });
+  const commandKey = String(row?.key);
+  await record({ ...cancel, commandKey });
+  const end = { effectSeq: 3, expectedRevision: 2, fromState: "stopping", toState: "cancelled" } as const;
+  await record({ ...end, commandKey, reasonRef: "owner_cancelled" });
   const { item } = (await readWork(context, "item-1")) ?? {};
   assert.deepEqual([item?.status, item?.endReason], ["cancelled", "owner_cancelled"]);
   const causes = await asOwner(
     "select header->'causation' as causation from public.ledger_entries where project_id=$1 and header->'causation'->>'variant'='command'",
     [projectId],
   );
-  assert.deepEqual(causes, [{ causation: { variant: "command", commandId: "cancel-1", correlationId: "cancel-1" } }]);
+  const cause = { causation: { variant: "command", commandId: "cancel-1", correlationId: "cancel-1" } };
+  assert.deepEqual(causes, [cause, cause]);
 });
 
 // Why: a stage without stored work must never go on to shipping, whatever its run reports.

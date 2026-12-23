@@ -2,6 +2,7 @@ import { type ClientPrincipal, type CommandReceipt, validateId } from "@acharapa
 import type { JsonValue } from "@acharapakha/factory-contracts/digest";
 import {
   type CommandRequest,
+  isOwner,
   type openRepositories,
   type ProjectContext,
   readReceipt,
@@ -21,9 +22,11 @@ export async function open(
   return scope.ok ? scope.value : undefined;
 }
 
-/** `open` for a command. Only a person gives one here: no agent and no connector. */
+/** `open` for a command. Only the project's owner gives one, in person: no member, no agent and no connector. */
 export async function openForOwner(...[db, caller, projectId]: Parameters<typeof open>) {
-  return caller.actor.kind === "human" && caller.origin === "human" ? open(db, caller, projectId) : undefined;
+  if (caller.actor.kind !== "human" || caller.origin !== "human") return undefined;
+  const context = await open(db, caller, projectId);
+  return context && isOwner(context) ? context : undefined;
 }
 
 /** The parts of a command that the HTTP binding has already checked against its schema. */

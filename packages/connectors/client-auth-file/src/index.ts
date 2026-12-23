@@ -189,6 +189,11 @@ export function deviceLogins(root: string, files: (options: { root: string }) =>
         };
       });
     },
+    /** The person every login of this installation belongs to, or undefined before the first login. */
+    async owner(): Promise<ClientPrincipal["actor"] | undefined> {
+      const [first] = await read(files({ root }), true);
+      return first && { instanceId: first.principal.actor.instanceId, kind: "human", actorId: "owner" };
+    },
     async list() {
       return (await load()).map(({ device, expiresAt, revoked, principal }) => ({
         device,

@@ -122,7 +122,7 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
         )
           refuse("invalid_request", "approval");
         if (previousApprovalId !== undefined) await lockApproval(previousApprovalId);
-        if ((await tx.query(sql.itemEnded, w.itemId))[0]) refuse("stale_revision", "the item has ended");
+        if ((await tx.query(sql.itemEnded, w.itemId))[0]) refuse("stale_revision", "the item is over or stopping");
         if (
           !(
             await tx.query(

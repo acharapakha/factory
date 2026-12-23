@@ -9,6 +9,7 @@ export const ITEM_STATES = [
   "paused",
   "parked_migration",
   "parked_runtime",
+  "stopping",
   "delivered",
   "failed",
   "closed",
@@ -31,6 +32,7 @@ export const ITEM_EVENTS = [
   "pipeline_stopped",
   "observe_window_elapsed",
   "human_cancel",
+  "cancel_finished",
   "migration_required",
   "runtime_unavailable",
   "migration_completed",
@@ -63,18 +65,21 @@ export type ItemTransitionId =
   | "parked_migration.pipeline_stopped.failed"
   | "parked_runtime.pipeline_stopped.failed"
   | "delivered.observe_window_elapsed.closed"
-  | "received.human_cancel.cancelled"
-  | "triaging.human_cancel.cancelled"
-  | "awaiting_type.human_cancel.cancelled"
-  | "ready.human_cancel.cancelled"
-  | "running.human_cancel.cancelled"
-  | "paused.human_cancel.cancelled"
+  | "received.human_cancel.stopping"
+  | "triaging.human_cancel.stopping"
+  | "awaiting_type.human_cancel.stopping"
+  | "ready.human_cancel.stopping"
+  | "running.human_cancel.stopping"
+  | "paused.human_cancel.stopping"
   | "running.migration_required.parked_migration"
   | "running.runtime_unavailable.parked_runtime"
   | "parked_migration.migration_completed.running"
   | "parked_runtime.runtime_available.running"
-  | "parked_migration.human_cancel.cancelled"
-  | "parked_runtime.human_cancel.cancelled";
+  | "parked_migration.human_cancel.stopping"
+  | "parked_runtime.human_cancel.stopping"
+  | "stopping.cancel_finished.cancelled"
+  | "stopping.pipeline_completed.delivered"
+  | "stopping.pipeline_stopped.failed";
 
 export const ITEM_INITIAL = "received" satisfies ItemTag;
 
@@ -107,7 +112,7 @@ export function itemStep(
         return { id: "received.pipeline_stopped.failed", to: "failed" };
       }
       if (type === "human_cancel") {
-        return { id: "received.human_cancel.cancelled", to: "cancelled" };
+        return { id: "received.human_cancel.stopping", to: "stopping" };
       }
       return null;
     case "triaging":
@@ -119,7 +124,7 @@ export function itemStep(
         return { id: "triaging.pipeline_stopped.failed", to: "failed" };
       }
       if (type === "human_cancel") {
-        return { id: "triaging.human_cancel.cancelled", to: "cancelled" };
+        return { id: "triaging.human_cancel.stopping", to: "stopping" };
       }
       return null;
     case "awaiting_type":
@@ -130,7 +135,7 @@ export function itemStep(
         return { id: "awaiting_type.pipeline_stopped.failed", to: "failed" };
       }
       if (type === "human_cancel") {
-        return { id: "awaiting_type.human_cancel.cancelled", to: "cancelled" };
+        return { id: "awaiting_type.human_cancel.stopping", to: "stopping" };
       }
       return null;
     case "ready":
@@ -141,7 +146,7 @@ export function itemStep(
         return { id: "ready.pipeline_stopped.failed", to: "failed" };
       }
       if (type === "human_cancel") {
-        return { id: "ready.human_cancel.cancelled", to: "cancelled" };
+        return { id: "ready.human_cancel.stopping", to: "stopping" };
       }
       return null;
     case "running":
@@ -159,7 +164,7 @@ export function itemStep(
         return { id: "running.pipeline_stopped.failed", to: "failed" };
       }
       if (type === "human_cancel") {
-        return { id: "running.human_cancel.cancelled", to: "cancelled" };
+        return { id: "running.human_cancel.stopping", to: "stopping" };
       }
       if (type === "migration_required") {
         return { id: "running.migration_required.parked_migration", to: "parked_migration" };
@@ -176,7 +181,7 @@ export function itemStep(
         return { id: "paused.pipeline_stopped.failed", to: "failed" };
       }
       if (type === "human_cancel") {
-        return { id: "paused.human_cancel.cancelled", to: "cancelled" };
+        return { id: "paused.human_cancel.stopping", to: "stopping" };
       }
       return null;
     case "parked_migration":
@@ -187,7 +192,7 @@ export function itemStep(
         return { id: "parked_migration.migration_completed.running", to: "running" };
       }
       if (type === "human_cancel") {
-        return { id: "parked_migration.human_cancel.cancelled", to: "cancelled" };
+        return { id: "parked_migration.human_cancel.stopping", to: "stopping" };
       }
       return null;
     case "parked_runtime":
@@ -198,12 +203,24 @@ export function itemStep(
         return { id: "parked_runtime.runtime_available.running", to: "running" };
       }
       if (type === "human_cancel") {
-        return { id: "parked_runtime.human_cancel.cancelled", to: "cancelled" };
+        return { id: "parked_runtime.human_cancel.stopping", to: "stopping" };
       }
       return null;
     case "delivered":
       if (type === "observe_window_elapsed") {
         return { id: "delivered.observe_window_elapsed.closed", to: "closed" };
+      }
+      return null;
+    case "stopping":
+      if (type === "cancel_finished") {
+        return { id: "stopping.cancel_finished.cancelled", to: "cancelled" };
+      }
+      if (type === "pipeline_completed") {
+        if (guard("outcomes_complete")) return { id: "stopping.pipeline_completed.delivered", to: "delivered" };
+        return null;
+      }
+      if (type === "pipeline_stopped") {
+        return { id: "stopping.pipeline_stopped.failed", to: "failed" };
       }
       return null;
     default:

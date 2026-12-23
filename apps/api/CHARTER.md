@@ -5,6 +5,7 @@ purpose: Start the HTTP service and bind operations to feature handlers.
 imports:
   - connector-client-auth-file
   - connector-github
+  - connector-linear-agent
   - connector-runtime-claude
   - connector-secrets-file
   - connector-stepup-local
@@ -45,7 +46,8 @@ Set `PGHOST` to serve items. Then `PGHOST`, `PGPORT`, `PGDATABASE` and `FACTORY_
 
 - `SubmitIntake` reads the ticket and stores its start with the receipt. A repeat of the command answers from storage. Until something supplies a project's setup, each start is declined with `project_not_set_up`.
 - `GetWorkStatus` answers what is stored and says `unknown` for the rest. `GetWorkReason` has why the item ended and until when it waits for CI.
-- `StopWork` and `CancelWork` store the command for the item's workflow, which decides. `GetCommand` shows the answer. Only a person can give a command.
+- `StopWork` and `CancelWork` store the command for the item's workflow, which decides. `GetCommand` shows the answer. Only a person who owns the project can start, stop or cancel. A member can read.
+- `GetCapabilities` lists the projects the client has a grant on. A project has no stored name yet, so it is called `project-<projectId>`.
 - Every other command on an item is not registered, so clients report that it is not available.
 
 A decline has no field for a reason. Its code is in `recovery.recoveryRef`, such as `closed_ticket` or `open_item:<itemId>`.
@@ -87,7 +89,7 @@ If a command crashes, first confirm that no login command is running. Then remov
 
 ### Approvals
 
-`approvalBindings({ repositories, owner, credentials, servingBuild })` binds `GetApproval`, `GetInbox`, `IssueApprovalChallenge`, `GetApprovalChallenge` and `SubmitApprovalDecision`. `owner` is the person who set up the authenticator. The terminal's `approve` and `reject` also need `GetCommand` from `commandBindings`. The service doesn't start them yet: the terminal reports the operations as unavailable. `packages/platform-db/tests/postgres.sh` proves them on PostgreSQL, also from the terminal program, with a secret made for the test.
+`approvalBindings({ repositories, owner, credentials, servingBuild })` binds `GetApproval`, `GetInbox`, `IssueApprovalChallenge`, `GetApprovalChallenge` and `SubmitApprovalDecision`. `owner` is the person who set up the authenticator. The terminal's `approve` and `reject` also need `GetCommand` from `commandBindings`. The service binds them once the installation has a login. `packages/platform-db/tests/postgres.sh` proves them on PostgreSQL, also from the terminal program, with a secret made for the test.
 
 ## State
 
