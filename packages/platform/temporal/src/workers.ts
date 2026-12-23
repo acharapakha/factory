@@ -192,6 +192,8 @@ export interface WorkerGroup {
   readonly descriptors: readonly WorkerDescriptor[];
   run(): Promise<void>;
   shutdown(): void;
+  /** Stops the workers because of this error. `run` rejects with the first one, after ten seconds at the latest. */
+  fail(error: unknown): void;
 }
 
 /** What one registration becomes, checked before anything connects. */
@@ -243,7 +245,14 @@ function planWorkers(config: CreateWorkersConfig): ReturnType<typeof planWorker>
   return plans;
 }
 
+/** How long the workers may take to stop after a failure. */
+const STOP_WITHIN_MS = 10_000;
+
 function groupOf(workers: readonly ManagedWorker[], descriptors: readonly WorkerDescriptor[]): WorkerGroup {
+  const failures: unknown[] = [];
+  const givenUp = Promise.withResolvers<void>();
+  let limit: NodeJS.Timeout | undefined;
+  let ended = false;
   const shutdown = (): void => {
     for (const worker of workers) {
       try {
@@ -253,21 +262,23 @@ function groupOf(workers: readonly ManagedWorker[], descriptors: readonly Worker
       }
     }
   };
+  const fail = (error: unknown): void => {
+    // Work that ends because the workers have stopped is no failure.
+    if (ended) return;
+    failures.push(error);
+    shutdown();
+    // The SDK leaves its open polls to the server to end. A server that is gone never does.
+    limit ??= setTimeout(givenUp.resolve, STOP_WITHIN_MS);
+  };
   return {
     descriptors,
     shutdown,
+    fail,
     async run() {
-      const failures: unknown[] = [];
-      await Promise.all(
-        workers.map(async (worker) => {
-          try {
-            await worker.run();
-          } catch (error) {
-            failures.push(error);
-            shutdown();
-          }
-        }),
-      );
+      const running = Promise.all(workers.map((worker) => worker.run().catch(fail)));
+      await Promise.race([running, givenUp.promise]);
+      ended = true;
+      clearTimeout(limit);
       if (failures.length > 0) throw failures[0];
     },
   };
@@ -277,7 +288,8 @@ function groupOf(workers: readonly ManagedWorker[], descriptors: readonly Worker
  * Creates verified Temporal workers for control (`control`) and host (`run.<hostId>`) queues.
  * Refuses `shared` namespace mode, duplicate queues, activities of the other role, empty registrations and missing
  * activities that `calls` names.
- * When one worker fails, the group stops the others and `run` rejects with the first error.
+ * When one worker fails, the group stops the others and `run` rejects with the first error, after `STOP_WITHIN_MS` at the
+ * latest. A worker may still run then, so the caller ends the process. A normal stop has no limit.
  */
 export async function createWorkers(config: CreateWorkersConfig): Promise<WorkerGroup> {
   const factory = config.workerFactory ?? defaultWorkerFactory;
@@ -291,7 +303,7 @@ export async function createWorkers(config: CreateWorkersConfig): Promise<Worker
     // A created worker holds the connection until it has run and stopped.
     const group = groupOf(workers, []);
     const stopped = group.run();
-    group.shutdown();
+    group.fail(error);
     await stopped.catch(() => {});
     throw error;
   }
@@ -312,16 +324,13 @@ export async function bundleWorkflows(workflowsPath: string): Promise<WorkflowBu
   return bundleWorkflowCode({ workflowsPath });
 }
 
-/** How long the workers may take to stop after `onReady` failed. */
-const STOP_WITHIN_MS = 10_000;
-
 /**
  * The life of a worker process: check the registrations, connect, run until a shutdown signal or
  * the first failure, then close the connection. The SDK stops the
  * workers on SIGINT and SIGTERM, also when the signal comes before they run. `onReady` is called once, when every
  * worker is connected and starts to take work. It may go on working beside them: when its promise rejects, the workers
- * stop and that error is the reason. It is given after `STOP_WITHIN_MS` at the latest, even if a worker still runs then:
- * the caller ends the process.
+ * stop and that error is the reason. As with `createWorkers`, a worker may still run after a failure, so the caller ends
+ * the process.
  */
 export async function runWorkers(
   address: string,
@@ -332,27 +341,9 @@ export async function runWorkers(
   const connection = await NativeConnection.connect({ address });
   try {
     const group = await createWorkers({ ...config, connection });
-    let stopped = false;
-    const running = group.run().finally(() => {
-      stopped = true;
-    });
-    const failures: unknown[] = [];
-    const givenUp = Promise.withResolvers<void>();
-    let limit: NodeJS.Timeout | undefined;
-    const beside = (async () => onReady())().catch((error: unknown) => {
-      // Work that ends because the workers have stopped is no failure.
-      if (stopped) return;
-      failures.push(error);
-      group.shutdown();
-      // The SDK leaves its open polls to the server to end. A server that is gone never does.
-      limit = setTimeout(givenUp.resolve, STOP_WITHIN_MS);
-    });
-    await Promise.race([running, givenUp.promise]);
-    clearTimeout(limit);
-    if (failures.length > 0) {
-      await beside;
-      throw failures[0];
-    }
+    const running = group.run();
+    void (async () => onReady())().catch(group.fail);
+    await running;
   } catch (error) {
     await connection.close().catch(() => {});
     throw error;
