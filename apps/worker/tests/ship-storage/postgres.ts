@@ -1040,6 +1040,13 @@ test("an item never has two open approvals, whatever the order in which they are
     { head, base },
     { head: "5".repeat(40), base: "6".repeat(40) },
   ];
+  // A join stores its summary with it. Here it only has to be there.
+  await asOperator(
+    `insert into public.change_summaries select (jsonb_populate_record(t, jsonb_build_object('head_revision', $2::text,
+      'body', t.body || jsonb_build_object('headRevision', $2::text, 'baseRevision', $3::text)))).*
+     from public.change_summaries t where item_id=$1`,
+    [f.request.itemId, there.head, there.base],
+  );
 
   const first = await assess(here);
   await first.ask();
