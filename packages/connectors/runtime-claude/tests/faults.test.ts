@@ -113,8 +113,10 @@ describe("no wait is without an end", () => {
   // Why: the token comes from another service, which may never answer.
   test("a stop reaches a turn that waits for its token", async () => {
     let told = false;
+    const asked = Promise.withResolvers<void>();
     const runtime = fake.open({
       runToken: (_fence, signal) => {
+        asked.resolve();
         signal.addEventListener("abort", () => {
           told = true;
         });
@@ -124,7 +126,7 @@ describe("no wait is without an end", () => {
     await runtime.probe(await fake.request());
     const handle = await runtime.start(fake.spec);
     const end = last(handle);
-    await new Promise((next) => setTimeout(next, 50));
+    await asked.promise;
     const before = Date.now();
     await handle.interrupt("stop");
     assert.equal(await end, "interrupted_stop");
