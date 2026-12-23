@@ -175,8 +175,11 @@ test("list tells open items as status does, then the ended ones in a line each",
   assert.match(stdout, /^ {2}Item: item-2$/m);
   assert.match(
     stdout,
-    /\n\nEnded:\n {2}EX-1: Failed \d+ days ago\. Item: item-1\n\nOlder items: .* list --after aXRlbS0x\n$/,
+    /\n\nEnded:\n {2}EX-1: Failed \d+ days ago\. Item: item-1\n\nOlder items: .* list --after \S+\n$/,
   );
+  // The printed command gives the rest, and nothing follows that.
+  const older = await run("list", "--after", /--after (\S+)/.exec(stdout)?.[1] ?? "");
+  assert.match(older.stdout, /^Ended:\n {2}EX-0: Failed \d+ days ago\. Item: item-1\n$/);
   assert.equal(JSON.parse((await run("list", "--json")).stdout).items.length, 2);
   assert.equal((await run("list", "--after", "no cursor")).status, 2);
 });

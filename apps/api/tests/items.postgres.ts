@@ -402,24 +402,32 @@ test("the list pages through every started item, newest first, and only for its 
     assert.deepEqual(progress, await owner.getWorkProgress(status.itemId));
   }
 
-  const paged = [];
   let cursor: string | undefined;
-  do {
+  for (const [index, item] of items.entries()) {
     const page = await owner.listWork({ limit: 1, ...(cursor !== undefined && { cursor }) });
-    paged.push(...page.items);
-    cursor = page.next;
-  } while (cursor !== undefined && paged.length < 9);
-  assert.deepEqual(paged, items);
+    assert.deepEqual(page.items, [item]);
+    assert.equal(page.next !== undefined, index < items.length - 1);
+    cursor = page.next ?? cursor;
+  }
+
+  // Someone with rights in another project sees only that one, and a cursor of this one means nothing there.
+  const other = await setup(t);
+  await other.start("elsewhere");
+  const elsewhere = await other.owner.listWork();
+  assert.equal(elsewhere.items.length, 1);
+  assert.ok(!ids.includes(elsewhere.items[0]?.status.itemId ?? ""));
+  assert.deepEqual(await owner.listWork(), { projectId, items });
+  assert.ok(cursor);
+  await assert.rejects(other.owner.listWork({ cursor }), problem("invalid_request"));
 
   // An item from before titles were kept still has its place.
   await asOwner("update public.intakes set ticket=ticket-'title' where project_id=$1", [projectId]);
   assert.equal((await owner.listWork({ limit: 1 })).items[0]?.ticket.title, undefined);
   await assert.rejects(stranger.listWork(), problem("access_denied"));
-  for (const wrong of ["item-none", "\0"])
-    await assert.rejects(
-      owner.listWork({ cursor: Buffer.from(wrong).toString("base64url") }),
-      problem("invalid_request"),
-    );
+  const encoded = (text: string) => Buffer.from(text).toString("base64url");
+  // The last one decodes to a good item ID all the same.
+  for (const wrong of [encoded("item-none"), encoded("\0"), `${cursor}A`])
+    await assert.rejects(owner.listWork({ cursor: wrong }), problem("invalid_request"));
 });
 
 /** One item whose workflow no longer answers, and the owner's cancels of it. */

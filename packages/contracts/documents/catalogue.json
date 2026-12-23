@@ -7343,6 +7343,7 @@
     "wait-spawn-bound",
     "work-edges",
     "work-graph",
+    "work-list",
     "work-path-guarded",
     "work-predicates-cover",
     "work-refs-resolve",
