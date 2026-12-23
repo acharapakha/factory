@@ -2962,7 +2962,7 @@ test("one owner session may spend a matching approval proof once before expiry",
     /ineligible_approver/,
   );
   // A yes stands for a code at a gate only.
-  const gate = gateScope("action");
+  const { scopeDigest: _, ...gate } = gateScope("action");
   const unsealed = {
     ...gate,
     kind: "action" as const,
