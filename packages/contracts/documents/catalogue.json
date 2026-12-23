@@ -517,6 +517,12 @@
       "major": 1,
       "digest": "sha256:3f6387775b64024396bd09fb5a161aa0b59a873c7677e56ad0619e253452652d"
     },
+    "urn:factory:human-desk:ApprovalQuestion:1": {
+      "family": "human-desk",
+      "name": "ApprovalQuestion",
+      "major": 1,
+      "digest": "sha256:40c57ac77bf5ea57d09d0d24a9632ae62bc86d3429afd3bb5540afc308c68139"
+    },
     "urn:factory:human-desk:ApprovalRef:1": {
       "family": "human-desk",
       "name": "ApprovalRef",
@@ -1319,7 +1325,7 @@
       "family": "projects",
       "name": "ProjectOperationId",
       "major": 1,
-      "digest": "sha256:28a00f871b459fc4be3654778b5378d5e5ba0f875953a980d3cc607986e67020"
+      "digest": "sha256:c449f88483dad5e1d989c7e9e67332f8d5424085e5b309a4685b942a4e69066f"
     },
     "urn:factory:publication:Publication:1": {
       "family": "publication",
@@ -5969,6 +5975,27 @@
       "status": 200,
       "outputSchemaId": "urn:factory:human-desk:ApprovalChallenge:1",
       "outputDigest": "sha256:3f6387775b64024396bd09fb5a161aa0b59a873c7677e56ad0619e253452652d"
+    },
+    {
+      "operationId": "GetApprovalQuestion",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/approvals/{id}/question",
+      "actors": ["eligible_approver"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "project_required",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:human-desk:ApprovalQuestion:1",
+      "outputDigest": "sha256:40c57ac77bf5ea57d09d0d24a9632ae62bc86d3429afd3bb5540afc308c68139"
     },
     {
       "operationId": "GetAttachInstructions",

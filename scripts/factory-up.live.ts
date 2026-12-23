@@ -58,13 +58,12 @@ test("an empty home is told everything it lacks, and once it has it the factory 
 
   const folder = /there is no folder .*Run: pnpm factory:secrets/;
   const account = /Write the e-mail address of the Claude account/;
-  const code = /Set up your approval code/;
   const project = /Write the project file/;
   const linear = /No Claude plugin brings Linear/;
   const steps = ownerSteps(at);
   const { turns, update } = installClaude(user);
   writeFileSync(join(user, "gh"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
-  says(await refused(), folder, folder, folder, folder, folder, account, code, project, linear);
+  says(await refused(), folder, folder, folder, folder, folder, account, project, linear);
 
   await run(process.execPath, ["deploy/local/factory.ts", "secrets"], { cwd: repository, env });
   const plugin = join(user, ".claude/plugins/synced/one/tracker");
@@ -72,10 +71,9 @@ test("an empty home is told everything it lacks, and once it has it the factory 
   writeFileSync(join(plugin, ".claude-plugin/plugin.json"), JSON.stringify({ name: "tracker" }));
   const servers = { linear: { type: "http", url: "https://mcp.linear.app/mcp" } };
   writeFileSync(join(plugin, ".mcp.json"), JSON.stringify({ mcpServers: servers }, null, 2));
-  says(await refused(), account, code, project);
+  says(await refused(), account, project);
 
   steps.account();
-  steps.approvalCode();
   chmodSync(join(at.runner, "account"), 0o644);
   writeFileSync(join(at.home, "project.yaml"), readFileSync(inRepository("deploy/local/project.example.yaml")));
   says(await refused(), /chmod 600/, /angle brackets/);

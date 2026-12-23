@@ -2,7 +2,7 @@
 
 `pnpm factory:up` starts everything and keeps it running until you press Ctrl-C: the local stack, the database migration, the project's setup, the API, the proxy, the worker and the runner. If something is missing, it starts nothing, lists everything at once and says how to fix it.
 
-You do four steps. Run every command from the repository's folder.
+You do three steps. Run every command from the repository's folder.
 
 ## Before the first step
 
@@ -26,19 +26,7 @@ Write the e-mail address of the account that `claude` is logged in with. The fac
 
 It prints nothing. If the file was there before, close it for others, too: `chmod 600 ~/.factory/runner/account`.
 
-## 2. Set up your approval code
-
-You confirm each merge with a code from an authenticator app. **Run this yourself, in your own terminal.** Its output is secret: don't let an agent run it or read it.
-
-```sh
-FACTORY_SECRETS_ROOT="$HOME/.factory/secrets" node apps/api/src/main.ts stepup enroll
-```
-
-It shows a secret for your authenticator and asks for a code from it. It worked when it prints `Approval code saved.` and your recovery codes. Keep those somewhere safe: they are shown once.
-
-If you run it again, it warns you first. Going on replaces the entry in your authenticator and all recovery codes; Ctrl-C keeps them. Afterwards delete the old Factory entry from your app.
-
-## 3. Write the project file
+## 2. Write the project file
 
 ```sh
 cp deploy/local/project.example.yaml ~/.factory/project.yaml
@@ -46,9 +34,9 @@ cp deploy/local/project.example.yaml ~/.factory/project.yaml
 
 Open the copy and replace every value in angle brackets. The comments say what each one is. Linear's teams and organization are named by their IDs, not by their short keys. Linear doesn't show the organization's ID. Write `linear:agent:unknown:unknown`: the first start then stops at step `ticket_tracker` and names the right value. Put it into the file and start again. The file holds no password. The first start asks Linear whether the organization and the teams are right.
 
-Until you start the first ticket you can correct the file as often as you like. After that the project keeps it.
+Until you start the first ticket you can correct the file as often as you like. After that the project keeps it, except for the line `approvalCode`.
 
-## 4. Start
+## 3. Start
 
 ```sh
 pnpm factory:up
@@ -62,6 +50,24 @@ The factory runs. API: http://127.0.0.1:8090. Stop it with Ctrl-C.
 
 After Ctrl-C it ends with `The factory is stopped.` Your data stays. Each start checks the Claude program with two short calls to the real model.
 
+## If you want a code for each approval
+
+You approve a merge with a plain yes. That is what the line `approvalCode: false` in the example says. Every program that has your login can then approve, too. An agent of the factory can't.
+
+With a code from an authenticator app, a stolen login alone can't merge anything. Write `approvalCode: true` into `~/.factory/project.yaml` and set the code up. **Run this yourself, in your own terminal.** Its output is secret: don't let an agent run it or read it.
+
+```sh
+FACTORY_SECRETS_ROOT="$HOME/.factory/secrets" node apps/api/src/main.ts stepup enroll
+```
+
+It shows a secret for your authenticator and asks for a code from it. It worked when it prints `Approval code saved.` and your recovery codes. Keep those somewhere safe: they are shown once.
+
+If you run it again, it warns you first. Going on replaces the entry in your authenticator and all recovery codes; Ctrl-C keeps them. Afterwards delete the old Factory entry from your app.
+
+You can change the line whenever you like, also while a ticket is open. It counts from the next start. Without the line the factory asks for a code. If the code should be there and its file is missing or damaged, the factory doesn't start. It never goes on without the code by itself.
+
+With `approvalCode: false`, don't open the API's port to other machines, for example with a tunnel. The factory can't see one, and whoever has your login could then approve from there.
+
 ## When something is missing
 
 Each line under `The factory can't start yet:` is one thing to do. Then run `pnpm factory:up` again.
@@ -71,8 +77,8 @@ Each line under `The factory can't start yet:` is one thing to do. Then run `pnp
 | `there is no folder …`                                                                    | `pnpm factory:secrets`                                                               |
 | `other users can open …` or `Only you may read …`                                         | Run the `chmod` command in the line.                                                 |
 | `Write the e-mail address …` or `… must hold one e-mail address and nothing else`         | Step 1.                                                                              |
-| `Set up your approval code …`                                                             | Step 2.                                                                              |
-| `Write the project file …`, `… still has the example's values …` or `… needs the lines …` | Step 3. The line names the places.                                                   |
+| `Set up your approval code …` or `… must say approvalCode: true or …`                     | See "If you want a code for each approval".                                          |
+| `Write the project file …`, `… still has the example's values …` or `… needs the lines …` | Step 2. The line names the places.                                                   |
 | `Docker does not answer`                                                                  | Start Docker.                                                                        |
 | `Docker has no Compose plugin`                                                            | Install Docker Compose.                                                              |
 | `Docker must run on this machine …`                                                       | Choose a local engine with `docker context use`.                                     |
@@ -86,7 +92,7 @@ Each line under `The factory can't start yet:` is one thing to do. Then run `pnp
 | `Unset …`                                                                                 | Remove that variable from your shell. It is for tests.                               |
 | `An earlier start still runs …`                                                           | Run the `kill` command in the line.                                                  |
 | `The proxy's container of an earlier start is still there`                                | `docker rm -f factory-proxy`                                                         |
-| `… can't be used. Project file, line …`                                                   | Step 3. Correct that line.                                                           |
+| `… can't be used. Project file, line …`                                                   | Step 2. Correct that line.                                                           |
 | `The factory runs from its Git repository …`                                              | Clone the repository with Git. A download without `.git` doesn't work.               |
 | `Another login command runs …`                                                            | Wait for it. If none runs, run the `rmdir` command in the line.                      |
 | `Another program uses port …`                                                             | Stop that program, or see `FACTORY_PORT` below.                                      |
@@ -115,6 +121,7 @@ While a ticket is open, a problem with Claude stops only the runner: see the nex
 - **`project setup … The project has another run slot …`** You changed `profileId` or `FACTORY_PORT`. Put the earlier value back. If no ticket was started yet, you can also give the file a new `projectId`.
 - **`project setup … The project file changed …`** Tickets were already started with the earlier file. Put the earlier values back. For new values, end the open tickets and give the file a new `projectId`.
 - **`database migration … only build … can end the open tickets`** You updated the factory while a ticket was open. Run the `git checkout` in the line, end the ticket, then update again.
+- **`API … The approval code is required …`** The code's file is damaged. Set it up again, or write `approvalCode: false`.
 - **`API …` or `worker …` about the database** The database stopped. Look at it with `pnpm stack:logs`.
 - **`worker … Temporal isn't ready …`** Run `pnpm stack:down`, then start again. Your data stays.
 
@@ -142,7 +149,7 @@ export FACTORY_TOKEN="$(FACTORY_LOGIN_ROOT="$HOME/.factory/logins" node apps/api
 node apps/cli/src/main.ts --project <projectId> start <ticket>
 ```
 
-`status <item>` tells how far it is, and at the end whether it was delivered, failed (and why) or cancelled. `approve <approval>` shows the change and asks for your code. Nothing is merged before that. After it the change is shipped: it is merged when the checks are green. If a check fails, the item waits up to 30 minutes for a new run of it: `status` names the check and says until when. Run it again at the code host, or `cancel <item>`. `reject <approval> "<reason>"` ends the work without a merge. For another attempt, change the ticket and start it again. Put `node apps/cli/src/main.ts --project <projectId>` before each of these.
+`status <item>` tells how far it is, and at the end whether it was delivered, failed (and why) or cancelled. `approve <approval>` shows the change and asks for your yes, or for your code if you want one. Nothing is merged before that. A script answers with `approve <approval> --yes <digest>`: the digest stands in the last line of the card, and a code can't be given this way. After it the change is shipped: it is merged when the checks are green. If a check fails, the item waits up to 30 minutes for a new run of it: `status` names the check and says until when. Run it again at the code host, or `cancel <item>`. `reject <approval> "<reason>"` ends the work without a merge. For another attempt, change the ticket and start it again. Put `node apps/cli/src/main.ts --project <projectId>` before each of these.
 
 ## Good to know
 

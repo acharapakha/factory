@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import {
   type ActorRef,
   type ApprovalChallenge,
+  type ApprovalQuestion,
   type ApprovalView,
   type Causation,
   type ClientPrincipal,
@@ -50,10 +51,12 @@ type Answer<T> = Promise<Result<T, ApprovalProblem>>;
 export interface ApprovalApiDeps {
   /** Opens a project, or `_instance`, exactly as far as this caller may. */
   resolve(principal: ClientPrincipal, ref: string): Promise<Result<ProjectContext, "not_found">>;
-  /** The one person who holds the authenticator. Nobody else can approve, whatever they may open. */
+  /** The one person who may approve. Nobody else can, whatever they may open. */
   readonly owner: ActorRef;
-  /** The check of that person's codes, on their own scope. Null while no authenticator is set up. */
-  stepUp(owner: ProjectContext): Promise<StepUp | null>;
+  /** False when the owner confirms the merge of a change with a plain yes. Everything else still needs a code. */
+  readonly approvalCode: boolean;
+  /** The check of that person's answers, on their own scope. Null while a code is needed and none is set up. */
+  stepUp(owner: ProjectContext, method: ApprovalQuestion["method"]): Promise<StepUp | null>;
   readonly servingBuild: string;
 }
 
@@ -194,6 +197,26 @@ export function approvalApi(deps: ApprovalApiDeps) {
     if (!principal.verifiedOwnerChannel || !isDeepStrictEqual(principal.actor, deps.owner)) return null;
     const scope = await deps.resolve(principal, "_instance");
     return scope.ok ? scope.value : null;
+  }
+
+  const methodOf = ({ state }: StoredApproval): ApprovalQuestion["method"] =>
+    !deps.approvalCode && state.scope.kind === "gate" ? "yes" : "totp";
+
+  /** The session's own challenge and how it is answered. */
+  async function question(caller: Caller, approvalId: string): Promise<ApprovalQuestion | null> {
+    const found = await open(caller, approvalId);
+    const issued = found && (await readApprovalChallenge(found.ctx, approvalId, caller.principal));
+    if (!issued) return null;
+    const { challengeId, expiresAt, state } = issued;
+    const closed = state === "issued" && found.stored.state.tag !== "pending";
+    return {
+      projectId: caller.projectId,
+      approvalId,
+      challengeId,
+      method: methodOf(found.stored),
+      expiresAt: iso(expiresAt),
+      state: closed ? "cancelled" : state,
+    };
   }
 
   /** The approval for a caller who may decide it. Unknown and forbidden look the same. */
@@ -352,7 +375,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
         const earlier = await replayCommand(ctx, request);
         if (earlier) return ok(earlier);
         if (stale(stored, command) || !(await card(ctx, stored)).shown) return err("stale_revision");
-        const stepUp = await deps.stepUp(owner);
+        const stepUp = await deps.stepUp(owner, methodOf(stored));
         if (!stepUp) return err("access_denied");
         const { expectedDigest } = command.payload;
         const challenge = await stepUp.challenge(approvalId, expectedDigest, caller.principal.sessionId);
@@ -376,19 +399,15 @@ export function approvalApi(deps: ApprovalApiDeps) {
 
     readChallenge: (caller: Caller, approvalId: string): Answer<ApprovalChallenge> =>
       answered(async () => {
-        const found = await open(caller, approvalId);
-        const issued = found && (await readApprovalChallenge(found.ctx, approvalId, caller.principal));
-        if (!issued) return err("access_denied");
-        const { challengeId, expiresAt, state } = issued;
-        const closed = state === "issued" && found.stored.state.tag !== "pending";
-        return ok({
-          projectId: caller.projectId,
-          approvalId,
-          challengeId,
-          method: "totp",
-          expiresAt: iso(expiresAt),
-          state: closed ? "cancelled" : state,
-        });
+        const asked = await question(caller, approvalId);
+        // This answer can only name a code.
+        return asked?.method === "totp" ? ok({ ...asked, method: "totp" }) : err("access_denied");
+      }),
+
+    readQuestion: (caller: Caller, approvalId: string): Answer<ApprovalQuestion> =>
+      answered(async () => {
+        const asked = await question(caller, approvalId);
+        return asked ? ok(asked) : err("access_denied");
       }),
 
     decide: (
@@ -427,7 +446,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
           // Checked before the code, so a code typed for another session's challenge isn't spent.
           const issued = await readApprovalChallenge(ctx, approvalId, principal);
           if (issued?.state !== "issued" || issued.challengeId !== code.challengeId) return unless("access_denied");
-          const stepUp = await deps.stepUp(owner);
+          const stepUp = await deps.stepUp(owner, methodOf(stored));
           if (!stepUp) return err("access_denied");
           evidence = await stepUp.verify(issued.challengeId, code.proof, expectedDigest);
           if (!evidence.ok) {
@@ -465,6 +484,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
               itemId,
               scopeDigest: expectedDigest,
               state: state === "approved" ? "approved" : "denied",
+              method: proof?.method,
               labels: PLAIN,
               actor: principal.actor,
               servingBuild: deps.servingBuild,

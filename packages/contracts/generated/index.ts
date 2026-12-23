@@ -84,6 +84,7 @@ export type { WorkContext } from "./types/evidence/WorkContext.ts";
 export type { WorkSummary } from "./types/evidence/WorkSummary.ts";
 export type { AnswerAsk } from "./types/human-desk/AnswerAsk.ts";
 export type { ApprovalChallenge } from "./types/human-desk/ApprovalChallenge.ts";
+export type { ApprovalQuestion } from "./types/human-desk/ApprovalQuestion.ts";
 export type { ApprovalRef } from "./types/human-desk/ApprovalRef.ts";
 export type { ApprovalView } from "./types/human-desk/ApprovalView.ts";
 export type { AskDesk } from "./types/human-desk/AskDesk.ts";
@@ -585,6 +586,7 @@ export {
 export {
   validateAnswerAsk,
   validateApprovalChallenge,
+  validateApprovalQuestion,
   validateApprovalRef,
   validateApprovalView,
   validateAskDesk,

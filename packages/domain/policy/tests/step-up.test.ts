@@ -33,10 +33,10 @@ function refused(event: StepUpEvent, reason: string, state = issued) {
   assert.equal(next.error.state, state);
 }
 
-// Why: the trusted caller supplies the same verified fact to a T3 approval for either method.
-test("a bound recovery or TOTP proof satisfies the approval's step-up requirement", () => {
-  for (const ref of [proof, { ...binding, method: "totp", timeStep: 0 }] as const) {
-    const verified = advance({ ...answer, proof: ref });
+// Why: the trusted caller supplies the same verified fact to a T3 approval for every method.
+test("a bound yes, recovery or TOTP proof satisfies the approval's step-up requirement", () => {
+  for (const ref of [proof, { ...binding, method: "yes" }, { ...binding, method: "totp", timeStep: 0 }] as const) {
+    const verified = advance({ ...answer, proof: ref, scopeKind: "gate" });
     const approved = approval(openApproval(scope), {
       type: "approve",
       expectedDigest: scope.scopeDigest,
@@ -44,6 +44,14 @@ test("a bound recovery or TOTP proof satisfies the approval's step-up requiremen
     });
     assert.ok(approved.ok && approved.value.state.tag === "approved");
   }
+});
+
+// Why: a yes proves less than a code. It may approve a merge gate only, so a caller that doesn't name one is refused.
+test("a yes counts for a gate only", () => {
+  const yes = { ...answer, proof: { ...binding, method: "yes" } } as const;
+  assert.equal(advance({ ...yes, scopeKind: "gate" }).tag, "verified");
+  refused(yes, "invalid_input");
+  refused({ ...yes, scopeKind: "action" }, "invalid_input");
 });
 
 // Why: even a committed proof for another challenge, approval or digest authorizes nothing here.
@@ -57,8 +65,12 @@ test("every binding and the proof method must match before verification", () => 
     { method: "totp", timeStep: 1.5 },
     { method: "totp", timeStep: -1 },
     { method: "recovery", timeStep: 1 },
+    { method: "yes", timeStep: 1 },
   ])
-    refused({ ...answer, proof: JSON.parse(JSON.stringify({ ...proof, ...patch })) }, "invalid_input");
+    refused(
+      { ...answer, scopeKind: "gate", proof: JSON.parse(JSON.stringify({ ...proof, ...patch })) },
+      "invalid_input",
+    );
   refused({ ...answer, proof: JSON.parse("null") }, "invalid_input");
 });
 

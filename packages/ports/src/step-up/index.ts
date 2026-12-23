@@ -6,7 +6,12 @@ export type StepUpRef = {
   readonly challengeId: ChallengeId;
   readonly approvalId: string;
   readonly aggregateDigest: string;
-} & ({ readonly method: "totp"; readonly timeStep: number } | { readonly method: "recovery" });
+} & (
+  | { readonly method: "totp"; readonly timeStep: number }
+  | { readonly method: "recovery" }
+  /** Confirmed without a code. It proves the login, not that a person answered. */
+  | { readonly method: "yes" }
+);
 
 /** A wrong digest, a replay and a wrong answer are indistinguishable. Only the call that locks signals a notice. */
 export type StepUpError =

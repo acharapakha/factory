@@ -70,6 +70,8 @@ test("desk links and actions name exactly the published desk reads and writes", 
   for (const [path, methods] of Object.entries(paths)) {
     if (
       !path.startsWith(base) ||
+      // Read only between a session's own challenge and its answer, so no entry links to it.
+      path.endsWith("/approvals/{id}/question") ||
       !/^(inbox|approvals|human-steps|pipelines\/\{id\}\/answers|work\/\{id\}\/(conversation|drafts|commands))(\/|$)/.test(
         path.slice(base.length),
       )
@@ -158,6 +160,7 @@ test("scoped reads reject unrelated or indirect results", async (t) => {
       evidence,
       fixture("human-desk/ApprovalView/replacement"),
       fixture("human-desk/ApprovalChallenge/basic"),
+      fixture("human-desk/ApprovalQuestion/basic"),
     ].map((v) => (v === evidence ? attachmentResponse(v) : Response.json(v))),
   );
   const runId = "other";
@@ -170,6 +173,7 @@ test("scoped reads reject unrelated or indirect results", async (t) => {
   await assert.rejects(client.getEntryEvidence("entry-2", "other"), /Invalid response target/);
   await assert.rejects(client.getApproval("appr-0"), /Invalid response target/);
   await assert.rejects(client.getApprovalChallenge("other"), /Invalid response target/);
+  await assert.rejects(client.getApprovalQuestion("other"), /Invalid response target/);
 });
 
 // Why: losing the reviewed revision would authorize stale writes across clients.

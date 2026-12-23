@@ -58,16 +58,21 @@ export function memoryStepUpStore(): StepUpStore {
   };
 }
 
-export interface LocalStepUpOptions {
-  readonly seed: Uint8Array;
-  /** Lower-case SHA-256 digests of the owner's high-entropy recovery codes. */
-  readonly recoveryHashes: readonly string[];
+export interface LocalConfirmationOptions {
   readonly store: StepUpStore;
   /** Whole milliseconds since the epoch. */
   readonly now?: () => number;
   /** Monotonic milliseconds on a common time base for the lifetime of the owner store. */
   readonly monotonicNow?: () => number;
 }
+
+export interface LocalStepUpOptions extends LocalConfirmationOptions {
+  readonly seed: Uint8Array;
+  /** Lower-case SHA-256 digests of the owner's high-entropy recovery codes. */
+  readonly recoveryHashes: readonly string[];
+}
+
+type Method = { method: "totp"; timeStep: number } | { method: "recovery" } | { method: "yes" };
 
 const failure = (error: StepUpError): StepUpResult<never> => ({ ok: false, error });
 const isText = (text: string) => typeof text === "string" && text.trim().length > 0;
@@ -96,13 +101,7 @@ function expired(pending: Pending, wall: number, tick: number) {
   return tick - pending.issuedTick >= TTL_MS || wall - pending.issuedAt >= TTL_MS;
 }
 
-export function localStepUp({
-  seed,
-  recoveryHashes,
-  store,
-  now = Date.now,
-  monotonicNow = () => Number(process.hrtime.bigint() / 1_000_000n),
-}: LocalStepUpOptions): StepUp {
+export function localStepUp({ seed, recoveryHashes, ...rest }: LocalStepUpOptions): StepUp {
   if (!(seed instanceof Uint8Array) || seed.length < 16 || !Array.isArray(recoveryHashes))
     throw new RangeError("invalid step-up credentials");
   const key = Buffer.from(seed);
@@ -112,11 +111,7 @@ export function localStepUp({
   });
 
   /** Called inside the transaction, only after the digest matches. */
-  function consume(
-    state: OwnerState,
-    code: string,
-    at: number,
-  ): { method: "totp"; timeStep: number } | { method: "recovery" } | undefined {
+  function consume(state: OwnerState, code: string, at: number): Method | undefined {
     if (!isText(code)) return undefined;
     if (/^[0-9]{6}$/.test(code)) {
       const timeStep = matchedStep(key, code, at);
@@ -130,7 +125,26 @@ export function localStepUp({
     state.usedRecoveryHashes.add(hex);
     return { method: "recovery" };
   }
+  return answering(rest, consume, true);
+}
 
+/**
+ * The same challenges for an owner who wants no code: the answer is the word yes. There is nothing to guess, so a wrong
+ * answer isn't counted, and a lock from wrong codes neither stops a yes nor ends with one.
+ */
+export function localConfirmation(options: LocalConfirmationOptions): StepUp {
+  return answering(options, (_, answer) => (answer === "yes" ? { method: "yes" } : undefined), false);
+}
+
+function answering(
+  {
+    store,
+    now = Date.now,
+    monotonicNow = () => Number(process.hrtime.bigint() / 1_000_000n),
+  }: LocalConfirmationOptions,
+  consume: (state: OwnerState, answer: string, at: number) => Method | undefined,
+  guessable: boolean,
+): StepUp {
   async function run<T>(
     operation: (state: OwnerState, at: number, tick: number) => StepUpResult<T>,
   ): Promise<StepUpResult<T>> {
@@ -182,7 +196,7 @@ export function localStepUp({
     challenge(approvalId, aggregateDigest, session) {
       return update<ChallengeId>((state, at, tick) => {
         if (!isText(approvalId) || !isText(aggregateDigest)) return failure({ kind: "invalid_input" });
-        if (tick < state.unlockTick)
+        if (guessable && tick < state.unlockTick)
           return failure({ kind: "locked", lockedUntil: at + (state.unlockTick - tick), notifyOwner: false });
         for (const [id, pending] of state.pending) {
           const replaced = session !== undefined && pending.session === session && pending.approvalId === approvalId;
@@ -203,7 +217,7 @@ export function localStepUp({
       return update<StepUpRef>((state, at, tick) => {
         const pending = state.pending.get(challengeId);
         if (!pending) return failure({ kind: "challenge_closed" });
-        if (tick < state.unlockTick)
+        if (guessable && tick < state.unlockTick)
           return failure({ kind: "locked", lockedUntil: at + (state.unlockTick - tick), notifyOwner: false });
         const { approvalId, aggregateDigest, issuedAt } = pending;
         if (
@@ -222,11 +236,12 @@ export function localStepUp({
 
         const proof = expectedDigest === aggregateDigest ? consume(state, code, at) : undefined;
         if (proof) {
-          state.failures = 0;
+          if (guessable) state.failures = 0;
           state.pending.delete(challengeId);
           return { ok: true, value: { challengeId, approvalId, aggregateDigest, ...proof } };
         }
 
+        if (!guessable) return failure({ kind: "invalid_input" });
         state.failures++;
         if (state.failures < MAX_FAILURES)
           return failure({ kind: "invalid_code", attemptsLeft: MAX_FAILURES - state.failures });

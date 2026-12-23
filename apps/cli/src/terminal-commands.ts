@@ -212,8 +212,14 @@ function decisionVerb(commands: Commands, name: "approve" | "reject"): Verb {
   const operation = "SubmitApprovalDecision";
   return {
     name,
-    summary: reject ? 'Reject <approval> "<reason>".' : "Review and approve <approval> at a terminal.",
-    options: { "command-id": { type: "string" }, full: { type: "boolean" } },
+    summary: reject
+      ? 'Reject <approval> "<reason>".'
+      : "Review and approve <approval>. Without a terminal, --yes <digest> approves what has that digest, if the factory asks for no code.",
+    options: {
+      "command-id": { type: "string" },
+      full: { type: "boolean" },
+      ...(!reject && { yes: { type: "string" } }),
+    },
     async run({ args, options, project, show, requireHiddenInput, askHidden, ask }) {
       const [id, note] = args;
       const full = options.full === true;
@@ -230,7 +236,7 @@ function decisionVerb(commands: Commands, name: "approve" | "reject"): Verb {
           status: "usage",
           message: reject
             ? `use ${PROGRAM} reject <approval> "<reason>" [--full] [--command-id <id>]`
-            : `use ${PROGRAM} approve <approval> [--full] [--command-id <id>]`,
+            : `use ${PROGRAM} approve <approval> [--full] [--yes <digest>] [--command-id <id>]`,
         };
 
       return commands.read(project, ["GetApproval", operation, "GetCommand"], async (scope, call) => {
@@ -247,6 +253,10 @@ function decisionVerb(commands: Commands, name: "approve" | "reject"): Verb {
         if (view.state !== "pending") return { status: "refused", code: "approval_closed" };
         if (!view.actions.some(({ operationId }) => operationId === operation))
           return { status: "refused", code: "approval_unavailable" };
+        const { yes } = options;
+        if (yes !== undefined && yes !== expectedDigest) return { status: "refused", code: "approval_digest_differs" };
+        const confirmed = async () =>
+          yes === expectedDigest || (await ask("Type yes to approve this digest:")) === "yes";
 
         const payload = reject
           ? ({ expectedDigest, decision: "deny", note: note ?? "" } as const)
@@ -264,10 +274,11 @@ function decisionVerb(commands: Commands, name: "approve" | "reject"): Verb {
         };
 
         let stepUp: StepUpOptions["stepUp"] | undefined;
+        let coded = false;
         if (!reject && view.stepUpRequired) {
-          if (["IssueApprovalChallenge", "GetApprovalChallenge"].some((op) => !scope.operations.includes(op)))
+          if (["IssueApprovalChallenge", "GetApprovalQuestion"].some((op) => !scope.operations.includes(op)))
             return { status: "refused", code: "operation_unavailable" };
-          requireHiddenInput();
+          if (yes === undefined) requireHiddenInput();
           const challengeReceipt = await commands.submit({
             project: scope.project,
             commandId: randomUUID(),
@@ -292,17 +303,25 @@ function decisionVerb(commands: Commands, name: "approve" | "reject"): Verb {
               return { ...challengeReceipt, code: "approval_challenge_unavailable" };
             return refresh(challengeReceipt);
           }
-          const challenge = await scope.client.getApprovalChallenge(id, call).catch((error: unknown) => {
+          const challenge = await scope.client.getApprovalQuestion(id, call).catch((error: unknown) => {
             if (error instanceof ApiError && error.problem.code === "access_denied") return undefined;
             throw error;
           });
           if (challenge?.state !== "issued" || Date.parse(challenge.expiresAt) <= Date.now())
             return { status: "refused", code: "approval_challenge_unavailable" };
-          const proof = await askHidden("One-time approval code:");
-          if (!/^[!-~]{1,256}$/.test(proof) || proof.includes(","))
-            return { status: "refused", code: "approval_code_refused" };
-          stepUp = { challengeId: challenge.challengeId, proof };
-        } else if (!reject && (await ask("Type yes to approve this digest:")) !== "yes") {
+          const { challengeId, method } = challenge;
+          if (method === "yes") {
+            if (!(await confirmed())) return { status: "refused", code: "approval_cancelled" };
+            stepUp = { challengeId, proof: "yes" };
+          } else {
+            if (yes !== undefined) return { status: "refused", code: "approval_code_required" };
+            const proof = await askHidden("One-time approval code:");
+            if (!/^[!-~]{1,256}$/.test(proof) || proof.includes(","))
+              return { status: "refused", code: "approval_code_refused" };
+            stepUp = { challengeId, proof };
+            coded = true;
+          }
+        } else if (!reject && !(await confirmed())) {
           return { status: "refused", code: "approval_cancelled" };
         }
 
@@ -323,12 +342,14 @@ function decisionVerb(commands: Commands, name: "approve" | "reject"): Verb {
             ),
         });
         if (stepUp && (outcome.status === "declined" || outcome.status === "refused")) {
-          if (["invalid_request", "invalid_code"].includes(outcome.code))
+          if (coded && ["invalid_request", "invalid_code"].includes(outcome.code))
             return { ...outcome, code: "approval_code_refused" };
           if (["access_denied", "step_up_unavailable"].includes(outcome.code)) {
-            const now = await scope.client.getApprovalChallenge(id, call).catch(() => undefined);
+            const now = await scope.client.getApprovalQuestion(id, call).catch(() => undefined);
             const over = now?.state === "expired" || (now && now.challengeId !== stepUp.challengeId);
-            return { ...outcome, code: over ? "approval_challenge_expired" : "approval_challenge_unavailable" };
+            if (over) return { ...outcome, code: "approval_challenge_expired" };
+            // Its text speaks of codes, so it isn't for an answer without one.
+            if (coded) return { ...outcome, code: "approval_challenge_unavailable" };
           }
         }
         if (outcome.status === "applied" && view.scope.kind === "gate") {

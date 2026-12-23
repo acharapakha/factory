@@ -18,7 +18,7 @@ export function approvalCard(view: Approval, project: string | undefined, full: 
   };
   const { scope } = view;
   const lines = [
-    `${scope.kind === "gate" ? "Ship" : "Approval"} ${scope.approvalId}${view.state === "pending" && view.stepUpRequired ? "  (code required)" : ""}`,
+    `${scope.kind === "gate" ? "Ship" : "Approval"} ${scope.approvalId}`,
     `Title: ${cut(JSON.stringify(view.title), TITLE_LIMIT)}`,
   ];
   for (const { stepId, action, targetRef, artifactRevision, conditions } of scope.steps) {
