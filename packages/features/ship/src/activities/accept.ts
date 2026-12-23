@@ -31,8 +31,11 @@ export async function accept(store: ShipStore, input: RecordAcceptedInput): Prom
   if (operationKey !== proposal.operationKey || mergeStepId !== plan?.mergeStepId) invalid("ship plan");
 
   const approved = approval.scope;
+  // A cancel voids the approval but can't take back a merge that was sent under it. The complete operation proves that
+  // merge, and `completion` below that it was this approval's. A merge that was never sent completes no operation.
+  const cancelledAfterSend = approval.tag === "voided" && approval.cause === "item_cancelled";
   if (
-    (approval.tag !== "approved" && approval.tag !== "consumed") ||
+    (approval.tag !== "approved" && approval.tag !== "consumed" && !cancelledAfterSend) ||
     approved.approvalId !== approvalId ||
     approved.kind !== "gate" ||
     !validateContract("urn:factory:security:ApprovalScope:1", approved).ok ||

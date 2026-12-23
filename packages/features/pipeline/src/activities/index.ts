@@ -120,7 +120,7 @@ export function pipelineActivities({ context, producer, servingBuild, closeAppro
       return (await isAccepted?.({ ...request, acceptedRevisionRef }))
         ? { variant: "passed", evidence: { ...evidence, acceptedRevisionRef } }
         : { variant: "escalated", findingId: requestId };
-    // Only the run that worked last counts: what an earlier one stored is not the result the workflow accepted.
+    // Only the run that began last counts: what an earlier one stored is not the result the workflow accepted.
     const last = [...new Map(work.runs.map((run) => [run.assignmentId, run])).values()];
     return last.length > 0 && last.every((run) => run.phase === "completed" && run.headRevision !== null)
       ? { variant: "passed", evidence }

@@ -127,6 +127,9 @@ export function terminalFixture(scenario: string) {
         // The item ends right after the first read.
         if (scenario === "ends-meanwhile")
           return { ...value, revision: reads === 1 ? "1" : "2", status: reads === 1 ? "running" : "failed" };
+        // Its start is refused right after the first read. It never had a transition, so the revision stays.
+        if (scenario === "refused-meanwhile")
+          return { ...value, revision: "0", status: reads === 1 ? "received" : "failed" };
         return scenario === "unknown"
           ? { ...value, stage: undefined, tasks: { variant: "unknown" }, spend: { variant: "unknown" } }
           : value;
@@ -137,7 +140,7 @@ export function terminalFixture(scenario: string) {
       () => ({
         projectId: "proj-1",
         itemId: "item-1",
-        ...((scenario === "ended" || (scenario === "ends-meanwhile" && reads > 1)) && { endReason: "ci_failed" }),
+        ...((scenario === "ended" || (scenario.endsWith("-meanwhile") && reads > 1)) && { endReason: "ci_failed" }),
         ...(scenario === "ci-wait" && { ciWaitUntil: "2026-01-02T05:04:05.000Z" }),
         ...(scenario === "new-reason" && { endReason: "from_a_newer_server" }),
       }),

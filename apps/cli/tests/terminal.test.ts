@@ -117,9 +117,11 @@ test("status says why an item ended and until when it waits for CI", async (t) =
 
 // Why: two reads can meet the item before and after its end. A failed item without a reason would tell the owner nothing.
 test("status and reason describe the same state of an item that ends in between", async (t) => {
-  const { run } = await setup(t, "ends-meanwhile");
-  const { status, endReason } = JSON.parse((await run("status", "item-1", "--json")).stdout);
-  assert.deepEqual([status, endReason], ["failed", "ci_failed"]);
+  for (const scenario of ["ends-meanwhile", "refused-meanwhile"]) {
+    const { run } = await setup(t, scenario);
+    const { status, endReason } = JSON.parse((await run("status", "item-1", "--json")).stdout);
+    assert.deepEqual([status, endReason], ["failed", "ci_failed"], scenario);
+  }
 });
 
 // Why: a second start must not look like a second item, and a refusal must say what to change.
