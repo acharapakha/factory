@@ -580,7 +580,7 @@ async function open(t: TestContext, { approvalCode = true, passthrough = false }
   const signals = async ({ itemId }: Asked) =>
     (
       await admin.query(
-        "select contract, payload, xmin::text as tx from public.outbox where project_id=$1 and target_ref=$2 and receipt_key is null",
+        "select contract, payload, xmin::text as tx from public.outbox where project_id=$1 and target_ref=$2 and receipt_key is null order by created_at",
         [p1, itemId],
       )
     ).rows;
@@ -899,7 +899,13 @@ test("the owner takes an approval back until its first step is sent", async (t) 
   assert.deepEqual(await withdraw(asked, "owner", commandId), receipt);
   await assert.rejects(withdraw(asked), refused("stale_revision"));
   assert.equal(await state(asked), "voided");
-  assert.match(JSON.stringify((await signals(asked)).at(-1)), /"revoked"/);
+  assert.deepEqual(
+    (await signals(asked)).map(({ payload }) => [payload.state, payload.voidCause]),
+    [
+      ["approved", undefined],
+      ["voided", "revoked"],
+    ],
+  );
   const { rows } = await admin.query(
     "select body->>'factType' as type from public.ledger_entries where project_id=$1 and body->>'subjectId'=$2 and body->>'factType'='approval.withdrawn'",
     [p1, asked.approvalId],

@@ -13,18 +13,19 @@ import { promisify } from "node:util";
 import { deviceLogins } from "@acharapakha/factory-connectors/client-auth-file";
 import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import { digest } from "@acharapakha/factory-contracts/digest";
+import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
 import { submitIntake } from "@acharapakha/factory-platform-db";
 import { clean, openProject } from "@acharapakha/factory-platform-db/live-run";
 
 const file = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 const run = promisify(execFile);
 
-async function setup(t: TestContext) {
+async function setup(t: TestContext, settings: Readonly<Record<string, string>> = {}) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "factory-started-")));
   t.after(() => rmSync(home, { recursive: true }));
   const [logins, state] = [join(home, "logins"), join(home, "state")];
   for (const folder of [logins, state]) mkdirSync(folder, { mode: 0o700 });
-  const env = { ...process.env, FACTORY_API_PORT: "0", FACTORY_LOGIN_ROOT: logins };
+  const env = { ...process.env, FACTORY_API_PORT: "0", FACTORY_LOGIN_ROOT: logins, ...settings };
   const created = await run(process.execPath, [file("../src/main.ts"), "login", "create", "phone"], { env });
   const token = created.stdout.trim();
   const login = await deviceLogins(logins, fileSecretStore).clientAuth(token, AbortSignal.timeout(5000)).authenticate();
@@ -66,7 +67,14 @@ async function setup(t: TestContext) {
     service.kill("SIGTERM");
     return closed;
   };
-  return { ...project, grant, factory, stop };
+  /** A login of its own for a program, as the operator makes one. */
+  const asProgram = async () => {
+    const made = await run(process.execPath, [file("../src/main.ts"), "login", "create", "bot", "--via", "helper"], {
+      env,
+    });
+    return createClient({ baseUrl: address, token: made.stdout.trim(), projectId: project.projectId });
+  };
+  return { ...project, grant, factory, asProgram, stop };
 }
 
 // Why: everything else tests parts. Here one missing connection, such as the list of projects, leaves the owner with a
@@ -122,4 +130,25 @@ test("the owner starts, sees and cancels work through the terminal program", asy
   );
   assert.deepEqual(waiting, [{ variant: "cancel" }, { variant: null }]);
   assert.deepEqual(await stop(), [0, null]);
+});
+
+// Why: this login acts while nobody looks. The started service must open the approvals to it, and only while the owner wants that.
+test("a program's login opens approvals and no work, and nothing with the mode off", async (t) => {
+  const denied = (error: unknown) => error instanceof ApiError && error.problem.code === "access_denied";
+  for (const passthrough of ["true", "false"]) {
+    const settings = { FACTORY_APPROVAL_CODE: "false", FACTORY_PASSTHROUGH: passthrough };
+    const { grant, asProgram, stop, projectId } = await setup(t, settings);
+    await grant(1);
+    const program = await asProgram();
+    const { authorizedChoices } = await program.getCapabilities();
+    if (passthrough === "true") {
+      assert.deepEqual(authorizedChoices, [projectId]);
+      assert.deepEqual((await program.getInbox({ state: "all", limit: 10 })).entries, []);
+    } else {
+      assert.deepEqual(authorizedChoices, []);
+      await assert.rejects(program.getInbox({ state: "all", limit: 10 }), denied);
+    }
+    await assert.rejects(program.getWorkStatus("item-1"), denied);
+    assert.deepEqual(await stop(), [0, null]);
+  }
 });
