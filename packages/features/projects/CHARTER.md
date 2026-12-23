@@ -29,7 +29,7 @@ The caller supplies host and pack defaults and verifies owner proof before apply
 
 `setUpProject(input, host)` sets up a project from a parsed file: identities and grants, Temporal namespace, folders, repository copies, settings snapshot, runtime release, one run slot on this host, then `active`. The order and the names of the steps follow the project lifecycle in the settings domain. A failed step throws `SetupStepFailed` with its name and leaves the project in `provisioning_failed`. The same call repeats it. A repeated call with the same input writes nothing. A failure while the project is active changes nothing about its state. The release, the slot and the settings are checked before the first of them is written, so an active project keeps all its rows when one of them is refused. A setup that loses its lock stops before the next step.
 
-- A setting that needs the owner's proof is refused, apart from the first `project.configuration`.
+- A setting that needs the owner's proof is refused, apart from the first `project.configuration`. Once a ticket was started, that also holds for a file that leaves out a stricter value stored before: the new settings are compared with the stored ones, too.
 - `configuration.connectors` with the port `secret-store` is refused: the agent's container gets no project secrets yet. No other field of the file can give it one, because the contract refuses `auth.allow_token_in_sandbox` in a project's settings.
 - After setup, `readProjectSetup` gives the profile ID in `setup.profileId`, and its model and effort in `snapshot.values["user.model_profiles.{id}"]` under that ID.
 - `checkWorkType(name, workTypes)` refuses a work type that no pack has, and names those that can run. One with a validator is refused, too, because no session can be assembled for one yet.
@@ -42,7 +42,7 @@ The caller supplies host and pack defaults and verifies owner proof before apply
 - A stored machine layer is part of the snapshot made here. Services get no copy of it, so later snapshots on that machine fail. Nothing writes a machine layer yet.
 - `repositoryPath(dataRoot, projectId, repoId)` names the bare copy of a repository.
 - Owner settings that change after setup don't reach the project in the first version: its services read the copy made by the last setup that finished.
-- A changed file takes an active project back into provisioning, so it never looks active with settings it doesn't have. While a ticket is open it is refused before anything is written. Once a ticket was started, the repositories, the connectors and the profile ID are fixed. The copy of a repository that a ticket may have used is never replaced. Archiving or deleting a project is not supported.
+- A changed file takes an active project back into provisioning, so it never looks active with settings it doesn't have. While a ticket is open it is refused before anything is written. Once a ticket was started, the whole `configuration` and the profile ID are fixed. The copy of a repository that a ticket may have used is never replaced. Archiving or deleting a project is not supported.
 
 ## State
 

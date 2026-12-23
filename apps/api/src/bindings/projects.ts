@@ -312,7 +312,7 @@ const refusals: Record<SetupRefused["code"], string> = {
   repository_ids: "Two repository IDs differ only in upper and lower case.",
   model_profile: "The profile ID, its model or its effort isn't valid.",
 };
-const provisions: Record<Exclude<ProvisionError["code"], "ticket_open" | "fixed_part">, string> = {
+const provisions: Record<Exclude<ProvisionError["code"], "ticket_open" | "fixed_part" | "loosened">, string> = {
   invalid: "The project or its identities aren't valid.",
   busy: "Another project setup is running. Wait until it ends.",
   lock_lost: "Setup lost its lock with the database connection and stopped. Run the same command again.",
@@ -332,6 +332,11 @@ function provisionMessage({ code, subject }: ProvisionError): string {
       `The project file changed ${subject}. That is fixed once a ticket was started, because finished tickets belong ` +
       "to it. Put the earlier value back. For another repository, tracker or profile give the file a new projectId: " +
       "that makes a new project, and earlier tickets stay with the old one."
+    );
+  if (code === "loosened")
+    return (
+      `The project file loosens ${subject}. Once a ticket was started, that needs the owner's proof, and setup doesn't ` +
+      "support that yet. Put the earlier value back, or give the file a new projectId: that makes a new project."
     );
   return provisions[code];
 }

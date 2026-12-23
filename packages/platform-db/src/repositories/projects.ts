@@ -38,6 +38,7 @@ export async function hasOpenItems(ctx: ProjectContext): Promise<boolean> {
  * - `identity_closed`: access of the owner or a service was closed. Setup never opens it again.
  * - `ticket_open`: the file changed while a ticket is at work. `subject` is the ticket, if it can be named.
  * - `fixed_part`: tickets were started, and the file changed something that they rest on. `subject` is that part.
+ * - `loosened`: tickets were started, and the changed file loosens the setting `subject`, which needs the owner's proof.
  * - `not_available`: a reserved, suspended or archived project, or one that was made another way.
  * - `incomplete`: a stored result is missing, so the project can't become active.
  */
@@ -50,6 +51,7 @@ export class ProvisionError extends Error {
     | "identity_closed"
     | "ticket_open"
     | "fixed_part"
+    | "loosened"
     | "not_available"
     | "incomplete";
   readonly subject: string | undefined;
@@ -73,6 +75,8 @@ export interface ProjectClaim extends ProjectIdentities {
   readonly digest: string;
   /** Whether the caller found the file usable. One that it didn't look at is only taken if nothing changed. */
   readonly checked: boolean;
+  /** A setting that needs the owner's proof and is looser in this file than in the settings stored last. */
+  readonly loosened?: string | undefined;
 }
 export type ProjectTag = keyof typeof lifecycle;
 export interface ProjectPosition {
@@ -92,9 +96,8 @@ export type ProjectDirectory = Omit<ReturnType<typeof openDirectory>, "close">;
 
 /** The parts of a setup that finished tickets still point to, and the run slot that belongs to the profile. */
 function fixedPart(before: sql.ProjectSetup, after: sql.ProjectSetup): string | undefined {
-  if (!isDeepStrictEqual(before.configuration.repos, after.configuration.repos)) return "configuration.repos";
-  if (!isDeepStrictEqual(before.configuration.connectors, after.configuration.connectors))
-    return "configuration.connectors";
+  for (const part of ["repos", "connectors", "configId", "profileImports"] as const)
+    if (!isDeepStrictEqual(before.configuration[part], after.configuration[part])) return `configuration.${part}`;
   return before.profileId === after.profileId ? undefined : "profileId";
 }
 
@@ -171,11 +174,11 @@ export function openDirectory(options: Options) {
      * Makes the project with its owner, or finds it. A repeated claim changes nothing. A changed file takes an active
      * project back into provisioning as long as no ticket is open. Every start holds the project's row until its ticket
      * is stored, so none can begin between this look and the change. Once a ticket was started, some parts of the file
-     * are fixed. The services get their access only from a setup that finishes, but one that was closed is refused here.
+     * are fixed and no protection gets looser. The services get their access only from a setup that finishes, but one that was closed is refused here.
      */
     async claim(input: ProjectClaim): Promise<ClaimedProject> {
       const claim = structuredClone(input);
-      const { projectId, setup, digest, checked } = claim;
+      const { projectId, setup, digest, checked, loosened } = claim;
       const { ownerKey, members } = identities(claim);
       if (!sql.validSetup(setup) || !validateDigest(digest)) throw new ProvisionError("invalid");
       rejectNul(setup);
@@ -193,6 +196,7 @@ export function openDirectory(options: Options) {
               throw new ProvisionError("ticket_open", (await openTicket(run))?.ticket.identifier);
             const fixed = used ? fixedPart(stored.setup, setup) : undefined;
             if (fixed) throw new ProvisionError("fixed_part", fixed);
+            if (used && loosened) throw new ProvisionError("loosened", loosened);
             if (tag === "active") {
               tag = "provisioning";
               await run(sql.moveProject, projectId, lifecycle[tag]);
