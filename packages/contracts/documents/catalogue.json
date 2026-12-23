@@ -497,7 +497,7 @@
       "family": "evidence",
       "name": "WorkContext",
       "major": 1,
-      "digest": "sha256:7fa10650091144d3025f6866468a5fea39345ca8ee8188ce73b800cbe2a97ec2"
+      "digest": "sha256:4d7810f3264f402105314d14938f28108312e2117c1e79f38f49fe21b4d8e62b"
     },
     "urn:factory:evidence:WorkSummary:1": {
       "family": "evidence",
@@ -5444,7 +5444,7 @@
       "inputSchemaId": "urn:factory:tools:GetWorkContextInput:1",
       "inputDigest": "sha256:b2024865ed074fbdf35c747e5a1e3c5df10d5428077a05a2493271790ef2a35f",
       "outputSchemaId": "urn:factory:evidence:WorkContext:1",
-      "outputDigest": "sha256:7fa10650091144d3025f6866468a5fea39345ca8ee8188ce73b800cbe2a97ec2",
+      "outputDigest": "sha256:4d7810f3264f402105314d14938f28108312e2117c1e79f38f49fe21b4d8e62b",
       "outageSafe": false
     },
     {
@@ -6339,7 +6339,7 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:evidence:WorkContext:1",
-      "outputDigest": "sha256:7fa10650091144d3025f6866468a5fea39345ca8ee8188ce73b800cbe2a97ec2"
+      "outputDigest": "sha256:4d7810f3264f402105314d14938f28108312e2117c1e79f38f49fe21b4d8e62b"
     },
     {
       "operationId": "GetWorkStatus",
