@@ -113,7 +113,7 @@ test("enrolls a made-up secret after one valid code and stores only hashed recov
     assert.equal(recoveryCodes.length, 10);
     assert.equal(new Set(recoveryCodes).size, 10);
 
-    assert.match(writes[1], /lose your phone[^]*Next: /);
+    assert.match(writes[1], /lose the app or the device[^]*Next: /);
 
     const secretPath = join(root, STEP_UP_SECRET_NAME);
     assert.equal(statSync(secretPath).mode & 0o7777, 0o600);
@@ -151,6 +151,8 @@ test("the screen says what the code is for, and its QR code gives an app the sam
     const found = order.map((part) => text.search(part));
     assert.ok(found.every((at, i) => at >= 0 && (i === 0 || at > found[i - 1])), String(found));
     assert.match(prompt, /hidden/);
+    // An app on this computer can't point a camera at the screen.
+    assert.match(text, /on your phone or on this computer[^]*app is on this computer[^]*by hand[^]*Key:/);
     // A key that was shown and is not used stays in the app, so the owner has to hear that it is worthless.
     assert.match(after, /Delete the new Factory entry/);
 

@@ -91,19 +91,19 @@ function setupScreen(key: string, qrCode: string | undefined): string {
 `;
   const add = qrCode
     ? `2. In the app, add an entry and scan the QR code below.
-   If you can't scan it, enter this by hand instead:
+   If the app is on this computer, or can't scan it, enter this by hand instead:
 ${byHand}`
     : `2. In the app, add an entry by hand (often called "enter a setup key"):
 ${byHand}`;
   return `
 Set up your approval code
 
-An authenticator app on your phone will show a 6-digit code that keeps changing.
+An authenticator app will show a 6-digit code that keeps changing.
 You confirm each merge with it. Only you have it, so nobody else can approve.
 Everything on this screen is secret. Share it with nobody, also not an AI agent.
 
-1. Open an authenticator app on your phone. If you have none, install one,
-   such as Google Authenticator.
+1. Open an authenticator app, on your phone or on this computer, such as Google
+   Authenticator or Apple's Passwords.
 ${add}3. Type the 6-digit code that the app shows for Factory, then press Enter.
    Your typing stays hidden: nothing appears while you type.
 
@@ -117,9 +117,9 @@ function savedScreen(recoveryCodes: readonly string[], replaced: boolean): strin
   return `
 Approval code saved.
 
-Your recovery codes. If you lose your phone, one of them replaces the 6-digit
-code. Each works once. Store them safely and not only on that phone: they are
-shown only now.
+Your recovery codes. If you lose the app or the device, one of them replaces the
+6-digit code. Each works once. Store them safely and not only on that device:
+they are shown only now.
 
 ${recoveryCodes.join("\n")}
 
