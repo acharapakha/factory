@@ -53,7 +53,7 @@ export function json(value: unknown): JsonValue {
     return value;
   if (Array.isArray(value)) return value.map(json);
   if (typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, json(v)]));
-  throw new Error("Invalid JSON");
+  invalid("Invalid JSON");
 }
 export const bytes = (value: C.Digest) => Buffer.from(value.slice(7), "hex");
 export const execution = (f: C.Fence) => [f.runId, f.generation, f.attemptId] as const;

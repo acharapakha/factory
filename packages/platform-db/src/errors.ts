@@ -43,8 +43,8 @@ export class StorageRefusal extends StorageError {
 
 /**
  * - `not_found`: the target is missing or the caller may not open it.
- * - `unavailable`: no verified connection, a check before the callback failed or the connection was lost before
- *   COMMIT. Nothing was committed.
+ * - `unavailable`: no verified connection, a check before the callback failed, the connection was lost before COMMIT,
+ *   or the database ran out of time, memory or disk. Nothing was committed.
  * - `conflict`: a lock timeout, deadlock or serialization failure. Retry the whole call.
  * - `rejected`: a statement or a transaction rule failed. Everything rolled back.
  * - `uncertain`: the reply to COMMIT was lost. Retry with the same identity.

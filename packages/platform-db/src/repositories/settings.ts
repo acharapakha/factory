@@ -5,6 +5,7 @@ import { instanceProject } from "../directory.ts";
 import * as sql from "../statements/settings.ts";
 import type { Tx } from "../transaction.ts";
 import { recordActivityWith, repository } from "./activity.ts";
+import { invalid } from "./refusal.ts";
 
 const validators = {
   machine: C.validateSettingsPatchForMachine,
@@ -57,7 +58,7 @@ export async function latest(
     !Object.hasOwn(validators, layer) ||
     (layer === "machine" || layer === "user") !== (project === instanceProject)
   )
-    throw new Error("Invalid settings scope");
+    invalid("Invalid settings scope");
   const [row] =
     layer === "machine"
       ? await tx.query(sql.latestMachine, subjectId)
