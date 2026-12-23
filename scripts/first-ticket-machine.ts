@@ -109,6 +109,9 @@ export function ownerSteps(at: Places) {
   };
 }
 
+/** What the owner writes when they send the first change back. */
+export const OWNERS_NOTE = "Please say that it is a wide one";
+
 /** The installed Claude program. Its first real turn hangs until the runner that started it is gone. */
 export function installClaude(user: string) {
   const claude = join(user, "claude");
@@ -116,7 +119,15 @@ export function installClaude(user: string) {
   const turns = join(user, "turns");
   const tokens = join(user, "tokens");
   const work = { path: "greeting.txt", old_text: "Hello", new_text: "Hello, world", message: "Say hello to the world" };
-  writeFileSync(control, JSON.stringify({ version: "2.1.356", scenario: "completed", leaks: [], work }));
+  // Its old text is there only when the turn goes on from the first change.
+  const corrected = {
+    path: work.path,
+    old_text: work.new_text,
+    new_text: "Hello, wide world",
+    message: "Say how big the world is",
+    when: OWNERS_NOTE,
+  };
+  writeFileSync(control, JSON.stringify({ version: "2.1.356", scenario: "completed", leaks: [], work, corrected }));
   writeFileSync(
     claude,
     `#!${process.execPath}
@@ -140,7 +151,7 @@ await import(process.argv[1]);
   );
   /** Claude updates itself. */
   const update = (version: string) =>
-    writeFileSync(control, JSON.stringify({ version, scenario: "completed", leaks: [], work }));
+    writeFileSync(control, JSON.stringify({ version, scenario: "completed", leaks: [], work, corrected }));
   return { claude, turns, tokens, update };
 }
 

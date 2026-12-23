@@ -3,9 +3,9 @@
   "compat": "compat/v1/openapi.compat.v1.json",
   "http": ["http/v1/openapi.public.v1.json", "http/v1/openapi.instance.v1.json"],
   "files": {
-    "http/v1/openapi.public.v1.json": "sha256:74aff7c12dd923fbee91379a5f2cf008ccf5f39fb6aaa4d7f3455b7dd81ad321",
+    "http/v1/openapi.public.v1.json": "sha256:dd43356cd2f917473a1b573e5f50c6fa56ea1c57cc4f0bcbfbc490d5f41da917",
     "http/v1/openapi.instance.v1.json": "sha256:0482ed9d99c5b54130c75256dc0e0c117639330bf1a7e0124fcf4958d892e531",
-    "compat/v1/openapi.compat.v1.json": "sha256:a0118f5a39c12d34a26190ad6acfa1de379aee3ceb6a18b41a689eb7268812e8"
+    "compat/v1/openapi.compat.v1.json": "sha256:059c58db9e31a04bf15308d8e75bb1b49f511cd954c1829e55d0ff3e332de873"
   },
   "families": {
     "attach/v1": {
@@ -5885,6 +5885,27 @@
               "mark": { "$ref": "urn:factory:ship:CriticalMark:1" }
             }
           }
+        },
+        "urn:factory:human-desk:ApprovalReturns:1": {
+          "name": "ApprovalReturns",
+          "digest": "sha256:b937a6c97881b7ea8e58a7a413649ec25bca15ce5f1050522c77df3ffac47eee",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:factory:human-desk:ApprovalReturns:1",
+            "title": "ApprovalReturns",
+            "description": "Whether an approval's change can go back to the agent, and how often that already happened to its ticket. `possible` is the only state in which it can. `used_up` means that `used` reached `limit`, and `unsupported` that the work began with a kind of work or a build that knows no way back. `sent_back` and `closed` mean that this request was answered.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["projectId", "approvalId", "scopeDigest", "state", "used", "limit"],
+            "properties": {
+              "projectId": { "$ref": "urn:factory:common:ProjectId:1" },
+              "approvalId": { "$ref": "urn:factory:common:Id:1" },
+              "scopeDigest": { "$ref": "urn:factory:common:Digest:1", "x-factory-digest": "canonical" },
+              "state": { "type": "string", "enum": ["possible", "used_up", "unsupported", "sent_back", "closed"] },
+              "used": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "limit": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+            }
+          }
         }
       },
       "declarations": {},
@@ -6287,6 +6308,19 @@
                   }
                 ]
               }
+            }
+          }
+        ],
+        "urn:factory:human-desk:ApprovalReturns:1": [
+          {
+            "name": "basic",
+            "value": {
+              "projectId": "proj-1",
+              "approvalId": "appr-1",
+              "scopeDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "state": "possible",
+              "used": 1,
+              "limit": 2
             }
           }
         ]

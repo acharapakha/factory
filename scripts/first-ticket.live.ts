@@ -17,6 +17,7 @@ import {
   emptyHome,
   inRepository,
   installClaude,
+  OWNERS_NOTE,
   ownerSteps,
   ownersTerminal,
   repository,
@@ -78,7 +79,7 @@ async function machine() {
 
 // Why: every part is tested alone. Only this shows that what one program writes is what the next one reads, that the
 // owner's three steps are enough for a merge, and that a killed program costs neither the work nor a second push.
-test("a ticket is worked on, approved and merged once, though the runner and the worker are killed", {
+test("a ticket is worked on, sent back, corrected, approved and merged once, though the runner and the worker are killed", {
   timeout: 2_100_000,
 }, async (t) => {
   const { user, at, env, outside, turns, tokens, secret, facts, stack, project, login, logins } = await machine();
@@ -206,15 +207,25 @@ test("a ticket is worked on, approved and merged once, though the runner and the
   assert.match(await first.ended, /^runner was stopped by SIGKILL/);
 
   const second = await start();
-  const waiting = await item("the approval request", 300_000, second.ended, (text) =>
-    /"waitingApprovals":\["/.test(text),
-  );
-  assert.deepEqual(writes(), [], "something left before the approval");
-  const answer = JSON.stringify(waiting);
-  const approvalId = /"waitingApprovals":\["([^"]+)"/.exec(answer)?.[1] ?? "";
+  const approvalIn = (text: string) => /"waitingApprovals":\["([^"]+)"/.exec(text)?.[1];
+  const request = async (what: string, other?: string) => {
+    const waiting = await item(what, 300_000, second.ended, (text) => ![undefined, other].includes(approvalIn(text)));
+    assert.deepEqual(writes(), [], "something left before the approval");
+    return approvalIn(JSON.stringify(waiting)) ?? "";
+  };
+  const firstId = await request("the first approval request");
+  const back = await factory(["send-back", firstId, OWNERS_NOTE]);
+  assert.equal(back.code, 0, back.text);
+  // The next run gets the owner's words and goes on from the first change, or it would have nothing new to commit.
+  const approvalId = await request("the request for the corrected change", firstId);
+  const late = await factory(["approve", firstId], codeOf(secret));
+  assert.match(late.text, /This approval request is closed/);
   // The card shows what the push publishes, read from the real mirror. The ticket's title is another text.
   const shown = await factory(["approve", approvalId, "--full"]);
-  assert.match(shown.text, /Commits: 1, published with these messages:\n\s+[0-9a-f]{12} "Say hello to the world"\n/);
+  assert.match(
+    shown.text,
+    /Commits: 2, published with these messages:\n\s+[0-9a-f]{12} "Say hello to the world"\n\s+[0-9a-f]{12} "Say how big the world is"\n/,
+  );
   assert.match(shown.text, /ticket's code and address were searched for/);
   // Were every real change critical, nobody could ever approve for the owner.
   assert.match(shown.text, /No fixed rule calls this change critical/, shown.text);
@@ -240,12 +251,12 @@ test("a ticket is worked on, approved and merged once, though the runner and the
   // The runner's numbers came all the way to the owner's terminal.
   const used = (await factory(["status", itemId])).text;
   assert.match(used, /^Agent time: /m);
-  assert.match(used, /^Tokens: 15 new input, 1,000 cached input, 20 output/m);
+  assert.match(used, /^Tokens: 30 new input, 2,000 cached input, 40 output/m);
   // The words came from the commit, and are the ones that the card showed.
   const { pulls } = JSON.parse(readFileSync(join(outside, "remote.json"), "utf8"));
   const title = "Say hello to the world";
   const words =
-    "```\nSay hello to the world\n```\n\nThis change was made by the factory and approved there. Its records name who approved it.";
+    "```\nSay hello to the world\n\n---\n\nSay how big the world is\n```\n\nThis change was made by the factory and approved there. Its records name who approved it.";
   assert.partialDeepStrictEqual(pulls, [{ title, body: words }]);
   assert.ok(shown.text.includes(`Pull request title: ${JSON.stringify(title)}\n`), shown.text);
   assert.ok(shown.text.includes(`Pull request text: ${JSON.stringify(words)}\n`), shown.text);
@@ -266,7 +277,13 @@ test("a ticket is worked on, approved and merged once, though the runner and the
   }
   const git = (...args: string[]) =>
     execFileSync("git", ["-C", join(outside, "repository.git"), ...args], { encoding: "utf8" });
-  assert.equal(git("show", "main:greeting.txt"), "Hello, world\n");
+  assert.equal(git("show", "main:greeting.txt"), "Hello, wide world\n");
+  // The owner wrote it to the agent, and to nobody else.
+  assert.ok(
+    ![git("log", "--all", "--format=%B%n%D"), readFileSync(join(outside, "remote.json"), "utf8")].some((text) =>
+      text.includes(OWNERS_NOTE),
+    ),
+  );
   assert.equal(await third.stop(), "stopped");
 
   const said = output.join("\n");

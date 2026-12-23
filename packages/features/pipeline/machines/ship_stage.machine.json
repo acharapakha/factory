@@ -23,6 +23,7 @@
     "gate_unusable",
     "approved",
     "rejected",
+    "sent_back",
     "approval_unusable",
     "approval_lost",
     "ci_pending",
@@ -76,6 +77,11 @@
     {
       "from": "awaiting_approval",
       "event": "rejected",
+      "to": "finding"
+    },
+    {
+      "from": "awaiting_approval",
+      "event": "sent_back",
       "to": "finding"
     },
     {

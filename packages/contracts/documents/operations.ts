@@ -242,6 +242,14 @@ export const operations = [
     input: null,
   },
   {
+    operationId: "GetApprovalReturns",
+    method: "GET",
+    path: "/v1/projects/{projectId}/approvals/{id}/returns",
+    scope: "project",
+    status: 200,
+    input: null,
+  },
+  {
     operationId: "GetAttachInstructions",
     method: "GET",
     path: "/v1/projects/{projectId}/runs/{id}/attach",
@@ -729,6 +737,25 @@ export const operations = [
       ],
       targets: ["resourceId"],
       matchCommandId: true,
+    },
+  },
+  {
+    operationId: "SendBackApproval",
+    method: "POST",
+    path: "/v1/projects/{projectId}/approvals/{id}/send-back",
+    scope: "project",
+    status: 202,
+    input: {
+      kind: "command",
+      schemaId: "urn:factory:human-desk:SendBackApproval:1",
+      fields: [
+        { name: "commandId", schemaId: "urn:factory:common:CommandId:1", required: true },
+        { name: "expectedRevision", schemaId: "urn:factory:common:Id:1", required: false },
+        { name: "supersedesCommandId", schemaId: "urn:factory:common:CommandId:1", required: false },
+        { name: "payload", schemaId: "urn:factory:human-desk:SendBackApproval:1", required: true },
+      ],
+      targets: [],
+      matchCommandId: false,
     },
   },
   {

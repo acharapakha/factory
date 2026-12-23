@@ -535,6 +535,12 @@
       "major": 1,
       "digest": "sha256:7d962435e4e7623d89f4ac15b7313505c22a9cecd519629c94d2e46e88046bfe"
     },
+    "urn:factory:human-desk:ApprovalReturns:1": {
+      "family": "human-desk",
+      "name": "ApprovalReturns",
+      "major": 1,
+      "digest": "sha256:0c37a2219a4e91b37bc5222a83f65135750291759acdd955879c7377acf183b2"
+    },
     "urn:factory:human-desk:ApprovalView:1": {
       "family": "human-desk",
       "name": "ApprovalView",
@@ -840,6 +846,12 @@
       "name": "RemindSchedule",
       "major": 1,
       "digest": "sha256:e80caea5c7eedd7bfa468d2ce21b51b96d0872fae9665ca00eb1abb31dc19a97"
+    },
+    "urn:factory:human-desk:SendBackApproval:1": {
+      "family": "human-desk",
+      "name": "SendBackApproval",
+      "major": 1,
+      "digest": "sha256:55aff8e1148c4e4ebe16da42e7c7a35318ed1043ae9fb0cbc38e336056277254"
     },
     "urn:factory:human-desk:StepNotificationReceipt:1": {
       "family": "human-desk",
@@ -1253,7 +1265,7 @@
       "family": "pipeline",
       "name": "PipelineApprovalResolved",
       "major": 1,
-      "digest": "sha256:eb8c98fc32a06530cc5373f9051ea4483c0d79ff527f7c97d53f0e2da693e2d3"
+      "digest": "sha256:ef8b55a4dd27c21fd23987002bf42e7c4b5e0e0ba3acd2796deba31acf2b2091"
     },
     "urn:factory:pipeline:RunWaitSignal:1": {
       "family": "pipeline",
@@ -1349,7 +1361,7 @@
       "family": "projects",
       "name": "ProjectOperationId",
       "major": 1,
-      "digest": "sha256:7e74f958bd23e1b5ac09cb25debe7d8a337fd588fb8c272919208bd1d90a3cf4"
+      "digest": "sha256:90edd0eac521d268b7cf5a1f70e7d3e620167219a205255774c669036e8565dd"
     },
     "urn:factory:publication:Publication:1": {
       "family": "publication",
@@ -2099,7 +2111,7 @@
       "family": "session",
       "name": "LaunchContent",
       "major": 1,
-      "digest": "sha256:033f5a8df8d08e892c96ffe03ca79f7728c250b3b4754d57eedb9d86ce0abd52"
+      "digest": "sha256:65b5cb8fe687d5807774d7a7f50f413adc3aa4b3b9bc34aa076bdd99ac4cbfd0"
     },
     "urn:factory:session:MailboxWakeup:1": {
       "family": "session",
@@ -3659,7 +3671,7 @@
       "callers": ["humanDesk.dispatcher"],
       "receivers": ["pipeline.WorkItemWorkflow"],
       "input": "urn:factory:pipeline:PipelineApprovalResolved:1",
-      "inputDigest": "sha256:eb8c98fc32a06530cc5373f9051ea4483c0d79ff527f7c97d53f0e2da693e2d3",
+      "inputDigest": "sha256:ef8b55a4dd27c21fd23987002bf42e7c4b5e0e0ba3acd2796deba31acf2b2091",
       "output": [],
       "outputDigests": {},
       "identity": "operationKey",
@@ -6061,6 +6073,27 @@
       "outputDigest": "sha256:40c57ac77bf5ea57d09d0d24a9632ae62bc86d3429afd3bb5540afc308c68139"
     },
     {
+      "operationId": "GetApprovalReturns",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/approvals/{id}/returns",
+      "actors": ["owner"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "project_required",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:human-desk:ApprovalReturns:1",
+      "outputDigest": "sha256:0c37a2219a4e91b37bc5222a83f65135750291759acdd955879c7377acf183b2"
+    },
+    {
       "operationId": "GetAttachInstructions",
       "method": "GET",
       "path": "/v1/projects/{projectId}/runs/{id}/attach",
@@ -6908,6 +6941,31 @@
       "inputDigest": "sha256:ee30f5d7219d6fd16f94fbc47afdd6d1f3dded52de15bfa51c0b35d6e87c5612",
       "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6",
       "resultDigest": "sha256:83f4fdd295b3dd2288a765e11fa15f43acc06d273f7e793dfee6c2b1f1b33c57"
+    },
+    {
+      "operationId": "SendBackApproval",
+      "method": "POST",
+      "path": "/v1/projects/{projectId}/approvals/{id}/send-back",
+      "actors": ["owner"],
+      "scope": "project",
+      "idempotency": "C",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "project_required",
+        "IDEMPOTENCY_CONFLICT",
+        "stale_revision",
+        "login_unavailable"
+      ],
+      "status": 202,
+      "inputSchemaId": "urn:factory:human-desk:SendBackApproval:1",
+      "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
+      "inputDigest": "sha256:55aff8e1148c4e4ebe16da42e7c7a35318ed1043ae9fb0cbc38e336056277254",
+      "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
     },
     {
       "operationId": "StopWork",

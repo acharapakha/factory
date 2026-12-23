@@ -9,6 +9,7 @@ import {
   validateInboxInput,
   validateIssueApprovalChallenge,
   validateProjectId,
+  validateSendBackApproval,
   validateSubmitApprovalDecision,
   validateWithdrawApproval,
 } from "@acharapakha/factory-contracts";
@@ -124,6 +125,15 @@ export function approvalBindings({
     [
       "GetApprovalQuestion",
       (principal, _input, params) => send(api.readQuestion(caller(principal, params), params.id ?? "")),
+    ],
+    [
+      "GetApprovalReturns",
+      (principal, _input, params) => send(api.readReturns(caller(principal, params), params.id ?? "")),
+    ],
+    [
+      "SendBackApproval",
+      (principal, input, params) =>
+        send(api.sendBack(caller(principal, params), params.id ?? "", command(input, validateSendBackApproval))),
     ],
     [
       "SubmitApprovalDecision",

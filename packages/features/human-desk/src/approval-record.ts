@@ -16,7 +16,7 @@ const CONFIRMED = {
 export interface ApprovalChange {
   readonly approvalId: string;
   readonly itemId: string;
-  readonly state: "requested" | "approved" | "denied" | "withdrawn";
+  readonly state: "requested" | "approved" | "denied" | "withdrawn" | "sent_back";
   /** How the owner confirmed an approval. */
   readonly method?: keyof typeof CONFIRMED | undefined;
   readonly scopeDigest: string;
@@ -42,6 +42,7 @@ export function approvalFact(change: ApprovalChange): LedgerEntry {
   const { servingBuild, causation, labelCursor } = change;
   const eventId = digest(["approval", approvalId, state]);
   const how = method ? `, confirmed by ${CONFIRMED[method]}` : withoutOwner(change);
+  const became = state === "sent_back" ? "sent back to the agent" : state;
   const aggregate = { kind: "approval", id: approvalId };
   return {
     eventId,
@@ -64,7 +65,7 @@ export function approvalFact(change: ApprovalChange): LedgerEntry {
       variant: "fact",
       factType: `approval.${state}`,
       subjectId: approvalId,
-      statement: `Approval ${approvalId} ${state} for ${scopeDigest}${how}`,
+      statement: `Approval ${approvalId} ${became} for ${scopeDigest}${how}`,
       evidence: [],
     },
   };

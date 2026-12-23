@@ -73,6 +73,8 @@ export interface ShipSnapshot {
     ticketNamed: readonly string[];
     takenBack: boolean | "unknown";
   } | null;
+  /** Whether the item's kind of work goes back to its agent when the owner sends this change back. */
+  mayReturn: boolean;
   /** Includes the diff and the labeled references for all other committed evidence. */
   evidence: ApprovalEvidenceBundle["items"];
 }
@@ -87,6 +89,8 @@ export interface AssessmentRecord {
   approvalScope?: ApprovalScope;
   /** Whether the change is critical. The evidence names its digest, so the approval covers it. */
   mark?: CriticalMark;
+  /** Set when the owner can send the change back instead of an answer. The desk offers it only then. */
+  mayReturn?: true;
 }
 
 export interface MergeSnapshot {

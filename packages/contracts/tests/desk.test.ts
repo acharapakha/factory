@@ -74,6 +74,8 @@ test("desk links and actions name exactly the published desk reads and writes", 
       path.endsWith("/approvals/{id}/question") ||
       // Says more about an approval that an entry already links to.
       path.endsWith("/approvals/{id}/mark") ||
+      // Newer than the closed list of actions that an entry can offer. A client asks the read for it instead.
+      /\/approvals\/\{id\}\/(returns|send-back)$/.test(path) ||
       !/^(inbox|approvals|human-steps|pipelines\/\{id\}\/answers|work\/\{id\}\/(conversation|drafts|commands))(\/|$)/.test(
         path.slice(base.length),
       )
@@ -164,6 +166,7 @@ test("scoped reads reject unrelated or indirect results", async (t) => {
       fixture("human-desk/ApprovalChallenge/basic"),
       fixture("human-desk/ApprovalQuestion/basic"),
       fixture("human-desk/ApprovalMark/basic"),
+      fixture("human-desk/ApprovalReturns/basic"),
     ].map((v) => (v === evidence ? attachmentResponse(v) : Response.json(v))),
   );
   const runId = "other";
@@ -178,6 +181,7 @@ test("scoped reads reject unrelated or indirect results", async (t) => {
   await assert.rejects(client.getApprovalChallenge("other"), /Invalid response target/);
   await assert.rejects(client.getApprovalQuestion("other"), /Invalid response target/);
   await assert.rejects(client.getApprovalMark("other"), /Invalid response target/);
+  await assert.rejects(client.getApprovalReturns("other"), /Invalid response target/);
 });
 
 // Why: losing the reviewed revision would authorize stale writes across clients.

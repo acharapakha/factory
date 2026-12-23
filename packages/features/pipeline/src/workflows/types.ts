@@ -94,6 +94,7 @@ export interface Approval {
   readonly scopeDigest: PipelineApprovalResolved["scopeDigest"];
   readonly state: "pending" | PipelineApprovalResolved["state"];
   readonly voidCause?: PipelineApprovalResolved["voidCause"];
+  readonly sentBack?: PipelineApprovalResolved["sentBack"];
 }
 
 export type MigrationTarget = Pick<MigrationRequest, "checkKey" | "target">;

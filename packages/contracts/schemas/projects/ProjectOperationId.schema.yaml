@@ -20,6 +20,7 @@ enum:
   - GetApprovalChallenge
   - GetApprovalMark
   - GetApprovalQuestion
+  - GetApprovalReturns
   - GetAttachInstructions
   - GetCommand
   - GetConversation
@@ -51,6 +52,7 @@ enum:
   - RequestInteractiveAttach
   - ResumeWork
   - RetireResource
+  - SendBackApproval
   - StopWork
   - SubmitApprovalDecision
   - SubmitAttachInstruction

@@ -7,9 +7,10 @@ import { diffVerb, READ_CHANGE } from "./diff-verb.ts";
 import type { Outcome, Verb } from "./index.ts";
 import { startVerb } from "./intake.ts";
 import { listVerb } from "./list-verb.ts";
-import { openApprovals } from "./open-approvals.ts";
+import { itemOfApproval, openApprovals } from "./open-approvals.ts";
 import { commandLine, PROGRAM } from "./program.ts";
 import { ID } from "./receipt-store.ts";
+import { returnsOf, sendBackVerb } from "./send-back.ts";
 import { type Progress, type Reason, type Usage, workText } from "./status-text.ts";
 import { withdrawVerb } from "./withdraw.ts";
 
@@ -37,22 +38,6 @@ async function givenApprovals(client: Client, itemId: string, call: Parameters<C
   } catch (error) {
     if (error instanceof ApiError) return null;
     throw error;
-  }
-}
-
-/** The item of an approval that was just decided. The decision stands, so a failed read only leaves the item unnamed. */
-async function itemOfApproval(client: Client, approvalId: string, call: Parameters<Client["getInbox"]>[1]) {
-  try {
-    // The newest change comes first.
-    const { entries } = await client.getInbox({ state: "all", limit: 10 }, call);
-    return entries.find(
-      ({ body: { value } }) =>
-        value.variant === "inline" &&
-        value.data.variant === "approval" &&
-        value.data.view.scope.approvalId === approvalId,
-    )?.thread?.itemId;
-  } catch {
-    return undefined;
   }
 }
 
@@ -389,7 +374,9 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
               if (tries === 3) return { status: "refused", code: "request_failed" };
             }
           }
-          const approvals = (await openApprovals(scope, call))(id);
+          const open = (await openApprovals(scope, call))(id);
+          const returns = await returnsOf(scope, open?.map(({ approvalId }) => approvalId) ?? [], call);
+          const approvals = open?.map((one) => ({ ...one, returns: returns.get(one.approvalId) })) ?? null;
           const usage = operations.includes("GetSpend") ? await usageOf(client, id, call) : null;
           const given = operations.includes("GetInbox") ? await givenApprovals(client, id, call) : null;
           const givenLines = (given ?? []).map(
@@ -403,6 +390,7 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
               ...reason,
               ...progress,
               waitingApprovals: approvals?.map(({ approvalId }) => approvalId) ?? null,
+              returns: [...returns.values()],
               usage,
               approved: given,
             },
@@ -428,6 +416,7 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
     diffVerb(commands),
     decisionVerb(commands, "approve"),
     decisionVerb(commands, "reject"),
+    sendBackVerb(commands),
     withdrawVerb(commands),
   ];
 }

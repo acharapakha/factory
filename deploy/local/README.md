@@ -77,6 +77,8 @@ With `approvalCode: false`, don't open the API's port to other machines, for exa
 
 Some changes can't be taken back. The card then begins with `MAKE A CRITICAL CHANGE` and says why. Fixed rules decide that: they look for changes to stored data, removed or changed parts of a published contract, a package version to publish, workflow jobs that can act outside the repository, local actions, private text, and questions that are still open. A change to these rules counts too. No rule judges whether a change is right. An install script in a `package.json` counts as ordinary code, because the tests of a change can run any code as well: look at it in the review.
 
+Not quite right? `send-back <approval> "<what should be different>"` closes the request for good. The agent goes on from its change with your words, and then the factory asks you again. A ticket can go back twice. `reject` ends it. Your words go to the agent and into the factory's storage. The factory puts them into no commit, branch or pull request, and tells the agent not to quote them. The card shows every commit message before you approve. A ticket that was started before this version can't go back.
+
 `approve <approval> --yes <digest> --unless-critical` approves only a change that no rule calls critical. This is a promise of the program that asks: whoever has your login can leave the option out.
 
 To add files of your own, write one line into `~/.factory/project.yaml`. It counts from the next start and for changes that are checked after it:

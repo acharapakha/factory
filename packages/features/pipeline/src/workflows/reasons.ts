@@ -65,6 +65,7 @@ const REASONS = [
   "local_fix",
   "systemic_redesign",
   "rejected",
+  "sent_back",
   "ship_condition_unmet",
   "still_active",
   "cleared_false_positive",

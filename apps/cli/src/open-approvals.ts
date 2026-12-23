@@ -27,3 +27,19 @@ export async function openApprovals(
     throw error;
   }
 }
+
+/** The item of an approval that was just decided. The decision stands, so a failed read only leaves the item unnamed. */
+export async function itemOfApproval(client: Client, approvalId: string, call: Parameters<Client["getInbox"]>[1]) {
+  try {
+    // The newest change comes first.
+    const { entries } = await client.getInbox({ state: "all", limit: 10 }, call);
+    return entries.find(
+      ({ body: { value } }) =>
+        value.variant === "inline" &&
+        value.data.variant === "approval" &&
+        value.data.view.scope.approvalId === approvalId,
+    )?.thread?.itemId;
+  } catch {
+    return undefined;
+  }
+}

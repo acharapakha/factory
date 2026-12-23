@@ -10,5 +10,9 @@ export interface PipelineApprovalResolved {
   approvalId: Id;
   scopeDigest: Digest;
   state: "approved" | "denied" | "expired" | "voided";
+  /**
+   * The owner wants the work changed and tried again. Present only with state denied.
+   */
+  sentBack?: true;
   voidCause?: "digest_changed" | "policy_tightened" | "revoked" | "item_cancelled" | "target_changed";
 }

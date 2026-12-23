@@ -330,6 +330,7 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string) {
         validation: { status: "missing" },
         declaredScope: { globs: ["src/**"], contractTests: [], evidenceRefs: [] },
         steers: { status: "present", steers: [] },
+        mayReturn: false,
         amendments: [],
         justifications: [],
         actor: control,

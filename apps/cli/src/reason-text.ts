@@ -48,6 +48,7 @@ const REASONS = new Map<string, string>([
   ["nothing_to_ship", "The work left no commit to ship."],
   ["no_change_summary", "The agent ended without a stored change."],
   ["rejected", "You rejected the change. Nothing was merged."],
+  ["sent_back", "You sent the change back more often than this ticket allows. Nothing was merged."],
   ["approval_expired", "The approval expired before it was answered."],
   ["approval_lost_midway", "The approval was withdrawn after shipping had begun."],
   ["approval_mismatch", "The stored approval was not the one that was asked for."],

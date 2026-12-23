@@ -87,6 +87,7 @@ Reach, matrices, tiers and compiled policy (`EffectDeclaration` and `ToolCatalog
   - Another digest or an added entry in a published file is no finding. Whether an addition breaks a reader is left to the repository's own contract check.
 - `criticalFindings({ findings, labels, ownSources, ticketNamed, takenBack })` adds what only the gate knows: private text, an earlier no of the owner, and every open finding that not each change has. A finding of a new kind is critical.
 - `contentMatters(path)`: whether `criticalChange` needs the file's texts.
+- `MAX_RETURNS`: how often the owner can send a ticket's change back to its agent.
 - `outsideScope(paths: readonly string[], scope: readonly string[]): string[]` returns every path without a matching scope glob, in input order. It supports `*`, `**` as a whole segment and `?`, and matches exact Unicode code points. `src/**` covers what is below `src`, not `src` itself. Unreadable paths are outside, and invalid or unsupported globs cover nothing.
 - Types: `Reach`, `Fact`, `LiveFacts`, `TriggeredPath`, `EffectShape`, `ConfidentialityCell`, `IntegrityCell`, `Tier`, `TierHandling`, `ApprovalLevel`, `Decision`, `ValueSource`, `DeterministicConditionNumber`, `Eligibility`, `PolicyValues`, `HardDenyFloor`, `CompiledPolicy`, `ProtectedHit`; `widerReach`.
 

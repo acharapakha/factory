@@ -656,6 +656,47 @@ operations:
     inputSchemaId: urn:factory:human-desk:WithdrawApproval:1
     outputSchemaId: urn:factory:commands:CommandReceipt:1
 
+  - operationId: GetApprovalReturns
+    method: GET
+    path: /v1/projects/{projectId}/approvals/{id}/returns
+    actors: [owner]
+    scope: project
+    idempotency: R
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        POLICY_STORE_UNAVAILABLE,
+        project_required,
+      ]
+    status: 200
+    outputSchemaId: urn:factory:human-desk:ApprovalReturns:1
+
+  - operationId: SendBackApproval
+    method: POST
+    path: /v1/projects/{projectId}/approvals/{id}/send-back
+    actors: [owner]
+    scope: project
+    idempotency: C
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        POLICY_STORE_UNAVAILABLE,
+        project_required,
+        IDEMPOTENCY_CONFLICT,
+        stale_revision,
+      ]
+    status: 202
+    inputSchemaId: urn:factory:human-desk:SendBackApproval:1
+    outputSchemaId: urn:factory:commands:CommandReceipt:1
+
   - operationId: ListHumanSteps
     method: GET
     path: /v1/projects/{projectId}/human-steps
