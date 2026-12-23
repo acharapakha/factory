@@ -241,10 +241,12 @@ test("no path leaves the workspace, also not through a link", async (t) => {
 // Why: a check of the path before its use loses against a process that swaps a folder for a link in between.
 test("a folder swapped for a link during a write never leads outside", async (t) => {
   const { runtime, start } = engine(t);
-  const { call, inside, id, scope } = await start("r");
+  const { call, inside, processes, id, scope } = await start("r");
   await inside("mkdir /tmp/out /workspace/real; ln -s /tmp/out /workspace/link");
-  const swap = `const fs=require("fs");process.chdir("/workspace");for(;;){
-    fs.renameSync("real","dir");fs.renameSync("dir","real");fs.renameSync("link","dir");fs.renameSync("dir","link")}`;
+  // While "dir" is missing, a write makes that folder itself. The swap then puts it away and goes on.
+  const swap = `const fs=require("fs");process.chdir("/workspace");for(;;)try{
+    fs.renameSync("real","dir");fs.renameSync("dir","real");fs.renameSync("link","dir");fs.renameSync("dir","link")
+  }catch{try{fs.rmSync("dir",{recursive:true,force:true})}catch{}}`;
   value(await runtime.exec(id, scope, { argv: ["node", "-e", swap], workdir: "/" }));
   const answers = new Set<string>();
   // A slow machine can need many writes until one meets the swap.
@@ -252,6 +254,7 @@ test("a folder swapped for a link during a write never leads outside", async (t)
   for (let i = 0; i < 60 || (answers.size < 2 && Date.now() < end); i++)
     answers.add((await call("write_file", { path: `dir/f${i}`, content: "x" })).text.slice(0, 40));
   assert.equal(await inside("ls /tmp/out"), "");
+  assert.match(await processes(), /renameSync/, "the swap has ended");
   assert.ok(answers.size > 1, `the swap was never met: ${[...answers].join()}`);
 });
 
