@@ -1,6 +1,6 @@
 // The factory's start and stop, with small programs in place of the real ones and private folders in a temporary home.
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
   chmodSync,
@@ -14,7 +14,6 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -170,6 +169,21 @@ test("a program is recorded before it is ready", async (t) => {
   assert.deepEqual(recorded, [["api"]]);
 });
 
+// Why: without its record nobody finds a started program again, so it may not outlive the start that failed to write it.
+test("a program whose ID can't be recorded is stopped with the others", async (t) => {
+  const pids: number[] = [];
+  const { result, noted } = await run(t, (log) => [lasting("api", log), lasting("worker", log)], {
+    running: (all) => {
+      pids.push(...all.map(({ pid }) => pid));
+      if (all.length > 1) throw new Error("the disk is full");
+    },
+  });
+  assert.equal(result, "the disk is full");
+  assert.ok(noted.includes("stop api"));
+  assert.equal(pids.length, 3);
+  assert.deepEqual(pids.filter(alive), []);
+});
+
 // Why: a program that ignores the request to stop would otherwise stay for ever with its port and its connections.
 test("a program that does not stop is killed, with what it started", async (t) => {
   const { result, reported } = await run(
@@ -262,7 +276,7 @@ test("another first port moves every address and gives the machine and the proxy
   const [usual, moved] = [values({}), values({ FACTORY_PORT: "18090" })];
   assert.deepEqual(moved.slice(0, 3), ["18090", "18091", "18092"]);
   assert.ok(usual.every((value, index) => value !== undefined && value !== moved[index]));
-  for (const FACTORY_PORT of ["", "80", "65533", "8090x"]) assert.throws(() => made({ FACTORY_PORT }), /FACTORY_PORT/);
+  for (const FACTORY_PORT of ["", "80", "65534", "8090x"]) assert.throws(() => made({ FACTORY_PORT }), /FACTORY_PORT/);
 });
 
 // Why: the login decides what is set up in the owner's name, and a worker, a setup and a runner that name the machine,
@@ -319,6 +333,13 @@ test("a stored password is never replaced, and no link leads a new one away", (t
   symlinkSync(away, join(at.secrets, "runner/key.new"));
   prepare(at, { passwords: {} });
   assert.equal(existsSync(away), false);
+
+  // The proxy's folder is opened for every user, so a link must not choose which one that is.
+  rmSync(at.proxy, { recursive: true });
+  mkdirSync(away, { mode: 0o700 });
+  symlinkSync(away, at.proxy);
+  assert.throws(() => prepare(at, { passwords: {} }), /real folder/);
+  assert.equal(statSync(away).mode & 0o7777, 0o700);
 });
 
 // Why: no output may contain the address. One that differs by a single byte from the real one would never be found.
@@ -403,15 +424,61 @@ test("a start that can't work says everything that is missing and starts nothing
   assert.equal(existsSync(join(user, ".factory")), false);
 });
 
-// Why: two starts at once would both find nothing running, and the second would replace the first one's key.
-test("while one start runs, a second one is refused", async (t) => {
-  const first = createServer().listen(8093, "127.0.0.1");
-  t.after(() => first.close());
-  await once(first, "listening");
-  const { status, stderr } = factory("up", home(t));
-  assert.equal(status, 1);
-  assert.match(stderr, /Another start of the factory runs/);
-  assert.doesNotMatch(stderr, /can't start yet/);
+// Why: two starts at once would both find nothing running, and the second would replace the first one's key. The ports
+// don't tell: each of the two can have its own.
+test("while one start runs, a second one in the same home is refused whatever its ports, and a crash frees the home", async (t) => {
+  const user = home(t);
+  assert.equal(factory("secrets", user).status, 0);
+  const lock = JSON.stringify(join(user, ".factory/start.lock"));
+  const holder = spawn(
+    process.execPath,
+    [
+      "-e",
+      `const { DatabaseSync } = require("node:sqlite");
+       globalThis.held = new DatabaseSync(${lock});
+       held.exec("BEGIN EXCLUSIVE");
+       console.log("held");
+       setInterval(() => {}, 1000);`,
+    ],
+    { stdio: ["ignore", "pipe", "inherit"] },
+  );
+  t.after(() => holder.kill("SIGKILL"));
+  await once(holder.stdout, "data");
+  const second = () => factory("up", user, "/bin:/usr/bin", { FACTORY_PORT: "18090" });
+  const refused = second();
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /Another start of the factory runs/);
+  assert.doesNotMatch(refused.stderr, /can't start yet/);
+  holder.kill("SIGKILL");
+  await once(holder, "exit");
+  assert.match(second().stderr, /can't start yet/);
+});
+
+// Why: the programs refuse a password or a login that others can read, but only after the whole stack has started, or
+// at the first approval.
+test("a start names every folder and file that others can read, with the command that closes it", (t) => {
+  const user = home(t);
+  assert.equal(factory("secrets", user).status, 0);
+  const at = places(join(user, ".factory"));
+  prepare(at, { passwords: { factory_app: "a", factory_migrator: "b" } });
+  mkdirSync(join(at.secrets, "stepup"), { mode: 0o700 });
+  const files = [join(at.secrets, "stepup/owner"), join(at.logins, "logins")];
+  for (const file of files) writeFileSync(file, "x", { mode: 0o600 });
+  const problems = () => factory("up", user, "/bin:/usr/bin").stderr.match(/chmod \d+ '[^']+'/g) ?? [];
+  assert.deepEqual(problems(), []);
+  const open = [...files, join(at.secrets, "postgres/factory_migrator")];
+  for (const file of open) chmodSync(file, 0o644);
+  chmodSync(join(at.secrets, "stepup"), 0o755);
+  chmodSync(at.home, 0o755);
+  assert.deepEqual(
+    problems().toSorted(),
+    [
+      ...open.map((file) => `chmod 600 '${file}'`),
+      `chmod 700 '${join(at.secrets, "stepup")}'`,
+      `chmod 700 '${at.home}'`,
+    ].toSorted(),
+  );
+  assert.match(factory("secrets", user).stderr, /other users can open .*chmod 700/);
 });
 
 // Why: the approval secret will lie here, so no other user may read it and the owner has to know the place. The command

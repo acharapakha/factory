@@ -122,7 +122,13 @@ export async function supervise(options: Supervision): Promise<void> {
     const { name, withinMs = 60_000 } = program;
     const started = start(program);
     const all = [...running, started].map(({ program: { name }, child }) => ({ name, pid: child.pid ?? 0 }));
-    await options.running?.(all.filter(({ pid }) => pid > 0));
+    try {
+      await options.running?.(all.filter(({ pid }) => pid > 0));
+    } catch (error) {
+      // Nobody else knows of it yet.
+      await end(started);
+      throw error;
+    }
     const limit = timer(withinMs);
     const first = await Promise.race([started.ended, started.ready, limit.done, over.promise]);
     limit.clear();

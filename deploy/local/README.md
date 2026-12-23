@@ -118,7 +118,7 @@ node apps/cli/src/main.ts --project <projectId> start <ticket>
 
 - `FACTORY_ALLOWED_HOSTS` lists the hosts that sandboxes may reach, separated by commas. Without it they reach none.
 - A stack that already ran before the start keeps running after it.
-- `FACTORY_PORT` is the first of the four ports that the factory uses (default `8090`). Choose it before the first start and keep it: open tickets stay with it, and so does the address of the API.
+- `FACTORY_PORT` is the first of the three ports that the factory uses (default `8090`). Choose it before the first start and keep it: open tickets stay with it, and so does the address of the API.
 - One project with one repository runs at a time.
 - Finished turns leave files in `~/.factory/data`. Only the Git copies of ended tickets are removed.
 

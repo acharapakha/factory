@@ -9,6 +9,7 @@ import {
   globSync,
   lstatSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -18,6 +19,7 @@ import {
 import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { type Program, supervise } from "./supervisor.ts";
 
 const REPOSITORY = realpathSync(join(import.meta.dirname, "../.."));
@@ -25,7 +27,7 @@ const LOOPBACK = "127.0.0.1";
 const SELF = "factory:up";
 
 /**
- * The factory's four ports and the names that go with them. `FACTORY_PORT` is the first of the ports, for a machine
+ * The factory's three ports and the names that go with them. `FACTORY_PORT` is the first of the ports, for a machine
  * where another program has one. Two factories side by side also need names of their own: a runner removes the
  * containers that its machine's name left behind.
  */
@@ -33,7 +35,7 @@ export function addresses(env: NodeJS.ProcessEnv) {
   // Not 8080: the local stack has its Temporal page there.
   const { FACTORY_PORT: first = "8090" } = env;
   const api = /^\d{4,5}$/.test(first) ? Number(first) : 0;
-  if (api < 1024 || api > 65532) throw new Error("FACTORY_PORT must be a port from 1024 to 65532");
+  if (api < 1024 || api > 65533) throw new Error("FACTORY_PORT must be a port from 1024 to 65533");
   const own = api === 8090 ? "" : `-${api}`;
   return {
     api,
@@ -41,8 +43,6 @@ export function addresses(env: NodeJS.ProcessEnv) {
     tools: api + 1,
     /** The answers for the runner. */
     runner: api + 2,
-    /** Nobody calls this one. Whoever holds it is the only start. */
-    start: api + 3,
     /** Scheduling and the runner must name this machine alike, or a run waits for a host that never answers. */
     host: `local${own}`,
     proxy: `factory-proxy${own}`,
@@ -287,6 +287,26 @@ function folderProblem(path: string): string | undefined {
   return undefined;
 }
 
+const listed = (problem: string | undefined) => (problem === undefined ? [] : [problem]);
+
+/** Everything in this folder that is open to others, each with the command that closes it. */
+function openEntries(folder: string): string[] {
+  const found = listed(folderProblem(folder));
+  if (!lstatSync(folder, { throwIfNoEntry: false })?.isDirectory()) return found;
+  const inside = readdirSync(folder).flatMap((name) => {
+    const path = join(folder, name);
+    const info = lstatSync(path, { throwIfNoEntry: false });
+    if (!info) return [];
+    return info.isDirectory() ? openEntries(path) : listed(fileProblem(path, info));
+  });
+  return [...found, ...inside];
+}
+/** Why this isn't a private file of this user, or undefined. */
+function fileProblem(path: string, info = lstatSync(path)): string | undefined {
+  if (!info.isFile() || info.uid !== process.getuid?.()) return `${path} must be a file of yours, not a link`;
+  return (info.mode & 0o7777) === 0o600 ? undefined : `Only you may read ${path}. Run: chmod 600 '${path}'`;
+}
+
 /** What nobody but the owner can do. Each is asked for as long as its file is missing. */
 const OWNER_STEPS: readonly { file(at: Places): string; how(at: Places): string }[] = [
   {
@@ -334,7 +354,7 @@ export function makeSecrets(at: Places): string {
       mkdirSync(path, { mode: 0o700 });
       chmodSync(path, 0o700);
     }
-  for (const path of [secrets, logins, runner, data]) {
+  for (const path of [home, secrets, logins, runner, data]) {
     const problem = folderProblem(path);
     if (problem !== undefined) throw new Error(problem);
   }
@@ -391,6 +411,7 @@ export function prepare(at: Places, { passwords }: Pick<Stack, "passwords">): vo
   rmSync(proxyIdFile(at), { force: true });
   // The proxy runs as another user in its container and must read this. It holds no secret.
   if (!existsSync(proxy)) mkdirSync(proxy);
+  if (realpathSync(proxy) !== proxy) throw new Error(`${proxy} must be a real folder, not a link`);
   chmodSync(proxy, 0o755);
   writePrivate(join(proxy, "settings.json"), JSON.stringify({ version: 1, runs: [] }), 0o644);
 }
@@ -462,8 +483,8 @@ async function leftOver({ running }: Places): Promise<Started[]> {
 export function accountProblem(at: Places): string | undefined {
   const file = accountFile(at);
   const info = lstatSync(file);
-  if (!info.isFile() || info.uid !== process.getuid?.()) return `${file} must be a file of yours, not a link`;
-  if ((info.mode & 0o7777) !== 0o600) return `Only you may read ${file}. Run: chmod 600 '${file}'`;
+  const problem = fileProblem(file, info);
+  if (problem !== undefined) return problem;
   const text = info.size <= 4096 ? readFileSync(file).toString("latin1") : "";
   // One address in plain characters, with at most a line end after it.
   return /^[!-?A-~]+@[!-?A-~]+\n?$/.test(text) ? undefined : `${file} must hold one e-mail address and nothing else`;
@@ -542,10 +563,8 @@ async function problems(at: Places, env: NodeJS.ProcessEnv, docker: boolean): Pr
   if (Number(process.versions.node.split(".")[0]) < 26) found.push(`Node ${process.version} is too old. Use Node 26.`);
   if (!docker) found.push("Docker does not answer. Start it (on a Mac: OrbStack) and try again.");
   else if ((await compose(env, "version")) === undefined) found.push("Docker has no Compose plugin. Install it.");
-  for (const path of [at.secrets, at.logins, at.runner, at.data]) {
-    const problem = folderProblem(path);
-    if (problem !== undefined) found.push(problem);
-  }
+  for (const path of [at.runner, at.data]) found.push(...listed(folderProblem(path)));
+  for (const path of [at.secrets, at.logins]) found.push(...openEntries(path));
   const own = addresses(env);
   const old = await leftOver(at);
   if (old.length > 0) {
@@ -564,15 +583,18 @@ async function problems(at: Places, env: NodeJS.ProcessEnv, docker: boolean): Pr
   return found;
 }
 
-/** Holds a port for the life of this process, so two starts can't get past this line together. */
-async function onlyStart(port: number): Promise<void> {
-  const server = createServer();
-  const held = await new Promise<boolean>((done) => {
-    server.once("error", () => done(false));
-    server.listen(port, LOOPBACK, () => done(true));
-  });
-  if (!held) throw new Error(`Another start of the factory runs, or another program uses port ${port}`);
-  server.unref();
+/**
+ * Holds the home for the life of this process, so two starts can't get past this line together. The system gives the
+ * lock back when the process ends, however it ends. A file that is made and removed would stay after a crash.
+ */
+function onlyStart({ home }: Places): DatabaseSync {
+  const lock = new DatabaseSync(join(home, "start.lock"), { timeout: 0 });
+  try {
+    lock.exec("BEGIN EXCLUSIVE");
+  } catch {
+    throw new Error(`Another start of the factory runs, or ${join(home, "start.lock")} can't be used`);
+  }
+  return lock;
 }
 
 /** A new login for this start, made as the owner makes one. It is never shown or stored. */
@@ -591,10 +613,16 @@ export async function up(
 ): Promise<void> {
   const say = (line: string) => console.log(line);
   const own = addresses(env);
-  await onlyStart(own.start);
+  // Without a private home there is nothing to hold, and this start ends before it changes anything.
+  const homeProblem = folderProblem(at.home);
+  using _held = homeProblem === undefined ? onlyStart(at) : undefined;
   const docker = (await ask("docker", ["info", "--format", "{{.ServerVersion}}"], forDocker(env))) !== undefined;
   const found = await lookAtMachine(at, env, docker);
-  const missing = [...(await problems(at, env, docker)), ...("missing" in found ? found.missing : [])];
+  const missing = [
+    ...listed(homeProblem),
+    ...(await problems(at, env, docker)),
+    ...("missing" in found ? found.missing : []),
+  ];
   if (missing.length > 0 || !("machine" in found))
     throw new Error(`The factory can't start yet:\n${missing.map((m) => `  - ${m}`).join("\n")}`);
   const config = await compose(env, "config", "--format", "json");
