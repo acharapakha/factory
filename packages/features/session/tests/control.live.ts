@@ -309,7 +309,7 @@ test("of two commits one is stored, and a new attempt lets a whole one through o
       const take = { requestId: crypto.randomUUID(), projectId, assignmentId, fence: next.value, adoption };
       const wrong = {
         ...take,
-        adoption: { ...adoption, journalDigest: command.checkpointId.replace("checkpoint-", "sha256:") },
+        adoption: { ...adoption, journalDigest: `sha256:${"0".repeat(64)}` as const },
       };
       await assert.rejects(control["session.reserveTurn.v1"](wrong), refused("invalid_request"));
       assert.deepEqual(await control["session.reserveTurn.v1"](take), logicalTurn);
