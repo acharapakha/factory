@@ -50,6 +50,9 @@
 :root {
   --strong: #eee8d5;
   --link: #4ea8e6;
+  /* The same two colours, lighter: they stand on the fill of a card. */
+  --card-link: #9fd2f7;
+  --card-red: #ffb3b0;
   /* 17px, as a share of the browser's own text size, so that a larger setting works. */
   font-size: 106.25%;
   color-scheme: dark;
@@ -207,6 +210,9 @@ section {
   color: var(--color-text-primary);
   font-size: 0.94rem;
 }
+.card a {
+  color: var(--card-link);
+}
 .stateWord {
   color: var(--word);
   font-weight: 700;
@@ -214,10 +220,10 @@ section {
 }
 .critical {
   padding-left: 14px;
-  border-left: 3px solid #ff8582;
+  border-left: 3px solid var(--card-red);
 }
 .critical strong {
-  color: #ff8582;
+  color: var(--card-red);
 }
 
 summary {

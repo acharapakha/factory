@@ -112,9 +112,18 @@ export function boardReads(
       const { items, next } = await client.listWork({}, { signal });
       return { projectId, asOf, items, older: next !== undefined, ...(await approvals(signal)) };
     } catch (error) {
+      tell(error);
       const refused = error instanceof ApiError && ["unauthenticated", "access_denied"].includes(error.problem.code);
       throw new ReadFailed(refused ? "login_refused" : "no_answer");
     }
+  }
+
+  let told = "";
+  /** Says a new reason once in the terminal. The page itself shows only what to do. */
+  function tell(error: unknown) {
+    const reason = error instanceof ApiError ? error.problem.code : error instanceof Error ? error.message : "unknown";
+    if (reason !== told) console.error(`The factory gave no usable answer: ${reason}`);
+    told = reason;
   }
 
   let last: { readonly at: number; readonly answer: Promise<Board> } | undefined;

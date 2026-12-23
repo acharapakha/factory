@@ -42,7 +42,7 @@ function row(number: number, told: Told): Row {
     startedAt: ago((minutes ?? 0) + 30),
     status: {
       ...common,
-      revision: "1",
+      ...(status !== "unknown" && { revision: "1" }),
       status,
       ...(minutes !== undefined && { lastTransitionAt: ago(minutes) }),
       ...(stage !== undefined && { stage: { stageId: stage, traversalSeq: 1, state: "unknown" } }),
