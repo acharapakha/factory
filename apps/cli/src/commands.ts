@@ -187,7 +187,7 @@ export function createCommands(binding: () => Binding, { requestMs = 30_000, dis
       try {
         const { client: makeClient, store } = context();
         const intent = await store.lookup(commandId);
-        if (!intent) return { status: "unknown", commandId };
+        if (!intent) return { status: "unknown", commandId, unsent: true };
         if (project !== undefined && project !== intent.project) throw new Refusal("receipt_mismatch");
         try {
           const { client } = await discover(makeClient, intent.project, ["GetCommand"]);

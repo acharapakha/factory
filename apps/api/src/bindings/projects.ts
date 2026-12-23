@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { lstat, mkdir, readFile, realpath, rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
+import { LoginError } from "@acharapakha/factory-connectors/client-auth-file";
 import { githubCodeHost } from "@acharapakha/factory-connectors/github";
 import { claudeRuntime } from "@acharapakha/factory-connectors/runtime-claude";
 import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
@@ -25,7 +26,7 @@ import { ensureProjectNamespace } from "@acharapakha/factory-platform/temporal";
 import { ProvisionError, readiness } from "@acharapakha/factory-platform-db";
 import { openDirectory, openSetupRepositories } from "@acharapakha/factory-platform-db/provision";
 import { Connection } from "@temporalio/client";
-import { clientAuth } from "./logins.ts";
+import { clientAuth, logins, operatorError } from "./logins.ts";
 import { linearTracker, namesLinear, type OpenTracker } from "./project-source.ts";
 
 const MAX_FILE = 64 * 1024;
@@ -72,7 +73,11 @@ async function dataRoot(env: Env): Promise<string> {
 async function ownerLogin(env: Env): Promise<ActorRef> {
   const token = setting(env, "FACTORY_TOKEN");
   const login = await clientAuth(token).authenticate();
-  if (!login.ok) throw new SetupProblem("FACTORY_TOKEN is no valid login. Create one with: login create <device>");
+  if (!login.ok) {
+    // Throws when the folder or the store is the reason, or nobody has logged in yet.
+    await logins.list();
+    throw new SetupProblem("FACTORY_TOKEN is no valid login. Create one with: login create <device>");
+  }
   const { actor, verifiedOwnerChannel, origin } = login.value;
   if (actor.kind !== "human" || !verifiedOwnerChannel || origin !== "human" || actor.via || actor.onBehalfOf)
     throw new SetupProblem("Only the owner's own login can set up a project, not a delegated one.");
@@ -390,6 +395,7 @@ function keptMessage(kept: readonly ReleaseChange[], image: string): string {
 
 export function setupMessage(error: unknown): string {
   if (error instanceof SetupProblem || error instanceof DamagedPacks) return error.message;
+  if (error instanceof LoginError) return operatorError(error);
   if (error instanceof SetupRefused) {
     const { code, line, workTypes } = error;
     const usable = workTypes.length > 0 ? ` Use one of these: ${workTypes.join(", ")}.` : "";
