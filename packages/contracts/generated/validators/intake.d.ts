@@ -8,6 +8,9 @@ import type { LinkedIntakeRequest } from "../types/intake/LinkedIntakeRequest.ts
 import type { SourceEvent } from "../types/intake/SourceEvent.ts";
 import type { SourceObject } from "../types/intake/SourceObject.ts";
 import type { SubmitIntake } from "../types/intake/SubmitIntake.ts";
+import type { TicketList } from "../types/intake/TicketList.ts";
+import type { TicketQueue } from "../types/intake/TicketQueue.ts";
+import type { TicketQueueInput } from "../types/intake/TicketQueueInput.ts";
 
 /** A standalone Ajv validator: a type guard that leaves its errors on the function. */
 interface Validator<T> {
@@ -24,3 +27,6 @@ export declare const validateLinkedIntakeRequest: Validator<LinkedIntakeRequest>
 export declare const validateSourceEvent: Validator<SourceEvent>;
 export declare const validateSourceObject: Validator<SourceObject>;
 export declare const validateSubmitIntake: Validator<SubmitIntake>;
+export declare const validateTicketList: Validator<TicketList>;
+export declare const validateTicketQueue: Validator<TicketQueue>;
+export declare const validateTicketQueueInput: Validator<TicketQueueInput>;

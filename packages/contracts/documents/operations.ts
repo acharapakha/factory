@@ -409,6 +409,18 @@ export const operations = [
     status: 200,
     input: { kind: "choice", name: "scope", choices: ["own", "chain"] },
   },
+  {
+    operationId: "GetTicketQueue",
+    method: "GET",
+    path: "/v1/projects/{projectId}/tickets",
+    scope: "project",
+    status: 200,
+    input: {
+      kind: "fields",
+      schemaId: "urn:factory:intake:TicketQueueInput:1",
+      fields: [{ name: "refresh", in: "query", integer: false }],
+    },
+  },
   { operationId: "GetVersions", method: "GET", path: "/versions", scope: "bootstrap", status: 200, input: null },
   {
     operationId: "GetWorkContext",

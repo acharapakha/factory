@@ -155,6 +155,9 @@ export type { LinkedIntakeRequest } from "./types/intake/LinkedIntakeRequest.ts"
 export type { SourceEvent } from "./types/intake/SourceEvent.ts";
 export type { SourceObject } from "./types/intake/SourceObject.ts";
 export type { SubmitIntake } from "./types/intake/SubmitIntake.ts";
+export type { TicketList } from "./types/intake/TicketList.ts";
+export type { TicketQueue } from "./types/intake/TicketQueue.ts";
+export type { TicketQueueInput } from "./types/intake/TicketQueueInput.ts";
 export type { ContractConsumer } from "./types/inventory/ContractConsumer.ts";
 export type { ContractLifecycleState } from "./types/inventory/ContractLifecycleState.ts";
 export type { HistoricalRepresentation } from "./types/inventory/HistoricalRepresentation.ts";
@@ -661,6 +664,9 @@ export {
   validateSourceEvent,
   validateSourceObject,
   validateSubmitIntake,
+  validateTicketList,
+  validateTicketQueue,
+  validateTicketQueueInput,
 } from "./validators/intake.js";
 export {
   validateContractConsumer,

@@ -1,0 +1,10 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:intake:TicketQueueInput:1
+title: TicketQueueInput
+description: >-
+  Whether to ask the tracker again. when_old is the default and asks only when it was last asked ten minutes ago or
+  more. now asks in any case, unless a question is already under way.
+type: object
+additionalProperties: false
+properties:
+  refresh: { type: string, enum: [when_old, now] }
