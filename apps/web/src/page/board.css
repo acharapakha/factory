@@ -146,6 +146,10 @@ h2,
   font-size: 1.25rem;
   font-weight: 700;
 }
+/* The notice about old data stays at the top and must not cover the place that a link leads to. */
+h2[id] {
+  scroll-margin-top: 110px;
+}
 h3 {
   font-size: 1.05rem;
 }
@@ -265,6 +269,18 @@ section {
 main > [role="status"]:empty {
   margin-bottom: -36px;
 }
+.files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 28px;
+  list-style: none;
+}
+.points {
+  display: grid;
+  gap: 6px;
+  max-width: 80ch;
+  padding-left: 17px;
+}
 .subjects {
   padding-left: 17px;
 }
@@ -290,6 +306,16 @@ main > [role="status"]:empty {
   padding-left: 4ch;
   text-indent: -4ch;
   unicode-bidi: bidi-override;
+}
+.lines > [data-file] {
+  scroll-margin-top: 110px;
+  padding-block: 8px 2px;
+  color: var(--strong);
+  font-weight: 700;
+}
+.lines > [data-file]:not(:first-child) {
+  margin-top: 14px;
+  border-top: 2px solid var(--color-border-emphasized);
 }
 .lines > [data-sign="+"] {
   background: #0b414b;

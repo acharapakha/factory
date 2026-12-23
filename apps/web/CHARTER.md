@@ -27,7 +27,9 @@ A client of the factory. It shows and changes nothing. Of the workspace it impor
 
 What isn't known is said to be unknown. An answer older than a minute, or one that the last question didn't renew, is shown as old, and then nothing says that nobody is needed.
 
-A request for an approval is shown only while the board's last answer has it with the same digest. The command that decides it stands there only when, in addition, that answer is fresh, the factory takes a decision, and the change could be read.
+A request for an approval is shown only while the board's last answer has it with the same digest. The command that decides it stands there only when, in addition, that answer is fresh, both answers say that a decision is possible, and the change could be read.
+
+Every command on a page is made in `src/page/commands.ts`. It takes nothing but IDs of the contracts' form, whether they come from an answer or from the page's address, and gives no command otherwise. A file's name never gets into an address: links to files hold numbers.
 
 `src/change-text.ts` is the terminal's own file, copied, because a client app may not import another app. A test keeps the two the same.
 
@@ -39,7 +41,7 @@ A request for an approval is shown only while the board's last answer has it wit
 - `POST /login` with `{"code"}` opens a session of 30 days. It needs two values: a cookie that no script can read, and a key that the page keeps for its own origin and sends along. A browser gives the cookie to every port of `factory.localhost`, so the cookie alone opens nothing. Only the page itself may send this request.
 - `GET /data/board` gives the newest items, the open approvals and whether each is critical. It needs a session. All tabs share an answer for 4 seconds, and one question at a time.
 - `GET /data/approvals/<id>` gives one approval with its exact change, under the same rules. The change is sent only when its bytes have the digest that the approval names. At most 5,000 lines are sent, with the number of the others.
-- Every text in an answer has its control and direction characters written out.
+- Every text in an answer has its control, direction and invisible characters written out, line ends too.
 - Nothing else is served. Another `Host` is refused, so a foreign name that points at this machine reaches nothing.
 
 ## Limit

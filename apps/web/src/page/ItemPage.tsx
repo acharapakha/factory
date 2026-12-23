@@ -3,7 +3,8 @@ import { memo, useEffect, useRef, useState } from "react";
 import type { ApprovalDetail, Board, Change, OpenApproval } from "../reads.ts";
 import { commandFor } from "./commands.ts";
 import { useApproval } from "./connection.ts";
-import { CriticalWord, Line, PullRequest, Since, StateWord, Warning } from "./parts.tsx";
+import { type DiffLine, readDiff } from "./diff.ts";
+import { CriticalWord, Line, PullRequest, placeOn, Since, StateWord, Warning } from "./parts.tsx";
 import { itemOf } from "./view.ts";
 
 function Command({ command, label }: { readonly command: string | undefined; readonly label: string }) {
@@ -26,17 +27,37 @@ function Command({ command, label }: { readonly command: string | undefined; rea
   );
 }
 
+interface Row extends DiffLine {
+  readonly id?: string;
+}
 /** Text that others wrote. Each line is a block of its own, so the rest of a long one never looks like the next. */
-const Lines = ({ lines }: { readonly lines: readonly string[] }) => (
+const Lines = ({ rows }: { readonly rows: readonly Row[] }) => (
   <div className="lines">
-    {lines.map((line, index) => (
+    {rows.map(({ text, sign, file, id }, index) => (
       // biome-ignore lint/suspicious/noArrayIndexKey: the lines never change places
-      <div key={index} data-sign={line.startsWith("BINARY FILE: ") ? "!" : /^[-+!@]/.exec(line)?.[0]}>
-        {line || " "}
+      <div key={index} id={id} data-sign={sign} data-file={file}>
+        {text || " "}
       </div>
     ))}
   </div>
 );
+
+/** The factory's own lines about what stands between this change and the merge. Text from others is never at the start. */
+const isOpenPoint = (line: string) => /^(Checks now|Not checked|No second agent)\b/.test(line);
+function OpenPoints({ would }: { readonly would: readonly string[] }) {
+  const points = would.filter(isOpenPoint);
+  if (points.length === 0) return null;
+  return (
+    <div className="warn">
+      <strong>Know this before you decide</strong>
+      <ul className="points">
+        {points.map((point) => (
+          <li key={point}>{point}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
 
 const NO_CHANGE = {
   none: "This approval names no single change, so there is none to show.",
@@ -44,11 +65,17 @@ const NO_CHANGE = {
   differs: "What the factory sent is not the change that this approval is about, so nothing of it is shown.",
 } as const;
 
+interface Place {
+  readonly itemId: string;
+  /** Which of the item's open requests it is, from 1. */
+  readonly request: number;
+}
 /** A long change is drawn once and not with every tick of the page's clock. */
-const ExactChange = memo(({ change }: { readonly change: Change }) => {
+const ExactChange = memo(({ change, itemId, request }: { readonly change: Change } & Place) => {
   if (change.state !== "shown") return <Warning>{NO_CHANGE[change.state]}</Warning>;
   const { lines, leftOut, writtenOut, binaryFiles, byteCount, commit } = change;
   const all = lines.length + leftOut;
+  const { rows, files } = readDiff(lines);
   return (
     <>
       {leftOut > 0 && (
@@ -71,7 +98,28 @@ const ExactChange = memo(({ change }: { readonly change: Change }) => {
           <code>{"\\\\"}</code> for one backslash.
         </p>
       )}
-      <Lines lines={lines} />
+      <nav aria-label="The change">
+        <h3>
+          {files.length} {files.length === 1 ? "file" : "files"}
+          {leftOut > 0 && " in the lines that are here"}
+        </h3>
+        <ol className="files">
+          {files.map((name, index) => {
+            const place = placeOn(itemId, request, index + 1);
+            return (
+              <li key={place}>
+                <a href={`#${place}`}>
+                  <code>{name}</code>
+                </a>
+              </li>
+            );
+          })}
+        </ol>
+        <a href={`#${placeOn(itemId, request)}`}>Go to “Decide”</a>
+      </nav>
+      <Lines
+        rows={rows.map((row) => (row.file === undefined ? row : { ...row, id: placeOn(itemId, request, row.file) }))}
+      />
       {leftOut > 0 ? (
         <p>
           The change goes on after line {lines.length} of {all}.
@@ -103,13 +151,14 @@ const Request = memo(({ detail }: { readonly detail: ApprovalDetail }) => {
           ])}
         </ul>
       )}
+      <OpenPoints would={would} />
       <h4>Approving would</h4>
       {untrusted && <p>Parts of this come from the ticket and the agent. They stand in quotes.</p>}
-      <Lines lines={would} />
+      <Lines rows={would.map((text) => ({ text, ...(isOpenPoint(text) && { sign: "!" }) }))} />
       <details>
         <summary>Steps and evidence</summary>
         <Lines
-          lines={[
+          rows={[
             ...steps.flatMap(({ id, action, target, revision, commit, conditions }) => [
               `Step ${id}: ${action} on ${target}`,
               `  Revision: ${revision ?? "None"}`,
@@ -117,7 +166,7 @@ const Request = memo(({ detail }: { readonly detail: ApprovalDetail }) => {
               `  Conditions: ${conditions}`,
             ]),
             ...evidence.map(({ name, digest }) => `${name} (${digest})`),
-          ]}
+          ].map((text) => ({ text }))}
         />
       </details>
     </>
@@ -132,7 +181,7 @@ interface DecideProps {
 }
 /** The command stands here only while the request waits as far as anyone knows, and its change can be read. */
 function Decide({ detail, decidable, fresh, line }: DecideProps) {
-  const { change, critical, scopeDigest } = detail;
+  const { change, critical, scopeDigest, would } = detail;
   if (!fresh) return <Warning>Whether this still waits is unknown at the moment, so no command stands here.</Warning>;
   if (!decidable || !detail.decidable)
     return <Warning>The factory takes no decision on this now. The text above says why, if it is known.</Warning>;
@@ -148,23 +197,27 @@ function Decide({ detail, decidable, fresh, line }: DecideProps) {
         </>
       )}
       {critical.state !== "not_critical" && <CriticalWord critical={critical} />}
+      <OpenPoints would={would} />
       <p>Run this in the factory's repository. It shows the request again and asks before it approves.</p>
       <Command command={line("approve")} label="Copy the command" />
       <p>It must ask about this digest. If it names another one, the request has changed: don't approve it.</p>
       <pre>{scopeDigest}</pre>
-      <p>To reject it instead, which ends the work on this ticket:</p>
-      <Line command={line("reject")} />
+      <p>
+        To reject it instead, add your reason in quotes to this. It rejects at once, without asking, and ends the work
+        on this ticket.
+      </p>
+      <Command command={line("reject")} label="Copy the command to reject" />
     </>
   );
 }
 
-interface ApprovalProps {
+interface ApprovalProps extends Place {
   readonly approval: OpenApproval;
   readonly projectId: string;
   readonly fresh: boolean;
   readonly now: number;
 }
-function Approval({ approval, projectId, fresh, now }: ApprovalProps) {
+function Approval({ approval, projectId, itemId, request, fresh, now }: ApprovalProps) {
   const { approvalId, createdAt, decidable } = approval;
   const asked = useApproval(approval);
   const line: DecideProps["line"] = (verb) => commandFor(projectId, verb, approvalId);
@@ -190,10 +243,10 @@ function Approval({ approval, projectId, fresh, now }: ApprovalProps) {
       </section>
       <section>
         <h2>The exact change</h2>
-        <ExactChange change={detail.change} />
+        <ExactChange change={detail.change} itemId={itemId} request={request} />
       </section>
       <section>
-        <h2>Decide</h2>
+        <h2 id={placeOn(itemId, request)}>Decide</h2>
         <Decide detail={detail} decidable={decidable} fresh={fresh} line={line} />
       </section>
     </>
@@ -235,6 +288,12 @@ export function ItemPage({ itemId, board, fresh, now }: Props) {
         {card ? (
           <>
             {card.says && <p>{card.says}</p>}
+            {card.onlyEnd && fresh && (
+              <>
+                <p>All you can do about it for now is to end the item. This does it at once and for good:</p>
+                <Line command={commandFor(projectId, "cancel", itemId)} />
+              </>
+            )}
             <Since word="Last change" at={card.at} now={now} />
             <Since word="Started" at={startedAt} now={now} />
             <PullRequest {...card} />
@@ -265,10 +324,12 @@ export function ItemPage({ itemId, board, fresh, now }: Props) {
       {!(approvals && allApprovals) && (
         <p className="problem">Unknown: the inbox can't be read in full, so an approval may be waiting.</p>
       )}
-      {open.map((approval) => (
+      {open.map((approval, index) => (
         <Approval
           key={`${approval.approvalId} ${approval.scopeDigest}`}
           approval={approval}
+          itemId={itemId}
+          request={index + 1}
           projectId={projectId}
           fresh={fresh}
           now={now}

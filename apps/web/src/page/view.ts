@@ -23,6 +23,8 @@ export interface Card {
   readonly state: State;
   /** What happens now, in one sentence. Empty when the state says it all. */
   readonly says: string;
+  /** Whether all that the owner can do about it today is to end the item. */
+  readonly onlyEnd?: boolean;
   /** When the item last changed. */
   readonly at?: string;
   readonly pullRequest?: { readonly label: string; readonly url?: string };
@@ -39,7 +41,8 @@ export interface View {
   readonly ended: readonly Card[];
 }
 
-type Told = readonly [State, string];
+/** The last part is true when all that the owner can do about it today is to end the item. */
+type Told = readonly [State, string, boolean?];
 /** A worker that is off records nothing. After this long it is more likely off than busy. */
 const BEGINS_WITHIN_MS = 5 * 60_000;
 
@@ -49,6 +52,7 @@ function waitTold(
 ): Told | undefined {
   if (pullRequest.variant === "known" && pullRequest.mergeRevision !== undefined)
     return ["working", "The change is merged. The factory finishes the item."];
+  const over = ciWaitUntil !== undefined && Date.parse(ciWaitUntil) <= now;
   const [code, ...names] = waitsFor?.reason?.split(":") ?? [];
   switch (waitsFor?.kind) {
     case undefined:
@@ -58,22 +62,27 @@ function waitTold(
     case "code_host":
       return ["waiting", "The code host can't be read at the moment. The factory asks again."];
     case "checks":
-      if (code === "ci_failed")
+      if (code === "ci_failed") {
+        if (over) break;
+        const by = ciWaitUntil === undefined ? "soon" : `by ${clock(ciWaitUntil)}`;
         return [
           "needs_you",
-          `A check failed${names.length ? `: ${names.join(", ")}` : ""}. Run it again at the code host.`,
+          `A check failed${names.length ? `: ${names.join(", ")}` : ""}. Run it again at the code host ${by}, or the item ends without a merge.`,
         ];
+      }
       if (code === "ci_never_started") return ["waiting", "No check has appeared on the pull request yet."];
       return ["waiting", "Waits for the checks on the pull request."];
     default:
       return ["unknown", `Waits for something this page doesn't know: ${waitsFor?.kind}.`];
   }
-  return ciWaitUntil !== undefined && Date.parse(ciWaitUntil) <= now
+  return over
     ? ["stuck", "The time to wait for the checks is over, and nothing newer is recorded. Check that the worker runs."]
     : undefined;
 }
 
 const WORK: Readonly<Record<string, string>> = { implement: "the change", validate: "the check of the change" };
+
+const NO_ANSWER = "It can't be answered here or in the terminal yet.";
 
 function agentTold({ status: { tasks, stage } }: Row): Told {
   if (!stage) return ["unknown", "The work runs. Its present step is unknown."];
@@ -82,9 +91,10 @@ function agentTold({ status: { tasks, stage } }: Row): Told {
   if (tasks.variant === "unknown") return ["waiting", `No agent is recorded at work on ${work} yet.`];
   const phases = tasks.items.flatMap(({ run }) => (run ? [run.phase] : []));
   const has = (...wanted: string[]) => phases.some((phase) => wanted.includes(phase));
-  if (has("awaiting_input")) return ["needs_you", "The agent has a question."];
-  if (has("awaiting_approval")) return ["needs_you", "The agent asks for permission."];
-  if (has("stopped")) return ["needs_you", "The agent's run was stopped and doesn't go on by itself. Cancel the item."];
+  if (has("awaiting_input")) return ["needs_you", `The agent has a question. ${NO_ANSWER}`, true];
+  if (has("awaiting_approval")) return ["needs_you", `The agent asks for permission. ${NO_ANSWER}`, true];
+  if (has("stopped"))
+    return ["needs_you", "The agent's run was stopped and doesn't go on by itself. Cancel the item.", true];
   if (has("in_turn", "idle")) return ["working", `An agent works on ${work}.`];
   if (has("recovering")) return ["working", "The agent was interrupted. The factory tries to go on."];
   if (has("requested", "admitting", "provisioning", "attached"))
@@ -136,7 +146,7 @@ function told(row: Row, now: number, approvalsKnown: boolean): Told {
 
 function cardOf(row: Row, now: number, approvalsKnown: boolean): Card {
   const { ticket, status, progress } = row;
-  const [state, says] = told(row, now, approvalsKnown);
+  const [state, says, onlyEnd] = told(row, now, approvalsKnown);
   const { pullRequest: pull } = progress;
   return {
     itemId: status.itemId,
@@ -144,6 +154,7 @@ function cardOf(row: Row, now: number, approvalsKnown: boolean): Card {
     ...(ticket.title !== undefined && { title: ticket.title }),
     state,
     says,
+    ...(onlyEnd && { onlyEnd }),
     ...(status.lastTransitionAt !== undefined && { at: status.lastTransitionAt }),
     ...(pull.variant === "known" && {
       pullRequest: { label: `#${pull.number}`, ...(pull.url?.startsWith("https://") && { url: pull.url }) },
@@ -179,7 +190,10 @@ export function itemOf(board: Board, itemId: string, now: number): ItemView {
   const card = cardOf(row, now, approvals !== null && allApprovals);
   const { pullRequest: pull } = row.progress;
   return {
-    card: open.length > 0 ? { ...card, state: "needs_you", says: "The change waits for your approval." } : card,
+    card:
+      open.length > 0
+        ? { ...card, onlyEnd: false, state: "needs_you", says: "The change waits for your approval." }
+        : card,
     startedAt: row.startedAt,
     ...(pull.variant === "known" && pull.mergeRevision !== undefined && { mergedAs: pull.mergeRevision }),
     open,
@@ -205,6 +219,14 @@ export function viewOf(board: Board, now: number): View {
     unknown: of("unknown"),
     ended: of("delivered", "failed", "cancelled"),
   };
+}
+
+export function clock(instant: string): string {
+  const [at, today] = [new Date(instant), new Date()];
+  const time = at.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+  return at.toDateString() === today.toDateString()
+    ? time
+    : `${at.toLocaleDateString("en-GB", { day: "numeric", month: "short", ...(at.getFullYear() !== today.getFullYear() && { year: "numeric" }) })}, ${time}`;
 }
 
 /** How long ago it was. A moment that is still to come counts as now: the clocks of two programs can differ. */

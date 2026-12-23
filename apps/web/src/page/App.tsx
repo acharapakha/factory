@@ -7,7 +7,6 @@ import { type Problem, useBoard, useNow } from "./connection.ts";
 import { ItemPage } from "./ItemPage.tsx";
 import {
   CriticalWord,
-  clock,
   focusLinkTo,
   Heading,
   Line,
@@ -18,7 +17,7 @@ import {
   useItemId,
 } from "./parts.tsx";
 import { SignIn } from "./SignIn.tsx";
-import { type ApprovalCard, age, type Card, viewOf, waiting } from "./view.ts";
+import { type ApprovalCard, age, type Card, clock, viewOf, waiting } from "./view.ts";
 
 /** An answer older than this no longer says how it is now. */
 const FRESH_MS = 60_000;

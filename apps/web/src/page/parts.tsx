@@ -2,21 +2,13 @@
 import { type ReactNode, useSyncExternalStore } from "react";
 import type { Critical } from "../reads.ts";
 import type { Problem } from "./connection.ts";
-import { age, type Card, looks, type State } from "./view.ts";
+import { age, type Card, clock, looks, type State } from "./view.ts";
 
 export const PROBLEMS: Readonly<Record<Problem, string>> = {
   offline: "The board doesn't answer. Check that the factory runs.",
   no_answer: "The factory doesn't answer. Check that it runs.",
   login_refused: "The factory no longer accepts the board's login. Start the factory again to give it a new one.",
 };
-
-export function clock(instant: string): string {
-  const [at, today] = [new Date(instant), new Date()];
-  const time = at.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
-  return at.toDateString() === today.toDateString()
-    ? time
-    : `${at.toLocaleDateString("en-GB", { day: "numeric", month: "short", ...(at.getFullYear() !== today.getFullYear() && { year: "numeric" }) })}, ${time}`;
-}
 
 export function Since({
   word,
@@ -85,7 +77,7 @@ export function CriticalWord({ critical }: { readonly critical: Critical }) {
         </div>
       );
     case "not_critical":
-      return <p>Not a critical change</p>;
+      return <p>No rule calls it critical</p>;
     case "unknown":
       return (
         <p className="critical">
@@ -106,8 +98,12 @@ export const Line = ({ command }: { readonly command: string | undefined }) =>
 
 const ITEM = "#/items/";
 const itemLink = (itemId: string) => `${ITEM}${itemId}`;
+/** A place on the page of an item: an address of numbers only, whatever the files are called. */
+export const placeOn = (itemId: string, request: number, file?: number) =>
+  `/items/${itemId}/${request}/${file ?? "decide"}`;
 /** The item that the page's address names. */
-const itemIn = (hash: string) => (hash.startsWith(ITEM) ? hash.slice(ITEM.length) : undefined);
+const itemIn = (hash: string) =>
+  hash.startsWith(ITEM) ? hash.slice(ITEM.length).replace(/\/\d+\/(\d+|decide)$/, "") : undefined;
 /** Puts the focus on the link to an item, also when the part of the board that holds it is folded. */
 export function focusLinkTo(itemId: string) {
   const link = document.querySelector<HTMLElement>(`a[href="${itemLink(CSS.escape(itemId))}"]`);

@@ -280,11 +280,16 @@ test("the page shows what waits for the owner, and says so when it no longer kno
   await critical.getByText("Critical change", { exact: true }).waitFor();
   await critical.getByText("A revert does not bring the data back.").waitFor();
   assert.equal(await page.getByText("approve appr-2").count(), 0, "a decision comes after the change was read");
-  await approvals.filter({ hasText: "EX-3" }).getByText("Not a critical change").waitFor();
+  await approvals.filter({ hasText: "EX-3" }).getByText("No rule calls it critical").waitFor();
   assert.equal(await page.title(), "(2) Factory board");
   const look = region("Needs a look");
-  await look.filter({ hasText: "EX-4" }).getByText("The agent has a question.").waitFor();
-  await look.getByText("A check failed: unit_test. Run it again at the code host.").waitFor();
+  await look
+    .filter({ hasText: "EX-4" })
+    .getByText(/^The agent has a question\. It can't be answered here/)
+    .waitFor();
+  await look
+    .getByText(/^A check failed: unit_test\. Run it again at the code host by .*\d\d:\d\d, or the item ends/)
+    .waitFor();
   await look.getByText("The work has not begun. Check that the factory's worker runs.").waitFor();
   await region("Under way").getByText("An agent works on the change.").waitFor();
   await region("State unknown").getByText("EX-9").waitFor();
@@ -364,7 +369,7 @@ test("an item shows the exact change its approval is about, and no command once 
   await heading.getByText("Drop the old audit columns").waitFor();
   assert.equal(await heading.evaluate((element) => element === document.activeElement), true);
 
-  const copy = page.getByRole("button", { name: "Copy the command" });
+  const copy = page.getByRole("button", { name: "Copy the command", exact: true });
   await copy.waitFor();
   const lines = await page
     .locator("section", { hasText: "The exact change" })
@@ -377,12 +382,37 @@ test("an item shows the exact change its approval is about, and no command once 
   assert.doesNotMatch(await page.locator("body").innerText(), /[^\P{Cc}\n\t]|\p{Cf}/u);
   await page.getByText("the content of 1 binary file").waitFor();
   await page.getByText(/^End of the change: \d+ bytes of commit [0-9a-f]{40}\.$/).waitFor();
-  await page.getByText("db/2.sql", { exact: true }).waitFor();
+  const critical = page.getByRole("list", { name: "What makes it critical" });
+  await critical.getByText("db/2.sql", { exact: true }).waitFor();
   await page.getByText("db/\\u{fe0f}2.sql\\u{a}\\u{9}\\u{202e}", { exact: true }).waitFor();
   await copy.press("Enter");
   await page.getByText("Copied.").waitFor();
   const command = "node apps/cli/src/main.ts --project proj-1 approve appr-2";
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), command);
+  // The terminal rejects without asking. So what is copied lacks the reason, and the terminal refuses it like that.
+  await page.getByRole("button", { name: "Copy the command to reject" }).press("Enter");
+  await page.getByText("Copied.").nth(1).waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), command.replace("approve", "reject"));
+
+  // What nobody has checked stands on top, in the text itself and where the decision is made.
+  for (const point of ["Checks now: not started for this commit.", "No second agent checked this change."])
+    assert.equal(await page.getByText(point).count(), 3, point);
+  // A link leads to each file and to the decision. It holds the file's number, because the name is from the change.
+  const links = page.getByRole("navigation", { name: "The change" }).getByRole("link");
+  assert.deepEqual(await links.allTextContents(), ["db/2.sql", "logo.png", "Go to “Decide”"]);
+  for (const [index, place] of ["1/1", "1/2", "1/decide"].entries()) {
+    await links.nth(index).press("Enter");
+    assert.equal(await page.evaluate(() => location.hash), `#/items/item-2/${place}`);
+    assert.equal(await page.locator(":target").evaluate((element) => element.getBoundingClientRect().top < 800), true);
+    await heading.getByText("Drop the old audit columns").waitFor();
+  }
+  // The names above the code of a file are neither added nor removed code.
+  const signs = await page
+    .locator(".lines > div")
+    .evaluateAll((all) =>
+      all.flatMap((line) => (/^(---|\+\+\+|-select)/.test(line.textContent) ? [line.getAttribute("data-sign")] : [])),
+    );
+  assert.deepEqual(signs, [null, null, "-"]);
   const digest = page.getByText(/^sha256:[0-9a-f]{64}$/);
   const before = await digest.textContent();
   await clean();
@@ -482,6 +512,12 @@ test("an item shows the exact change its approval is about, and no command once 
   await page.getByText("Whether this still waits is unknown at the moment").waitFor();
   assert.equal(await copy.count(), 0);
 
+  // A question can't be answered from here, so the page says that and how to end the item.
+  await board.answers("usual");
+  await page.goto(`${board.address}/#/items/item-4`);
+  await page.getByText("It can't be answered here or in the terminal yet.").waitFor();
+  await page.getByText("node apps/cli/src/main.ts --project proj-1 cancel item-4", { exact: true }).waitFor();
+
   // A change that is too long says so above and below, and never that it ends.
   await board.answers("usual");
   await page.goto(`${board.address}/#/items/item-3`);
@@ -510,6 +546,8 @@ test("no command holds anything but IDs, wherever they come from", { timeout: 12
     "$(id)",
     "`id`",
     "x|id",
+    "x/1",
+    "x/1/2/;id",
     "x&&id",
     "x id",
     "x%0Aid",
@@ -580,6 +618,7 @@ test("the board has words for every kind of wait that the factory gives", { time
   await page.goto(board.address);
   await page.getByLabel("One-time code").fill(board.newCode());
   await page.keyboard.press("Enter");
+  await page.getByRole("link", { name: "EX-1" }).waitFor();
   const unknown = page.getByRole("heading", { name: "State unknown" });
   for (kind of [...kinds, "from_a_newer_server"]) {
     await page.reload();

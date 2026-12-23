@@ -26,10 +26,12 @@ interface Told {
   readonly endReason?: string;
   readonly pull?: number;
   readonly waitsFor?: Row["progress"]["waitsFor"];
+  /** How many minutes are left for the checks. */
+  readonly waitsOn?: number;
 }
 
 function row(number: number, told: Told): Row {
-  const { title, minutes, status = "running", stage, phase, endReason, pull, waitsFor } = told;
+  const { title, minutes, status = "running", stage, phase, endReason, pull, waitsFor, waitsOn } = told;
   const { projectId, spend, openSteers } = valid<Row["status"]>("work/WorkStatus/waiting");
   const itemId = `item-${number}` as Row["status"]["itemId"];
   const common = { projectId, itemId };
@@ -51,7 +53,11 @@ function row(number: number, told: Told): Row {
       openSteers,
       spend,
     } as Row["status"],
-    reason: { ...common, ...(endReason !== undefined && { endReason }) },
+    reason: {
+      ...common,
+      ...(endReason !== undefined && { endReason }),
+      ...(waitsOn !== undefined && { ciWaitUntil: ago(-waitsOn) }),
+    },
     progress: {
       ...common,
       pullRequest:
@@ -76,6 +82,7 @@ const ITEMS: readonly Told[] = [
     stage: "ship",
     pull: 40,
     waitsFor: { kind: "checks", reason: "ci_failed:unit_test" },
+    waitsOn: 18,
   },
   { title: "<img src=x onerror=alert(1)>", minutes: 1, waitsFor: { kind: "run_slot" }, stage: "implement" },
   { title: "Start the nightly report earlier", minutes: 900, status: "received" },
@@ -126,12 +133,52 @@ const LONG = Buffer.from(
 const REPLACED = Buffer.from("diff --git a/db/2.sql b/db/2.sql\n@@ -1 +1 @@\n-select 1;\n+drop table invoices;\n");
 const changeOf = (number: number, scenario: string) =>
   number !== 2 ? LONG : scenario === "changed" ? REPLACED : TRICKY;
-const WOULD = `MAKE A CRITICAL CHANGE. Nobody but you should approve it:
-  A revert does not bring the data back. In: "db/2.sql"
-It would also:
-push a change and merge it. First what the change says about itself, then what would be done.
-Pull request title: "Drop the old audit columns"
-3. Merge it into "main" at 0000000000000000000000000000000000000001 (method: squash).`;
+/** The words of a real card, at a real card's length. The two changes differ only in what they are about. */
+function wouldOf(number: number, title: string, critical: boolean): string {
+  const files = number === 2 ? ["db/2.sql", "logo.png"] : ["names.txt"];
+  const body = [
+    "What it is for: whoever looks after the data sees at once what is left of the old way and what replaces it.",
+    "## What changed\n- The reader gives back the place instead of throwing.\n- The page shows it, with a link.\n- The report keeps it, so that a later look finds it too.",
+    "## How it was tested\n- Unit tests for the reader and the report.\n- By hand with a broken file.",
+    "## Limits\nA file that can't be opened at all is named without a line.",
+  ].join("\n\n");
+  return [
+    ...(critical
+      ? [
+          "MAKE A CRITICAL CHANGE. Nobody but you should approve it:",
+          '  A revert does not bring the data back. In: "db/2.sql"',
+          "It would also:",
+        ]
+      : []),
+    "push a change and merge it. First what the change says about itself, then what would be done.",
+    `Pull request title: ${JSON.stringify(title)}`,
+    `Pull request text: ${JSON.stringify(body)}`,
+    "Commits: 1, published with these messages:",
+    `  0123456789ab ${JSON.stringify(`${title}\n\nThe reader gives back the place instead of throwing.\n`)}`,
+    `Files changed: ${files.length}`,
+    ...files.map((file) => `  modified "${file}"${file.endsWith(".png") ? " (binary)" : " +6 -2"}`),
+    "Workflow jobs that each step can start, as the workflow files say. Jobs that another workflow starts are not looked for:",
+    "  The push: none.",
+    "  The pull request:",
+    '    "unit_test" of ".github/workflows/ci.yml"',
+    "  The merge: none.",
+    "Do these steps, each at most once:",
+    `1. Push commit ${"0123456789abcdef".repeat(4)} to the branch "factory/ex-${number}" of example-org/example-repo.`,
+    '2. Open a pull request into "main".',
+    `3. Merge it into "main" at ${"0".repeat(63)}1 (method: squash).`,
+    'Checks before the merge: these must pass: "unit_test". Every check that the target branch requires must be there. No check may fail or still be running. Others may be skipped or neutral.',
+    "Checks now: not started for this commit.",
+    "The ticket's code and address were searched for in all of this and in every added line, and not found.",
+    "Not searched for: other words of the ticket. Compare the texts above and the files yourself.",
+    "Not checked: changes to files that were hidden from the agent, changes to contract tests that nobody agreed to, and code taken over from an experiment.",
+    ...(critical
+      ? []
+      : [
+          "No fixed rule calls this change critical. The rules look above all for what can't be taken back, not for mistakes.",
+        ]),
+    "No second agent checked this change. Only you and the repository's checks stand before the merge.",
+  ].join("\n");
+}
 
 function viewOf({ number, hits }: Asked, scenario: string): Approval {
   const { voidCause: _, successorApprovalId: _next, ...view } = valid<Approval>("human-desk/ApprovalView/replacement");
@@ -153,7 +200,7 @@ function viewOf({ number, hits }: Asked, scenario: string): Approval {
     entryId: `entry-${number}`,
     state: "pending",
     title: `Merge the change for EX-${number} into main`,
-    consequences: { ...view.consequences, approve: number === 2 ? WOULD : "push a change and merge it." },
+    consequences: { ...view.consequences, approve: wouldOf(number, ITEMS[number - 1]?.title ?? "", hits.length > 0) },
     actions:
       scenario === "undecidable"
         ? []
