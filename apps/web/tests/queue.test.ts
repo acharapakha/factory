@@ -110,7 +110,7 @@ test("the queue shows what is ready, and what every other ticket waits for", { t
   const cards = queue.locator(".card");
   await cards.first().waitFor();
   // EX-1 is marked as to do as well, but the factory works on it, so it has no card.
-  await queue.getByText(/^EX-1, .* are at work\./).waitFor();
+  await queue.getByText("Already in progress, in Linear or in this factory: 2.").waitFor();
   assert.deepEqual(
     (await cards.locator("h4 code").allTextContents()).join(" "),
     "EX-31 EX-32 EX-33 EX-35 EX-36 EX-37 EX-38 EX-39 EX-41",
@@ -152,13 +152,10 @@ test("the queue shows what is ready, and what every other ticket waits for", { t
   assert.equal(links.length, 8);
   for (const link of links) assert.match(link ?? "", /^https:\/\/linear\.app\/example\//);
 
-  // The board has older items that it hasn't read, so it can't know that nobody started this one.
   const first = cards.first();
-  await answers("all-ended");
-  await first.getByText("It may already have been started.").waitFor();
   assert.equal(await queue.locator("pre").count(), 0);
-  await answers("all-read");
-  await first.getByText("It may already have been started.").waitFor({ state: "hidden" });
+  // Nothing is open now. The board hasn't read the oldest items, but only the one started last can be open.
+  await answers("all-ended");
 
   // By keyboard: copy the command, and go to a ticket that waits.
   await first.getByRole("button", { name: "Copy the command that starts EX-31" }).press("Enter");
@@ -203,7 +200,7 @@ test("the queue says how old and how complete it is, and what a failed question 
   await queue.getByText("Linear is being asked.").waitFor();
   assert.equal(await queue.getByText(/^No ticket/).count(), 0);
   await answers("no-tickets");
-  await queue.getByText("No ticket is marked as to do in Linear.").waitFor();
+  await queue.getByText("No ticket is left to do in Linear.").waitFor();
   await answers("no-tracker");
   await queue.getByText("This project has no ticket tracker that the factory can read.").waitFor();
 });
@@ -224,11 +221,17 @@ test("a command is there only while the page knows how it is now", { timeout: 12
     assert.equal(await commands.count(), 0, scenario);
   }
   // The factory works on one ticket of a project at a time and would refuse the start of another one.
-  await usual();
-  await answers("one-open");
-  await queue.getByText("EX-1 is at work. The next ticket can be started when it has ended.").waitFor();
-  assert.equal(await commands.count(), 0);
-  assert.equal(await queue.getByText("○ Ready", { exact: true }).count(), 2);
+  for (const [scenario, says] of [
+    ["one-open", "EX-1 is at work."],
+    ["one-stopped", "EX-2 needs you first."],
+    ["one-stopping", "EX-2 is being cancelled."],
+  ] as const) {
+    await usual();
+    await answers(scenario);
+    await queue.getByText(`${says} The next ticket can be started when it has ended.`, { exact: true }).waitFor();
+    assert.equal(await commands.count(), 0);
+    assert.ok((await queue.getByText("○ Ready", { exact: true }).count()) >= 2);
+  }
   // The board's server was started anew for another project, and the queue on the page is still the old one's.
   await usual();
   await page.evaluate(() => {

@@ -1,5 +1,6 @@
 // What the board and the page of an item both show.
-import { type ReactNode, useSyncExternalStore } from "react";
+import { Button } from "@astryxdesign/core/Button";
+import { type ReactNode, useState, useSyncExternalStore } from "react";
 import type { Critical } from "../reads.ts";
 import type { Problem } from "./connection.ts";
 import { age, type Card, clock, looks, type State } from "./view.ts";
@@ -98,6 +99,37 @@ export const Line = ({ command }: { readonly command: string | undefined }) =>
   ) : (
     <pre>{command}</pre>
   );
+
+/** The same with a button that copies it. `label` is the button's name, which starts with `text` if that is given. */
+export function Command({
+  command,
+  label,
+  text,
+}: {
+  readonly command: string | undefined;
+  readonly label: string;
+  readonly text?: string;
+}) {
+  const [said, say] = useState("");
+  if (command === undefined) return <Line command={command} />;
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(command);
+      say("Copied.");
+    } catch {
+      say("The browser doesn't allow it. Select the command and copy it.");
+    }
+  };
+  return (
+    <div className="command">
+      <Line command={command} />
+      <Button label={label} onClick={copy}>
+        {text ?? label}
+      </Button>
+      <span role="status">{said}</span>
+    </div>
+  );
+}
 
 const ITEM = "#/items/";
 const itemLink = (itemId: string) => `${ITEM}${itemId}`;

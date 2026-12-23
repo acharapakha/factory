@@ -50,7 +50,7 @@
   outline: 3px solid var(--focus-outline-color);
   outline-offset: 3px;
 }
-.queue .card pre {
+.queue .card .command {
   margin-top: auto;
 }
 /* A ticket on the left, what it waits for on the right, and lines from the one to the others. */

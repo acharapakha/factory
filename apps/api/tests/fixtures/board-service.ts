@@ -92,10 +92,13 @@ const ITEMS: readonly Told[] = [
   { title: "Try another font", minutes: 9000, status: "cancelled" },
 ];
 
+const STOPPED: Partial<Told> = { stage: "implement", phase: "stopped", waitsFor: { kind: "resume" } };
 /** What some scenarios change about the second item. */
 const OF_THE_SECOND: Readonly<Record<string, Partial<Told>>> = {
   stopping: { status: "stopping" },
-  stopped: { stage: "implement", phase: "stopped", waitsFor: { kind: "resume" } },
+  stopped: STOPPED,
+  "one-stopping": { status: "stopping" },
+  "one-stopped": STOPPED,
 };
 
 const digestOf = (bytes: Uint8Array) => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
@@ -232,6 +235,8 @@ type Answer = (scenario: string, input: { readonly refresh?: string }) => unknow
 /** A project without a tracker. */
 const noQueue: Answer = () => ({ projectId: "proj-1", asking: false });
 
+/** The scenarios with one open item, and which it is. */
+const ONE_OPEN: Readonly<Record<string, number>> = { "one-open": 0, "one-stopped": 1, "one-stopping": 1 };
 /** The scenarios in which every item has ended. */
 const NONE_OPEN = ["all-ended", "all-read", "one-waits", "old", "just-failed", "queue-away"];
 
@@ -256,7 +261,11 @@ export function boardFixture(queue = noQueue) {
   };
   // After "decided" the first one no longer waits. Its item goes on.
   const waiting = () =>
-    ["empty", "all-ended", "stopped"].includes(scenario) ? [] : scenario.startsWith("decided") ? ASKED.slice(1) : ASKED;
+    ["empty", "all-ended", "stopped", "one-stopped"].includes(scenario)
+      ? []
+      : scenario.startsWith("decided")
+        ? ASKED.slice(1)
+        : ASKED;
   const asked = (id: string | undefined) => ASKED.find(({ number }) => `appr-${number}` === id);
   type Binding = readonly [
     string,
@@ -277,7 +286,10 @@ export function boardFixture(queue = noQueue) {
             scenario === "empty"
               ? []
               : rows.filter(
-                  (_, index) => index >= 9 || (scenario === "one-open" ? index === 0 : !NONE_OPEN.includes(scenario)),
+                  (_, index) =>
+                    index >= 9 ||
+                    index === ONE_OPEN[scenario] ||
+                    !(scenario in ONE_OPEN || NONE_OPEN.includes(scenario)),
                 ),
           ...(["usual", "all-ended"].includes(scenario) && { next: "aXRlbS0x" }),
         };

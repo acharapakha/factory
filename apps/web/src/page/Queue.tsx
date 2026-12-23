@@ -1,16 +1,24 @@
 import "./queue.css";
 import { Button } from "@astryxdesign/core/Button";
-import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useLayoutEffect, useRef } from "react";
 import type { Board } from "../reads.ts";
+import { commandFor } from "./commands.ts";
+import { Command } from "./parts.tsx";
 import { useQueue } from "./queue-connection.ts";
-import { type Blocker, failureText, type QueueCard, type QueueView, queueOf, trackerName } from "./queue-view.ts";
+import {
+  type Blocker,
+  failureText,
+  openWork,
+  type QueueCard,
+  type QueueView,
+  queueOf,
+  trackerName,
+} from "./queue-view.ts";
 import { age } from "./view.ts";
 
 /** The factory asks the tracker again after ten minutes. An answer that is older than this was not renewed. */
 const OLD_MS = 12 * 60_000;
-/** After these the factory lets another ticket start. It has at most one item of a project open at a time. */
-const FREE = ["closed", "failed", "cancelled"];
-const ENDED = ["delivered", ...FREE];
+const ENDED = ["delivered", "closed", "failed", "cancelled"];
 
 const LOOKS = {
   ready: { word: "Ready", mark: "○" },
@@ -41,30 +49,6 @@ const Key = ({ of, shown }: { readonly of: string; readonly shown: boolean }) =>
   ) : (
     <code>{of}</code>
   );
-
-function Start({ ticket, projectId }: { readonly ticket: string; readonly projectId: string }) {
-  const [said, say] = useState("");
-  const line = `node apps/cli/src/main.ts --project ${projectId} start ${ticket}`;
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(line);
-      say("Copied.");
-    } catch {
-      say("The browser doesn't allow it. Select the command and copy it.");
-    }
-  };
-  return (
-    <>
-      <pre>{line}</pre>
-      <div className="copy">
-        <Button label={`Copy the command that starts ${ticket}`} onClick={copy}>
-          Copy the command
-        </Button>
-        <span role="status">{said}</span>
-      </div>
-    </>
-  );
-}
 
 interface TicketProps {
   readonly card: QueueCard;
@@ -98,7 +82,7 @@ function About({ card, tracker, now }: TicketProps) {
 
 interface ReadyProps extends TicketProps {
   /** Whether the factory is known to accept its start at this moment. Only then the command is there. */
-  readonly startable: "yes" | "another_open" | "perhaps_started" | "unknown";
+  readonly startable: boolean;
   readonly projectId: string;
   readonly shown: ReadonlySet<string>;
 }
@@ -115,8 +99,13 @@ function ReadyCard({ card, startable, projectId, shown, ...rest }: ReadyProps) {
           ))}
         </p>
       )}
-      {startable === "yes" && <Start ticket={key} projectId={projectId} />}
-      {startable === "perhaps_started" && <p>It may already have been started.</p>}
+      {startable && (
+        <Command
+          command={commandFor(projectId, "start", key)}
+          label={`Copy the command that starts ${key}`}
+          text="Copy the command"
+        />
+      )}
     </li>
   );
 }
@@ -183,36 +172,23 @@ interface ListProps {
   readonly now: number;
 }
 function Lists({ view, complete, current, board, tracker, now }: ListProps) {
-  const { ready, waiting, working } = view;
+  const { ready, waiting } = view;
   const shown = new Set([...ready, ...waiting].map(({ key }) => key));
-  // The open item is the one that was started last, so the board has read it.
-  const open = board.items.filter(({ status }) => !FREE.includes(status.status)).map(({ ticket }) => ticket.key);
-  const startable = !current ? "unknown" : open.length > 0 ? "another_open" : board.older ? "perhaps_started" : "yes";
+  const open = openWork(board, now);
   const more = complete ? "" : "+";
   const none = complete ? "" : " There can be more than were read.";
-  if (shown.size + working.length === 0)
+  if (shown.size === 0)
     return (
       <p className="quiet">
-        {`No ticket ${current ? "is" : "was"} marked as to do in ${tracker}${current ? "" : " then"}.${none}`}
+        {`No ticket ${current ? "is" : "was"} left to do in ${tracker}${current ? "" : " then"}.${none}`}
       </p>
     );
   return (
     <>
-      {startable === "another_open" && (
-        <p>
-          {`${open.join(", ")} ${open.length === 1 ? "is" : "are"} at work. The next ticket can be started when ${open.length === 1 ? "it has" : "they have"} ended.`}
-        </p>
-      )}
-      {!current && working.length > 0 && (
-        <p className="quiet">{`Not in these lists, because the factory works on them: ${working.join(", ")}.`}</p>
-      )}
-      {startable === "unknown" && (
+      {!current ? (
         <p className="problem">Whether one of these can be started now is unknown, so no command is shown.</p>
-      )}
-      {startable === "perhaps_started" && ready.length > 0 && (
-        <p>
-          {`The board knows only the ${board.items.length} tickets that were started last. A ready one may have been started before them, so no command is shown.`}
-        </p>
+      ) : (
+        open !== undefined && <p>{open}</p>
       )}
       <Fold title={current ? "Ready to pick up" : "Were ready then"} count={`${ready.length}${more}`}>
         {ready.length === 0 ? (
@@ -226,7 +202,7 @@ function Lists({ view, complete, current, board, tracker, now }: ListProps) {
                 tracker={tracker}
                 now={now}
                 shown={shown}
-                startable={startable}
+                startable={current && open === undefined}
                 projectId={board.projectId}
               />
             ))}
@@ -363,7 +339,7 @@ export function Queue({ board, fresh, now }: Props) {
             now={now}
           />
           <p className="quiet">
-            {`Already in progress in ${tracker}: ${view.inProgress || "none"}. Not marked as to do (backlog and triage): ${
+            {`Already in progress, in ${tracker} or in this factory: ${view.inProgress || "none"}. Not marked as to do (backlog and triage): ${
               answer.list.backlog.complete
                 ? answer.list.backlog.count || "none"
                 : `${answer.list.backlog.count} or more`

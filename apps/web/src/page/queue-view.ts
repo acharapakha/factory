@@ -1,5 +1,7 @@
 // What the queue says. Pure, like view.ts.
 import type { TicketQueue } from "../queue-read.ts";
+import type { Board } from "../reads.ts";
+import { itemOf } from "./view.ts";
 
 type List = NonNullable<TicketQueue["answer"]>["list"];
 type Ticket = List["tickets"][number];
@@ -29,9 +31,8 @@ export interface QueueCard extends Pick<Ticket, "key" | "title" | "priority" | "
 export interface QueueView {
   readonly ready: readonly QueueCard[];
   readonly waiting: readonly QueueCard[];
+  /** The others of the list: somebody works on them, or this factory does. */
   readonly inProgress: number;
-  /** Marked as to do in the tracker, but the factory works on them. They have no card here. */
-  readonly working: readonly string[];
 }
 export interface Known {
   /** The tickets that the factory works on, as far as the board has read them. */
@@ -86,9 +87,8 @@ function allBefore(start: string, known: ReadonlyMap<string, Ticket>): ReadonlyS
 export function queueOf({ tickets }: List, source: string, now: Known): QueueView {
   const known = new Map(tickets.map((ticket) => [ticket.key, ticket]));
   const before = new Map(tickets.map(({ key }) => [key, allBefore(key, known)]));
-  const todo = tickets.filter(({ state }) => state === "unstarted");
-  const cards = todo
-    .filter(({ key }) => !now.active.has(key))
+  const cards = tickets
+    .filter(({ key, state }) => state === "unstarted" && !now.active.has(key))
     .map(({ key, title, priority, createdAt, url, ready, dependsOn }): QueueCard => {
       const blockers = dependsOn.filter(({ state }) => state !== "closed").map((each) => blockerOf(each, known, now));
       const link = linkOf(source, url);
@@ -116,9 +116,32 @@ export function queueOf({ tickets }: List, source: string, now: Known): QueueVie
   return {
     ready: cards.filter(({ blockers }) => blockers.length === 0),
     waiting: cards.filter(({ blockers }) => blockers.length > 0),
-    inProgress: tickets.length - todo.length,
-    working: todo.map(({ key }) => key).filter((key) => now.active.has(key)),
+    inProgress: tickets.length - cards.length,
   };
+}
+
+/** After these the factory lets another ticket start. It has at most one item of a project open at a time. */
+const FREE = ["closed", "failed", "cancelled"];
+/** What the open item does, so that nobody waits for one that waits for them. Undefined when none is open. */
+export function openWork(board: Board, now: number): string | undefined {
+  // It is the one that was started last, so the board has read it.
+  const says = board.items.flatMap(({ status, ticket: { key } }) => {
+    if (FREE.includes(status.status)) return [];
+    if (status.status === "stopping") return [`${key} is being cancelled.`];
+    switch (itemOf(board, status.itemId, now).card?.state) {
+      case "needs_you":
+        return [`${key} needs you first.`];
+      case "working":
+      case "waiting":
+        return [`${key} is at work.`];
+      case "stuck":
+        return [`${key} is stuck.`];
+      default:
+        return [`${key} is not closed yet.`];
+    }
+  });
+  if (says.length === 0) return undefined;
+  return `${says.join(" ")} The next ticket can be started when ${says.length === 1 ? "it has" : "they have"} ended.`;
 }
 
 const REASONS: Readonly<Record<string, string>> = {
