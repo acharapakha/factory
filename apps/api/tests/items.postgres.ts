@@ -365,8 +365,8 @@ test("a review is under way only while its item is in that stage", async (t) => 
     await assert.rejects(hidden, problem("access_denied"));
 });
 
-// Why: the item went on without the review, so its late answer would look like one that the owner could count on.
-test("an answer that a reviewer gave too late isn't shown as one", async (t) => {
+// Why: an answer that didn't count would look like one that the owner can count on.
+test("an answer is shown only if its run completed and the item went on from there", async (t) => {
   const { owner, ...project } = await setup(t);
   const { projectId, asOwner } = project;
   const headRevision = "a".repeat(40);
@@ -389,10 +389,25 @@ test("an answer that a reviewer gave too late isn't shown as one", async (t) => 
       runId,
       JSON.stringify({ tag }),
     ]);
+  const become = (status: string) =>
+    asOwner("update public.items_projection set status=$3 where project_id=$1 and item_id=$2", [
+      projectId,
+      itemId,
+      status,
+    ]);
+  const shows = async (review: object) => assert.deepEqual((await owner.getWorkReview(itemId)).review, review);
+  const unanswered = { variant: "unanswered", runId, headRevision };
   await ends("cancelled");
-  assert.deepEqual((await owner.getWorkReview(itemId)).review, { variant: "unanswered", runId, headRevision });
+  await shows(unanswered);
   await ends("completed");
-  assert.deepEqual((await owner.getWorkReview(itemId)).review, { variant: "answered", runId, ...said });
+  await shows({ ...unanswered, variant: "running" });
+  await become("failed");
+  await shows(unanswered);
+  await become("running");
+  await startRun(project, "ship", { item: "review" });
+  await shows({ variant: "answered", runId, ...said });
+  await ends("cancelled");
+  await shows(unanswered);
 });
 
 // Why: a run that was killed keeps its request. The next item must not seem to wait because of it.

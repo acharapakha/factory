@@ -132,8 +132,9 @@ const progressOf = (context: ProjectContext, itemId: WorkProgress["itemId"]): Pr
   });
 
 /**
- * What the last review of the item's change said. Only a run that completed gave an answer: one that was ended may still
- * have stored what its reviewer said too late. A review that is over without an answer gave no valid one.
+ * What the last review of the item's change said. An answer is one only when it counted: its run completed, and the item
+ * went on from there. A run that was ended may still have stored what its reviewer said. A review that is over without
+ * an answer gave no valid one.
  */
 const reviewOf = (context: ProjectContext, itemId: WorkReview["itemId"]): Promise<WorkReview | undefined> =>
   readTogether(context, async (read) => {
@@ -142,10 +143,11 @@ const reviewOf = (context: ProjectContext, itemId: WorkReview["itemId"]): Promis
     const found = await read.review(itemId);
     const answerOf = (review: NonNullable<typeof found>): WorkReview["review"] => {
       const { runId, headRevision, phase, answer } = review;
+      const wentOn = !!item && item.route.at(-1)?.traversalId !== review.traversalId;
+      const given = answer !== null && phase === "completed";
       // A run that broke keeps its phase, but the item goes on without it, or ends in that stage.
-      const left = !item || OVER.includes(item.status) || item.route.at(-1)?.traversalId !== review.traversalId;
-      const over = ENDED.includes(phase) || left;
-      if (!answer || phase !== "completed") return { variant: over ? "unanswered" : "running", runId, headRevision };
+      const over = wentOn || !item || OVER.includes(item.status) || (ENDED.includes(phase) && !given);
+      if (!given || !wentOn) return { variant: over ? "unanswered" : "running", runId, headRevision };
       const { schemaVersion: _, ...said } = answer;
       return { variant: "answered", runId, ...said };
     };
