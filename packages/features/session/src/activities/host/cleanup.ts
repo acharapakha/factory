@@ -113,8 +113,8 @@ export class Resources {
           };
       });
     // The folders can hold what only the sandbox user can delete. Its container needs a network, and something else may
-    // have removed the run's own one since the crash.
-    if (restarting && !this.network && plan.folders === "made")
+    // have removed the run's own one since the crash. Only an inventory that was read can say so.
+    if (restarting && !this.network && plan.folders === "made" && !this.errors.includes("inventory_failed"))
       await this.step("network_failed", async () => {
         const owner = { kind: "sandbox-network", projectId: scope.projectId, runId: scope.runId } as const;
         const made = await containers.createNetwork({ operationId: this.operationId, scope: owner });
@@ -125,7 +125,9 @@ export class Resources {
       await this.step("container_remove_failed", async () => {
         take(await containers.remove(containerId, scope, { force: true }), "remove_failed");
       });
-    if (network && plan.folders === "made" && (containerId || restarting))
+    /** The agent may have used the folders. They stay "made" until they are empty. */
+    const used = plan.folders === "made" && (containerId !== undefined || restarting);
+    if (network && used)
       await this.step("empty_folders_failed", async () => {
         take(await emptyRunFolders(containers, { ...this.base, networkId: network.id }), "empty_failed");
         // A next try has nothing left to empty, and may find the folders gone.
@@ -153,7 +155,8 @@ export class Resources {
           take(await containers.removeNetwork(network.id, network.scope, { force: true }), "network_failed");
         });
     }
-    if (plan.folders)
+    // The host could delete some of the folders and fail on a private one. The next try then couldn't mount them.
+    if (plan.folders && !(used && plan.folders === "made"))
       await this.step("workspace_remove_failed", async () => {
         take(await host.workspace.remove(scope), "workspace_failed");
         // Folders that are gone can't be mounted, so a next try must not empty them.

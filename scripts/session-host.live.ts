@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { dockerRuntime } from "../packages/connectors/container-docker/src/index.ts";
-import { daemon, socketPath } from "../packages/connectors/container-docker/tests/docker.ts";
+import { daemon, removeLabelled, socketPath } from "../packages/connectors/container-docker/tests/docker.ts";
 import { claudeRuntime } from "../packages/connectors/runtime-claude/src/index.ts";
 import { workspaceClone } from "../packages/connectors/workspace-clone/src/index.ts";
 import { validateDigest } from "../packages/contracts/src/index.ts";
@@ -59,6 +59,9 @@ for (const [name, live, restart] of [
 ] as const) {
   // Same program and network protocol on every path. Docker additionally proves that the pushed objects survive.
   test(name, async (t) => {
+    const instanceId = `host-${crypto.randomUUID()}`;
+    // First of the hooks, so that a folder that can't be deleted doesn't keep it from running.
+    if (live) t.after(() => removeLabelled(`factory.instance=${instanceId}`));
     const f = fixtureHost(t);
     f.options.createRuntime = (options) => {
       t.after(() => rmSync(options.checkFolder, { recursive: true, force: true }));
@@ -72,7 +75,7 @@ for (const [name, live, restart] of [
       const options = {
         dataRoot,
         socketPath,
-        instanceId: `host-${crypto.randomUUID()}`,
+        instanceId,
         profileDir: resolve(import.meta.dirname, "../images/sandbox-base"),
         imagePolicy: {
           mode: "local_dev" as const,
@@ -164,8 +167,23 @@ for (const [name, live, restart] of [
           await daemon("DELETE", `/containers/${box.id}?force=1`);
           await daemon("DELETE", `/networks/${network.id}`);
         }
-        renew?.();
+        const containers = renew?.();
+        assert.ok(containers);
+        const { createNetwork, createSandbox } = containers;
+        const made: string[] = [];
+        // Where the host can delete the agent's folders itself, only this shows that they were emptied first.
+        Object.assign(containers, {
+          createNetwork: async (spec) => {
+            made.push("network");
+            return createNetwork(spec);
+          },
+          createSandbox: async (spec) => {
+            made.push(spec.operationId);
+            return createSandbox(spec);
+          },
+        } satisfies Partial<ContainerRuntime>);
         await f.open();
+        assert.deepEqual(made, restart === "alone" ? ["network", "empty-folders"] : ["empty-folders"]);
         assert.ok(!existsSync(folder));
         await nothingLeft();
         assert.deepEqual(f.errors, []);
