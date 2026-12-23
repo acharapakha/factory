@@ -297,7 +297,8 @@ test("a whole journal of another turn, attempt, batch or content is refused", as
   assert.deepEqual(await a.read(), found);
 });
 
-// The scanner still knows private settings and earlier bearers with no provider credentials.
+// The scanner still knows private settings and earlier bearers with no provider credentials. The agent has the value,
+// so another try would only show it again.
 for (const secret of [email, "previous-bearer", "current"])
   test(`withhold ${secret === email ? "account address" : secret}`, async (t) => {
     const f = fixtureHost(t);
@@ -308,10 +309,72 @@ for (const secret of [email, "previous-bearer", "current"])
     };
     const a = await f.open();
     await a.ready();
-    await assert.rejects(a.run(execution), lost("output_withheld"));
+    await assert.rejects(a.run(execution), lost("protected_value_shown"));
     assert.deepEqual(f.released, []);
-    assert.deepEqual(f.errors, ["exact_match"]);
+    assert.deepEqual(f.errors, ["protected_value_shown", "exact_match"]);
   });
+
+// Why: the login of the run's own proxy is in the container's environment, so the agent may know it. And a turn that
+// broke off after it wrote the address must not be repeated.
+for (const [written, end, reason] of [
+  ["the proxy's login", "completes", "output_withheld"],
+  ["the account address", "fails", "protected_value_shown"],
+] as const)
+  test(`a turn that ${end} after its text held ${written} ends with ${reason}`, async (t) => {
+    const f = fixtureHost(t);
+    f.options.proxy = { containerId: "proxy", settingsFile: join(f.root, "settings.json") };
+    f.options.repository = async () => ({ path: f.workspace, hosts: ["registry.npmjs.org"] });
+    f.launch.workspace = { repository: "repo", baseRevision: "1".repeat(40) };
+    f.state.turn = async function* () {
+      yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
+      yield { type: "assistant.text", text: end === "fails" ? email : JSON.stringify(f.sandboxes[0]?.env) };
+      yield end === "fails"
+        ? { type: "error", errorClass: "transient", detail: "output_cut_off" }
+        : { type: "turn.completed", stopReason: "end" };
+    };
+    const a = await f.open();
+    await a.ready();
+    await assert.rejects(a.run(execution), lost(reason));
+  });
+
+// Why: control reads the journal once it has given the turn up, while the host may still wait for Docker. "Started"
+// would let the run try again before the host has found the protected value.
+test("a journal read during a turn that still ends waits for how it ends", async (t) => {
+  const f = fixtureHost(t);
+  const stopped = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const printed = Promise.withResolvers<void>();
+  const { exec } = f.options.containers;
+  f.options.containers.exec = async (id, owner, command, ...rest) => {
+    const done = await exec(id, owner, command, ...rest);
+    if (!done.ok || !command.argv.includes("print")) return done;
+    const stdout = (async function* () {
+      yield Buffer.from(email);
+      printed.resolve();
+      await release.promise;
+    })();
+    return { ok: true, value: { ...done.value, stdout } };
+  };
+  f.state.interrupted = stopped.resolve;
+  f.state.turn = async function* () {
+    yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
+    void callTool(f, "print").catch(() => {});
+    await stopped.promise;
+    yield { type: "error", errorClass: "transient", detail: "output_cut_off" };
+  };
+  const a = await f.open();
+  await a.ready();
+  const run = assert.rejects(a.run(execution), { name: "CancelledFailure" });
+  await printed.promise;
+  const ended = a.end();
+  await stopped.promise;
+  const reading = a.read();
+  release.resolve();
+  const found = await reading;
+  assert.ok(found.variant === "found");
+  assert.deepEqual([found.phase, found.loss?.reason], ["lost", "protected_value_shown"]);
+  await Promise.all([run, ended]);
+});
 
 // A quota poll is independent of both a run and a login, while a provider limit is a normal result.
 test("quota unavailable never starts Claude, rate limit keeps its own disposition", async (t) => {
@@ -625,7 +688,10 @@ test("an answer with a protected value ends the turn, and the proxy's login is o
     else assert.equal((await a.run(execution)).variant, "completed");
     assert.match(answer, /withheld because it contains a protected value/);
     assert.equal(f.steps.includes("interrupt"), ends);
-    assert.deepEqual(f.errors.slice(0, 1), ["exact_match"]);
+    assert.deepEqual(
+      f.errors.slice(0, ends ? 2 : 1).toSorted(),
+      ends ? ["exact_match", "protected_value_shown"] : ["exact_match"],
+    );
     await a.end();
   }
 });
@@ -778,8 +844,8 @@ test("a private value in a failure observation withholds the result", async (t) 
   });
   const a = await f.open();
   await a.ready();
-  await assert.rejects(a.run(execution), lost("result_withheld"));
-  assert.deepEqual(f.errors, ["exact_match"]);
+  await assert.rejects(a.run(execution), lost("protected_value_shown"));
+  assert.deepEqual(f.errors, ["protected_value_shown", "exact_match"]);
 });
 
 // JSON writes a quote or a line end as two characters, so the exact scan needs the text itself too.
@@ -802,8 +868,8 @@ test("a private value that JSON escapes withholds the result", async (t) => {
   });
   const a = await f.open();
   await a.ready();
-  await assert.rejects(a.run(execution), lost("result_withheld"));
-  assert.deepEqual(f.errors, ["exact_match"]);
+  await assert.rejects(a.run(execution), lost("protected_value_shown"));
+  assert.deepEqual(f.errors, ["protected_value_shown", "exact_match"]);
   assert.ok(quarantined[0]?.includes(secret));
 });
 

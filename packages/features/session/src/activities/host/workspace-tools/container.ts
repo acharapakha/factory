@@ -109,12 +109,14 @@ export function commandRunner({ runtime, containerId, scope }: Sandbox) {
   }
 
   // The engine can be slow to start a command. A sweep before that finds nothing to end, so only the end of the
-  // command's own output shows that it is gone.
+  // command's own output shows that it is gone. A sweep that isn't seen to end can still come later and kill the next
+  // command, so no other follows it.
   async function endAll(outputEnd: Promise<unknown>): Promise<boolean> {
     for (const limitMs of outputEndLimitsMs) {
       const swept = await runtime.exec(containerId, scope, { argv: ["bash", "-c", sweep], workdir: "/" });
       const end = swept.ok ? await within(swept.value.wait(), sweepLimitMs) : undefined;
-      if (!end?.ok || end.value.exitCode !== 0) continue;
+      if (!end?.ok) return false;
+      if (end.value.exitCode !== 0) continue;
       if ((await within(outputEnd, limitMs)) !== undefined) return true;
     }
     return false;

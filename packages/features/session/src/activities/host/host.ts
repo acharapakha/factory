@@ -163,8 +163,9 @@ export async function createSessionHost(options: SessionHostOptions) {
     } catch (error) {
       if (owned && p) await p.tools.endCalls();
       let loss = lossOf(error, started);
-      // Whatever else went wrong would let the run try again.
-      if (owned && p?.exposed.aborted && loss.reason !== "stopped") loss = lossOf(p.exposed.reason, started);
+      const stopped = loss.reason === "stopped";
+      // Whatever else went wrong would let the run try again. After a stop, only the journal tells this.
+      if (owned && p?.exposed.aborted) loss = lossOf(p.exposed.reason, started);
       if (started && p)
         await p.resources.step("journal_write_failed", async () => {
           // A directory sync can fail after the completed record became visible.
@@ -173,7 +174,7 @@ export async function createSessionHost(options: SessionHostOptions) {
           await record.write("lost", { loss, ...resumable(p) });
         });
       const errors = owned && p ? await cleanup(p) : [];
-      if (loss.reason === "stopped") {
+      if (stopped) {
         const cancelled = new CancelledFailure("stopped");
         cancelled.stack = "stopped";
         throw cancelled;
@@ -188,13 +189,16 @@ export async function createSessionHost(options: SessionHostOptions) {
     implementActivity("session.probe.v1", check.probe),
     implementActivity("session.provision.v1", (request) => serial(() => provision(request))),
     implementActivity("session.runTurn.v1", (request) => serial(() => runTurn(request))),
-    implementActivity("session.readJournal.v1", async (request) => {
-      try {
-        return await readJournal(host, request);
-      } catch {
-        throw failure("journal_unavailable");
-      }
-    }),
+    // Control can give a turn up while it still ends here. Only its end shows whether another try is allowed.
+    implementActivity("session.readJournal.v1", (request) =>
+      serial(async () => {
+        try {
+          return await readJournal(host, request);
+        } catch {
+          throw failure("journal_unavailable");
+        }
+      }),
+    ),
     implementActivity("session.teardown.v1", async (request) => {
       const { sessionId, projectId, assignmentId, runId, fence } = request;
       const matches = (p: Prepared) =>
