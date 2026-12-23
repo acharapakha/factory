@@ -283,8 +283,10 @@ test("hands off the committed observation and waits for gate release", async () 
       ...(n === 3 ? { resultRef: "result" } : {}),
     };
   };
-  await lab.run(f);
-  const messages: unknown = await inbox.result();
+  let messages: unknown;
+  await lab.run(f, async () => {
+    messages = await inbox.result();
+  });
   assert.ok(Array.isArray(messages));
   assert.deepEqual(messages[1], { triggerId: "trigger", logicalTurn: f.executions[1]?.logicalTurn });
   assert.deepEqual(messages[2], { ...gate, accepted: true });
@@ -521,13 +523,15 @@ test("counts all committed failure signatures across histories", async (t) => {
     turnOutcome: i.logicalTurn.logicalTurnSeq === 2 ? "result" : "continue",
     ...(i.logicalTurn.logicalTurnSeq === 2 ? { resultRef: "result" } : {}),
   });
-  const { histories } = await lab.run(f);
+  let messages: unknown;
+  const { histories } = await lab.run(f, async () => {
+    messages = await inbox.result();
+  });
   assert.ok(
     histories[1]?.events?.some(
       (e) => e.signalExternalWorkflowExecutionInitiatedEventAttributes?.signalName === "pipeline.checkInDue.v1",
     ),
   );
-  const messages: unknown = await inbox.result();
   assert.ok(Array.isArray(messages));
   assert.equal(messages[0]?.trigger, "same_failure_repeats");
 });
@@ -584,8 +588,7 @@ test("binds only the requested spawn and assesses the expired ask", async (t) =>
     });
     return "continue";
   };
-  const { histories } = await lab.run(f);
-  await inbox.result();
+  const { histories } = await lab.run(f, () => received(inbox));
   const carried =
     histories[0]?.events?.at(-1)?.workflowExecutionContinuedAsNewEventAttributes?.input?.payloads?.[1]?.data;
   assert.ok(carried);
@@ -700,8 +703,7 @@ test("a withdrawn offer never reaches presentation", async () => {
     if (i.fromState === "in_turn") await command(f, "cancel");
   };
   const inbox = await parent(1);
-  await lab.run(f);
-  await inbox.result();
+  await lab.run(f, () => received(inbox));
   assert.equal(presented, false);
   assert.equal(f.executions.length, 0);
   assert.equal(f.abandonments[0]?.event, "nothing_presented");
@@ -1091,6 +1093,13 @@ function gate(f: Fixture, triggerId: string, action: "offer" | "release" | "advi
 function parent(count: number, on = lab) {
   return on.env.client.workflow.start("Inbox", { workflowId: "wi/item", taskQueue: "control", args: [count] });
 }
+/**
+ * Waits for its messages. Do this while `lab.run` works: the inbox needs the run's worker. The server can give its first
+ * task to a worker that just stopped, and offers it again only after ten seconds. By then the run can be over.
+ */
+async function received(inbox: Awaited<ReturnType<typeof parent>>) {
+  await inbox.result();
+}
 
 // Why: an anonymous occurrence can close behind a named head, or both may be offered at once.
 for (const named of [false, true])
@@ -1128,8 +1137,7 @@ for (const named of [false, true])
         ...(n === final ? { resultRef: "result" } : {}),
       };
     };
-    await lab.run(f);
-    await inbox.result();
+    await lab.run(f, () => received(inbox));
     assert.deepEqual(
       f.executions.map((e) => e.objectiveRef),
       named ? ["work", "collect-first", "collect-second", "work"] : ["work", "collect-first", "work"],
@@ -1168,8 +1176,7 @@ for (const action of ["offer", "advice"] as const)
     f.hooks.transition = async (i) => {
       if (i.fromState === "in_turn" && !f.commits.length) await gate(f, "one", action);
     };
-    await lab.run(f);
-    await inbox.result();
+    await lab.run(f, () => received(inbox));
     assert.equal(f.executions[0]?.objectiveRef, action === "offer" ? "collect-one" : "one");
   });
 
@@ -1190,8 +1197,7 @@ test("retains accepted advice until its turn commits", async () => {
   f.hooks.transition = async (i) => {
     if (i.fromState === "provisioning") await gate(f, "one", "advice");
   };
-  await lab.run(f);
-  await inbox.result();
+  await lab.run(f, () => received(inbox));
   assert.deepEqual(
     f.executions.map((i) => i.objectiveRef),
     ["one", "one", "work"],
