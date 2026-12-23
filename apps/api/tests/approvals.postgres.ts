@@ -854,7 +854,7 @@ test("what a reviewer said changes nothing about who may approve", async (t) => 
       const review = { headRevision: head, diffDigest: digest("diff"), summary: "Read.", reasons, lookedAt: ["all"] };
       const checkpoint = said === "nothing" ? {} : { review: { schemaVersion: 1, answer: said, ...review } };
       await asOwner(
-        `update public.turns set reserved=false,checkpoint_id='checkpoint',command_digest=$3,checkpoint=$4
+        `update public.turns set reserved=false,checkpoint_id='checkpoint-'||run_id,command_digest=$3,checkpoint=$4
          where project_id=$1 and run_id=$2 and logical_turn_seq=$5`,
         [p1, runId, Buffer.alloc(32), JSON.stringify(checkpoint), logicalTurn.logicalTurnSeq],
       );
