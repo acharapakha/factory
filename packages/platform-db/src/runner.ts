@@ -209,8 +209,20 @@ async function neededBuild(client: Client): Promise<string | undefined> {
   return undefined;
 }
 
+/** Why the first connection failed. Only the code is read: the driver's message can quote a login. */
+function notConnected(error: unknown) {
+  const code = (error as { code?: unknown } | null)?.code;
+  if (code === "ECONNREFUSED" || code === "ENOTFOUND" || code === "EAI_AGAIN") return "unreachable";
+  if (code === "28P01" || code === "28000") return "refused login";
+  return "stopped";
+}
+
 async function apply(client: Client, database: string, steps: Steps) {
-  await client.connect();
+  try {
+    await client.connect();
+  } catch (error) {
+    return notConnected(error);
+  }
   // A session lock spans committed checkpoints. Disconnect rolls back an unfinished
   // transaction and releases the lock, including on an error path.
   await client.query("select pg_advisory_lock(761478833)");
