@@ -15,13 +15,13 @@ const EVERY_MS = 5_000;
 const KEY = "board-key";
 export const keepKey = (key: string) => localStorage.setItem(KEY, key);
 
+export const get = (path: string, signal: AbortSignal) =>
+  fetch(path, { headers: { "X-Board-Key": localStorage.getItem(KEY) ?? "" }, signal });
+
 type Answer = { readonly board: Board } | { readonly problem: Problem | "signed_out" };
 async function ask(): Promise<Answer> {
   try {
-    const response = await fetch("/data/board", {
-      headers: { "X-Board-Key": localStorage.getItem(KEY) ?? "" },
-      signal: AbortSignal.timeout(15_000),
-    });
+    const response = await get("/data/board", AbortSignal.timeout(15_000));
     if (response.ok) return { board: await response.json() };
     if (response.status === 401) return { problem: "signed_out" };
     const { problem } = await response.json();

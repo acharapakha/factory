@@ -15,7 +15,10 @@ export interface BoardServer {
   /** The files of the built page by path. `/` is the page itself. */
   readonly files: ReadonlyMap<string, PageFile>;
   readonly sessions: ReturnType<typeof sessions>;
-  readonly read: () => Promise<unknown>;
+  readonly reads: {
+    readonly board: () => Promise<object>;
+    readonly queue: (askNow: boolean) => Promise<object>;
+  };
 }
 
 const HEADERS = {
@@ -47,8 +50,13 @@ async function codeIn(request: IncomingMessage): Promise<string | undefined> {
   }
 }
 
-/** Serves the page and one read. It knows no path that changes the factory, and never sends the factory's login. */
-function answer({ port, files, sessions, read }: BoardServer) {
+/** Serves the page and two reads. It knows no path that changes the factory, and never sends the factory's login. */
+function answer({ port, files, sessions, reads }: BoardServer) {
+  const paths = new Map([
+    ["/data/board", reads.board],
+    ["/data/queue", () => reads.queue(false)],
+    ["/data/queue/now", () => reads.queue(true)],
+  ]);
   // Cookies don't keep ports apart, and two factories can run side by side.
   const cookie = `board-${port}`;
   const sessionOf = ({ headers }: IncomingMessage) =>
@@ -83,13 +91,14 @@ function answer({ port, files, sessions, read }: BoardServer) {
       );
     }
     if (method !== "GET") return say(405, { problem: "method" }, { Allow: "GET" });
-    if (path === "/data/board") {
+    const read = paths.get(path ?? "");
+    if (read) {
       if (!ownPage) return say(403, { problem: "other_page" });
       const key = headers[KEY_HEADER];
       if (!sessions.knows(sessionOf(request), typeof key === "string" ? key : undefined))
         return say(401, { problem: "signed_out" });
       try {
-        return say(200, (await read()) as object);
+        return say(200, await read());
       } catch (error) {
         if (error instanceof ReadFailed) return say(502, { problem: error.problem });
         throw error;

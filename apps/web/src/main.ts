@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { pageFiles } from "./page-files.ts";
+import { queueRead } from "./queue-read.ts";
 import { boardReads } from "./reads.ts";
 import { addressOf, type PageFile, serveBoard } from "./server.ts";
 import { sessions } from "./sessions.ts";
@@ -37,11 +38,13 @@ async function main([command, ...rest]: string[]): Promise<void> {
     console.log(`Open ${addressOf(port)} and enter this code: ${known.newCode()}`);
     return console.log("It works once and for five minutes.");
   }
-  const read = boardReads(
-    { baseUrl: setting("FACTORY_API_URL"), token: setting("FACTORY_TOKEN"), projectId: setting("FACTORY_PROJECT") },
-    KEEP_MS,
-  );
-  const stop = await serveBoard({ port, files: await page(), sessions: known, read });
+  const login = {
+    baseUrl: setting("FACTORY_API_URL"),
+    token: setting("FACTORY_TOKEN"),
+    projectId: setting("FACTORY_PROJECT"),
+  };
+  const reads = { board: boardReads(login, KEEP_MS), queue: queueRead(login) };
+  const stop = await serveBoard({ port, files: await page(), sessions: known, reads });
   for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => void stop());
   console.log(`Board ready: ${addressOf(port)}`);
 }

@@ -1,0 +1,149 @@
+.queue [data-state="ready"] {
+  --fill: #1a4038;
+  --edge: #3d6239;
+  --word: #b9cc58;
+}
+.queue [data-state="look"] {
+  --fill: #494731;
+  --edge: #897328;
+  --word: #e3b830;
+}
+.queue details > ul {
+  margin-top: 10px;
+}
+.copy,
+.facts,
+.keys {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+}
+.keys a,
+.blocker a {
+  align-self: center;
+  color: var(--card-link);
+  min-width: 44px;
+}
+.waits > .card,
+.blocker {
+  position: relative;
+}
+.queue h3 {
+  font-size: 1.12rem;
+}
+.queue h4 {
+  color: var(--strong);
+  font-size: 1.05rem;
+  font-weight: 700;
+  line-height: 1.35;
+}
+.queue .card {
+  scroll-margin-top: 90px;
+}
+.card:target {
+  outline: 3px solid var(--color-border-emphasized);
+  outline-offset: 2px;
+}
+.queue .card pre {
+  margin-top: auto;
+}
+/* A ticket on the left, what it waits for on the right, and lines from the one to the others. */
+.waitList {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.waits {
+  --line: #6b828a;
+  --reach: 32px;
+  --space: 12px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: center;
+  gap: calc(2 * var(--reach));
+}
+.waits > ul {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space);
+}
+.waits > .card {
+  gap: 4px;
+  padding-block: 14px;
+}
+.waits > .card::after,
+.blocker::before,
+.blocker::after {
+  content: "";
+  position: absolute;
+  border: 0 solid var(--line);
+}
+.waits > .card::after {
+  top: 50%;
+  left: 100%;
+  width: calc(var(--reach) + 2px);
+  border-top-width: 2px;
+}
+.blocker::before {
+  top: 50%;
+  right: 100%;
+  width: var(--reach);
+  border-top-width: 2px;
+}
+.blocker::after {
+  top: calc(var(--space) / -2 - 1px);
+  bottom: calc(var(--space) / -2 - 1px);
+  left: calc(-1 * var(--reach));
+  border-left-width: 2px;
+}
+.blocker:first-child::after {
+  top: 50%;
+}
+.blocker:last-child::after {
+  bottom: 50%;
+}
+.blocker[data-state="look"]::before {
+  border-color: var(--word);
+  border-top-style: dashed;
+}
+.blocker {
+  padding: 8px 16px;
+  background: var(--fill);
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+}
+.blocker .stateWord {
+  white-space: normal;
+}
+.tip {
+  position: absolute;
+  top: 50%;
+  right: calc(100% - 2px);
+  color: var(--line);
+  font-size: 1.4rem;
+  line-height: 0;
+}
+.blocker[data-state="look"] .tip {
+  color: var(--word);
+}
+
+@media (max-width: 860px) {
+  /* The lines run down from the ticket. */
+  .waits {
+    --reach: 18px;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+  .waits > ul {
+    margin-left: 32px;
+    padding-top: var(--space);
+  }
+  .waits > .card::after {
+    display: none;
+  }
+  .blocker::after,
+  .blocker:first-child::after {
+    top: calc(-1 * var(--space) - 1px);
+  }
+}
