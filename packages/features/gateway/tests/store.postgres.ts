@@ -11,6 +11,7 @@ import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { ok } from "@acharapakha/factory-contracts/kernel";
 import { recordItemText, recordSettingsLayer } from "@acharapakha/factory-platform-db";
 import {
+  citeOwner,
   type LiveProject,
   now,
   openProject,
@@ -190,6 +191,7 @@ test("a second run of the same task reads its item and records evidence like the
     await context(run.itemId, "summary");
     assert.equal((await record(command(name))).variant, "committed", name);
     await project.asOwner("update public.turns set reserved=false where run_id=$1", [run.runId]);
+    await citeOwner(project, run.itemId, `note-${name}`, "Keep the old name");
   }
 });
 

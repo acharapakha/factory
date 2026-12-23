@@ -181,10 +181,22 @@ export function deriveRecord(evidence: RunEvidence, projectId: ProjectId, input:
   return { labels: accepted.value.labels, inputs: [...inputs.values()], parentRefs: parents };
 }
 
+/** The citations that an entry rests on or speaks of. */
+function citationsIn(body: EvidenceBody): string[] {
+  return [
+    ...(body.variant === "interpretation" ? [body.citationId] : []),
+    ...("basis" in body && body.basis.variant === "owner" ? [body.basis.citationId] : []),
+    ...body.evidence.flatMap((item) => (item.variant === "citation" ? [item.citationId] : [])),
+  ];
+}
+
 /** The briefing of the run's item. A part that is read here for the first time leaves `notProvided`. */
 export function selectContext(evidence: RunEvidence, projectId: ProjectId, input: GetWorkContextInput) {
   if (input.itemId !== evidence.run.itemId) throw new Refused("access_denied");
   const { entries } = resolved(evidence, projectId);
+  // The owner's note about a change is told in the objective, and no entry names it. Its author has the instance of the
+  // login and not of the services, which a briefing refuses.
+  const named = new Set(entries.flatMap((e) => citationsIn(e.evidence)));
   const selected = selectBriefing({
     projectId,
     itemRef: input.itemId,
@@ -200,7 +212,7 @@ export function selectContext(evidence: RunEvidence, projectId: ProjectId, input
         body,
       }),
     ),
-    citations: evidence.citations,
+    citations: evidence.citations.filter(({ citationId }) => named.has(citationId)),
     artifactRefs: evidence.artifacts.map(({ id, digest, labels, provenanceRef }) => ({
       projectId,
       kind: "artifact",

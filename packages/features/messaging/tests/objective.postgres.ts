@@ -4,14 +4,13 @@ import { type TestContext, test } from "node:test";
 import {
   type Labels,
   type TurnExecution,
-  validateCitation,
   validateDigest,
   validatePublishOwnerRequest,
   validateResolveWaitRequest,
 } from "@acharapakha/factory-contracts";
 import { canonicalJson, digest, digestBytes } from "@acharapakha/factory-contracts/digest";
-import { keepShipRecord, recordActivity, recordCitation, recordItemText } from "@acharapakha/factory-platform-db";
-import { clean, openProject, startRun, untrusted } from "@acharapakha/factory-platform-db/live-run";
+import { keepShipRecord, recordActivity, recordItemText } from "@acharapakha/factory-platform-db";
+import { citeOwner, clean, openProject, startRun, untrusted } from "@acharapakha/factory-platform-db/live-run";
 import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
 import { aFence } from "@acharapakha/factory-testkit";
 import { contentReaders } from "../src/activities/host/index.ts";
@@ -147,44 +146,7 @@ test("a run after a return is told the owner's words, all of them, and quoted", 
   await s.save("ticket_objective", first, "Fix the login page", untrusted("tracker"));
   await present(s, first);
   await first.end();
-  const actor = { instanceId: "local", actorId: "owner", kind: "human" } as const;
-  const key = digest(actor).slice(7);
-  await s.asOwner("insert into public.principals values (decode($1,'hex'),1,1) on conflict do nothing", [key]);
-  await s.asOwner("insert into public.project_grants values (decode($1,'hex'),$2,1,1,1)", [key, s.projectId]);
-  const owner = await s.db.resolveScope(
-    {
-      kind: "client",
-      actor,
-      origin: "human",
-      verifiedOwnerChannel: true,
-      channel: "cli",
-      principalScopeId: "owner",
-      accountId: "owner",
-      sessionId: "owner",
-      clientId: "cli",
-    },
-    s.projectId,
-  );
-  assert.ok(owner.ok);
-  const cite = (number: number, text: string) => {
-    const citationId = `said-${number}`;
-    const provenance = { ...s.provenance(citationId, clean), sourceKind: "owner_verbatim" as const, producer: actor };
-    const citation: unknown = {
-      citationId,
-      projectId: s.projectId,
-      kind: "owner_verbatim",
-      channel: "cli",
-      text,
-      textDigest: digestBytes(Buffer.from(text)),
-      itemId: first.itemId,
-      receivedAt: provenance.observedAt,
-      actor,
-      labels: clean,
-      provenanceRef: citationId,
-    };
-    if (!validateCitation(citation)) assert.fail(JSON.stringify(validateCitation.errors));
-    return recordCitation(owner.value, { workflowId: citationId, effectSeq: 0 }, citation, provenance);
-  };
+  const cite = (number: number, text: string) => citeOwner(s, first.itemId, `said-${number}`, text);
   const record = (number: number) =>
     keepShipRecord(s.context, "sent_back", `approval-${number}`, async () => ({
       body: { approvalId: `approval-${number}`, citationRef: `said-${number}`, at: `2026-01-0${number}T00:00:00.000Z` },
