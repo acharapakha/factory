@@ -223,13 +223,14 @@ export function approvalApi(deps: ApprovalApiDeps) {
       labels: PLAIN,
       provenanceRef: requestFactId(approvalId),
     };
+    // A plain copy, so a field that is absent is absent in the digest too.
+    const plain: JsonValue = JSON.parse(JSON.stringify(payload));
     const request = {
       commandId,
       operationName,
       target: approvalId,
       preconditions: { expectedRevision: expectedRevision ?? null },
-      // A plain copy, so a field that is absent is absent in the digest too.
-      payload: JSON.parse(JSON.stringify(payload)) as JsonValue,
+      payload: plain,
       originalSchemaId: schemaId,
       causation,
       servingBuild: deps.servingBuild,

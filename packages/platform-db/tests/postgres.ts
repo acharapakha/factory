@@ -3155,7 +3155,7 @@ test("one owner session may spend a matching approval proof once before expiry",
   await open(scope);
   await assert.rejects(
     write(async ({ area }) => ({ result: await area.issue("bad", { ...subject, expectedDigest: digest("wrong") }) })),
-    /invalid_request: challenge subject/,
+    /digest_mismatch: challenge subject/,
   );
   await write(issue);
   const other = proofChannels("different-owner");

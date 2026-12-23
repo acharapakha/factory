@@ -146,8 +146,8 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
         if (!C.validateId(challengeId) || variant !== "approval") refuse("invalid_request", "challenge");
         const subject: Subject = { variant, approvalId, expectedDigest };
         const state = await lockApproval(approvalId);
-        if (state.tag !== "pending" || state.scope.scopeDigest !== expectedDigest)
-          refuse("invalid_request", "challenge subject");
+        if (state.tag !== "pending") refuse("late_answer", "challenge subject");
+        if (state.scope.scopeDigest !== expectedDigest) refuse("digest_mismatch", "challenge subject");
         const [issuedAt] = await tx.query(clock);
         if (!issuedAt) throw new Error("Clock unavailable");
         const { challenge } = policy.issueChallenge({
