@@ -50,7 +50,7 @@ type Packs = Awaited<ReturnType<typeof loadPacks>>;
 /** A run's token must outlast its longest attempt. */
 const TOKEN_LIFETIME_MS = 24 * 60 * 60_000;
 
-export interface ControlOptions extends Omit<ShippingOptions, "workTypes"> {
+export interface ControlOptions extends Omit<ShippingOptions, "workTypes" | "writes"> {
   readonly context: ProjectContext;
   /** The broker's own connections, so a slow code host can't use up those of everything else. */
   readonly brokerContext: ProjectContext;
@@ -123,7 +123,12 @@ export function controlActivities(options: ControlOptions): readonly Implemented
   const { catalogue, common, roles, workTypes, shippedPacks } = packs;
   const settings = { context, machineId, workTypes, defaults };
   const snapshot: AssemblyHost["snapshot"] = (identity, request) => takeSnapshot(settings, identity, request);
-  const resolver = shipping({ ...options, workTypes });
+  const writes = (workType: string | null | undefined, stageId: string) => {
+    const type = workTypes.find(({ definition }) => definition.typeId === workType);
+    const role = type?.stageBindings.find((binding) => binding.stageId === stageId)?.primaryRole;
+    return roles.find(({ roleId }) => roleId === role)?.writeAccess !== "none";
+  };
+  const resolver = shipping({ ...options, workTypes, writes });
   return [
     assessCheckInActivity,
     ingestJournalActivity,
@@ -167,6 +172,7 @@ export function controlActivities(options: ControlOptions): readonly Implemented
         servingBuild: build,
         closeApprovals: (itemId) => closeItemApprovals(context, itemId),
         isAccepted: acceptedLookup(context),
+        writes,
       }),
     ),
     ...approvalActivities({

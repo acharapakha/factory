@@ -27,6 +27,8 @@ export interface ShippingOptions {
   };
   readonly workTypes: readonly WorkTypePackEntry[];
   readonly service: ActorRef;
+  /** Whether the agents of a stage change the repository. */
+  readonly writes: (workType: string | null | undefined, stageId: string) => boolean;
   /** Paths of the repository whose change always waits for the owner, as the project file names them. */
   readonly criticalPaths: readonly string[];
   /** Whether a program with its own login may approve what no rule calls critical. */
@@ -56,18 +58,23 @@ export function shipping({
   repository,
   workTypes,
   service,
+  writes,
   criticalPaths,
   passthrough,
 }: ShippingOptions): BrokerResolver & Pick<ShipResolver, "source" | "facts"> {
   const { repoId, baseRef, connectorInstanceId, place } = repository;
   const repo = { ...place.repo, defaultBranch: baseRef };
 
-  /** The change of the last stage that ran before this traversal, and the host's sealed mirror of its commit. */
+  /**
+   * The change of the last stage that ran before this traversal, and the host's sealed mirror of its commit. A stage
+   * that only reads, such as a review, is passed over.
+   */
   async function changeOf(itemId: string | undefined, traversalId: string | undefined, read: Reads) {
     const [item, intake] = itemId ? await Promise.all([read.item(itemId), read.intake(itemId)]) : [];
     if (!itemId || !item || intake?.repository !== repoId || !intake.baseRevision) return null;
     const at = item.route.findIndex((step) => step.traversalId === traversalId);
     for (const step of item.route.slice(0, Math.max(at, 0)).reverse()) {
+      if (!writes(item.workType, step.stageId)) continue;
       const runs = await read.traversalRuns(itemId, step.traversalId);
       if (runs.length === 0) continue;
       const [run, ...others] = runs.filter(({ phase, headRevision }) => phase === "completed" && headRevision !== null);

@@ -183,11 +183,20 @@ async function selectRuntime(
   }
 }
 
-/** Runs the tasks in dependency order until all are done, or false once one failed. */
+/** Why a run is ended when its stage's time is over. The session knows this cause. */
+const TIME_OVER = "stage_time_over";
+
+/** Runs the tasks in dependency order until all are done, or false once one failed or the time was over. */
 async function runTasks(run: ItemRun, plan: StagePlan, runtime: StageRuntime): Promise<boolean> {
   const { state } = run;
+  // Null once the runs were told to end: from then on the stage waits for that end.
+  let until = plan.timeLimitMs === undefined ? null : Date.now() + plan.timeLimitMs;
   for (;;) {
     await run.running();
+    if (until !== null && Date.now() >= until) {
+      until = null;
+      await run.endRuns(TIME_OVER);
+    }
     if (state.unfinishable !== null) {
       await run.cancelTasks("unfinishable");
       await run.joinRuns();
@@ -213,6 +222,7 @@ async function runTasks(run: ItemRun, plan: StagePlan, runtime: StageRuntime): P
         await run.waitUntil(
           () =>
             taskMove(plan.tasks, state.tasks) !== "wait" || state.item.tag !== "running" || state.unfinishable !== null,
+          until === null ? undefined : until - Date.now(),
         );
     }
   }

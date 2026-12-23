@@ -408,7 +408,7 @@ export class ItemRun {
     delete runs[runId];
     const task = assignmentId && tasks[assignmentId];
     // The item has one profile for a task, so a successor would meet the provider the run just had to leave.
-    if (task && "runId" in task && task.runId === runId && outcome?.variant === "superseded") {
+    if (task && "runId" in task && task.runId === runId && outcome?.variant === "superseded" && !this.#mayFail()) {
       this.state.unfinishable = "run_needs_another_provider";
       return;
     }
@@ -420,13 +420,26 @@ export class ItemRun {
     // Every new run would meet the same thing. The detail tells the owner, or the factory's makers, what was seen.
     for (const type of ["unknown_frame", "program_mismatch"] as const) {
       const detail = endedBy(error, type)?.details?.[0];
-      if (task && "runId" in task && task.runId === runId && typeof detail === "string") {
+      if (task && "runId" in task && task.runId === runId && typeof detail === "string" && !this.#mayFail()) {
         this.state.unfinishable = `${type}:${detail}`;
         return;
       }
     }
     // A run that ended while its task waits is succeeded when the wait ends.
     if (task?.tag === "running" && task.runId === runId) await this.task(task.assignmentId, runEnded(outcome));
+  }
+
+  /** The work type goes on to another stage when this one fails, so no run's failure ends the item. */
+  #mayFail(): boolean {
+    const stageId = this.state.stage?.traversal.stageId;
+    return this.state.workDefinition.edges.some(
+      ({ from, onOutcome, to }) => from === stageId && onOutcome === "escalated" && to.variant === "stage",
+    );
+  }
+
+  /** Ends the runs of a stage whose time is over. Each task then fails with its run. */
+  async endRuns(causeRef: Id): Promise<void> {
+    for (const [runId] of this.openRuns()) await this.commandRun(runId, "cancel", { causeRef });
   }
 
   async commandRun(runId: RunId, kind: RunCommandSignal["kind"], cause: Cause): Promise<void> {
@@ -457,10 +470,15 @@ export class ItemRun {
     await this.#signal(() => signalExternal("session.checkInGate.v1", `run/${openId}`, release));
   }
 
-  /** A stopped run whose provider is gone waits for a successor. None is started, so the item ends and the run with it. */
-  refuseSuccessor(runId: RunId, assignmentId: AssignmentId): void {
+  /**
+   * A stopped run whose provider is gone waits for a successor. None is started, so the run ends, and the item with it
+   * unless its stage may fail.
+   */
+  async refuseSuccessor(runId: RunId, assignmentId: AssignmentId): Promise<void> {
     const { runs } = this.state;
-    if (runs[runId] === assignmentId) this.state.unfinishable = "run_needs_another_provider";
+    if (runs[runId] !== assignmentId) return;
+    if (this.#mayFail()) await this.commandRun(runId, "cancel", { causeRef: "unfinishable" });
+    else this.state.unfinishable = "run_needs_another_provider";
   }
 
   /** A signal to a child that already closed has nothing left to do. */

@@ -141,7 +141,7 @@ export function approvalScope(approvalId: string, stepIds = STEPS, operationKey 
 }
 
 /** A work type as the ticket pack ships it, with one task in each stage that does not ship. */
-export function shippedType(file: "ticket" | "ticket-first") {
+export function shippedType(file: "ticket" | "ticket-first" | "ticket-with-review") {
   const url = new URL(`../../../packs/pack-ticket/work-types/${file}.yaml`, import.meta.url);
   const entry: unknown = parse(readFileSync(url, "utf8"));
   assert.ok(validateWorkTypePackEntry(entry));

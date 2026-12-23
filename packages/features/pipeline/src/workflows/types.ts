@@ -49,6 +49,8 @@ export interface StagePlan {
   readonly tasks: readonly TaskPlan[];
   /** The stage plans its tasks before running them. */
   readonly fanOut?: boolean;
+  /** How long the stage's runs may take in all. Then they are ended and the stage fails. Absent: no limit. */
+  readonly timeLimitMs?: number;
 }
 
 interface ItemConfig {
