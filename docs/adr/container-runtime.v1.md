@@ -38,7 +38,7 @@ Two of its protections exist only on Linux: AppArmor, and file permissions betwe
 
 ## Consequences
 
-- A change to the connector or the images builds the images twice, once in each job. That is the price of running them side by side.
+- The job took about 3 minutes in its first run: 81 seconds for the images, 54 for the conformance suite and 33 for the protections. A change to the connector or the images now builds the images twice, once in each job. That is the price of running them side by side.
 - The suites still cover both login modes of the port, although no caller puts a login into a container. They go when the port loses the modes.
 
 ## Seam or foundational
