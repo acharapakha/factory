@@ -18,7 +18,7 @@
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
-    "test": "node scan/scripts/fetch-gitleaks.ts && node --test '*/tests/**/*.test.ts'"
+    "test": "node scan/scripts/fetch-gitleaks.ts && node --test --test-timeout=600000 --test-force-exit '*/tests/**/*.test.ts'"
   },
   "dependencies": {
     "@acharapakha/factory-contracts": "workspace:*",
