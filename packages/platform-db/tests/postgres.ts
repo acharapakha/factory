@@ -2502,6 +2502,813 @@ test("owner citations require the authenticated channel and list only local rows
   await assert.rejects(app.query("select count(*) from public.citations"), { code: "42501" });
 });
 
+// Approvals and effects
+import { after } from "node:test";
+import { isDeepStrictEqual } from "node:util";
+import * as C from "@acharapakha/factory-contracts";
+import { approvalScopeDigest, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
+import { err, ok } from "@acharapakha/factory-contracts/kernel";
+import { approvalPolicy, effectMachines, localProof, postgresStepUpConformance } from "@acharapakha/factory-testkit";
+import {
+  effectTransaction,
+  type Reads,
+  readApproval,
+  readEffect,
+  readReleaseReceipt,
+  readTogether,
+  recordApproval,
+  StorageError,
+  StorageRefusal,
+  stepUpStore,
+} from "../src/index.ts";
+
+const proofChannels = (name: string, sessionId = "session") =>
+  ({
+    kind: "client",
+    actor: { instanceId: "local", actorId: name, kind: "human" },
+    origin: "human",
+    verifiedOwnerChannel: true,
+    channel: "cli",
+    principalScopeId: name,
+    accountId: "account",
+    sessionId,
+    clientId: "cli",
+  }) as const;
+async function desk(t: TestContext, name: string) {
+  const { db, owner } = await repositories(t);
+  const client = proofChannels(name);
+  await enrol(owner, client.actor, [
+    [p1, "owner"],
+    [p2, "owner"],
+    [instance, "owner"],
+  ]);
+  async function context(project: string, principal = client) {
+    const scope = await db.resolveScope(principal, project);
+    assert.ok(scope.ok);
+    return scope.value;
+  }
+  return { owner, client, context };
+}
+function command(value: string) {
+  assert.ok(C.validateCommandId(value));
+  return value;
+}
+type Write = Parameters<typeof recordApproval>[3];
+function deskWrite(ctx: ProjectContext, client: C.ClientPrincipal) {
+  let seq = 0;
+  return (write: Write, principal = client) =>
+    recordApproval(
+      ctx,
+      {
+        ...identity(`desk-${client.principalScopeId}-${client.sessionId}`, ++seq),
+        operation: "approval",
+        input: seq,
+      },
+      approvalPolicy,
+      write,
+      principal,
+    );
+}
+const itemWait = { kind: "item", itemId: "ticket" } as const;
+const bindingDigest = digest("binding");
+const operationKey = "publish";
+const destination = {
+  effectClass: "pr_comment",
+  targetRef: "target",
+  audience: digest("readers"),
+  reach: "outside",
+  shipping: true,
+  triggersExecutor: "no",
+  factsRevision: "revision",
+  checkedAt: now,
+} as const;
+function gateScope(approvalId: string) {
+  const evidenceDigest = digest("evidence");
+  const steps = ["first", "second"].map((stepId) => {
+    const step = {
+      operationKey,
+      stepId,
+      action: "post",
+      targetRef: { system: "host", object: stepId },
+      audience: destination.audience,
+      artifactRevision: "revision",
+      finalRepresentationDigest: digest(stepId),
+      evidenceDigest,
+      conditions: [],
+      maximumInvocations: 1 as const,
+    };
+    return { ...step, stepScopeDigest: stepScopeDigest(step) };
+  });
+  const scope = {
+    approvalId,
+    kind: "gate" as const,
+    actorRef: worker,
+    approverEligibilityRef: "owners",
+    policyRevision: "revision",
+    riskTier: "T3" as const,
+    evidenceRefs: ["review"],
+    evidenceDigest,
+    steps,
+  };
+  return { ...scope, scopeDigest: approvalScopeDigest(scope) };
+}
+function proofFor(scope: C.ApprovalScope) {
+  const { approvalId, scopeDigest: expectedDigest } = scope;
+  const challengeId = `challenge-${approvalId}`;
+  const subject = { variant: "approval", approvalId, expectedDigest } as const;
+  const proof = { challengeId, approvalId, aggregateDigest: expectedDigest, method: "recovery" } as const;
+  const response = {
+    commandId: command(`approve-${approvalId}`),
+    approvalId,
+    decision: "approve",
+    expectedDigest,
+    stepUpEvidenceRef: challengeId,
+  } as const;
+  const issue: Write = async ({ area }) => ({ result: await area.issue(challengeId, subject) });
+  const approve: Write = async ({ area }) => ({ result: await area.decide(response, true, proof) });
+  return { issue, approve, proof, response, subject };
+}
+
+// Waiters survive replacement. A second successor, wrong item, altered scope and changed receipt must all fail.
+test("approval waiters and successors stay with one item and project", async (t) => {
+  const { client, context } = await desk(t, "waiter");
+  const ctx = await context(p1);
+  const write = deskWrite(ctx, client);
+  const scope = gateScope("old");
+  const run = { kind: "run", itemId: "ticket", runId: "run", assignmentId: "assignment" } as const;
+  const open = (
+    value: C.ApprovalScope,
+    waiter: { kind: "run"; itemId: string; runId: string; assignmentId: string } | { kind: "item"; itemId: string },
+    previousApprovalId?: string,
+  ) =>
+    write(async ({ area }) => {
+      await area.open({ scope: value, waiter, bindingDigest, ...(previousApprovalId ? { previousApprovalId } : {}) });
+      return { result: true };
+    });
+  const altered = structuredClone(scope);
+  Reflect.set(altered.steps[0] ?? {}, "maximumInvocations", 2);
+  await assert.rejects(
+    write(async ({ area }) => {
+      await area.open({ scope, waiter: run, bindingDigest, bundle: { operationKey, items: [], labels: clear } });
+      return { result: true };
+    }),
+    /invalid_request: approval/,
+  );
+  await assert.rejects(open(altered, run), /invalid_request: approval/);
+  await assert.rejects(open({ ...scope, scopeDigest: digest("substitution") }, run), /invalid_request: approval/);
+  await assert.rejects(open(scope, { ...run, assignmentId: "" }), /invalid_request: approval waiter/);
+  await open(scope, run);
+  assert.equal(await readApproval(await context(p2), "old"), null);
+  assert.deepEqual((await readApproval(ctx, "old"))?.waiter, run);
+  await assert.rejects(open(gateScope("new"), itemWait, "old"), /approval_conflict/);
+  const pendingOld = await readApproval(ctx, "old");
+  assert.equal(pendingOld?.voidedAt, null);
+  await write(async ({ area }) => ({ result: await area.close("old", "digest_changed") }));
+  // The owner can later see why and when the question went away.
+  const voided = await readApproval(ctx, "old");
+  assert.ok(voided?.state.tag === "voided" && voided.voidedAt !== null);
+  assert.equal(voided.state.cause, "digest_changed");
+  assert.ok(Math.abs(voided.voidedAt - Date.now()) < 60_000);
+  await assert.rejects(open(gateScope("new"), { ...itemWait, itemId: "other" }, "old"), /approval_conflict/);
+  await open(gateScope("new"), itemWait, "old");
+  await assert.rejects(open(gateScope("fork"), itemWait, "old"), /approval_conflict/);
+  assert.equal((await readApproval(ctx, "old"))?.successorApprovalId, "new");
+  assert.equal((await readApproval(ctx, "new"))?.previousApprovalId, "old");
+  const receipt = {
+    destination,
+    audience: destination.audience,
+    sourceLabels: marked,
+    payloadDigest: digest("copy"),
+    approver: client.actor,
+    policyRevision: "revision",
+  };
+  const release = (body: C.ReleaseReceipt) =>
+    write(async ({ area }) => {
+      await area.release("copy", body);
+      return { result: true };
+    });
+  await assert.rejects(release({ ...receipt, audience: digest("other") }), /invalid_request: release receipt/);
+  await release(receipt);
+  await assert.rejects(release({ ...receipt, sourceLabels: clear }), TransactionError);
+  assert.deepEqual(await readReleaseReceipt(ctx, "copy"), receipt);
+  assert.equal(await readReleaseReceipt(await context(p2), "copy"), null);
+});
+
+// Only a matching answer before expiry can win, including while another answer or withdrawal is in flight.
+test("one owner session may spend a matching approval proof once before expiry", async (t) => {
+  const { client, owner, context } = await desk(t, "proof-owner");
+  const ctx = await context(p1);
+  const write = deskWrite(ctx, client);
+  const scope = gateScope("consent");
+  const { issue, approve, proof, response, subject } = proofFor(scope);
+  const open = (scope: C.ApprovalScope) =>
+    write(async ({ area }) => {
+      await area.open({ scope, waiter: itemWait, bindingDigest });
+      return { result: true };
+    });
+  await open(scope);
+  await assert.rejects(
+    write(async ({ area }) => ({ result: await area.issue("bad", { ...subject, expectedDigest: digest("wrong") }) })),
+    /invalid_request: challenge subject/,
+  );
+  await write(issue);
+  const other = proofChannels("different-owner");
+  await enrol(owner, other.actor, [[p1, "owner"]]);
+  await assert.rejects(deskWrite(await context(p1, other), other)(approve), /challenge_closed/);
+  const secondSession = proofChannels("proof-owner", "second-session");
+  await assert.rejects(deskWrite(await context(p1, secondSession), secondSession)(approve), /challenge_closed/);
+  await assert.rejects(write(approve, secondSession), /challenge_closed/);
+  const { stepUpEvidenceRef, ...plain } = response;
+  assert.equal(stepUpEvidenceRef, proof.challengeId);
+  await assert.rejects(
+    write(async ({ area }) => ({ result: await area.decide(plain, true) })),
+    /step_up_required/,
+  );
+  await assert.rejects(
+    write(async ({ area }) => ({
+      result: await area.decide(response, true, { ...proof, aggregateDigest: digest("other") }),
+    })),
+    /invalid_input/,
+  );
+  await assert.rejects(
+    write(async ({ area }) => ({ result: await area.decide(response, false, proof) })),
+    /ineligible_approver/,
+  );
+  const race = await Promise.allSettled([write(approve), write(approve)]);
+  assert.equal(race.filter((r) => r.status === "fulfilled").length, 1);
+  assert.equal((await readApproval(ctx, "consent"))?.state.tag, "approved");
+  await assert.rejects(write(approve), /invalid_transition/);
+  const late = gateScope("late");
+  await open(late);
+  await write(proofFor(late).issue);
+  await owner.query("begin");
+  await owner.query(`set local app.project_id='${p1}'`);
+  await owner.query(
+    "update public.step_up_challenges set issued_at=issued_at-300000,expires_at=expires_at-300000 where challenge_id='challenge-late'",
+  );
+  await owner.query("commit");
+  await assert.rejects(write(proofFor(late).approve), /challenge_expired/);
+  await write(async ({ area }) => ({ result: await area.close("late", "revoked") }));
+  await assert.rejects(write(proofFor(late).approve), /late_answer/);
+  assert.equal((await readApproval(ctx, "late"))?.state.tag, "voided");
+});
+
+// Fresh pools and connector instances must share the same replay set, attempt budget and lock deadline.
+test("step-up survives restart and refuses a regressing database clock", async (t) => {
+  const { owner, client, context } = await desk(t, "restart");
+  const project = await context(p1);
+  assert.throws(() => stepUpStore(project), /Invalid step-up owner/);
+  const restart = async () => {
+    const db = openRepositories({ ...appConfig, max: 2, ready: { open: true } });
+    const scope = await db.resolveScope(client, "_instance");
+    assert.ok(scope.ok);
+    const options = stepUpStore(scope.value);
+    return { port: localProof(options), options, close: db.close };
+  };
+  // Fix both connector clocks at a published test vector. The store still checks database time on every call.
+  let vectorTime = 1_111_111_109_000;
+  const vectorClock = () => vectorTime;
+  const before = await restart();
+  const firstPort = localProof({ store: before.options.store, now: vectorClock, monotonicNow: vectorClock });
+  const firstCode = await firstPort.challenge("vector", "review");
+  assert.ok(firstCode.ok);
+  assert.ok((await firstPort.verify(firstCode.value, "081804", "review")).ok);
+  const pending = await firstPort.challenge("other", "review");
+  assert.ok(pending.ok);
+  await before.close();
+  const fresh = await restart();
+  const nextPort = localProof({ store: fresh.options.store, now: vectorClock, monotonicNow: vectorClock });
+  assert.deepEqual(await nextPort.verify(pending.value, "081804", "review"), {
+    ok: false,
+    error: { kind: "invalid_code", attemptsLeft: 4 },
+  });
+  vectorTime += 300_000;
+  assert.deepEqual(await nextPort.verify(pending.value, "fixture-recovery-one", "review"), {
+    ok: false,
+    error: { kind: "challenge_expired" },
+  });
+  await fresh.close();
+  const one = await restart();
+  const issued = await one.port.challenge("first", "review");
+  assert.ok(issued.ok);
+  await one.close();
+  const two = await restart();
+  const answer = await two.port.verify(issued.value, "fixture-recovery-one", "review");
+  assert.ok(answer.ok);
+  const other = await two.port.challenge("second", "review");
+  assert.ok(other.ok);
+  assert.deepEqual(await two.port.verify(other.value, "", "review"), {
+    ok: false,
+    error: { kind: "invalid_code", attemptsLeft: 4 },
+  });
+  await two.close();
+  const three = await restart();
+  assert.deepEqual(await three.port.verify(other.value, "fixture-recovery-one", "review"), {
+    ok: false,
+    error: { kind: "invalid_code", attemptsLeft: 3 },
+  });
+  await assert.rejects(
+    three.options.store.transact((state) => {
+      state.failures = 0;
+      throw new Error("interrupt");
+    }),
+    /interrupt/,
+  );
+  for (const attemptsLeft of [2, 1])
+    assert.deepEqual(await three.port.verify(other.value, "", "review"), {
+      ok: false,
+      error: { kind: "invalid_code", attemptsLeft },
+    });
+  const locked = await three.port.verify(other.value, "", "review");
+  assert.ok(!locked.ok && locked.error.kind === "locked" && locked.error.notifyOwner);
+  await three.close();
+  const four = await restart();
+  t.after(() => four.close());
+  assert.deepEqual(await four.port.challenge("third", "review"), {
+    ok: false,
+    error: { ...locked.error, notifyOwner: false },
+  });
+  const app = await login("factory_app");
+  t.after(() => app.end());
+  await owner.query(`set app.project_id='${instance}'`);
+  const stored = async (who: ActorRef) =>
+    (
+      await owner.query("select xmin,high_water,snapshot from public.step_up_store where owner_id=decode($1,'hex')", [
+        key(who),
+      ])
+    ).rows[0];
+  // A health check on the database clock writes nothing, so a wrong reading during one cannot stay behind.
+  const settled = await stored(client.actor);
+  assert.equal((await four.port.health()).status, "ok");
+  assert.deepEqual(await stored(client.actor), settled);
+  const spare = proofChannels("restart-spare");
+  await enrol(owner, spare.actor, [[instance, "owner"]]);
+  const spareDb = openRepositories({ ...appConfig, max: 2, ready: { open: true } });
+  t.after(() => spareDb.close());
+  const spareScope = await spareDb.resolveScope(spare, "_instance");
+  assert.ok(spareScope.ok);
+  const sparePort = localProof(stepUpStore(spareScope.value));
+  assert.equal((await sparePort.health()).status, "ok");
+  assert.equal(await stored(spare.actor), undefined);
+  const spend = async () => {
+    const opened = await sparePort.challenge("spare", "review");
+    assert.ok(opened.ok);
+    return sparePort.verify(opened.value, "fixture-recovery-one", "review");
+  };
+  assert.ok((await spend()).ok);
+
+  // As if both owners had used step-up while the clock was an hour ahead.
+  const jump = `update public.step_up_store set high_water=high_water+3600000,snapshot=snapshot||jsonb_build_object(
+    'lastWall',(snapshot->>'lastWall')::bigint+3600000,'lastTick',(snapshot->>'lastTick')::bigint+3600000,
+    'unlockTick',case when snapshot->>'unlockTick'='0' then 0 else (snapshot->>'unlockTick')::bigint+3600000 end)
+    where owner_id=decode($1,'hex')`;
+  for (const who of [client.actor, spare.actor]) await owner.query(jump, [key(who)]);
+  assert.equal((await four.port.health()).status, "unavailable");
+  assert.deepEqual(await four.port.challenge("third", "review"), { ok: false, error: { kind: "unavailable" } });
+  assert.deepEqual(await four.port.verify(other.value, "", "review"), { ok: false, error: { kind: "unavailable" } });
+  // The way out is the database owner's alone. It keeps the lock and the used codes, and works only after a jump.
+  const rebase = "select public.rebase_step_up(decode($1,'hex')) as done";
+  await assert.rejects(app.query(rebase, [key(client.actor)]), { code: "42501" });
+  for (const who of [client.actor, spare.actor]) {
+    assert.equal((await owner.query(rebase, [key(who)])).rows[0]?.done, true);
+    assert.equal((await owner.query(rebase, [key(who)])).rows[0]?.done, false);
+  }
+  const still = await four.port.challenge("third", "review");
+  assert.ok(!still.ok && still.error.kind === "locked");
+  assert.deepEqual(await spend(), { ok: false, error: { kind: "invalid_code", attemptsLeft: 4 } });
+  await assert.rejects(app.query("select snapshot from public.step_up_store"), { code: "42501" });
+});
+
+/** Queues the calls behind a held approval row in the given order, then lets them go. */
+async function raceOnApproval(
+  owner: Client,
+  projectId: string,
+  approvalId: string,
+  calls: readonly (() => Promise<unknown>)[],
+) {
+  await owner.query("begin");
+  await owner.query(`set local app.project_id='${projectId}'`);
+  await owner.query("select from public.approvals where approval_id=$1 for update", [approvalId]);
+  const running = [];
+  try {
+    for (const call of calls) {
+      running.push(call().then(ok, err<unknown>));
+      const waiting = "select count(*)::int as n from pg_locks where not granted";
+      const deadline = Date.now() + 3500;
+      while ((await owner.query(waiting)).rows[0]?.n !== running.length)
+        assert.ok(Date.now() < deadline, "a racing call did not reach the approval");
+    }
+  } finally {
+    await owner.query("commit");
+  }
+  return Promise.all(running);
+}
+
+// A row locked after the labels, or a second approval, could deadlock. A withdrawal must beat a simultaneous answer.
+test("approval storage locks in one order and lets one of two racing decisions win", async (t) => {
+  const { client, owner, context } = await desk(t, "race-owner");
+  const ctx = await context(p1);
+  const write = deskWrite(ctx, client);
+  const open = (approvalId: string) =>
+    write(async ({ area }) => {
+      await area.open({ scope: gateScope(approvalId), waiter: itemWait, bindingDigest });
+      return { result: true };
+    });
+  for (const id of ["order-one", "order-two", "race-close", "race-answer"]) await open(id);
+  const order = (error: unknown) => error instanceof StorageRefusal && error.final && error.code === "lock_order";
+  await assert.rejects(
+    write(async ({ area, labelCursor }) => {
+      await labelCursor();
+      return { result: await area.close("order-one", "revoked") };
+    }),
+    order,
+  );
+  await assert.rejects(
+    write(async ({ area }) => {
+      await area.close("order-two", "revoked");
+      return { result: await area.close("order-one", "revoked") };
+    }),
+    order,
+  );
+  assert.equal((await readApproval(ctx, "order-two"))?.state.tag, "pending");
+  await write(async ({ area, labelCursor }) => {
+    await area.close("order-one", "revoked");
+    return { result: await labelCursor() };
+  });
+
+  for (const [id, withdrawFirst] of [
+    ["race-close", true],
+    ["race-answer", false],
+  ] as const) {
+    const { issue, approve } = proofFor(gateScope(id));
+    await write(issue);
+    const close = () => write(async ({ area }) => ({ result: await area.close(id, "revoked") }));
+    const answer = () => write(approve);
+    const [first, second] = await raceOnApproval(owner, p1, id, withdrawFirst ? [close, answer] : [answer, close]);
+    assert.ok(first?.ok);
+    if (withdrawFirst) assert.ok(!second?.ok && second?.error instanceof StorageRefusal);
+    if (withdrawFirst && !second?.ok) assert.match(String(second?.error), /late_answer/);
+    const saved = await readApproval(ctx, id);
+    assert.ok(saved?.state.tag === "voided" && saved.state.cause === "revoked");
+    assert.equal(saved.approver === null, withdrawFirst);
+  }
+});
+
+// The suite supplies its own deterministic clocks while all credential state goes through PostgreSQL.
+let conformanceOwner = 0;
+let conformanceDb: ReturnType<typeof openRepositories> | undefined;
+after(() => conformanceDb?.close());
+postgresStepUpConformance(async () => {
+  const who = actor(`conformance-${++conformanceOwner}`);
+  const admin = await login("factory_migrator");
+  try {
+    await enrol(admin, who, [[instance, "owner"]]);
+  } finally {
+    await admin.end();
+  }
+  conformanceDb ??= openRepositories({ ...appConfig, max: 6, ready: { open: true } });
+  const scope = await conformanceDb.resolveScope(who, "_instance");
+  assert.ok(scope.ok);
+  return stepUpStore(scope.value).store;
+});
+
+type ProofPlan = Parameters<typeof effectMachines.applyStepEvent>[0];
+type ProofEvent = Parameters<typeof effectMachines.applyStepEvent>[2];
+interface ProofOperation {
+  operationId: string;
+  proposal: C.EffectProposal;
+  bindingDigest: C.Digest;
+  plan: ProofPlan;
+  steps: { facts: C.StepScopeFacts }[];
+  attempts: { request: C.StepDispatchRequest; check: C.FinalCheck }[];
+  approvalId?: string;
+}
+function proposed(projectId: C.ProjectId, scope: C.ApprovalScope): ProofOperation {
+  const itemId = itemWait.itemId;
+  assert.ok(validateItemId(itemId));
+  const proposal: C.EffectProposal = {
+    operationKey,
+    scope: { projectId, itemId },
+    commandId: command("publish"),
+    inputDigest: digest(projectId),
+    effectClass: "pr_comment",
+    onPartial: "complete_forward",
+    steps: scope.steps.map(({ stepId }) => ({
+      stepId,
+      dependsOn: [],
+      targetRef: destination.targetRef,
+      expectedTargetState: "none",
+      inputDigest: digest(stepId),
+      destination,
+      probeContract: "probe",
+      actionContract: "post",
+      completionContract: "complete",
+    })),
+  };
+  const result = effectMachines.planOperation(
+    { ...proposal, steps: proposal.steps.map((s) => ({ stepKey: s.stepId, dependsOn: s.dependsOn })) },
+    null,
+  );
+  assert.ok(result.ok);
+  const steps = scope.steps.map(({ stepScopeDigest, maximumInvocations, evidenceDigest, ...step }) => ({
+    facts: { ...step, artifactRevision: "revision", observedAt: now },
+  }));
+  return { operationId: "operation", proposal, bindingDigest, steps, plan: result.value, attempts: [] };
+}
+function moveProof(op: ProofOperation, stepId: string, event: ProofEvent) {
+  const next = effectMachines.applyStepEvent(op.plan, stepId, event);
+  assert.ok(next.ok);
+  op.plan = next.value.plan;
+}
+
+// Independent connections contend for one step, release on definite failure and retain uncertain calls.
+test("approval reservations serialize per step and settle only on definite results", async (t) => {
+  const { client, owner, context } = await desk(t, "broker-owner");
+  const ctx = await context(p1);
+  const foreign = await context(p2);
+  const write = deskWrite(ctx, client);
+  const scope = gateScope("dispatch");
+  const { approvalId } = scope;
+  const { issue, approve } = proofFor(scope);
+  // Accept only exact round trips of drafts the test broker has emitted.
+  const known: ProofOperation[] = [];
+  function decode(body: unknown) {
+    const saved = known.find((op) => isDeepStrictEqual(op, body));
+    assert.ok(saved);
+    return structuredClone(saved);
+  }
+  const start = (project: ProjectContext, op: ProofOperation) =>
+    effectTransaction(project, op.operationId, decode, async (tx) => {
+      await tx.claim(op.proposal);
+      tx.operation = op;
+      known.push(structuredClone(op));
+    });
+  const local = proposed(p1, scope);
+  await start(ctx, local);
+  await start(foreign, proposed(p2, scope));
+  assert.equal((await readEffect(foreign, "operation"))?.proposal.inputDigest, digest(p2));
+  const changed = proposed(p1, scope);
+  changed.proposal.inputDigest = digest("different");
+  changed.plan = { ...changed.plan, inputDigest: changed.proposal.inputDigest };
+  await assert.rejects(start(ctx, changed), /IDEMPOTENCY_CONFLICT/);
+  const newCommand = proposed(p1, scope);
+  newCommand.proposal.commandId = command("new-command");
+  await start(ctx, newCommand);
+  const conflict = proposed(p1, scope);
+  conflict.operationId = "other";
+  conflict.proposal.operationKey = "other";
+  conflict.plan = { ...conflict.plan, operationKey: "other" };
+  for (const step of conflict.steps) step.facts.operationKey = "other";
+  await assert.rejects(start(ctx, conflict), /IDEMPOTENCY_CONFLICT/);
+  assert.equal(await readEffect(ctx, "other"), null);
+  const refresh = proposed(p1, scope);
+  for (const step of refresh.steps) step.facts.headIncludesBase = true;
+  await start(ctx, refresh);
+  assert.deepEqual(
+    (await readEffect(ctx, "operation"))?.steps,
+    refresh.steps.map((s) => s.facts),
+  );
+  await write(async ({ area }) => {
+    await area.open({ scope, waiter: itemWait, bindingDigest });
+    return { result: true };
+  });
+  const at = await write(issue);
+  assert.ok(typeof at === "number");
+  function dispatchTime(n: number): n is import("@acharapakha/factory-contracts/kernel").Instant {
+    return Number.isSafeInteger(n);
+  }
+  assert.ok(dispatchTime(at));
+  type Draft = Parameters<typeof effectTransaction<ProofOperation, void>>[3];
+  type Locked = NonNullable<Awaited<ReturnType<Parameters<Draft>[0]["lockApproval"]>>>;
+  const change = (work: (op: ProofOperation, grant: Locked) => void, project = ctx) =>
+    effectTransaction(project, "operation", decode, async (tx) => {
+      const grant = await tx.lockApproval(approvalId);
+      assert.ok(tx.operation && grant);
+      work(tx.operation, grant);
+      known.push(structuredClone(tx.operation));
+    });
+  let attempt = 0;
+  const reserve = (stepId: string, substitute = false, project = ctx) =>
+    change((op, grant) => {
+      const step = scope.steps.find((s) => s.stepId === stepId);
+      assert.ok(step);
+      const match = approvalPolicy.matchStepScope(scope, { ...step, operationId: op.operationId }, grant.rows);
+      if (!match.ok) throw new Error(match.error);
+      const key = { approvalId, stepScopeDigest: substitute ? scope.scopeDigest : step.stepScopeDigest };
+      const dispatchAttemptId = `attempt-${++attempt}`;
+      const request = {
+        operationId: op.operationId,
+        operationKey,
+        stepId,
+        scope: op.proposal.scope,
+        dispatchAttemptId,
+        approval: key,
+      };
+      const check: C.FinalCheck = {
+        operationId: op.operationId,
+        operationKey,
+        stepId,
+        approvalId,
+        generationValid: true,
+        policyRevision: "revision",
+        targetPreconditionsMatch: true,
+        digestMatches: true,
+        audienceMatches: true,
+        conditionsSatisfied: true,
+        revocationClear: true,
+        approvalValid: true,
+        destination,
+        result: "allowed",
+        evidenceRef: dispatchAttemptId,
+      };
+      moveProof(op, stepId, { type: "final_check_allowed" });
+      moveProof(op, stepId, { type: "dispatch_started", at });
+      op.approvalId = approvalId;
+      op.attempts.push({ request, check });
+      grant.rows = grant.rows.filter((r) => r.stepScopeDigest !== key.stepScopeDigest);
+      grant.rows.push({ ...key, state: "reserved" });
+    }, project);
+  const settle = (stepId: string, used: boolean) =>
+    change((op, grant) => {
+      const entry = scope.steps.find((s) => s.stepId === stepId);
+      const row = grant.rows.find((r) => r.stepScopeDigest === entry?.stepScopeDigest);
+      assert.ok(row);
+      row.state = used ? "consumed" : "released";
+      moveProof(op, stepId, used ? { type: "call_succeeded" } : { type: "call_failed_definitely" });
+      if (used) {
+        const result = approvalPolicy.approval(grant.state, { type: "step_consumed", rows: grant.rows });
+        assert.ok(result.ok);
+        grant.state = result.value.state;
+      }
+    });
+  await assert.rejects(reserve("first"), /invocation_conflict/);
+  await write(approve);
+  await assert.rejects(reserve("first", true), /missing fresh reservation/);
+  const race = await Promise.allSettled([reserve("first"), reserve("first")]);
+  assert.equal(race.filter((r) => r.status === "fulfilled").length, 1);
+  assert.ok(race.some((r) => r.status === "rejected" && r.reason.message === "at_limit"));
+  await assert.rejects(
+    change((op) => {
+      op.bindingDigest = digest("stale");
+    }),
+    /operation_already_started/,
+  );
+  await settle("first", false);
+  await Promise.all([reserve("first"), reserve("second")]);
+  await assert.rejects(
+    change((_, grant) => {
+      grant.state = { tag: "consumed", scope };
+    }),
+    /approval_incomplete/,
+  );
+  await settle("first", true);
+  assert.equal((await readApproval(ctx, approvalId))?.state.tag, "approved");
+  await assert.rejects(reserve("first"), /at_limit/);
+  await assert.rejects(
+    change((_, grant) => {
+      for (const r of grant.rows) if (r.state === "consumed") r.state = "released";
+    }),
+    /invocation_conflict/,
+  );
+  await change((op) => moveProof(op, "second", { type: "call_ambiguous" }));
+  await assert.rejects(
+    change((_, grant) => {
+      for (const r of grant.rows) if (r.state === "reserved") r.state = "released";
+    }),
+    /invocation_conflict/,
+  );
+  await assert.rejects(reserve("second"), /at_limit/);
+  await change((op, grant) => {
+    moveProof(op, "second", { type: "reconcile_started" });
+    moveProof(op, "second", { type: "probe_present_matching" });
+    for (const r of grant.rows) r.state = "consumed";
+    const consumed = approvalPolicy.approval(grant.state, { type: "step_consumed", rows: grant.rows });
+    assert.ok(consumed.ok);
+    grant.state = consumed.value.state;
+  });
+  assert.equal((await readApproval(ctx, approvalId))?.state.tag, "consumed");
+  await assert.rejects(reserve("second"), /at_limit/);
+  // The broker can record definite failure and deny the next dispatch in the same commit.
+  const secondDesk = deskWrite(foreign, client);
+  await secondDesk(async ({ area }) => {
+    await area.open({ scope, waiter: itemWait, bindingDigest });
+    return { result: true };
+  });
+  await secondDesk(issue);
+  await secondDesk(approve);
+  await reserve("first", false, foreign);
+  await change((op, grant) => {
+    moveProof(op, "first", { type: "call_failed_definitely" });
+    moveProof(op, "first", { type: "authorization_denied" });
+    const [row] = grant.rows;
+    assert.ok(row);
+    row.state = "released";
+  }, foreign);
+  await change(
+    (_, grant) =>
+      assert.deepEqual(
+        grant.rows.map((r) => r.state),
+        ["released"],
+      ),
+    foreign,
+  );
+  assert.equal((await readEffect(foreign, { operationKey }))?.state, "refused");
+
+  // A withdrawal that comes first leaves nothing to reserve. One that comes second finds the use already taken.
+  for (const withdrawFirst of [true, false]) {
+    const project = crypto.randomUUID();
+    await owner.query("insert into public.projects values ($1,1,2,1)", [project]);
+    await owner.query("insert into public.project_grants values (decode($2,'hex'),$1,1,1,1)", [
+      project,
+      key(client.actor),
+    ]);
+    const racing = await context(project);
+    const desk = deskWrite(racing, client);
+    await start(racing, proposed(racing.projectId, scope));
+    await desk(async ({ area }) => {
+      await area.open({ scope, waiter: itemWait, bindingDigest });
+      return { result: true };
+    });
+    await desk(issue);
+    await desk(approve);
+    const close = () => desk(async ({ area }) => ({ result: await area.close(approvalId, "item_cancelled") }));
+    const take = () => reserve("first", false, racing);
+    const [first, second] = await raceOnApproval(
+      owner,
+      project,
+      approvalId,
+      withdrawFirst ? [close, take] : [take, close],
+    );
+    assert.ok(first?.ok);
+    if (withdrawFirst) assert.ok(!second?.ok && /invocation_conflict/.test(String(second?.error)));
+    else assert.ok(second?.ok);
+    await change((_, grant) => {
+      assert.equal(grant.state.tag, "voided");
+      assert.deepEqual(
+        grant.rows.map((row) => row.state),
+        withdrawFirst ? [] : ["reserved"],
+      );
+    }, racing);
+  }
+  assert.equal(await readEffect(ctx, { operationKey: "missing" }), null);
+  const app = await login("factory_app");
+  t.after(() => app.end());
+  await assert.rejects(app.query("update public.step_invocations set state='released'"), { code: "42501" });
+});
+
+// A resolver may read only on the operation's own transaction. The gate must not mix two commits in one assessment.
+test("reads inside an effect transaction and in one snapshot see one state", async (t) => {
+  const { client, context } = await desk(t, "read-owner");
+  const ctx = await context(p1);
+  const write = deskWrite(ctx, client);
+  const refuse = () => assert.fail("no operation is stored");
+  const inside = <T>(work: (read: Reads) => Promise<T>) =>
+    effectTransaction(ctx, "read-only", refuse, (d) => work(d.read));
+  const [known] = await readLedger(ctx, 0, 1);
+  assert.deepEqual(
+    await inside(async (read) => [
+      await read.item("missing"),
+      await read.stageOutputs("missing"),
+      await read.settingsLayer({ layer: "project", subjectId: p1 }),
+      (await read.ledger(0, 1))[0],
+    ]),
+    [null, [], (await readSettingsLayer(ctx, { layer: "project", subjectId: p1 })) ?? null, known],
+  );
+  await assert.rejects(
+    inside(() => readLedger(ctx, 0, 1)),
+    code("rejected"),
+  );
+
+  const scope = gateScope("snapshot");
+  await write(async ({ area }) => {
+    await area.open({ scope, waiter: itemWait, bindingDigest });
+    return { result: true };
+  });
+  const close = outside.bind(null, () =>
+    write(async ({ area }) => ({ result: await area.close("snapshot", "revoked") })),
+  );
+  const seen = await readTogether(ctx, async (read) => {
+    const before = await read.approval("snapshot");
+    await close();
+    return [before?.state.tag, (await read.approval("snapshot"))?.state.tag];
+  });
+  assert.deepEqual(seen, ["pending", "pending"]);
+  assert.equal((await readApproval(ctx, "snapshot"))?.state.tag, "voided");
+
+  // Losing the connection is an outage. A caller that took it for a lasting refusal would give up the operation.
+  const root = await login("factory");
+  t.after(() => root.end());
+  const lost = inside(async (read) => {
+    await outside(() =>
+      root.query(
+        "select pg_terminate_backend(pid) from pg_stat_activity where usename='factory_app' and state='idle in transaction'",
+      ),
+    );
+    return read.item("missing");
+  });
+  await assert.rejects(lost, (e) => e instanceof StorageError && e.code === "unavailable" && !e.final);
+});
+
 // A locked row, slow receiver or lost wake must leave other work claimable only in its own project.
 test("relay skips locks, polls missed wakes and fences expired claims", { timeout: 30000 }, async (t) => {
   const { relayOnce } = await import("../src/index.ts");
@@ -3420,7 +4227,7 @@ test("a sealed checkpoint survives attempt replacement without a second launch",
   assert.deepEqual(await session.reserveTurn(ctx, take, runRules, journal), turn);
   assert.equal((await session.readBinding(ctx, { logicalTurn: turn, fence: second }))?.batch.variant, "objective_only");
   await assert.rejects(
-    session.stageMessage(ctx, { logicalTurn: turn, fence: second }, proposed("late"), channelRules),
+    session.stageMessage(ctx, { logicalTurn: turn, fence: second }, proposedMessage("late"), channelRules),
     /attempt_superseded/,
   );
   // The attempt that adopted the seal can end too. The next one takes the same result, and only that one.
@@ -3505,7 +4312,7 @@ function publicationTo(
 async function raiseLabel(owner: Client, kind: string, id: string) {
   await owner.query("select public.raise_labels($1)", [JSON.stringify({ kind, id, labels: marked, source: "source" })]);
 }
-const proposed = (proposalRef: string) => ({
+const proposedMessage = (proposalRef: string) => ({
   tool: "pipeline_send",
   inputDigest: digest(proposalRef),
   admissionRef: "admitted",
@@ -3679,7 +4486,7 @@ test("a concurrent fence bump admits no partial or late checkpoint", async (t) =
     const { batch, command } = turnInput(await reserve("initial"), base.fence);
     const input = commandForBatch(command);
     await session.bindBatch(ctx, input, batch, channelRules, digest("objective"));
-    const staged = await session.stageMessage(ctx, input, proposed(order), channelRules);
+    const staged = await session.stageMessage(ctx, input, proposedMessage(order), channelRules);
     command.stagedRequestIds = [staged.requestIdentity];
     const { assignmentId } = base;
     const reader = (await setupRun(t, `${order}-reader`)).base;
@@ -3713,7 +4520,7 @@ test("a concurrent fence bump admits no partial or late checkpoint", async (t) =
     }
     // The stored answer grants nothing to the replaced attempt.
     await assert.rejects(commit(), /attempt_superseded/);
-    await assert.rejects(session.stageMessage(ctx, input, proposed(order), channelRules), /attempt_superseded/);
+    await assert.rejects(session.stageMessage(ctx, input, proposedMessage(order), channelRules), /attempt_superseded/);
     await assert.rejects(session.bindBatch(ctx, input, batch, channelRules, digest("objective")), /attempt_superseded/);
   }
 });
@@ -3738,7 +4545,7 @@ test("a repeated turn write after a lost commit reply finds the first one", asyn
   const { batch, command } = turnInput(turn, base.fence);
   const input = commandForBatch(command);
   await twice(() => session.bindBatch(ctx, input, batch, channelRules, digest("objective")));
-  const staged = await twice(() => session.stageMessage(ctx, input, proposed("lost-text"), channelRules));
+  const staged = await twice(() => session.stageMessage(ctx, input, proposedMessage("lost-text"), channelRules));
   assert.equal(staged.requestIdentity.publicationSlot, 1);
   const saved = await twice(() => session.commitTurn(ctx, command, completion(command), channelRules));
   assert.equal(saved.checkpointId, command.checkpointId);
@@ -3755,7 +4562,7 @@ test("an abandoned turn gives its mail back to the next one and ends its staged 
   const outgoing = turnInput(await sender.reserve("send"), sender.base.fence);
   const from = commandForBatch(outgoing.command);
   await session.bindBatch(sender.ctx, from, outgoing.batch, channelRules, digest("objective"));
-  const mail = await session.stageMessage(sender.ctx, from, proposed("letter"), channelRules);
+  const mail = await session.stageMessage(sender.ctx, from, proposedMessage("letter"), channelRules);
   outgoing.command.stagedRequestIds = [mail.requestIdentity];
   const to = { assignmentId: base.assignmentId, runId: base.fence.runId };
   const publication = publicationTo(sender.base.fence.runId, to, [mail]);
@@ -3780,7 +4587,7 @@ test("an abandoned turn gives its mail back to the next one and ends its staged 
   };
   const one = await bindLetter("one", base.fence);
   assert.deepEqual(one.found.abandonedStagedRequests, []);
-  const reply = await session.stageMessage(ctx, one.input, proposed("reply"), channelRules);
+  const reply = await session.stageMessage(ctx, one.input, proposedMessage("reply"), channelRules);
   const shown = await session.readMailbox(ctx, one.input);
   assert.deepEqual(shown.pending, []);
   assert.deepEqual(shown.staged, [reply]);

@@ -55,7 +55,8 @@ export function openStore(options: Options) {
       }
     },
 
-    async withProjectTx<T>(context: ProjectContext, fn: (tx: ProjectTx) => Promise<T>): Promise<T> {
+    /** With `snapshot` every read sees the same commit, and nothing can be written. */
+    async withProjectTx<T>(context: ProjectContext, fn: (tx: ProjectTx) => Promise<T>, snapshot = false): Promise<T> {
       const authority = issued.get(context);
       if (!authority) throw new TransactionError("not_found");
       return transact(
@@ -64,9 +65,10 @@ export function openStore(options: Options) {
           const current = await authorize(run, authority);
           // A grant that was revoked and issued again needs a new context.
           if (current.version !== authority.version) throw new TransactionError("not_found");
-          return current;
+          return snapshot ? { ...current, readOnly: true } : current;
         },
         (tx) => fn(tx),
+        snapshot ? "repeatable read" : "read committed",
       );
     },
   };

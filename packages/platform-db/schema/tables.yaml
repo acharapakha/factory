@@ -83,6 +83,16 @@ tables:
   edge_counter_projection: { owner: pipeline, scope: tenant }
   stage_outputs: { owner: pipeline, scope: tenant }
   citations: { owner: human-desk, scope: tenant }
+  # Approvals and effects
+  approvals: { owner: human-desk, scope: tenant }
+  step_up_challenges: { owner: human-desk, scope: tenant }
+  release_receipts: { owner: human-desk, scope: tenant }
+  step_up_store: { owner: platform, scope: installation }
+  operations: { owner: platform, scope: tenant }
+  effect_commands: { owner: platform, scope: tenant }
+  steps: { owner: platform, scope: tenant }
+  step_invocations: { owner: platform, scope: tenant }
+  ship_records: { owner: ship, scope: tenant }
 
   # Session storage and channel custody
   attempts: { owner: session, scope: tenant }
