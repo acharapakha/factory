@@ -8,9 +8,11 @@ name: ci
 #   audit (lockfile only, runs at once)
 #   prepare ── isolation (required PostgreSQL and NATS proofs)
 #   prepare ── local-stack (stack, migration or workflow changes)
+#   prepare ── trace-storage (same changes as local-stack: expiry, purge and overload of the local traces)
 #   prepare ── images (only when images/, the proxy, the Docker connector, the workspace tools, their ports, their toolchain inputs or this file changed):
-#              build the sandbox images, start each with its container profile and check it from inside,
-#              then run the container runtime conformance suite on this runner's Docker Engine
+#              build the sandbox images, start each with its container profile and check it from inside
+#   prepare ── container-runtime (only when images/, the Docker connector, its port, their toolchain inputs or this file changed):
+#              run the port's conformance suite and the sandbox protections on this runner's Docker Engine and AppArmor
 #   on main only: ci-ok ── release / <each publishable package> (publishes the tarball this
 #   run built and smoke-tested, when its version is not on npm yet)
 #                                          all of them ── ci-ok (the one required check)
@@ -40,6 +42,7 @@ jobs:
       releases: ${{ steps.discover.outputs.releases }}
       local-stack: ${{ steps.changes.outputs.local-stack }}
       images: ${{ steps.changes.outputs.images }}
+      container-runtime: ${{ steps.changes.outputs.container-runtime }}
       isolation: ${{ steps.isolation.outputs.required }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -79,6 +82,12 @@ jobs:
             echo "images=true" >> "$GITHUB_OUTPUT"
           else
             echo "images=false" >> "$GITHUB_OUTPUT"
+          fi
+          # container-runtime: the connector, its port and the images it starts, plus what its setup reads.
+          if grep -qE '^(images/|packages/connectors/(container-docker/|package\.json$)|packages/ports/(src/container-runtime/|package\.json$)|tsconfig\.base\.json$|package\.json$|pnpm-lock\.yaml$|\.nvmrc$|\.github/actions/setup/|\.github/workflows/ci\.yml$)' "$RUNNER_TEMP/changed"; then
+            echo "container-runtime=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "container-runtime=false" >> "$GITHUB_OUTPUT"
           fi
 
   audit:
@@ -182,12 +191,25 @@ jobs:
       - run: shellcheck --severity=info deploy/local/stack.sh deploy/local/check.sh deploy/local/nats/*.sh deploy/local/postgres/*.sh deploy/local/temporal/*.sh deploy/local/jaeger/*.sh deploy/local/test/*.sh
       - run: node --test deploy/local/test/factory.test.ts deploy/local/test/stack.test.ts deploy/local/test/bootstrap.test.ts deploy/local/test/compose-rendered.test.ts deploy/local/test/trace-gate.test.mjs
         timeout-minutes: 1
-      - run: node deploy/local/test/jaeger.test.mjs
-        timeout-minutes: 7
       # Run stack:up and stack:check once, then test recovery with those accounts.
       - run: deploy/local/test/nats.test.sh --stack
       # A volume from before the Postgres roles, with workflow data, upgrades in place.
       - run: deploy/local/test/upgrade.test.sh
+
+  trace-storage:
+    # Mostly waits for traces to expire, so it runs beside local-stack. It needs no packages.
+    needs: prepare
+    if: needs.prepare.outputs.local-stack == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          mode: none
+      - run: node deploy/local/test/jaeger.test.mjs
 
   images:
     # Sandbox images (container profile requirements): build all four locally on the runner (nothing is pushed),
@@ -218,10 +240,29 @@ jobs:
       - run: node --test images/test/sandbox.test.ts
       - run: node --test images/test/workspace-tools.test.ts
       - run: node --test images/test/proxy.test.ts
-      - run: pnpm --filter @acharapakha/factory-connectors run conformance
       - name: image sizes
         if: always()
         run: docker images --format '{{.Repository}}:{{.Tag}} {{.Size}}' | grep '^sandbox-' | tee -a "$GITHUB_STEP_SUMMARY"
+
+  container-runtime:
+    # The only place where the connector meets AppArmor and Linux file permissions (docs/adr/container-runtime.v1.md).
+    # No login and no provider CLI is used: every credential in these suites is made up.
+    needs: prepare
+    if: needs.prepare.outputs.container-runtime == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          mode: restore
+      - run: images/build.sh
+      - name: load sandbox-agy's AppArmor profile (profile.json exceptions)
+        run: sudo apparmor_parser -r -W images/sandbox-agy/apparmor
+      - run: pnpm --filter @acharapakha/factory-connectors run conformance
+      - run: pnpm --filter @acharapakha/factory-connectors run sandbox
 
   package:
     needs: prepare
@@ -239,7 +280,7 @@ jobs:
     # The single status to require on main. Skipped stages (no packages, or none
     # affected on a PR) pass; any failure or cancellation fails.
     if: always()
-    needs: [prepare, audit, lint, boundaries, isolation, local-stack, images, package]
+    needs: [prepare, audit, lint, boundaries, isolation, local-stack, trace-storage, images, container-runtime, package]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
