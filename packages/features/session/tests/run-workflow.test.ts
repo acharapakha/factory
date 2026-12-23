@@ -651,9 +651,10 @@ test("a run stopped during a limit resumes in a new session with a new turn", as
 });
 
 // Why: a stop removes the sandbox with its files. An agent that went on in the old session would count on them.
-for (const host of ["host", "other"] as const)
-  test(`a resume begins a new session on ${host}`, async () => {
+for (const host of ["host", "other"])
+  test(`a run stopped during a turn resumes in a new session on ${host}`, async () => {
     const f = fixture();
+    keepWorking(f);
     const assemblies: { sessionId: string; resumeFromDigest?: string }[] = [];
     const assembly = f.fakes["session.recordAssembly.v1"];
     const grant = f.fakes["scheduling.admit.v1"];
@@ -667,15 +668,14 @@ for (const host of ["host", "other"] as const)
       const answer = await grant(i);
       return stopped && answer.variant === "granted" ? { ...answer, hostId: host } : answer;
     };
-    limitTurn(f);
     f.hooks.transition = async (i) => {
-      if (i.toState === "suspended") await command(f, "stop");
+      if (i.toState === "in_turn") await command(f, stopped ? "cancel" : "stop");
       if (i.toState === "stopped") {
         stopped = true;
         await command(f, "resume");
       }
     };
-    assert.equal((await lab.run(f, undefined, host === "host" ? undefined : host)).result.variant, "completed");
+    assert.equal((await lab.run(f, undefined, host === "host" ? undefined : host)).result.variant, "cancelled");
     assert.equal(assemblies.length, 2);
     assert.notEqual(assemblies[1]?.sessionId, assemblies[0]?.sessionId);
     assert.equal(assemblies[1]?.resumeFromDigest, undefined);
