@@ -30,18 +30,24 @@ function pullRequestOf(op: BrokerOperation): StoredPullRequest {
   const receiptOf = (stepId: string | undefined) =>
     attempts.findLast(({ request, receipt }) => request.stepId === stepId && receipt)?.receipt;
   const opened = receiptOf(step?.facts.stepId);
-  const number = op.verifiedPrNumber ?? (opened && "prNumber" in opened ? opened.prNumber : undefined) ?? source.openPr;
+  /** What the last probe that found the step's own effect saw. */
+  const seenOf = (key: string | undefined) =>
+    observations.findLast(
+      ({ stepId, result }) => stepId === key && "variant" in result && result.variant === "present_matching",
+    )?.observation?.evidence;
+  const number =
+    op.verifiedPrNumber ??
+    (opened && "prNumber" in opened ? opened.prNumber : undefined) ??
+    seenOf(step?.facts.stepId)?.prNumber ??
+    source.openPr;
   if (!step || number === null) {
     const receipt = plan.steps.find(({ stepKey }) => stepKey === step?.facts.stepId)?.receipt;
     // A call under way has no answer yet, so it may have opened one.
     return { variant: receipt?.applied === "not_applied" && receipt.tag !== "dispatching" ? "none" : "unknown" };
   }
   const merged = receiptOf(merge?.facts.stepId);
-  const seen = observations.findLast(
-    ({ stepId, result }) =>
-      stepId === merge?.facts.stepId && "variant" in result && result.variant === "present_matching",
-  )?.observation?.evidence.mergeCommitSha;
-  const mergeRevision = merged && "mergeCommitSha" in merged ? merged.mergeCommitSha : seen;
+  const mergeRevision =
+    merged && "mergeCommitSha" in merged ? merged.mergeCommitSha : seenOf(merge?.facts.stepId)?.mergeCommitSha;
   const { owner, name } = source.repo;
   return {
     variant: "known",

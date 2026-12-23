@@ -130,7 +130,13 @@ export function terminalFixture(scenario: string) {
         // Its start is refused right after the first read. It never had a transition, so the revision stays.
         if (scenario === "refused-meanwhile")
           return { ...value, revision: "0", status: reads === 1 ? "received" : "failed" };
-        const end = { ended: "failed", "new-reason": "failed", cancelled: "cancelled", closed: "closed" }[scenario];
+        const end = {
+          ended: "failed",
+          "new-reason": "failed",
+          cancelled: "cancelled",
+          closed: "closed",
+          "no-merge": "closed",
+        }[scenario];
         if (end) return { ...value, status: end };
         return ["unknown", "quiet", "quiet-before-progress"].includes(scenario)
           ? { ...value, stage: undefined, tasks: { variant: "unknown" }, spend: { variant: "unknown" } }
@@ -144,7 +150,10 @@ export function terminalFixture(scenario: string) {
         itemId: "item-1",
         ...((scenario === "ended" || (scenario.endsWith("-meanwhile") && reads > 1)) && { endReason: "ci_failed" }),
         ...(scenario === "cancelled" && { endReason: "owner_cancelled" }),
-        ...(["ci-wait", "host-wait", "before-progress"].includes(scenario) && {
+        ...(["ci-wait", "host-wait", "before-progress", "step-under-way"].includes(scenario) && {
+          ciWaitUntil: "2099-01-02T05:04:05.000Z",
+        }),
+        ...((scenario === "just-merged" || scenario.startsWith("wait-over")) && {
           ciWaitUntil: "2026-01-02T05:04:05.000Z",
         }),
         ...(scenario === "new-reason" && { endReason: "from_a_newer_server" }),
@@ -162,6 +171,8 @@ export function terminalFixture(scenario: string) {
           "slot-wait": { pullRequest: { variant: "none" }, waitsFor: { kind: "run_slot" } },
           "no-address": { pullRequest: pull },
           closed: { pullRequest: { ...pull, url, mergeRevision } },
+          "step-under-way": { pullRequest: { ...pull, url } },
+          "just-merged": { pullRequest: { ...pull, url, mergeRevision } },
           ended: { pullRequest: { ...pull, url } },
         };
         return { projectId: "proj-1", itemId: "item-1", pullRequest: { variant: "none" }, ...known[scenario] };

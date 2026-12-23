@@ -901,13 +901,25 @@ test("status links the pull request and names what the item waits for and the me
   assert.match(before, link);
   // The item itself doesn't say yet that it waits.
   assert.doesNotMatch(before, /code host/);
-  await admin.query("update public.items_projection set ci_wait_until=now() where project_id=$1 and item_id=$2", [
-    p1,
-    asked.itemId,
-  ]);
+  await admin.query(
+    "update public.items_projection set ci_wait_until=now()+'1 hour'::interval where project_id=$1 and item_id=$2",
+    [p1, asked.itemId],
+  );
   assert.match(await status(), /^Waiting for the code host, which can't be read at the moment\./m);
   await record({ attempts: [attempt({ answer: { receiptState: "proposed", recoveryRef: "ci_never_started" } })] });
   assert.match(await status(), /^Waiting for the checks on the pull request until .* No check has appeared/m);
+
+  // The step went out, so the deadline of the wait before it is no longer anybody's.
+  const sent = { steps: [{ stepKey: "merge", receipt: { tag: "observed", applied: "unknown" } }] };
+  const probe = {
+    stepId: "merge",
+    ref: "probe",
+    result: { code: "timeout", retryable: true, observationRef: "probe" },
+  };
+  const { plan } = asked.operation;
+  await record({ attempts: [attempt({})], plan: { ...plan, ...sent }, observations: [probe] });
+  assert.doesNotMatch(await status(), /asks again until/);
+  await record({ plan, observations: [] });
 
   await record({ attempts: [attempt({ receipt: { mergeCommitSha: "4".repeat(40) } })] });
   await admin.query(
@@ -918,6 +930,27 @@ test("status links the pull request and names what the item waits for and the me
   assert.match(merged, link);
   assert.match(merged, /^Merge commit: 4{40}$/m);
   assert.doesNotMatch(merged, /^Waiting/m);
+});
+
+// Why: a worker that is off records nothing more, so a wait that is over would be shown for ever.
+test("a wait whose time is over is no wait any more", async (t) => {
+  const { admin, as, ask } = await open(t);
+  const { itemId, operation } = await ask("over");
+  const attempts = [{ request: { stepId: "merge" }, answer: { receiptState: "proposed" } }];
+  await admin.query("update public.operations set body=body||$3::jsonb where project_id=$1 and operation_id=$2", [
+    p1,
+    operation.operationId,
+    JSON.stringify({ attempts }),
+  ]);
+  const waits = async (left: string) => {
+    await admin.query(
+      "update public.items_projection set ci_wait_until=now()+$3::interval where project_id=$1 and item_id=$2",
+      [p1, itemId, left],
+    );
+    return (await as("owner").getWorkProgress(itemId)).waitsFor;
+  };
+  assert.deepEqual(await waits("1 hour"), { kind: "checks" });
+  assert.equal(await waits("-1 minute"), undefined);
 });
 
 // Why: a receipt says what a person decided, so only that person's login may read it.

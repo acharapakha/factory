@@ -100,13 +100,13 @@ function waitLines(
   progress: Partial<Progress>,
   approvals: readonly string[] | null,
 ): string[] {
-  const { waitsFor } = progress;
+  const { waitsFor, pullRequest } = progress;
   const until = ciWaitUntil === undefined ? "" : ` until ${minute(ciWaitUntil)}`;
   const outcome =
-    "The change is merged when they are green. If they fail or take longer, nothing is merged and the item ends.";
+    "The change is merged only when they are green. If they fail or take longer, nothing is merged and the item ends.";
   switch (waitsFor?.kind) {
     case "run_slot":
-      return ["Waiting for a free run slot. The agent starts when another run ends."];
+      return ["Waiting for a free run slot."];
     case "checks":
       return [
         `Waiting for the checks on the pull request${until}. ${outcome}${waitsFor.reason === undefined ? "" : ` ${missingCheck(waitsFor.reason)}`}`,
@@ -118,14 +118,20 @@ function waitLines(
     default:
       return [`Waiting for: ${waitsFor?.kind}`];
   }
-  if (until) return [`Shipping: waiting for the checks or for the code host${until}. ${outcome}`];
+  if (pullRequest?.variant === "known" && pullRequest.mergeRevision !== undefined) return [];
+  if (ciWaitUntil !== undefined && Date.parse(ciWaitUntil) <= Date.now())
+    return [
+      `The time to wait for the checks or for the code host was over at ${minute(ciWaitUntil)}. Nothing newer is recorded.`,
+    ];
+  // Only a server from before this read can't say which of the two it is, or that the wait is over.
+  if (until && !pullRequest) return [`Shipping: waiting for the checks or for the code host${until}. ${outcome}`];
   // A task that runs or waits for an answer says so itself, below.
   const working =
     tasks.variant === "known" && tasks.items.some(({ state }) => state === "running" || state.startsWith("waiting_"));
   const quiet = ["received", "triaging", "ready", "running"].includes(status) && !working && approvals?.length === 0;
   // A server from before this read can't be asked, so nothing is said about what it lacks.
-  return quiet && progress.pullRequest
-    ? ["Waiting for: Unknown. The factory has recorded no wait. It may be at work."]
+  return quiet && pullRequest
+    ? ["Waiting for: Unknown. The records name nothing that it waits for now. It may be at work."]
     : [];
 }
 
@@ -150,7 +156,8 @@ function workText(
     case "closed":
       return [
         `Item ${itemId}: delivered`,
-        "The change is merged. The work on this ticket is done.",
+        // Only a recorded merge proves one.
+        `${progress.pullRequest?.variant === "known" && progress.pullRequest.mergeRevision !== undefined ? "The change is merged. " : ""}The work on this ticket is done.`,
         ...pullRequestLines(progress, true),
         spent,
       ].join("\n");

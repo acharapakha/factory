@@ -48,17 +48,32 @@ test("a pull request whose opening was not answered is unknown until a probe has
   await f.dispatch(f.request("pr"));
   assert.deepEqual(underWay, { variant: "unknown" });
   assert.deepEqual(seen(f).pullRequest, { variant: "unknown" });
-  const proof = await f.probe("pr", "reconciling");
-  await f.api["effect.reconcile.v1"]({
-    operationId: f.store.op.operationId,
-    stepId: "pr",
-    scope: f.proposal.scope,
-    variant: "probe",
-    probeEvidenceRef: "evidenceRef" in proof ? proof.evidenceRef : "",
-    reconcileAttempt: 1,
-  });
+  // The probe names it. That the workflow settles the step with this proof comes later, or never.
+  await f.probe("pr", "reconciling");
+  assert.equal(f.store.op.verifiedPrNumber, undefined);
   assert.deepEqual(seen(f).pullRequest, opened);
-  for (const body of [null, {}, { ...f.store.op, attempts: undefined }])
+});
+
+// Why: one damaged record must not take the whole status away, and nothing may be claimed from it.
+test("a record that can't be read is unknown", async () => {
+  const f = fixture();
+  await f.ready();
+  await f.send("push");
+  await f.send("pr");
+  const { op } = f.store;
+  const { steps: _, ...plan } = op.plan;
+  for (const body of [
+    null,
+    {},
+    { ...op, attempts: undefined },
+    { ...op, attempts: [{}] },
+    { ...op, attempts: [{ request: { stepId: "pr" }, receipt: { prNumber: "7" } }] },
+    { ...op, observations: [{ stepId: "pr", result: null }] },
+    { ...op, plan },
+    { ...op, plan: { ...plan, steps: [{ stepKey: "pr" }] } },
+    { ...op, source: { ...op.source, repo: undefined } },
+    { ...op, verifiedPrNumber: "7" },
+  ])
     assert.deepEqual(readChange(body), { pullRequest: { variant: "unknown" } });
 });
 
