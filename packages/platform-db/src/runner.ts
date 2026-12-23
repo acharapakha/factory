@@ -52,13 +52,18 @@ export function createPool(login: Login & { readonly max: number }, role: Role) 
 }
 
 /** One setup at a time. The lock ends with its connection, so a crashed setup never leaves it behind. */
-export async function claimSetup(login: Login): Promise<(() => Promise<void>) | undefined> {
+export async function claimSetup(login: Login) {
   const client = createClient(login, "factory_migrator", login.password);
   client.on("error", () => {});
   try {
     await client.connect();
     const { rows } = await client.query("select pg_try_advisory_lock(761478834) as held");
-    if (rows[0]?.held === true) return () => client.end();
+    if (rows[0]?.held === true)
+      return {
+        /** Rejects when the connection is gone, because the lock went with it. */
+        check: async () => void (await client.query("select 1")),
+        release: () => client.end(),
+      };
   } catch {
     await client.end().catch(() => {});
     throw new Error("Setup lock unavailable");

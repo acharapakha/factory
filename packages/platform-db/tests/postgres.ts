@@ -3729,6 +3729,10 @@ test("a project is set up by the operator alone and opens for its services only 
   await assert.rejects(activate(), refused("incomplete"));
   await assert.rejects(directory.claim({ ...claim(a), owner: actor("intruder") }), refused("not_owner"));
   await assert.rejects(directory.claim({ ...claim(a), owner: worker }), refused("invalid"));
+  // The project's own owner counts too, when the grant on the installation is gone.
+  await raw.query("delete from public.project_grants where grant_kind=1 and target_project_id=$1", [instance]);
+  await assert.rejects(directory.claim({ ...claim(a), owner: actor("intruder") }), refused("not_owner"));
+  await directory.claim(claim(a));
   await assert.rejects(directory.claim({ ...claim(a), services: [owner] }), refused("invalid"));
 
   // The services' own login may read a setup and change nothing about who opens what.
@@ -3759,6 +3763,9 @@ test("a project is set up by the operator alone and opens for its services only 
   }
 
   await raw.query("update public.projects set lifecycle=2 where id=$1", [a]);
+  // A claim alone opens nothing: a service gets its grant from a setup that finishes.
+  assert.equal((await db.resolveScope(worker, a)).ok, false);
+  await enrol(raw, worker, [[a, "member"]]);
   assert.ok((await db.resolveScope(worker, a)).ok);
   assert.equal((await db.resolveScope(worker, instance)).ok, false);
   await assert.rejects(directory.claim(claim(a, "changed")), refused("file_changed"));

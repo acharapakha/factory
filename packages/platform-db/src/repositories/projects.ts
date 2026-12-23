@@ -10,7 +10,7 @@ import type { ProjectContext } from "../bindings.ts";
 import { grantKind, instanceProject, lifecycle } from "../directory.ts";
 import { claimSetup } from "../runner.ts";
 import * as sql from "../statements/projects.ts";
-import { active } from "../statements/releases.ts";
+import { active, hasOpenItem } from "../statements/releases.ts";
 import { connect, type Options, principalKey, type Tx } from "../transaction.ts";
 import { rejectNul, repository } from "./activity.ts";
 
@@ -25,8 +25,13 @@ export async function readActiveRelease(ctx: ProjectContext) {
   return repository(ctx).run(async (tx) => (await tx.query(active))[0]);
 }
 
+export async function hasOpenItems(ctx: ProjectContext): Promise<boolean> {
+  return repository(ctx).run(async (tx) => (await tx.query(hasOpenItem)).length > 0);
+}
+
 /**
  * - `busy`: another setup is running.
+ * - `lock_lost`: the connection that kept other setups out is gone, so this one stops.
  * - `not_owner`: the installation or the project belongs to another login.
  * - `identity_closed`: access of the owner or a service was closed. Setup never opens it again.
  * - `file_changed`: the project is active and was set up from another file.
@@ -34,7 +39,15 @@ export async function readActiveRelease(ctx: ProjectContext) {
  * - `incomplete`: a stored result is missing, so the project can't become active.
  */
 export class ProvisionError extends Error {
-  readonly code: "busy" | "invalid" | "not_owner" | "identity_closed" | "file_changed" | "not_available" | "incomplete";
+  readonly code:
+    | "busy"
+    | "lock_lost"
+    | "invalid"
+    | "not_owner"
+    | "identity_closed"
+    | "file_changed"
+    | "not_available"
+    | "incomplete";
   constructor(code: ProvisionError["code"]) {
     super(`Project setup ${code}`);
     this.name = "ProvisionError";
@@ -116,18 +129,28 @@ export function openDirectory(options: Options) {
   return {
     close,
 
-    /** Runs a whole setup while no other one runs. Two at once would fail each other's steps. */
-    async exclusively<T>(work: () => Promise<T>): Promise<T> {
-      const release = await claimSetup(options);
-      if (!release) throw new ProvisionError("busy");
+    /**
+     * Runs a whole setup while no other one runs. Two at once would fail each other's steps. The work calls `held`
+     * before each step, and it rejects once the lock is lost.
+     */
+    async exclusively<T>(work: (held: () => Promise<void>) => Promise<T>): Promise<T> {
+      const lock = await claimSetup(options);
+      if (!lock) throw new ProvisionError("busy");
+      const held = () =>
+        lock.check().catch(() => {
+          throw new ProvisionError("lock_lost");
+        });
       try {
-        return await work();
+        return await work(held);
       } finally {
-        await release();
+        await lock.release();
       }
     },
 
-    /** Makes the project with its identities, or finds it. A repeated claim changes nothing. */
+    /**
+     * Makes the project with its owner, or finds it. A repeated claim changes nothing. The services get their access
+     * only from a setup that finishes, but one that was closed is refused here.
+     */
     async claim(input: ProjectClaim): Promise<ProjectPosition> {
       const claim = structuredClone(input);
       const { projectId, setup, digest } = claim;
@@ -135,7 +158,7 @@ export function openDirectory(options: Options) {
       if (!sql.validSetup(setup) || !validateDigest(digest)) throw new ProvisionError("invalid");
       rejectNul(setup);
       return write(projectId, async (run) => {
-        if ((await run(sql.foreignOwner, ownerKey))[0]) throw new ProvisionError("not_owner");
+        if ((await run(sql.foreignOwner, ownerKey, projectId))[0]) throw new ProvisionError("not_owner");
         const [row] = await run(sql.projectRow, projectId);
         const [stored] = await run(sql.storedSetup);
         if (row) {
@@ -145,11 +168,9 @@ export function openDirectory(options: Options) {
         } else await run(sql.insertProject, projectId);
         await run(sql.addPrincipal, ownerKey);
         for (const project of [instanceProject, projectId]) await run(sql.addGrant, ownerKey, project, grantKind.owner);
-        for (const member of members) {
-          await run(sql.addPrincipal, member);
-          await run(sql.addGrant, member, projectId, grantKind.member);
-        }
-        await verify(run, projectId, ownerKey, members);
+        await verify(run, projectId, ownerKey, []);
+        for (const member of members)
+          if ((await run(sql.closedMember, member, projectId))[0]) throw new ProvisionError("identity_closed");
         if (stored?.digest !== digest) await run(sql.saveSetup, projectId, JSON.stringify(setup), digest.slice(7));
         const step = stored?.failedStep;
         return { projectId, tag: row?.tag ?? "provisioning", ...(step === undefined ? {} : { step }) };
@@ -157,8 +178,9 @@ export function openDirectory(options: Options) {
     },
 
     /**
-     * Moves the project along its lifecycle. `next` is the settings domain's rule for the stored state. A project
-     * becomes active only while every identity is open and its settings and release are stored.
+     * Moves the project along its lifecycle. `next` is the settings domain's rule for the stored state. A setup
+     * finishes with its settings: only then the services get their access, and only while every identity is open and
+     * a release is active.
      */
     async move(
       input: ProjectIdentities,
@@ -182,9 +204,17 @@ export function openDirectory(options: Options) {
         const from: ProjectPosition = { projectId, tag: row.tag, ...(step === undefined ? {} : { step }) };
         const to = next(from);
         if (to.projectId !== projectId || !Object.hasOwn(lifecycle, to.tag)) throw new ProvisionError("invalid");
+        if (to.tag === "active" && !settings) {
+          if (from.tag === "active") return to;
+          throw new ProvisionError("incomplete");
+        }
         if (to.tag === "active") {
+          for (const member of members) {
+            await run(sql.addPrincipal, member);
+            await run(sql.addGrant, member, projectId, grantKind.member);
+          }
           await verify(run, projectId, ownerKey, members);
-          if (!(settings ?? stored.snapshot) || !(await run(active))[0]) throw new ProvisionError("incomplete");
+          if (!(await run(active))[0]) throw new ProvisionError("incomplete");
         }
         if (to.tag !== from.tag) await run(sql.moveProject, projectId, lifecycle[to.tag]);
         const failed = to.tag === "provisioning_failed" ? (to.step ?? null) : null;

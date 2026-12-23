@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { lstat, mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { type CodeHostRepo, type CodeHostResult, GIT_OBJECT_ID } from "@acharapakha/factory-ports/code-host";
@@ -15,6 +16,20 @@ export interface RepositoryMirror {
 
 // The content is untrusted. Refuse broken objects here, before a run starts from them. Upkeep would outlive the call.
 const settings = [...flags, "-c", "fetch.fsckObjects=true", "-c", "gc.auto=0", "-c", "maintenance.auto=false"];
+
+// What Git writes for a new copy. Anything else could send a fetch elsewhere or change what it does.
+const ownKeys =
+  /^(core\.(repositoryformatversion|filemode|bare|ignorecase|precomposeunicode|symlinks)|extensions\.(objectformat|refstorage)|remote\.origin\.(url|tagopt))$/;
+/** Whether a listed configuration belongs to a plain copy of this one address. */
+function plainCopy(listed: string, url: string) {
+  const entries = listed.split("\0").slice(0, -1);
+  const keys = entries.map((entry) => entry.split("\n", 1)[0] ?? "");
+  return (
+    keys.every((key) => ownKeys.test(key)) &&
+    keys.filter((key) => key === "remote.origin.url").length === 1 &&
+    entries.includes(`remote.origin.url\n${url}`)
+  );
+}
 
 const absent = (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT";
 
@@ -51,24 +66,30 @@ export async function mirrorRepository(
         if (!found) return undefined;
         if (!found.isDirectory()) return invalid("path");
         const git = [...settings, `--git-dir=${path}`];
-        const origin = await execute([...git, "config", "--local", "--get", "remote.origin.url"], environment);
-        if (origin.code !== 0 || origin.stdout !== `${url}\n`)
+        const configured = await execute([...git, "config", "--local", "--null", "--list"], environment);
+        if (configured.code !== 0 || !plainCopy(configured.stdout, url))
           return fail({
             kind: "precondition_failed",
             expected: url,
             actual: "different",
             reason: "The folder holds something else",
           });
-        const fetched = await execute(
-          [...git, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", `+${ref}:${ref}`],
-          remote,
-        );
-        if (fetched.code !== 0) return failed(fetched);
-        const { code, stdout } = await execute([...git, "rev-parse", "--verify", `${ref}^{commit}`], environment);
-        const revision = stdout.trimEnd();
-        return code === 0 && GIT_OBJECT_ID.test(revision)
-          ? ok({ revision })
-          : unavailable("Could not read the copied branch");
+        // A name of its own, so an update at the same time can't change what this call reports.
+        const own = `refs/fetched/${randomUUID()}`;
+        try {
+          const fetched = await execute(
+            [...git, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", `+${ref}:${own}`],
+            remote,
+          );
+          if (fetched.code !== 0) return failed(fetched);
+          const { code, stdout } = await execute([...git, "rev-parse", "--verify", `${own}^{commit}`], environment);
+          const revision = stdout.trimEnd();
+          if (code !== 0 || !GIT_OBJECT_ID.test(revision)) return unavailable("Could not read the copied branch");
+          const moved = await execute([...git, "update-ref", ref, revision], environment);
+          return moved.code === 0 ? ok({ revision }) : unavailable("Could not store the copied branch");
+        } finally {
+          await execute([...git, "update-ref", "-d", own], environment);
+        }
       }
 
       const updated = await update();

@@ -33,14 +33,20 @@ function setup(t: TestContext, format = "sha1") {
     return git("rev-parse", "HEAD");
   };
   const seen: Parameters<GitExec>[0][] = [];
+  const hooks: { fetched?: (() => Promise<unknown>) | undefined } = {};
   const gitExec: GitExec = (command) =>
     new Promise((resolve) => {
       seen.push(command);
       const args = ["-c", `url.${upstream}.insteadOf=${url}`, ...command.args];
       const options = { cwd: command.cwd, env: { ...command.env, GIT_ALLOW_PROTOCOL: "file" } };
-      execFile("git", args, options, (error, stdout) =>
-        resolve({ code: error ? (typeof error.code === "number" ? error.code : null) : 0, stdout }),
-      );
+      execFile("git", args, options, async (error, stdout) => {
+        const { fetched } = hooks;
+        if (fetched && args.includes("fetch")) {
+          hooks.fetched = undefined;
+          await fetched();
+        }
+        resolve({ code: error ? (typeof error.code === "number" ? error.code : null) : 0, stdout });
+      });
     });
   const host = githubCodeHost({
     gh: { hostname: "github.com", account: "octo", allowedRepos: [repo], exec: async () => `${login}\n` },
@@ -57,7 +63,7 @@ function setup(t: TestContext, format = "sha1") {
   });
   t.after(() => host.dispose());
   const path = join(root, "data", "sources", "widget");
-  return { root, upstream, git, commit, seen, host, path, mirror: { repo, branch: "main", path } };
+  return { root, upstream, git, commit, seen, hooks, host, path, mirror: { repo, branch: "main", path } };
 }
 
 const files = (path: string) =>
@@ -99,6 +105,25 @@ test("a failed fetch is an error and leaves no half copy", async (t) => {
   assert.ok(!stale.ok && stale.error.kind === "unavailable");
 });
 
+// Why: a run starts from the revision this call reports. A call at the same time must not change it.
+test("a second update at the same time doesn't change what the first one reports", async (t) => {
+  const { commit, hooks, host, mirror, path } = setup(t);
+  const first = commit("one");
+  assert.ok((await host.mirrorRepository(mirror)).ok);
+  let second = "";
+  hooks.fetched = async () => {
+    second = commit("two");
+    assert.deepEqual(await host.mirrorRepository(mirror), { ok: true, value: { revision: second } });
+  };
+  assert.deepEqual(await host.mirrorRepository(mirror), { ok: true, value: { revision: first } });
+  assert.notEqual(second, "");
+  const refs = execFileSync("git", ["--git-dir", path, "for-each-ref", "--format=%(refname)"], {
+    env,
+    encoding: "utf8",
+  });
+  assert.equal(refs, "refs/heads/main\n");
+});
+
 // Why: a folder of another repository or a stranger's folder must never be overwritten or served as this one.
 test("refuses a folder that holds something else and a repository outside the login's list", async (t) => {
   const { commit, host, mirror, path, seen } = setup(t);
@@ -107,6 +132,18 @@ test("refuses a folder that holds something else and a repository outside the lo
   execFileSync("git", ["--git-dir", path, "config", "remote.origin.url", "https://github.com/octo/other.git"], { env });
   const taken = await host.mirrorRepository(mirror);
   assert.ok(!taken.ok && taken.error.kind === "precondition_failed");
+  // Git fetches from the first of two addresses and reports the last one, and a rewrite hides the real address.
+  for (const [key, value] of [
+    ["remote.origin.url", url],
+    ["url.https://github.com/octo/other.git.insteadOf", url],
+    ["include.path", "elsewhere"],
+  ] as const) {
+    rmSync(path, { recursive: true });
+    assert.ok((await host.mirrorRepository(mirror)).ok);
+    execFileSync("git", ["--git-dir", path, "config", "--add", key, value], { env });
+    const changed = await host.mirrorRepository(mirror);
+    assert.ok(!changed.ok && changed.error.kind === "precondition_failed", key);
+  }
   seen.length = 0;
   const other = await host.mirrorRepository({ ...mirror, repo: { owner: "octo", name: "other" } });
   assert.ok(!other.ok && other.error.kind === "permission_denied");

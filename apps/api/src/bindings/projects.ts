@@ -221,7 +221,10 @@ async function setUp(file: string, env: Env, { namespace, copy }: Outside): Prom
     pack: { common: packs.common, presets },
   };
   const parsed = parseProjectFile(text, defaults);
-  if (!parsed.ok) throw new SetupProblem(`Project file, line ${parsed.error.line}: ${parsed.error.code}`);
+  if (!parsed.ok) {
+    const { code, line } = parsed.error;
+    throw new SetupProblem(`Project file, line ${line}: ${code === "project_secrets" ? projectSecrets : code}`);
+  }
   const project = parsed.value;
   for (const repo of project.configuration.repos) githubRepo(repo.codeHostInstanceId, repo.externalRepoId);
 
@@ -276,16 +279,20 @@ async function setUp(file: string, env: Env, { namespace, copy }: Outside): Prom
   }
 }
 
+const projectSecrets =
+  "configuration.connectors names a secret-store. The agent's container can't get project secrets yet, so remove it.";
 const refusals: Record<SetupRefused["code"], string> = {
   owner_proof: "This setting loosens a protection and needs the owner's proof. Setup doesn't support that yet.",
   unknown_work_type: "No shipped pack has this work type.",
+  needs_validator: "This work type needs a validator, and runs of one aren't supported yet.",
   repository_ids: "Two repository IDs differ only in upper and lower case.",
   model_profile: "The profile ID or FACTORY_CLAUDE_MODEL or FACTORY_CLAUDE_EFFORT isn't valid.",
 };
 const provisions: Record<ProvisionError["code"], string> = {
   invalid: "The project or its identities aren't valid.",
   busy: "Another project setup is running. Wait until it ends.",
-  not_owner: "This installation belongs to another login. Use the login of its owner.",
+  lock_lost: "Setup lost its lock with the database connection and stopped. Run the same command again.",
+  not_owner: "This installation or project belongs to another login. Use the login of its owner.",
   identity_closed: "Access of the owner or a service was closed. Setup never opens it again.",
   file_changed: "The project is active, and its file changed. Changing an active project isn't supported yet.",
   not_available: "This project is suspended, archived, reserved or was made another way. Setup can't use it.",
@@ -296,8 +303,9 @@ const steps: Partial<Record<SetupStepFailed["step"], string>> = {
   storage_root: "Check FACTORY_DATA_ROOT.",
   repository_copy: "Check the repository, its branch and the login of gh.",
   settings: "The settings couldn't be resolved or stored.",
-  runtime_release: "Check FACTORY_CLAUDE_PROGRAM. Open items keep the release they started with.",
-  capacity: "The project has a run slot with other values, such as another FACTORY_HOST_ID.",
+  runtime_release:
+    "Check FACTORY_CLAUDE_PROGRAM. Open items keep the release they started with, and a revoked release is never used again.",
+  capacity: "The project has another run slot, such as one for another FACTORY_HOST_ID.",
   access: "An identity, the settings or the release is missing.",
 };
 
