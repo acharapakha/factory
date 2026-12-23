@@ -332,7 +332,7 @@ function analyse(app: string, rel: string, body: readonly unknown[]): Finding[] 
 const SCRIPTS: Readonly<Record<string, string>> = {
   start: "node src/main.ts",
   typecheck: "tsc -p tsconfig.json",
-  test: "node --test 'tests/**/*.test.ts'",
+  test: "node --test --test-timeout=600000 --test-force-exit 'tests/**/*.test.ts'",
 };
 
 /** Why a package.json script is not on the allowlist, or undefined. */

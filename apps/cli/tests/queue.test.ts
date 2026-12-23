@@ -31,7 +31,7 @@ Waiting for other tickets: 1
     Priority: none. Created 3 h 0 min ago. https://tracker.example/EX-2
     Waits for: EX-3 (open), EX-4 (unknown), EX-6 (cancelled)
     Cancelled, so never done: EX-6. Somebody should look whether this ticket still needs it.
-Already in progress in the tracker: 1
+Already in progress, in the tracker or this factory: 1
 Not marked as to do (backlog and triage): 50 or more
 Start a ticket with: node apps/cli/src/main.ts start <ticket>
 `,
