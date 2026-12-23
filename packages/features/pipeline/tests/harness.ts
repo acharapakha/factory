@@ -23,6 +23,7 @@ import type { AssignmentId, CommandId, ItemId, ProjectId } from "@acharapakha/fa
 import type { ActivityName } from "@acharapakha/factory-contracts/temporal";
 import { TestWorkflowEnvironment } from "@temporalio/testing";
 import { bundleWorkflowCode, Worker, type WorkflowBundleWithSourceMap } from "@temporalio/worker";
+import { ApplicationFailure } from "@temporalio/workflow";
 import { parse } from "yaml";
 import {
   type StagePlan,
@@ -246,7 +247,7 @@ export const ACCEPTED = {
 
 /** The answers of a healthy factory. The broker's receipts are `observed`: only a probe verifies. */
 function healthy(): Fakes {
-  let revision = 0;
+  const stored = { state: "received", revision: 0 };
   return {
     "intake.prepareAdmission.v1": async () => ({ variant: "admit" }),
     "checkIn.assess.v1": async () => "continue",
@@ -270,7 +271,14 @@ function healthy(): Fakes {
       reason: "decision_required",
       evidenceRef: "ev-1",
     }),
-    "pipeline.recordTransition.v1": async ({ itemId }) => ({ itemId, revision: ++revision, recordedAt: AT }),
+    // As storage does: a move from another state or number than the stored one is refused for good.
+    "pipeline.recordTransition.v1": async ({ itemId, fromState, toState, expectedRevision }) => {
+      if (fromState !== stored.state || expectedRevision !== stored.revision)
+        throw ApplicationFailure.nonRetryable(`the item is ${stored.state}, not ${fromState}`, "stale_revision");
+      stored.state = toState;
+      stored.revision += 1;
+      return { itemId, revision: stored.revision, recordedAt: AT };
+    },
     "pipeline.assessStage.v1": async ({ requestId, ...stageOf }) => ({
       variant: "passed",
       evidence: { ...stageOf, assessmentRef: `sa-${requestId}`, outputs: [], checkpoints: [] },

@@ -11,8 +11,6 @@ import {
 } from "@acharapakha/factory-contracts";
 import {
   type ProjectContext,
-  readItemIntake,
-  readItemManifest,
   readReceipt,
   readWork,
   recordItemTransition,
@@ -60,7 +58,8 @@ export function pipelineActivities({ context, producer, servingBuild, isAccepted
 
   async function record(request: TransitionRecordRequest) {
     const { workflowId, effectSeq, itemId, commandKey } = request;
-    const [manifest, intake] = await Promise.all([readItemManifest(context, itemId), readItemIntake(context, itemId)]);
+    // Without it a late record could undo a newer one.
+    if (request.expectedRevision === undefined) return fail("invalid_request", "the transition names no revision");
     const eventId = `transition-${createHash("sha256")
       .update(JSON.stringify([context.projectId, workflowId, effectSeq]))
       .digest("hex")}`;
@@ -69,7 +68,7 @@ export function pipelineActivities({ context, producer, servingBuild, isAccepted
     return recordItemTransition(
       context,
       request,
-      { ...(manifest && { manifestId: manifest.manifestId }), ...(intake && { workType: intake.workType }) },
+      {},
       {
         eventId,
         contexts: [{ kind: "item", id: itemId }],

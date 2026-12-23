@@ -21,7 +21,7 @@ A token is never read from the command line. Text reaches the terminal only thro
 ## Interface
 
 - `factory [--project <id>] <command> [--json]`, `factory --help`. Command outcomes are `applied` (exit 0), `declined` (exit 1), `pending` (exit 3 after a server confirmation), and `unknown` (exit 3 when no answer is available). Both exit 3 outcomes include the command ID. Reads exit 0, refusals and errors exit 1, and wrong usage exits 2.
-- `factory start <ticket>` starts a ticket, or names the item that already works on it. `status <item>` also says why the item ended or until when it waits for CI. `stop <item> [<run>]` stops a run and `cancel <item> ["<reason>"]` ends the item. An unknown reason code is shown as it is.
+- `factory start <ticket>` starts a ticket, or names the item that already works on it. `status <item>` also says why the item ended or until when it waits for CI. `stop <item> [<run>]` stops a run and `cancel <item> ["<reason>"]` ends the item. Until its runs and what it sent are over, its status is `stopping`, and no other ticket starts. An unknown reason code is shown as it is.
 - `factory command <id> [--json]` finds a stored command and rechecks access with the current login. The executable takes the binding from `FACTORY_API_URL` and `FACTORY_TOKEN`. Set `FACTORY_STATE_DIR` to an owner-only directory for the login when using more than one principal at an API. The default is `~/.factory`.
 - `.`: `createRegistry()`, where each feature of the app adds its verbs, and the types a verb uses. A verb gets its input and the named project from the registry and returns its outcome; it never writes to a stream.
 

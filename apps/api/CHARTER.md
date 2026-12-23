@@ -37,7 +37,8 @@ Set `PGHOST` to serve items. Then `PGHOST`, `PGPORT`, `PGDATABASE` and `FACTORY_
 
 - `SubmitIntake` reads the ticket and stores its start with the receipt. A repeat of the command answers from storage. Until something supplies a project's setup, each start is declined with `project_not_set_up`.
 - `GetWorkStatus` answers what is stored and says `unknown` for the rest. `GetWorkReason` has why the item ended and until when it waits for CI.
-- `StopWork` and `CancelWork` store the command for the item's workflow, which decides. `GetCommand` shows the answer. Only a person can give a command.
+- `StopWork` and `CancelWork` store the command for the item's workflow, which decides. `GetCommand` shows the answer. Only a person who owns the project can start, stop or cancel. A member can read.
+- `GetCapabilities` lists the projects the client has a grant on. A project has no stored name yet, so it is called `project-<projectId>`.
 - Every other command on an item is not registered, so clients report that it is not available.
 
 A decline has no field for a reason. Its code is in `recovery.recoveryRef`, such as `closed_ticket` or `open_item:<itemId>`.

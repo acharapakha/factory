@@ -1,3 +1,4 @@
+import type { VisibleProjects } from "./capabilities.ts";
 import { commandBindings } from "./commands.ts";
 import { databaseLogin, openDatabase } from "./database.ts";
 import { type IntakeSource, intakeBindings } from "./intake.ts";
@@ -17,5 +18,8 @@ export async function openItems(env: NodeJS.ProcessEnv) {
     ...workBindings(db, servingBuild),
     ...commandBindings(db),
   ];
-  return { bindings, close };
+  // Clients choose among these. A project has no stored name, so its ID stands in for one.
+  const visibleProjects: VisibleProjects = async (caller) =>
+    (await db.listProjects(caller)).map((projectId) => ({ projectId, name: `project-${projectId}` }));
+  return { bindings, visibleProjects, close };
 }

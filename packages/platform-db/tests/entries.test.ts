@@ -26,6 +26,7 @@ test("no package entry opens a transaction", () => {
     "declineCommand",
     "effectTransaction",
     "fenceAttempt",
+    "isOwner",
     "keepShipRecord",
     "listCitations",
     "listPositions",

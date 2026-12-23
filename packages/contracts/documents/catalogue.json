@@ -1181,7 +1181,7 @@
       "family": "pipeline",
       "name": "ItemState",
       "major": 1,
-      "digest": "sha256:c7afd1cc0faca4d79592d6913262fec94fb6e68b236cf04447711fee4615d16c"
+      "digest": "sha256:fb9ff9d57a7188e3a60c1925f8efd4a12891e522a2098dda86825778301634a6"
     },
     "urn:factory:pipeline:LinkedOutcomeSignal:1": {
       "family": "pipeline",
@@ -1271,7 +1271,7 @@
       "family": "pipeline",
       "name": "TransitionRecordRequest",
       "major": 1,
-      "digest": "sha256:b440d12484f4b9afd9780b9b782e9645e3f0582615b6139027df190cd7288c51"
+      "digest": "sha256:eaedea07f0d6e5e51d9586fe3b528f77a5c2f85993f1d870b8cd40c51fab6896"
     },
     "urn:factory:projects:Capabilities:1": {
       "family": "projects",
@@ -2831,7 +2831,7 @@
       "family": "work",
       "name": "ItemStatus",
       "major": 1,
-      "digest": "sha256:d4bc52162d9774354fe66293661ac316d0ca79b6c726c54ad393d10c6b185073"
+      "digest": "sha256:1ae5eee55b0caba5f3110c1a5612281e6975246954f078021c38c5b616282c72"
     },
     "urn:factory:work:LineageGrant:1": {
       "family": "work",
@@ -3869,7 +3869,7 @@
       "callers": ["pipeline.WorkItemWorkflow"],
       "receivers": [],
       "input": "urn:factory:pipeline:TransitionRecordRequest:1",
-      "inputDigest": "sha256:b440d12484f4b9afd9780b9b782e9645e3f0582615b6139027df190cd7288c51",
+      "inputDigest": "sha256:eaedea07f0d6e5e51d9586fe3b528f77a5c2f85993f1d870b8cd40c51fab6896",
       "output": ["urn:factory:pipeline:TransitionRecordReceipt:1"],
       "outputDigests": {
         "urn:factory:pipeline:TransitionRecordReceipt:1": "sha256:fbef09b266bf68a252c90c2e0c327bfcbb862f75654cc550a30409f355b94318"

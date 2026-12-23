@@ -3836,6 +3836,7 @@ const schema76 = {
     "paused",
     "parked_migration",
     "parked_runtime",
+    "stopping",
     "delivered",
     "failed",
     "closed",

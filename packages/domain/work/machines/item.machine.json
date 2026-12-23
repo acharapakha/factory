@@ -10,6 +10,7 @@
     "paused",
     "parked_migration",
     "parked_runtime",
+    "stopping",
     "delivered",
     "failed",
     "closed",
@@ -28,6 +29,7 @@
     "pipeline_stopped",
     "observe_window_elapsed",
     "human_cancel",
+    "cancel_finished",
     "migration_required",
     "runtime_unavailable",
     "migration_completed",
@@ -129,32 +131,32 @@
     {
       "from": "received",
       "event": "human_cancel",
-      "to": "cancelled"
+      "to": "stopping"
     },
     {
       "from": "triaging",
       "event": "human_cancel",
-      "to": "cancelled"
+      "to": "stopping"
     },
     {
       "from": "awaiting_type",
       "event": "human_cancel",
-      "to": "cancelled"
+      "to": "stopping"
     },
     {
       "from": "ready",
       "event": "human_cancel",
-      "to": "cancelled"
+      "to": "stopping"
     },
     {
       "from": "running",
       "event": "human_cancel",
-      "to": "cancelled"
+      "to": "stopping"
     },
     {
       "from": "paused",
       "event": "human_cancel",
-      "to": "cancelled"
+      "to": "stopping"
     },
     {
       "from": "running",
@@ -179,12 +181,28 @@
     {
       "from": "parked_migration",
       "event": "human_cancel",
-      "to": "cancelled"
+      "to": "stopping"
     },
     {
       "from": "parked_runtime",
       "event": "human_cancel",
+      "to": "stopping"
+    },
+    {
+      "from": "stopping",
+      "event": "cancel_finished",
       "to": "cancelled"
+    },
+    {
+      "from": "stopping",
+      "event": "pipeline_completed",
+      "to": "delivered",
+      "guard": "outcomes_complete"
+    },
+    {
+      "from": "stopping",
+      "event": "pipeline_stopped",
+      "to": "failed"
     }
   ]
 }

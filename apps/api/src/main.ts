@@ -10,7 +10,10 @@ async function listen() {
   if (!host.trim() || !/^\d+$/.test(port) || Number(port) > 65535) throw new Error("Invalid HTTP address");
 
   const items = await openItems(process.env);
-  const server = await startHttp({ host, port: Number(port), clientAuth }, items?.bindings ?? []);
+  const server = await startHttp(
+    { host, port: Number(port), clientAuth, ...(items && { visibleProjects: items.visibleProjects }) },
+    items?.bindings ?? [],
+  );
   // The tool server comes last, so none answers agents when something before it fails.
   const tools = await startMcp(process.env);
   const address = server.address();

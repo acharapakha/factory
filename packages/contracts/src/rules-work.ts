@@ -933,6 +933,7 @@ function itemEffect(node: Node, path: string): Violation[] {
   const requiresCommand =
     (fromState === "awaiting_type" && toState === "ready") ||
     (fromState === "paused" && toState === "running") ||
+    toState === "stopping" ||
     toState === "cancelled";
   if (
     (commandKey === undefined) === (causation === undefined) ||
@@ -945,7 +946,10 @@ function itemEffect(node: Node, path: string): Violation[] {
       what: "use only commandKey for an owner command and only causation for other transitions",
     });
   }
-  const exit = fromState === "running" && (toState === "running" || toState === "delivered");
+  // A merge that a cancel came too late for still delivers.
+  const exit =
+    (fromState === "running" && (toState === "running" || toState === "delivered")) ||
+    (fromState === "stopping" && toState === "delivered");
   if (
     (toState === "delivered" && !isRecord(stageEvidence)) ||
     (isRecord(stageEvidence) && (!exit || stageEvidence.itemId !== itemId))

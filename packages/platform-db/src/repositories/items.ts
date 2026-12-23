@@ -13,6 +13,7 @@ import { canonicalJson, type JsonValue } from "@acharapakha/factory-contracts/di
 import type { Result } from "@acharapakha/factory-contracts/kernel";
 import type { ProjectContext } from "../bindings.ts";
 import * as sql from "../statements/items.ts";
+import { item as storedManifest } from "../statements/releases.ts";
 import { recordActivityWith, repository } from "./activity.ts";
 import type { LedgerEntry } from "./evidence.ts";
 import { intakeOf } from "./intakes.ts";
@@ -25,11 +26,12 @@ type AddWaitForEdge = (
 ) => Result<readonly sql.WaitForEdge[], { rejected: "wait_cycle" }>;
 
 interface Change {
-  /** Omit it when one writer records the item in order. The stored state is still compared with `fromState`. */
+  /** The request can name it, too. The stored state is always compared with `fromState`. */
   expectedRevision?: number;
+  /** Without them the item keeps its own, or gets those of its intake and its stored manifest. */
   workType?: string;
-  cohort?: Cohort;
   manifestId?: string;
+  cohort?: Cohort;
   links?: ItemLink[];
   edge?: { edgeId: string; cap?: number };
   enter?: Pick<sql.Traversal, "stageId" | "traversalId">;
@@ -70,8 +72,8 @@ const activity = recordActivityWith((tx, project) => ({
     const { itemId, stageEvidence, fromState, toState } = request;
     const [prior] = await tx.query(sql.item, itemId);
     const current = prior?.revision ?? 0;
-    if ((change.expectedRevision ?? current) !== current || (prior?.status ?? "received") !== fromState)
-      stale("STALE_ITEM");
+    const expected = request.expectedRevision ?? change.expectedRevision ?? current;
+    if (expected !== current || (prior?.status ?? "received") !== fromState) stale("STALE_ITEM");
     const revision = current + 1;
     let waits: readonly sql.WaitForEdge[] | undefined;
     let depth = prior?.depth ?? 0;
@@ -127,9 +129,13 @@ const activity = recordActivityWith((tx, project) => ({
       if (previous >= 0) route.splice(previous);
       route.push({ ...enter, traversalSeq });
     }
-    const workType = change.workType ?? prior?.workType ?? null;
+    const workType = change.workType ?? prior?.workType ?? (await intakeOf(tx, itemId))?.workType ?? null;
     const cohort = change.cohort ?? prior?.cohort ?? { variant: "stable" };
-    const manifest = change.manifestId ?? prior?.manifestId ?? null;
+    const manifest =
+      change.manifestId ??
+      prior?.manifestId ??
+      (await tx.query(storedManifest, itemId, null, null))[0]?.manifest.manifestId ??
+      null;
     if (
       !validateCohort(cohort) ||
       (workType !== null && !validateId(workType)) ||

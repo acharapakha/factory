@@ -43,7 +43,12 @@ export type ItemState =
   | ({ readonly tag: "parked_migration" } & Typed)
   /** Status shows it as parked with runtime_revoked; only an available runtime leaves it. */
   | ({ readonly tag: "parked_runtime" } & Typed)
-  | { readonly tag: "delivered"; readonly itemId: ItemId; readonly workType: WorkTypeRef }
+  /**
+   * The owner cancelled it, and what it started is not over yet. It is still at work: what was sent can change the
+   * repository. It has a work type once that was fixed.
+   */
+  | ({ readonly tag: "stopping"; readonly workType?: WorkTypeRef } & Open)
+  | { readonly tag: "delivered"; readonly itemId: ItemId }
   | { readonly tag: "failed"; readonly itemId: ItemId; readonly reasonRef: Id }
   | { readonly tag: "closed"; readonly itemId: ItemId }
   | { readonly tag: "cancelled"; readonly itemId: ItemId };
@@ -71,6 +76,8 @@ export type ItemEvent =
   | { readonly type: "pipeline_stopped"; readonly reasonRef: Id }
   | { readonly type: "observe_window_elapsed" }
   | { readonly type: "human_cancel"; readonly openTasks: readonly AssignmentId[] }
+  /** Nothing the cancelled item started is open any more, and it delivered nothing. */
+  | { readonly type: "cancel_finished" }
   | { readonly type: "migration_required" }
   | { readonly type: "runtime_unavailable" }
   | { readonly type: "migration_completed" }
@@ -80,8 +87,8 @@ const guards: Record<ItemGuard, (s: ItemState, e: ItemEvent) => boolean> = {
   confident: (_, e) => e.type === "type_proposed" && e.confidence >= e.confidenceThreshold,
   outcomes_complete: (s, e) =>
     e.type === "pipeline_completed" &&
-    s.tag === "running" &&
-    s.workType.requiredOutputs.every((output) => e.committedOutputs.includes(output)),
+    (s.tag === "running" || s.tag === "stopping") &&
+    s.workType?.requiredOutputs.every((output) => e.committedOutputs.includes(output)) === true,
 };
 
 const typed = (s: Typed): Typed => ({ itemId: s.itemId, waiters: s.waiters, workType: s.workType });
@@ -121,14 +128,22 @@ function delivered(s: Open, dispositions: LinkedOutcome["waitingItems"]): WorkEf
   });
 }
 
-/** Cancel reaches every child: each open task (and through it its run and human step), and every approval. */
-function cancel(s: Open, e: Extract<ItemEvent, { type: "human_cancel" }>) {
+/**
+ * Cancel reaches every child: each open task (and through it its run and human step), and every approval. The waiters
+ * hear of it at the end, which may still be a delivery.
+ */
+function cancel(s: Open & { readonly workType?: WorkTypeRef }, e: Extract<ItemEvent, { type: "human_cancel" }>) {
   const effects: WorkEffect[] = [
     ...e.openTasks.map((assignmentId): WorkEffect => ({ kind: "cancel_task", assignmentId })),
     { kind: "void_approvals", itemId: s.itemId, reason: "item_cancelled" },
-    ...unresolved(s),
   ];
-  return { state: { tag: "cancelled", itemId: s.itemId }, effects } as const;
+  const { itemId, waiters, workType } = s;
+  return { state: { tag: "stopping", itemId, waiters, ...(workType && { workType }) }, effects } as const;
+}
+
+function complete(s: Open, e: Extract<ItemEvent, { type: "pipeline_completed" }>) {
+  const effects: WorkEffect[] = [...delivered(s, e.dispositions), { kind: "start_observe_window", itemId: s.itemId }];
+  return { state: { tag: "delivered", itemId: s.itemId }, effects } as const;
 }
 
 /** Nothing works on the item any more. That can happen before its pipeline starts, and while it is paused or parked. */
@@ -162,10 +177,8 @@ const build: Builders<ItemState, ItemEvent, WorkEffect, ItemTransitionId> = {
   "running.human_pause.paused": (s) => ({ state: { tag: "paused", ...typed(s), by: "human" }, effects: [] }),
   "running.checkin_stop.paused": (s) => ({ state: { tag: "paused", ...typed(s), by: "checkin_stop" }, effects: [] }),
   "paused.human_resume.running": toRunning,
-  "running.pipeline_completed.delivered": (s, e) => ({
-    state: { tag: "delivered", itemId: s.itemId, workType: s.workType },
-    effects: [...delivered(s, e.dispositions), { kind: "start_observe_window", itemId: s.itemId }],
-  }),
+  "running.pipeline_completed.delivered": complete,
+  "stopping.pipeline_completed.delivered": complete,
   "received.pipeline_stopped.failed": stop,
   "triaging.pipeline_stopped.failed": stop,
   "awaiting_type.pipeline_stopped.failed": stop,
@@ -174,13 +187,18 @@ const build: Builders<ItemState, ItemEvent, WorkEffect, ItemTransitionId> = {
   "paused.pipeline_stopped.failed": stop,
   "parked_migration.pipeline_stopped.failed": stop,
   "parked_runtime.pipeline_stopped.failed": stop,
+  "stopping.pipeline_stopped.failed": stop,
+  "stopping.cancel_finished.cancelled": (s) => ({
+    state: { tag: "cancelled", itemId: s.itemId },
+    effects: unresolved(s),
+  }),
   "delivered.observe_window_elapsed.closed": (s) => ({ state: { tag: "closed", itemId: s.itemId }, effects: [] }),
-  "received.human_cancel.cancelled": cancel,
-  "triaging.human_cancel.cancelled": cancel,
-  "awaiting_type.human_cancel.cancelled": cancel,
-  "ready.human_cancel.cancelled": cancel,
-  "running.human_cancel.cancelled": cancel,
-  "paused.human_cancel.cancelled": cancel,
+  "received.human_cancel.stopping": cancel,
+  "triaging.human_cancel.stopping": cancel,
+  "awaiting_type.human_cancel.stopping": cancel,
+  "ready.human_cancel.stopping": cancel,
+  "running.human_cancel.stopping": cancel,
+  "paused.human_cancel.stopping": cancel,
   "running.migration_required.parked_migration": (s) => ({
     state: { tag: "parked_migration", ...typed(s) },
     effects: [],
@@ -188,8 +206,8 @@ const build: Builders<ItemState, ItemEvent, WorkEffect, ItemTransitionId> = {
   "running.runtime_unavailable.parked_runtime": (s) => ({ state: { tag: "parked_runtime", ...typed(s) }, effects: [] }),
   "parked_migration.migration_completed.running": toRunning,
   "parked_runtime.runtime_available.running": toRunning,
-  "parked_migration.human_cancel.cancelled": cancel,
-  "parked_runtime.human_cancel.cancelled": cancel,
+  "parked_migration.human_cancel.stopping": cancel,
+  "parked_runtime.human_cancel.stopping": cancel,
 };
 
 export const itemTransition: Transition<ItemState, ItemEvent, WorkEffect, InvalidTransition> = machine(

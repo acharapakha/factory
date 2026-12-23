@@ -31,6 +31,7 @@ interface Repository {
   ownerChannel: string | undefined;
   actor: ActorRef;
   principalScopeId: string | undefined;
+  owner: boolean;
   run<T>(write: (tx: ProjectTx) => Promise<T>): Promise<T>;
   /** Read-only, with every read on the same commit. */
   snapshot<T>(read: (tx: Tx) => Promise<T>): Promise<T>;
@@ -44,6 +45,9 @@ export function repository(ctx: ProjectContext) {
   return bound;
 }
 
+/** Whether the context was opened by an owner of the project, and not only by a member. */
+export const isOwner = (ctx: ProjectContext): boolean => repository(ctx).owner;
+
 export function openRepositories(options: Options) {
   const store = openStore(options);
   return {
@@ -53,6 +57,9 @@ export function openRepositories(options: Options) {
       validateDigest(tokenHash)
         ? (await store.withMachineTx((tx) => tx.query(lookupToken, Buffer.from(tokenHash.slice(7), "hex"))))[0]
         : undefined,
+    /** The projects this client can open. */
+    listProjects: (client: ClientPrincipal) =>
+      validateClientPrincipal(client) ? store.listProjects(client.actor) : Promise.resolve([]),
     async resolveScope(principal: ActorRef | ClientPrincipal, ref: string) {
       if (!principal || typeof principal !== "object") return err("not_found" as const);
       const identity = structuredClone(principal);
@@ -66,6 +73,7 @@ export function openRepositories(options: Options) {
           ownerChannel: client?.verifiedOwnerChannel ? client.channel : undefined,
           actor,
           principalScopeId: client?.principalScopeId,
+          owner: store.isOwner(context),
           run: (fn) => store.withProjectTx(context, fn),
           snapshot: (fn) => store.withProjectTx(context, fn, "read"),
           runOnSnapshot: (fn) => store.withProjectTx(context, fn, "write"),

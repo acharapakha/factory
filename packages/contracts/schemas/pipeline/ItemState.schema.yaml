@@ -2,7 +2,9 @@ $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:pipeline:ItemState:1
 title: ItemState
 $comment: "lifecycle: draft."
-description: The state of an item before or after a recorded transition.
+description: >-
+  The state of an item before or after a recorded transition. A cancelled item is stopping until its
+  runs and what it sent are over. It then ends as cancelled, or as what became of its merge.
 type: string
 enum:
   - received
@@ -13,6 +15,7 @@ enum:
   - paused
   - parked_migration
   - parked_runtime
+  - stopping
   - delivered
   - failed
   - closed

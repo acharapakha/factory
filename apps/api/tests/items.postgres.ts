@@ -19,10 +19,15 @@ import { principal } from "./fixtures/client-sessions.ts";
 async function setup(t: TestContext) {
   const project = await openProject(t);
   const { projectId, asOwner } = project;
-  const { instanceId, kind, actorId } = principal(`owner-${projectId}`).actor;
-  const key = digest({ instanceId, kind, actorId }).slice(7);
-  await asOwner("insert into public.principals values (decode($1,'hex'),1,1)", [key]);
-  await asOwner("insert into public.project_grants values (decode($1,'hex'),$2,2,1,1)", [key, projectId]);
+  for (const [who, right] of [
+    ["owner", 1],
+    ["member", 2],
+  ] as const) {
+    const { instanceId, kind, actorId } = principal(`${who}-${projectId}`).actor;
+    const key = digest({ instanceId, kind, actorId }).slice(7);
+    await asOwner("insert into public.principals values (decode($1,'hex'),1,1)", [key]);
+    await asOwner("insert into public.project_grants values (decode($1,'hex'),$2,$3,1,1)", [key, projectId, right]);
+  }
 
   // The operations are the app's own, so they run as in the service: in their own process.
   const code = `
@@ -71,12 +76,12 @@ async function setup(t: TestContext) {
       payload: { ticketRef },
     });
   };
-  return { ...project, owner: client("owner"), stranger: client("stranger"), start };
+  return { ...project, owner: client("owner"), member: client("member"), stranger: client("stranger"), start };
 }
 const problem = (code: string) => (error: unknown) => error instanceof ApiError && error.problem.code === code;
 
 // Why: this is all the owner sees of a start. Two items for one ticket, or another tenant's item, must not come of it.
-test("a ticket starts once, and only its owner sees it", async (t) => {
+test("a ticket starts once, and only its project sees it", async (t) => {
   const { start, owner, stranger } = await setup(t);
   const [one, two] = await Promise.all([start("one"), start("two")]);
   const id = one.resultingRef?.id ?? "";
@@ -185,4 +190,25 @@ test("status and reason follow the stored item, and stop and cancel are handed t
   await move({ fromState: "running", toState: "failed", reasonRef: "ci_wait_exhausted" });
   assert.equal((await owner.getWorkStatus(id)).status, "failed");
   assert.deepEqual(await owner.getWorkReason(id), { projectId, itemId: id, endReason: "ci_wait_exhausted" });
+});
+
+// Why: a member may look. What spends the owner's money or ends the owner's work is the owner's to decide.
+test("a member reads items and can't start, stop or cancel one", async (t) => {
+  const { start, member } = await setup(t);
+  const id = (await start("one")).resultingRef?.id ?? "";
+  assert.equal((await member.getWorkStatus(id)).status, "received");
+  const [commandId, runId]: unknown[] = ["by-member", "run-1"];
+  assert.ok(validateCommandId(commandId) && validateRunId(runId));
+  for (const command of [
+    () => start(commandId, "EX-2", "member"),
+    () => member.stopWork(id, { commandId, schemaId: "urn:factory:work:StopWork:1", payload: { runId } }),
+    () =>
+      member.cancelWork(id, {
+        commandId,
+        schemaId: "urn:factory:work:CancelWork:1",
+        expectedRevision: "0",
+        payload: { target: { variant: "item" } },
+      }),
+  ])
+    await assert.rejects(command, problem("access_denied"));
 });
