@@ -390,28 +390,50 @@ function limitTurn(f: Fixture) {
   f.fakes["usage.observe.v1"] = async () => ({ variant: "accepted", revision: 1 });
 }
 
-// Why: adoption can launch another process only after capacity has been granted again.
-test("a retained limit waits without capacity and reacquires before provisioning", async () => {
-  const f = fixture();
-  const grantedAtProvision: number[] = [];
-  const provision = f.fakes["session.provision.v1"];
-  const admit = f.fakes["scheduling.admit.v1"];
-  assert.ok(provision && admit);
-  let grants = 0;
-  f.fakes["scheduling.admit.v1"] = async (i) => {
-    grants++;
-    return admit(i);
-  };
-  f.fakes["session.provision.v1"] = async (i) => {
-    grantedAtProvision.push(grants);
-    return provision(i);
-  };
-  limitTurn(f);
-  await lab.run(f);
-  assert.deepEqual(grantedAtProvision, [1, 3]);
-  assert.equal(f.releases[1]?.reason, "limit");
-  assert.deepEqual(f.executions[0]?.logicalTurn, f.executions[1]?.logicalTurn);
-});
+// Why: a new process may start only after capacity was granted again, and the limited turn may have changed files.
+for (const journal of [false, true])
+  test(`a limit ${journal ? "found in the journal" : "in a turn"} waits without capacity, then a new turn starts`, async () => {
+    const f = fixture();
+    const grantedAtProvision: number[] = [];
+    const provision = f.fakes["session.provision.v1"];
+    const admit = f.fakes["scheduling.admit.v1"];
+    assert.ok(provision && admit);
+    let grants = 0;
+    f.fakes["scheduling.admit.v1"] = async (i) => {
+      grants++;
+      return admit(i);
+    };
+    f.fakes["session.provision.v1"] = async (i) => {
+      grantedAtProvision.push(grants);
+      return provision(i);
+    };
+    limitTurn(f);
+    if (journal) {
+      loseTurn(f, false);
+      const read = f.fakes["session.readJournal.v1"];
+      assert.ok(read);
+      f.fakes["session.readJournal.v1"] = async (i) => {
+        const found = await read(i);
+        assert.ok(found.variant === "found");
+        const { logicalTurn, fence } = found;
+        return { ...found, phase: "limit_hit", result: { variant: "limit_hit", kind: "rate", logicalTurn, fence } };
+      };
+    }
+    assert.equal((await lab.run(f)).result.variant, "completed");
+    assert.deepEqual(grantedAtProvision, [1, 3]);
+    assert.equal(f.releases[1]?.reason, "limit");
+    assert.deepEqual(
+      f.abandonments.map((a) => [a.logicalTurn.logicalTurnSeq, a.event]),
+      [[1, "fresh_rehydration"]],
+    );
+    assert.deepEqual(
+      f.executions.map((e) => [e.logicalTurn.logicalTurnSeq, e.possiblySeen]),
+      [
+        [1, false],
+        [2, true],
+      ],
+    );
+  });
 
 // Why: a stale writer can neither retry the commit nor overwrite a checkpoint won by the current writer.
 for (const late of [false, true])
@@ -586,9 +608,8 @@ test("a stale assembly retries selection under a new fence", async () => {
   assert.equal(new Set(attempts).size, 2);
 });
 
-// Why: the retained reservation must be abandoned under its original fence on suspension,
-// while a verified same-run resume keeps the assembly identity.
-test("a stopped limited turn resumes on its original session with a new reservation", async () => {
+// Why: the limited turn is given up under its own fence, and no later turn continues in its session.
+test("a run stopped during a limit resumes in a new session with a new turn", async () => {
   const f = fixture();
   const sessions: string[] = [];
   const assembly = f.fakes["session.recordAssembly.v1"];
@@ -605,7 +626,7 @@ test("a stopped limited turn resumes on its original session with a new reservat
   await lab.run(f);
   assert.deepEqual(f.abandonments[0]?.fence, f.executions[0]?.fence);
   assert.notDeepEqual(f.executions[0]?.logicalTurn, f.executions[1]?.logicalTurn);
-  assert.equal(sessions[0], sessions[1]);
+  assert.equal(new Set(sessions).size, 2);
 });
 
 // Why: a session cannot move between hosts, so a runtime selected for it must not serve the new one.
@@ -870,6 +891,54 @@ for (const quota of [false, true])
       quota ? 4 : 3,
     );
     if (quota) assert.equal(f.releases.filter((r) => r.reason === "interrupted").length, 1);
+  });
+
+// Why: nothing promises that a journal gets complete, and the wait holds the slot and every command.
+for (const end of ["limit", "stop", "cancel"] as const)
+  test(`the wait for a journal that stays incomplete ends by ${end}`, async () => {
+    const f = fixture();
+    loseTurn(f, true);
+    let reads = 0;
+    f.fakes["recovery.ingestJournal.v1"] = async (i) => {
+      if (++reads === 2 && end !== "limit") await command(f, end);
+      return { ...i, status: "incomplete", entries: [] };
+    };
+    f.hooks.transition = async (i) => {
+      if (i.toState === "stopped") await command(f, "cancel");
+    };
+    const { result } = await lab.run(f);
+    const { runId } = f.start;
+    if (end === "limit") {
+      assert.deepEqual(result, { variant: "failed", runId, cause: "recovery_exhausted" });
+      assert.ok(reads > 30 && reads < 70);
+    } else {
+      assert.equal(result.variant, "cancelled");
+      assert.equal(states(f).includes("stopped"), end === "stop");
+      assert.ok(reads <= 3);
+      assert.equal(f.abandonments[0]?.event, "stop_or_cancel");
+    }
+    assert.ok(f.releases.length);
+    assert.equal(f.commits.length, 0);
+  });
+
+// Why: the owner needs the error that ended the run, not one from its clean-up.
+for (const broken of [false, true])
+  test(`a run that ends by an error ends its fence${broken ? ", and a refusal there hides nothing" : ""}`, async () => {
+    const f = fixture();
+    const fence = f.fakes["session.fenceAttempt.v1"];
+    assert.ok(fence);
+    const fenced: string[] = [];
+    f.fakes["session.fenceAttempt.v1"] = async (i) => {
+      fenced.push(i.variant);
+      if (broken && i.variant === "stop") throw ApplicationFailure.nonRetryable("superseded", "attempt_superseded");
+      return fence(i);
+    };
+    f.fakes["session.prepareCommit.v1"] = async () => {
+      throw ApplicationFailure.nonRetryable("no file", "journal_not_found");
+    };
+    await assert.rejects(lab.run(f), endedWith("journal_not_found", /no file/));
+    assert.deepEqual(fenced, ["new_attempt", "stop"]);
+    assert.ok(f.releases.length);
   });
 
 // Why: an incomplete ingestion delays the checkpoint, while foreign evidence is invalid.

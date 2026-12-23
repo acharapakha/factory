@@ -360,15 +360,100 @@ for (const file of ["journal", "summary"] as const)
       const [row] = await turnsOf(p);
       assert.equal(row?.checkpoint_id !== null, missing === 3);
       if (missing !== 3) assert.ok(p.f.releases.length);
+      // The error ends the run, but only its fence can take the gateway away from the sandbox.
+      const [live] = await p.rows(
+        "select count(*)::int as n from public.run_tokens where run_id=$1 and revoked_at is null",
+        p.f.start.runId,
+      );
+      assert.equal(live?.n, 0);
     }
   });
+
+// Why: an outage of the store says nothing about the file, and one miss before a long break is no search.
+test("only repeated misses count as a missing file, not read errors or a break", async () => {
+  let reads = 0;
+  const p: Project = await project(database, {
+    files: {
+      readJournal: async (id) => {
+        // One miss, an outage of more than ten minutes, one more miss, and then the file.
+        reads++;
+        if (reads > 1 && reads < 18) throw new Error("store is away");
+        return reads === 1 || reads === 18 ? undefined : p.host.journals.get(id);
+      },
+      readSummary: async (id) => p.host.summaries.get(id),
+    },
+  });
+  assert.equal((await lab.run(p.f)).result.variant, "completed");
+  assert.ok(reads > 18);
+  assert.equal(p.f.executions.length, 1);
+});
+
+// Why: a plan limit is an ordinary pause. Its turn may have changed files, so the next one has to know.
+test("after a plan limit the run waits for the reset, starts a new turn and commits it", async () => {
+  const p = await project(database);
+  const run = p.f.fakes["session.runTurn.v1"];
+  assert.ok(run);
+  const time = () => lab.env.currentTimeMs();
+  const resets = (await time()) + 3 * 60 * 60_000;
+  p.f.fakes["usage.observe.v1"] = async () => ({ variant: "accepted", revision: 1 });
+  p.f.fakes["session.runTurn.v1"] = async (execution) => {
+    if (p.f.executions.length) {
+      assert.ok((await time()) >= resets);
+      return run(execution);
+    }
+    p.f.executions.push(execution);
+    const { logicalTurn, fence } = execution;
+    return { variant: "limit_hit", kind: "rate", logicalTurn, fence, resetsAt: new Date(resets).toISOString() };
+  };
+  const { result } = await lab.run(p.f);
+  assert.equal(result.variant, "completed");
+  assert.deepEqual(
+    p.f.executions.map((e) => [e.logicalTurn.logicalTurnSeq, e.possiblySeen]),
+    [
+      [1, false],
+      [2, true],
+    ],
+  );
+  assert.deepEqual(
+    (await turnsOf(p)).map((row) => [row.seq, row.reserved, row.abandon_reason, row.checkpoint_id !== null]),
+    [
+      [1, false, "fresh_rehydration", false],
+      [2, false, null, true],
+    ],
+  );
+  assert.deepEqual((await events(p)).slice(3), [
+    "turn_reserved",
+    "turn_abandoned",
+    "binding_exhausted",
+    "quota_reset",
+    "admit_requested",
+    "turn_reserved",
+    "turn_committed",
+    "task_result_submitted",
+  ]);
+});
 
 // Why: a reply can be lost after the write. By then the files, the command and the run's old state may be gone.
 test("every repeated call gets its first answer after the run has moved on and its files are gone", async () => {
   let known = true;
+  const stop = crypto.randomUUID();
   const p = await project(database, {
-    interruption: async () => (known ? { type: "stop_authorized" } : undefined),
+    interruption: async ({ commandKey }) => {
+      if (!known) return undefined;
+      return commandKey === stop ? { type: "stop_authorized" } : { type: "resume_explicit" };
+    },
   });
+  const { projectId } = p.f.start;
+  const record = p.f.fakes["session.recordTransition.v1"];
+  assert.ok(record);
+  p.f.fakes["session.recordTransition.v1"] = async (request) => {
+    const receipt = await record(request);
+    const send = (kind: "stop" | "resume", commandKey: string) =>
+      lab.handle(p.f).signal("session.runCommand.v1", { projectId, kind, commandKey });
+    if (request.toState === "idle" && request.fromState === "in_turn" && turns === 1) await send("stop", stop);
+    if (request.toState === "stopped") await send("resume", crypto.randomUUID());
+    return receipt;
+  };
   let turns = 0;
   p.f.fakes["session.runTurn.v1"] = async (execution) => {
     p.f.executions.push(execution);
@@ -390,6 +475,7 @@ test("every repeated call gets its first answer after the run has moved on and i
   ];
   const current = (await db.readRunState(p.context, p.f.start.runId))?.fence;
   let adoptions = 0;
+  let commands = 0;
   for (const { name, input, output } of [...p.answers]) {
     if (!repeated.includes(name) || !input || typeof input !== "object") continue;
     // A call of a replaced attempt is refused instead.
@@ -397,8 +483,9 @@ test("every repeated call gets its first answer after the run has moved on and i
     const run: (input: unknown) => Promise<unknown> = Reflect.get(p.control, name);
     assert.deepEqual(await run(input), output, name);
     if ("adoption" in input) adoptions++;
+    if ("commandKey" in input) commands++;
   }
-  assert.equal(adoptions, 1);
+  assert.deepEqual([adoptions, commands], [1, 2]);
 });
 
 // Why: a cancel that arrives while a stop is under way must win, or the run stays stopped for ever.

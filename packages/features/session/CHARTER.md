@@ -140,7 +140,7 @@ The workflow interprets the run, turn and fence machines. It exchanges reference
 `./activities` exports `sessionActivities(options)`. It takes every dependency as an argument and returns the validated handlers of one project. Each write calls one stored function in one transaction. The runs and channel domains hold the rules.
 
 - `context` is the project's resolved storage scope. `service` names the worker and build recorded with each fact.
-- `files.readJournal(journalId)` returns the journal file as the host wrote it. `files.readSummary(journalId, digest)` returns the change summary stored under the digest in the seal. Return `undefined` when a file is not there. The call is repeated for five minutes and then fails for good with `journal_not_found` or `summary_not_found`, which ends the run. Worker and host must share these files.
+- `files.readJournal(journalId)` returns the journal file as the host wrote it. `files.readSummary(journalId, digest)` returns the change summary stored under the digest in the seal. Return `undefined` when a file is not there. The call is repeated, and after at least five misses over five minutes it fails for good with `journal_not_found` or `summary_not_found`, which ends the run. A read that throws is no miss and is repeated without a limit. Worker and host must share these files.
 - `tokenLifetimeMs` bounds a run token. A new attempt gets a new token.
 - `interruption(request)` answers what the stored command, cancel or fence named by the request asked for: a stop, a cancel, a fence with its reason, a resume or a successor. The request itself doesn't say. Without an answer the transition is refused with `invalid_request` before anything is recorded, so every fence signal needs its `causeRef`. A cancel by Temporal names the run itself and needs no lookup.
 - `session.prepareCommit.v1` checks the live reservation, the batch and the seal, and derives the command from the journal. It stores nothing. The change summary is stored with the commit. It refuses a journal that this attempt neither wrote nor took over. The checkpoint ID covers the turn and the seal, so `session.commitTurn.v1` can't store another completion than the prepared one.
@@ -148,7 +148,9 @@ The workflow interprets the run, turn and fence machines. It exchanges reference
 - Nothing sends messages between runs yet, so a run ends without unread ones and needs no hand-over. A redirect is refused with `invalid_request`.
 - A repeated call gets its stored answer first, before any file or fact is looked up.
 - **A finished turn is committed once, or the run ends with a reason.** A new attempt commits a journal that the lost one sealed, under the same turn number, also after a second crash and at the recovery limit. A stop or fence that arrives before the commit comes after it. If storage is already fenced, the run ends with `attempt_superseded`.
-- A turn that was lost before it finished is given up with its stored reason. The next one has a new number and says that the agent may have seen the input. No turn continues in an old agent session.
+- A turn that was lost before it finished is given up with its stored reason. The next one has a new number and says that the agent may have seen the input. No turn continues in an old agent session, so a turn that hits a plan limit is given up too and starts again after the reset.
+- A recovery waits at most five minutes for a journal that stays incomplete. Then the run ends with `recovery_exhausted`. A stop or cancel ends the wait at once and gives the turn up.
+- Every end of a run ends its tokens, also an end by an error.
 
 Known limits:
 

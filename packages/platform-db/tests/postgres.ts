@@ -4187,25 +4187,40 @@ test("assemblies pin run identity, launch content and per-head change summaries"
   const logicalTurn = await reserve("summary");
   const { batch, command } = turnInput(logicalTurn, base.fence);
   await session.bindBatch(ctx, { logicalTurn, fence: base.fence }, batch, channelRules, digest("objective"));
-  const commit = (change?: typeof summary, c = command) => {
+  const commit = (change?: typeof summary, intents: { kind: "wake"; topic: string; eventId: string }[] = []) => {
     const { completion: open } = completion(command);
     const result = { ...open, turnOutcome: "result", wipCommit: summary.headRevision } as const;
-    const prepared = { labels: clear, completion: result, resultRef: "result", ...(change && { summary: change }) };
-    return session.commitTurn(ctx, c, prepared, channelRules);
+    const prepared = {
+      labels: clear,
+      completion: result,
+      resultRef: "result",
+      ...(change && { summary: change }),
+      intents,
+    };
+    return session.commitTurn(ctx, command, prepared, channelRules);
   };
   const saved = () => session.readChangeSummary(ctx, request.itemId, summary.headRevision);
   await assert.rejects(commit(), /invalid_request/);
   await assert.rejects(commit({ ...summary, headRevision: "c".repeat(40) }), /invalid_request/);
   await assert.rejects(commit({ ...summary, baseRevision: "stale" }), /STALE_BASE/);
   // This one fails only after the summary was written, and takes it back.
-  await assert.rejects(commit(summary, { ...command, evidenceIds: ["missing"] }), /Missing evidence/);
+  await assert.rejects(commit(summary, [{ kind: "wake", topic: "", eventId: "" }]), /Invalid|invalid/);
   assert.equal(await saved(), undefined);
   const head = async () =>
     (await owner.query("select head_revision from public.runs where run_id=$1", [base.fence.runId])).rows[0]
       ?.head_revision;
   assert.equal(await head(), null);
-  const stored = await commit(summary);
+  // An item transition takes the label lock, then the item. A commit in the other order would deadlock with it.
+  await owner.query("begin");
+  await owner.query("select from public.label_heads for update");
+  const committing = commit(summary);
+  const blocked = "select from pg_locks where not granted and pg_backend_pid()=any(pg_blocking_pids(pid))";
+  while (!(await owner.query(blocked)).rows.length) await setTimeout(5);
+  await owner.query("select from public.items_projection where item_id=$1 for update nowait", [request.itemId]);
+  await owner.query("commit");
+  const stored = await committing;
   assert.deepEqual(await commit(summary), stored);
+  await assert.rejects(commit({ ...summary, diffDigest: digest("changed") }), /IDEMPOTENCY_CONFLICT/);
   assert.deepEqual(await saved(), summary);
   // The stage check finds the work of a run by this link.
   assert.equal(await head(), summary.headRevision);

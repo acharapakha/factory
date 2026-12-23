@@ -211,18 +211,27 @@ export async function recordTranscript(
     return transcriptId;
   });
 }
+/** A recovered turn can have no assembly of its own. The newest one in its lineage then names the workspace. */
+async function newest(tx: Tx, lineage: C.Fence[]) {
+  for (const fence of lineage.toReversed()) {
+    const found = await stored(tx, fence);
+    if (found) return found;
+  }
+  return invalid("the turn has no assembly");
+}
+const summaryFields = ({ itemId }: C.AssemblyRequest, summary: C.ChangeSummary) =>
+  [itemId, summary.headRevision, bytes(digest(json(summary)))] as const;
+/** A repeated commit must bring the summary that was stored with it. */
+export async function assertSameSummary(tx: Tx, lineage: C.Fence[], summary: C.ChangeSummary) {
+  const { request } = await newest(tx, lineage);
+  if (!(await tx.query(sql.sameSummary, ...summaryFields(request, summary)))[0]) conflict();
+}
 /**
- * Part of the turn's commit, so work that was given up leaves no summary behind. A recovered turn can have no assembly
- * of its own. The newest one in its lineage then names the workspace.
+ * Part of the turn's commit, so work that was given up leaves no summary behind. It locks the item, so the caller
+ * takes the label lock first.
  */
 export async function saveChangeSummary(tx: Tx, project: string, lineage: C.Fence[], summary: C.ChangeSummary) {
-  let found: Awaited<ReturnType<typeof stored>>;
-  for (const fence of lineage.toReversed()) {
-    found = await stored(tx, fence);
-    if (found) break;
-  }
-  if (!found) invalid("the turn has no assembly");
-  const { request, content } = found;
+  const { request, content } = await newest(tx, lineage);
   if (
     !content.workspace ||
     content.workspace.repository !== summary.repository ||
@@ -230,7 +239,7 @@ export async function saveChangeSummary(tx: Tx, project: string, lineage: C.Fenc
     (await tx.query(sql.activeItem, request.itemId, request.traversalId))[0] === undefined
   )
     stale("STALE_BASE");
-  const fields = [request.itemId, summary.headRevision, bytes(digest(json(summary)))] as const;
+  const fields = summaryFields(request, summary);
   if (
     !(await tx.query(sql.insertSummary, project, ...fields, JSON.stringify(summary)))[0] &&
     !(await tx.query(sql.sameSummary, ...fields))[0]

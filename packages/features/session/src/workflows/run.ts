@@ -32,6 +32,9 @@ interface Continued {
 }
 type Cause = Pick<wire.RunTransitionRequest, "commandKey" | "causeRef" | "causation">;
 
+/** How long a recovery waits for the rest of a journal before the run ends. */
+const INGESTION_WAIT_MS = 5 * 60_000;
+
 export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Promise<wire.RunOutcome> {
   requireValid(
     start?.stageRuntime &&
@@ -545,6 +548,22 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       skipped: [],
       ...(result.resetsAt ? { resetsAt: result.resetsAt } : {}),
     };
+    if (patched("finished-turn-first")) {
+      // No turn continues in an old session, so after the wait it starts again under a new number, like any lost turn.
+      const { turn: logicalTurn } = turn.state;
+      const { collection } = pending;
+      await release("limit");
+      const committed = await abandon("fresh_rehydration");
+      if (committed) return settled(committed);
+      if (!collection) pending.mailbox = true;
+      if (state.tag === "recovering")
+        await move({ type: "attempt_started", turn: logicalTurn, providerEligible: true });
+      await move({ type: "turn_abandoned", waitingFor: false });
+      session.native = false;
+      requireValid(fenceState);
+      if (runs.isCurrent(session.fence, fenceState.fence)) await attempt();
+      return move({ type: "binding_exhausted" });
+    }
     turn.step({ type: "policy_wait_reset" });
     const handoff = turn.state;
     requireValid(handoff.tag === "suspended_handoff");
@@ -588,14 +607,16 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     if (spent && !finished) return exhausted();
     if (journal.variant === "found") {
       requireValid(runs.isCurrent(priorFence, journal.fence) && journal.batchId === turn.batchId);
+      const until = Date.now() + INGESTION_WAIT_MS;
       while (true) {
         const ingestion = await io.ingestJournal(base);
         requireValid(ingestion.projectId === projectId && (ingestion.runId === undefined || ingestion.runId === runId));
         if (interrupted() && !(finished && finishFirst)) return;
         if (ingestion.entries.some((e) => e.variant !== "committed")) return exhausted();
         if (ingestion.status === "complete") break;
-        if (finished && finishFirst) await condition(() => false, "5s");
-        else if (await condition(interrupted, "5s")) return;
+        // Nothing says when the journal will be complete, so a command ends the wait, and so does the limit.
+        if (finishFirst && Date.now() >= until) return exhausted();
+        if (await condition(interrupted, "5s")) return;
       }
       if (journal.result?.quotaObservation) await io.observe(journal.result.quotaObservation);
       if (journal.phase === "limit_hit") {
@@ -929,6 +950,11 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     } catch (error) {
       // A failed call does not prove the reservation is uncommitted. Leave it for reconciliation.
       if (error instanceof ActivityFailure || error instanceof ApplicationFailure) {
+        // The fence takes the run's token with it. The first error stays the reason, whatever happens here.
+        if (fenceState?.tag === "live" && patched("finished-turn-first"))
+          await bump({ type: "fence_stop" }).catch((cause: unknown) =>
+            log.warn("The run's token was not ended", { runId, cause: String(cause) }),
+          );
         await release("interrupted");
         await teardown(true);
       }
