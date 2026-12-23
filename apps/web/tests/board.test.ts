@@ -154,6 +154,9 @@ test("only the page itself, opened with a one-time code, gets the project's data
     [401, await send(port, "GET", "/data/approvals/appr-2", { ...own, Cookie })],
     [403, await send(port, "GET", "/data/approvals/appr-2", { ...signedIn, "Sec-Fetch-Site": "cross-site" })],
     [404, await send(port, "GET", "/data/approvals/..%2Fcapabilities", signedIn)],
+    [401, await send(port, "GET", "/data/usage/item-1", { ...own, Cookie })],
+    [403, await send(port, "GET", "/data/usage/item-1", { ...signedIn, "Sec-Fetch-Site": "cross-site" })],
+    [404, await send(port, "GET", "/data/usage/..%2Fitem-1", signedIn)],
     [405, await send(port, "POST", "/data/board", { ...signedIn, ...login })],
     [404, await send(port, "GET", "/v1/projects/proj-1/work", signedIn)],
     [404, await send(port, "GET", "/../package.json", signedIn)],
@@ -645,6 +648,70 @@ test("an item shows the exact change its approval is about, and no command once 
   );
 });
 
+// Why: the owner pays with time and tokens. A sum with a turn missing must say so, a failed read must not look like
+// "nothing used", and neither may stand in the way of a decision. Each read costs the factory a sum over all turns.
+test("an item says what it used, once per step, and a failed read changes nothing else", {
+  timeout: 120_000,
+}, async (t) => {
+  const { board, page, clean } = await opened(t);
+  const reads: string[] = [];
+  page.on("request", (sent) => {
+    const { pathname } = new URL(sent.url());
+    if (pathname.startsWith("/data/usage/")) reads.push(pathname);
+  });
+  await page.goto(board.address);
+  await page.getByLabel("One-time code").fill(board.newCode());
+  await page.keyboard.press("Enter");
+  await page.getByText("Critical change", { exact: true }).waitFor();
+  assert.deepEqual(reads, [], "the list asks for no item's usage");
+
+  const open = async (id: string) => {
+    await page.goto(`${board.address}/#/items/${id}`);
+    await page.reload();
+    await page.getByRole("heading", { level: 1 }).waitFor();
+  };
+  const tokens = "Tokens: 12,300 new input, 812,000 cached input, 5,400 output";
+  const without = "still at work, failed, or no numbers arrived";
+  const said = page.getByText(/^(Agent time|Tokens)/);
+  for (const [id, line] of [
+    ["item-3", `Agent time: 14 min. ${tokens}. Read at `],
+    ["item-1", `Agent time: 2 h 5 min. Tokens: None counted yet. Without 1 of 1 turns: ${without}. Read at `],
+    ["item-2", `Agent time: 14 min. ${tokens}. Without 1 of 3 turns: ${without}. Read at `],
+  ] as const) {
+    await open(id);
+    await said.waitFor();
+    const text = await said.innerText();
+    assert.ok(text.startsWith(line), text);
+  }
+  // Before the first agent there is nothing to tell, and no zero.
+  await open("item-8");
+  await page.getByText("Reading the agent time and tokens…").waitFor({ state: "detached" });
+  assert.equal(await said.count(), 0);
+
+  await open("item-2");
+  await said.waitFor();
+  reads.length = 0;
+  // Two more answers of the board, with the item where it was.
+  for (let answers = 0; answers < 2; answers += 1)
+    await page.waitForResponse((response) => response.url().endsWith("/data/board"));
+  assert.deepEqual(reads, []);
+  // It goes a step on, and that read fails: the numbers from before are gone, too.
+  await board.answers("next-step");
+  await page.getByText("Agent time and tokens: Unknown. They can't be read. Reload the page to ask again.").waitFor();
+  assert.deepEqual(reads, ["/data/usage/item-2"]);
+  assert.equal(await page.getByText("12,300").count(), 0);
+  const commands = async () => (await page.locator("pre").allTextContents()).join("\n");
+  await page.getByRole("button", { name: "Copy the command", exact: true }).waitFor();
+  for (const verb of ["approve appr-2", "reject appr-2", "status item-2"])
+    assert.ok((await commands()).includes(`--project proj-1 ${verb}`), verb);
+  await page.getByText(/^End of the change: /).waitFor();
+  assert.equal(await page.getByText(/^This is how it was at /).count(), 0);
+  await clean();
+  await page.setViewportSize({ width: 400, height: 800 });
+  assert.equal(await sidewaysScroll(page), 0);
+  await clean();
+});
+
 // Why: whoever copies a command runs it. The page's address can come from any link, so no text may get into one that a
 // shell reads as more than a word.
 test("no command holds anything but IDs, wherever they come from", { timeout: 120_000 }, async (t) => {
@@ -720,10 +787,11 @@ test("no command holds anything but IDs, wherever they come from", { timeout: 12
 });
 
 // Why: the terminal and the page must show the same change alike. A client app can't import the other one's file.
-test("the page has the terminal's own words for a change and for a reason", () => {
+test("the page has the terminal's own words for a change, a reason and what was used", () => {
   for (const [web, cli] of [
     ["../src/change-text.ts", "../../cli/src/change-text.ts"],
     ["../src/page/reason-text.ts", "../../cli/src/reason-text.ts"],
+    ["../src/page/usage-text.ts", "../../cli/src/usage-text.ts"],
   ] as const) {
     const [ours, theirs] = [web, cli].map((path) => readFileSync(join(import.meta.dirname, path), "utf8"));
     assert.equal(ours, theirs, web);

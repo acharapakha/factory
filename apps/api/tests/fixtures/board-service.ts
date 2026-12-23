@@ -19,6 +19,7 @@ const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000 - 5_000)
 const PULL = "https://github.com/example-org/example-repo/pull/";
 interface Told {
   readonly title?: string;
+  readonly revision?: string;
   readonly minutes?: number;
   readonly status?: Row["status"]["status"];
   readonly stage?: string;
@@ -31,7 +32,7 @@ interface Told {
 }
 
 function row(number: number, told: Told): Row {
-  const { title, minutes, status = "running", stage, phase, endReason, pull, waitsFor, waitsOn } = told;
+  const { title, revision = "1", minutes, status = "running", stage, phase, endReason, pull, waitsFor, waitsOn } = told;
   const { projectId, spend, openSteers } = valid<Row["status"]>("work/WorkStatus/waiting");
   const itemId = `item-${number}` as Row["status"]["itemId"];
   const common = { projectId, itemId };
@@ -45,7 +46,7 @@ function row(number: number, told: Told): Row {
     startedAt: ago((minutes ?? 0) + 30),
     status: {
       ...common,
-      ...(status !== "unknown" && { revision: "1" }),
+      ...(status !== "unknown" && { revision }),
       status,
       ...(minutes !== undefined && { lastTransitionAt: ago(minutes) }),
       ...(stage !== undefined && { stage: { stageId: stage, traversalSeq: 1, state: "unknown" } }),
@@ -95,11 +96,43 @@ const ITEMS: readonly Told[] = [
 const STOPPED: Partial<Told> = { stage: "implement", phase: "stopped", waitsFor: { kind: "resume" } };
 /** What some scenarios change about the second item. */
 const OF_THE_SECOND: Readonly<Record<string, Partial<Told>>> = {
+  "next-step": { revision: "2", minutes: 0 },
   stopping: { status: "stopping" },
   stopped: STOPPED,
   "one-stopping": { status: "stopping" },
   "one-stopped": STOPPED,
 };
+
+const TOKENS = { new_input_tokens: 12_300, cached_input_tokens: 812_000, output_tokens: 5_400 };
+/** What the first items used. All others used nothing yet. */
+const USED: Readonly<Record<string, Readonly<Record<string, number>>>> = {
+  "item-1": { agent_seconds: 7_500, turns: 1, turns_without_tokens: 1 },
+  "item-2": { agent_seconds: 840, turns: 3, turns_without_tokens: 1, ...TOKENS },
+  "item-3": { agent_seconds: 840, turns: 3, turns_without_tokens: 0, ...TOKENS },
+};
+function spendOf(itemId: string) {
+  const amounts = USED[itemId] ?? { agent_seconds: 0, turns: 0, turns_without_tokens: 0 };
+  const quantitiesByUnit = Object.entries(amounts).map(([unit, quantity]) => ({
+    unit,
+    quantity,
+    measurementQuality: "reported",
+  }));
+  return {
+    projectId: "proj-1",
+    rootItemId: itemId,
+    asOfCursor: "9",
+    scope: "own",
+    includedItemIds: [itemId],
+    byItem: [{ itemId, totalsByCurrency: [], quantitiesByUnit }],
+    totalsByCurrency: [],
+    quantitiesByUnit,
+    estimatedComponents: [],
+    unavailableComponents: [{ itemId, usageId: "use-1" }],
+    completeness: "incomplete",
+    gaps: ["unavailable_cost"],
+    evidenceRefs: [],
+  };
+}
 
 const digestOf = (bytes: Uint8Array) => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
 interface Asked {
@@ -335,6 +368,13 @@ export function boardFixture(queue = noQueue) {
     ],
   ];
   bindings.push(
+    [
+      "GetSpend",
+      (_caller, _input, { id = "" }) => {
+        if (scenario === "next-step") throw new Error("The usage is away");
+        return spendOf(id);
+      },
+    ],
     [
       "GetApproval",
       (_caller, _input, { id }) => {
