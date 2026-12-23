@@ -12,6 +12,7 @@ import {
   type CommandReceipt,
   type DeskAction,
   type DeskEntry,
+  type DeskEvidence,
   type DeskPage,
   type InboxInput,
   type IssueApprovalChallenge,
@@ -27,6 +28,7 @@ import { commandKey, digest, digestBytes, type JsonValue } from "@acharapakha/fa
 import { err, ok, type Result } from "@acharapakha/factory-contracts/kernel";
 import { cite } from "@acharapakha/factory-domain/ledger";
 import {
+  isOwner,
   listApprovals,
   type ProjectContext,
   readApproval,
@@ -37,9 +39,11 @@ import {
   replayCommand,
   StorageError,
 } from "@acharapakha/factory-platform-db";
+import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
 import type { StepUp } from "@acharapakha/factory-ports/step-up";
 import { approvalFact, approvalPolicy, requestFactId } from "../approval-record.ts";
 import { type Card, card, type StoredApproval } from "./card.ts";
+import { changeOf } from "./change.ts";
 import { markOf } from "./mark.ts";
 import { programMayApprove, programMayWithdraw, type Role, roleOf } from "./who-approves.ts";
 
@@ -63,6 +67,8 @@ export interface ApprovalApiDeps {
   readonly approvalCode: boolean;
   /** The check of that person's answers, on their own scope. Null while a code is needed and none is set up. */
   stepUp(owner: ProjectContext, method: ApprovalQuestion["method"]): Promise<StepUp | null>;
+  /** Holds the exact change of each approval, by its digest. Without it no change can be read. */
+  readonly files?: Pick<ArtifactStore, "get"> | undefined;
   readonly servingBuild: string;
 }
 
@@ -263,7 +269,8 @@ export function approvalApi(deps: ApprovalApiDeps) {
     const owner = await ownerScope(principal);
     if (!owner && roleOfCaller(principal) !== "program") return null;
     const project = await deps.resolve(principal, projectId);
-    if (!project.ok) return null;
+    // Owning the installation is not enough. A plain member of a project decides nothing in it.
+    if (!project.ok || (owner && !isOwner(project.value))) return null;
     const stored = await readApproval(project.value, approvalId);
     // Without evidence there is no card. An approval inside a run has no receiver for its answer yet.
     return stored?.waiter.kind === "item" && stored.bundle ? { ctx: project.value, owner, stored } : null;
@@ -371,6 +378,14 @@ export function approvalApi(deps: ApprovalApiDeps) {
         return ok(viewOf(caller.projectId, stored, await card(ctx, stored), may));
       }),
 
+    readChange: (caller: Caller, approvalId: string, memberId: string): Answer<DeskEvidence> =>
+      answered(async () => {
+        const found = await open(caller, approvalId);
+        if (!found) return err("access_denied");
+        if (!deps.files) return err("POLICY_STORE_UNAVAILABLE");
+        return changeOf(deps.files, caller.projectId, found.stored, memberId);
+      }),
+
     inbox: ({ principal, projectId }: Caller, input: InboxInput): Answer<DeskPage> =>
       answered(async () => {
         const project = await deps.resolve(principal, projectId);
@@ -381,8 +396,8 @@ export function approvalApi(deps: ApprovalApiDeps) {
         // Pages are read live. No snapshot is kept that a later page could come from.
         if (after === null || snapshotId !== undefined) return err("cursor_expired");
         const role = roleOfCaller(principal);
-        // Without the right on the installation's own scope there is nothing the owner could answer.
-        const asked = role === "owner" && !(await ownerScope(principal)) ? null : role;
+        // The owner answers only with the owner's right on the project and on the installation.
+        const asked = role === "owner" && !(isOwner(ctx) && (await ownerScope(principal))) ? null : role;
         const takenAt = Date.now();
         const found = await listApprovals(ctx, {
           open: state === "open",

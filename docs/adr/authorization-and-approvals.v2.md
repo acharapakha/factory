@@ -35,7 +35,7 @@ Version 1 stays as it is, except for the approver and the approval machine.
 
 - **No step-up.** A program has no authenticator. The switch can't be on while the owner's own approvals need a code, or a line in a file would replace the code. The owner still answers a challenge (ADR-0037).
 - **The record names the program.** `approvals.approver` holds the program's own actor. The ledger entry says that the owner did not approve, and the card's title says it too.
-- **The smallest right.** Such a login reads the inbox, a card and its mark. It approves, and takes back what it approved itself. It can't reject, answer a challenge, add words of its own, or start, stop or read work.
+- **The smallest right.** Such a login reads the inbox, a card, its mark and the exact change. It approves, and takes back what it approved itself. It can't reject, answer a challenge, add words of its own, or start, stop or read work.
 - **Switched off, it counts no more.** The final check before each step refuses an approval that a program gave while the switch is off.
 - **Taking back.** `approved` goes to `voided` by `revoked` as long as no step has an invocation row that isn't `released`. The owner takes back any approval, a program only its own. No step-up is needed, because this only stops work.
 

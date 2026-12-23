@@ -634,6 +634,36 @@ async function settle(f: Awaited<ReturnType<typeof factory>>, stepId: string) {
   assert.equal(settled.receiptState, "verified");
 }
 
+// Why: the workflow stores the end of its wait with the item, and only the broker can hold a late ask to it.
+test("a merge is not sent after the end that is stored with its item", async (t) => {
+  const f = await factory(t, "too-late");
+  await shipToMerge(f);
+  const pipeline = pipelineActivities({
+    context: f.service,
+    producer: control,
+    servingBuild: "test",
+    closeApprovals: (id) => closeItemApprovals(f.service, id),
+  });
+  const wait = (effectSeq: number, ciWaitUntil?: string) =>
+    pipeline["pipeline.recordTransition.v1"]({
+      projectId: f.service.projectId,
+      itemId: f.request.itemId,
+      workflowId: `wi/${f.request.itemId}`,
+      effectSeq,
+      fromState: "running",
+      toState: "running",
+      expectedRevision: effectSeq,
+      causation: { variant: "root", correlationId: "wait" },
+      ...(ciWaitUntil !== undefined && { ciWaitUntil }),
+    });
+  const sent = f.sent.length;
+  await wait(1, new Date(Date.now() - 1000).toISOString());
+  assert.equal((await f.dispatch("merge")).receiptState, "proposed");
+  assert.equal(f.sent.length, sent);
+  await wait(2, new Date(Date.now() + 3_600_000).toISOString());
+  assert.equal((await f.dispatch("merge")).receiptState, "observed");
+});
+
 // Why: the code is on the main branch. An item that ends as failed would hide that, and no later change could build on it.
 test("a merge that was sent before the cancel is accepted once it is proved", async (t) => {
   const commit = "4".repeat(40);

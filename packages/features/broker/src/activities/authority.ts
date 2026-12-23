@@ -102,6 +102,10 @@ function mergedBefore(op: BrokerOperation, { action, facts }: Snapshot, { pr_sta
   return merged && prNumber === op.verifiedPrNumber && headSha === op.source.headRevision;
 }
 
+/** Whether an earlier call of this merge is seen to have landed. */
+export const hasMerged = (op: BrokerOperation, planned: Snapshot, { live }: Snapshot) =>
+  live !== null && mergedBefore(op, planned, live) === true;
+
 /** What each fact says about the approved target. One that couldn't be read says nothing and is null. */
 function targetFacts(op: BrokerOperation, planned: Snapshot, current: Snapshot): readonly (boolean | null)[] {
   const { source } = op;
@@ -154,18 +158,27 @@ export function targetChanged(op: BrokerOperation, planned: Snapshot, current: S
 const sameCheck = (a: Pick<CheckEntry, "name" | "kind" | "appId">) => (b: CheckEntry) =>
   a.name === b.name && a.kind === b.kind && a.appId === b.appId;
 
-/** Keeps which checks of the merge failed and since when, whatever else that look found. */
+/**
+ * Keeps which checks of the merge failed, also while others still run, whatever else that look found. The time counts
+ * only from when all are over, because before that nobody could tell the result.
+ */
 export function noteFailure(op: BrokerOperation, { headSha, overall, entries }: ChecksSummary, at: string) {
-  if (overall !== "failed" || headSha !== op.source.headRevision) return;
-  op.redSince ??= at;
-  op.failedChecks ??= [];
-  const known = op.failedChecks;
+  if (headSha !== op.source.headRevision) return;
+  if (overall === "failed") op.redSince ??= at;
+  const checks = new Map(
+    (op.failedChecks ?? []).map((check) => [JSON.stringify([check.name, check.kind, check.appId]), check]),
+  );
   for (const entry of entries.filter(hasFailed)) {
-    if (known.some((check) => sameCheck(check)(entry))) continue;
     const { name, kind, appId } = entry;
-    const times = entries.filter((each) => sameCheck(entry)(each) && (hasFailed(each) || hasSucceeded(each))).length;
-    known.push({ name, kind, ...(appId !== undefined && { appId }), times });
+    const key = JSON.stringify([name, kind, appId]);
+    // One that still runs may fail as well. Only a skipped or neutral one never has to pass.
+    const alike = entries.filter(
+      (each) => sameCheck(entry)(each) && (each.status !== "completed" || hasFailed(each) || hasSucceeded(each)),
+    );
+    const times = Math.max(alike.length, checks.get(key)?.times ?? 0);
+    checks.set(key, { name, kind, ...(appId !== undefined && { appId }), times });
   }
+  if (checks.size > 0) op.failedChecks = [...checks.values()];
 }
 
 /** A check that failed before and has not passed since. It can be gone from the list, which then looks green. */
@@ -190,6 +203,13 @@ export function awaitedChecks(op: BrokerOperation, { facts, live }: Snapshot): s
     return until !== undefined && Date.parse(facts.observedAt) < until ? (awaited ?? CI_FAILED) : null;
   }
   return awaited ?? CI_PENDING;
+}
+
+/** Which checks of a merge failed, for the answer that denies it. */
+export function failedChecks({ facts, live }: Snapshot): string | undefined {
+  const fact = live?.checks_on_head;
+  if (facts.action !== "merge" || fact?.status !== "known" || fact.checks.overall !== "failed") return undefined;
+  return fact.checks.awaited ?? CI_FAILED;
 }
 
 /** Whether what the owner approved is no longer what the step would do. */
@@ -253,8 +273,11 @@ export function check(
 
   const same = changes(op, planned, current);
   const { targetPreconditionsMatch, digestMatches, audienceMatches } = same;
+  // A merge that is done needs no check any more. The connector sends nothing then, and a probe adopts it.
   const conditionsSatisfied =
-    action !== "merge" || (current.facts.checks?.status === "green" && awaitedChecks(op, current) === null);
+    action !== "merge" ||
+    hasMerged(op, planned, current) ||
+    (current.facts.checks?.status === "green" && awaitedChecks(op, current) === null);
   const changed = Object.values(same).includes(false);
   const result =
     access.revocationClear !== true

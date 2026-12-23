@@ -6,6 +6,7 @@ import type {
   Labels,
   ProbeFailure,
   ProbeResult,
+  Scope,
   StepDispatchRequest,
   StepDisposition,
   StepScopeFacts,
@@ -122,6 +123,8 @@ export interface BrokerTransaction {
   lockApproval(approvalId: string): Promise<BrokerApproval | null>;
   /** Check current identity, fence, ACL, policy, cancellation and approver eligibility under lock. */
   access(request: StepDispatchRequest, decision: Decision): Promise<BrokerAccess>;
+  /** Until when the item waits, as stored with it, or null while it doesn't wait. */
+  waitsUntil(scope: Scope): Promise<string | null>;
 }
 
 export interface Snapshot {

@@ -3,6 +3,7 @@ import { ApiError, type StepUpOptions } from "@acharapakha/factory-contracts/sdk
 import { approvalCard } from "./approval-card.ts";
 import type { Client, createCommands } from "./commands.ts";
 import { criticalOf, criticalRefusal } from "./critical.ts";
+import { diffVerb, READ_CHANGE } from "./diff-verb.ts";
 import type { Outcome, Verb } from "./index.ts";
 import { startVerb } from "./intake.ts";
 import { commandLine, PROGRAM } from "./program.ts";
@@ -275,7 +276,8 @@ function decisionVerb(commands: Commands, name: "approve" | "reject"): Verb {
             })
           : null;
         const critical = criticalOf(view, read);
-        show(approvalCard(view, project, full), { critical });
+        const shown = { full, readable: scope.operations.includes(READ_CHANGE) };
+        show(approvalCard(view, project, shown), { critical });
         if (view.state !== "pending") return { status: "refused", code: "approval_closed" };
         const refusal = options["unless-critical"] === true ? criticalRefusal(critical) : undefined;
         if (refusal) return refusal;
@@ -294,7 +296,7 @@ function decisionVerb(commands: Commands, name: "approve" | "reject"): Verb {
             return outcome;
           try {
             const updated = await scope.client.getApproval(id, call);
-            show(["Approval changed. Current state:", ...approvalCard(updated, project, full)]);
+            show(["Approval changed. Current state:", ...approvalCard(updated, project, shown)]);
           } catch {
             show(["Approval changed. The current request is unavailable."]);
           }
@@ -514,6 +516,7 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
     },
     stopVerb(commands),
     cancelVerb(commands),
+    diffVerb(commands),
     decisionVerb(commands, "approve"),
     decisionVerb(commands, "reject"),
     withdrawVerb(commands),

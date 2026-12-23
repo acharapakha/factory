@@ -10,11 +10,11 @@ insert into public.project_grants values
 insert into public.items_projection
   select :project, item, 'task', case item when 'stopped' then 'cancelled' else 'running' end, 0, '{"variant":"stable"}', 'manifest',
     '[{"stageId":"ship","traversalId":"pass"}]', 1, 'origin'
-  from unnest(array['shipped', 'withdrawn', 'merged-late', 'never-merged', 'unsent-push', 'unsent-pr', 'unsent-merge', 'landed', 'push-landed', 'revoked', 'stopped']) as item;
+  from unnest(array['shipped', 'withdrawn', 'too-late', 'merged-late', 'never-merged', 'unsent-push', 'unsent-pr', 'unsent-merge', 'landed', 'push-landed', 'revoked', 'stopped']) as item;
 insert into public.change_summaries
   select :project, item, repeat('1', 40), sha256('summary'), jsonb_build_object(
     'repository', 'repo', 'baseRevision', repeat('2', 40), 'headRevision', repeat('1', 40), 'truncated', false,
     'commitCount', 1, 'diffRef', 'diff', 'diffDigest', 'sha256:' || encode(sha256('diff'), 'hex'),
     'files', '[{"path":"src/a.ts","status":"modified","additions":1,"deletions":1,"binary":false}]'::jsonb,
     'labels', '{"untrusted":true,"sensitive":false,"uSources":["text"],"sSources":[]}'::jsonb)
-  from unnest(array['shipped', 'withdrawn', 'merged-late', 'never-merged', 'unsent-push', 'unsent-pr', 'unsent-merge', 'landed', 'push-landed', 'revoked']) as item;
+  from unnest(array['shipped', 'withdrawn', 'too-late', 'merged-late', 'never-merged', 'unsent-push', 'unsent-pr', 'unsent-merge', 'landed', 'push-landed', 'revoked']) as item;

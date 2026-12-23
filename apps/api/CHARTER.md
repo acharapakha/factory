@@ -3,6 +3,7 @@ kind: app
 name: api
 purpose: Start the HTTP service and bind operations to feature handlers.
 imports:
+  - connector-artifacts-fs
   - connector-client-auth-file
   - connector-github
   - connector-linear-agent
@@ -93,7 +94,9 @@ If a command crashes, first confirm that no login command is running. Then remov
 
 ### Approvals
 
-`approvalBindings({ repositories, owner, approvalCode, passthrough, credentials, servingBuild })` binds `GetApproval`, `GetInbox`, `IssueApprovalChallenge`, `GetApprovalChallenge`, `GetApprovalMark`, `GetApprovalQuestion`, `SubmitApprovalDecision` and `WithdrawApproval`. `owner` is the person with the first login. The terminal's `approve` and `reject` also need `GetCommand` from `commandBindings`. The service binds them once the installation has a login. `packages/platform-db/tests/postgres.sh` proves them on PostgreSQL, also from the terminal program, with a secret made for the test.
+`approvalBindings({ repositories, owner, approvalCode, passthrough, credentials, files, servingBuild })` binds `GetApproval`, `GetInbox`, `IssueApprovalChallenge`, `GetApprovalChallenge`, `GetApprovalMark`, `GetApprovalQuestion`, `SubmitApprovalDecision` and `WithdrawApproval`. `owner` is the person with the first login. The terminal's `approve` and `reject` also need `GetCommand` from `commandBindings`. The service binds them once the installation has a login. `packages/platform-db/tests/postgres.sh` proves them on PostgreSQL, also from the terminal program, with a secret made for the test.
+
+`FACTORY_DATA_ROOT` names the folder where the runner keeps the exact changes. With it the service also binds `GetEntryEvidence`, which gives whoever may read the card the change an approval is bound to before anything is pushed. Without it that operation is not offered. The service only reads there.
 
 `FACTORY_APPROVAL_CODE` says whether approving a merge needs a code. The local launcher takes it from the project file.
 
@@ -146,7 +149,7 @@ node apps/api/src/main.ts project setup project.yaml
 | `FACTORY_SANDBOX_IMAGE`                   | `<name>@sha256:<digest>`.                                                                                          |
 | `FACTORY_LINEAR_PLUGIN`                   | The folder of the Claude plugin with Linear. Needed when the file names a `work-source` connector.                 |
 
-In the file, a GitHub repository has the `codeHostInstanceId` `github:gh:<hostname>:<account>` and the `externalRepoId` `<owner>:<name>`. The installed `gh` supplies the login, and only the remote Git calls receive it.
+In the file, a GitHub repository has the `codeHostInstanceId` `github:gh:<hostname>:<account>` and the `externalRepoId` `<owner>:<name>`. The installed `gh` supplies the login. Only the remote Git calls and one read of the target branch's rules receive it. If GitHub doesn't require checks and an up-to-date branch there, or doesn't say, the command's answer has a line about it. That never refuses a setup and changes nothing on GitHub.
 
 A `work-source` connector has the `connectorInstanceId` `linear:agent:<organization ID>:<organization name>`. Before a project opens, its login is asked for the organization and every team. An active project isn't asked again.
 

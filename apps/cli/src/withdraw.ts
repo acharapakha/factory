@@ -25,7 +25,7 @@ export function withdrawVerb(commands: ReturnType<typeof createCommands>): Verb 
             show(["There is no approval with that ID for you."]);
           throw error;
         });
-        show(approvalCard(view, project, false));
+        show(approvalCard(view, project, { full: false, readable: false }));
         if (view.withdrawal?.reason === "already_started")
           return { status: "refused", code: "approval_already_started" };
         if (view.state !== "approved") return { status: "refused", code: "approval_not_given" };

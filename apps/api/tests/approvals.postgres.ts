@@ -5,11 +5,12 @@ import { spawn } from "node:child_process";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { realpathSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
 import { deviceLogins } from "@acharapakha/factory-connectors/client-auth-file";
 import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import {
@@ -26,7 +27,7 @@ import {
   validateItemId,
   validateProjectId,
 } from "@acharapakha/factory-contracts";
-import { approvalScopeDigest, digest, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
+import { approvalScopeDigest, digest, digestBytes, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
 import type { Instant } from "@acharapakha/factory-contracts/kernel";
 import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
 import {
@@ -86,15 +87,16 @@ const human = (actorId: string, sessionId: string): ClientPrincipal => ({
   sessionId,
   clientId: "cli",
 });
+// A login is refused when its secret, here the name of the token, stands in one of its IDs.
 const program = (name: string, onBehalfOf = `holder-${run}`): ClientPrincipal => ({
   kind: "client",
-  actor: { instanceId: "local", actorId: `program-${name}-${run}`, kind: "client", onBehalfOf, via: `helper-${name}` },
+  actor: { instanceId: "local", actorId: `helper-${name}-${run}`, kind: "client", onBehalfOf, via: `helper-${name}` },
   origin: "connector",
   verifiedOwnerChannel: false,
-  principalScopeId: `program-${name}-${run}`,
+  principalScopeId: `helper-${name}-${run}`,
   accountId: "account",
   sessionId: "one",
-  clientId: `program-${name}`,
+  clientId: `helper-${name}`,
 });
 const people: Readonly<Record<string, ClientPrincipal>> = {
   owner: human("holder", "one"),
@@ -126,13 +128,14 @@ const env = (name: string) => {
 
 /** The service in its own process, so its output can be searched too. A fault only closes the connection: print it. */
 const SERVICE = `
+  import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
   import { openRepositories } from "@acharapakha/factory-platform-db";
   import { approvalBindings } from "./src/bindings/approvals.ts";
   import { commandBindings } from "./src/bindings/commands.ts";
   import { OperationProblem, startHttp } from "./src/bindings/http.ts";
   import { workBindings } from "./src/bindings/work.ts";
   import { clientAuth as fileLogins } from "./src/bindings/logins.ts";
-  process.once("message", async ({ address, password, people, owner, approvalCode, passthrough, seed, recoveryHashes, projectId }) => {
+  process.once("message", async ({ address, password, people, owner, approvalCode, passthrough, seed, recoveryHashes, projectId, fileRoot }) => {
     const repositories = openRepositories({
       ...address, password: { revealText: () => password }, max: 8, ready: { open: true },
     });
@@ -145,6 +148,7 @@ const SERVICE = `
       approvalCode,
       passthrough,
       credentials: async () => approvalCode && ({ seed: Buffer.from(seed, "hex"), recoveryHashes }),
+      files: fsArtifactStore({ root: fileRoot }),
       servingBuild: "build",
     }), ...commandBindings(approving), ...workBindings(repositories, "build")].map(([id, handler]) => [id, async (...call) => {
       try {
@@ -195,6 +199,9 @@ async function open(t: TestContext, { approvalCode = true, passthrough = false }
   const loginRoot = realpathSync(await mkdtemp(join(tmpdir(), "factory-logins-")));
   t.after(() => rm(loginRoot, { recursive: true, force: true }));
   await deviceLogins(loginRoot, fileSecretStore).create("terminal");
+  const fileRoot = realpathSync(await mkdtemp(join(tmpdir(), "factory-artifacts-")));
+  t.after(() => rm(fileRoot, { recursive: true, force: true }));
+  const files = fsArtifactStore({ root: fileRoot });
   const child = spawn(process.execPath, ["--input-type=module", "--eval", SERVICE], {
     cwd: new URL("../", import.meta.url),
     env: { FACTORY_LOGIN_ROOT: loginRoot },
@@ -214,6 +221,7 @@ async function open(t: TestContext, { approvalCode = true, passthrough = false }
     approvalCode,
     passthrough,
     projectId: p1,
+    fileRoot,
     seed: seed.toString("hex"),
     recoveryHashes: recovery.map((text) => createHash("sha256").update(text).digest("hex")),
   });
@@ -259,6 +267,8 @@ async function open(t: TestContext, { approvalCode = true, passthrough = false }
     },
     /** What the gate stored as its mark, and the digest that the approval covers. */
     marked?: { mark: object; covered: ReturnType<typeof digest> },
+    /** The change itself, for its digest. */
+    change?: Uint8Array,
   ) {
     const id = `${name}-${run}`;
     const itemId: string = `item-${id}`;
@@ -268,7 +278,7 @@ async function open(t: TestContext, { approvalCode = true, passthrough = false }
     const approvalId = `approval-${id}`;
     const assessmentId = `assessment-${id}`;
     const at = new Date().toISOString();
-    const diffDigest = digest(["diff", id]);
+    const diffDigest = change ? digestBytes(change) : digest(["diff", id]);
     await admin.query("insert into public.items_projection values ($1,$2,'ticket','running',0,$3,null,'[]',1,'fact')", [
       p1,
       itemId,
@@ -598,6 +608,8 @@ async function open(t: TestContext, { approvalCode = true, passthrough = false }
     output,
     activity,
     terminal,
+    files,
+    fileRoot,
   };
 }
 
@@ -731,11 +743,21 @@ const lost = { hits: [{ rule: "stored_data", reason: "Data is lost.", subjects: 
 // Why: this login answers in the owner's place. It may do that only for what no rule calls critical, it must reach nothing
 // else, and nobody may later take its answer for one of the owner.
 test("a program with its own login approves what is not critical, and nothing else", async (t) => {
-  const { admin, as, ask, challenge, decide, withdraw, state, signals, terminal } = await open(t, {
+  const { admin, as, ask, challenge, decide, withdraw, state, signals, terminal, files } = await open(t, {
     approvalCode: false,
     passthrough: true,
   });
-  const asked = await ask("alone", false, ["test"], undefined, harmless);
+  const change = Buffer.from("-old\n+new\n");
+  assert.ok((await files.put(p1, change)).ok);
+  const asked = await ask("alone", false, ["test"], undefined, harmless, change);
+  // It reads all that it decides on, through the terminal too.
+  const evidence = await as("program").getEntryEvidence(asked.approvalId, `diff-${asked.id}`);
+  assert.deepEqual(Buffer.from(evidence.bytes, "base64"), change);
+  assert.match((await terminal(["diff", asked.approvalId], { token: "program" })).text, /^\+new$/m);
+  await assert.rejects(
+    as("strange-program").getEntryEvidence(asked.approvalId, `diff-${asked.id}`),
+    refused("access_denied"),
+  );
   const view = await as("program").getApproval(asked.approvalId);
   assert.deepEqual(
     view.actions.map(({ operationId }) => operationId),
@@ -814,12 +836,45 @@ test("with the mode off a program's login opens nothing", async (t) => {
   for (const call of [
     () => client.getApproval(asked.approvalId),
     () => client.getApprovalMark(asked.approvalId),
+    () => client.getEntryEvidence(asked.approvalId, `diff-${asked.id}`),
     () => client.getInbox({ state: "all", limit: 10 }),
     () => decide(asked, { token: "program" }),
     () => withdraw(asked, "program"),
   ])
     await assert.rejects(call(), refused("access_denied"));
   assert.equal(await state(asked), "pending");
+});
+
+// Why: whoever owns the installation can be a plain member of somebody's project. There they decide nothing.
+test("the installation's owner opens no approval of a project where they are only a member", async (t) => {
+  const { admin, as, ask, challenge, decide, withdraw, state } = await open(t, { approvalCode: false });
+  const asked = await ask("member", false, ["test"], undefined, harmless);
+  const stepUp = { challengeId: await challenge(asked), proof: "yes" };
+  const { instanceId, kind, actorId } = people.owner?.actor ?? assert.fail();
+  const right = (value: number) =>
+    admin.query(
+      "update public.project_grants set grant_kind=$1 where principal_id=decode($2,'hex') and target_project_id=$3",
+      [value, digest({ instanceId, kind, actorId }).slice(7), p1],
+    );
+  await right(2);
+  try {
+    const client = as("owner");
+    for (const call of [
+      () => client.getApproval(asked.approvalId),
+      () => client.getApprovalMark(asked.approvalId),
+      () => client.getEntryEvidence(asked.approvalId, `diff-${asked.id}`),
+      () => decide(asked, { stepUp }),
+      () => decide(asked, { decision: "deny" }),
+      () => withdraw(asked),
+    ])
+      await assert.rejects(call(), refused("access_denied"));
+    const page = await client.getInbox({ state: "open", limit: 100 });
+    assert.deepEqual(page.entries.find(({ entryId }) => entryId === asked.approvalId)?.actions, []);
+  } finally {
+    await right(1);
+  }
+  await decide(asked, { stepUp });
+  assert.equal(await state(asked), "approved");
 });
 
 // Why: taking back is a promise that nothing was sent. The broker may be sending in that very moment.
@@ -877,6 +932,61 @@ test("the owner takes an approval back until its first step is sent", async (t) 
   const started = await as("owner").getApproval(sent.approvalId);
   assert.deepEqual(started.withdrawal, { eligible: false, reason: "already_started", startedSteps: ["push"] });
   assert.deepEqual(started.actions, []);
+});
+
+// Why: the owner must be able to read what they approve before it is pushed, and nobody else gets the code that way.
+test("the exact change of an approval is read by the owner alone, and whole or not at all", async (t) => {
+  const { as, ask, terminal, files, fileRoot, decide } = await open(t);
+  const mark = { hits: [{ rule: "stored_data", reason: "Data is lost.", subjects: ["db/1.sql"], subjectCount: 1 }] };
+  const change = Buffer.from("diff --git a/src/retry.ts b/src/retry.ts\n-old\n+new\u202e\n");
+  const asked = await ask("change", false, undefined, undefined, { mark, covered: digest(mark) }, change);
+  const member = `diff-${asked.id}`;
+  // Who may read the card may read the mark and the change, and nobody else may read any of them.
+  const reads = (token: string, project: string = p1) => {
+    const client = as(token, project);
+    return [
+      () => client.getApproval(asked.approvalId),
+      () => client.getApprovalMark(asked.approvalId),
+      () => client.getEntryEvidence(asked.approvalId, member),
+    ];
+  };
+  const read = (token = "owner", project: string = p1, id = member) =>
+    as(token, project).getEntryEvidence(asked.approvalId, id);
+  await assert.rejects(read(), refused("POLICY_STORE_UNAVAILABLE"));
+
+  const stored = await files.put(p1, change);
+  assert.ok(stored.ok);
+  const sent = await read();
+  assert.deepEqual(Buffer.from(sent.bytes, "base64"), change);
+  assert.equal(sent.digest, stored.value.digest);
+  for (const one of reads("owner")) await one();
+  for (const [token, project] of [
+    ["colleague-login", p1],
+    ["delegate", p1],
+    ["owner", p2],
+  ] as const)
+    for (const one of reads(token, project)) await assert.rejects(one(), refused("access_denied"));
+  // The gate's record is evidence too, but no file.
+  await assert.rejects(read("owner", p1, `review-${asked.id}`), refused("access_denied"));
+
+  const card = await terminal(["approve", asked.approvalId]);
+  assert.match(card.text, new RegExp(`^Read the exact change with: .* diff ${asked.approvalId}$`, "m"));
+  assert.match(card.text, /MAKE A CRITICAL CHANGE\..*\n\s*stored_data: Data is lost\./);
+  const shown = await terminal(["diff", asked.approvalId]);
+  assert.equal(shown.status, 0, shown.text);
+  assert.match(shown.text, /^!\+new\\u\{202e\}$/m);
+  assert.ok(shown.text.includes(`Commit: ${head}\n`) && shown.text.includes(asked.scopeDigest));
+
+  // It stays readable after the decision.
+  await decide(asked, { decision: "deny" });
+  assert.equal((await read()).digest, stored.value.digest);
+
+  const path = join(fileRoot, "projects", p1, "artifacts", "sha256", stored.value.digest.slice("sha256:".length));
+  await writeFile(path, "+something else\n");
+  await assert.rejects(read(), refused("POLICY_STORE_UNAVAILABLE"));
+  const damaged = await terminal(["diff", asked.approvalId]);
+  assert.equal(damaged.status, 1);
+  assert.match(damaged.text, /change_unreadable\. .*Nothing of it is shown/);
 });
 
 // Why: a push can't be taken back, so the owner must read first that it names the ticket. The owner still decides.
