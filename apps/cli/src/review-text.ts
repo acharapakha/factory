@@ -19,7 +19,7 @@ export function reviewLines({ review }: Partial<Review>): string[] {
         ask_owner: "It asks you to look at the change",
       };
       return [
-        `${line(known[review.answer] ?? review.answer)}. It decides nothing. In its own words:`,
+        `${line(known[review.answer] ?? review.answer)}. It read the change and was told not to run tests. It decides nothing. In its own words:`,
         `  ${quoted(review.summary)}`,
         ...review.reasons.map(
           ({ code, text, paths }) =>

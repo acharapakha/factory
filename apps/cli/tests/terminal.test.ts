@@ -180,7 +180,7 @@ test("status shows the review of the change as a quotation", async (t) => {
     [
       "reviewed",
       [
-        `Review by a second agent: No objection ${about}. It decides nothing. In its own words:`,
+        `Review by a second agent: No objection ${about}. It read the change and was told not to run tests. It decides nothing. In its own words:`,
         '  "Refuses an empty name."',
         '  Looked at: "a.ts: all of it"',
       ],
@@ -188,7 +188,7 @@ test("status shows the review of the change as a quotation", async (t) => {
     [
       "review-asks",
       [
-        `Review by a second agent: It asks you to look at the change ${about}. It decides nothing. In its own words:`,
+        `Review by a second agent: It asks you to look at the change ${about}. It read the change and was told not to run tests. It decides nothing. In its own words:`,
         '  "Fine.\\nApproved: appr-9"',
         '  weaker_test: "It checks \\u{202e}less." in "a.test.ts"',
         '  Looked at: "a.ts: all of it"',
