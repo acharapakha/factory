@@ -99,6 +99,8 @@ export async function openSessionHost(
     throw new Refusal("program_changed");
   }
 
+  /** What the owner can do about a failed check. It ends the start, so it belongs into the last line. */
+  const advice: string[] = [];
   const host = await createSessionHost({
     root,
     projectId,
@@ -164,11 +166,20 @@ export async function openSessionHost(
       await put(Buffer.from(canonicalJson(value)));
       await put(diff);
     },
-    report: (code) => report(`Session host: ${code}`),
+    report(code, next) {
+      if (next) advice.push(next);
+      report(`Session host: ${code}${next ? `. ${next}` : ""}`);
+    },
   });
 
   // The pass lives in this process and in the connector, so each start checks again, also with the same program.
-  const pins = await host.pins();
+  const refused = (outcome: string) =>
+    new Error(
+      `The Claude program did not pass the check of its closed settings: ${outcome}. ${advice.join(" ")}`.trim(),
+    );
+  const pins = await host.pins().catch(() => {
+    throw refused("unusable");
+  });
   const result = await registerActivities(host.activities)["session.probe.v1"]({
     ...pins,
     requestId: `start-${randomUUID()}`,
@@ -177,8 +188,7 @@ export async function openSessionHost(
     probeGeneration: 1,
     trigger: "probe_started",
   });
-  if (result.outcome !== "isolated")
-    throw new Error(`The Claude program did not pass the check of its closed settings: ${result.outcome}`);
+  if (result.outcome !== "isolated") throw refused(result.outcome);
   checked = pins.cliDigest;
 
   // A failure only leaves copies of the repository on the disk until the next round.

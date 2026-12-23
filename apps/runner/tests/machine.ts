@@ -18,10 +18,10 @@ const SERVED = ["evidence_read", "get_work_context", "pipeline_read", "record_ev
  * The other stand-in plays the version and the check. A real turn commits a file through the sandbox and then says
  * what `says` returns, a JavaScript expression that can use the run's `token`.
  */
-function program(folder: string, says: string, leaks: readonly string[]) {
+function program(folder: string, says: string, leaks: readonly string[], version: string) {
   const control = join(folder, "control.json");
   const path = join(folder, "claude.mjs");
-  writeFileSync(control, JSON.stringify({ version: "2.1.356", scenario: "completed", leaks }));
+  writeFileSync(control, JSON.stringify({ version, scenario: "completed", leaks }));
   const frames = readFileSync(join(stand, "recordings/start.jsonl"), "utf8").trim().split("\n").slice(0, -1);
   const tools = [...SERVED.map((n) => `mcp__factory__${n}`), ...WORKSPACE_TOOL_NAMES.map((n) => `mcp__sandbox__${n}`)];
   writeFileSync(
@@ -60,7 +60,10 @@ if (args.includes("--version") || process.env.CLAUDE_CONFIG_DIR || args.includes
   return path;
 }
 
-export function machine(t: TestContext, { says = '"finished"', leaks = [] as readonly string[] } = {}) {
+export function machine(
+  t: TestContext,
+  { says = '"finished"', leaks = [] as readonly string[], version = "2.1.356" } = {},
+) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "runner-")));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const data = join(home, "data");
@@ -82,7 +85,7 @@ export function machine(t: TestContext, { says = '"finished"', leaks = [] as rea
     FACTORY_ACCOUNT_FILE: file("account", `${ACCOUNT}\n`),
     FACTORY_CLAUDE_EFFORT: "low",
     FACTORY_CLAUDE_MODEL: "claude-haiku-5-5",
-    FACTORY_CLAUDE_PROGRAM: program(home, says, leaks),
+    FACTORY_CLAUDE_PROGRAM: program(home, says, leaks, version),
     FACTORY_DATA_ROOT: data,
     FACTORY_DOCKER_SOCKET: join(home, "no-docker"),
     FACTORY_MCP_URL: "http://127.0.0.1:1/mcp/v1",

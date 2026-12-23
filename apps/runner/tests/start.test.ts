@@ -22,7 +22,13 @@ function start(env: Readonly<Record<string, string>>) {
 test("the runner checks the program before it connects", (t) => {
   const { env } = machine(t);
   assert.match(start(env), /^Runner stopped: .*(connect|transport)/i);
-  assert.match(start(machine(t, { leaks: ["extraTool"] }).env), /did not pass the check of its closed settings/);
+});
+
+// Why: the last line is what the owner sees of a start that ended, so it must say what to do and not only that it failed.
+test("a program that can't be used ends the start with what to do about it", (t) => {
+  const last = (made: Parameters<typeof machine>[1]) => start(machine(t, made).env).trim().split("\n").at(-1) ?? "";
+  assert.match(last({ leaks: ["extraTool"] }), /^Runner stopped: .*did not pass.*Install the version that last passed/);
+  assert.match(last({ version: "none" }), /^Runner stopped: .*did not pass.*claude --version/);
 });
 
 // Why: without the address or the key the host could not find them in an output, or could not ask for the live run.

@@ -105,9 +105,9 @@ const ITEM_OR_TASK = /^(?:item-([0-9a-f]{64})|task-([0-9a-f]{64})-\d+)$/;
  * What the owner's stored command asked for, or that an item of this project gave its run up. Nothing in this version
  * revokes a release or starts a successor, so a run that names another cause is refused.
  */
-async function interruption(
+export async function interruption(
   context: ProjectContext,
-  { commandKey, causeRef }: RunTransitionRequest,
+  { commandKey, causeRef }: Pick<RunTransitionRequest, "commandKey" | "causeRef">,
 ): Promise<Interruption | undefined> {
   if (commandKey !== undefined) {
     const operation = (await readReceipt(context, { commandKey }))?.operationName;
