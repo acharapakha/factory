@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { after, before, type TestContext, test } from "node:test";
 import { setTimeout } from "node:timers/promises";
-import type { ProfileChoiceRequest, RunCommandSignal, TurnExecution } from "@acharapakha/factory-contracts";
+import type { ProfileChoiceRequest, RunCommandSignal, RunOutcome, TurnExecution } from "@acharapakha/factory-contracts";
+import { Worker } from "@temporalio/worker";
 import { ApplicationFailure, CancelledFailure } from "@temporalio/workflow";
 import { at, completion, exhausted, fixture, Lab, projectId, selected, turnContentDigest } from "./harness.ts";
 
@@ -1054,10 +1056,15 @@ test("keeps the original poll deadline through activation", async () => {
     await lab.env.sleep("5s");
     await lab.handle(f).signal("session.snapshotActivated.v1", { projectId, eventId: "new" });
   });
-  const waits =
-    histories[0]?.events?.flatMap((e) =>
+  const events = histories[0]?.events ?? [];
+  const closed = events.findLastIndex(
+    (e) => e.activityTaskScheduledEventAttributes?.activityType?.name === "session.recordTransition.v1",
+  );
+  const waits = events
+    .slice(0, closed)
+    .flatMap((e) =>
       e.timerStartedEventAttributes ? [Number(e.timerStartedEventAttributes.startToFireTimeout?.seconds)] : [],
-    ) ?? [];
+    );
   assert.deepEqual(
     waits.filter((n) => n <= 60),
     [30],
@@ -1928,4 +1935,150 @@ test("names the run that holds the slot while it waits", async () => {
     free = true;
   });
   assert.deepEqual(granted, []);
+});
+
+// Why: a broken or stalled gate or mailbox redirect at close must never skip recording how the run ended, for any outcome.
+for (const [kind, fault] of [
+  ["completed", "gate"],
+  ["completed", "stalled_scan"],
+  ["cancelled", "failed_redirect"],
+  ["failed", "failed_redirect"],
+  ["superseded", "stalled_redirect"],
+] as const)
+  test(`records the ${kind} summary even when close meets ${fault}`, async () => {
+    const f = fixture();
+    const summaries: RunOutcome[] = [];
+    f.fakes["context.recordSummary.v1"] = async ({ projectId: p, runId, outcome }) => {
+      assert.deepEqual([p, runId], [f.start.projectId, f.start.runId]);
+      summaries.push(outcome);
+      return { summaryId: "summary" };
+    };
+    if (kind === "cancelled") {
+      f.fakes["settings.snapshot.v1"] = async () => {
+        await command(f, "cancel");
+        return f.snapshot;
+      };
+    } else if (kind === "failed") {
+      f.fakes["session.provision.v1"] = async () => {
+        throw ApplicationFailure.nonRetryable("isolation", "AUTH_ISOLATION_UNSUPPORTED");
+      };
+    } else if (kind === "superseded") {
+      loseTurn(f, false);
+      nonNative(f);
+      f.fakes["session.readJournal.v1"] = async ({ projectId: p, runId, logicalTurn }) => {
+        const [lost] = f.executions;
+        assert.ok(lost);
+        const { journalRef: journalId, journalDigest: digest } = completion(lost);
+        return {
+          variant: "found",
+          projectId: p,
+          runId,
+          logicalTurn,
+          fence: lost.fence,
+          batchId: lost.batchId,
+          journalId,
+          digest,
+          phase: "lost",
+          loss: { kind: "process_killed", errorClass: "transient", submissionPhase: "submitted", reason: "lost" },
+        };
+      };
+      f.fakes["scheduling.chooseProfile.v1"] = async ({ fence }) =>
+        fence.generation === 1 ? { ...selected, skipped: [] } : { variant: "no_eligible_profile", skipped: [] };
+    }
+    if (fault === "gate") {
+      f.hooks.transition = async (i) => {
+        if (i.toState === "completed") await gate(f, "late", "advice");
+      };
+    } else if (fault === "stalled_scan") {
+      f.fakes["messaging.scanMailbox.v1"] = async (i) => {
+        if (i.variant === "dead_run") throw ApplicationFailure.create({ message: "stalled", nextRetryDelay: "1 hour" });
+        return { pendingDeliveryIds: [], wakeupsReissued: 0, abandonedStagedRequests: [] };
+      };
+    } else {
+      f.fakes["messaging.scanMailbox.v1"] = async (i) => ({
+        pendingDeliveryIds: i.variant === "dead_run" ? ["delivery"] : [],
+        wakeupsReissued: 0,
+        abandonedStagedRequests: [],
+      });
+      f.fakes["messaging.redirect.v1"] = async () => {
+        throw fault === "failed_redirect"
+          ? ApplicationFailure.nonRetryable("refused", "invalid_request")
+          : ApplicationFailure.create({ message: "stalled", nextRetryDelay: "1 hour" });
+      };
+    }
+    const { result } = await lab.run(f);
+    assert.equal(result.variant, kind);
+    assert.deepEqual(summaries, [result]);
+  });
+
+// Why: summary recording is best-effort within one minute; a refusal, slow retry or stall must never alter a run's end.
+for (const mode of ["failed", "slow", "stalled", "stalled_unproven"] as const)
+  test(`a ${mode} summary leaves the run's end unchanged and finishes within one minute`, async () => {
+    const f = fixture();
+    let calls = 0;
+    f.fakes["context.recordSummary.v1"] = async () => {
+      calls += 1;
+      if (mode === "failed") throw ApplicationFailure.nonRetryable("refused", "invalid_request");
+      if (mode === "slow" && calls === 1) throw ApplicationFailure.create({ message: "slow", nextRetryDelay: "20s" });
+      if (mode === "slow") return { summaryId: "summary" };
+      throw ApplicationFailure.create({ message: "stalled", nextRetryDelay: "1 hour" });
+    };
+    if (mode === "stalled_unproven") {
+      cutOff(f, "missing", () => giveUp(f));
+      assert.deepEqual(await unproven(f), { variant: "cancelled", runId: f.start.runId });
+    } else {
+      const { result, histories } = await lab.run(f);
+      assert.deepEqual(result, { variant: "completed", runId: f.start.runId, resultRef: "result" });
+      const scheduled = histories[0]?.events
+        ?.map((e) => e.activityTaskScheduledEventAttributes)
+        .find((a) => a?.activityType?.name === "context.recordSummary.v1");
+      assert.equal(Number(scheduled?.scheduleToCloseTimeout?.seconds), 60);
+      assert.equal(Number(scheduled?.startToCloseTimeout?.seconds), 30);
+    }
+    const { startTime, closeTime } = await lab.handle(f).describe();
+    assert.ok(closeTime && closeTime.getTime() - startTime.getTime() < 2 * 60_000);
+    assert.equal(calls, mode === "slow" ? 2 : 1);
+  });
+
+// Why: an exception or overdue exit produced no RunOutcome; close must never fabricate a failed summary for it.
+for (const kind of ["activity_failure", "end_overdue"] as const)
+  test(`an exceptional ${kind} exit never calls recordSummary`, async () => {
+    const f = fixture();
+    let summaries = 0;
+    f.fakes["context.recordSummary.v1"] = async () => {
+      summaries += 1;
+      return { summaryId: "summary" };
+    };
+    if (kind === "activity_failure") {
+      f.fakes["session.prepareCommit.v1"] = async () => {
+        throw ApplicationFailure.nonRetryable("no file", "journal_not_found");
+      };
+      await assert.rejects(lab.run(f), endedWith("journal_not_found", /no file/));
+    } else {
+      f.fakes["messaging.bindBatch.v1"] = async () => {
+        await giveUp(f);
+        throw new Error("no connection");
+      };
+      await assert.rejects(lab.run(f), endedWith("end_overdue", /didn't in time/));
+    }
+    assert.equal(summaries, 0);
+  });
+
+// Why: runs already executing or closing when the worker updates have no summary-isolation patch marker and must replay.
+test("replays a recorded history from before summary isolation, both mid-run and during close", async () => {
+  const events = readFileSync(new URL("./recordings/run-before-isolated-summary.jsonl", import.meta.url), "utf8")
+    .trim()
+    .split("\n")
+    .map((line): Record<string, unknown> => JSON.parse(line));
+  const openAt = (activityName: string) => {
+    const scheduled = events.findIndex((e) =>
+      JSON.stringify(e.activityTaskScheduledEventAttributes ?? null).includes(`"${activityName}"`),
+    );
+    assert.ok(scheduled >= 0, activityName);
+    const started = events.findIndex((e, i) => i > scheduled && e.eventType === "EVENT_TYPE_ACTIVITY_TASK_STARTED");
+    assert.ok(started > scheduled, activityName);
+    return events.slice(0, started);
+  };
+  for (const slice of [openAt("session.runTurn.v1"), openAt("context.recordSummary.v1"), events])
+    await Worker.runReplayHistory({ workflowBundle: lab.bundle }, { events: slice }, "run/recorded");
 });

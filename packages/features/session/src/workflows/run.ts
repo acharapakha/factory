@@ -50,10 +50,12 @@ const PROGRAM_MISMATCH = "program_mismatch";
 const JOURNAL_READ_MS = 2 * 60_000;
 /** How long a run may take to come to its end by itself, once it has to. */
 const END_MS = 5 * 60_000;
+const ISOLATE_SUMMARY = "isolate-run-summary";
 /** Then every run, however it ended, has this long to store its fence, to clear up, and to leave its records. */
 const FENCE_MS = 3 * 60_000;
 const CLEAR_MS = 2 * 60_000;
 const RECORDS_MS = 10 * 60_000;
+const SUMMARY_MS = 60_000;
 /** How long a recovery waits for the rest of a journal before the run ends. */
 const INGESTION_WAIT_MS = 5 * 60_000;
 
@@ -1100,14 +1102,17 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     // A failed call does not prove the reservation is uncommitted. Control takes back what an ended run still holds.
     await within(CLEAR_MS, () => release(!outcome || outcome.variant === "cancelled" ? "interrupted" : "ended"));
     await within(CLEAR_MS, () => teardown(true));
-    if (outcome)
+    if (outcome) {
+      const separate = patched(ISOLATE_SUMMARY);
       await within(RECORDS_MS, async () => {
         await boundaryIO.gates(false);
         const scan = await io.scanMailbox({ variant: "dead_run", ...base });
         for (const deliveryId of scan.pendingDeliveryIds)
           await io.redirect({ projectId, deliveryId, deadRunId: runId });
-        await io.recordSummary({ ...base, outcome });
+        if (!separate) await io.recordSummary({ ...base, outcome });
       });
+      if (separate) await within(SUMMARY_MS, () => io.recordSummary({ ...base, outcome }));
+    }
     return { safe, whole };
   }
   /** A run that has nothing left to hand in comes to its end in time, whatever it hangs on. */
