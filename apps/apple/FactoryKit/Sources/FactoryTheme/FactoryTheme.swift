@@ -46,6 +46,18 @@ public enum FactoryTone: String, CaseIterable, Identifiable, Sendable, Codable {
     case info
 
     public var id: String { rawValue }
+
+    /// Spoken meaning of this tone so VoiceOver never relies on color alone.
+    public var accessibilityLabel: String {
+        switch self {
+        case .neutral: "Neutral"
+        case .active: "Active"
+        case .attention: "Needs attention"
+        case .danger: "Alert"
+        case .success: "Success"
+        case .info: "Information"
+        }
+    }
 }
 
 public struct FactoryToneColors: Sendable, Equatable {

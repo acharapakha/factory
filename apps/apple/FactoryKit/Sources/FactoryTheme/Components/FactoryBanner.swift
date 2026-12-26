@@ -29,10 +29,13 @@ public struct FactoryBanner<Action: View>: View {
         let layout = isLarge
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: FactorySpacing.md))
             : AnyLayout(HStackLayout(alignment: .center, spacing: FactorySpacing.md))
+        let markLabel = title.localizedCaseInsensitiveContains(tone.accessibilityLabel)
+            ? nil
+            : tone.accessibilityLabel
 
         layout {
             HStack(alignment: .firstTextBaseline, spacing: FactorySpacing.sm) {
-                FactoryToneMark(tone: tone, size: 11)
+                FactoryToneMark(tone: tone, size: 11, accessibilityLabel: markLabel)
                 VStack(alignment: .leading, spacing: FactorySpacing.xs) {
                     Text(title)
                         .factoryFont(.bodyStrong)
