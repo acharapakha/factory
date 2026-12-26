@@ -1724,3 +1724,27 @@ jobs: { deploy: { runs-on: ${"x".repeat(17_000)} } }`);
     }
   });
 });
+
+test("a refusal keeps the execution identifiers and original conclusion", async () => {
+  const run = { ...CHECK_RUN, check_suite: { id: 1 }, app: { id: 7 }, conclusion: "startup_failure" };
+  const { host, repo } = createFactsHost(
+    fullOrgRoutes({
+      [`/repos/acme/widget/commits/${SHA_B}/check-runs?per_page=100`]: json({ total_count: 1, check_runs: [run] }),
+    }),
+  );
+  try {
+    const checks = okValue(await host.getChecks(repo, SHA_B));
+    assert.equal(checks.overall, "failed");
+    assert.deepEqual(checks.entries[0], {
+      kind: "check_run",
+      name: "ci",
+      checkRunId: 1,
+      suiteId: 1,
+      appId: 7,
+      status: "completed",
+      conclusion: "startup_failure",
+    });
+  } finally {
+    await host.dispose();
+  }
+});

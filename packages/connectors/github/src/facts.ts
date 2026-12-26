@@ -25,6 +25,7 @@ import {
   GIT_OBJECT_ID,
   type HeadIncludesBaseFact,
   type IntegrationsFact,
+  isFailedConclusion,
   judgeChecks,
   type PrStateFact,
   type RefStateFact,
@@ -75,6 +76,7 @@ const CHECK_CONCLUSIONS: ReadonlySet<string> = new Set([
   "timed_out",
   "action_required",
   "stale",
+  "startup_failure",
   "pending",
 ]);
 const PERMISSION_LEVELS: ReadonlySet<string> = new Set(["read", "write", "admin"]);
@@ -1040,6 +1042,8 @@ async function fetchChecksOnHead(
       entries.push({
         name: run.name,
         kind: "check_run",
+        checkRunId: run.id,
+        ...(record(run.check_suite) && isPositiveInt(run.check_suite.id) ? { suiteId: run.check_suite.id } : {}),
         status,
         conclusion: run.conclusion,
         ...(record(run.app) && isPositiveInt(run.app.id) ? { appId: run.app.id } : {}),
@@ -1120,7 +1124,13 @@ async function fetchChecksOnHead(
     settled: isDeepStrictEqual(suites, after),
   });
   if (judgement.overall === "green" && !statusGreen) return unknownFact("upstream_error");
-  return { status: "known", checks: { headSha: sha, ...judgement, entries } };
+  const failedSuites = after.flatMap(({ id, conclusion }) =>
+    isFailedConclusion(conclusion) ? [{ id, conclusion }] : [],
+  );
+  return {
+    status: "known",
+    checks: { headSha: sha, ...judgement, entries, ...(failedSuites.length && { failedSuites }) },
+  };
 }
 
 async function fetchPrState(session: ReadSession, target: CodeHostLiveFactsTarget): Promise<PrStateFact> {
