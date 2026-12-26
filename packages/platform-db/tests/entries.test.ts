@@ -71,6 +71,7 @@ test("no package entry opens a transaction", () => {
     "readReceipt",
     "readReleaseReceipt",
     "readReservation",
+    "readRunAdmission",
     "readRunEvidence",
     "readRunItem",
     "readRunSettings",
