@@ -5,7 +5,7 @@ name: ci
 #             ├── boundaries (charter checks, workflow bundles, the checks' own fixtures, machine-file checks, scenarios, protected-paths summary)
 #             ├── security (checked security promises, zizmor workflow scan, diff secret scan)
 #             └── package / <each affected package on a PR, every package on main>:
-#                 typecheck → test → build → smoke
+#                 typecheck → test (shards run in parallel) → build → smoke
 #   audit (lockfile only, runs at once)
 #   prepare ── isolation (required PostgreSQL and NATS proofs)
 #   prepare ── local-stack (stack, migration or workflow changes)
@@ -342,7 +342,7 @@ jobs:
 
   ci-ok:
     # The single status to require on main. Skipped stages (no packages, or none
-    # affected on a PR) pass; any failure or cancellation fails.
+    # affected on a PR) pass; any failure or cancellation, including a test shard, fails.
     if: always()
     needs:
       [

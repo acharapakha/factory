@@ -1,13 +1,13 @@
 name: package
 # Template: the pipeline every workspace package runs, called once per package by ci.yml.
-# typecheck -> test -> build (tsc, then pnpm pack: the exact tarball a release publishes)
+# typecheck -> test (one job per shard) -> build (tsc, then pnpm pack: the exact tarball a release publishes)
 # -> smoke (install that tarball in an empty folder and run each bin).
 # A stage the package has no script for is skipped, and so is what depends on it.
 on:
   workflow_call:
     inputs:
       package:
-        description: 'One entry of the prepare job''s matrix: {"name","dir","id","publishable","scripts":[],"bins":[]}'
+        description: 'One entry of the prepare job''s matrix: {"name","dir","id","publishable","scripts":[],"bins":[],"testShards":[]}'
         required: true
         type: string
 permissions:
@@ -31,6 +31,11 @@ jobs:
   test:
     needs: typecheck
     if: ${{ !cancelled() && !failure() && contains(fromJSON(inputs.package).scripts, 'test') }}
+    name: ${{ matrix.shard == '1/1' && 'test' || format('test (shard {0})', matrix.shard) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(inputs.package).testShards }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -38,12 +43,12 @@ jobs:
         with:
           persist-credentials: false
           # The PR merge commit's first parent is the base. On main it is the previous commit.
-          fetch-depth: ${{ fromJSON(inputs.package).dir == 'packages/contracts' && 2 || 1 }}
+          fetch-depth: ${{ fromJSON(inputs.package).dir == 'packages/contracts' && startsWith(matrix.shard, '1/') && 2 || 1 }}
       - uses: ./.github/actions/setup
         with:
           mode: restore
       - name: Install oasdiff for contracts
-        if: fromJSON(inputs.package).dir == 'packages/contracts'
+        if: fromJSON(inputs.package).dir == 'packages/contracts' && startsWith(matrix.shard, '1/')
         working-directory: ${{ runner.temp }}
         shell: bash
         env:
@@ -55,14 +60,20 @@ jobs:
           tar -xzf oasdiff.tar.gz oasdiff
           echo "OASDIFF_BIN=$RUNNER_TEMP/oasdiff" >> "$GITHUB_ENV"
       - name: Check generated contracts and compatibility
-        if: fromJSON(inputs.package).dir == 'packages/contracts'
+        if: fromJSON(inputs.package).dir == 'packages/contracts' && startsWith(matrix.shard, '1/')
         working-directory: packages/contracts
         run: |
           pnpm run check
           pnpm run compat --base HEAD^1
-      - run: pnpm --filter "$NAME" run test
+      # Node reads the shard before the test script's file glob.
+      - run: |
+          if [ "$SHARD" != "1/1" ]; then
+            export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--test-shard=$SHARD"
+          fi
+          pnpm --filter "$NAME" run test
         env:
           NAME: ${{ fromJSON(inputs.package).name }}
+          SHARD: ${{ matrix.shard }}
 
   build:
     needs: test
