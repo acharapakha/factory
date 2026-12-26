@@ -51,7 +51,7 @@ struct DeskView: View {
 
   @ViewBuilder private var page: some View {
     if desk.page == .board {
-      Text("The board comes next").factoryFont(.body)
+      BoardPage(desk: desk)
     } else {
       switch desk.place {
       case .approval(let id):
