@@ -453,6 +453,150 @@ describe("quota observations", () => {
     assert.equal(events.at(-1)?.type, "turn.completed");
     for (const window of observedQuota(events).windows) assert.equal(window.resetsAt, undefined, window.kind);
   });
+
+  // Why: a rejected subscription window or credit cap must end the turn as a quota limit with its parsed UTC reset,
+  // whether or not the result frame also carries HTTP 429.
+  test("a rejected quota or rate event supplies the limit kind and UTC reset on refusal", async () => {
+    const with429 = await play(
+      quotaTurn(
+        [
+          rateLimit({
+            status: "rejected",
+            rateLimitType: "five_hour",
+            utilization: 1,
+            resetsAt: 1_798_488_000,
+          }),
+        ],
+        { is_error: true, api_error_status: 429 },
+        1,
+      ),
+    );
+    assert.deepEqual(observedQuota(with429).windows, [
+      {
+        kind: "five_hour",
+        remaining: 0,
+        unit: "percent",
+        resetsAt: "2026-12-28T20:00:00.000Z",
+        limitReached: true,
+      },
+    ]);
+    assert.deepEqual(with429.at(-1), {
+      type: "turn.limit",
+      kind: "quota",
+      resetsAt: "2026-12-28T20:00:00.000Z",
+      detail: "provider_limit",
+    });
+
+    const without429 = await play(
+      quotaTurn(
+        [rateLimit({ status: "rejected", rateLimitType: "seven_day", resetsAt: "2026-12-30T07:00:00-05:00" })],
+        { is_error: true, api_error_status: null },
+        1,
+      ),
+    );
+    assert.deepEqual(without429.at(-1), {
+      type: "turn.limit",
+      kind: "quota",
+      resetsAt: "2026-12-30T12:00:00.000Z",
+      detail: "provider_limit",
+    });
+
+    const credits = await play(
+      quotaTurn(
+        [rateLimit({ status: "rejected", errorCode: "credits_required", resetsAt: "2026-12-28T20:00:00Z" })],
+        { is_error: true, api_error_status: null },
+        1,
+      ),
+    );
+    assert.equal(
+      credits.some((event) => event.type === "rate_limit_observed"),
+      false,
+    );
+    assert.deepEqual(credits.at(-1), {
+      type: "turn.limit",
+      kind: "quota",
+      resetsAt: "2026-12-28T20:00:00.000Z",
+      detail: "provider_limit",
+    });
+
+    const unnamedRate = await play(
+      quotaTurn(
+        [rateLimit({ status: "rejected", resetsAt: 1_798_488_000 })],
+        { is_error: true, api_error_status: 429 },
+        1,
+      ),
+    );
+    assert.equal(
+      unnamedRate.some((event) => event.type === "rate_limit_observed"),
+      false,
+    );
+    assert.deepEqual(unnamedRate.at(-1), {
+      type: "turn.limit",
+      kind: "rate",
+      resetsAt: "2026-12-28T20:00:00.000Z",
+      detail: "provider_limit",
+    });
+  });
+
+  // Why: scheduling sleeps until resetsAt, so turn.limit must report only a reset that clears every active block and
+  // must never borrow an unexhausted warning window's reset on a burst 429.
+  test("limit resets use the latest known block, fall back to null on unknown resets, and ignore warnings", async () => {
+    const bothKnown = await play(
+      quotaTurn(
+        [
+          rateLimit({ status: "rejected", rateLimitType: "five_hour", resetsAt: 1_798_488_000 }),
+          rateLimit({ status: "rejected", rateLimitType: "seven_day", resetsAt: "2026-12-30T12:00:00Z" }),
+        ],
+        { is_error: true, api_error_status: 429 },
+        1,
+      ),
+    );
+    assert.deepEqual(bothKnown.at(-1), {
+      type: "turn.limit",
+      kind: "quota",
+      resetsAt: "2026-12-30T12:00:00.000Z",
+      detail: "provider_limit",
+    });
+
+    const oneMalformed = await play(
+      quotaTurn(
+        [
+          rateLimit({ status: "rejected", rateLimitType: "five_hour", resetsAt: 1_798_488_000 }),
+          rateLimit({ status: "rejected", rateLimitType: "seven_day", resetsAt: "2026-02-30T10:00:00Z" }),
+        ],
+        { is_error: true, api_error_status: 429 },
+        1,
+      ),
+    );
+    assert.deepEqual(oneMalformed.at(-1), {
+      type: "turn.limit",
+      kind: "quota",
+      resetsAt: null,
+      detail: "provider_limit",
+    });
+
+    const warningThen429 = await play(
+      quotaTurn(
+        [
+          rateLimit({
+            status: "allowed_warning",
+            rateLimitType: "five_hour",
+            utilization: 0.8,
+            resetsAt: 1_798_488_000,
+          }),
+        ],
+        { is_error: true, api_error_status: 429 },
+        1,
+      ),
+    );
+    assert.equal(observedQuota(warningThen429).windows[0]?.resetsAt, "2026-12-28T20:00:00.000Z");
+    assert.deepEqual(warningThen429.at(-1), {
+      type: "turn.limit",
+      kind: "rate",
+      resetsAt: null,
+      detail: "provider_limit",
+    });
+  });
 });
 
 describe("the start", () => {

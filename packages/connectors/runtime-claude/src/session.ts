@@ -95,6 +95,33 @@ function foldWindow(prior: QuotaWindow | undefined, frame: RateLimit & { readonl
   };
 }
 
+interface ActiveLimit {
+  readonly kind: "rate" | "quota";
+  readonly resetsAt?: string;
+}
+
+function foldUnnamedLimit(
+  prior: (ActiveLimit & { readonly limitReached: boolean }) | undefined,
+  frame: RateLimit,
+): ActiveLimit & { readonly limitReached: boolean } {
+  const limitReached = frame.status === "rejected";
+  const resetsAt =
+    frame.reset.kind === "present" ? frame.reset.value : frame.reset.kind === "absent" ? prior?.resetsAt : undefined;
+  const kind: "rate" | "quota" = frame.creditsRequired || (limitReached && prior?.kind === "quota") ? "quota" : "rate";
+  return { kind, limitReached, ...(resetsAt === undefined ? {} : { resetsAt }) };
+}
+
+function limitVerdict(rejected: readonly ActiveLimit[]): Event {
+  const kind = rejected.some((limit) => limit.kind === "quota") ? "quota" : "rate";
+  let resetsAt: string | null = null;
+  if (rejected.length > 0 && rejected.every((limit) => limit.resetsAt !== undefined)) {
+    for (const limit of rejected) {
+      if (limit.resetsAt !== undefined && (resetsAt === null || limit.resetsAt > resetsAt)) resetsAt = limit.resetsAt;
+    }
+  }
+  return { type: "turn.limit", kind, resetsAt, detail: "provider_limit" };
+}
+
 const failure = (errorClass: RuntimeErrorClass, detail: string): Event => ({ type: "error", errorClass, detail });
 
 /** True when both lists hold the same names, in any order, and neither repeats one. */
@@ -120,14 +147,14 @@ function checkInit(init: Init, plan: SessionPlan, program: Program): void {
 }
 
 /** How the turn ended by what the program said. Only a plain success with a normal stop completes it. */
-function verdict(result: Result): Event {
+function verdict(result: Result, rejected: readonly ActiveLimit[]): Event {
   if (result.loggedOut) return failure("auth", "login_missing");
   if (result.status === 401 || result.status === 403) return failure("auth", "login_refused");
-  // The program names no reset time here. Which limit was reached has not been observed, so it is not guessed.
-  if (result.status === 429) return { type: "turn.limit", kind: "rate", resetsAt: null, detail: "provider_limit" };
+  if (result.status === 429 || result.rateLimited) return limitVerdict(rejected);
   if (result.status !== undefined && result.status >= 500) return failure("transient", "provider_unavailable");
   // Seen when the conversation was full and could not be shortened. A new session starts with an empty one.
   if (result.terminalReason === "blocking_limit") return failure("transient", "conversation_too_long");
+  if ((result.failed || result.subtype !== "success") && rejected.length > 0) return limitVerdict(rejected);
   if (result.failed || result.subtype !== "success") return failure("transient", "turn_failed");
   if (result.stopReason !== "end_turn" || result.terminalReason !== "completed")
     return failure("fatal", "stop_reason_unsupported");
@@ -278,6 +305,7 @@ class Turn {
     const open = new Map<string, string>();
     const seen = new Set<string>();
     const windows = new Map<string, QuotaWindow>();
+    let unnamed: (ActiveLimit & { readonly limitReached: boolean }) | undefined;
     let result: Result | undefined;
     for await (const line of readLines(running.output)) {
       for (const frame of readFrames(line, this.#plan.native.id)) {
@@ -318,6 +346,8 @@ class Turn {
           case "rate_limit":
             if (frame.window !== undefined) {
               windows.set(frame.window, foldWindow(windows.get(frame.window), { ...frame, window: frame.window }));
+            } else {
+              unnamed = foldUnnamedLimit(unnamed, frame);
             }
             break;
           case "result":
@@ -349,7 +379,15 @@ class Turn {
         },
       };
     }
-    const end = verdict(result);
+    const rejected: ActiveLimit[] = [
+      ...[...windows.values()]
+        .filter((window) => window.limitReached)
+        .map((window): ActiveLimit => ({ kind: "quota", ...(window.resetsAt && { resetsAt: window.resetsAt }) })),
+      ...(unnamed?.limitReached
+        ? [{ kind: unnamed.kind, ...(unnamed.resetsAt && { resetsAt: unnamed.resetsAt }) }]
+        : []),
+    ];
+    const end = verdict(result, rejected);
     return end.type === "turn.completed" && open.size > 0 ? failure("adapter_incompatible", "call_left_open") : end;
   }
 
