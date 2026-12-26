@@ -13,6 +13,7 @@ import { setTimeout } from "node:timers/promises";
 import { promisify } from "node:util";
 import { AxeBuilder } from "@axe-core/playwright";
 import { type Browser, chromium, type Locator, type Page, type Route } from "playwright-core";
+import { sampleBoard } from "./examples.ts";
 
 const MAIN = join(import.meta.dirname, "../src/main.ts");
 const LOGIN = "synthetic-alice";
@@ -264,6 +265,43 @@ async function opened(t: TestContext) {
   };
   return { board, browser, context, page, clean };
 }
+
+// Why: the server may have restarted with new page assets.
+test("Load the page again requests a new document", async (t) => {
+  const { board, page } = await opened(t);
+  await page.route("**/data/board", (route) => route.abort());
+  await page.goto(board.address);
+  await Promise.all([
+    page.waitForRequest((request) => request.isNavigationRequest(), { timeout: 5_000 }),
+    page.getByRole("button", { name: "Load the page again" }).click(),
+  ]);
+});
+
+// Why: even when the response body breaks, the status alone ends the session.
+test("a 401 from the board, usage, approval or queue returns the page to sign-in", async (t) => {
+  const { board, page } = await opened(t);
+  await page.route("**/data/**", (route) =>
+    route.request().url().endsWith("/board") ? route.fulfill({ json: sampleBoard() }) : route.abort(),
+  );
+  for (const path of ["/data/board", "/data/usage/item-2", "/data/approvals/appr-2", "/data/queue"]) {
+    await page.goto("about:blank");
+    await page.goto(board.address + (path === "/data/queue" ? "/#/items/item-2" : "/"));
+    await page.getByText("proj-1", { exact: true }).waitFor();
+    await page.evaluate((path) => {
+      const get = window.fetch;
+      window.fetch = async (input, init) => {
+        if (input !== path) return get(input, init);
+        const body = new ReadableStream({ start: (stream) => stream.error(new Error("disconnected")) });
+        return new Response(body, { status: 401 });
+      };
+      if (path === "/data/board") document.dispatchEvent(new Event("visibilitychange"));
+      else location.hash = path === "/data/queue" ? "#/" : "#/items/item-2";
+    }, path);
+    await page.getByLabel("One-time code").waitFor({ timeout: 3_000 });
+    assert.equal(await page.getByText("proj-1", { exact: true }).count(), 0);
+    assert.equal(await page.title(), "Factory board");
+  }
+});
 
 // Why: the owner decides by what this page says. It must name what waits for them, and must never say that nothing
 // does when it can't know.
