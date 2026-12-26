@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { AssemblyReceipt, Fence, ProvisionDisposition } from "@acharapakha/factory-contracts";
 import { verifyLaunchContent } from "@acharapakha/factory-contracts/digest";
 import { isCurrent } from "@acharapakha/factory-domain/runs";
+import type { ContainerRuntimeResult } from "@acharapakha/factory-ports/container-runtime";
 import type { SessionHostOptions } from "./bindings.ts";
 import { attemptPath, Resources } from "./cleanup.ts";
 import { author, localSource, stageSkills } from "./materialize.ts";
@@ -20,6 +21,14 @@ function account(kind: string) {
   if (kind === "google_cloud") throw new Refusal("google_cloud_unsupported");
   if (kind === "api_key") throw new Refusal("api_key_unsupported");
   throw new Refusal("account_kind_unsupported");
+}
+/** The run's outcome has room for the code alone, so what the container engine said goes to the owner here. */
+function made<T>(host: SessionHostOptions, result: ContainerRuntimeResult<T>, code: string): T {
+  if (!result.ok) {
+    const { error } = result;
+    host.report(code, error.kind === "io" ? error.message : `The container engine's answer: ${error.kind}`);
+  }
+  return take(result, code);
 }
 export async function prepare(host: SessionHostOptions, check: Checks, receipt: AssemblyReceipt) {
   const { projectId, runId, attemptId, generation, sessionId, assemblyDigest } = receipt;
@@ -63,7 +72,8 @@ export async function prepare(host: SessionHostOptions, check: Checks, receipt: 
   try {
     await resources.save();
     await privateParent(join(root, "turns"));
-    const network = take(
+    const network = made(
+      host,
       await containers.createNetwork({ operationId, scope: { kind: "sandbox-network", projectId, runId } }),
       "network_failed",
     );
@@ -83,7 +93,8 @@ export async function prepare(host: SessionHostOptions, check: Checks, receipt: 
     requireHost(!!folders.workspace === !!workspace, "mount_mismatch");
     await stageSkills(host, folders.skills, skills);
     const env = proxyToken ? await attach(host, network, source.hosts, proxyToken) : {};
-    const container = take(
+    const container = made(
+      host,
       await containers.createSandbox({
         ...resources.base,
         networkId: network.id,
@@ -94,7 +105,7 @@ export async function prepare(host: SessionHostOptions, check: Checks, receipt: 
     );
     resources.containerId = container.id;
     requireHost(container.imageId === checked.id, "image_mismatch");
-    take(await containers.start(container.id, scope), "start_failed");
+    made(host, await containers.start(container.id, scope), "start_failed");
     const box = { runtime: containers, containerId: container.id, scope };
     if (resources.plan.workspace === "isolated_clone") await author(box);
     resources.move("materialize");

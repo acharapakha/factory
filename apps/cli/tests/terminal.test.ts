@@ -403,6 +403,20 @@ test("reject says what happens now, and its command works as printed", async (t)
   assert.match(status.stdout, /^Item: item-1$/m, status.stderr);
 });
 
+// Why: a command that was copied from the board stands for the request that was read there, and for no later one.
+test("approve asks about the digest in the command only, and that digest is no yes", async (t) => {
+  const { run, observed } = await setup(t, "no-code");
+  const digest = /Digest: (sha256:[a-f0-9]{64})/.exec((await run("approve", "appr-1")).stderr)?.[1] ?? "";
+  const other = await run("approve", "appr-1", "--digest", `sha256:${"0".repeat(64)}`, "--yes", digest);
+  assert.equal(other.status, 1);
+  assert.match(other.stderr, /approval_digest_differs/);
+  const same = await run("approve", "appr-1", "--digest", digest);
+  assert.equal(same.status, 2, same.stderr);
+  assert.match(same.stderr, /typed at a terminal/);
+  assert.deepEqual((await observed()).writes, []);
+  assert.equal((await run("reject", "appr-1", "Not now", "--digest", digest)).status, 2);
+});
+
 test("approve cannot prompt or issue a challenge through a pipe", async (t) => {
   const { run, observed } = await setup(t);
   const result = await run("approve", "appr-1");

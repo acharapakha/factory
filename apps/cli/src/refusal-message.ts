@@ -53,7 +53,7 @@ const MESSAGES = new Map<string, string>([
   ],
   [
     "approval_digest_differs",
-    "The digest after --yes is not the digest of this request. Nothing was approved. Read the card above first.",
+    "The digest in the command is not the digest of this request. Nothing was approved. Read the card above first.",
   ],
   [
     "approval_critical",

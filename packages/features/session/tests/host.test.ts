@@ -145,6 +145,26 @@ for (const [kind, code] of [
     assert.deepEqual(f.steps, []);
   });
 
+// Why: the run's outcome names only the step, so without this the owner never learns what the container runtime said.
+for (const [call, code] of [
+  ["createNetwork", "network_failed"],
+  ["createSandbox", "sandbox_failed"],
+  ["start", "start_failed"],
+] as const)
+  test(`a refused ${call} tells the owner the reason once`, async (t) => {
+    const f = fixtureHost(t);
+    f.options.containers = {
+      ...f.options.containers,
+      [call]: async () => err({ kind: "io", statusCode: 400, message: "no room" }),
+    };
+    const a = await f.open();
+    const result = await a.calls["session.provision.v1"](f.receipt);
+    assert.equal(result.variant === "provision_failed" && result.failingCheck, code);
+    const at = f.errors.indexOf(code);
+    assert.equal(f.advice[at], "no room");
+    assert.equal(f.errors.lastIndexOf(code), at);
+  });
+
 // The workflow cannot substitute any part of the authenticated receipt or its pinned content.
 test("receipt fields and launch bytes are all pinned", async (t) => {
   const f = fixtureHost(t);
