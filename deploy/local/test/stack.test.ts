@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { type Program, supervise } from "../supervisor.ts";
 
 function stack(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "stack-"));
@@ -263,4 +264,41 @@ test("cancellation removes partial containers and keeps data", async (t) => {
   child.kill("SIGINT");
   assert.equal((await closed)[0], 130);
   assert.ok(!has("running") && has("blue_db"));
+});
+
+// Docker can stop answering while the factory stops. An undo command that hangs must not keep the factory from ending.
+test("an undo command that never ends is killed, and the others still run", { timeout: 20_000 }, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "undo-"));
+  const pids = () => readFileSync(join(dir, "pids"), "utf8").trim().split(" ").map(Number);
+  t.after(() => {
+    // Only a failed run leaves the command's group behind.
+    try {
+      process.kill(-(pids()[0] as number), "SIGKILL");
+    } catch {
+      // It is gone.
+    }
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const step = (name: string, undo: string): Program => ({
+    name,
+    cwd: dir,
+    env: { PATH: process.env.PATH ?? "" },
+    command: ["sh", "-c", ":"],
+    undo: ["sh", "-c", undo],
+  });
+  const reported: string[] = [];
+  const stop = new AbortController();
+  await supervise({
+    // Undone in the opposite order, so the one that hangs comes first.
+    programs: [step("first", "touch undone"), step("stack", 'sleep 60 & echo "$$ $!" > pids; wait')],
+    signal: stop.signal,
+    report: (line) => reported.push(line),
+    onReady: () => stop.abort(),
+    undoWithinMs: 1000,
+  });
+  assert.ok(reported.includes("stack could not be undone: it was not done in 1 s"), reported.join("\n"));
+  assert.ok(existsSync(join(dir, "undone")));
+  const started = pids();
+  assert.equal(started.length, 2);
+  for (const pid of started) assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
 });
