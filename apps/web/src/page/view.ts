@@ -278,4 +278,4 @@ export function age(instant: string, now: number): string {
 export const sameDay = (instant: string, now: number) =>
   new Date(instant).toDateString() === new Date(now).toDateString();
 
-export { queueOf } from "./queue-rules.ts";
+export { activeTicketKeys, isAnswerOld, isQueueCurrent, queueOf } from "./queue-rules.ts";

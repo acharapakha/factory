@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { queueOf } from "../src/page/view.ts";
+import { activeTicketKeys, isQueueCurrent, queueOf } from "../src/page/view.ts";
 
 type Priority = "urgent" | "high" | "medium" | "low" | "none";
 type DepState = "open" | "closed" | "cancelled" | "unknown";
@@ -14,6 +14,7 @@ interface FixtureTicket {
   readonly state: "unstarted" | "started";
   readonly priority: Priority;
   readonly createdAt: string;
+  readonly ready: boolean;
   readonly dependsOn: readonly { readonly key: string; readonly state: DepState }[];
 }
 
@@ -45,24 +46,21 @@ interface ExpectedWaiting {
 interface BoardCase {
   readonly name: string;
   readonly source: string;
-  readonly current: boolean;
-  readonly active: readonly string[];
+  readonly now: string;
+  readonly answerAt: string;
+  readonly boardFresh: boolean;
+  readonly queueFailure: { readonly at: string; readonly reason: string } | null;
+  readonly complete: boolean;
+  readonly boardItems: readonly { readonly key: string; readonly status: string }[];
   readonly tickets: readonly FixtureTicket[];
   readonly expected: {
-    readonly orderedKeys: readonly string[];
+    readonly current: boolean;
+    readonly complete: boolean;
     readonly inProgress: number;
     readonly ready: readonly ExpectedReady[];
     readonly waiting: readonly ExpectedWaiting[];
   };
 }
-
-const PRIORITY_RANK: Readonly<Record<Priority, number>> = {
-  urgent: 1,
-  high: 2,
-  medium: 3,
-  low: 4,
-  none: 5,
-};
 
 const FIXTURE_PATH = join(
   import.meta.dirname,
@@ -73,36 +71,32 @@ const parsed: { readonly cases: readonly BoardCase[] } = JSON.parse(readFileSync
   readonly cases: readonly BoardCase[];
 };
 
-// Why: the native Apple board and the web board must agree on every queue rule (priority and age order,
-// readiness, unknown/cancelled dependencies, circles, active work, and stale readings).
-test("web queue-view agrees with shared board-cases.json", () => {
-  assert.ok(parsed.cases.length >= 5);
+// Why: the native Apple board and the web board must run their real production evaluators on identical
+// wire-shaped inputs and agree on readiness, active work, blockers, circles, stale readings, and URLs.
+test("web production queue rules agree with shared board-cases.json", () => {
+  assert.ok(parsed.cases.length >= 8);
 
   for (const c of parsed.cases) {
-    const sorted = c.tickets.toSorted(
-      (a, b) =>
-        PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority] || Date.parse(a.createdAt) - Date.parse(b.createdAt),
-    );
-    assert.deepEqual(
-      sorted.map((t) => t.key),
-      c.expected.orderedKeys,
-      `${c.name}: priority then age order`,
-    );
+    const now = Date.parse(c.now);
+    const current = isQueueCurrent({
+      fresh: c.boardFresh,
+      failed: false,
+      answerAt: c.answerAt,
+      hasFailure: c.queueFailure !== null,
+      now,
+    });
+    assert.equal(current, c.expected.current, `${c.name}: current`);
+
+    const active = activeTicketKeys(c.boardItems.map(({ key, status }) => ({ status: { status }, ticket: { key } })));
 
     const list = {
-      tickets: sorted.map((t) => ({
-        ...t,
-        ready: t.dependsOn.every((dep) => dep.state === "closed"),
-        dependsOn: [...t.dependsOn],
-      })),
-      complete: true,
+      tickets: c.tickets.map((t) => ({ ...t, dependsOn: [...t.dependsOn] })),
+      complete: c.complete,
       backlog: { count: 0, complete: true },
     };
+    assert.equal(list.complete, c.expected.complete, `${c.name}: complete`);
 
-    const view = queueOf(list, c.source, {
-      active: new Set(c.active),
-      current: c.current,
-    });
+    const view = queueOf(list, c.source, { active, current });
 
     assert.equal(view.inProgress, c.expected.inProgress, `${c.name}: inProgress`);
     assert.deepEqual(

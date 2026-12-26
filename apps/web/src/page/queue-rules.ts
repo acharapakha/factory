@@ -39,6 +39,36 @@ export interface Known {
   readonly current: boolean;
 }
 
+/** The factory asks the tracker again after ten minutes. An answer that is older than this was not renewed. */
+export const QUEUE_OLD_MS = 12 * 60_000;
+const ENDED = ["delivered", "closed", "failed", "cancelled"];
+
+/** Ticket keys that the factory currently works on. Ended work does not suppress a ready ticket. */
+export function activeTicketKeys(
+  items: readonly { readonly status: { readonly status: string }; readonly ticket: { readonly key: string } }[],
+): ReadonlySet<string> {
+  return new Set(items.filter(({ status }) => !ENDED.includes(status.status)).map(({ ticket }) => ticket.key));
+}
+
+/** Whether a tracker answer is too old to say what is ready now. */
+export const isAnswerOld = (answerAt: string | undefined, now: number): boolean =>
+  answerAt !== undefined && now - Date.parse(answerAt) > QUEUE_OLD_MS;
+
+/** Whether the queue answer says how it is now. */
+export const isQueueCurrent = ({
+  fresh,
+  failed,
+  answerAt,
+  hasFailure,
+  now,
+}: {
+  readonly fresh: boolean;
+  readonly failed: boolean;
+  readonly answerAt: string | undefined;
+  readonly hasFailure: boolean;
+  readonly now: number;
+}): boolean => fresh && !isAnswerOld(answerAt, now) && !failed && !hasFailure;
+
 /** Trackers by the name that the factory gives. A link leads to a tracker's own address or is not made. */
 const TRACKERS: Readonly<Record<string, { readonly name: string; readonly origin: string }>> = {
   linear: { name: "Linear", origin: "https://linear.app" },

@@ -6,8 +6,11 @@ import { commandFor } from "./commands.ts";
 import { Command } from "./parts.tsx";
 import { useQueue } from "./queue-connection.ts";
 import {
+  activeTicketKeys,
   type Blocker,
   failureText,
+  isAnswerOld,
+  isQueueCurrent,
   openWork,
   type QueueCard,
   type QueueView,
@@ -15,10 +18,6 @@ import {
   trackerName,
 } from "./queue-view.ts";
 import { age } from "./view.ts";
-
-/** The factory asks the tracker again after ten minutes. An answer that is older than this was not renewed. */
-const OLD_MS = 12 * 60_000;
-const ENDED = ["delivered", "closed", "failed", "cancelled"];
 
 const LOOKS = {
   ready: { word: "Ready", mark: "○" },
@@ -280,11 +279,9 @@ export function Queue({ board, fresh, now }: Props) {
   const { source, asking, answer, failure } = queue;
   const tracker = trackerName(source);
   const early = refreshFrom !== undefined && Date.parse(refreshFrom) > now;
-  const old = answer !== undefined && now - Date.parse(answer.at) > OLD_MS;
-  const current = fresh && !old && !failed && failure === undefined;
-  const active = new Set(
-    board.items.filter(({ status }) => !ENDED.includes(status.status)).map(({ ticket }) => ticket.key),
-  );
+  const old = isAnswerOld(answer?.at, now);
+  const current = isQueueCurrent({ fresh, failed, answerAt: answer?.at, hasFailure: failure !== undefined, now });
+  const active = activeTicketKeys(board.items);
   const view = answer && queueOf(answer.list, source, { active, current });
   const more = answer?.list.complete === false ? " or more" : "";
   return (

@@ -3,8 +3,11 @@ import type { Board } from "../reads.ts";
 import { itemOf } from "./view.ts";
 
 export {
+  activeTicketKeys,
   type Blocker,
   failureText,
+  isAnswerOld,
+  isQueueCurrent,
   type Known,
   type QueueCard,
   type QueueState,
