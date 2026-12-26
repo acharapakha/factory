@@ -361,6 +361,7 @@ for (const format of ["sha1", "sha256"]) {
     const first = commit("first");
     const second = commit("second");
     const third = commit("third");
+    const fourth = commit("fourth");
     const marker = join(cwd, "unexpected");
     const trap = `touch "${marker}"; exit 1`;
     writeFileSync(join(cwd, "pre-push"), `#!/bin/sh\n${trap}\n`, { mode: 0o755 });
@@ -372,7 +373,8 @@ for (const format of ["sha1", "sha256"]) {
     const send = redirect(destination);
     const { host } = open(
       async (command) => {
-        if (!command.args.includes(remote)) throw new Error("unexpected remote");
+        if ((command.args.includes("push") || command.args.includes("ls-remote")) && !command.args.includes(remote))
+          throw new Error("unexpected remote");
         const reply = await send(command);
         if (drop && command.args.includes("push")) throw new Error("lost reply");
         return reply;
@@ -403,16 +405,169 @@ for (const format of ["sha1", "sha256"]) {
     assert.ok(conflict.ok && conflict.result.variant === "present_conflicting");
     assert.deepEqual(conflict.result.difference.mismatches, [{ field: "headSha", expected: loser, actual: winner }]);
     drop = true;
-    assert.equal(failure(await write(first, winner)).kind, "ambiguous");
-    assert.deepEqual(await read(first), {
+    assert.equal(failure(await write(fourth, winner)).kind, "ambiguous");
+    assert.deepEqual(await read(fourth), {
       ok: true,
-      result: { variant: "present_matching", targetId: ref, evidence: { ...evidence, headSha: first } },
+      result: { variant: "present_matching", targetId: ref, evidence: { ...evidence, headSha: fourth } },
     });
-    assert.equal(git("--git-dir", destination, "rev-parse", ref), first);
+    assert.equal(git("--git-dir", destination, "rev-parse", ref), fourth);
     assert.ok(!existsSync(marker));
     assert.ok(config.equals(readFileSync(join(mirrorPath, "config"))));
   });
+
+  // Why: once a branch was pushed, rewriting, rolling back or re-pushing the same commit would overwrite approved history, including in a packed frozen mirror where the old commit is omitted.
+  test(`requires a strict fast-forward for ${format} pushes onto an existing branch before authentication or sending`, async (t) => {
+    const cwd = mkdtempSync(join(tmpdir(), "github-ff-"));
+    t.after(() => rmSync(cwd, { recursive: true, force: true }));
+    const git = (...args: string[]) => local("-C", cwd, ...args);
+    const destination = join(cwd, "remote.git");
+    git("init", "--template=", `--object-format=${format}`, ".");
+    git("init", "--bare", "--template=", `--object-format=${format}`, destination);
+    git("commit", "--allow-empty", "-m", "root");
+    git("commit", "--allow-empty", "-m", "draft");
+    // Amendment before the first push remains allowed because expectedOldSha is null.
+    git("commit", "--amend", "--allow-empty", "-m", "first");
+    const first = git("rev-parse", "HEAD");
+    git("commit", "--allow-empty", "-m", "second");
+    const second = git("rev-parse", "HEAD");
+
+    let pushes = 0;
+    const send = redirect(destination);
+    const { host, grants } = open(
+      (command) => {
+        if (command.args.includes("push")) pushes++;
+        return send(command);
+      },
+      page,
+      runGit,
+    );
+    const write = (headSha: string, expectedOldSha: string | null, source = cwd) =>
+      host.pushBranch({ ...push, mirrorPath: source, headSha, expectedOldSha });
+
+    assert.deepEqual(await write(first, null), { ok: true, value: { branch, headSha: first, previousSha: null } });
+    assert.deepEqual(await write(second, first), { ok: true, value: { branch, headSha: second, previousSha: first } });
+
+    git("commit", "--amend", "--allow-empty", "-m", "second-amended");
+    const amended = git("rev-parse", "HEAD");
+    // Even a forged replace graft in the mirror must not disguise an amended commit as a descendant.
+    git("replace", "--graft", amended, second);
+
+    // Build a runner-style frozen bare mirror containing only objects reachable from the amended commit.
+    const frozen = join(cwd, "frozen.git");
+    git("init", "--bare", "--template=", `--object-format=${format}`, frozen);
+    execFileSync("git", ["-C", frozen, "pack-objects", "--revs", "--no-reuse-object", "objects/pack/pack"], {
+      env: { ...env, GIT_OBJECT_DIRECTORY: join(cwd, ".git", "objects") },
+      input: `${amended}\n`,
+    });
+
+    grants.length = 0;
+    pushes = 0;
+    for (const [candidate, source] of [
+      [amended, cwd],
+      [amended, frozen],
+      [first, cwd],
+      [second, cwd],
+    ] as const) {
+      assert.deepEqual(failure(await write(candidate, second, source)), {
+        kind: "precondition_failed",
+        expected: second,
+        actual: candidate,
+        reason: github.NON_FAST_FORWARD,
+      });
+    }
+    assert.equal(grants.length, 0);
+    assert.equal(pushes, 0);
+    assert.equal(git("--git-dir", destination, "rev-parse", ref), second);
+  });
 }
+
+// Why: an incomplete or unreadable mirror must fail closed before minting write credentials, and a forced-update flag from Git can never count as a fast-forward receipt.
+test("fails closed on unverified mirror ancestry, local ancestry timeouts and forced-update receipts", async (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "github-unverified-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const git = (...args: string[]) => local("-C", cwd, ...args);
+  git("init", "--template=", "--object-format=sha1", ".");
+  git("commit", "--allow-empty", "-m", "c1");
+  const c1 = git("rev-parse", "HEAD");
+  git("commit", "--allow-empty", "-m", "c2");
+  const c2 = git("rev-parse", "HEAD");
+  git("commit", "--allow-empty", "-m", "c3");
+  const c3 = git("rev-parse", "HEAD");
+  git("tag", "-a", "v1", c3, "-m", "annotated");
+  const tag = git("rev-parse", "v1");
+  rmSync(join(cwd, ".git", "objects", c2.slice(0, 2), c2.slice(2)));
+  const missing = "e".repeat(40);
+
+  let pushes = 0;
+  const { host, grants } = open(
+    (command) => {
+      if (command.args.includes("push")) pushes++;
+      return runGit(command);
+    },
+    page,
+    runGit,
+  );
+  for (const [oldSha, nextSha] of [
+    [c1, missing],
+    [c1, tag],
+    [tag, c1],
+    [c1, c3],
+    [missing, c3],
+  ] as const) {
+    assert.deepEqual(
+      failure(await host.pushBranch({ ...push, mirrorPath: cwd, expectedOldSha: oldSha, headSha: nextSha })),
+      {
+        kind: "precondition_failed",
+        expected: oldSha,
+        actual: nextSha,
+        reason: "ancestry_unverified",
+      },
+    );
+  }
+  assert.equal(grants.length, 0);
+  assert.equal(pushes, 0);
+
+  let timedOutPushes = 0;
+  const { host: slowHost, grants: slowGrants } = open(async (command) => {
+    if (command.args.includes("push")) timedOutPushes++;
+    return { code: null, stdout: "", timedOut: true };
+  });
+  assert.deepEqual(failure(await slowHost.pushBranch({ ...push, mirrorPath: cwd, expectedOldSha: c1, headSha: c3 })), {
+    kind: "precondition_failed",
+    expected: c1,
+    actual: c3,
+    reason: "host_unreadable",
+  });
+  assert.equal(slowGrants.length, 0);
+  assert.equal(timedOutPushes, 0);
+
+  const { host: spawnFailedHost, grants: spawnFailedGrants } = open(async (command) => {
+    if (command.args.includes("cat-file"))
+      return command.args.at(-1) === c3 ? { code: 0, stdout: "commit\n" } : { code: null, stdout: "" };
+    if (command.args.includes("rev-list")) return { code: 0, stdout: "" };
+    assert.fail(`unexpected command: ${command.args.join(" ")}`);
+  });
+  assert.deepEqual(
+    failure(await spawnFailedHost.pushBranch({ ...push, mirrorPath: cwd, expectedOldSha: c1, headSha: c3 })),
+    {
+      kind: "precondition_failed",
+      expected: c1,
+      actual: c3,
+      reason: "ancestry_unverified",
+    },
+  );
+  assert.equal(spawnFailedGrants.length, 0);
+
+  const { host: forcedHost } = open(async (command) => {
+    if (command.args.includes("cat-file")) return { code: 0, stdout: "commit\n" };
+    if (command.args.includes("merge-base")) return { code: 0, stdout: "" };
+    return { code: 0, stdout: `+\t${c3}:${ref}\t${c1}...${c3} (forced update)\n` };
+  });
+  assert.equal(
+    failure(await forcedHost.pushBranch({ ...push, mirrorPath: cwd, expectedOldSha: c1, headSha: c3 })).kind,
+    "ambiguous",
+  );
+});
 
 // Why: spawn can fail before creating either a process or a pipe, with no close event.
 for (const mode of ["ENOENT", "EMFILE", "EBADF", "no stdout"]) {

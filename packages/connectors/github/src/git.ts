@@ -10,11 +10,14 @@ import {
   type CodeHostResult,
   GIT_BRANCH_NAME,
   GIT_OBJECT_ID,
+  HOST_UNREADABLE,
   POC_BRANCH_NAME,
 } from "@acharapakha/factory-ports/code-host";
-import type { GitReply, gitRunner } from "./git-runner.ts";
+import type { Command, GitReply, gitRunner } from "./git-runner.ts";
 import { authFailed, fail, invalid, isTimeout, ok, unavailable, validRepo } from "./http.ts";
 import { WRITE_WITHIN_MS } from "./limits.ts";
+
+export const NON_FAST_FORWARD = "non_fast_forward";
 
 // Only the caller's own object store may be visible to Git, including loose objects and packs.
 export async function objectStore(mirrorPath: string) {
@@ -54,9 +57,19 @@ export const flags = [
   "-c",
   "http.followRedirects=false",
 ];
+const mirrorFlags = [
+  "-c",
+  "core.hooksPath=/dev/null",
+  "-c",
+  "core.commitGraph=false",
+  "-c",
+  "core.multiPackIndex=false",
+];
 const sha = (value: unknown) => typeof value === "string" && GIT_OBJECT_ID.test(value) && !/^0+$/.test(value);
 export const validBranch = (branch: unknown) => typeof branch === "string" && GIT_BRANCH_NAME.test(branch);
 const ambiguous = () => fail({ kind: "ambiguous", operation: "git_push", reason: "Git push outcome unknown" });
+const preconditionFailed = (expected: string, actual: string, reason: string) =>
+  fail({ kind: "precondition_failed", expected, actual, reason });
 
 function failure(
   code: CodeHostProbeFailureCode,
@@ -121,14 +134,6 @@ export async function checkMirrorAncestry(
       const init = await execute(["init", "--bare", "--template=", `--object-format=${format}`], environment);
       if (init.timedOut) return { status: "unknown", reason: "timeout" };
       if (init.code !== 0) return { status: "unknown", reason: "ancestry_unverified" };
-      const mirrorFlags = [
-        "-c",
-        "core.hooksPath=/dev/null",
-        "-c",
-        "core.commitGraph=false",
-        "-c",
-        "core.multiPackIndex=false",
-      ];
       const mirrorEnv = { ...environment, GIT_OBJECT_DIRECTORY: objects };
       for (const id of [baseSha, headSha]) {
         const type = await execute([...mirrorFlags, "cat-file", "-t", id], mirrorEnv);
@@ -147,6 +152,38 @@ export async function checkMirrorAncestry(
   }
 }
 
+async function verifyFastForward(
+  execute: Command,
+  objects: string,
+  expectedOldSha: string,
+  headSha: string,
+): Promise<CodeHostResult<null>> {
+  const mirrorEnv = { ...environment, GIT_OBJECT_DIRECTORY: objects };
+  const headType = await execute([...mirrorFlags, "cat-file", "-t", headSha], mirrorEnv);
+  if (headType.timedOut) return preconditionFailed(expectedOldSha, headSha, HOST_UNREADABLE);
+  if (headType.code !== 0 || headType.stdout !== "commit\n")
+    return preconditionFailed(expectedOldSha, headSha, "ancestry_unverified");
+  const oldType = await execute([...mirrorFlags, "cat-file", "-t", expectedOldSha], mirrorEnv);
+  if (oldType.timedOut) return preconditionFailed(expectedOldSha, headSha, HOST_UNREADABLE);
+  if (oldType.code === 0) {
+    if (oldType.stdout !== "commit\n") return preconditionFailed(expectedOldSha, headSha, "ancestry_unverified");
+    const reply = await execute([...mirrorFlags, "merge-base", "--is-ancestor", expectedOldSha, headSha], mirrorEnv);
+    if (reply.timedOut) return preconditionFailed(expectedOldSha, headSha, HOST_UNREADABLE);
+    if (reply.stdout !== "") return preconditionFailed(expectedOldSha, headSha, "ancestry_unverified");
+    if (reply.code === 0) return ok(null);
+    if (reply.code === 1) return preconditionFailed(expectedOldSha, headSha, NON_FAST_FORWARD);
+    return preconditionFailed(expectedOldSha, headSha, "ancestry_unverified");
+  }
+  if (oldType.code !== 128 || oldType.stdout !== "")
+    return preconditionFailed(expectedOldSha, headSha, "ancestry_unverified");
+  // A frozen mirror packs only objects reachable from headSha; if headSha's full history is intact, an absent old SHA is not an ancestor.
+  const complete = await execute([...mirrorFlags, "rev-list", "--quiet", headSha, "--"], mirrorEnv);
+  if (complete.timedOut) return preconditionFailed(expectedOldSha, headSha, HOST_UNREADABLE);
+  if (complete.code === 0 && complete.stdout === "")
+    return preconditionFailed(expectedOldSha, headSha, NON_FAST_FORWARD);
+  return preconditionFailed(expectedOldSha, headSha, "ancestry_unverified");
+}
+
 export function gitOperations(
   access: Access,
   runner: ReturnType<typeof gitRunner>,
@@ -162,6 +199,7 @@ export function gitOperations(
     objectId: string,
     mirrorPath?: string,
     until = Number.POSITIVE_INFINITY,
+    expectedOldSha: string | null = null,
   ): Promise<CodeHostResult<GitReply>> {
     if (!base.ok) return base;
     if (runner.signal.aborted) return authFailed("Connector disposed");
@@ -170,12 +208,24 @@ export function gitOperations(
     const { owner, name } = repo;
     const objects = mirrorPath && (await objectStore(mirrorPath));
     if (mirrorPath && !objects) return invalid("mirrorPath");
+    if (expectedOldSha !== null && expectedOldSha === objectId)
+      return preconditionFailed(expectedOldSha, objectId, NON_FAST_FORWARD);
     const url = `https://${hostname}/${owner}/${name}.git`;
     // Both operations must ignore mirror and ancestor configuration.
     return runner.run(async (execute) => {
       const format = objectId.length === 64 ? "sha256" : "sha1";
       const init = await execute(["init", "--bare", "--template=", `--object-format=${format}`], environment);
       if (init.code !== 0) return unavailable("Could not prepare Git repository");
+      if (objects && expectedOldSha !== null) {
+        try {
+          const forward = await verifyFastForward(execute, objects, expectedOldSha, objectId);
+          if (!forward.ok) return forward;
+        } catch {
+          return runner.signal.aborted
+            ? authFailed("Connector disposed")
+            : preconditionFailed(expectedOldSha, objectId, "ancestry_unverified");
+        }
+      }
       const result = await access({ owner, name }, objects ? "push" : "read");
       if (!result.ok) return result;
       // Too late to push: by then an absence may already count as proof.
@@ -227,6 +277,7 @@ export function gitOperations(
           headSha,
           mirrorPath,
           now() + WRITE_WITHIN_MS,
+          expectedOldSha,
         );
         if (!reply.ok) return reply;
         const { code, stdout, timedOut } = reply.value;
@@ -236,7 +287,7 @@ export function gitOperations(
         if (statuses.length !== 1 || spec !== `${headSha}:${ref}` || !summary) return ambiguous();
         if (code === 0) {
           // Git skips the lease check for an up-to-date ref.
-          if (flag === "*" || flag === "+" || flag === " " || (flag === "=" && expectedOldSha === headSha))
+          if (flag === (expectedOldSha === null ? "*" : " "))
             return ok({ branch, headSha, previousSha: expectedOldSha });
           if (flag !== "=") return ambiguous();
         } else {
@@ -245,12 +296,7 @@ export function gitOperations(
             return fail({ kind: "conflict", resource: "ref", reason: "Atomic ref update rejected" });
           if (summary !== "[rejected] (stale info)") return ambiguous();
         }
-        return fail({
-          kind: "precondition_failed",
-          expected: expectedOldSha ?? "absent",
-          actual: "different",
-          reason: "Stale ref lease",
-        });
+        return preconditionFailed(expectedOldSha ?? "absent", "different", "Stale ref lease");
       } catch {
         return ambiguous();
       }
