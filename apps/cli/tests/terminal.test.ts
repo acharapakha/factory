@@ -200,7 +200,7 @@ test("status shows the review of the change as a quotation", async (t) => {
   for (const [scenario, lines] of [
     ["reviewing", [`Review by a second agent: Under way ${about}`]],
     // It may well have looked at the change, so nothing more is said.
-    ["no-review-answer", [`Review by a second agent: No valid answer ${about}`]],
+    ["no-review-answer", [`Review by a second agent: No valid answer for the present change ${about}`]],
     [
       "reviewed",
       [
@@ -225,6 +225,15 @@ test("status shows the review of the change as a quotation", async (t) => {
   }
   assert.doesNotMatch((await (await setup(t)).run("status", "item-1")).stdout, /Review/);
 });
+
+// Why: then nothing names the commit that the owner was asked about. "No objection" must not pass for a word about it.
+for (const scenario of ["review-rejected", "review-delivered"])
+  test(`status limits a review to its commit when it can't name another one: ${scenario}`, async (t) => {
+    const { stdout } = await (await setup(t, scenario)).run("status", "item-1");
+    const review = `No objection (run run-2, commit ${"5".repeat(40)}). It read this commit and was told not to run tests. Later work, if any, was not reviewed.`;
+    assert.ok(stdout.includes(`\nReview by a second agent: ${review}`), stdout);
+    assert.doesNotMatch(stdout, /0123456789abcdef/);
+  });
 
 // Why: the ID and the command are what the owner needs. Both must stand alone to be copied.
 test("status names the waiting approval, since when it waits and how to decide it", async (t) => {
@@ -316,7 +325,7 @@ test("status and reason describe the same state of an item that ends in between"
 test("status and review describe the same state of an item that goes on in between", async (t) => {
   const { stdout } = await (await setup(t, "review-ends-meanwhile")).run("status", "item-1");
   assert.ok(stdout.startsWith("The factory is preparing or shipping the change.\n"), stdout);
-  assert.match(stdout, /^Review by a second agent: No valid answer /m);
+  assert.match(stdout, /^Review by a second agent: No valid answer for the present change /m);
 });
 
 // Why: a second start must not look like a second item, and a refusal must say what to change.
