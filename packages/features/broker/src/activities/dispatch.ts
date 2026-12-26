@@ -34,6 +34,7 @@ import {
   waitAfterRefusal,
 } from "./authority.ts";
 import { inspect, sourceProblem, unread } from "./facts.ts";
+import { refShows } from "./probe.ts";
 import { answered, move, operation, Refusal, receipt, required, step } from "./records.ts";
 import type {
   Attempt,
@@ -46,7 +47,7 @@ import type {
   WriteReceipt,
 } from "./types.ts";
 
-type Send = () => Promise<CodeHostResult<WriteReceipt>>;
+type Send = () => Promise<CodeHostResult<WriteReceipt | null>>;
 
 function prepare(deps: BrokerDependencies, op: BrokerOperation, snapshot: Snapshot, mirrorPath: string): Send {
   const {
@@ -60,9 +61,26 @@ function prepare(deps: BrokerDependencies, op: BrokerOperation, snapshot: Snapsh
     mergeMethod,
     requiredChecks,
   } = op.source;
-  if (snapshot.action === "git_push")
+  if (snapshot.action === "git_push") {
+    if (expectedOldRevision === headRevision)
+      return async () => {
+        const found = await deps.host.probeRef({ repo, branch, expectedSha: headRevision }).catch(() => null);
+        if (found?.ok && found.result.variant === "present_matching" && refShows(found.result, branch, headRevision))
+          return { ok: true, value: null };
+        return {
+          ok: false,
+          error: {
+            kind: "precondition_failed",
+            expected: headRevision,
+            actual: "unverified",
+            notSent: true,
+            ...((!found || (!found.ok && found.failure.retryable)) && { reason: HOST_UNREADABLE }),
+          },
+        };
+      };
     return () =>
       deps.host.pushBranch({ repo, branch, headSha: headRevision, expectedOldSha: expectedOldRevision, mirrorPath });
+  }
   const { title, body, digest } = required(snapshot.rendered, "missing_render");
   const pr = {
     repo,
@@ -269,6 +287,7 @@ const REJECTIONS = new Set<CodeHostError["kind"]>([
  * it adopts the approved commit, and any other one goes to the owner.
  */
 function landedBefore(op: BrokerOperation, stepId: string, refusal: CodeHostError) {
+  if (refusal.kind === "precondition_failed" && refusal.notSent) return false;
   if (receipt(op, stepId).attempts <= 1) return false;
   const { action } = step(op, stepId);
   if (action === "merge") return reasonOf(refusal) === PR_NOT_OPEN || reasonOf(refusal) === BASE_SHA_MOVED;
@@ -379,7 +398,7 @@ export async function dispatch(deps: BrokerDependencies, request: StepDispatchRe
   });
   if (stopped) return stopped;
 
-  let result: CodeHostResult<WriteReceipt> | undefined;
+  let result: CodeHostResult<WriteReceipt | null> | undefined;
   // A sender that was held up must not act once its absence may count as proof.
   const late = deps.clock.now() - startedAt > CALL_LEAVES_WITHIN_MS || isOver();
   try {
@@ -391,7 +410,7 @@ export async function dispatch(deps: BrokerDependencies, request: StepDispatchRe
     const op = operation(tx, request);
     const attempt = recordedAttempt(op, request);
     // A success is kept even when a probe came first: a write that was answered is never repeated.
-    if (result?.ok) attempt.receipt = result.value;
+    if (result?.ok && result.value !== null) attempt.receipt = result.value;
     if (!inFlight(op, attempt)) return attempt.answer ?? answer(request, "uncertain");
     /** Only a probe can tell what became of the call. */
     const unclear = (reason: string) => {
@@ -425,7 +444,9 @@ export async function dispatch(deps: BrokerDependencies, request: StepDispatchRe
       }
       settleInvocation(grant, attempt, false);
       const reason = reasonOf(result.error);
-      const sent = reason === undefined || !NOT_SENT.has(reason);
+      const sent =
+        !(result.error.kind === "precondition_failed" && result.error.notSent) &&
+        (reason === undefined || !NOT_SENT.has(reason));
       move(op, stepId, { type: sent ? "call_failed_definitely" : "call_never_left" });
       if (receipt(op, stepId).tag === "proposed") return wait(attempt, awaited);
       // Past the limit of attempts the step is with the owner.

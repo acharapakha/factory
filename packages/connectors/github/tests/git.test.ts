@@ -370,11 +370,16 @@ for (const format of ["sha1", "sha256"]) {
     git("config", `url.${cwd}/wrong.pushInsteadOf`, destination);
     const config = readFileSync(join(mirrorPath, "config"));
     let drop = false;
+    let advanceBeforePush = false;
     const send = redirect(destination);
     const { host } = open(
       async (command) => {
         if ((command.args.includes("push") || command.args.includes("ls-remote")) && !command.args.includes(remote))
           throw new Error("unexpected remote");
+        if (advanceBeforePush && command.args.includes("push")) {
+          advanceBeforePush = false;
+          git("--git-dir", destination, "fetch", "--quiet", "--no-tags", mirrorPath, `${second}:${ref}`);
+        }
         const reply = await send(command);
         if (drop && command.args.includes("push")) throw new Error("lost reply");
         return reply;
@@ -393,19 +398,17 @@ for (const format of ["sha1", "sha256"]) {
     assert.deepEqual(await write(first, null), { ok: true, value: { branch, headSha: first, previousSha: null } });
     assert.equal(failure(await write(second, null)).kind, "precondition_failed");
     assert.equal(failure(await write(first, null)).kind, "precondition_failed");
-    const race = await Promise.all([write(second, first), write(third, first)]);
-    assert.equal(race.filter((result) => result.ok).length, 1);
-    const winner = race[0]?.ok ? second : third;
-    const loser = race[0]?.ok ? third : second;
-    const rejected = race.find((result) => !result.ok);
-    assert.ok(rejected && ["precondition_failed", "conflict"].includes(rejected.error.kind));
-    assert.deepEqual(race.find((result) => result.ok)?.value, { branch, headSha: winner, previousSha: first });
-    assert.equal(failure(await write(loser, first)).kind, "precondition_failed");
-    const conflict = await read(loser);
+    // The competing update lands before Git advertises the ref, while third is still a fast-forward from second.
+    advanceBeforePush = true;
+    assert.partialDeepStrictEqual(failure(await write(third, first)), {
+      kind: "precondition_failed",
+      reason: "Stale ref lease",
+    });
+    const conflict = await read(third);
     assert.ok(conflict.ok && conflict.result.variant === "present_conflicting");
-    assert.deepEqual(conflict.result.difference.mismatches, [{ field: "headSha", expected: loser, actual: winner }]);
+    assert.deepEqual(conflict.result.difference.mismatches, [{ field: "headSha", expected: third, actual: second }]);
     drop = true;
-    assert.equal(failure(await write(fourth, winner)).kind, "ambiguous");
+    assert.equal(failure(await write(fourth, second)).kind, "ambiguous");
     assert.deepEqual(await read(fourth), {
       ok: true,
       result: { variant: "present_matching", targetId: ref, evidence: { ...evidence, headSha: fourth } },
@@ -431,21 +434,16 @@ for (const format of ["sha1", "sha256"]) {
     git("commit", "--allow-empty", "-m", "second");
     const second = git("rev-parse", "HEAD");
 
-    let pushes = 0;
     const send = redirect(destination);
-    const { host, grants } = open(
-      (command) => {
-        if (command.args.includes("push")) pushes++;
-        return send(command);
-      },
-      page,
-      runGit,
-    );
-    const write = (headSha: string, expectedOldSha: string | null, source = cwd) =>
-      host.pushBranch({ ...push, mirrorPath: source, headSha, expectedOldSha });
-
-    assert.deepEqual(await write(first, null), { ok: true, value: { branch, headSha: first, previousSha: null } });
-    assert.deepEqual(await write(second, first), { ok: true, value: { branch, headSha: second, previousSha: first } });
+    const { host: writer } = open(send, page, runGit);
+    assert.deepEqual(await writer.pushBranch({ ...push, mirrorPath: cwd, headSha: first }), {
+      ok: true,
+      value: { branch, headSha: first, previousSha: null },
+    });
+    assert.deepEqual(await writer.pushBranch({ ...push, mirrorPath: cwd, headSha: second, expectedOldSha: first }), {
+      ok: true,
+      value: { branch, headSha: second, previousSha: first },
+    });
 
     git("commit", "--amend", "--allow-empty", "-m", "second-amended");
     const amended = git("rev-parse", "HEAD");
@@ -460,20 +458,38 @@ for (const format of ["sha1", "sha256"]) {
       input: `${amended}\n`,
     });
 
-    grants.length = 0;
-    pushes = 0;
+    let pushes = 0;
+    const { host, grants } = open(
+      (command) => {
+        if (command.args.includes("push")) pushes++;
+        return send(command);
+      },
+      page,
+      runGit,
+    );
     for (const [candidate, source] of [
       [amended, cwd],
       [amended, frozen],
       [first, cwd],
       [second, cwd],
     ] as const) {
-      assert.deepEqual(failure(await write(candidate, second, source)), {
-        kind: "precondition_failed",
-        expected: second,
-        actual: candidate,
-        reason: github.NON_FAST_FORWARD,
-      });
+      assert.deepEqual(
+        failure(
+          await host.pushBranch({
+            ...push,
+            mirrorPath: source,
+            headSha: candidate,
+            expectedOldSha: second,
+          }),
+        ),
+        {
+          kind: "precondition_failed",
+          expected: second,
+          actual: candidate,
+          reason: github.NON_FAST_FORWARD,
+          notSent: true,
+        },
+      );
     }
     assert.equal(grants.length, 0);
     assert.equal(pushes, 0);
@@ -507,12 +523,12 @@ test("fails closed on unverified mirror ancestry, local ancestry timeouts and fo
     page,
     runGit,
   );
-  for (const [oldSha, nextSha] of [
-    [c1, missing],
-    [c1, tag],
-    [tag, c1],
-    [c1, c3],
-    [missing, c3],
+  for (const [oldSha, nextSha, reason] of [
+    [c1, missing, "host_unreadable"],
+    [c1, tag, "ancestry_unverified"],
+    [tag, c1, "ancestry_unverified"],
+    [c1, c3, "host_unreadable"],
+    [missing, c3, "host_unreadable"],
   ] as const) {
     assert.deepEqual(
       failure(await host.pushBranch({ ...push, mirrorPath: cwd, expectedOldSha: oldSha, headSha: nextSha })),
@@ -520,7 +536,8 @@ test("fails closed on unverified mirror ancestry, local ancestry timeouts and fo
         kind: "precondition_failed",
         expected: oldSha,
         actual: nextSha,
-        reason: "ancestry_unverified",
+        reason,
+        notSent: true,
       },
     );
   }
@@ -537,6 +554,7 @@ test("fails closed on unverified mirror ancestry, local ancestry timeouts and fo
     expected: c1,
     actual: c3,
     reason: "host_unreadable",
+    notSent: true,
   });
   assert.equal(slowGrants.length, 0);
   assert.equal(timedOutPushes, 0);
@@ -553,7 +571,8 @@ test("fails closed on unverified mirror ancestry, local ancestry timeouts and fo
       kind: "precondition_failed",
       expected: c1,
       actual: c3,
-      reason: "ancestry_unverified",
+      reason: "host_unreadable",
+      notSent: true,
     },
   );
   assert.equal(spawnFailedGrants.length, 0);

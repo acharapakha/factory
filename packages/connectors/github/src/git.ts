@@ -70,6 +70,8 @@ export const validBranch = (branch: unknown) => typeof branch === "string" && GI
 const ambiguous = () => fail({ kind: "ambiguous", operation: "git_push", reason: "Git push outcome unknown" });
 const preconditionFailed = (expected: string, actual: string, reason: string) =>
   fail({ kind: "precondition_failed", expected, actual, reason });
+const localPushRefusal = (expected: string, actual: string, reason: string) =>
+  fail({ kind: "precondition_failed", expected, actual, reason, notSent: true });
 
 function failure(
   code: CodeHostProbeFailureCode,
@@ -159,29 +161,25 @@ async function verifyFastForward(
   headSha: string,
 ): Promise<CodeHostResult<null>> {
   const mirrorEnv = { ...environment, GIT_OBJECT_DIRECTORY: objects };
+  const refuse = (reason: string) => localPushRefusal(expectedOldSha, headSha, reason);
   const headType = await execute([...mirrorFlags, "cat-file", "-t", headSha], mirrorEnv);
-  if (headType.timedOut) return preconditionFailed(expectedOldSha, headSha, HOST_UNREADABLE);
-  if (headType.code !== 0 || headType.stdout !== "commit\n")
-    return preconditionFailed(expectedOldSha, headSha, "ancestry_unverified");
+  if (headType.timedOut || headType.code !== 0) return refuse(HOST_UNREADABLE);
+  if (headType.stdout !== "commit\n") return refuse("ancestry_unverified");
   const oldType = await execute([...mirrorFlags, "cat-file", "-t", expectedOldSha], mirrorEnv);
-  if (oldType.timedOut) return preconditionFailed(expectedOldSha, headSha, HOST_UNREADABLE);
+  if (oldType.timedOut) return refuse(HOST_UNREADABLE);
   if (oldType.code === 0) {
-    if (oldType.stdout !== "commit\n") return preconditionFailed(expectedOldSha, headSha, "ancestry_unverified");
+    if (oldType.stdout !== "commit\n") return refuse("ancestry_unverified");
     const reply = await execute([...mirrorFlags, "merge-base", "--is-ancestor", expectedOldSha, headSha], mirrorEnv);
-    if (reply.timedOut) return preconditionFailed(expectedOldSha, headSha, HOST_UNREADABLE);
-    if (reply.stdout !== "") return preconditionFailed(expectedOldSha, headSha, "ancestry_unverified");
+    if (reply.timedOut || reply.stdout !== "") return refuse(HOST_UNREADABLE);
     if (reply.code === 0) return ok(null);
-    if (reply.code === 1) return preconditionFailed(expectedOldSha, headSha, NON_FAST_FORWARD);
-    return preconditionFailed(expectedOldSha, headSha, "ancestry_unverified");
+    return refuse(reply.code === 1 ? NON_FAST_FORWARD : HOST_UNREADABLE);
   }
-  if (oldType.code !== 128 || oldType.stdout !== "")
-    return preconditionFailed(expectedOldSha, headSha, "ancestry_unverified");
+  if (oldType.code !== 128 || oldType.stdout !== "") return refuse(HOST_UNREADABLE);
   // A frozen mirror packs only objects reachable from headSha; if headSha's full history is intact, an absent old SHA is not an ancestor.
   const complete = await execute([...mirrorFlags, "rev-list", "--quiet", headSha, "--"], mirrorEnv);
-  if (complete.timedOut) return preconditionFailed(expectedOldSha, headSha, HOST_UNREADABLE);
-  if (complete.code === 0 && complete.stdout === "")
-    return preconditionFailed(expectedOldSha, headSha, NON_FAST_FORWARD);
-  return preconditionFailed(expectedOldSha, headSha, "ancestry_unverified");
+  return refuse(
+    !complete.timedOut && complete.code === 0 && complete.stdout === "" ? NON_FAST_FORWARD : HOST_UNREADABLE,
+  );
 }
 
 export function gitOperations(
@@ -209,7 +207,7 @@ export function gitOperations(
     const objects = mirrorPath && (await objectStore(mirrorPath));
     if (mirrorPath && !objects) return invalid("mirrorPath");
     if (expectedOldSha !== null && expectedOldSha === objectId)
-      return preconditionFailed(expectedOldSha, objectId, NON_FAST_FORWARD);
+      return localPushRefusal(expectedOldSha, objectId, NON_FAST_FORWARD);
     const url = `https://${hostname}/${owner}/${name}.git`;
     // Both operations must ignore mirror and ancestor configuration.
     return runner.run(async (execute) => {
@@ -223,7 +221,7 @@ export function gitOperations(
         } catch {
           return runner.signal.aborted
             ? authFailed("Connector disposed")
-            : preconditionFailed(expectedOldSha, objectId, "ancestry_unverified");
+            : localPushRefusal(expectedOldSha, objectId, HOST_UNREADABLE);
         }
       }
       const result = await access({ owner, name }, objects ? "push" : "read");
