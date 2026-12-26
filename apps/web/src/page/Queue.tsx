@@ -3,8 +3,8 @@ import { Button } from "@astryxdesign/core/Button";
 import { type ReactNode, type RefObject, useLayoutEffect, useRef } from "react";
 import type { Board } from "../reads.ts";
 import { commandFor } from "./commands.ts";
+import type { QueueState } from "./controller.ts";
 import { Command } from "./parts.tsx";
-import { useQueue } from "./queue-connection.ts";
 import {
   type Blocker,
   failureText,
@@ -18,7 +18,6 @@ import { age } from "./view.ts";
 
 /** The factory asks the tracker again after ten minutes. An answer that is older than this was not renewed. */
 const OLD_MS = 12 * 60_000;
-const ENDED = ["delivered", "closed", "failed", "cancelled"];
 
 const LOOKS = {
   ready: { word: "Ready", mark: "○" },
@@ -252,13 +251,20 @@ function useKeptPlace(heading: RefObject<HTMLElement | null>) {
 
 interface Props {
   readonly board: Board;
+  readonly queue: QueueState;
+  readonly onRefresh: () => void;
   /** Whether the board says how it is now. */
   readonly fresh: boolean;
   readonly now: number;
 }
 /** The tickets of the project's tracker. A person starts each of them, so nothing here says which one is started next. */
-export function Queue({ board, fresh, now }: Props) {
-  const [{ queue: last, failed, refreshing, refreshFrom }, refresh] = useQueue();
+export function Queue({
+  board,
+  queue: { queue: last, failed, refreshing, refreshFrom },
+  onRefresh,
+  fresh,
+  now,
+}: Props) {
   const heading = useRef<HTMLHeadingElement>(null);
   const place = useKeptPlace(heading);
   // The board's server can be started anew for another project while this page is open.
@@ -282,10 +288,7 @@ export function Queue({ board, fresh, now }: Props) {
   const early = refreshFrom !== undefined && Date.parse(refreshFrom) > now;
   const old = answer !== undefined && now - Date.parse(answer.at) > OLD_MS;
   const current = fresh && !old && !failed && failure === undefined;
-  const active = new Set(
-    board.items.filter(({ status }) => !ENDED.includes(status.status)).map(({ ticket }) => ticket.key),
-  );
-  const view = answer && queueOf(answer.list, source, { active, current });
+  const view = answer && queueOf(answer.list, source, current);
   const more = answer?.list.complete === false ? " or more" : "";
   return (
     <section className="queue" {...place}>
@@ -313,7 +316,7 @@ export function Queue({ board, fresh, now }: Props) {
       )}
       {failed && <p className="problem">{`${unread} This is its last answer.`}</p>}
       <div className="copy">
-        <Button label={`Ask ${tracker} now`} onClick={refresh} isDisabled={refreshing || asking || early} />
+        <Button label={`Ask ${tracker} now`} onClick={onRefresh} isDisabled={refreshing || asking || early} />
         <span role="status">
           {refreshing || asking
             ? `${tracker} is being asked. That can take half a minute.`

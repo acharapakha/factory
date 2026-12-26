@@ -325,6 +325,105 @@ test("a write that lands before the settle time is adopted", async () => {
   assert.equal(uses(f), "consumed");
 });
 
+test("a local push refusal after an earlier attempt follows the unreadable-host retry path", async () => {
+  const f = fixture(true);
+  const { show } = await dies(f, "push");
+  f.time.value += 5 * MINUTE;
+  await f.probe("push", "reconciling");
+  show();
+  const push = f.host.pushBranch;
+  f.host.pushBranch = async () => ({
+    ok: false,
+    error: { kind: "precondition_failed", expected: old, actual: head, reason: "host_unreadable", notSent: true },
+  });
+  assert.partialDeepStrictEqual(await f.dispatch(f.request()), {
+    receiptState: "proposed",
+    recoveryRef: "host_unreadable",
+  });
+  assert.equal(uses(f), "released");
+  f.host.pushBranch = push;
+  await f.send("push");
+});
+
+test("an already-current branch satisfies the push dependency under the PR update approval", async () => {
+  const f = fixture(true);
+  f.store.source.expectedOldRevision = f.remote.ref = head;
+  await f.ready();
+  const read = f.host.probeRef;
+  const probes: Parameters<typeof read>[0][] = [];
+  f.host.probeRef = async (input) => {
+    probes.push(input);
+    return read(input);
+  };
+  assert.equal((await f.dispatch(f.request())).receiptState, "observed");
+  assert.deepEqual(probes, [{ repo: f.store.source.repo, branch: f.store.source.branch, expectedSha: head }]);
+  assert.deepEqual(f.sends, []);
+  await f.probe();
+  await f.send("pr");
+  assert.equal(f.sends.length, 1);
+  assert.partialDeepStrictEqual(f.sends[0], { prNumber: 7 });
+});
+
+test("a matching SHA on a different ref cannot satisfy an already-current push", async () => {
+  const f = fixture(true);
+  f.store.source.expectedOldRevision = f.remote.ref = head;
+  await f.ready();
+  f.remote.target = "refs/heads/other";
+  assert.equal((await f.dispatch(f.request())).receiptState, "denied");
+  assert.equal((await f.dispatch(f.request("pr"))).receiptState, "denied");
+  assert.deepEqual(f.sends, []);
+});
+
+test("a lost push can be retried after the settle time when the item's exact ref still shows the approved lease", async () => {
+  for (const [branch, observedSha, observedRef] of [
+    ["factory/item", old, "refs/heads/factory/item"],
+    ["other", old, "refs/heads/other"],
+    ["factory/item", old, "refs/heads/other"],
+    ["factory/item", merged, "refs/heads/factory/item"],
+  ] as const) {
+    const f = fixture(true, branch);
+    await f.ready();
+    const push = f.host.pushBranch;
+    f.host.pushBranch = async () => {
+      throw new Error("lost reply");
+    };
+    const read = f.host.probeRef;
+    f.host.probeRef = async (input) => {
+      const found = await read(input);
+      if (!found.ok || found.result.variant !== "present_matching" || f.remote.ref === head) return found;
+      return {
+        ok: true,
+        result: {
+          ...found.result,
+          variant: "present_conflicting",
+          difference: {
+            summary: "different SHA",
+            mismatches: [{ field: "headSha", expected: head, actual: observedSha }],
+          },
+        },
+      };
+    };
+    assert.equal((await f.dispatch(f.request())).receiptState, "uncertain");
+    f.remote.ref = observedSha;
+    f.remote.target = observedRef;
+    if (branch !== "factory/item" || observedRef !== "refs/heads/factory/item" || observedSha !== old) {
+      f.time.value += 5 * MINUTE;
+      assert.partialDeepStrictEqual(await f.probe("push", "reconciling"), { variant: "present_conflicting" });
+      assert.deepEqual([receiptOf(f, "push"), uses(f)], ["needs_owner", "reserved"]);
+      continue;
+    }
+    f.time.value += 5 * MINUTE - 1;
+    await assert.rejects(f.probe("push", "reconciling"), { type: "absence_not_settled", nextRetryDelay: 1 });
+    assert.equal(uses(f), "reserved");
+    f.time.value += 1;
+    assert.partialDeepStrictEqual(await f.probe("push", "reconciling"), { variant: "absent", authoritative: true });
+    assert.equal(uses(f), "released");
+    f.host.pushBranch = push;
+    await f.send("push");
+    assert.partialDeepStrictEqual(f.sends[0], { expectedOldSha: old });
+  }
+});
+
 // Git outlives its worker, so the first push can land after its absence was proved, before or after the new check. The
 // host refuses the second one. That must end in the approved commit being adopted, not in a refusal of the operation.
 for (const when of ["before the check", "during the push"]) {

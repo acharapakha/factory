@@ -47,6 +47,7 @@ export function itemSource(projectId: string) {
     async listQueue() {
       const tickets = ["EX-1", "EX-2"].map((key, index) => ({
         key,
+        sourceId: `id-${key}`,
         title: "Title",
         url: `https://tracker.example/${key}`,
         priority: 0,
