@@ -55,7 +55,9 @@ struct DeskView: View {
     } else {
       switch desk.place {
       case .approval(let id):
-        Text(verbatim: desk.decision(id)?.summary.title ?? "").factoryFont(.h2)
+        if let decision = desk.decision(id) {
+          DecisionPage(desk: desk, decision: decision).id(ObjectIdentifier(decision))
+        }
       case .item(let id): ItemPage(desk: desk, id: id).id(id)
       case nil:
         ContentUnavailableView {
