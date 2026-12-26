@@ -343,6 +343,25 @@ func oneRefusedLoginEndsTheWholeRead(_ part: String) async throws {
   #expect(segment("a/b?c#é") == "a%2Fb%3Fc%23%C3%A9")
 }
 
+/// Why: losing tracker source or backlog counts hides links, the no-tracker state, and remaining backlog tickets.
+@Test func ticketQueuePreservesSourceAndBacklog() async throws {
+  let oldData = try Example.data(Example.value("intake/TicketQueue/old-answer"))
+  let noTrackerData = try Example.data(Example.value("intake/TicketQueue/no-tracker"))
+  let useOld = Mutex(true)
+  let server = try await LocalServer { _ in .init(body: useOld.withLock { $0 } ? oldData : noTrackerData) }
+  let source = try connect(server)
+
+  let withTracker = try await source.queue(.whenOld)
+  #expect(withTracker.source == "linear")
+  let answer = try #require(withTracker.answer)
+  #expect(answer.backlogCount == 50)
+  #expect(!answer.isBacklogComplete)
+
+  useOld.withLock { $0 = false }
+  let withoutTracker = try await source.queue(.whenOld)
+  #expect(withoutTracker.source == nil && withoutTracker.answer == nil && !withoutTracker.isAsking)
+}
+
 /// The same reads against the repository's own API with made-up work, when its address is given. The login is one of
 /// the fixed ones of that development server.
 @Test(.enabled(if: ProcessInfo.processInfo.environment["FACTORY_TEST_API"] != nil))

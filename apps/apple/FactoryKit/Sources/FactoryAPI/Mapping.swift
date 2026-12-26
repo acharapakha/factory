@@ -92,10 +92,11 @@ extension TicketQueue {
             createdAt: ticket.createdAt, isReady: ticket.ready,
             dependsOn: ticket.dependsOn.map { .init(key: TicketKey($0.key), state: Open($0.state.word)) })
         },
-        isComplete: answer.list.complete)
+        isComplete: answer.list.complete, backlogCount: answer.list.backlog.count,
+        isBacklogComplete: answer.list.backlog.complete)
     }
     self.init(
       answer: answer, failure: wire.failure.map { .init(at: $0.at, reason: $0.reason) }, isAsking: wire.asking,
-      canRefreshFrom: wire.refreshFrom)
+      canRefreshFrom: wire.refreshFrom, source: wire.source)
   }
 }
