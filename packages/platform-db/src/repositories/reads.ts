@@ -8,7 +8,7 @@ import { head } from "../statements/core.ts";
 import { bodiesOfItems, read as effect } from "../statements/effects.ts";
 import { startedItems } from "../statements/intakes.ts";
 import * as items from "../statements/items.ts";
-import { itemTurns, itemUsage, runResult } from "../statements/runs.ts";
+import { itemAttemptUsage, itemTurns, itemUsage, runResult } from "../statements/runs.ts";
 import { lastSnapshot } from "../statements/settings.ts";
 import * as ship from "../statements/ship.ts";
 import type { Tx } from "../transaction.ts";
@@ -83,6 +83,7 @@ export function reads(tx: Tx, projectId: string) {
       const [position = 0] = await tx.query(head);
       return { ...counted, attempts: await tx.query(itemUsage, itemId), agentSeconds: seconds, position };
     },
+    itemAttemptUsage: (itemId: string) => tx.query(itemAttemptUsage, known(itemId)),
     /** The bodies stored under a record ID. */
     shipRecord: async (kind: ship.ShipRecordKind, id: string) => (await tx.query(ship.read, kind, id))[0] ?? null,
     /** The bodies stored for a subject: plans by operation key, assessments by approval ID, acceptances by revision. */

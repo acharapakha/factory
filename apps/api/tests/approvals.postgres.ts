@@ -40,6 +40,7 @@ import { effectTransaction, keepShipRecord, openRepositories, readApproval } fro
 import { openProject, startRun } from "@acharapakha/factory-platform-db/live-run";
 import { aProjectPair } from "@acharapakha/factory-testkit";
 import { Client } from "pg";
+import { inboxPages } from "./fixtures/read-pages.ts";
 
 const INSTANCE = "00000000-0000-4000-8000-000000000000";
 const pair = aProjectPair();
@@ -1222,6 +1223,7 @@ test("a fresh code approves once and everything else is refused", async (t) => {
   const { as, ask, challenge, decide, state, signals, recorded, admin, seen, output } = await open(t);
   const asked = await ask("approve");
   const second = await ask("second");
+  await inboxPages(as("owner"));
   const { approvalId, scopeDigest } = asked;
   const challengeId = await challenge(asked);
   const proof = code();
