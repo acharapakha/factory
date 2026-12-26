@@ -511,6 +511,18 @@
       "major": 1,
       "digest": "sha256:c4b50f3db7406ac316230855f8c58a0bc3d8159e3403345785dbb6fa913dd1c8"
     },
+    "urn:factory:human-desk:ApprovalAnswer:1": {
+      "family": "human-desk",
+      "name": "ApprovalAnswer",
+      "major": 1,
+      "digest": "sha256:0a0d7cc9514572fd0ce19545f10d58fee863de1fdce8f919709b79547a85fd0e"
+    },
+    "urn:factory:human-desk:ApprovalAnswerRequest:1": {
+      "family": "human-desk",
+      "name": "ApprovalAnswerRequest",
+      "major": 1,
+      "digest": "sha256:f50eb88dca1f4393ea9a742fa9b1f6fcf95589fe04500820e419afe35b6dc231"
+    },
     "urn:factory:human-desk:ApprovalChallenge:1": {
       "family": "human-desk",
       "name": "ApprovalChallenge",
@@ -534,6 +546,12 @@
       "name": "ApprovalRef",
       "major": 1,
       "digest": "sha256:7d962435e4e7623d89f4ac15b7313505c22a9cecd519629c94d2e46e88046bfe"
+    },
+    "urn:factory:human-desk:ApprovalReturns:1": {
+      "family": "human-desk",
+      "name": "ApprovalReturns",
+      "major": 1,
+      "digest": "sha256:0c37a2219a4e91b37bc5222a83f65135750291759acdd955879c7377acf183b2"
     },
     "urn:factory:human-desk:ApprovalView:1": {
       "family": "human-desk",
@@ -840,6 +858,12 @@
       "name": "RemindSchedule",
       "major": 1,
       "digest": "sha256:e80caea5c7eedd7bfa468d2ce21b51b96d0872fae9665ca00eb1abb31dc19a97"
+    },
+    "urn:factory:human-desk:SendBackApproval:1": {
+      "family": "human-desk",
+      "name": "SendBackApproval",
+      "major": 1,
+      "digest": "sha256:55aff8e1148c4e4ebe16da42e7c7a35318ed1043ae9fb0cbc38e336056277254"
     },
     "urn:factory:human-desk:StepNotificationReceipt:1": {
       "family": "human-desk",
@@ -1253,7 +1277,7 @@
       "family": "pipeline",
       "name": "PipelineApprovalResolved",
       "major": 1,
-      "digest": "sha256:eb8c98fc32a06530cc5373f9051ea4483c0d79ff527f7c97d53f0e2da693e2d3"
+      "digest": "sha256:ef8b55a4dd27c21fd23987002bf42e7c4b5e0e0ba3acd2796deba31acf2b2091"
     },
     "urn:factory:pipeline:RunWaitSignal:1": {
       "family": "pipeline",
@@ -1349,7 +1373,7 @@
       "family": "projects",
       "name": "ProjectOperationId",
       "major": 1,
-      "digest": "sha256:ca68ec7dc432f8b58799ce1bc20c2caf25513371615aae3d6d132858d1528144"
+      "digest": "sha256:bd0b59c35f311dfc088829236a231cb642f1dd526c96f6924ca91d3728614900"
     },
     "urn:factory:publication:Publication:1": {
       "family": "publication",
@@ -2099,7 +2123,7 @@
       "family": "session",
       "name": "LaunchContent",
       "major": 1,
-      "digest": "sha256:47a253843af8e8a7117c72236e6951e835d5cad79a835625cd34f28b93ce3b24"
+      "digest": "sha256:12d143e4d1fad1b6cede4da1b1f37f7180dca854a205183101421668e6391e75"
     },
     "urn:factory:session:MailboxWakeup:1": {
       "family": "session",
@@ -2472,6 +2496,18 @@
       "name": "VerifySettingsChallenge",
       "major": 1,
       "digest": "sha256:3cb0e9bdd477cf61e8334355071984045bf98315602351d1a64d694085a352e5"
+    },
+    "urn:factory:ship:BaseJoin:1": {
+      "family": "ship",
+      "name": "BaseJoin",
+      "major": 1,
+      "digest": "sha256:f5761ec72f98d0dd5053771c5c7291c3c58c5034f3665cc85493c1e5a1039554"
+    },
+    "urn:factory:ship:BaseJoinRequest:1": {
+      "family": "ship",
+      "name": "BaseJoinRequest",
+      "major": 1,
+      "digest": "sha256:cf7e9a65ae7093d4180b5653509c01a7f0ebdf635585d3bbb9c4437c3e8f7dd5"
     },
     "urn:factory:ship:ChangeSummary:1": {
       "family": "ship",
@@ -2980,6 +3016,26 @@
   },
   "declarations": [
     {
+      "id": "approval.readAnswer.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "human-desk",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:human-desk:ApprovalAnswerRequest:1",
+      "inputDigest": "sha256:f50eb88dca1f4393ea9a742fa9b1f6fcf95589fe04500820e419afe35b6dc231",
+      "output": ["urn:factory:human-desk:ApprovalAnswer:1"],
+      "outputDigests": {
+        "urn:factory:human-desk:ApprovalAnswer:1": "sha256:0a0d7cc9514572fd0ce19545f10d58fee863de1fdce8f919709b79547a85fd0e"
+      },
+      "identity": "none",
+      "authority": "workflowControl",
+      "evidence": [],
+      "failures": ["invalid_request", "access_denied"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
       "id": "approval.request.v1",
       "kind": "activity",
       "execution": "control",
@@ -3162,6 +3218,26 @@
       "authority": "policyDecision",
       "evidence": ["GateAssessed"],
       "failures": ["invalid_request", "POLICY_STORE_UNAVAILABLE"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "gate.joinBase.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "ship",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:ship:BaseJoinRequest:1",
+      "inputDigest": "sha256:cf7e9a65ae7093d4180b5653509c01a7f0ebdf635585d3bbb9c4437c3e8f7dd5",
+      "output": ["urn:factory:ship:BaseJoin:1"],
+      "outputDigests": {
+        "urn:factory:ship:BaseJoin:1": "sha256:f5761ec72f98d0dd5053771c5c7291c3c58c5034f3665cc85493c1e5a1039554"
+      },
+      "identity": "requestIdentity",
+      "authority": "workflowControl",
+      "evidence": ["BaseJoined"],
+      "failures": ["invalid_request", "access_denied", "IDEMPOTENCY_CONFLICT", "stale_revision"],
       "lifecycle": "draft",
       "version": "1.0.0"
     },
@@ -3671,7 +3747,7 @@
       "callers": ["humanDesk.dispatcher"],
       "receivers": ["pipeline.WorkItemWorkflow"],
       "input": "urn:factory:pipeline:PipelineApprovalResolved:1",
-      "inputDigest": "sha256:eb8c98fc32a06530cc5373f9051ea4483c0d79ff527f7c97d53f0e2da693e2d3",
+      "inputDigest": "sha256:ef8b55a4dd27c21fd23987002bf42e7c4b5e0e0ba3acd2796deba31acf2b2091",
       "output": [],
       "outputDigests": {},
       "identity": "operationKey",
@@ -6073,6 +6149,27 @@
       "outputDigest": "sha256:40c57ac77bf5ea57d09d0d24a9632ae62bc86d3429afd3bb5540afc308c68139"
     },
     {
+      "operationId": "GetApprovalReturns",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/approvals/{id}/returns",
+      "actors": ["owner"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "project_required",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:human-desk:ApprovalReturns:1",
+      "outputDigest": "sha256:0c37a2219a4e91b37bc5222a83f65135750291759acdd955879c7377acf183b2"
+    },
+    {
       "operationId": "GetAttachInstructions",
       "method": "GET",
       "path": "/v1/projects/{projectId}/runs/{id}/attach",
@@ -6940,6 +7037,31 @@
       "inputDigest": "sha256:ee30f5d7219d6fd16f94fbc47afdd6d1f3dded52de15bfa51c0b35d6e87c5612",
       "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6",
       "resultDigest": "sha256:83f4fdd295b3dd2288a765e11fa15f43acc06d273f7e793dfee6c2b1f1b33c57"
+    },
+    {
+      "operationId": "SendBackApproval",
+      "method": "POST",
+      "path": "/v1/projects/{projectId}/approvals/{id}/send-back",
+      "actors": ["owner"],
+      "scope": "project",
+      "idempotency": "C",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "project_required",
+        "IDEMPOTENCY_CONFLICT",
+        "stale_revision",
+        "login_unavailable"
+      ],
+      "status": 202,
+      "inputSchemaId": "urn:factory:human-desk:SendBackApproval:1",
+      "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
+      "inputDigest": "sha256:55aff8e1148c4e4ebe16da42e7c7a35318ed1043ae9fb0cbc38e336056277254",
+      "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
     },
     {
       "operationId": "StopWork",
