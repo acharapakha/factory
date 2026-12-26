@@ -1,3 +1,5 @@
+// No release has a made-up factory in it.
+#if DEBUG
 import FactoryModel
 import Foundation
 
@@ -238,3 +240,4 @@ struct Fixtures {
       canRefreshFrom: nil)
   }
 }
+#endif

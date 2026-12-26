@@ -1,16 +1,32 @@
+import FactoryEntry
 import FactoryModel
-import FactoryStandIn
 import SwiftUI
+
+#if DEBUG
+  import FactoryStandIn
+#endif
 
 @main
 struct FactoryPhoneApp: App {
-  /// The only place that knows which factory the screens show.
-  private let source: any FactorySource = StandInSource(.fromLaunch)
+  #if DEBUG
+    /// The made-up factory, when the app is started with `-scenario <name>`.
+    private let standIn = Scenario.fromLaunch.map { StandInSource($0) }
+  #endif
 
   var body: some Scene {
-    WindowGroup {
-      BoardScreen(source: source)
-    }
+    WindowGroup { screens }
+  }
+
+  /// The only place that knows which factory the screens show.
+  @ViewBuilder private var screens: some View {
+    #if DEBUG
+      if let standIn { BoardScreen(source: standIn) } else { real }
+    #else
+      real
+    #endif
+  }
+  private var real: some View {
+    FactoryGate(service: "com.example.factory.phone") { BoardScreen(source: $0) }
   }
 }
 
@@ -44,6 +60,7 @@ struct BoardScreen: View {
         }
       }
       .navigationTitle("Factory")
+      .toolbar { SignOutButton() }
       .navigationDestination(for: ItemID.self) { id in
         if let item = board.state.value?.item(id) {
           List {
