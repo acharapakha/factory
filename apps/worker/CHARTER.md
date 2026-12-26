@@ -27,7 +27,6 @@ imports:
   - platform-bus
   - platform-db
   - platform-packs
-  - platform-scan
   - platform-temporal
   - ports/artifact-store
   - ports/code-host
@@ -61,8 +60,6 @@ Owns the process of the control worker: its settings, its connections, and the b
 | `FACTORY_PASSTHROUGH`                                                    | `false` (the default) or the ID of the worker's project. With `false` an approval that a program gave no longer lets a step be sent |
 | `FACTORY_APPROVAL_CODE`                                                  | Must be `false` when `FACTORY_PASSTHROUGH` names the project                                                                        |
 
-- Failed step reads are off unless `FACTORY_READ_CHECK_LOGS` is `true`, and need a project on github.com. With them on, startup checks the pinned scanner in `FACTORY_SCANNER` and the owner's email address in `FACTORY_ACCOUNT_FILE`.
-- The worker supplies that address and its database password for exact matching. The connector adds its GitHub login token and the signed address. GitHub jobs have no access to the other local secrets, so reading them to check a log would give the worker unnecessary access. Only a scanned JSON extract may leave the reader, as untrusted text.
 - `src/bindings/service.ts` puts everything together. `serve(config, report, outside)` takes another code host for a test on this machine.
 - `src/bindings/activities.ts` lists the control activities, and every activity the workflows call on this queue. **While a called activity has no entry, the worker refuses to start** and names it, because its caller would wait for ever. `tests/activities.test.ts` compares the list with the features' charters. Human steps and migrations are answered with a final refusal.
 - `src/bindings/shipping.ts` tells the ship gate and the broker about a change. All of it comes from storage, and from the mirror that the runner sealed.

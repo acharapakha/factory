@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import type { CodeHostHealth, CodeHostRepo, CodeHostResult } from "@acharapakha/factory-ports/code-host";
 import { type Access, type PermissionSet, rejected, renewOnce } from "./access.ts";
 import { entity, matchesFullName } from "./facts.ts";
-import { authFailed, type client, fail, invalid, ok, record, validRepo } from "./http.ts";
+import { authFailed, type client, fail, invalid, ok, readCheckpoint, record, validRepo } from "./http.ts";
 
 export type GhExec = (command: {
   readonly file: "gh";
@@ -44,16 +44,13 @@ const denied = () =>
 const nameOf = ({ owner, name }: CodeHostRepo) => `${owner}/${name}`.toLowerCase();
 const tokenDigest = (value: string) => createHash("sha256").update(value).digest("hex");
 
-function validHostname(hostname: string) {
-  return (
-    typeof hostname === "string" &&
-    /\.[a-z][a-z0-9-]*$/.test(hostname) &&
-    /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/.test(hostname)
-  );
-}
-
 export function ghBase({ hostname, account, allowedRepos }: GhLogin) {
-  if (!validHostname(hostname)) return invalid("gh.hostname");
+  if (
+    typeof hostname !== "string" ||
+    !/\.[a-z][a-z0-9-]*$/.test(hostname) ||
+    !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/.test(hostname)
+  )
+    return invalid("gh.hostname");
   if (typeof account !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(account)) return invalid("gh.account");
   if (
     !Array.isArray(allowedRepos) ||
@@ -97,6 +94,7 @@ export function ghCredentials(
   }
   async function load(): Promise<CodeHostResult<LoginToken>> {
     try {
+      readCheckpoint();
       const maxBuffer = 4096;
       const stdout = await exec({
         file: "gh",

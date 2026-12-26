@@ -480,3 +480,71 @@ describe("connector-github", () => {
     assert.equal(calls.length, 5);
   });
 });
+
+test("the check reader's deadline leaves shared App minting and revocation independent", async () => {
+  for (const badGrant of [false, true]) {
+    const key = Promise.withResolvers<{ reveal(): Uint8Array; revealText(): string }>();
+    const started = Promise.withResolvers<void>();
+    const replies = badGrant ? [grant({ repository_selection: "all" })] : [grant(), response(page)];
+    const { host, calls } = open(replies, {
+      timeoutMs: 20,
+      checkLogs: { protectedValues: () => [], clean: async () => true },
+      auth: {
+        getPrivateKey() {
+          started.resolve();
+          return key.promise;
+        },
+      },
+    });
+    try {
+      const reading = host.readCheckEvidence({
+        repo,
+        headSha: "a".repeat(40),
+        baseSha: "b".repeat(40),
+        checks: { headSha: "a".repeat(40), overall: "failed", entries: [] },
+      });
+      await started.promise;
+      const sharing = host.checkAccess(repo, "read");
+      assert.deepEqual(await reading, { kind: "unavailable", reason: "log_unavailable" });
+      key.resolve({ reveal: () => Buffer.from(pem), revealText: () => pem });
+      const result = await sharing;
+      assert.deepEqual(
+        calls.map((call) => call.method),
+        badGrant ? ["POST", "DELETE"] : ["POST", "GET"],
+      );
+      assert.ok(calls.every((call) => !call.signal.aborted));
+      assert.equal(result.ok, !badGrant);
+    } finally {
+      key.resolve({ reveal: () => Buffer.from(pem), revealText: () => pem });
+      await host.dispose();
+    }
+  }
+});
+
+test("revokes an App token rejected by an access proof that ends after the deadline", async () => {
+  const proof = delayed();
+  const { host, calls } = open([grant(), proof], {
+    timeoutMs: 50,
+    checkLogs: { protectedValues: () => [], clean: async () => true },
+  });
+  const sha = "a".repeat(40);
+  try {
+    const reading = host.readCheckEvidence({
+      repo,
+      headSha: sha,
+      baseSha: "b".repeat(40),
+      checks: { headSha: sha, overall: "failed", entries: [] },
+    });
+    await Promise.race([proof.started.promise, reading]);
+    assert.deepEqual(await reading, { kind: "unavailable", reason: "log_unavailable" });
+    proof.pending.resolve(new Response(null, { status: 401 }));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(
+      calls.map((call) => call.method),
+      ["POST", "GET", "DELETE"],
+    );
+  } finally {
+    proof.pending.resolve(new Response(null, { status: 401 }));
+    await host.dispose();
+  }
+});

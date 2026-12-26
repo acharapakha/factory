@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { EXACT_LIMITS } from "@acharapakha/factory-platform/scan";
+import { EXACT_LIMITS, scanExact } from "@acharapakha/factory-platform/scan";
 import type { CodeHostError, CodeHostResult } from "@acharapakha/factory-ports/code-host";
 import type { Access } from "./access.ts";
 
@@ -118,7 +118,18 @@ export interface Reply {
 }
 
 // Carry one read deadline through access proofs and pagination without changing concurrent calls.
-const readSignal = new AsyncLocalStorage<AbortSignal>();
+const readDeadline = new AsyncLocalStorage<{ controller: AbortController; end: number }>();
+
+export function readCheckpoint() {
+  const deadline = readDeadline.getStore();
+  if (!deadline) return;
+  if (performance.now() >= deadline.end) deadline.controller.abort();
+  deadline.controller.signal.throwIfAborted();
+}
+
+export function outsideRead<T>(work: () => T): T {
+  return readDeadline.exit(work);
+}
 
 export async function withinRead<T>(ms: number, read: (signal: AbortSignal) => Promise<T>) {
   const controller = new AbortController();
@@ -129,7 +140,7 @@ export async function withinRead<T>(ms: number, read: (signal: AbortSignal) => P
     expired.reject(controller.signal.reason);
   }, ms);
   try {
-    const value = await Promise.race([readSignal.run(controller.signal, read, controller.signal), expired.promise]);
+    const value = await Promise.race([readDeadline.run({ controller, end }, read, controller.signal), expired.promise]);
     if (performance.now() >= end) throw new Error("Read timed out");
     return value;
   } finally {
@@ -145,8 +156,8 @@ export function client(transport: HttpTransport, timeoutMs: number, now: () => n
     body?: unknown,
   ): Promise<CodeHostResult<Reply>> {
     try {
-      const signal = readSignal.getStore() ?? AbortSignal.timeout(timeoutMs);
-      signal.throwIfAborted();
+      readCheckpoint();
+      const signal = readDeadline.getStore()?.controller.signal ?? AbortSignal.timeout(timeoutMs);
       const log = method === "GET_LOG";
       const response = await transport(
         new Request(url, {
@@ -332,11 +343,16 @@ export async function stepLog(
     url.password ||
     url.hash ||
     url.href.includes(bearer) ||
-    decodeURIComponent(url.href).includes(bearer) ||
-    !(await isLogHost(url.hostname, access, baseUrl))
+    decodeURIComponent(url.href).includes(bearer)
   )
     return;
-  signal.throwIfAborted();
+  readCheckpoint();
+  for (const address of new Set([location, url.href])) {
+    const exact = scanExact(Buffer.from(address), [bearer]);
+    if (!exact.ok || exact.value.length) return;
+  }
+  if (!(await isLogHost(url.hostname, access, baseUrl))) return;
+  readCheckpoint();
   const init = { signal, cache: "no-store", credentials: "omit" } as const;
   const response = await transport(new Request(url, { ...init, redirect: "error" }));
   if (response.status !== 200 || response.redirected || response.headers.has("content-range")) {

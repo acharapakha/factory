@@ -1,8 +1,5 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { describe, test } from "node:test";
 
 const P1 = "11111111-aaaa-4111-8111-111111111111";
@@ -69,35 +66,17 @@ describe("apps/worker process startup", () => {
   });
 });
 
-test("log settings are optional, but enabling reads requires an account and the pinned scanner", () => {
-  const root = mkdtempSync(join(realpathSync(tmpdir()), "worker-"));
-  const file = join(root, "account");
-  const env = {
+test("worker startup does not require credentials for a check log reader", () => {
+  const out = runWorker({
     FACTORY_PROJECTS: P1,
     FACTORY_WORKFLOW_BUILD: "build",
     FACTORY_INSTANCE_ID: "local",
     FACTORY_HOST_ID: "host",
-    FACTORY_DATA_ROOT: root,
+    FACTORY_DATA_ROOT: "/nowhere",
     FACTORY_SANDBOX_IMAGE: "image",
-    PGHOST: "localhost",
-    PGDATABASE: "test",
-    FACTORY_SECRETS_ROOT: root,
-    FACTORY_SCANNER: file,
-  };
-  const enabled = { ...env, FACTORY_READ_CHECK_LOGS: " true " };
-  try {
-    for (const off of ["  ", "false"])
-      assert.match(runWorker({ ...env, FACTORY_READ_CHECK_LOGS: off }).stderr, /FACTORY_SCANNER is unavailable/);
-    assert.match(runWorker({ ...env, FACTORY_READ_CHECK_LOGS: "yes" }).stderr, /FACTORY_READ_CHECK_LOGS/);
-    assert.match(runWorker(enabled).stderr, /FACTORY_ACCOUNT_FILE/);
-    const settings = { ...enabled, FACTORY_ACCOUNT_FILE: file };
-    assert.match(runWorker(settings).stderr, /FACTORY_ACCOUNT_FILE/);
-    writeFileSync(file, "owner@example.org\n", { mode: 0o600 });
-    const out = runWorker(settings);
-    assert.equal(out.status, 1);
-    assert.match(out.stderr, /FACTORY_SCANNER.*binary-checksum-mismatch/);
-    assert.equal(out.stdout, "");
-  } finally {
-    rmSync(root, { recursive: true });
-  }
+    FACTORY_SCANNER: "/nowhere/scanner",
+    FACTORY_READ_CHECK_LOGS: "true",
+  });
+  assert.equal(out.status, 1);
+  assert.match(out.stderr, /Set PGHOST/);
 });

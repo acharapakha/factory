@@ -40,24 +40,29 @@ export interface ChecksJudgement {
 export const CI_FAILED = "ci_failed";
 
 const PASSING: ReadonlySet<string | null> = new Set(["success", "neutral", "skipped"]);
-const FAILING: ReadonlySet<string | null> = new Set([
+const FAILED_CONCLUSIONS = [
   "failure",
   "cancelled",
   "timed_out",
   "action_required",
   "stale",
   "startup_failure",
-]);
+] as const;
+export type FailedCheckConclusion = (typeof FAILED_CONCLUSIONS)[number];
+
+const FAILING: ReadonlySet<string | null> = new Set(FAILED_CONCLUSIONS);
+export const isFailedConclusion = (conclusion: string | null): conclusion is FailedCheckConclusion =>
+  FAILING.has(conclusion);
 
 const neverStarted = ({ status, runs, mayNeverStart }: CheckSuite) =>
   mayNeverStart && status === "queued" && runs === 0;
 /** A conclusion nobody knows here isn't an end. */
 const over = ({ status, conclusion }: CheckSuite) =>
-  status === "completed" && (PASSING.has(conclusion) || FAILING.has(conclusion));
+  status === "completed" && (PASSING.has(conclusion) || isFailedConclusion(conclusion));
 const finished = ({ status, conclusion }: CheckEntry) =>
   status === "completed" && conclusion !== null && conclusion !== "pending";
 
-export const hasFailed = (entry: CheckEntry) => finished(entry) && FAILING.has(entry.conclusion);
+export const hasFailed = (entry: CheckEntry) => finished(entry) && isFailedConclusion(entry.conclusion);
 export const hasSucceeded = ({ status, conclusion }: CheckEntry) => status === "completed" && conclusion === "success";
 
 function satisfies(entry: CheckEntry, { name, appId }: RequiredCheck) {
@@ -90,7 +95,7 @@ export function judgeChecks({ entries, suites, required, settled }: ChecksRead):
     (finished(entry) &&
       entry.conclusion !== "success" &&
       required.some((check) => check.mustSucceed && satisfies(entry, check)));
-  if (entries.some(refused) || suites.some(({ conclusion }) => FAILING.has(conclusion)))
+  if (entries.some(refused) || suites.some(({ conclusion }) => isFailedConclusion(conclusion)))
     return { overall: "failed", awaited: failedChecks(entries.filter(refused)) };
   if (!entries.every(finished)) return { overall: "pending" };
   if (entries.length === 0) return { overall: "none", awaited: "ci_never_started" };

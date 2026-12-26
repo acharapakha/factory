@@ -23,8 +23,10 @@ import {
   type HttpTransport,
   invalid,
   ok,
+  outsideRead,
   pages,
   type Reply,
+  readCheckpoint,
   record,
   stepLog,
   unavailable,
@@ -41,6 +43,7 @@ import type { OpenWriter } from "./write.ts";
 /** For a stand-in of this host, which has to judge its checks in the same way. */
 export { judgeChecks } from "@acharapakha/factory-ports/code-host";
 export { type ChangedFile, changedFiles } from "./changed-files.ts";
+export type { CheckLogs } from "./check-evidence.ts";
 export type { MergeRule } from "./facts.ts";
 export type { GhExec, GhLogin } from "./gh.ts";
 export type { GitExec } from "./git-runner.ts";
@@ -219,7 +222,8 @@ function appCredentials(
   async function revoke(entry: Token | Rejected) {
     entry.state = "invalidated";
     if (!base.ok) return;
-    const result = await request(`${base.value}/installation/token`, "DELETE", entry.token.reveal());
+    const url = `${base.value}/installation/token`;
+    const result = await outsideRead(() => request(url, "DELETE", entry.token.reveal()));
     if (result.ok) tokens.delete(entry);
     else tokens.add(entry);
   }
@@ -260,6 +264,7 @@ function appCredentials(
   }
 
   async function acquire(scope: Scope): Promise<CodeHostResult<Token>> {
+    readCheckpoint();
     if (disposed) return authFailed("Installation disposed");
     const time = now();
     for (const entry of tokens) {
@@ -275,7 +280,10 @@ function appCredentials(
     }
 
     // Publish the in-flight request before calling the credential provider.
-    const pending = Promise.resolve().then(() => mint(scope));
+    const pending = Promise.resolve().then(() => {
+      readCheckpoint();
+      return outsideRead(() => mint(scope));
+    });
     const entry: Minting = { state: "minting", key: scope.key, pending };
     tokens.add(entry);
     try {
@@ -510,19 +518,33 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
         const repo = { ...input.repo };
         const target = { ...input, checks: structuredClone(input.checks) };
         const read = async (signal: AbortSignal, again: boolean): Promise<CheckEvidence> => {
+          readCheckpoint();
           const token = await verifiedToken(repo, "read");
           if (!token.ok) return unknown;
-          const opened = await openReadSession(repo, token.value);
+          let loginRejected = false;
+          const login: Access = {
+            ...token.value,
+            async send(url, method, body) {
+              const result = await token.value.send(url, method, body);
+              if (!result.ok && result.error.kind === "auth_failed") loginRejected = true;
+              return result;
+            },
+          };
+          const opened = await openReadSession(repo, login);
           if (!opened.ok) return unknown;
           const session = opened.value;
-          if ((await fetchRepoVisibility(session, repo.owner, repo.name)).status !== "known") return unknown;
-          const evidence = await readEvidence(session, target, logs, signal, (job, step) =>
-            stepLog(transport, signal, token.value, session, job, step),
-          );
-          // A login can run out between two requests. Then a new one has to prove everything again, once.
-          return evidence.kind === "unavailable" && again && session.invalidated() ? read(signal, false) : evidence;
+          const visibility = await fetchRepoVisibility(session, repo.owner, repo.name);
+          const evidence =
+            visibility.status === "known"
+              ? await readEvidence(session, target, logs, (job, step) =>
+                  stepLog(transport, signal, login, session, job, step),
+                )
+              : unknown;
+          // A refused or expired login has to prove everything again, once.
+          return evidence.kind === "unavailable" && again && !signal.aborted && loginRejected
+            ? read(signal, false)
+            : evidence;
         };
-        // About a dozen requests, one after the other, and three scans.
         return await withinRead(4 * timeoutMs, (signal) => read(signal, true));
       } catch {
         return { kind: "unavailable", reason: "log_unavailable" };

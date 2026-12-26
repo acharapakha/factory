@@ -36,8 +36,6 @@ export interface WorkerConfig {
   readonly criticalPaths: readonly string[];
   /** Whether an approval by a program with its own login counts. */
   readonly passthrough: boolean;
-  /** Set if the logs of failed CI steps are read. */
-  readonly checkLogs?: { readonly accountFile: string };
   readonly database: DatabasePlace;
 }
 
@@ -71,8 +69,6 @@ export function parseWorkerConfig(env: Env): WorkerConfig {
     if (!isAbsolute(value)) throw new Error(`${name} must be an absolute path`);
     return value;
   };
-  const readLogs = env.FACTORY_READ_CHECK_LOGS?.trim() || "false";
-  if (readLogs !== "true" && readLogs !== "false") throw new Error("FACTORY_READ_CHECK_LOGS must be true or false");
   const projectId = setting("FACTORY_PROJECTS");
   if (projectId.includes(",")) throw new Error("The worker serves exactly one project. Name one in FACTORY_PROJECTS");
   projectNamespace(projectId);
@@ -90,7 +86,6 @@ export function parseWorkerConfig(env: Env): WorkerConfig {
     image: setting("FACTORY_SANDBOX_IMAGE"),
     scanner: folder("FACTORY_SCANNER"),
     criticalPaths: pathList(env.FACTORY_CRITICAL_PATHS),
-    ...(readLogs === "true" && { checkLogs: { accountFile: folder("FACTORY_ACCOUNT_FILE") } }),
     passthrough: programsMayApprove(env, projectId),
     database: {
       host: setting("PGHOST"),

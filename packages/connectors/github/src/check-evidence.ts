@@ -9,11 +9,12 @@ import {
   hasFailed,
 } from "@acharapakha/factory-ports/code-host";
 import { isPositiveInt, matchesUrl, type ReadSession } from "./facts.ts";
-import { record, type stepLog } from "./http.ts";
+import { readCheckpoint, record, type stepLog } from "./http.ts";
 
 /** Its presence turns the reader on. */
 export interface CheckLogs {
-  protectedValues(): readonly string[];
+  /** Strings match exactly. Mark addresses for case-insensitive matching. */
+  protectedValues(): readonly (string | { readonly email: string })[];
   clean(bytes: Uint8Array): Promise<boolean>;
 }
 
@@ -63,7 +64,7 @@ async function runs(session: ReadSession, sha: string) {
 
 /**
  * Two events for one commit start two runs, and the workflow's concurrency rule cancels the older one. Its results say
- * nothing about the commit once a newer run of the same workflow, event and branch is over.
+ * nothing about the commit once a newer run of the same workflow, event and branch ends with success or failure.
  */
 const superseded = (run: Row, rows: readonly Row[]) =>
   run.status === "completed" &&
@@ -78,9 +79,11 @@ const superseded = (run: Row, rows: readonly Row[]) =>
       r.head_branch === run.head_branch &&
       isPositiveInt(r.run_number) &&
       r.run_number > Number(run.run_number) &&
-      r.status === "completed" &&
-      r.conclusion !== "cancelled",
+      ordinaryRun(r),
   );
+
+const ordinaryRun = (run: Row) =>
+  run.status === "completed" && (run.conclusion === "success" || run.conclusion === "failure");
 
 function unique<T>(rows: readonly T[] | undefined) {
   if (rows?.length === 1) return rows[0];
@@ -212,7 +215,6 @@ export async function readEvidence(
   session: ReadSession,
   { headSha, baseSha, checks }: Parameters<Read>[0],
   logs: CheckLogs,
-  signal: AbortSignal,
   download: (jobId: number, step: number) => ReturnType<typeof stepLog>,
 ): Promise<CheckEvidence> {
   const unknown = { kind: "unavailable", reason: "identity_unknown" } as const;
@@ -225,7 +227,10 @@ export async function readEvidence(
   )
     return unknown;
   const head = await runs(session, headSha);
-  const replaced = new Set(head?.filter((r) => superseded(r, head)).map((r) => r.check_suite_id));
+  if (!head) return unknown;
+  if (new Set(head.map((r) => r.check_suite_id)).size !== head.length) return unknown;
+  const replaced = new Set(head.filter((r) => superseded(r, head)).map((r) => r.check_suite_id));
+  if (head.some((r) => !replaced.has(r.check_suite_id) && !ordinaryRun(r))) return unknown;
   const failures = checks.entries.filter((e) => hasFailed(e) && !(e.kind === "check_run" && replaced.has(e.suiteId)));
   if (
     !failures.length ||
@@ -239,31 +244,37 @@ export async function readEvidence(
     )
   )
     return unknown;
-  const candidates: { entry: CheckEntry; failed: CheckExecution; step: { name: string; number: number } }[] = [];
+  const failedSuiteIds = new Set(failures.map((entry) => entry.suiteId));
+  if (checks.failedSuites?.some(({ id }) => !replaced.has(id) && !failedSuiteIds.has(id))) return unknown;
+  const verified: { entry: CheckEntry; failed: CheckExecution; job: Row }[] = [];
+  const identities = new Set<string>();
+  const checkIds = new Set<number>();
   const cache = new Map<string, Row[]>();
-  for (const entry of failures.slice(0, 5)) {
-    const run = unique(head?.filter((r) => r.check_suite_id === entry.suiteId));
+  for (const entry of failures) {
+    const run = unique(head.filter((r) => r.check_suite_id === entry.suiteId));
     const failed = await execution(session, cache, run, entry, headSha, true);
-    if (
-      !failed ||
-      candidates.some((c) => c.failed.workflowId === failed.identity.workflowId && c.entry.name === entry.name)
-    )
-      return unknown;
-    const step = failedStep(failed.job);
-    if (step && !/(?:^|\/\s*)(?:ci-ok|summary|aggregate)$/i.test(entry.name))
-      candidates.push({ entry, failed: failed.identity, step });
+    if (!failed) return unknown;
+    const identity = JSON.stringify([failed.identity.workflowId, entry.name]);
+    if (identities.has(identity) || checkIds.has(failed.identity.checkRunId)) return unknown;
+    identities.add(identity);
+    checkIds.add(failed.identity.checkRunId);
+    verified.push({ entry, failed: failed.identity, job: failed.job });
   }
-  candidates.sort(
+  verified.sort(
     (a, b) =>
       a.failed.workflowId - b.failed.workflowId ||
-      (a.entry.name < b.entry.name ? -1 : a.entry.name > b.entry.name ? 1 : a.failed.jobId - b.failed.jobId),
+      (a.entry.name < b.entry.name ? -1 : a.entry.name > b.entry.name ? 1 : a.failed.checkRunId - b.failed.checkRunId),
   );
-  const first = candidates[0];
-  if (!first) return { kind: "unavailable", reason: "no_failed_step" };
+  const candidates = verified.filter(({ entry }) => !/(?:^|\/\s*)(?:ci-ok|summary|aggregate)$/i.test(entry.name));
+  const first = candidates
+    .slice(0, 5)
+    .map((candidate) => ({ ...candidate, step: failedStep(candidate.job) }))
+    .find(({ step }) => step);
+  if (!first?.step) return { kind: "unavailable", reason: "no_failed_step" };
   const { entry, failed, step } = first;
   const base = await runs(session, baseSha);
   const run = unique(base?.filter((r) => r.workflow_id === failed.workflowId && !superseded(r, base)));
-  if (head?.some((r) => r.id === run?.id)) return { kind: "unavailable", reason: "base_unknown" };
+  if (head.some((r) => r.id === run?.id)) return { kind: "unavailable", reason: "base_unknown" };
   const previous = await execution(session, cache, run, entry, baseSha, false);
   if (
     previous &&
@@ -277,7 +288,6 @@ export async function readEvidence(
       kind: "unavailable",
       reason: previous?.job.conclusion === "failure" ? "base_failed" : "base_unknown",
     };
-  if (session.invalidated()) return unknown;
   const log = await download(failed.jobId, step.number);
   if (!log?.raw.length) return { kind: "unavailable", reason: "log_unavailable" };
   const { raw, withheld } = log;
@@ -290,12 +300,21 @@ export async function readEvidence(
   const blocked = { kind: "unavailable", reason: "log_withheld" } as const;
   if (!extract) return blocked;
   try {
-    const values = [...withheld, ...logs.protectedValues()];
+    readCheckpoint();
+    const values = [
+      ...withheld,
+      ...logs
+        .protectedValues()
+        .map((value) => (typeof value === "string" ? value : { asciiCaseInsensitive: value.email })),
+    ];
     const cleaned = Buffer.from(text);
-    for (const bytes of [raw, ...(raw.equals(cleaned) ? [] : [cleaned]), Buffer.from(extract)]) {
-      if (signal.aborted) return blocked;
+    const names = Buffer.from([entry.name, step.name, ...others].join("\n"));
+    for (const bytes of [raw, ...(raw.equals(cleaned) ? [] : [cleaned]), names, Buffer.from(extract)]) {
+      readCheckpoint();
       const exact = scanExact(bytes, values);
-      if (!exact.ok || exact.value.length || (await logs.clean(bytes)) !== true) return blocked;
+      if (!exact.ok || exact.value.length) return blocked;
+      readCheckpoint();
+      if ((await logs.clean(bytes)) !== true) return blocked;
     }
   } catch {
     return blocked;

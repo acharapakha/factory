@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { githubCodeHost } from "@acharapakha/factory-connectors/github";
+import { setImmediate } from "node:timers/promises";
+import { type CheckLogs, githubCodeHost } from "@acharapakha/factory-connectors/github";
 import type { CheckEntry } from "@acharapakha/factory-ports/code-host";
 
 const repo = { owner: "octo", name: "widget" };
@@ -31,6 +32,10 @@ function fixture(timeoutMs = 15000, hostname = "github.com") {
   const calls: Request[] = [];
   const scans: string[] = [];
   const clock = { late: 0 };
+  const protection = {
+    values: [email, password] as ReturnType<CheckLogs["protectedValues"]>,
+    onScan: () => {},
+  };
   const answers = new Map<string, () => Response | Promise<Response>>();
   const json = (url: string, value: unknown, headers?: Record<string, string>) =>
     answers.set(url, () => Response.json(value, headers ? { headers } : {}));
@@ -125,10 +130,11 @@ function fixture(timeoutMs = 15000, hostname = "github.com") {
         },
       },
       checkLogs: {
-        protectedValues: () => [email, password],
+        protectedValues: () => protection.values,
         async clean(bytes) {
           const text = Buffer.from(bytes).toString();
           scans.push(text);
+          protection.onScan();
           if (text.includes("broken")) throw new Error(text);
           return !text.includes("private");
         },
@@ -152,7 +158,7 @@ function fixture(timeoutMs = 15000, hostname = "github.com") {
       await host.dispose();
     }
   };
-  return { read, calls, scans, clock, answers, head, base, summary, open, input, logins, json };
+  return { read, calls, scans, clock, answers, head, base, summary, open, input, logins, json, protection, attempt };
 }
 
 const aggregate = { ...entry, name: "ci-ok", checkRunId: 33 };
@@ -180,7 +186,12 @@ test("uses the attempt's check URL, skips the summary and sends no login on the 
     others: ["ci-ok"],
     log: "wrong\n##[error]failed",
   });
-  assert.deepEqual(scans, [raw, `${setup}wrong\n##[error]failed\ncleanup`, result.extract]);
+  assert.deepEqual(scans, [
+    raw,
+    `${setup}wrong\n##[error]failed\ncleanup`,
+    `${name}\n${step.name}\nci-ok`,
+    result.extract,
+  ]);
   const first = calls.at(-3);
   assert.equal(first?.url, api);
   assert.equal(first?.redirect, "manual");
@@ -240,6 +251,10 @@ test("only one redirect to a log host that GitHub publishes is allowed", async (
     `https://${logHost}/a\\b`,
     `https://${logHost}/%73ynthetic-login`,
     `https://${logHost}/?t=synth%65tic-login`,
+    `https://${logHost}/?t=%2573ynthetic-login`,
+    ...(["base64", "base64url", "hex"] as const).map(
+      (encoding) => `https://${logHost}/?t=${Buffer.from(token).toString(encoding)}`,
+    ),
   ]) {
     const f = fixture();
     f.answers.set(api, () => new Response(null, { status: 302, headers: { location } }));
@@ -312,6 +327,44 @@ test("matches held values before and after cleanup and in the quoted header", as
   assert.deepEqual(await f.read(), { kind: "unavailable", reason: "log_withheld" });
 });
 
+test("scans unescaped job, step and other check names", async () => {
+  const credential = 'db"pass\\1234';
+  for (const field of ["job", "step", "other"] as const) {
+    const f = fixture();
+    f.protection.values = [credential];
+    const entries = [{ ...entry }, { ...aggregate }] as const;
+    if (field === "step") f.head.job.steps = [{ ...step, name: credential }];
+    if (field === "job") {
+      Object.assign(entries[0], { name: credential });
+      for (const run of [f.head, f.base]) {
+        run.job.name = credential;
+        run.check.name = credential;
+      }
+    }
+    if (field === "other") {
+      const other = `summary / ${credential} / ci-ok`;
+      Object.assign(entries[1], { name: other });
+      f.summary.name = other;
+      f.json(f.summary.check_run_url, { ...f.head.check, id: 33, url: f.summary.check_run_url, name: other });
+    }
+    assert.deepEqual(await f.read(entries), { kind: "unavailable", reason: "log_withheld" }, field);
+  }
+});
+
+test("matches addresses in any ASCII case, including after decoding", async () => {
+  for (const body of ["oWNEr@Example.ORG", Buffer.from("OwNER@EXample.org").toString("base64")]) {
+    const f = fixture();
+    f.protection.values = [{ email: "Owner@Example.org" }];
+    f.answers.set(signed, () => new Response(body));
+    assert.deepEqual(await f.read(), { kind: "unavailable", reason: "log_withheld" });
+    assert.deepEqual(f.scans, []);
+  }
+  const f = fixture();
+  f.protection.values = ["Owner@Example.org"];
+  f.answers.set(signed, () => new Response("owner@example.org"));
+  assert.equal((await f.read()).kind, "available");
+});
+
 test("a host without published log storage is refused at once", () => {
   assert.throws(() => fixture(15000, "github.example").open(), /only on github\.com/);
 });
@@ -357,10 +410,8 @@ function twice() {
     created_at: "2026-01-02T03:04:05Z",
   });
   const commit = `${root}/commits/${headSha}`;
-  f.json(`${commit}/check-suites?per_page=100`, {
-    total_count: 2,
-    check_suites: [suite(20, "cancelled", 2), suite(21, "failure", 2)],
-  });
+  const suites = [suite(20, "cancelled", 2), suite(21, "failure", 2)];
+  f.json(`${commit}/check-suites?per_page=100`, { total_count: suites.length, check_suites: suites });
   const check = (id: number, name: string, suiteId: number, conclusion: string) => ({
     ...f.head.check,
     id,
@@ -396,7 +447,7 @@ function twice() {
       await host.dispose();
     }
   };
-  return { ...f, older, read };
+  return { ...f, older, read, suite, suites, commit };
 }
 
 test("a run that a newer one replaced doesn't hide the failure of the newer one", async () => {
@@ -412,6 +463,14 @@ test("a run that a newer one replaced doesn't hide the failure of the newer one"
     workflow_runs: [base.base.run, { ...older, conclusion: "cancelled" }],
   });
   assert.equal((await base.read()).kind, "available");
+});
+
+test("retains a failed suite with no check runs and refuses a partial diagnosis", async () => {
+  const f = twice();
+  const failed = f.suite(99, "startup_failure", 0);
+  f.json(`${f.commit}/check-suites?per_page=100`, { total_count: 3, check_suites: [...f.suites, failed] });
+  assert.deepEqual(await f.read(), { kind: "unavailable", reason: "identity_unknown" });
+  assert.ok(!f.calls.some((c) => c.url.endsWith("/logs")));
 });
 
 test("a cancelled check still refuses when nothing replaced its run", async () => {
@@ -433,7 +492,61 @@ test("a cancelled check still refuses when nothing replaced its run", async () =
   }
 });
 
-test("reads five failures from one job list and counts names beyond the first ten", async () => {
+test("an unusual newer run cannot replace a cancelled run or be omitted", async () => {
+  for (const [status, conclusion] of [
+    ["completed", "startup_failure"],
+    ["completed", "skipped"],
+    ["completed", "neutral"],
+    ["completed", "timed_out"],
+    ["completed", null],
+    ["in_progress", null],
+  ] as const) {
+    for (const previous of ["cancelled", "failure"]) {
+      const f = fixture();
+      const run = { ...f.head.run, workflow_id: 6, id: 51, url: `${root}/actions/runs/51`, check_suite_id: 61 };
+      const newer = { ...run, id: 52, url: `${root}/actions/runs/52`, check_suite_id: 62, run_number: 52 };
+      Object.assign(run, { conclusion: previous });
+      Object.assign(newer, { status, conclusion });
+      f.json(`${root}/actions/runs?head_sha=${headSha}&per_page=100`, {
+        total_count: 3,
+        workflow_runs: [f.head.run, run, newer],
+      });
+      const entries =
+        previous === "cancelled" ? [entry, { ...entry, suiteId: 61, conclusion: "cancelled" as const }] : [entry];
+      assert.deepEqual(
+        await f.read(entries),
+        { kind: "unavailable", reason: "identity_unknown" },
+        `${status}/${conclusion}`,
+      );
+      assert.ok(!f.calls.some((c) => c.url.endsWith("/logs")));
+    }
+  }
+
+  const f = fixture();
+  const older = { ...f.base.run, id: 9, url: `${root}/actions/runs/9`, check_suite_id: 19, run_number: 9 };
+  f.base.run.conclusion = "timed_out";
+  f.json(`${root}/actions/runs?head_sha=${baseSha}&per_page=100`, {
+    total_count: 2,
+    workflow_runs: [f.base.run, { ...older, conclusion: "cancelled" }],
+  });
+  assert.deepEqual(await f.read(), { kind: "unavailable", reason: "base_unknown" });
+});
+
+test("duplicate workflow jobs are ambiguous even when one has no useful failed step", async () => {
+  const f = fixture();
+  const older = f.attempt(10, headSha, "failure");
+  older.job.steps = [{ ...step, name: "Set up job" }];
+  f.json(`${root}/actions/runs?head_sha=${headSha}&per_page=100`, {
+    total_count: 2,
+    workflow_runs: [older.run, f.head.run],
+  });
+  assert.deepEqual(await f.read([{ ...entry, suiteId: 20, checkRunId: 30 }, entry]), {
+    kind: "unavailable",
+    reason: "identity_unknown",
+  });
+});
+
+test("verifies every failure before selecting an ordered candidate and counts names beyond the first ten", async () => {
   const f = fixture();
   const jobs = [f.head.job];
   const entries = [entry];
@@ -445,10 +558,19 @@ test("reads five failures from one job list and counts names beyond the first te
     entries.push({ ...entry, name, checkRunId: id });
   }
   f.json(f.head.path, { total_count: jobs.length, jobs });
-  const result = await f.read(entries);
+  assert.deepEqual(await f.read([...entries.slice(0, 5), { ...entry, suiteId: 999, checkRunId: 999 }]), {
+    kind: "unavailable",
+    reason: "identity_unknown",
+  });
+  f.calls.length = 0;
+  const unordered = [...entries].reverse();
+  const result = await f.read(unordered);
   assert.equal(result.kind, "available");
   assert.equal(f.calls.filter((c) => c.url === f.head.path).length, 1);
-  assert.equal(f.calls.filter((c) => c.url.includes("/check-runs/") && c.url !== f.base.check.url).length, 5);
+  assert.equal(
+    f.calls.filter((c) => c.url.includes("/check-runs/") && c.url !== f.base.check.url).length,
+    entries.length,
+  );
   assert.deepEqual(JSON.parse(result.extract), {
     job: name,
     step: step.name,
@@ -473,6 +595,40 @@ test("one deadline covers the first access proof and every subsequent request", 
     f.calls.map((c) => c.url),
     [user],
   );
+});
+
+test("does not start a second login after the deadline", async () => {
+  const f = fixture(50);
+  const started = Promise.withResolvers<void>();
+  const response = Promise.withResolvers<Response>();
+  f.answers.set(f.head.path, () => {
+    started.resolve();
+    return response.promise;
+  });
+  const host = f.open();
+  try {
+    const result = host.readCheckEvidence(f.input());
+    await Promise.race([started.promise, result]);
+    assert.ok(f.calls.some((c) => c.url === f.head.path));
+    f.clock.late += 60_000;
+    assert.deepEqual(await result, { kind: "unavailable", reason: "log_unavailable" });
+    response.resolve(new Response(null, { status: 404 }));
+    await setImmediate();
+    assert.deepEqual(f.logins, [token]);
+  } finally {
+    response.resolve(new Response(null, { status: 404 }));
+    await host.dispose();
+  }
+});
+
+test("a non-auth scan refusal is returned even if the login expired", async () => {
+  const f = fixture();
+  f.answers.set(signed, () => new Response("private"));
+  f.protection.onScan = () => {
+    f.clock.late += 60_000;
+  };
+  assert.deepEqual(await f.read(), { kind: "unavailable", reason: "log_withheld" });
+  assert.deepEqual(f.logins, [token]);
 });
 
 test("the whole read may take longer than one request", async () => {

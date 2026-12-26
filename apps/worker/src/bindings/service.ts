@@ -1,7 +1,6 @@
-import { basename, dirname, join } from "node:path";
+import { join } from "node:path";
 import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
 import { githubCodeHost } from "@acharapakha/factory-connectors/github";
-import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import type { BrokerDependencies } from "@acharapakha/factory-features/broker/activities";
 import {
@@ -11,7 +10,7 @@ import {
   serviceIdentities,
 } from "@acharapakha/factory-features/projects/api";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
-import { openScanner, type Scanner, scanExact } from "@acharapakha/factory-platform/scan";
+import { openScanner } from "@acharapakha/factory-platform/scan";
 import { connectProject, runWorkers } from "@acharapakha/factory-platform/temporal";
 import {
   type ProjectContext,
@@ -29,38 +28,13 @@ import { controlRegistrations, type WorkerConfig } from "./worker.ts";
 type Place = NonNullable<ReturnType<typeof githubRepository>>;
 type GitHub = ReturnType<typeof githubCodeHost>;
 /** What the worker needs of a code host. A test on this machine brings another one. */
-export type WorkerHost = BrokerDependencies["host"] &
-  Pick<CodeHost, "liveFacts"> &
-  Pick<GitHub, "mirrorRepository"> &
-  Partial<Pick<GitHub, "readCheckEvidence">>;
+export type WorkerHost = BrokerDependencies["host"] & Pick<CodeHost, "liveFacts"> & Pick<GitHub, "mirrorRepository">;
 export interface Outside {
   codeHost(place: Place): WorkerHost & { dispose?(): Promise<void> };
 }
-
-async function pinnedScanner(binaryPath: string): Promise<Scanner> {
-  const scanner = await openScanner({ binaryPath });
-  if (!scanner.ok) throw new Error(`FACTORY_SCANNER is unavailable: ${scanner.error.kind}`);
-  return scanner.value;
-}
-
-async function openCheckLogs({ accountFile }: NonNullable<WorkerConfig["checkLogs"]>) {
-  const account = await fileSecretStore({ root: dirname(accountFile) }).get(basename(accountFile));
-  const address = account.ok ? account.value.revealText() : "";
-  const email = address.trimEnd();
-  if (!/^[!-?A-~]+@[!-?A-~]+\n?$/.test(address) || !scanExact(new Uint8Array(), [email]).ok)
-    throw new Error("FACTORY_ACCOUNT_FILE must supply one readable email address within the scanner limits");
-  return (scanner: Scanner, password: { revealText(): string }) => {
-    if (!scanExact(new Uint8Array(), [password.revealText()]).ok)
-      throw new Error("The database credential is outside the scanner limits");
-    return {
-      protectedValues: () => [email, password.revealText()],
-      async clean(bytes: Uint8Array) {
-        const result = await scanner.scan(bytes);
-        return result.ok && result.value.length === 0;
-      },
-    };
-  };
-}
+const github: Outside = {
+  codeHost: ({ hostname, account, repo }) => githubCodeHost({ gh: { hostname, account, allowedRepos: [repo] } }),
+};
 
 /** The open tickets need another build. The rest of the factory goes on without this worker. */
 export class OtherBuild extends Error {}
@@ -82,7 +56,7 @@ async function readSetup(context: ProjectContext, { projectId, hostId, buildId }
 }
 
 /** Serves one project until a shutdown signal, or until something it can't work without is gone. */
-export async function serve(config: WorkerConfig, report: (line: string) => void, outside?: Outside) {
+export async function serve(config: WorkerConfig, report: (line: string) => void, { codeHost }: Outside = github) {
   const { projectId, dataRoot, instanceId, hostId, image, buildId, temporalAddress, namespaceMode } = config;
   const { criticalPaths, passthrough } = config;
   const actor = serviceIdentities(instanceId).worker;
@@ -92,23 +66,18 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
   const closing: (() => Promise<unknown>)[] = [];
   let failed = true;
   try {
-    const logs = config.checkLogs && (await openCheckLogs(config.checkLogs));
-    const scanner = await pinnedScanner(config.scanner);
-    const { context, brokerContext, password, close } = await openDatabase(config.database, actor, projectId, () =>
+    const { context, brokerContext, close } = await openDatabase(config.database, actor, projectId, () =>
       gone.reject(new Error("The database did not come back within a minute")),
     );
     closing.push(close);
     const repository = await readSetup(context, config);
     const { place, repoId, baseRef } = repository;
-    const host = outside
-      ? outside.codeHost(place)
-      : githubCodeHost({
-          gh: { hostname: place.hostname, account: place.account, allowedRepos: [place.repo] },
-          ...(logs && { checkLogs: logs(scanner, password) }),
-        });
+    const host = codeHost(place);
     closing.push(async () => host.dispose?.());
     const files = fsArtifactStore({ root: join(dataRoot, "artifacts") });
     if ((await files.health()).status !== "ok") throw new Error("The file store in FACTORY_DATA_ROOT can't be used");
+    const scanner = await openScanner({ binaryPath: config.scanner });
+    if (!scanner.ok) throw new Error(`The scanner is not available: ${scanner.error.kind}`);
     const packs = await loadPacks();
     const activities = controlActivities({
       context,
@@ -124,7 +93,7 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
       packs,
       defaults: machineDefaults({ image, dataRoot }, packs),
       files,
-      scanner,
+      scanner: scanner.value,
       report,
       host,
       async updateSource() {
