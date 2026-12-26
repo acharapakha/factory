@@ -1,0 +1,153 @@
+import Foundation
+
+/// Whether a rule of the factory found something in the change that always waits for the owner.
+public enum Critical: Hashable, Sendable {
+  public struct Hit: Hashable, Sendable {
+    public let rule: String
+    public let reason: String
+    public let subjects: [String]
+    /// Can be more than `subjects` names.
+    public let subjectCount: Int
+    public init(rule: String, reason: String, subjects: [String], subjectCount: Int) {
+      self.rule = rule
+      self.reason = reason
+      self.subjects = subjects
+      self.subjectCount = subjectCount
+    }
+  }
+  case critical([Hit])
+  case notCritical
+  /// Nobody can say. A screen treats it like critical.
+  case unknown
+}
+
+/// An open request, as a list shows it.
+public struct ApprovalSummary: Identifiable, Hashable, Sendable {
+  public let id: ApprovalID
+  public let item: ItemID?
+  public let title: String
+  public let askedAt: Date
+  public let critical: Critical
+  public let digest: Digest
+  /// Whether the factory takes a decision on it now.
+  public let isDecidable: Bool
+  public init(
+    id: ApprovalID, item: ItemID?, title: String, askedAt: Date, critical: Critical, digest: Digest, isDecidable: Bool
+  ) {
+    self.id = id
+    self.item = item
+    self.title = title
+    self.askedAt = askedAt
+    self.critical = critical
+    self.digest = digest
+    self.isDecidable = isDecidable
+  }
+}
+
+/// All that belongs to one digest: what the owner reads before a decision.
+public struct ApprovalCard: Identifiable, Hashable, Sendable {
+  /// One fact of what an approval would do.
+  public struct Line: Hashable, Sendable {
+    public let text: String
+    /// Not one of the lines that are known to be harmless. It stands where it is read before a decision.
+    public let isWarning: Bool
+  }
+  public struct Step: Identifiable, Hashable, Sendable {
+    public let id: String
+    public let action: String
+    public let target: String
+    public let revision: String?
+    public let commit: String?
+    /// What is checked right before the step.
+    public let conditions: [String]
+    public init(id: String, action: String, target: String, revision: String?, commit: String?, conditions: [String]) {
+      self.id = id
+      self.action = action
+      self.target = target
+      self.revision = revision
+      self.commit = commit
+      self.conditions = conditions
+    }
+  }
+  public struct Evidence: Hashable, Sendable {
+    public let name: String
+    public let digest: Digest
+    public init(name: String, digest: Digest) {
+      self.name = name
+      self.digest = digest
+    }
+  }
+
+  public let id: ApprovalID
+  public let digest: Digest
+  public let title: String
+  public let isPending: Bool
+  public let isDecidable: Bool
+  public let critical: Critical
+  public let lines: [Line]
+  /// Holds text that comes from outside.
+  public let isUntrusted: Bool
+  public let steps: [Step]
+  public let evidence: [Evidence]
+  public let change: ChangeAnswer
+
+  public var warnings: [Line] { lines.filter(\.isWarning) }
+
+  /// `would` is the factory's own text, one fact per line.
+  public init(
+    id: ApprovalID, digest: Digest, title: String, isPending: Bool, isDecidable: Bool, critical: Critical,
+    would: String, isUntrusted: Bool, steps: [Step], evidence: [Evidence], change: ChangeAnswer
+  ) {
+    self.id = id
+    self.digest = digest
+    self.title = title
+    self.isPending = isPending
+    self.isDecidable = isDecidable
+    self.critical = critical
+    let said = if case .critical = critical { true } else { false }
+    let texts = would.split(separator: "\n", omittingEmptySubsequences: false).map { ChangeText.written(String($0)) }
+    lines = zip(texts, CardLines.warnings(in: texts, saidCritical: said)).map { Line(text: $0, isWarning: $1) }
+    self.isUntrusted = isUntrusted
+    self.steps = steps
+    self.evidence = evidence
+    self.change = change
+  }
+}
+
+/// Which lines of a request are no warning. The patterns are the board's own.
+enum CardLines {
+  private struct Rule {
+    let line: NSRegularExpression
+    let below: NSRegularExpression?
+  }
+  private static let rules = Words.harmlessLines.map { Rule(line: made($0.line), below: $0.below.map(made)) }
+  private static let critical = made(Words.criticalLine)
+
+  private static func made(_ pattern: String) -> NSRegularExpression {
+    // The patterns are written by a script, and the first test that reads a card would stop here.
+    try! NSRegularExpression(pattern: pattern)
+  }
+  private static func matches(_ pattern: NSRegularExpression, _ line: String) -> Bool {
+    pattern.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) != nil
+  }
+
+  /// Lines below a warning belong to it.
+  static func warnings(in lines: [String], saidCritical: Bool) -> [Bool] {
+    var below: (String) -> Bool = { _ in true }
+    return lines.map { line in
+      if line.hasPrefix(" ") { return below(line) }
+      let isCritical = saidCritical && matches(critical, line)
+      let rule = rules.first { matches($0.line, line) }
+      below = { each in !isCritical && !(rule?.below.map { matches($0, each) } ?? false) }
+      return !isCritical && rule == nil
+    }
+  }
+}
+
+/// How the factory wants an approval confirmed.
+public enum ApprovalQuestion: Hashable, Sendable {
+  /// The owner says yes to exactly this digest.
+  case yes
+  /// A one-time code from the owner's authenticator.
+  case code
+}

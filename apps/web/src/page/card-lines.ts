@@ -6,7 +6,7 @@
  * indented. Whatever isn't here is a warning, so a new line of the factory is never missed. Text from others is always
  * in quotes and on one line. It can't begin a line, so it can't pass for a harmless one or for a warning.
  */
-const HARMLESS: readonly (readonly [RegExp, RegExp?])[] = [
+export const HARMLESS: readonly (readonly [RegExp, RegExp?])[] = [
   [/^(If that must not happen, reject this change\. )?It would also:$/],
   [/^push a change and merge it\. First what the change says about itself, then what would be done\.$/],
   [/^Pull request (title|text): "/],
@@ -27,7 +27,7 @@ const HARMLESS: readonly (readonly [RegExp, RegExp?])[] = [
   [/^No fixed rule calls this change critical\. /],
 ];
 /** The page says this in a box of its own, with the reasons. */
-const CRITICAL = /^MAKE A CRITICAL CHANGE\. /;
+export const CRITICAL = /^MAKE A CRITICAL CHANGE\. /;
 
 /** For each line, whether it is a warning. Lines below a warning belong to it. */
 export function warningsIn(lines: readonly string[], saidCritical: boolean): readonly boolean[] {
