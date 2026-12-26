@@ -1,4 +1,5 @@
 import { extname, join } from "node:path";
+import { themeBootScript } from "./page/themes.ts";
 import type { PageFile } from "./server.ts";
 
 const TYPES: Readonly<Record<string, string>> = {
@@ -27,5 +28,9 @@ export async function pageFiles(): Promise<Map<string, PageFile>> {
       files.set(file.fileName === "index.html" ? "/" : `/${file.fileName}`, { type, bytes });
     }
   if (!files.has("/")) throw new Error("The build gave no page");
+  files.set("/theme.js", {
+    type: TYPES[".js"] ?? "text/javascript; charset=utf-8",
+    bytes: Buffer.from(themeBootScript()),
+  });
   return files;
 }

@@ -12,6 +12,7 @@ import {
   themeBootScript,
   themePairs,
 } from "../src/page/themes.ts";
+import { pageFiles } from "../src/page-files.ts";
 
 const PAGE_DIR = join(import.meta.dirname, "../src/page");
 
@@ -94,4 +95,24 @@ test("the head boot script restores a saved theme before paint and never follows
     metas: { "color-scheme": "dark", "theme-color": "#002b36" },
   });
   assert.doesNotMatch(themeBootScript(), /prefers-color-scheme|matchMedia/);
+});
+
+// Why: colors come from one source only, and the built page applies the saved theme via an external head script that keeps CSP intact.
+test("page stylesheets hold no literal colors and the built page serves /theme.js without inline scripts", async () => {
+  for (const name of ["board.css", "queue.css"]) {
+    const css = readFileSync(join(PAGE_DIR, name), "utf8");
+    assert.doesNotMatch(css, /#[0-9a-fA-F]{3,8}\b|\brgba?\(|\bhsla?\(/, `${name} still holds a literal color`);
+  }
+
+  const built = await pageFiles();
+  const boot = built.get("/theme.js");
+  assert.ok(boot, "missing /theme.js");
+  assert.equal(boot.type, "text/javascript; charset=utf-8");
+  assert.equal(Buffer.from(boot.bytes).toString("utf8"), themeBootScript());
+
+  const html = Buffer.from(built.get("/")?.bytes ?? []).toString("utf8");
+  assert.match(html, /data-astryx-theme="solarized-dark"/);
+  assert.match(html, /<script src="\/theme\.js"><\/script>/);
+  assert.doesNotMatch(html, /<script(?![^>]*\bsrc=)[^>]*>/i);
+  assert.doesNotMatch(html, /<style\b/i);
 });

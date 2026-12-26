@@ -1,12 +1,12 @@
 .queue [data-state="ready"] {
-  --fill: #1a4038;
-  --edge: #3d6239;
-  --word: #b9cc58;
+  --fill: var(--state-ready-fill);
+  --edge: var(--state-ready-edge);
+  --word: var(--state-ready-word);
 }
 .queue [data-state="look"] {
-  --fill: #494731;
-  --edge: #897328;
-  --word: #e3b830;
+  --fill: var(--state-needs-you-fill);
+  --edge: var(--state-needs-you-edge);
+  --word: var(--state-needs-you-word);
 }
 .queue details > ul {
   margin-top: 10px;
@@ -42,7 +42,7 @@
   scroll-margin-top: 90px;
 }
 .card:target {
-  outline: 3px solid var(--color-border-emphasized);
+  outline: 3px solid var(--color-border-control);
   outline-offset: 2px;
 }
 .queue .card:focus-visible,
@@ -60,7 +60,7 @@
   gap: 18px;
 }
 .waits {
-  --line: #6b828a;
+  --line: var(--queue-line);
   --reach: 32px;
   --space: 12px;
   display: grid;
