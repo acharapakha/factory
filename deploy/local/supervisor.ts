@@ -1,4 +1,4 @@
-// Starts a list of programs one after another, keeps them running and stops them in the opposite order.
+// Starts programs in stages, keeps them running and stops them in the opposite order.
 
 import { type ChildProcess, spawn } from "node:child_process";
 import { once } from "node:events";
@@ -16,10 +16,10 @@ export interface Program {
    */
   readonly ready?: RegExp;
   /**
-   * Whether it may end with exit code 75 before it is ready, to say that it has nothing it can serve. What runs
-   * already goes on then, and the programs after it don't start.
+   * Allows exit 75 before readiness when there is nothing to serve. With true, skip the rest of startup.
+   * With "continue", go on to the next program. In both cases the programs already running stay up.
    */
-  readonly maySitOut?: boolean;
+  readonly maySitOut?: boolean | "continue";
   /**
    * For a lasting program that the others don't need: how to get it back. When it fails or ends, the others go on. It is
    * started again a few times, and then this is said.
@@ -31,15 +31,27 @@ export interface Program {
   readonly withinMs?: number;
 }
 
+export interface StartupProgress {
+  /** The first matching readiness line from each required program that became ready, in startup order. */
+  readonly ready: readonly { readonly name: string; readonly line: string }[];
+  /** Programs that opted out before readiness, in startup order. */
+  readonly satOut: readonly string[];
+}
+
+/** Plans the next group once all earlier programs are ready, done, or have opted out. */
+export type ProgramStage = (progress: StartupProgress) => readonly Program[];
+
 export interface Supervision {
-  readonly programs: readonly Program[];
+  readonly programs: readonly (Program | ProgramStage)[];
   /** Aborted when everything should stop. */
   readonly signal: AbortSignal;
   readonly report: (line: string) => void;
   /** Called with everything that runs, as soon as a program is started. The next step waits for its answer. */
   readonly running?: (programs: readonly { readonly name: string; readonly pid: number }[]) => void | Promise<void>;
-  /** With the name of the program that sits out, if one does, and of those that are off although the others go on. */
+  /** With the name of the program that cut startup short, if one did, and of the asides that are off. */
   readonly onReady?: (without: string | undefined, off: readonly string[]) => void;
+  /** Called before tearing down the programs still running, even if startup failed. */
+  readonly onStopping?: () => void;
   readonly stopWithinMs?: number;
   /** How long an undo command may take before it is killed. Default: 2 min. */
   readonly undoWithinMs?: number;
@@ -52,7 +64,10 @@ interface Running {
   readonly child: ChildProcess;
   readonly ended: Promise<string>;
 }
-type Stopped = Error | "stop" | "sits out";
+interface Ready {
+  readonly line: string;
+}
+type Stopped = Error | "stop";
 
 const done = "ended with exit code 0";
 const SITS_OUT = 75;
@@ -89,18 +104,25 @@ export async function supervise(options: Supervision): Promise<void> {
   /** Those that the others don't need. Each settles when everything stops, or when it isn't tried again. */
   const asides: Promise<void>[] = [];
   const off = new Set<string>();
+  const ready: StartupProgress["ready"][number][] = [];
+  const satOut: string[] = [];
   /** Settles when a lasting program ends by itself, or when everything was asked to stop. */
-  const over = Promise.withResolvers<Error | "stop">();
-  const stop = () => over.resolve("stop");
+  const over = Promise.withResolvers<Stopped>();
+  let stopping: Stopped | undefined;
+  const finish = (why: Stopped) => {
+    stopping ??= why;
+    over.resolve(why);
+  };
+  const stop = () => finish("stop");
   if (signal.aborted) stop();
   signal.addEventListener("abort", stop, { once: true });
 
-  const start = (program: Program): Running & { readonly ready: Promise<"ready"> } => {
+  const start = (program: Program): Running & { readonly ready: Promise<Ready> } => {
     const [file, ...args] = program.command;
     const { cwd, env } = program;
     // A group of its own: Ctrl-C in the terminal reaches only this process, which then stops the others in order.
     const child = spawn(file, args, { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
-    const ready = Promise.withResolvers<"ready">();
+    const ready = Promise.withResolvers<Ready>();
     let message = "";
     let other = "";
     for (const stream of [child.stdout, child.stderr])
@@ -109,7 +131,7 @@ export async function supervise(options: Supervision): Promise<void> {
         if (!NOT_THE_MESSAGE.test(line)) message = line;
         else other = line.trim() || other;
         if (program.ready?.test(line)) {
-          ready.resolve("ready");
+          ready.resolve({ line });
           // Whatever ends the program later, that it was ready is not the reason.
           message = "";
           other = "";
@@ -160,11 +182,13 @@ export async function supervise(options: Supervision): Promise<void> {
     return told;
   };
 
-  /** Starts one program and waits until it is ready, or done. Gives the reason when everything has to stop instead. */
-  const bring = async (program: Program): Promise<Stopped | undefined> => {
+  /** Starts one required program and records its readiness or opt-out. */
+  const bring = async (program: Program): Promise<Stopped | "sits out" | undefined> => {
     if (program.undo !== undefined) undo.push(program);
     const { name, withinMs = 60_000 } = program;
     const started = start(program);
+    // Keep the first result even if the program exits while its PID is being recorded.
+    const outcome = Promise.race([started.ended, started.ready]);
     try {
       await record(started);
     } catch (error) {
@@ -173,19 +197,24 @@ export async function supervise(options: Supervision): Promise<void> {
       throw error;
     }
     const limit = timer(withinMs);
-    const first = await Promise.race([started.ended, started.ready, limit.done, over.promise]);
+    const first = await Promise.race([over.promise, outcome, limit.done]);
     limit.clear();
-    if (first === (program.ready === undefined ? done : "ready")) {
-      if (program.ready !== undefined) {
-        running.push(started);
-        void started.ended.then((how) => over.resolve(new Error(`${name} ${how}`)));
-      }
+    if (typeof first === "object" && !(first instanceof Error)) {
+      running.push(started);
+      ready.push({ name, line: first.line });
+      void started.ended.then((how) => finish(new Error(`${name} ${how}`)));
       return undefined;
     }
+    if (program.ready === undefined && first === done) return undefined;
     await end(started);
-    if (program.maySitOut && started.child.exitCode === SITS_OUT) return "sits out";
     if (typeof first !== "string" || first === "stop") return first;
-    return new Error(`${name} ${first === "late" ? `was not ready in ${withinMs / 1000} s` : first}`);
+    if (first === "late") return new Error(`${name} was not ready in ${withinMs / 1000} s`);
+    if (program.maySitOut && started.child.exitCode === SITS_OUT) {
+      satOut.push(name);
+      if (program.maySitOut === "continue") report(`${name} ${first}. Startup continues.`);
+      return "sits out";
+    }
+    return new Error(`${name} ${first}`);
   };
 
   /** One life of a program that the others don't need. Gives why it is gone, or `stop` when everything stops. */
@@ -202,11 +231,11 @@ export async function supervise(options: Supervision): Promise<void> {
     );
     const first = await Promise.race([started.ended, told, limit.done, stopped]);
     limit.clear();
-    if (first === "ready") {
+    if (typeof first !== "string") {
       up();
       off.delete(name);
     }
-    const why = first === "ready" ? await Promise.race([started.ended, stopped]) : first;
+    const why = typeof first === "string" ? first : await Promise.race([started.ended, stopped]);
     if (why === "stop") return why;
     await end(started);
     running.splice(running.indexOf(started), 1);
@@ -241,34 +270,33 @@ export async function supervise(options: Supervision): Promise<void> {
     return tried.promise;
   };
 
-  const run = async (): Promise<Error | "stop"> => {
-    for (const program of programs) {
-      report(`Starting ${program.name}`);
-      if (program.aside !== undefined) {
-        await keep(program, program.aside);
-        // Nothing more is started when everything was to stop in the meantime.
-        const stopped = await Promise.race([over.promise, undefined]);
+  const run = async (): Promise<Stopped> => {
+    for (const entry of programs) {
+      if (stopping !== undefined) return stopping;
+      const stage = typeof entry === "function" ? entry({ ready: [...ready], satOut: [...satOut] }) : [entry];
+      for (const program of stage) {
+        if (stopping !== undefined) return stopping;
+        report(`Starting ${program.name}`);
+        if (program.aside !== undefined) {
+          await keep(program, program.aside);
+          continue;
+        }
+        const stopped = await bring(program);
+        if (stopped === "sits out") {
+          if (program.maySitOut === "continue") continue;
+          if (stopping !== undefined) return stopping;
+          options.onReady?.(program.name, [...off]);
+          return over.promise;
+        }
         if (stopped !== undefined) return stopped;
-        continue;
       }
-      const stopped = await bring(program);
-      if (stopped === "sits out") {
-        options.onReady?.(program.name, [...off]);
-        return over.promise;
-      }
-      if (stopped !== undefined) return stopped;
     }
+    if (stopping !== undefined) return stopping;
     options.onReady?.(undefined, [...off]);
     return over.promise;
   };
 
-  try {
-    const why = await run();
-    if (why !== "stop") throw why;
-  } finally {
-    signal.removeEventListener("abort", stop);
-    // Nothing is started again from here on.
-    stop();
+  const shutdown = async (): Promise<void> => {
     await Promise.all(asides);
     for (const each of running.toReversed()) {
       report(`Stopping ${each.program.name}`);
@@ -287,6 +315,20 @@ export async function supervise(options: Supervision): Promise<void> {
         result = `was not done in ${undoWithinMs / 1000} s`;
       }
       if (result !== done) report(`${name} could not be undone: it ${result}`);
+    }
+  };
+
+  try {
+    const why = await run();
+    if (why !== "stop") throw why;
+  } finally {
+    signal.removeEventListener("abort", stop);
+    // Nothing is started again from here on.
+    stop();
+    try {
+      options.onStopping?.();
+    } finally {
+      await shutdown();
     }
   }
 }

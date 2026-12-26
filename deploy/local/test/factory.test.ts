@@ -18,6 +18,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
+import { setTimeout as pause } from "node:timers/promises";
 import {
   accountProblem,
   type Machine,
@@ -97,7 +98,11 @@ const step = (name: string, code: string, undo?: string): Program => ({
 });
 
 /** Runs the programs and gives what was reported, what they noted and every process ID they had. */
-async function run(t: TestContext, programs: (log: string) => Program[], more: Partial<Supervision> = {}) {
+async function run(
+  t: TestContext,
+  programs: (log: string) => Supervision["programs"],
+  more: Partial<Supervision> = {},
+) {
   const log = join(home(t), "log");
   const reported: string[] = [];
   const pids = new Set<number>();
@@ -149,6 +154,96 @@ test("a program that has nothing to serve sits out, and only one that may do so"
   assert.deepEqual([result, without], ["stopped", "worker"]);
   assert.deepEqual(noted, ["start api", "start worker", "stop api"]);
   assert.equal((await run(t, programs(false))).result, "worker ended with exit code 75");
+});
+
+// Why: workers that sit out must be left out of the runner's plan, while other workers can still serve.
+test("startup continues past opt-outs and later stages receive the readiness lines", async (t) => {
+  let log: string;
+  const { result, noted, reported } = await run(
+    t,
+    (file) => {
+      log = file;
+      const optOut = (name: string): Program => ({ ...lasting(name, log, "process.exit(75)"), maySitOut: "continue" });
+      return [
+        lasting("api", log),
+        optOut("worker-a"),
+        lasting("worker-b", log),
+        optOut("worker-c"),
+        ({ ready, satOut }) => {
+          assert.deepEqual(satOut, ["worker-a", "worker-c"]);
+          assert.deepEqual(ready, [
+            { name: "api", line: "ready" },
+            { name: "worker-b", line: "ready" },
+          ]);
+          return [
+            {
+              ...lasting("runner", log, 'console.error("ready for worker-b")'),
+              ready: /^ready for /,
+            },
+          ];
+        },
+        ({ ready }) => {
+          assert.deepEqual(ready.at(-1), { name: "runner", line: "ready for worker-b" });
+          writeFileSync(log, "publish readiness\n", { flag: "a" });
+          return [];
+        },
+      ];
+    },
+    { onStopping: () => writeFileSync(log, "clear readiness\n", { flag: "a" }) },
+  );
+  assert.equal(result, "stopped");
+  assert.ok(reported.includes("worker-a ended with exit code 75. Startup continues."));
+  assert.deepEqual(noted, [
+    "start api",
+    "start worker-a",
+    "start worker-b",
+    "start worker-c",
+    "start runner",
+    "publish readiness",
+    "clear readiness",
+    "stop runner",
+    "stop worker-b",
+    "stop api",
+  ]);
+});
+
+// Why: 75 only opts out during startup. Even a worker that exited while its PID was being saved was ready.
+test("exit 75 after readiness fails supervision even during a slow PID record", async (t) => {
+  const { result, noted, reported } = await run(
+    t,
+    (log) => [
+      lasting("api", log),
+      { ...lasting("worker", log, "setImmediate(() => process.exit(75))"), maySitOut: "continue" },
+      () => assert.fail("planned a runner after the worker died"),
+    ],
+    {
+      running: async (all) => {
+        const worker = all.find(({ name }) => name === "worker");
+        if (!worker) return;
+        const deadline = AbortSignal.timeout(2_000);
+        while (alive(worker.pid)) await pause(5, undefined, { signal: deadline });
+        await pause(10);
+      },
+    },
+  );
+  assert.equal(result, "worker ended with exit code 75");
+  assert.ok(reported.includes("[worker] ready"));
+  assert.deepEqual(noted, ["start api", "start worker", "stop api"]);
+});
+
+// Why: the exit code during teardown cannot turn a readiness deadline into an opt-out.
+test("a timeout still fails startup when the stopped worker exits 75", async (t) => {
+  const { result, noted } = await run(t, (log) => [
+    {
+      ...lasting("worker", log, 'process.removeAllListeners("SIGTERM"); process.on("SIGTERM", () => process.exit(75))'),
+      maySitOut: "continue",
+      ready: /^never$/,
+      withinMs: 300,
+    },
+    lasting("runner", log),
+  ]);
+  assert.equal(result, "worker was not ready in 0.3 s");
+  assert.deepEqual(noted, ["start worker"]);
 });
 
 // Why: a program that is gone while its child holds the output open would count as running for as long as that child lives.
