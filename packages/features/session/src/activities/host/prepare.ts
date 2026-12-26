@@ -44,6 +44,7 @@ export async function prepare(host: SessionHostOptions, check: Checks, receipt: 
   const content = verifyLaunchContent(receipt, binding.content);
   requireHost(content, "launch_content_mismatch");
   const { model, effort, sandboxImageDigest, skills, workspace, review } = content;
+  requireHost(!workspace?.continueFrom || (content.writer && !review), "launch_content_mismatch");
   requireHost(workspace || !review, "launch_content_mismatch");
   requireHost(model === host.profile.model && effort === host.profile.effort, "profile_mismatch");
   const { pins, evidence } = await check.passed();

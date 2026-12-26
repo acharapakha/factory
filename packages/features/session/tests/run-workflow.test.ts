@@ -1929,3 +1929,28 @@ test("names the run that holds the slot while it waits", async () => {
   });
   assert.deepEqual(granted, []);
 });
+
+// A normal end closes the host. A remark that won at checkpoint needs a new attempt on the same host.
+test("a late remark restarts the writer and only the second result finishes the run", async () => {
+  const f = fixture();
+  const provision = f.fakes["session.provision.v1"];
+  assert.ok(provision);
+  const sessions = new Set<string>();
+  f.fakes["session.provision.v1"] = async (receipt) => {
+    sessions.add(receipt.sessionId);
+    return provision(receipt);
+  };
+  f.fakes["session.readTurn.v1"] = async (i) => ({
+    ...i,
+    askIds: [],
+    checkIns: [],
+    failureObservations: [],
+    ...(i.logicalTurn.logicalTurnSeq === 1
+      ? { turnOutcome: "continue" as const, restart: true }
+      : { turnOutcome: "result" as const, resultRef: "second" }),
+  });
+  const { result } = await lab.run(f);
+  assert.deepEqual(result, { variant: "completed", runId: f.start.runId, resultRef: "second" });
+  assert.equal(sessions.size, 2);
+  assert.notEqual(f.commits[0]?.fence.attemptId, f.commits[1]?.fence.attemptId);
+});

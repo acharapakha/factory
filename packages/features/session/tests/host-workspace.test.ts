@@ -77,7 +77,8 @@ test("freezes the sandbox, checks the commit, and keeps only the mirror after te
 // Why: a change that was sent back is corrected, not begun anew. The approval must cover the whole of it, and an agent
 // that changed nothing must not get the old change asked about again as if it were new.
 // An agent may also throw its change away and build another. What is checked and shown is then that whole change.
-for (const [corrects, does, files] of [
+for (const [corrects, does, files, continued = false] of [
+  [false, "keeps its own change after a remark", ["file"], true],
   [true, "adds to it", ["file", "more"]],
   [true, "builds something else", ["more"]],
   [false, "adds nothing", []],
@@ -98,7 +99,11 @@ for (const [corrects, does, files] of [
     const f = fixtureHost(t);
     const journalId = `journal-${"0".repeat(64)}`;
     cpSync(mirror, join(f.root, `${journalId}.git`), { recursive: true });
-    f.launch.workspace = { ...first.launch.workspace, start: { headRevision: earlier, journalId } };
+    f.launch.writer = true;
+    f.launch.workspace = {
+      ...first.launch.workspace,
+      [continued ? "continueFrom" : "start"]: { headRevision: earlier, journalId },
+    };
     const given: unknown[] = [];
     const { prepare } = f.options.workspace;
     f.options.workspace.prepare = async (request) => {
@@ -108,7 +113,7 @@ for (const [corrects, does, files] of [
       git(f.workspace, "init", "--quiet", "--template=", "--initial-branch=work");
       git(f.workspace, "fetch", "--quiet", "--", request.repository.path, request.repository.baseRevision);
       git(f.workspace, "reset", "--quiet", "--hard", request.repository.baseRevision);
-      if (files.length === 1) git(f.workspace, "reset", "--quiet", "--hard", `${earlier}~1`);
+      if (corrects && files.length === 1) git(f.workspace, "reset", "--quiet", "--hard", `${earlier}~1`);
       if (corrects) {
         writeFileSync(join(f.workspace, "more"), "third");
         git(f.workspace, "add", "more");
@@ -125,7 +130,7 @@ for (const [corrects, does, files] of [
     await b.ready();
     const result = await b.run(execution);
     assert.deepEqual(given, [{ path: join(f.root, `${journalId}.git`), baseRevision: earlier }]);
-    if (corrects) {
+    if (corrects || continued) {
       assert.equal(result.wipCommit, f.state.head);
       assert.partialDeepStrictEqual(summary, {
         repository: "repo",

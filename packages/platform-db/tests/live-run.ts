@@ -79,12 +79,11 @@ export async function openProject(t: TestContext) {
 export type LiveProject = Awaited<ReturnType<typeof openProject>>;
 
 /** Words of the owner about an item. As in a real installation, their login names another instance than the services. */
-export async function citeOwner(
-  { db, asOwner, projectId, provenance }: Pick<LiveProject, "db" | "asOwner" | "projectId" | "provenance">,
-  itemId: string,
-  citationId: string,
-  text: string,
-) {
+export async function openOwner({
+  db,
+  asOwner,
+  projectId,
+}: Pick<LiveProject, "db" | "asOwner" | "projectId" | "provenance">) {
   const actor = { instanceId: "owners-login", actorId: "owner", kind: "human" } as const;
   const key = digest(actor).slice(7);
   await asOwner("insert into public.principals values (decode($1,'hex'),1,1) on conflict do nothing", [key]);
@@ -98,6 +97,17 @@ export async function citeOwner(
     projectId,
   );
   assert.ok(owner.ok);
+  return { context: owner.value, actor };
+}
+
+export async function citeOwner(
+  project: Pick<LiveProject, "db" | "asOwner" | "projectId" | "provenance">,
+  itemId: string,
+  citationId: string,
+  text: string,
+) {
+  const { provenance, projectId } = project;
+  const { context, actor } = await openOwner(project);
   const source = { ...provenance(citationId, clean), sourceKind: "owner_verbatim" as const, producer: actor };
   const citation: unknown = {
     citationId,
@@ -113,7 +123,7 @@ export async function citeOwner(
     provenanceRef: citationId,
   };
   if (!validateCitation(citation)) assert.fail(JSON.stringify(validateCitation.errors));
-  await recordCitation(owner.value, { workflowId: citationId, effectSeq: 0 }, citation, source);
+  await recordCitation(context, { workflowId: citationId, effectSeq: 0 }, citation, source);
 }
 
 /** One item with a run that has a bound token and an open turn. */
@@ -125,6 +135,7 @@ export async function startRun(
     item = name,
     traversal = name,
     expiresAt = later(),
+    writing,
     reviews,
     diffDigest = digest("diff"),
   }: {
@@ -134,6 +145,7 @@ export async function startRun(
     expiresAt?: string;
     /** The commit under review, for a run that reviews. */
     reviews?: string;
+    writing?: string;
     /** The change under review. */
     diffDigest?: Digest;
   } = {},
@@ -200,6 +212,7 @@ export async function startRun(
     sandboxImageDigest: assembly.sandboxImageDigest,
     skills: [],
     rules: "rules",
+    ...(writing && { writer: true, workspace: { repository: "repo", baseRevision: writing } }),
     ...(reviews !== undefined && {
       workspace: { repository: "repo", baseRevision: reviews },
       review: { baseRevision: "c".repeat(40), diffDigest, journalId: `journal-${"d".repeat(64)}` },

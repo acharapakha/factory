@@ -11,6 +11,7 @@ import { programReach } from "./program-reach.ts";
 import { type OpenTracker, projectSource } from "./project-source.ts";
 import { spendBindings } from "./spend.ts";
 import { readApprovalCode } from "./step-up.ts";
+import { remarkCheck, talkBindings } from "./talk.ts";
 import { ticketBindings } from "./tickets.ts";
 import { workBindings } from "./work.ts";
 
@@ -39,6 +40,7 @@ export async function openItems(
   const bindings = [
     ...intakeBindings({ db, servingBuild, source }),
     ...workBindings(db, servingBuild),
+    ...talkBindings(db, servingBuild, remarkCheck(env, login.password)),
     ...spendBindings(db),
     ...commandBindings(approving),
     ...ticketBindings(db, source),

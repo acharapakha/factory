@@ -13,6 +13,7 @@ import { platform } from "./platform.ts";
 import { projects } from "./projects.ts";
 import { relay } from "./relay.ts";
 import { releases } from "./releases.ts";
+import { remarks } from "./remarks.ts";
 import { runEnd } from "./run-end.ts";
 import { runEvidence } from "./run-evidence.ts";
 import { runOrder } from "./run-order.ts";
@@ -45,4 +46,5 @@ export const migrations: readonly Expansion[] = [
   lastRecorded,
   factTime,
   turnUsage,
+  remarks,
 ];

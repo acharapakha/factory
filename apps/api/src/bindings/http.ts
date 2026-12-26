@@ -11,6 +11,7 @@ import {
   validateId,
 } from "@acharapakha/factory-contracts";
 import { type HttpOperation, operations } from "@acharapakha/factory-contracts/operations";
+import { scanExact } from "@acharapakha/factory-platform/scan";
 import type { ClientAuth } from "@acharapakha/factory-ports/client-auth";
 import { capabilityBindings, type VisibleProjects } from "./capabilities.ts";
 import { readInput, readStepUp, type StepUp } from "./http-input.ts";
@@ -276,6 +277,13 @@ export async function startHttp(
     const input = await readInput(route, params, query, request, response, bodyTimeout, security.stepUp);
     if (response.destroyed) return;
     if (!input) return problem(request, response, "invalid_request");
+    // Keep the bearer inside this binding, including when a remark quotes it.
+    if (route.operationId === "SubmitSteer") {
+      const token = request.headersDistinct.authorization?.[0]?.slice(7);
+      if (!token) return problem(request, response, "invalid_request");
+      const found = scanExact(Buffer.from(JSON.stringify(input.value)), [token]);
+      if (!found.ok || found.value.length) return problem(request, response, "invalid_request");
+    }
     const result: unknown = security.stepUp
       ? await route.handler(principal, input.value, params, security.stepUp)
       : await route.handler(principal, input.value, params);

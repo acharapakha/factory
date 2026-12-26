@@ -7004,6 +7004,117 @@
           }
         }
       }
+    },
+    "/v1/projects/{projectId}/work/{id}/talk": {
+      "get": {
+        "operationId": "GetWriterTalk",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          { "name": "id", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WriterTalk_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "project_required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE, login_unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["owner"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "project_required",
+          "login_unavailable"
+        ]
+      }
     }
   },
   "security": [{ "bearer": [] }],
@@ -9166,6 +9277,34 @@
         "required": ["expectedDigest"],
         "properties": {
           "expectedDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" }
+        }
+      },
+      "WriterTalk_v1": {
+        "title": "WriterTalk",
+        "$comment": "lifecycle: draft.",
+        "description": "The owner's remarks in order. Only a run named here may receive a new remark. Received means that the writer committed the turn with the remark in its input.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["itemId", "revision", "entries"],
+        "properties": {
+          "itemId": { "$ref": "#/components/schemas/ItemId_v1" },
+          "revision": { "$ref": "#/components/schemas/Id_v1" },
+          "runId": { "$ref": "#/components/schemas/RunId_v1" },
+          "entries": {
+            "type": "array",
+            "maxItems": 32,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["id", "runId", "text", "state"],
+              "properties": {
+                "id": { "$ref": "#/components/schemas/Id_v1" },
+                "runId": { "$ref": "#/components/schemas/RunId_v1" },
+                "text": { "type": "string", "minLength": 1, "maxLength": 65536 },
+                "state": { "type": "string", "enum": ["pending", "received", "cancelled"] }
+              }
+            }
+          }
         }
       },
       "SubmitIntake_v1": {

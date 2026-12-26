@@ -8,7 +8,7 @@ import { databaseLogin, gateway, openDatabase, optionalPort, StartError } from "
 const build = "api";
 
 /** What no tool call may store or show: the runner's key and the address of the Claude account. */
-async function protectedValues(env: NodeJS.ProcessEnv): Promise<string[]> {
+export async function protectedValues(env: NodeJS.ProcessEnv): Promise<string[]> {
   const file = env.FACTORY_ACCOUNT_FILE ?? "";
   const places = [
     [env.FACTORY_SECRETS_ROOT ?? "", "runner/key", "The runner's key is not available"],

@@ -16,7 +16,7 @@ activities:
 external:
   - { name: "@temporalio/activity", verdict: direct, reason: Final activity failures }
 tables:
-  owns: [messages, staged_messages, deliveries, resolutions, asks, spawn_intents]
+  owns: [owner_remarks, messages, staged_messages, deliveries, resolutions, asks, spawn_intents]
 ---
 
 # Messaging
@@ -37,6 +37,8 @@ Intake stores the ticket text and the ship gate stores a finding, both with `rec
 - `messaging.present.v1` raises the run's labels in the transaction that confirms the live turn. Only then does it name the content digest.
 - `messaging.scanMailbox.v1` settles what an abandoned turn left and answers empty. It refuses if a message is waiting, because no turn can be given one yet.
 - `messaging.resolveWait.v1`, `messaging.redirect.v1` and `messaging.publishOwner.v1` refuse with `invalid_request`.
+
+A direct owner remark is quoted in the next objective of the addressed writer. Its citation stays out of general evidence reads. Registering the objective binds the remark to that turn. A checkpoint makes it received, an abandoned turn leaves it pending for another try and a cancelled item ends delivery.
 
 A final refusal is not retried. A database or file store outage is.
 

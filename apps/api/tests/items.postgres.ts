@@ -1,9 +1,13 @@
 // Items over HTTP on PostgreSQL. Run by packages/platform-db/tests/postgres.sh.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { type TestContext, test } from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   type ItemId,
   type TransitionRecordRequest,
@@ -52,6 +56,7 @@ async function setup(t: TestContext) {
     import { startHttp } from "./src/bindings/http.ts";
     import { intakeBindings } from "./src/bindings/intake.ts";
     import { spendBindings } from "./src/bindings/spend.ts";
+    import { cleanRemark, talkBindings } from "./src/bindings/talk.ts";
     import { ticketBindings } from "./src/bindings/tickets.ts";
     import { workBindings } from "./src/bindings/work.ts";
     import { clientAuth, itemSource } from "./tests/fixtures/items-service.ts";
@@ -61,9 +66,22 @@ async function setup(t: TestContext) {
       password: { revealText: () => FACTORY_APP_PASSWORD }, ready: { open: true },
     });
     const source = itemSource(PROJECT);
-    const server = await startHttp({ host: "127.0.0.1", port: 0, clientAuth: clientAuth(PROJECT) }, [
+    const login = clientAuth(PROJECT);
+    const unverified = async () => {
+      const { channel, ...user } = (await login("token-owner").authenticate()).value;
+      return { ok: true, value: { ...user, verifiedOwnerChannel: false } };
+    };
+    const server = await startHttp({
+      host: "127.0.0.1", port: 0, visibleProjects: () => [{ projectId: PROJECT, name: "test" }],
+      clientAuth: token => token === "token-unverified" ? { authenticate: unverified } : login(token),
+    }, [
       ...intakeBindings({ db, servingBuild: "test", source: async () => source }),
       ...workBindings(db, "test"),
+      ...talkBindings(db, "test", text => cleanRemark(text, {
+        scan: async bytes => ({
+          ok: true, value: Buffer.from(bytes).includes("pattern-hit") ? [{ kind: "rule" }] : [],
+        }),
+      }, ["private-value"])),
       ...spendBindings(db),
       ...commandBindings(db),
       ...ticketBindings(db, async () => source),
@@ -96,7 +114,15 @@ async function setup(t: TestContext) {
       payload: { ticketRef },
     });
   };
-  return { ...project, owner: client("owner"), member: client("member"), stranger: client("stranger"), start };
+  return {
+    ...project,
+    baseUrl: `http://127.0.0.1:${port}`,
+    owner: client("owner"),
+    unverified: client("unverified"),
+    member: client("member"),
+    stranger: client("stranger"),
+    start,
+  };
 }
 const problem = (code: string) => (error: unknown) => error instanceof ApiError && error.problem.code === code;
 
@@ -903,4 +929,47 @@ test("a member reads items and can't start, stop, resume or cancel one", async (
       }),
   ])
     await assert.rejects(command, problem("access_denied"));
+});
+
+// A refused remark must leave no receipt or citation. A lost terminal reply must never make a second remark.
+test("only the owner can steer the writer, and the terminal recovers the original receipt", async (t) => {
+  const s = await setup(t);
+  const { itemId, runId } = await startRun(s, "writing", { writing: "b".repeat(40) });
+  const { owner, member } = s;
+  const send = (text: string, client = owner, commandId = "remark") => {
+    assert.ok(validateCommandId(commandId));
+    return client.submitSteer(itemId, {
+      commandId,
+      expectedRevision: "0",
+      schemaId: "urn:factory:work:SubmitSteer:1",
+      payload: { variant: "direct", text, target: { variant: "run", runId }, reviewedThrough: 0 },
+    });
+  };
+  await assert.rejects(send("change", s.unverified), problem("access_denied"));
+  await assert.rejects(member.getWriterTalk(itemId), problem("access_denied"));
+  await assert.rejects(send("change", member), problem("access_denied"));
+  for (const text of ["private-value", "pattern-hit", "token-owner"]) {
+    await assert.rejects(send(text), problem("invalid_request"));
+  }
+  assert.deepEqual(await s.asOwner("select citation_id from public.citations"), []);
+  assert.deepEqual(await owner.getWriterTalk(itemId), { itemId, runId, revision: "0", entries: [] });
+  const state = await mkdtemp(join(tmpdir(), "factory-talk-"));
+  t.after(() => rm(state, { recursive: true, force: true }));
+  const cli = (...args: string[]) =>
+    execFileSync(process.execPath, [fileURLToPath(new URL("../../cli/src/main.ts", import.meta.url)), ...args], {
+      encoding: "utf8",
+      env: { FACTORY_STATE_DIR: state, FACTORY_API_URL: s.baseUrl, FACTORY_TOKEN: "token-owner" },
+    });
+  const text = "Keep the old spelling.\x1b[2J";
+  const steer = () => cli("steer", itemId, text, "--command-id", "remark");
+  assert.match(steer(), /Recorded/);
+  assert.match(steer(), /Already recorded/);
+  const shown = cli("talk", itemId);
+  assert.match(shown, /Keep the old spelling.*Not yet received/);
+  assert.ok(!shown.includes("\x1b"));
+  assert.equal((await owner.getWriterTalk(itemId)).entries.length, 1);
+  await assert.rejects(send("different"), problem("IDEMPOTENCY_CONFLICT"));
+  assert.equal((await send("late", owner, "late")).decline?.code, "stale_revision");
+  const review = await startRun(s, "reading", { reviews: "a".repeat(40) });
+  assert.equal((await owner.getWriterTalk(review.itemId)).runId, undefined);
 });

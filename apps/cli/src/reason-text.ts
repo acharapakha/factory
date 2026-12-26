@@ -8,6 +8,8 @@ const NOT_AS_CHECKED =
 
 /** What a stored reason means for the owner. The code itself is always shown with it. */
 const REASONS = new Map<string, string>([
+  ["writer_finished", "The writer has finished. Use send-back at approval."],
+  ["conversation_full", "The conversation is full."],
   // Why an item ended.
   ["ci_wait_exhausted", "The time for the checks and the merge was over. Nothing was merged."],
   ["ci_never_started", "No check ever appeared for this commit. Nothing was merged. Does the repository run CI?"],
