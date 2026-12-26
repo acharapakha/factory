@@ -19,6 +19,7 @@ import {
   validateWorkTypePackEntry,
   type WorkDefinition,
 } from "@acharapakha/factory-contracts";
+import { digest } from "@acharapakha/factory-contracts/digest";
 import type { AssignmentId, CommandId, ItemId, ProjectId } from "@acharapakha/factory-contracts/kernel";
 import type { ActivityName } from "@acharapakha/factory-contracts/temporal";
 import { TestWorkflowEnvironment } from "@temporalio/testing";
@@ -58,13 +59,12 @@ export const task = (taskId: string, profileId = "default", dependsOn: readonly 
 });
 export const stage = (...tasks: TaskPlan[]): StagePlan => ({ gates: [], tasks });
 
-/** The steps of a ship operation, each approved by a digest of its own. */
-export const STEP_DIGESTS: Readonly<Record<string, Digest>> = {
-  push: `sha256:${"c".repeat(64)}`,
-  pr: `sha256:${"d".repeat(64)}`,
-  merge: `sha256:${"e".repeat(64)}`,
-};
-const STEPS = Object.keys(STEP_DIGESTS);
+const STEPS = ["push", "pr", "merge"];
+/** The digest that approves a step. It is of the operation, so one for another commit differs. */
+export const stepDigest = (stepId: string, operationKey = "op-key-1"): Digest => digest(["step", stepId, operationKey]);
+/** The digest that the owner approves for an operation. */
+export const scopeDigest = (operationKey: string): Digest =>
+  operationKey === "op-key-1" ? DIGEST : digest(["scope", operationKey]);
 /** What the step of this name changes. */
 export const targetOf = (stepId: string) => `tgt-${stepId}`;
 
@@ -108,7 +108,10 @@ export const shipPlan = (
 export const SHIP: StagePlan = { gates: ["ship_gate"], tasks: [] };
 
 /** The commit an operation key is of. */
-const revisionOf = (operationKey: string) => (/^op-key-(\d)/.exec(operationKey)?.[1] ?? "9").repeat(40);
+export const revisionOf = (operationKey: string) => {
+  const [, head, base] = /^op-key-(\d)(?:\.(\d))?$/.exec(operationKey) ?? [];
+  return base === undefined ? (head ?? "9").repeat(40) : digest(["joined", operationKey]).slice(-40);
+};
 
 export function approvalScope(approvalId: string, stepIds = STEPS, operationKey = "op-key-1"): ApprovalScope {
   return {
@@ -119,24 +122,24 @@ export function approvalScope(approvalId: string, stepIds = STEPS, operationKey 
     policyRevision: "pol-1",
     riskTier: "T3",
     evidenceRefs: ["ev-1"],
-    evidenceDigest: DIGEST,
+    evidenceDigest: digest(["evidence", operationKey]),
     steps: stepIds.map((stepId) => ({
       operationKey,
       stepId,
       action: "vcs.pull_request.merge",
       targetRef: { system: "vcs", object: "example-org/example-repo#42", revision: "0".repeat(40) },
       audience: DIGEST,
-      finalRepresentationDigest: DIGEST,
+      finalRepresentationDigest: digest(["final", stepId, operationKey]),
       artifactRevision: revisionOf(operationKey),
-      evidenceDigest: DIGEST,
+      evidenceDigest: digest(["evidence", operationKey]),
       conditions: [
         { variant: "base_precondition", parameters: { base: "0".repeat(40) } },
         { variant: "ci_green", parameters: { head: revisionOf(operationKey) } },
       ],
       maximumInvocations: 1,
-      stepScopeDigest: STEP_DIGESTS[stepId] ?? OTHER_DIGEST,
+      stepScopeDigest: STEPS.includes(stepId) ? stepDigest(stepId, operationKey) : OTHER_DIGEST,
     })),
-    scopeDigest: DIGEST,
+    scopeDigest: scopeDigest(operationKey),
   };
 }
 
@@ -245,8 +248,11 @@ export const ACCEPTED = {
   snapshotLabels: { untrusted: true, sensitive: true, uSources: ["ev-1"], sSources: ["ev-1"] },
 };
 
+/** A factory that has another runtime after a revocation. The contract knows it, and today's storage has none. */
+export const ANOTHER_RUNTIME: Fakes = { "releases.resolveRuntime.v1": async () => resolved("rt-1") };
+
 /** The answers of a healthy factory. The broker's receipts are `observed`: only a probe verifies. */
-function healthy(): Fakes {
+export function healthy(): Fakes {
   const stored = { state: "received", revision: 0 };
   return {
     "intake.prepareAdmission.v1": async () => ({ variant: "admit" }),
@@ -265,7 +271,11 @@ function healthy(): Fakes {
       admittedAt: AT,
     }),
     "settings.snapshot.v1": async () => SETTINGS,
-    "releases.resolveRuntime.v1": async () => resolved("rt-1"),
+    // As storage does: an item keeps its release, so after a revocation there is no other.
+    "releases.resolveRuntime.v1": async ({ trigger }) => {
+      if (trigger.variant === "runtime_revoked") throw ApplicationFailure.nonRetryable("no other", "runtime_revoked");
+      return resolved("rt-1");
+    },
     "releases.checkMigration.v1": async () => ({
       variant: "unavailable",
       reason: "decision_required",
@@ -286,6 +296,8 @@ function healthy(): Fakes {
     "lease.release.v1": async () => RELEASED,
     "humanDesk.requestStep.v1": async () => ({ refused: true, reason: "unsupported_step" }),
     "gate.planShip.v1": async (request) => shipPlan(request),
+    // The target branch moves only where a test says so.
+    "gate.joinBase.v1": async () => ({ variant: "unmoved" }),
     "effect.propose.v1": async () => ({
       proposalId: "prop-1",
       operationId: "opn-1",
@@ -310,7 +322,7 @@ function healthy(): Fakes {
     "effect.dispatch.v1": async ({ operationId, stepId, approval }) => ({
       operationId,
       stepId,
-      receiptState: approval?.stepScopeDigest === STEP_DIGESTS[stepId] ? "observed" : "denied",
+      receiptState: approval?.stepScopeDigest === stepDigest(stepId) ? "observed" : "denied",
       observationRefs: [],
     }),
     "effect.probe.v1": async ({ stepId }) => ({
@@ -383,7 +395,14 @@ export class Lab {
     this.#count += 1;
     const itemId = `item-${this.#count}` as ItemId;
     const calls: Call[] = [];
-    const all = Object.entries({ ...healthy(), ...fakes }).map(([name, fake]) => [
+    const answers = new Map<string, PipelineApprovalResolved>();
+    const desk: Fakes = {
+      "approval.readAnswer.v1": async ({ approvalId }) => {
+        const answer = answers.get(approvalId);
+        return answer ? { variant: "resolved", resolved: answer } : { variant: "none" };
+      },
+    };
+    const all = Object.entries({ ...healthy(), ...desk, ...fakes }).map(([name, fake]) => [
       name,
       (input: never) => {
         calls.push({ name: name as ActivityName, input });
@@ -418,7 +437,7 @@ export class Lab {
         signal: "pipeline.intakeReceived.v1",
         signalArgs: [intakeSignal()],
       });
-      const item = new Item(this.env, itemId, calls, handle.signaledRunId);
+      const item = new Item(this.env, itemId, calls, handle.signaledRunId, answers);
       await script(item);
       await checkHistories(this.env.client.workflow, this.#bundle, handle.workflowId, handle.signaledRunId);
     });
@@ -436,8 +455,16 @@ export class Item {
   readonly firstRunId: string;
   readonly #env: TestWorkflowEnvironment;
   readonly #handle;
+  readonly #answers: Map<string, PipelineApprovalResolved>;
 
-  constructor(env: TestWorkflowEnvironment, itemId: ItemId, calls: readonly Call[], firstRunId: string) {
+  constructor(
+    env: TestWorkflowEnvironment,
+    itemId: ItemId,
+    calls: readonly Call[],
+    firstRunId: string,
+    answers: Map<string, PipelineApprovalResolved>,
+  ) {
+    this.#answers = answers;
     this.firstRunId = firstRunId;
     this.#env = env;
     this.itemId = itemId;
@@ -490,7 +517,7 @@ export class Item {
   }
 
   sleep(
-    duration: "2 days" | "3 hours" | "29 minutes" | "10 minutes" | "3 minutes" | "2 minutes" | "1 minute",
+    duration: "2 days" | "3 hours" | "29 minutes" | "10 minutes" | "3 minutes" | "2 minutes" | "1 minute" | "2 seconds",
   ): Promise<void> {
     return this.#env.sleep(duration);
   }
@@ -502,7 +529,8 @@ export class Item {
     });
   }
 
-  resolveApproval(state: PipelineApprovalResolved["state"], change: Partial<PipelineApprovalResolved> = {}) {
+  /** The answer is stored, and its signal never comes. */
+  storeAnswer(state: PipelineApprovalResolved["state"], change: Partial<PipelineApprovalResolved> = {}) {
     const answer: PipelineApprovalResolved = {
       projectId: PROJECT,
       approvalId: "appr-1",
@@ -510,7 +538,12 @@ export class Item {
       state,
       ...change,
     };
-    return this.signal("pipeline.approvalResolved.v1", answer);
+    this.#answers.set(answer.approvalId, answer);
+    return answer;
+  }
+
+  resolveApproval(...answer: Parameters<Item["storeAnswer"]>) {
+    return this.signal("pipeline.approvalResolved.v1", this.storeAnswer(...answer));
   }
 
   async finishRun(taskId: string): Promise<void> {

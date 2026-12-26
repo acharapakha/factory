@@ -27,12 +27,16 @@ const REASONS = [
   "approval_reused",
   "approvals_exhausted",
   "approval_mismatch",
+  "answer_unreadable",
   "approval_expired",
   "approval_voided_repeatedly",
   // While shipping.
   "approval_lost_midway",
   "ci_wait_exhausted",
   "base_moved",
+  "base_clash",
+  "base_rewritten",
+  "join_failed",
   "merge_refused",
   "access_withdrawn",
   "policy_changed",
@@ -43,6 +47,7 @@ const REASONS = [
   "ci_only_skipped",
   "host_unreadable",
   // Stages and routes.
+  "runtime_revoked",
   "no_change_summary",
   "run_needs_another_provider",
   "protected_value_shown",
@@ -66,6 +71,7 @@ const REASONS = [
   "local_fix",
   "systemic_redesign",
   "rejected",
+  "sent_back",
   "ship_condition_unmet",
   "still_active",
   "cleared_false_positive",
@@ -77,15 +83,18 @@ const REASONS = [
 
 /** Reasons that begin like this name their case after it. */
 const FAMILIES = [
+  "base_clash:",
   "ci_check_missing:",
   "ci_failed:",
   "dispatch_",
+  "join_refused:",
   "operation_",
   "ship_plan_",
   "plan_rejected_",
   "program_mismatch:",
   "route_to_",
   "run_not_resumed:",
+  "runtime_revoked:",
   "unknown_frame:",
 ] as const;
 

@@ -37,6 +37,7 @@ const stepOnly = { workflows: ["human_step"] } as const;
 const promotionOnly: ContractPlaces = { workflows: ["promotion"], project: [] };
 
 const ACTIVITIES: Readonly<Record<ActivityName, ContractPlaces>> = {
+  "approval.readAnswer.v1": { ...itemOnly, project: PROJECT, item: ITEM },
   "approval.request.v1": { workflows: ["work_item", "promotion"], ...SCOPE },
   "checkIn.assess.v1": { workflows: ["run", "work_item"], project: PROJECT, item: ITEM, run: ["runId?"] },
   "checkIn.prepare.v1": { ...itemOnly, project: PROJECT, item: ITEM },
@@ -46,6 +47,7 @@ const ACTIVITIES: Readonly<Record<ActivityName, ContractPlaces>> = {
   "effect.propose.v1": { workflows: ["work_item", "human_step", "promotion"], ...SCOPE },
   "effect.reconcile.v1": { workflows: ["work_item", "human_step", "promotion", "reconciler"], ...SCOPE },
   "gate.assess.v1": { workflows: ["work_item", "promotion"], ...SCOPE },
+  "gate.joinBase.v1": { ...itemOnly, project: PROJECT, item: ITEM },
   "gate.planShip.v1": { ...itemOnly, project: PROJECT, item: ITEM },
   "gate.recordAccepted.v1": { ...itemOnly, ...SCOPE },
   "humanDesk.checkInQuestion.v1": { ...itemOnly, project: PROJECT, item: ITEM },
