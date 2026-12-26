@@ -217,10 +217,83 @@ type OutcomeState = keyof typeof OUTCOMES;
 const isOutcome = (state: TransitionRecordRequest["toState"]): state is OutcomeState =>
   state === "delivered" || state === "failed" || state === "cancelled";
 
+// Only fixed codes may be published in the outline. The stored transition keeps the full reason.
+const OUTLINE_REASONS = new Set([
+  "acceptance_not_recorded",
+  "access_withdrawn",
+  "approval_expired",
+  "approval_lost_midway",
+  "approval_mismatch",
+  "approval_outdated",
+  "approval_reused",
+  "approval_scope_incomplete",
+  "approval_voided_repeatedly",
+  "approvals_exhausted",
+  "base_moved",
+  "cancelled_after_merge",
+  "cancelled_with_ship_operation_in_progress",
+  "ci_check_missing",
+  "ci_failed",
+  "ci_never_started",
+  "ci_only_skipped",
+  "ci_wait_exhausted",
+  "clean_pass",
+  "cleared_false_positive",
+  "conflicting_findings",
+  "contract_unamended",
+  "gate_not_assessed",
+  "head_moved",
+  "host_unreadable",
+  "inputs_unbound",
+  "local_fix",
+  "max_transitions",
+  "merge_forbidden",
+  "merge_refused",
+  "no_approval",
+  "no_change_summary",
+  "no_route",
+  "not_ready",
+  "nothing_to_ship",
+  "out_of_scope",
+  "owner_cancelled",
+  "owner_clearance_required",
+  "policy_changed",
+  "program_mismatch",
+  "proposal_not_allowed",
+  "protected_value_shown",
+  "rejected",
+  "remediation_closed",
+  "remediation_unresolved",
+  "route_needs_a_choice",
+  "run_end_unproven",
+  "run_needs_another_provider",
+  "run_not_resumed",
+  "ship_condition_unmet",
+  "ship_not_planned",
+  "ship_refused",
+  "ship_unresolved",
+  "ship_verified",
+  "stage_assessment_escalated",
+  "still_active",
+  "successful_end_without_a_pass",
+  "systemic_redesign",
+  "task_failed_after_retries",
+  "unclassified_finding",
+  "unknown_frame",
+  "unsupported_gate_kind",
+  "validation_failed",
+  "workflow_failed",
+  "workflow_gone",
+  "workflow_gone_while_shipping",
+]);
+
 function outlineStatement(toState: OutcomeState, stageId: string | undefined, endReason: string | null): string {
   const parts = [`${OUTCOMES[toState]}.`];
   if (stageId !== undefined) parts.push(`Stage: ${stageId}.`);
-  if (endReason !== null) parts.push(`Reason: ${endReason}.`);
+  if (endReason !== null) {
+    const [code = ""] = endReason.split(":", 1);
+    parts.push(`Reason: ${OUTLINE_REASONS.has(code) ? code : "other"}.`);
+  }
   const statement = parts.join(" ");
   if (statement.length >= 512) throw new Error("Item outline exceeds statement limit");
   return statement;

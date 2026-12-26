@@ -1,11 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import {
-  type Labels,
-  type TransitionRecordRequest,
-  validateItemId,
-  validateTransitionRecordRequest,
-} from "@acharapakha/factory-contracts";
+import { type Labels, type TransitionRecordRequest, validateItemId } from "@acharapakha/factory-contracts";
 import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
 import {
   acceptCommand,
@@ -17,9 +12,9 @@ import {
   recordItemTransition,
   relayOnce,
   StorageRefusal,
-  TransactionError,
 } from "../src/index.ts";
 import { clean, now, openProject, untrusted } from "./live-run.ts";
+import { rebuildFromLedger } from "./rebuild-items.ts";
 
 async function readAllLedger(ctx: ProjectContext) {
   const all = [];
@@ -30,80 +25,6 @@ async function readAllLedger(ctx: ProjectContext) {
     all.push(...rows);
     after = rows.at(-1)?.position ?? after;
   }
-}
-
-async function rebuildFromLedger(ctx: ProjectContext) {
-  type Item = NonNullable<Awaited<ReturnType<typeof readItem>>>;
-  type Output = Awaited<ReturnType<typeof readStageOutputs>>[number];
-  const items = new Map<string, Item>();
-  const stages = new Map<string, Output[]>();
-  const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
-  let after = 0;
-  for (;;) {
-    const rows = await readLedger(ctx, after, 2);
-    if (!rows.length) break;
-    for (const { body, eventId, position } of rows) {
-      after = position;
-      if (body.variant !== "fact" || body.factType !== "item.transition") continue;
-      const request = body.data?.value;
-      assert.ok(validateTransitionRecordRequest(request));
-      const delta = JSON.parse(body.statement) as Parameters<typeof recordItemTransition>[2];
-      const previous = items.get(request.itemId);
-      const links = [...(previous?.links ?? []), ...(delta.links ?? [])];
-      const parent = links.find((l) => l.kind === "spawned");
-      const depth = parent ? Number(items.get(parent.sourceItemId)?.depth) + 1 : 0;
-      const revision = (previous?.revision ?? 0) + 1;
-      if (request.stageEvidence) {
-        const { traversalId, outputs } = request.stageEvidence;
-        const recorded = stages.get(request.itemId) ?? [];
-        for (const output of outputs)
-          recorded.push({ ...output, traversalId, headRevision: delta.headRevision ?? null });
-        stages.set(request.itemId, recorded);
-      }
-      const route = previous?.route ?? [];
-      const enter = delta.enter ?? request.enteredStage;
-      if (enter) {
-        const traversalSeq = (route.at(-1)?.traversalSeq ?? 0) + 1;
-        const cut = route.findIndex((r) => r.stageId === enter.stageId);
-        if (cut !== -1) route.length = cut;
-        route.push({ ...enter, traversalSeq });
-      }
-      const edges = previous?.edges ?? [];
-      if (delta.edge) {
-        const edge = edges.find((e) => e.edgeId === delta.edge?.edgeId);
-        if (edge) {
-          edge.count++;
-          edge.revision = revision;
-          edge.cap = delta.edge.cap ?? null;
-        } else edges.push({ edgeId: delta.edge.edgeId, cap: delta.edge.cap ?? null, count: 1, revision });
-      }
-      items.set(request.itemId, {
-        status: request.toState,
-        workType: delta.workType ?? previous?.workType ?? null,
-        cohort: delta.cohort ?? previous?.cohort ?? { variant: "stable" },
-        manifestId: delta.manifestId ?? previous?.manifestId ?? null,
-        route,
-        depth,
-        revision,
-        factRef: eventId,
-        edges,
-        links,
-        endReason: request.reasonRef ?? previous?.endReason ?? null,
-        ciWaitUntil: request.ciWaitUntil ?? null,
-      });
-    }
-  }
-  const rebuilt = new Map<string, { item: Item; outputs: Output[] }>();
-  for (const [id, item] of items) {
-    item.links.sort((a, b) => compare(a.sourceItemId, b.sourceItemId) || compare(a.kind, b.kind));
-    item.edges.sort((a, b) => compare(a.edgeId, b.edgeId));
-    const latest = new Map<string, Output>();
-    for (const step of item.route)
-      for (const output of stages.get(id) ?? [])
-        if (output.traversalId === step.traversalId) latest.set(output.outputId, output);
-    rebuilt.set(id, { item, outputs: [...latest.values()].sort((a, b) => compare(a.outputId, b.outputId)) });
-  }
-  return rebuilt;
 }
 
 const causation = { variant: "root", correlationId: "corr" } as const;
@@ -287,18 +208,6 @@ test("delivery then closure stores one linked ticket outline and rebuilds the it
   });
   assert.deepEqual(outlineIds, [expectedOutlineId]);
 
-  // Another outcome under the same deterministic outline ID conflicts and rolls back.
-  await assert.rejects(
-    recordItemTransition(
-      ctx,
-      { ...base, effectSeq: 7, fromState: "closed", toState: "failed", reasonRef: "workflow_failed" },
-      { expectedRevision: 6 },
-      fact("contradict-1"),
-    ),
-    (err: unknown) => err instanceof StorageRefusal && err.code === "IDEMPOTENCY_CONFLICT",
-  );
-  assert.equal((await readItem(ctx, itemId))?.status, "closed");
-
   const rebuilt = (await rebuildFromLedger(ctx)).get(itemId);
   assert.deepEqual(rebuilt?.item, await readItem(ctx, itemId));
   assert.deepEqual(rebuilt?.outputs, await readStageOutputs(ctx, itemId));
@@ -351,37 +260,54 @@ test("failure, cancellation, lost workflow and rollback keep outlines atomic wit
         : [],
     );
 
-  // Rollback of a broken delivery leaves no outline behind, so the item's later failure commits cleanly.
-  await move("item-rollback", 1, {
-    fromState: "received",
-    toState: "running",
-    enteredStage: { stageId: "implement", traversalId: "impl-rb" },
-  });
+  // Reserve the outline ID with the initial transition so a valid delivery reaches a conflicting append.
+  const rollbackItem = item("item-rollback");
+  const stage = { stageId: "implement", traversalId: "impl-rb" };
+  const occupiedId = `outline-${digest(["item.outline", projectId, rollbackItem]).slice(7)}`;
+  await move(
+    rollbackItem,
+    1,
+    {
+      fromState: "received",
+      toState: "running",
+      enteredStage: stage,
+    },
+    occupiedId,
+  );
+  const before = await readAllLedger(ctx);
+  const running = await readItem(ctx, rollbackItem);
+  assert.equal(running?.status, "running");
   await assert.rejects(
-    move("item-rollback", 2, {
+    move(rollbackItem, 2, {
       fromState: "running",
       toState: "delivered",
       stageEvidence: {
         projectId,
-        itemId: item("item-rollback"),
-        stageId: "implement",
-        traversalId: "impl-rb",
-        assessmentRef: "missing",
-        outputs: [{ outputId: "bundle", outputRef: "absent-artifact" }],
+        itemId: rollbackItem,
+        ...stage,
+        assessmentRef: "assessed",
+        acceptedRevisionRef: "accepted",
+        outputs: [],
         checkpoints: [],
       },
     }),
-    (err: unknown) => err instanceof TransactionError && err.code === "rejected",
+    (err: unknown) => err instanceof StorageRefusal && err.code === "IDEMPOTENCY_CONFLICT",
   );
-  assert.equal((await readItem(ctx, "item-rollback"))?.status, "running");
-  assert.deepEqual(await outlinesFor("item-rollback"), []);
+  assert.deepEqual(await readItem(ctx, rollbackItem), running);
+  assert.deepEqual(await readAllLedger(ctx), before);
+  const rolledBack = await project.asOwner("select id from public.ledger_entries where project_id=$1 and id=$2", [
+    projectId,
+    `${rollbackItem}-2`,
+  ]);
+  assert.deepEqual(rolledBack, []);
 
-  await move("item-rollback", 3, { fromState: "running", toState: "failed", reasonRef: "no_change_summary" });
-  assert.deepEqual(await outlinesFor("item-rollback"), ["Failed. Stage: implement. Reason: no_change_summary."]);
-
-  // Failure before any stage omits Stage, and cancellation after stopping records the stage and cancel reason.
-  await move("item-early", 1, { fromState: "received", toState: "failed", reasonRef: "workflow_failed" });
-  assert.deepEqual(await outlinesFor("item-early"), ["Failed. Reason: workflow_failed."]);
+  // The detailed reason stays in the item and transition. Only fixed codes reach the outline.
+  await move("item-ci", 1, { fromState: "received", toState: "failed", reasonRef: "ci_failed:check-name:more" });
+  await move("item-early", 1, { fromState: "received", toState: "failed", reasonRef: "unlisted_reason" });
+  assert.deepEqual(await outlinesFor("item-ci"), ["Failed. Reason: ci_failed."]);
+  assert.deepEqual(await outlinesFor("item-early"), ["Failed. Reason: other."]);
+  assert.equal((await readItem(ctx, "item-ci"))?.endReason, "ci_failed:check-name:more");
+  assert.equal((await readItem(ctx, "item-early"))?.endReason, "unlisted_reason");
 
   await move("item-cancel", 1, {
     fromState: "received",
@@ -465,7 +391,7 @@ test("failure, cancellation, lost workflow and rollback keep outlines atomic wit
   assert.deepEqual(await outlinesFor("item-lost-ok"), ["Delivered. Stage: ship."]);
 
   const rebuilt = await rebuildFromLedger(ctx);
-  for (const id of ["item-rollback", "item-early", "item-cancel", "item-lost", "item-lost-ok"]) {
+  for (const id of ["item-rollback", "item-ci", "item-early", "item-cancel", "item-lost", "item-lost-ok"]) {
     assert.deepEqual(rebuilt.get(id)?.item, await readItem(ctx, id));
   }
 });
