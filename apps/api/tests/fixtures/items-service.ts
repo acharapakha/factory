@@ -10,10 +10,19 @@ import { principal } from "./client-sessions.ts";
 const file = new URL("../../../../packages/packs/pack-ticket/work-types/ticket-first.yaml", import.meta.url);
 const connectorInstanceId = "tracker:workspace-1";
 
-/** The login `token-<name>` belongs to the person `<name>-<project>`. */
+/** The phone and unverified logins share the owner's actor. Other names identify different people. */
 export function clientAuth(projectId: string) {
   return (credential: string): ClientAuth<ClientPrincipal> => ({
-    authenticate: async () => ({ ok: true, value: principal(`${credential.slice("token-".length)}-${projectId}`) }),
+    async authenticate() {
+      const owner = principal(`owner-${projectId}`);
+      if (credential === "token-phone" && owner.verifiedOwnerChannel)
+        return { ok: true, value: { ...owner, channel: "ios", clientId: "phone", sessionId: "mobile" } };
+      if (credential === "token-unverified") {
+        const { channel, ...identity } = owner;
+        return { ok: true, value: { ...identity, verifiedOwnerChannel: false } };
+      }
+      return { ok: true, value: principal(`${credential.slice("token-".length)}-${projectId}`) };
+    },
   });
 }
 
@@ -38,6 +47,7 @@ export function itemSource(projectId: string) {
     async listQueue() {
       const tickets = ["EX-1", "EX-2"].map((key, index) => ({
         key,
+        sourceId: `id-${key}`,
         title: "Title",
         url: `https://tracker.example/${key}`,
         priority: 0,

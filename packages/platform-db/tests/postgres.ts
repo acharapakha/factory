@@ -17,6 +17,7 @@ import {
   type ActorRef,
   type Citation,
   type ItemLink,
+  OWNER_CHANNELS,
   type SettingsSnapshotResult,
   type TransitionRecordRequest,
   validateItemId,
@@ -178,14 +179,24 @@ test("fresh install and reboot through the app and service logins", async (t) =>
   const gate = readiness("factory_app");
   t.after(() => gate.close());
   assert.equal(await gate.selfCheck(appConfig), false);
-  const run = () => spawnSync(process.execPath, ["apps/migrate/src/main.ts"], { encoding: "utf8" });
-  assert.equal(run().status, 0);
-  assert.equal(await gate.selfCheck(appConfig), true);
+  const run = (...args: string[]) =>
+    spawnSync(process.execPath, ["apps/migrate/src/main.ts", ...args], { encoding: "utf8" });
   const client = await login("factory_migrator");
   t.after(() => client.end());
+  const verification = run("verify");
+  assert.equal(verification.status, 1);
+  assert.equal(verification.stderr, "Database verification stopped.\n");
+  assert.deepEqual((await client.query("select to_regclass('public.schema_migrations') as history")).rows, [
+    { history: null },
+  ]);
+  assert.equal(run().status, 0);
+  assert.equal(await gate.selfCheck(appConfig), true);
   const history = async () => (await client.query("select xmin::text,* from public.schema_migrations")).rows;
   const before = await history();
   assert.equal(before.length, migrationPlan().checksums.length);
+  assert.equal(run("verify").status, 0);
+  assert.equal(await plan.verify(config), "stopped");
+  assert.deepEqual(await history(), before);
   assert.equal(run().status, 0);
   assert.deepEqual(await history(), before);
   // The owner goes back to an earlier version after an update, and has to read what to do.
@@ -204,8 +215,10 @@ test("fresh install and reboot through the app and service logins", async (t) =>
     ],
   );
   assert.deepEqual(await history(), newer);
+  assert.equal(run("verify").status, 1);
   await client.query("delete from public.schema_migrations where sequence=$1", [newer.length]);
   await client.query("update public.schema_migrations set checksum=sha256('wrong'::bytea)");
+  assert.equal(run("verify").status, 1);
   assert.equal(run().status, 1);
   assert.equal(await gate.selfCheck(appConfig), false);
   for (const row of before)
@@ -215,6 +228,16 @@ test("fresh install and reboot through the app and service logins", async (t) =>
     ]);
   assert.deepEqual(await Promise.all([plan.run(config), plan.run(config)]), ["ready", "ready"]);
   assert.equal(await migrationPlan([]).run(config), "RECOVERY_PLAN_REQUIRED");
+  assert.equal(
+    await plan.verify({
+      ...config,
+      password(role) {
+        assert.equal(role, "factory_migrator");
+        return config.password(role);
+      },
+    }),
+    "ready",
+  );
 });
 
 async function login(user: string) {
@@ -222,6 +245,18 @@ async function login(user: string) {
   await client.connect();
   return client;
 }
+
+// A new owner channel needs a database change before its commands can be recorded.
+test("command channels admit exactly the verified owner channels", async (t) => {
+  const owner = await login("factory_migrator");
+  t.after(() => owner.end());
+  const { rows } = await owner.query(
+    `select pg_get_expr(conbin, conrelid) as guard from pg_constraint
+     where conrelid='public.command_channels'::regclass and contype='c'`,
+  );
+  const channels = OWNER_CHANNELS.map((channel) => `'${channel}'::text`).join(", ");
+  assert.deepEqual(rows, [{ guard: `((channel)::text = ANY (ARRAY[${channels}]))` }]);
+});
 
 // The owner is subject to FORCE too. Only a scoped transaction can seed a tenant.
 test("raw service SQL enforces visibility, write checks and complete references", async (t) => {
@@ -1616,11 +1651,13 @@ test("service admission closes on reconnect and catalog or role drift", async (t
       assert.equal(gate.open, false);
       assert.equal(await check, false, change);
       assert.equal(await plan.run(config), "stopped", change);
+      assert.equal(await plan.verify(config), "stopped", change);
     } finally {
       await admin.query(restore);
     }
   }
   assert.equal(await gate.selfCheck(appConfig), true);
+  assert.equal(await plan.verify(config), "ready");
   await gate.close();
   assert.equal(gate.open, false);
 });
@@ -1661,6 +1698,9 @@ test("resumes a scoped copy and retains the expansion without clearance", async 
     if (project === p2) await owner.query("delete from public.protected_rows where id=3");
     await owner.query("commit");
   }
+  // The pending copy can now succeed. Verification must still leave it pending.
+  assert.equal(await copy.verify(config), "stopped");
+  assert.equal(await gate.selfCheck(appConfig), false);
   assert.equal(await copy.run(config), "ready");
   assert.equal(await gate.selfCheck(appConfig), true);
   await owner.query("begin");

@@ -243,6 +243,23 @@ func oneRefusedLoginEndsTheWholeRead(_ part: String) async throws {
   #expect(try await wrong.approval("appr-1").change == .differs)
 }
 
+@Test func aClosedRequestSaysHowItWasClosed() async throws {
+  func end(_ state: String, _ cause: String? = nil) async throws -> ApprovalEnd? {
+    var world = try World()
+    world.approval["state"] = state
+    world.approval["voidCause"] = cause
+    return try await world.serve().1.approval("appr-1").end
+  }
+  #expect(try await end("pending") == nil)
+  #expect(try await end("approved") == .approved)
+  #expect(try await end("consumed") == .used)
+  #expect(try await end("denied") == .denied)
+  #expect(try await end("expired") == .expired)
+  #expect(try await end("voided", "revoked") == .withdrawn)
+  #expect(try await end("voided", "item_cancelled") == .voided)
+  #expect(try await end("something_new") == .unknown)
+}
+
 @Test func onePartOfAnItemIsShownWithoutTheOther() async throws {
   let (_, source) = try await World().serve()
   let detail = try await source.detail(of: "item-1")

@@ -65,7 +65,7 @@ function change(t: TestContext, base: Files, changed: Files = {}, seen = false) 
     const proof = await f.probe(step);
     return ["variant" in proof && proof.variant];
   };
-  return { ...f, ...remote, baseRevision, headRevision, shown, send };
+  return { ...f, ...remote, folder, baseRevision, headRevision, shown, send };
 }
 
 // Why: a stand-in that knows more than GitHub hid that no first proposal could ever be made.
@@ -252,4 +252,17 @@ test("the card tells apart whose workflow starts a job and on which runner", () 
     "  The merge:",
     `    "${CI}" job "test", runner group "prod", "x64" (on push)`,
   ]);
+});
+
+// Why: the default branch can change independently of the approved target, even with no change of job names.
+test("changing only a listener's runner expression voids the approval before the push", async (t) => {
+  const path = ".github/workflows/deploy.yml";
+  const listener = (key: string) => `name: Deploy\n${workflow(`\${{ inputs.${key} }}`, "workflow_run")}`;
+  const f = change(t, { [CI]: workflow("linux"), [path]: listener("before") });
+  git(f.folder, "--git-dir=remote.git", "branch", "release");
+  f.store.source.baseBranch = "release";
+  await f.ready();
+  f.commitToBase(path, listener("after"));
+  assert.deepEqual(await f.send("push"), ["denied", "approval_outdated", "voided"]);
+  assert.deepEqual(f.writes, []);
 });

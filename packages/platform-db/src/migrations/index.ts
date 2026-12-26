@@ -4,6 +4,7 @@ import { assemblies } from "./assemblies.ts";
 import { capacity } from "./capacity.ts";
 import { channel } from "./channel.ts";
 import { citations } from "./citations.ts";
+import { commandChannels } from "./command-channels.ts";
 import { effects } from "./effects.ts";
 import { factTime } from "./fact-time.ts";
 import { intakes } from "./intakes.ts";
@@ -45,4 +46,5 @@ export const migrations: readonly Expansion[] = [
   lastRecorded,
   factTime,
   turnUsage,
+  commandChannels,
 ];

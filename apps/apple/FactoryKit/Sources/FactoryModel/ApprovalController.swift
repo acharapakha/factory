@@ -14,8 +14,8 @@ public final class ApprovalController {
     case notNow(Hold)
     /// The same request asks for something else now. The owner has to open it anew.
     case changed
-    /// Somebody or something else has closed it.
-    case closedElsewhere
+    /// It is closed, and nothing that was sent from here and is still shown says so.
+    case closedElsewhere(ApprovalEnd)
     /// A command about it was sent from here, and its end is not known. This says more than any request that is gone or
     /// looks closed, for that may be the command's own doing.
     case unsettled
@@ -37,7 +37,7 @@ public final class ApprovalController {
   public let command: CommandController
   /// How the factory wants the approval confirmed. Nil until `prepare`.
   public private(set) var question: ApprovalQuestion?
-  /// Why `prepare` got no question.
+  /// Why `prepare` got no question. It is not asked again by itself, so a screen shows its `textOnce`.
   public private(set) var questionProblem: SourceProblem?
 
   @ObservationIgnored let board: ScreenController<Board>
@@ -76,12 +76,12 @@ public final class ApprovalController {
     if command.isUnsettled { return .unsettled }
     if case .done = command { return .decided }
     guard let shown = card.value else {
-      if case .failed(let problem) = card { return problem == .gone ? .closedElsewhere : .failed(problem) }
+      if case .failed(let problem) = card { return problem == .gone ? .closedElsewhere(.unknown) : .failed(problem) }
       return .loading
     }
     let listed = board.value?.approvals.first { $0.id == id }
     if shown.digest != digest || (listed.map { $0.digest != digest } ?? false) { return .changed }
-    if !shown.isPending { return .closedElsewhere }
+    if let end = shown.end { return .closedElsewhere(end) }
     if !card.isFresh(at: now) || !board.isFresh(at: now) { return .notNow(.stale) }
     guard let listed, listed.isDecidable, shown.isDecidable else { return .notNow(.notDecidable) }
     return takes ? .open : .notNow(.notFromHere)
@@ -93,12 +93,23 @@ public final class ApprovalController {
     if canDecide, source.takes(.approve), case .shown = card.state.value?.change { true } else { false }
   }
 
-  /// Whether the approval of exactly this digest can still be taken back, also right after it was given here.
+  /// Whether the approval of exactly this digest can still be taken back, once the owner has
+  /// seen how the last command ended.
   public var canWithdraw: Bool {
-    guard command.problem == nil, card.state.isFresh(at: card.now()), let shown = card.state.value, shown.digest == digest else { return false }
-    return switch command.state {
-    case .ready, .done: shown.isWithdrawable && source.takes(.withdraw)
-    case .sending, .accepted, .answerUnknown, .unresolved, .refused: false
+    guard command.state == .ready, command.problem == nil, card.state.isFresh(at: card.now()),
+      let shown = card.state.value, shown.digest == digest
+    else { return false }
+    return shown.isWithdrawable && source.takes(.withdraw)
+  }
+
+  /// Whether exactly this is still offered. A confirmation shows its button by it and closes when it turns false.
+  /// `approve`, `reject` and `withdraw` ask it again right before they send.
+  public func offers(_ action: FactoryCommand.Action) -> Bool {
+    switch action {
+    case .approve(id, digest: digest, let code): canApprove && question.map { ($0 == .code) == (code != nil) } ?? false
+    case .reject(id, digest: digest, reason: _): canReject
+    case .withdraw(id, digest: digest): canWithdraw
+    default: false
     }
   }
 
@@ -107,27 +118,27 @@ public final class ApprovalController {
     guard canApprove else { return }
     questionProblem = nil
     do throws(SourceProblem) {
-      question = try await source.question(for: id, digest: digest)
+      let asked = try await source.question(for: id, digest: digest)
+      // The answer can come after the request has moved on.
+      question = canApprove ? asked : nil
     } catch {
       questionProblem = error
     }
   }
   /// The owner has confirmed exactly this digest. Without a question, or without the code it asks for, nothing is sent.
-  public func approve(code: String? = nil) async {
-    guard canApprove, let question, (question == .code) == (code != nil) else { return }
-    self.question = nil
-    await command.send(.approve(id, digest: digest, code: code))
+  /// Each of these three is false when it was no longer offered, and then nothing was sent.
+  @discardableResult
+  public func approve(code: String? = nil) async -> Bool { await send(.approve(id, digest: digest, code: code)) }
+  @discardableResult
+  public func reject(reason: String) async -> Bool { await send(.reject(id, digest: digest, reason: reason)) }
+  @discardableResult
+  public func withdraw() async -> Bool { await send(.withdraw(id, digest: digest)) }
+
+  private func send(_ action: FactoryCommand.Action) async -> Bool {
+    guard offers(action) else { return false }
+    question = nil
+    await command.send(action)
     await card.refresh()
-  }
-  public func reject(reason: String) async {
-    guard canReject else { return }
-    await command.send(.reject(id, digest: digest, reason: reason))
-    await card.refresh()
-  }
-  public func withdraw() async {
-    guard canWithdraw else { return }
-    command.dismiss()
-    await command.send(.withdraw(id, digest: digest))
-    await card.refresh()
+    return true
   }
 }

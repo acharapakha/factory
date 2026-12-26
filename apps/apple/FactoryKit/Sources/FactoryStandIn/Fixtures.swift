@@ -118,7 +118,7 @@ struct Fixtures {
       rule: "sign_in", reason: "It changes how somebody signs in.", subjects: ["src/account/second-factor.ts"],
       subjectCount: 1)
     return ApprovalCard(
-      id: id, digest: Self.digest(id, revision: revision), title: title, isPending: true, isDecidable: true,
+      id: id, digest: Self.digest(id, revision: revision), title: title, end: nil, isDecidable: true,
       critical: isCritical ? .critical([hit]) : .notCritical, would: would.joined(separator: "\n"), isUntrusted: true,
       steps: [
         .init(id: "push", action: ApprovalCard.Step.words("git_push"), target: "git work/\(number)",
