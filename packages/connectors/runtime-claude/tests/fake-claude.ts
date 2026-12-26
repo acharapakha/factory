@@ -283,7 +283,12 @@ async function play(): Promise<number> {
       await frames([{ ...start, ...control.init }, result]);
       return 0;
     case "result_override":
-      await frames([start, ...(control.frames ?? []), { ...result, ...control.result }]);
+      await frames([
+        start,
+        ...(control.frames ?? []),
+        { ...result, ...control.result },
+        ...(control.afterResult ?? []),
+      ]);
       return control.exit ?? 0;
     // Ends only when it is told to, and then with exit code 0.
     case "lingers":

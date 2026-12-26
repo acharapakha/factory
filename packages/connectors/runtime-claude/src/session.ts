@@ -77,6 +77,7 @@ function foldWindow(prior: QuotaWindow | undefined, frame: RateLimit & { readonl
     frame.reset.kind === "present" ? frame.reset.value : frame.reset.kind === "absent" ? prior?.resetsAt : undefined;
   const keptRemaining =
     prior?.remaining !== undefined &&
+    prior.resetsAt === resetsAt &&
     !((limitReached && prior.remaining > 0) || (!limitReached && prior.remaining === 0))
       ? prior.remaining
       : undefined;
@@ -98,17 +99,6 @@ function foldWindow(prior: QuotaWindow | undefined, frame: RateLimit & { readonl
 interface ActiveLimit {
   readonly kind: "rate" | "quota";
   readonly resetsAt?: string;
-}
-
-function foldUnnamedLimit(
-  prior: (ActiveLimit & { readonly limitReached: boolean }) | undefined,
-  frame: RateLimit,
-): ActiveLimit & { readonly limitReached: boolean } {
-  const limitReached = frame.status === "rejected";
-  const resetsAt =
-    frame.reset.kind === "present" ? frame.reset.value : frame.reset.kind === "absent" ? prior?.resetsAt : undefined;
-  const kind: "rate" | "quota" = frame.creditsRequired || (limitReached && prior?.kind === "quota") ? "quota" : "rate";
-  return { kind, limitReached, ...(resetsAt === undefined ? {} : { resetsAt }) };
 }
 
 function limitVerdict(rejected: readonly ActiveLimit[]): Event {
@@ -150,11 +140,11 @@ function checkInit(init: Init, plan: SessionPlan, program: Program): void {
 function verdict(result: Result, rejected: readonly ActiveLimit[]): Event {
   if (result.loggedOut) return failure("auth", "login_missing");
   if (result.status === 401 || result.status === 403) return failure("auth", "login_refused");
-  if (result.status === 429 || result.rateLimited) return limitVerdict(rejected);
+  if (result.status === 429 || (result.status === undefined && result.failed && result.rateLimited))
+    return limitVerdict(rejected);
   if (result.status !== undefined && result.status >= 500) return failure("transient", "provider_unavailable");
   // Seen when the conversation was full and could not be shortened. A new session starts with an empty one.
   if (result.terminalReason === "blocking_limit") return failure("transient", "conversation_too_long");
-  if ((result.failed || result.subtype !== "success") && rejected.length > 0) return limitVerdict(rejected);
   if (result.failed || result.subtype !== "success") return failure("transient", "turn_failed");
   if (result.stopReason !== "end_turn" || result.terminalReason !== "completed")
     return failure("fatal", "stop_reason_unsupported");
@@ -305,11 +295,24 @@ class Turn {
     const open = new Map<string, string>();
     const seen = new Set<string>();
     const windows = new Map<string, QuotaWindow>();
-    let unnamed: (ActiveLimit & { readonly limitReached: boolean }) | undefined;
+    const unnamed: RateLimit[] = [];
+    let quotaIgnored = false;
     let result: Result | undefined;
     for await (const line of readLines(running.output)) {
       for (const frame of readFrames(line, this.#plan.native.id)) {
         if (this.#state === "stopping") continue;
+        if (frame.kind === "quota_ignored" || frame.kind === "rate_limit") {
+          if (frame.kind === "quota_ignored" || frame.reset.kind === "invalid" || frame.remaining.kind === "invalid") {
+            if (!quotaIgnored) console.warn("claude_quota_ignored");
+            quotaIgnored = true;
+          }
+          if (frame.kind === "rate_limit") {
+            if (frame.window === undefined) {
+              if (frame.status === "rejected") unnamed.push(frame);
+            } else windows.set(frame.window, foldWindow(windows.get(frame.window), { ...frame, window: frame.window }));
+          }
+          continue;
+        }
         if (frame.kind === "init") {
           this.#plan.check?.onTools(frame.tools);
           checkInit(frame, this.#plan, program);
@@ -343,13 +346,6 @@ class Turn {
             yield { type: "tool.completed", tool, callId: frame.id, status };
             break;
           }
-          case "rate_limit":
-            if (frame.window !== undefined) {
-              windows.set(frame.window, foldWindow(windows.get(frame.window), { ...frame, window: frame.window }));
-            } else {
-              unnamed = foldUnnamedLimit(unnamed, frame);
-            }
-            break;
           case "result":
             result = frame;
             this.#step("result");
@@ -365,29 +361,35 @@ class Turn {
       }
     }
     if (result === undefined) return failure("transient", "output_ended_early");
-    if (this.#state !== "stopping" && windows.size > 0) {
+    const observedAt = new Date().toISOString();
+    const currentWindows = [...windows.values()].map(
+      ({ resetsAt, ...window }): QuotaWindow => (resetsAt && resetsAt > observedAt ? { ...window, resetsAt } : window),
+    );
+    if (this.#state !== "stopping" && currentWindows.length > 0) {
       yield {
         type: "rate_limit_observed",
         observation: {
           variant: "observed",
           provider: "claude",
           providerAccountRef: this.#plan.account ?? "host-login",
-          observedAt: new Date().toISOString(),
+          observedAt,
           origin: "stream",
-          windows: [...windows.values()],
+          windows: currentWindows,
           measurementQuality: "reported",
           evidenceRef: `claude-${randomUUID()}`,
         },
       };
     }
-    const rejected: ActiveLimit[] = [
-      ...[...windows.values()]
-        .filter((window) => window.limitReached)
-        .map((window): ActiveLimit => ({ kind: "quota", ...(window.resetsAt && { resetsAt: window.resetsAt }) })),
-      ...(unnamed?.limitReached
-        ? [{ kind: unnamed.kind, ...(unnamed.resetsAt && { resetsAt: unnamed.resetsAt }) }]
-        : []),
-    ];
+    const rejected: ActiveLimit[] = currentWindows
+      .filter((window) => window.limitReached)
+      .map(({ resetsAt }) => ({ kind: "quota", ...(resetsAt && { resetsAt }) }));
+    for (const { reset, creditsRequired } of unnamed) {
+      const resetsAt = reset.kind === "present" ? reset.value : undefined;
+      rejected.push({
+        kind: creditsRequired ? "quota" : "rate",
+        ...(resetsAt && resetsAt > observedAt && { resetsAt }),
+      });
+    }
     const end = verdict(result, rejected);
     return end.type === "turn.completed" && open.size > 0 ? failure("adapter_incompatible", "call_left_open") : end;
   }

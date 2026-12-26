@@ -40,6 +40,7 @@ export interface Control {
   result?: object;
   frame?: object;
   frames?: readonly object[];
+  afterResult?: readonly object[];
   exit?: number;
 }
 

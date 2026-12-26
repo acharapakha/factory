@@ -103,16 +103,18 @@ test("waits without a slot and checks the ask again on mailbox wake", async () =
   assert.equal(f.commits.length, 2);
 });
 
-// Why: an exhausted binding still needs a way to publish a fresh reading.
-test("polls and records quota while suspended before provisioning", async () => {
+// Why: a binding can become available independently while the run waits for capacity.
+test("polls and reads quota while suspended before provisioning", async () => {
   const f = fixture();
-  let observed = false;
+  let polled = false;
+  const poll = f.fakes["session.pollQuota.v1"];
+  assert.ok(poll);
   f.fakes["scheduling.chooseProfile.v1"] = async () =>
-    observed ? { ...selected, skipped: [] } : { ...exhausted, skipped: [] };
-  f.fakes["usage.observe.v1"] = async () => {
+    polled ? { ...selected, skipped: [] } : { ...exhausted, skipped: [] };
+  f.fakes["session.pollQuota.v1"] = async (input) => {
     assert.equal(f.releases.length, 0);
-    observed = true;
-    return { variant: "accepted", revision: 1 };
+    polled = true;
+    return poll(input);
   };
   await lab.run(f);
   assert.deepEqual(states(f).slice(0, 3), ["suspended", "requested", "provisioning"]);
@@ -445,6 +447,7 @@ for (const journal of [false, true])
     };
     limitTurn(f);
     if (journal) {
+      f.fakes["session.pollQuota.v1"] = async () => assert.fail("a journal with a reset must not poll");
       loseTurn(f, false);
       const read = f.fakes["session.readJournal.v1"];
       assert.ok(read);
@@ -452,7 +455,12 @@ for (const journal of [false, true])
         const found = await read(i);
         assert.ok(found.variant === "found");
         const { logicalTurn, fence } = found;
-        return { ...found, phase: "limit_hit", result: { variant: "limit_hit", kind: "rate", logicalTurn, fence } };
+        const resetsAt = new Date((await lab.env.currentTimeMs()) + 90_000).toISOString();
+        return {
+          ...found,
+          phase: "limit_hit",
+          result: { variant: "limit_hit", kind: "rate", logicalTurn, fence, resetsAt },
+        };
       };
     }
     assert.equal((await lab.run(f)).result.variant, "completed");
@@ -1029,7 +1037,12 @@ test("backs off after polling a stale reset", async () => {
   const quota = f.fakes["usage.quotaState.v1"];
   assert.ok(quota);
   let polls = 0;
-  f.fakes["usage.observe.v1"] = async () => ({ variant: "accepted", revision: ++polls });
+  const poll = f.fakes["session.pollQuota.v1"];
+  assert.ok(poll);
+  f.fakes["session.pollQuota.v1"] = async (input) => {
+    polls++;
+    return poll(input);
+  };
   f.fakes["scheduling.chooseProfile.v1"] = async () =>
     polls > 1 ? { ...selected, skipped: [] } : { ...exhausted, skipped: [], resetsAt: at };
   f.fakes["usage.quotaState.v1"] = async (i) => ({ ...(await quota(i)), freshness: polls === 1 ? "stale" : "fresh" });
@@ -1902,6 +1915,64 @@ test("ends when no reading can end a plan limit", async () => {
   await assert.rejects(lab.run(f), endedWith("quota_unreadable", /plan limit/));
   assert.equal(polls, 1);
 });
+
+for (const repeat of [false, true])
+  test(`retries a reported reset without polling${repeat ? " up to the retry limit" : ""}`, async () => {
+    const f = fixture();
+    let reset = 0;
+    f.fakes["session.runTurn.v1"] = async (i) => {
+      const now = await lab.env.currentTimeMs();
+      assert.ok(now >= reset, "a retry started before reset");
+      f.executions.push(i);
+      if (!repeat && f.executions.length === 2) return completion(i);
+      reset = now + 90_000;
+      return {
+        variant: "limit_hit",
+        kind: "quota",
+        logicalTurn: i.logicalTurn,
+        fence: i.fence,
+        resetsAt: new Date(reset).toISOString(),
+        quotaObservation: {
+          variant: "observed",
+          provider: f.start.provider,
+          providerAccountRef: "account",
+          origin: "stream",
+          observedAt: new Date(now).toISOString(),
+          measurementQuality: "reported",
+          evidenceRef: "limit",
+          windows: [
+            { kind: "seven_day", unit: "unknown", limitReached: true, resetsAt: new Date(reset).toISOString() },
+          ],
+        },
+      };
+    };
+    let polls = 0,
+      writes = 0;
+    f.fakes["session.pollQuota.v1"] = async ({ provider, providerAccountRef }) => {
+      polls++;
+      return { variant: "unavailable", provider, providerAccountRef, observedAt: at };
+    };
+    f.fakes["usage.observe.v1"] = async () => ({ variant: "accepted", revision: ++writes });
+    const quota = f.fakes["usage.quotaState.v1"];
+    assert.ok(quota);
+    f.fakes["usage.quotaState.v1"] = async (i) => ({
+      ...(await quota(i)),
+      freshness: "unknown",
+      availability: "unknown",
+    });
+    if (repeat) {
+      await assert.rejects(lab.run(f), endedWith("quota_retries_exhausted", /plan limit/));
+      assert.equal(f.executions.length, 4);
+    } else {
+      assert.equal((await lab.run(f)).result.variant, "completed");
+      assert.deepEqual(
+        f.executions.map((i) => i.logicalTurn.logicalTurnSeq),
+        [1, 2],
+      );
+    }
+    assert.equal(polls, 0);
+    assert.equal(writes, 0);
+  });
 
 // Why: the owner has to see which run to look at when another one waits for its slot.
 test("names the run that holds the slot while it waits", async () => {

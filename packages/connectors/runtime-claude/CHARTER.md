@@ -62,6 +62,7 @@ The time before a start, with the wait for the token, is one minute. A turn may 
 - A fixed answer shape: `output_schema_unsupported`.
 - A stop reason other than a finished answer: `stop_reason_unsupported`.
 - A frame this connector doesn't know: `unknown_frame_<type>_<subtype>`, or `unknown_frame` when the line has no usable name. Only letters, digits and `_` are taken over, never anything else of the line. A new program version may need a new adapter version. The check refuses such a frame with the same code, but it makes no long call: lines that come only then are met by `pnpm run live-claude`, which should run for every new version.
+- Per-account quota storage is deferred until provider selection uses those readings.
 - Polling quota outside a turn: `pollQuota` is absent, because the program reports quota only on a turn's stream. A reset time or utilization that the program omits, writes in an invalid form or contradicts with the window's status stays unknown.
 - A child process that leaves the process group on purpose. It is noticed only when it keeps the output open (`process_left_behind`), and it isn't ended. The program's own tools, which could start one, are off.
 
