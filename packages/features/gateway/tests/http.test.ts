@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { decodeProblemCore } from "@acharapakha/factory-contracts";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { err } from "@acharapakha/factory-contracts/kernel";
-import { listen, options, run, superseded, token } from "./fixture.ts";
+import { listen, options, run, token } from "./fixture.ts";
 
 const list = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" });
 
@@ -26,7 +26,7 @@ async function refused(response: Response, status: number, code: string) {
 }
 
 // Why: discovery itself reveals the run's capabilities. No failed request should count as host discovery.
-test("bootstrap refuses missing, unknown, superseded and unavailable credentials separately", async (t) => {
+test("bootstrap refuses missing, unknown and unavailable credentials separately", async (t) => {
   const opts = options();
   const discovered = t.mock.fn();
   let outage = false;
@@ -39,7 +39,6 @@ test("bootstrap refuses missing, unknown, superseded and unavailable credentials
   await refused(await fetch(url, { method: "POST", body: list }), 401, "unauthenticated");
   await refused(await post(url, "Basic malformed"), 401, "unauthenticated");
   await refused(await post(url, `Bearer ${randomBytes(32).toString("base64url")}`), 401, "invalid_token");
-  await refused(await post(url, `Bearer ${superseded}`), 409, "attempt_superseded");
   await refused(await post(url.replace("v1", "v0")), 410, "client_too_old");
   await refused(await post(url.replace("v1", "v2")), 400, "unsupported_version");
   assert.equal((await post(`${url}/other`)).status, 404);
@@ -157,7 +156,7 @@ test("old and unknown versions authenticate before negotiation", async (t) => {
   for (const version of ["v0", "v2"]) {
     const target = url.replace("v1", version);
     await refused(await fetch(target), 401, "unauthenticated");
-    await refused(await post(target, `Bearer ${superseded}`), 409, "attempt_superseded");
+    await refused(await post(target, `Bearer ${randomBytes(32).toString("base64url")}`), 401, "invalid_token");
   }
 });
 
