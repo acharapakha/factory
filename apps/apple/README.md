@@ -16,7 +16,7 @@ Both apps link the one product `FactoryKit`. A new target is added to its list i
 1. Take a controller: `ScreenController.board(source)`, `.queue(source)`, `.detail(of: id, source)`, or `ApprovalController(approval, board: board, source)` and `CommandController(source)`. Keep it in `@State`, and let the board go on running while a request is open: a decision needs both.
 2. Start it with `.task { await controller.run() }`. It asks again by itself and stops when the view is gone.
 3. Show each case of `state`. An old answer stays visible with `staleNote`, and `item.status(in: state)` then promises and offers nothing. Whether a decision is offered is only `canApprove` and `canReject`. Everything is sorted and worded already, so a view does no work.
-4. A command is sent once. While its end is unknown the controller asks for it; `ask()` asks at once, and `giveUp()` lets the owner decide anew where `state.canGiveUp` says so. It is false when the device could not forget the command. `CommandController(source, about: .item(id))` also takes up what was sent before the page was opened. Offer only what `offers(kind)`, `canWithdraw` or `board.canStart(ticket)` allows.
+4. A command is sent once. While its end is unknown the controller asks for it; `ask()` asks at once, and `giveUp()` lets the owner decide anew where `state.canGiveUp` says so. It is false when the device could not forget the command. `CommandController(source, about: .item(id))` also takes up what was sent before the page was opened. A confirmation shows its button only while `offers(action, board, queue)`, or `offers(action)` for a request, is true, and sends with `send(action, board, queue)`, or `approve`, `reject` and `withdraw`: they look once more and are false when it was no longer offered. `startHold(of: key, board, queue)` says why a ticket can't be started. After a command the next one is offered when the owner has seen its end, `dismiss()`.
 5. Look at it in every scenario.
 
 Text from outside (`title`, a review, a line of a change) is shown as plain text: `Text(verbatim:)`.
@@ -26,11 +26,11 @@ Text from outside (`title`, a review, a line of a change) is shown as plain text
 Open `Factory.xcodeproj` and run `FactoryMac` or `FactoryPhone`. The scheme's launch argument `-scenario <name>` chooses a scenario from `Scenario.swift`. Without the argument the app asks for the address of a real factory and for a login. Make one for each device on the machine of the factory, with its `FACTORY_LOGIN_ROOT` set:
 
 ```bash
-node apps/api/src/main.ts login create mac
-node apps/api/src/main.ts login create phone
+node apps/api/src/main.ts login create mac --channel macos
+node apps/api/src/main.ts login create phone --channel ios
 ```
 
-Each prints its login once. The same command renews it after 30 days, and `login revoke phone` ends it. A Mac app without a signing team can't keep the login, so it asks at each start.
+Each prints its login once. The same command renews it after 30 days, and `login revoke phone` ends it. A login from before channels existed stays `api` until a new one is made, under another name: a renewal can't change it. A Mac app without a signing team can't keep the login, so it asks at each start.
 
 The factory doesn't say whose login it is. So a command that was noted with an earlier login is taken over only when the factory gives the present login a receipt with the same digest of all that was sent. Without that the app says how many there are, and not what they are about, and refuses to send the same thing again. When no receipt can come any more, the owner can say that they have checked, and only the note of that one command goes. A sign-out removes only the notes of the login that leaves.
 

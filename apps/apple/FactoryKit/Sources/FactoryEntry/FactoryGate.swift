@@ -178,6 +178,7 @@ private struct SignInForm: View {
         login = ""
         Task { await session.signIn(address: address, login: given) }
       }
+      .keyboardShortcut(.defaultAction)
       .disabled(address.isEmpty || login.isEmpty)
       .listRowBackground(theme.surface)
     }

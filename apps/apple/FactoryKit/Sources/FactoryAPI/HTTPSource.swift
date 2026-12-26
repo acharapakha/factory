@@ -156,7 +156,7 @@ public actor HTTPSource: FactorySource {
     async let read = result { () throws(SourceProblem) in try await self.change(of: view, by: deadline) }
     let (critical, change) = (try await marked.get(), try await read.get())
     return ApprovalCard(
-      id: id, digest: Digest(view.scope.scopeDigest), title: written(view.title), isPending: view.state == .known(.pending),
+      id: id, digest: Digest(view.scope.scopeDigest), title: written(view.title), end: view.end,
       isDecidable: view.isDecidable, critical: critical, would: view.consequences.approve,
       isUntrusted: view.labels.untrusted || view.bundle.labels.untrusted,
       steps: view.scope.steps.map { step in
@@ -262,4 +262,19 @@ public actor HTTPSource: FactorySource {
   }
   /// What the evidence of a request names when no rule found anything.
   private static let emptyMark = digest(Data(#"{"hits":[]}"#.utf8))
+}
+
+extension Wire.ApprovalView {
+  fileprivate var end: ApprovalEnd? {
+    switch state {
+    case .known(.pending): nil
+    case .known(.approved): .approved
+    case .known(.consumed): .used
+    case .known(.denied): .denied
+    case .known(.expired): .expired
+    // Only taking an approval back gives this cause.
+    case .known(.voided): voidCause == .known(.revoked) ? .withdrawn : .voided
+    case .other: .unknown
+    }
+  }
 }

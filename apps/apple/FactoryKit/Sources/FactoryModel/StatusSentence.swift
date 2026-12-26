@@ -141,10 +141,12 @@ extension ItemStatus {
   }
 }
 
-/// What a stored reason means for the owner. The code itself is always shown with it.
+/// What a stored reason means for the owner. The code itself is always shown with it. The terminal
+/// shows only the code for one that it doesn't know. Here it stands in a sentence.
 public func reasonText(_ code: String) -> String {
   let start = code.split(separator: ":", omittingEmptySubsequences: false).first.map(String.init) ?? code
   let text =
     Words.reasons[code] ?? Words.reasons[start] ?? Words.reasonFamilies.first { code.hasPrefix($0.start) }?.text
-  return text.map { "\($0) (\(code))" } ?? code
+  return text.map { "\($0) (\(code))" } ?? unknownReason(code)
 }
+func unknownReason(_ code: String) -> String { "The reason given is not one that this app knows: \(written(code))." }

@@ -200,6 +200,15 @@ enum Words {
     ("plan_rejected_", "The plan for the work was not usable."),
     ("route_to_", "The plan leads to something that is not supported yet."),
   ]
+  static let trackerFailures: [String: String] = [
+    "timeout": "It took too long.",
+    "unavailable": "It could not be reached.",
+    "rate_limited": "The limit of the plan or of the tracker is reached for now.",
+    "unauthenticated": "The login to it no longer works. Sign in to it again.",
+    "forbidden": "The login may not read these tickets.",
+    "malformed_payload": "Its answer contradicted itself or had an unknown form, so nothing of it was used.",
+    "unsupported": "The factory can't list the tickets of this tracker.",
+  ]
   static let attention: [String: (word: String, mark: String)] = [
     "stuck": (word: "Stuck", mark: "\u{25b2}"),
     "needs_you": (word: "Needs you", mark: "\u{25c6}"),
@@ -217,7 +226,7 @@ enum Words {
     ("^Pull request (title|text): \"", nil),
     ("^Commits: [0-9]+, published with these messages:$", "^ {2}[0-9a-f]{12} \"|^ {4}declared as \"([^\"\\\\]|\\\\.)*\"( \\[cut: [^\\]]*\\])?: \""),
     ("^Files changed: [0-9]+$", "^ {2}[A-Za-z0-9_]+ \""),
-    ("^Workflow jobs that each step can start, as the workflow files say\\. Jobs that another workflow starts are not looked for:$", "^ {2}The (push|pull request|merge):( none\\.)?$|^ {4}\""),
+    ("^Jobs each step can start directly and workflows that may start after them:$", "^ {2}The (push|pull request|merge):( none\\.)?$|^ {4}\"|^ {4}Workflow \".*\" in \".*\" may start after another workflow runs\\.$"),
     ("^Do these steps, each at most once:$", nil),
     ("^1\\. Push commit |^2\\. (Open a|Update) pull request |^3\\. Merge it into ", nil),
     ("^Checks before the merge: ", nil),

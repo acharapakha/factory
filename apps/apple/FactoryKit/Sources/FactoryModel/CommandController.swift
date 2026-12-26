@@ -21,7 +21,41 @@ public final class CommandController {
   public var isAvailable: Bool { source.takesCommands }
   public func offers(_ kind: FactoryCommand.Kind) -> Bool { source.takes(kind) }
 
-  /// Does nothing while another command is not settled.
+  /// Why this ticket can't be started now, or nil.
+  public func startHold(
+    of ticket: TicketKey, _ board: ScreenController<Board>, _ queue: ScreenController<TicketQueue>
+  ) -> StartHold? {
+    .now(ticket, board.state, queue.state, at: board.now())
+  }
+  /// Whether exactly this is still offered: by the newest answers, at this moment. A confirmation shows its button by it
+  /// and closes when it turns false. For a request `ApprovalController.offers` says it.
+  public func offers(
+    _ action: FactoryCommand.Action, _ board: ScreenController<Board>, _ queue: ScreenController<TicketQueue>
+  ) -> Bool {
+    guard state == .ready, problem == nil, offers(action.kind), subject == nil || subject == action.subject else {
+      return false
+    }
+    func item(_ id: ItemID, _ offer: ItemAction) -> Bool {
+      board.state.isFresh(at: board.now()) && board.state.value?.item(id)?.status.offers.contains(offer) == true
+    }
+    return switch action {
+    case .start(let ticket): startHold(of: ticket, board, queue) == nil
+    case .resume(let id): item(id, .resume)
+    case .cancel(let id, _): item(id, .cancel)
+    case .approve, .reject, .withdraw: false
+    }
+  }
+  /// Sends what the owner has confirmed. False when it was no longer offered, and then nothing was sent.
+  @discardableResult
+  public func send(
+    _ action: FactoryCommand.Action, _ board: ScreenController<Board>, _ queue: ScreenController<TicketQueue>
+  ) async -> Bool {
+    guard offers(action, board, queue) else { return false }
+    await send(action)
+    return true
+  }
+
+  /// Sends without a look at the board. Does nothing while another command is not settled.
   public func send(_ action: FactoryCommand.Action) async {
     let command = FactoryCommand(action)
     guard state.apply(.send(command)) else { return }

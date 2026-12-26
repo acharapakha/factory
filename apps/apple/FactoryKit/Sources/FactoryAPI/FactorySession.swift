@@ -278,6 +278,9 @@ extension FactorySession.SignInProblem {
     switch self {
     case .address: "This is no address of a factory. It begins with https://, or with http://127.0.0.1 on this device."
     case .login: "This is no login. Copy the whole line that the terminal printed."
+    // Without a login nothing is tried again by itself.
+    case .source(.offline): "The factory can't be reached from here. Look at the address, then sign in again."
+    case .source(.noAnswer): "The factory gave no usable answer. Look at the address, then sign in again."
     case .source(let problem): problem.text
     }
   }

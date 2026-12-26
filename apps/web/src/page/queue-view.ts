@@ -139,7 +139,7 @@ export function openWork(board: Board, now: number): string | undefined {
   return `${says.join(" ")} The next ticket can be started when ${says.length === 1 ? "it has" : "they have"} ended.`;
 }
 
-const REASONS: Readonly<Record<string, string>> = {
+export const FAILURES: Readonly<Record<string, string>> = {
   timeout: "It took too long.",
   unavailable: "It could not be reached.",
   rate_limited: "The limit of the plan or of the tracker is reached for now.",
@@ -149,4 +149,4 @@ const REASONS: Readonly<Record<string, string>> = {
   unsupported: "The factory can't list the tickets of this tracker.",
 };
 /** What a failure means. An unknown code is shown as it is. */
-export const failureText = (reason: string) => REASONS[reason] ?? `Reason: ${reason}.`;
+export const failureText = (reason: string) => FAILURES[reason] ?? `Reason: ${reason}.`;

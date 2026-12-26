@@ -137,8 +137,8 @@
       let phone = try await opened(try await device("synthetic-phone", at: factory))
       await mac.prepare()
       await phone.prepare()
-      async let first: Void = mac.approve()
-      async let second: Void = phone.approve()
+      async let first = mac.approve()
+      async let second = phone.approve()
       _ = await (first, second)
       let ends = [mac.command.state, phone.command.state]
       #expect(ends.count { if case .done = $0 { true } else { false } } == 1)

@@ -9,6 +9,8 @@ public enum Scenario: String, CaseIterable, Identifiable, Sendable {
   case empty
   /// Work goes on or has ended, and nobody is needed.
   case nobodyNeeded
+  /// All work has ended, so the next ticket can be started. In the others an open item holds that up.
+  case nothingOpen
   /// 300 items and 500 tickets.
   case many
   /// Each answer takes four seconds.
