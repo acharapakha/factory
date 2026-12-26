@@ -15,14 +15,16 @@ Runs the Codex program that is installed and logged in on this machine, one proc
 
 ## Boundary
 
-- **Owns** the start arguments and environment, the private folder of a turn, the process and its children, the reading of the program's output, and the check.
+- **Owns** the start arguments and environment, the private folder of a turn, the process and its children, the reading of the program's output, the check, and the reading of what is left of the plan.
 - **Does not own** the tools behind the two servers, the run token, retries, a session's place in a run, or the program's login. It never reads a login: the program uses its own.
 - **May import** its own port, the contracts and Node built-ins.
 
 ## Interface
 
-- `codexRuntime(options)` gives the checking part of `WorkerRuntime` for one model, one effort and one list of tools. The host gives the program's path, a private folder for checks.
+- `codexRuntime(options)` implements `WorkerRuntime` for one model, one effort and one list of tools. The host gives the program's path, a private folder for checks and `runToken(fence)`, which is asked for the run's token when a turn starts. A session can name fewer `tools` than were checked, and is then offered only those.
 - `probe(request)` checks the installed program. The request must name what `pins()` returns: versions, the digest of the program file and its helpers, the digest of the start settings and the tools. The check makes one short turn with a real model. Checks run one after another. A new request takes the earlier pass away at once, and only the newest result counts.
+- `start(spec)` gives a handle for one turn. `resume` and `sessionRef` always refuse with `resume_unsupported`, and `capabilities().resume` is false. A session is started without a record of it, so there is nothing to continue.
+- `pollQuota(account)` tells what is left of the plan. It asks the program's own local server, which sends nothing to a model, and reads only the windows of the answer. `account` is only copied into the observation.
 - `spec.runDir` must not exist yet, in a folder of this user that others can't write to. It is removed when the turn ends.
 - The tool servers are `factory` (`spec.gatewayUrl`) and `sandbox` (`spec.workspaceToolsUrl`). Both addresses must be `127.0.0.1` or `[::1]`, because they get the run token. Both must answer at the start, or the turn ends with `tool_server_unavailable`.
 - One tool call may take two hours. The model's script stops waiting after 30 seconds and the model has to go on waiting, which its instructions tell it. A turn that ends while a call is open fails with `call_left_open`: nobody knows what that call did.
@@ -68,7 +70,8 @@ The time before a start, with the wait for the token, is one minute. A turn may 
 - A resume: `resume_unsupported`.
 - Another account kind, such as an API key: `account_kind_unsupported`.
 - A fixed answer shape: `output_schema_unsupported`.
-- The reset time of a limit that ends a turn. The program tells it only in words without a time zone, so it is null.
+- The reset time of a limit that ends a turn. The program tells it only in words without a time zone, so it is null. `pollQuota` has it as a number.
+- Limits of single models. Only the two windows of the plan are read. An answer with a value that can't be right is `unavailable` as a whole.
 - A line this connector doesn't know: `unknown_frame_<type>_<item type>`, or `unknown_frame` when it has no usable name. Run `pnpm run live-codex` for every new version of the program.
 - A swap of the program file by another process of the same user, in the moment between the last comparison of its digest and the start.
 - A process that leaves the process group on purpose. The script runner does, but ends by itself with the program.

@@ -163,6 +163,7 @@ export function install(): Installed {
       profile: PROFILE,
       tools: TOOLS,
       checkFolder: join(root, "checks"),
+      runToken: async () => TOKEN,
       ...options,
     });
   const runtime = open();

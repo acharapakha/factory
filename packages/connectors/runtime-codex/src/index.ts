@@ -20,7 +20,9 @@ import {
 } from "@acharapakha/factory-ports/worker-runtime";
 import { outcomeOf, runCheck, sameNames } from "./check.ts";
 import { checkUser, confirmProgram, type Program, programReader } from "./program.ts";
-import { ADAPTER_VERSION, fixSettings } from "./settings.ts";
+import { readQuota } from "./quota.ts";
+import { openSession } from "./session.ts";
+import { ADAPTER_VERSION, checkUrls, fixSettings, type ServerUrls } from "./settings.ts";
 
 export interface CodexValues extends RuntimeValues {
   readonly project: ProjectId;
@@ -45,6 +47,11 @@ export interface CodexRuntimeOptions {
   readonly tools: readonly string[];
   /** A folder of this user, closed to others, where the check works. */
   readonly checkFolder: string;
+  /**
+   * The token of the run this fence names. It is asked for at the start of a turn and goes only into the program's
+   * environment. The signal says that the turn no longer needs it.
+   */
+  readonly runToken: (fence: Fence, signal: AbortSignal) => Promise<string>;
   /** Longest the whole check may take. Default: 3 minutes. */
   readonly checkTimeoutMs?: number;
   /** Longest one short question to the program may take. Default: 20 seconds. */
@@ -57,10 +64,12 @@ export type CodexPins = Pick<
   "provider" | "adapterVersion" | "cliVersion" | "cliDigest" | "configDigest" | "expectedTools"
 >;
 
-export interface CodexRuntime
-  extends Pick<WorkerRuntime<CodexValues>, "provider" | "capabilities" | "health" | "probe"> {
+export interface CodexRuntime extends WorkerRuntime<CodexValues> {
   /** Reads the installed program afresh. */
   pins(): Promise<CodexPins>;
+  /** Always refuses: no session is continued. */
+  sessionRef(nativeSessionId: string): never;
+  pollQuota(account: Id): Promise<QuotaObservation>;
 }
 
 interface Pass {
@@ -71,7 +80,7 @@ interface Pass {
 export function codexRuntime(options: CodexRuntimeOptions): CodexRuntime {
   const settings = fixSettings(options.profile, options.tools);
   const { profile, tools } = settings;
-  const { checkFolder, checkTimeoutMs = 180_000, askTimeoutMs = 20_000 } = options;
+  const { checkFolder, runToken, checkTimeoutMs = 180_000, askTimeoutMs = 20_000 } = options;
   const readProgram = programReader(options.program, settings, askTimeoutMs);
   const user = (program: Program) => checkUser(program, askTimeoutMs);
   /** What the newest check proved. In memory: a restarted worker checks again. */
@@ -88,6 +97,12 @@ export function codexRuntime(options: CodexRuntimeOptions): CodexRuntime {
 
   const passFor = (program: Program): Pass | undefined =>
     pass?.program.digest === program.digest && pass.program.configDigest === program.configDigest ? pass : undefined;
+
+  const checkedProgram = async (): Promise<Pass> => {
+    const found = passFor(await readProgram());
+    if (found === undefined) throw new RuntimeFault("fatal", "check_missing");
+    return found;
+  };
 
   const pinsOf = ({ version, digest, configDigest }: Program): CodexPins => ({
     provider: "codex",
@@ -139,10 +154,15 @@ export function codexRuntime(options: CodexRuntimeOptions): CodexRuntime {
     }
   };
 
+  const refuseResume = (): never => {
+    throw new RuntimeFault("fatal", "resume_unsupported");
+  };
+
   return {
     provider: "codex",
     capabilities: () => ({ runsOn: "host", resume: false }),
     pins: async () => pinsOf(await readProgram()),
+    sessionRef: refuseResume,
     health: async () => {
       try {
         return passFor(await readProgram())
@@ -160,5 +180,40 @@ export function codexRuntime(options: CodexRuntimeOptions): CodexRuntime {
       lastCheck = next.catch(() => {});
       return next;
     },
+    start: async (given) => {
+      // The caller keeps its object, so the turn works on a copy.
+      const spec = structuredClone(given);
+      if (spec.profile.model !== profile.model || spec.profile.effort !== profile.effort)
+        throw new RuntimeFault("fatal", "profile_not_checked");
+      if (spec.prompt.trim() === "") throw new RuntimeFault("fatal", "prompt_missing");
+      // Fewer tools than were checked are less power, so the pass still covers the session.
+      const own = spec.tools ?? tools;
+      if (own.length === 0 || !own.every((tool) => tools.includes(tool)))
+        throw new RuntimeFault("fatal", "tools_not_checked");
+      const urls: ServerUrls = { factory: spec.gatewayUrl, sandbox: spec.workspaceToolsUrl };
+      checkUrls(urls);
+      const checked = await checkedProgram();
+      const still = (found: Pass | undefined) => {
+        if (found !== checked) throw new RuntimeFault("fatal", "check_missing");
+      };
+      return openSession<CodexValues>({
+        profile,
+        tools: own,
+        refusedNames: checked.refusedNames,
+        runDir: spec.runDir,
+        program: async () => {
+          still(await checkedProgram());
+          return checked.program;
+        },
+        user,
+        stillChecked: () => still(pass),
+        rules: spec.prompt,
+        urls,
+        token: (signal) => runToken(spec.fence, signal),
+        onHostTool: withdraw,
+      });
+    },
+    resume: async () => refuseResume(),
+    pollQuota: async (account) => readQuota(await readProgram(), account, askTimeoutMs),
   };
 }

@@ -60,6 +60,8 @@ export interface ConformanceRuntime<V extends RuntimeValues> {
   readonly runtime: WorkerRuntime<V>;
   /** A valid spec for `start` and `resume`. */
   readonly spec: SessionSpec<V>;
+  /** False: this runtime continues no session, and says so for every reference. */
+  readonly resumes?: false;
   /** A valid reference to the session `resume` continues; `wrong_session` names another one. */
   readonly ref: V["sessionRef"];
   /** A valid input for one turn. */
@@ -287,8 +289,13 @@ export function workerRuntimeCases<V extends RuntimeValues>(open: OpenRuntime<V>
     define(
       "resuming with another native session ID fails the turn",
       "a resume must continue exactly the session it was given, never a neighbour",
-      async ({ runtime, spec, input, ref, play }) => {
+      async ({ runtime, spec, input, ref, play, resumes, launches }) => {
         play("wrong_session");
+        if (resumes === false) {
+          await assert.rejects(runtime.resume(ref, spec), RuntimeFault);
+          assert.equal(launches(), 0);
+          return;
+        }
         assertFailed(await settle((await runtime.resume(ref, spec)).turn(input)));
       },
     ),
@@ -336,9 +343,9 @@ export function workerRuntimeCases<V extends RuntimeValues>(open: OpenRuntime<V>
     define(
       "start and resume launch nothing",
       "no model input may happen before the first turn",
-      async ({ runtime, spec, ref, launches }) => {
+      async ({ runtime, spec, ref, launches, resumes }) => {
         await (await runtime.start(spec)).close();
-        await (await runtime.resume(ref, spec)).close();
+        if (resumes !== false) await (await runtime.resume(ref, spec)).close();
         assert.equal(launches(), 0);
       },
     ),
