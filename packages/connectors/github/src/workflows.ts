@@ -1,8 +1,10 @@
+import { digest } from "@acharapakha/factory-contracts/digest";
 import type {
   CodeHostEffectClass,
   CodeHostUnknownFactReason,
   TriggeredWorkflowJob,
   WorkflowFileSnapshot,
+  WorkflowListeners,
 } from "@acharapakha/factory-ports/code-host";
 import { parseDocument } from "yaml";
 import { record } from "./http.ts";
@@ -23,8 +25,6 @@ export type WorkflowAnalysisOutcome =
   | { readonly status: "unknown"; readonly reason: CodeHostUnknownFactReason };
 
 const WORKFLOW_FILE = /^\.github\/workflows\/[^/]+\.ya?ml$/i;
-/** Longest list of jobs in characters. The files come from the change, and the list is stored with each step. */
-const MAX_JOBS_TEXT = 16_000;
 const SAFE_GLOB_PATTERN = /^[A-Za-z0-9._/*-]+$/;
 const ALLOWED_EVENT_FILTER_KEYS = new Set(["branches", "branches-ignore"]);
 
@@ -159,8 +159,8 @@ function matchingTriggerEvents(onField: unknown, targets: readonly EventTarget[]
 type Runner = Pick<TriggeredWorkflowJob, "runsOn" | "runnerGroup">;
 interface JobList {
   readonly jobs: TriggeredWorkflowJob[];
-  /** Of all texts together. */
-  length: number;
+  started: boolean;
+  unreadable?: true;
 }
 
 function extractRunner(value: unknown): Runner | "dynamic_runs_on" | "workflow_parse_error" {
@@ -209,6 +209,33 @@ function parseWorkflowYaml(content: string): Record<string, unknown> | null {
   }
 }
 
+function declares(on: unknown, event: string): boolean {
+  if (record(on)) return Object.hasOwn(on, event);
+  return Array.isArray(on) ? on.includes(event) : on === event;
+}
+
+/** Every workflow_run trigger is a possibility. Only the direct jobs are evaluated. */
+export function workflowListeners(snapshot: readonly WorkflowFileSnapshot[] | undefined): WorkflowListeners {
+  const files = [];
+  const definitions = [];
+  let incomplete = !snapshot;
+  for (const { path, content } of snapshot ?? []) {
+    if (!WORKFLOW_FILE.test(path)) continue;
+    const root = path.includes("\\") ? null : parseWorkflowYaml(content);
+    if (!root) {
+      incomplete = true;
+      // The host may still run it, so a change of it counts.
+      definitions.push([path, content]);
+      continue;
+    }
+    const { on, name } = root;
+    if (!declares(on, "workflow_run")) continue;
+    files.push({ path, name: typeof name === "string" && name.trim() ? name.trim() : path });
+    definitions.push([path, content]);
+  }
+  return { files, digest: digest(definitions), incomplete };
+}
+
 function analyzeWorkflowSet(
   source: "pushed" | "base",
   files: readonly WorkflowFileSnapshot[],
@@ -219,15 +246,18 @@ function analyzeWorkflowSet(
   for (const file of files) {
     if (!WORKFLOW_FILE.test(file.path)) continue;
     // What GitHub makes of such a name is not known here.
-    if (file.path.includes("\\")) return "workflow_parse_error";
-    const root = parseWorkflowYaml(file.content);
-    if (root === null) return "workflow_parse_error";
-
-    const matching = matchingTriggerEvents(root.on, targets);
-    if (matching === "unknown") return "workflow_parse_error";
+    const root = file.path.includes("\\") ? null : parseWorkflowYaml(file.content);
+    const matching = matchingTriggerEvents(root?.on, targets);
+    if (!root || matching === "unknown") {
+      // An undecidable direct filter can still allow a run. Keep looking for starts in the other files too.
+      out.unreadable = true;
+      out.started ||= targets.some(({ event }) => starts(event) && (!root || declares(root.on, event)));
+      continue;
+    }
     const events = matching.filter(starts);
     if (events.length === 0) continue;
 
+    out.started = true;
     if (!record(root.jobs)) return "workflow_parse_error";
     const workflowName = typeof root.name === "string" && root.name.trim().length > 0 ? root.name.trim() : undefined;
 
@@ -245,9 +275,6 @@ function analyzeWorkflowSet(
           event,
           ...runner,
         };
-        const texts = [job.workflowPath, workflowName ?? "", jobId, event, runner.runnerGroup ?? "", ...runner.runsOn];
-        out.length += texts.reduce((sum, text) => sum + text.length, 0);
-        if (out.length > MAX_JOBS_TEXT) return "too_many_jobs";
         out.jobs.push(job);
       }
     }
@@ -256,9 +283,13 @@ function analyzeWorkflowSet(
 }
 
 /** Evaluates workflow triggers across pushed and base workflow snapshots, failing closed on any undecidable pattern or error. */
-export function analyzeWorkflowTriggers(input: WorkflowAnalysisInput): WorkflowAnalysisOutcome {
+export function analyzeWorkflowTriggers(input: WorkflowAnalysisInput): {
+  fact: WorkflowAnalysisOutcome;
+  started: boolean;
+} {
   const { effectClass, branch, baseBranch, defaultBranch, prBases } = input;
-  const found: JobList = { jobs: [], length: 0 };
+  const found: JobList = { jobs: [], started: false };
+  const result = (fact: WorkflowAnalysisOutcome) => ({ fact, started: found.started });
   // Without `types`, which is unknown, a pull request event is one of opening it or of new commits.
   const edits = effectClass === "merge" || effectClass === "update_pr";
   const starts = (event: string) => !edits || event === "push";
@@ -270,7 +301,7 @@ export function analyzeWorkflowTriggers(input: WorkflowAnalysisInput): WorkflowA
   if (effectClass === "git_push" && input.creating) targets.push({ event: "create", refBranch: branch });
   for (const refBranch of prBases) targets.push({ event: "pull_request", refBranch });
   const pushedErr = analyzeWorkflowSet("pushed", input.pushedFiles, targets, starts, found);
-  if (pushedErr !== null) return { status: "unknown", reason: pushedErr };
+  if (pushedErr !== null) return result({ status: "unknown", reason: pushedErr });
 
   for (const [source, files] of input.baseFiles) {
     const events = source === baseBranch ? [...push] : [];
@@ -279,7 +310,8 @@ export function analyzeWorkflowTriggers(input: WorkflowAnalysisInput): WorkflowA
       for (const refBranch of prBases) events.push({ event: "pull_request_target", refBranch });
     }
     const err = analyzeWorkflowSet("base", files, events, starts, found);
-    if (err !== null) return { status: "unknown", reason: err };
+    if (err !== null) return result({ status: "unknown", reason: err });
   }
-  return { status: "known", triggeredJobs: found.jobs };
+  if (found.unreadable) return result({ status: "unknown", reason: "workflow_parse_error" });
+  return result({ status: "known", triggeredJobs: found.jobs });
 }

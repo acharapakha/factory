@@ -34,13 +34,6 @@ export interface QueueView {
   /** The others of the list: somebody works on them, or this factory does. */
   readonly inProgress: number;
 }
-export interface Known {
-  /** The tickets that the factory works on, as far as the board has read them. */
-  readonly active: ReadonlySet<string>;
-  /** Whether the answer says how it is now. An old one only says what was ready. */
-  readonly current: boolean;
-}
-
 /** Trackers by the name that the factory gives. A link leads to a tracker's own address or is not made. */
 const TRACKERS: Readonly<Record<string, { readonly name: string; readonly origin: string }>> = {
   linear: { name: "Linear", origin: "https://linear.app" },
@@ -54,10 +47,10 @@ function linkOf(source: string, url: string): string | undefined {
 function blockerOf(
   { key, state }: Ticket["dependsOn"][number],
   known: ReadonlyMap<string, Ticket>,
-  { active, current }: Known,
+  current: boolean,
 ): Blocker {
   const ticket = known.get(key);
-  const working = active.has(key) || ticket?.state === "started";
+  const working = ticket?.state === "started";
   const about = { key, ...(ticket && { title: ticket.title }), shown: ticket !== undefined && !working };
   if (state === "cancelled")
     return { ...about, state: "look", says: "Cancelled, so it was never done. Somebody should look." };
@@ -84,13 +77,15 @@ function allBefore(start: string, known: ReadonlyMap<string, Ticket>): ReadonlyS
 }
 
 /** Keeps the order that the factory gave. */
-export function queueOf({ tickets }: List, source: string, now: Known): QueueView {
+export function queueOf({ tickets }: List, source: string, current: boolean): QueueView {
   const known = new Map(tickets.map((ticket) => [ticket.key, ticket]));
   const before = new Map(tickets.map(({ key }) => [key, allBefore(key, known)]));
   const cards = tickets
-    .filter(({ key, state }) => state === "unstarted" && !now.active.has(key))
+    .filter(({ state }) => state === "unstarted")
     .map(({ key, title, priority, createdAt, url, ready, dependsOn }): QueueCard => {
-      const blockers = dependsOn.filter(({ state }) => state !== "closed").map((each) => blockerOf(each, known, now));
+      const blockers = dependsOn
+        .filter(({ state }) => state !== "closed")
+        .map((each) => blockerOf(each, known, current));
       const link = linkOf(source, url);
       const circle = before.get(key)?.has(key)
         ? tickets
@@ -104,7 +99,7 @@ export function queueOf({ tickets }: List, source: string, now: Known): QueueVie
         priority,
         createdAt,
         ...(link !== undefined && { url: link }),
-        state: ready ? (now.current ? "ready" : "was_ready") : look ? "look" : "waiting",
+        state: ready ? (current ? "ready" : "was_ready") : look ? "look" : "waiting",
         blockers,
         circle,
         done: dependsOn.length - blockers.length,
@@ -114,8 +109,8 @@ export function queueOf({ tickets }: List, source: string, now: Known): QueueVie
       };
     });
   return {
-    ready: cards.filter(({ blockers }) => blockers.length === 0),
-    waiting: cards.filter(({ blockers }) => blockers.length > 0),
+    ready: cards.filter(({ state }) => state === "ready" || state === "was_ready"),
+    waiting: cards.filter(({ state }) => state === "waiting" || state === "look"),
     inProgress: tickets.length - cards.length,
   };
 }
