@@ -188,6 +188,8 @@ export interface PushedCommitTree {
 }
 
 export interface CodeHostLiveFactsTarget {
+  /** An observation of refs and checks alone needs no workflow reads. */
+  readonly skipWorkflows?: true;
   readonly repo: CodeHostRepo;
   readonly effectClass: CodeHostEffectClass;
   readonly branch: string;
@@ -208,6 +210,7 @@ export type CodeHostUnknownFactReason =
   | "reusable_workflow_unresolved"
   | "workflow_parse_error"
   | "too_many_jobs"
+  | "not_requested"
   | "truncated_audience"
   | "truncated_integrations"
   | "truncated_tree"
@@ -319,16 +322,22 @@ export interface TriggeredWorkflowJob {
   readonly runsOn: readonly string[];
   /** A group is no label: a runner has to be in it and have all labels. */
   readonly runnerGroup?: string;
-  /** Why the runner of this job can't be told. `runsOn` is then empty. */
-  readonly unresolved?: CodeHostUnknownFactReason;
 }
 
-export type TriggersExecutorFact =
+export interface WorkflowListeners {
+  readonly files: readonly { readonly path: string; readonly name: string }[];
+  /** Covers the contents too, including jobs whose runners are chosen at run time. */
+  readonly digest: Sha256Digest;
+  readonly incomplete: boolean;
+}
+
+export type TriggersExecutorFact = (
   | {
       readonly status: "known";
       readonly triggeredJobs: readonly TriggeredWorkflowJob[];
     }
-  | CodeHostUnknownFact;
+  | CodeHostUnknownFact
+) & { readonly listeners?: WorkflowListeners };
 
 export type RefStateFact =
   | { readonly status: "known"; readonly state: "present"; readonly sha: GitObjectId }

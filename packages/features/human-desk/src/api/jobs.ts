@@ -6,7 +6,7 @@ const isText = (value: unknown) => typeof value === "string";
 const UNREAD = "they could not be read";
 const UNKNOWN: Readonly<Record<string, string>> = {
   pushed_workflows_unverified: "the workflow files of the change can't be read",
-  base_workflows_unverified: "the workflow files of the target branch can't be read",
+  base_workflows_unverified: "the workflow files of a branch needed for this step can't be read",
   truncated_tree: "the repository has too many files to list",
   dynamic_runs_on: "a job names its runner only when it runs",
   reusable_workflow_unresolved: "a job uses a workflow from another file",
@@ -16,8 +16,7 @@ const UNKNOWN: Readonly<Record<string, string>> = {
 };
 
 /** Each job with all its events, or why the jobs are unknown. */
-function jobsOf(step: unknown, quoted: (text: string) => string): string[] | string {
-  const fact = isNode(step) && isNode(step.live) ? step.live.triggers_executor : undefined;
+function jobsOf(fact: unknown, quoted: (text: string) => string): string[] | string {
   if (!isNode(fact)) return UNREAD;
   if (fact.status !== "known") return UNKNOWN[String(fact.reason)] ?? UNREAD;
   if (!Array.isArray(fact.triggeredJobs)) return UNREAD;
@@ -25,14 +24,11 @@ function jobsOf(step: unknown, quoted: (text: string) => string): string[] | str
   const found = new Map<string, { readonly name: string; readonly own: boolean; readonly events: Set<string> }>();
   for (const job of jobs) {
     if (!isNode(job)) return UNREAD;
-    const { source, workflowPath, jobId, event, runsOn, runnerGroup: group, unresolved } = job;
+    const { source, workflowPath, jobId, event, runsOn, runnerGroup: group } = job;
     if (!isText(workflowPath) || !isText(jobId) || !isText(event) || !Array.isArray(runsOn) || !runsOn.every(isText))
       return UNREAD;
     if (group !== undefined && !isText(group)) return UNREAD;
-    const runner =
-      unresolved === undefined
-        ? [...(group === undefined ? [] : [`group ${quoted(group)}`]), ...runsOn.map(quoted)].join(", ")
-        : `unknown, because ${UNKNOWN[String(unresolved)] ?? UNREAD}`;
+    const runner = [...(group === undefined ? [] : [`group ${quoted(group)}`]), ...runsOn.map(quoted)].join(", ");
     const name = `${quoted(workflowPath)} job ${quoted(jobId)}, runner ${runner}`;
     const own = source === "pushed";
     // The change's version of a file comes first. A job that the repository's version starts in the same way is the same.
@@ -48,34 +44,44 @@ function jobsOf(step: unknown, quoted: (text: string) => string): string[] | str
   );
 }
 
-const STEPS = ["push", "pull request", "merge"];
-const together = (steps: readonly string[]) => {
-  const named = steps.map((step) => `the ${step}`);
-  const last = named.pop() ?? "";
-  const text = named.length > 0 ? `${named.join(", ")} and ${last}` : last;
-  return `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
-};
+const MAX_JOB_TEXT = 12_000;
 
-/**
- * One line for each job that the push, the pull request and the merge can start, or why that is unknown. A job that
- * several steps start in the same way is listed once, under all of them, so that a long list stays readable.
- */
-export function jobLines(steps: readonly unknown[], quoted: (text: string) => string): string[] {
-  const found = STEPS.map((step, index) => ({ step, jobs: jobsOf(steps[index], quoted) }));
-  const startedBy = new Map<string, string[]>();
-  for (const { step, jobs } of found)
-    if (typeof jobs !== "string") for (const job of jobs) startedBy.set(job, [...(startedBy.get(job) ?? []), step]);
-  // By the first of its steps, so that the card stays in their order.
-  const groups = new Map<string, { readonly first: string; readonly lines: string[] }>();
-  for (const [job, by] of startedBy) {
-    const head = `  ${together(by)}:`;
-    const group = groups.get(head) ?? { first: by[0] ?? "", lines: [] };
-    groups.set(head, group);
-    group.lines.push(`    ${job}`);
-  }
-  return found.flatMap(({ step, jobs }) => {
-    if (typeof jobs === "string") return [`  The ${step}: unknown, because ${jobs}.`];
-    if (jobs.length === 0) return [`  The ${step}: none.`];
-    return [...groups].flatMap(([head, { first, lines }]) => (first === step ? [head, ...lines] : []));
+/** Share the space left on the card between the steps. Only the display is shortened. */
+export function jobLines(steps: readonly unknown[], quoted: (text: string) => string, room = MAX_JOB_TEXT): string[] {
+  const perStep = Math.floor(Math.min(MAX_JOB_TEXT, room) / 3);
+  return ["push", "pull request", "merge"].flatMap((step, index) => {
+    const entry = steps[index];
+    const fact = isNode(entry) && isNode(entry.live) ? entry.live.triggers_executor : undefined;
+    const jobs = jobsOf(fact, quoted);
+    const listeners = isNode(fact) ? fact.listeners : undefined;
+    const rows = typeof jobs === "string" ? [] : jobs.map((job) => `    ${job}`);
+    const warnings = [];
+    if (isNode(listeners)) {
+      const files: readonly unknown[] = Array.isArray(listeners.files) ? listeners.files : [];
+      for (const file of files) {
+        if (isNode(file) && isText(file.path) && isText(file.name))
+          rows.push(`    Workflow ${quoted(file.name)} in ${quoted(file.path)} may start after another workflow runs.`);
+      }
+      if (listeners.incomplete)
+        warnings.push("    Whether more workflows may start is unknown because some workflow files could not be read.");
+    }
+    const heading =
+      typeof jobs === "string"
+        ? `  The ${step}: unknown, because ${jobs}.`
+        : rows.length
+          ? `  The ${step}:`
+          : `  The ${step}: none.`;
+    const omitted = (count: number) => `    ${count} more jobs or workflows omitted.`;
+    const lines = [heading];
+    let left = perStep - [heading, ...warnings, omitted(rows.length), ""].join("\n").length;
+    for (const [at, row] of rows.entries()) {
+      left -= row.length + 1;
+      if (left < 0) {
+        lines.push(omitted(rows.length - at));
+        break;
+      }
+      lines.push(row);
+    }
+    return [...lines, ...warnings];
   });
 }
