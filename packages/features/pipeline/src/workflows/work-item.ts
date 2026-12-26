@@ -20,8 +20,8 @@ import {
   hasEnded,
   intakeEvaluation,
   migrationTarget,
+  noteAnswer,
   planProblem,
-  resolveApproval,
   sameCommand,
 } from "./decisions.ts";
 import { continueAsNew, receiveSignal, receiveUpdate } from "./generated/calls.ts";
@@ -49,6 +49,7 @@ function validWorkType(definition: WorkDefinition): ValidWorkType {
 const added = () =>
   ({
     shipPhase: null,
+    joins: 0,
     ciWaitUntil: null,
     unfinishable: null,
     releasedCheckIns: [],
@@ -112,7 +113,7 @@ export async function WorkItemWorkflow(input: WorkItemInput): Promise<WorkItemRe
   });
   setHandler(receiveSignal("pipeline.approvalResolved.v1"), (raw) => {
     const resolved = raw as PipelineApprovalResolved;
-    if (resolved.projectId === state.projectId) state.approval = resolveApproval(state.approval, resolved);
+    if (resolved.projectId === state.projectId) noteAnswer(state, resolved);
   });
   setHandler(receiveSignal("pipeline.runtimeRevoked.v1"), (raw) => {
     run.post("first", () => run.revoke(raw as ReleaseRevoked));

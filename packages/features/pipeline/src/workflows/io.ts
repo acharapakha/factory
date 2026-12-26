@@ -19,6 +19,8 @@ export const APPROVAL_WITHDRAWN = "approval_withdrawn";
 export const ACCESS_WITHDRAWN = "access_withdrawn";
 export const POLICY_CHANGED = "policy_changed";
 export const APPROVAL_OUTDATED = "approval_outdated";
+/** The item's release was withdrawn, and there is no other for it. */
+export const RUNTIME_REVOKED = "runtime_revoked";
 /** Answers that another attempt cannot change. */
 const FINAL = [
   "invalid_request",
@@ -30,7 +32,7 @@ const FINAL = [
   "unroutable",
   NOTHING_TO_SHIP,
   HOST_UNREADABLE,
-  "runtime_revoked",
+  RUNTIME_REVOKED,
   "MIGRATION_REQUIRED",
   "AUTH_ISOLATION_UNSUPPORTED",
   "EMPTY_ACTIVE_BINDING",
@@ -44,6 +46,8 @@ const CONTROL: ActivityOptions = {
  * heartbeat tells of a killed worker within a minute.
  */
 const ADMISSION: ActivityOptions = { ...CONTROL, startToCloseTimeout: "30m", heartbeatTimeout: "1m" };
+/** The same work and then a merge. A code host that stays away for two hours ends it. */
+const JOIN: ActivityOptions = { ...ADMISSION, scheduleToCloseTimeout: "2h" };
 /**
  * What a step needs once it may be sent: a few tries, then the item goes on without an answer. A try repeats the same
  * request, so a dispatch keeps its attempt ID and the broker gives the answer it recorded instead of sending again.
@@ -57,6 +61,9 @@ const DISPATCH: ActivityOptions = { ...STEP, retry: { ...CONTROL.retry, maximumA
 /** A merge that is done must be recorded, so an outage is waited out, though not for ever. */
 const ACCEPTANCE: ActivityOptions = { ...CONTROL, scheduleToCloseTimeout: "1 day" };
 
+/** What the owner said must be known, so an outage is waited out as long as the relay keeps a signal. */
+const ANSWER: ActivityOptions = { ...CONTROL, scheduleToCloseTimeout: "1 day" };
+
 /** The call's answer, or null when it failed for good and the caller has a safe way on without it. */
 export async function orNull<T>(call: Promise<T>): Promise<T | null> {
   try {
@@ -67,15 +74,22 @@ export async function orNull<T>(call: Promise<T>): Promise<T | null> {
   }
 }
 
+/** The declared failure that ended a call for good, `unanswered`, or null for an error that is no call's. */
+export function failureOf(error: unknown): string | null {
+  if (!(error instanceof ActivityFailure)) return null;
+  const { cause } = error;
+  const type = cause instanceof ApplicationFailure ? cause.type : null;
+  return type && FINAL.includes(type) ? type : "unanswered";
+}
+
 /** The call's answer, or what ended it for good: a declared failure, or `unanswered`. */
 export async function orFailure<T>(call: Promise<T>): Promise<{ readonly answer: T } | { readonly failure: string }> {
   try {
     return { answer: await call };
   } catch (error) {
-    if (!(error instanceof ActivityFailure)) throw error;
-    const { cause } = error;
-    const type = cause instanceof ApplicationFailure ? cause.type : null;
-    return { failure: type && FINAL.includes(type) ? type : "unanswered" };
+    const failure = failureOf(error);
+    if (failure === null) throw error;
+    return { failure };
   }
 }
 
@@ -109,6 +123,7 @@ export function declaredCalls(workflowId: string, count: () => number) {
     requestHumanStep: counted(((i) =>
       callActivity("humanDesk.requestStep.v1", CONTROL, i)) as Activity<"humanDesk.requestStep.v1">),
     planShip: counted(((i) => callActivity("gate.planShip.v1", CONTROL, i)) as Activity<"gate.planShip.v1">),
+    joinBase: counted(((i) => callActivity("gate.joinBase.v1", JOIN, i)) as Activity<"gate.joinBase.v1">),
     proposeEffect: counted(((i) => callActivity("effect.propose.v1", CONTROL, i)) as Activity<"effect.propose.v1">),
     dispatchStep: counted(((i) => callActivity("effect.dispatch.v1", DISPATCH, i)) as Activity<"effect.dispatch.v1">),
     probeStep: counted(((i) => callActivity("effect.probe.v1", STEP, i)) as Activity<"effect.probe.v1">),
@@ -116,6 +131,8 @@ export function declaredCalls(workflowId: string, count: () => number) {
     assessStage: counted(((i) =>
       callActivity("pipeline.assessStage.v1", CONTROL, i)) as Activity<"pipeline.assessStage.v1">),
     assessGate: counted(((i) => callActivity("gate.assess.v1", CONTROL, i)) as Activity<"gate.assess.v1">),
+    readAnswer: counted(((i) =>
+      callActivity("approval.readAnswer.v1", ANSWER, i)) as Activity<"approval.readAnswer.v1">),
     requestApproval: counted(((i) =>
       callActivity("approval.request.v1", CONTROL, i)) as Activity<"approval.request.v1">),
     recordAccepted: counted(((i) =>

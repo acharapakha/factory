@@ -18,7 +18,12 @@ export async function localSource(host: SessionHostOptions, { workspace, review 
   }
   const { path, hosts } = await host.repository(workspace.repository);
   requireHost(isAbsolute(path) && !path.startsWith("//"), "local_repository_required");
-  return { repository: { path, baseRevision: workspace.baseRevision }, hosts };
+  const { start, baseRevision } = workspace;
+  // The repository never had the earlier commit. The mirror of the turn that made it has it with all before it.
+  const repository = start
+    ? { path: mirrorPath(host.root, start.journalId), baseRevision: start.headRevision }
+    : { path, baseRevision };
+  return { repository, hosts };
 }
 
 export async function stageSkills(host: SessionHostOptions, root: string, skills: LaunchContent["skills"]) {
