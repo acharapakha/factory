@@ -1,6 +1,10 @@
+import Foundation
 import SwiftUI
 import Testing
 import FactoryTheme
+#if os(macOS)
+import AppKit
+#endif
 
 @Suite("Theme, typography, and part behavior")
 struct ThemeBehaviorTests {
@@ -84,4 +88,64 @@ struct ThemeBehaviorTests {
         let empty = FactoryDiffLine.parse(rawLine: "")
         #expect(empty.kind == .context && empty.content == "")
     }
+
+    #if os(macOS)
+    @Test("FactoryThemeRoot preserves child @State when text size override and theme change")
+    @MainActor
+    func themeRootPreservesChildState() throws {
+        let probe = StateProbe()
+        let appearance = FactoryAppearance()
+        let hostingView = NSHostingView(
+            rootView: FactoryThemeRoot(appearance: appearance) {
+                StatefulChild(probe: probe)
+            }
+        )
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 120),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = hostingView
+        defer { window.close() }
+
+        func flush() {
+            hostingView.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            hostingView.layoutSubtreeIfNeeded()
+        }
+
+        flush()
+        let initialID = try #require(probe.lastID)
+
+        appearance.dynamicTypeSizeOverride = .accessibility5
+        flush()
+        #expect(probe.lastID == initialID, "Child @State reset when enabling text size override")
+
+        appearance.toggleTheme()
+        flush()
+        #expect(probe.lastID == initialID, "Child @State reset when toggling theme")
+
+        appearance.dynamicTypeSizeOverride = nil
+        flush()
+        #expect(probe.lastID == initialID, "Child @State reset when clearing text size override")
+    }
+    #endif
 }
+
+#if os(macOS)
+@MainActor
+private final class StateProbe {
+    var lastID: UUID?
+}
+
+private struct StatefulChild: View {
+    @State private var instanceID = UUID()
+    let probe: StateProbe
+
+    var body: some View {
+        probe.lastID = instanceID
+        return Text(instanceID.uuidString)
+    }
+}
+#endif

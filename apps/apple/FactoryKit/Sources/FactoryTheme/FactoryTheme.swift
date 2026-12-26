@@ -327,27 +327,22 @@ public final class FactoryAppearance {
 }
 
 public struct FactoryThemeRoot<Content: View>: View {
+    @Environment(\.dynamicTypeSize) private var inheritedDynamicTypeSize
     public let appearance: FactoryAppearance
-    private let content: () -> Content
+    private let content: Content
 
     public init(
         appearance: FactoryAppearance,
-        @ViewBuilder content: @escaping () -> Content
+        @ViewBuilder content: () -> Content
     ) {
         self.appearance = appearance
-        self.content = content
+        self.content = content()
     }
 
     public var body: some View {
-        let theme = appearance.theme
-        Group {
-            if let overrideSize = appearance.dynamicTypeSizeOverride {
-                content().environment(\.dynamicTypeSize, overrideSize)
-            } else {
-                content()
-            }
-        }
-        .factoryTheme(theme)
+        content
+            .environment(\.dynamicTypeSize, appearance.dynamicTypeSizeOverride ?? inheritedDynamicTypeSize)
+            .factoryTheme(appearance.theme)
     }
 }
 
