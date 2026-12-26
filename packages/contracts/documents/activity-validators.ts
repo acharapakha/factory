@@ -10,6 +10,10 @@ export interface ActivityValidator {
 }
 
 export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidator>> = {
+  "approval.readAnswer.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:human-desk:ApprovalAnswerRequest:1"], v),
+    validateOutput: (v) => contractResultErrors(["urn:factory:human-desk:ApprovalAnswer:1"], v),
+  },
   "approval.request.v1": {
     validateInput: (v) => contractErrors(["urn:factory:human-desk:PolicyApprovalRequest:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:human-desk:ApprovalRef:1"], v),
@@ -46,6 +50,10 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
   "gate.assess.v1": {
     validateInput: (v) => contractErrors(["urn:factory:ship:GateAssessmentInput:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:ship:GateVerdict:1"], v),
+  },
+  "gate.joinBase.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:ship:BaseJoinRequest:1"], v),
+    validateOutput: (v) => contractResultErrors(["urn:factory:ship:BaseJoin:1"], v),
   },
   "gate.planShip.v1": {
     validateInput: (v) => contractErrors(["urn:factory:pipeline:StageRequest:1"], v),

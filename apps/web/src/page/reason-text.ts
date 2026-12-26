@@ -7,7 +7,7 @@ const NOT_AS_CHECKED =
   "again: it checks the program and says how to go on. Then start the ticket again.";
 
 /** What a stored reason means for the owner. The code itself is always shown with it. */
-const REASONS = new Map<string, string>([
+export const REASONS = new Map<string, string>([
   // Why an item ended.
   ["ci_wait_exhausted", "The time for the checks and the merge was over. Nothing was merged."],
   ["ci_never_started", "No check ever appeared for this commit. Nothing was merged. Does the repository run CI?"],
@@ -42,15 +42,36 @@ const REASONS = new Map<string, string>([
     "The target branch has moved since the work began, so the change no longer fits it. Nothing was merged. Start the ticket again.",
   ],
   [
+    "base_clash",
+    "The target branch has moved, and it changed the same places as this work. The names after the colon are the files, with a sign like / as _. The factory's output names all of them in full. Nothing was pushed. Start the ticket again.",
+  ],
+  [
+    "base_rewritten",
+    "The target branch no longer holds the commit this work began with, so somebody rewrote it. Nothing was pushed. Start the ticket again.",
+  ],
+  [
+    "join_failed",
+    "The target branch has moved, and the factory could not join this work with it. Nothing was pushed. Start the ticket again.",
+  ],
+  [
+    "join_refused",
+    "The target branch has moved. This work joined with it did not pass the check that every change needs before a push. Nothing was pushed. Start the ticket again.",
+  ],
+  [
     "head_moved",
     "The target branch has moved since the work began, or somebody changed the pushed code. Nothing was merged. Start the ticket again.",
   ],
   ["nothing_to_ship", "The work left no commit to ship."],
   ["no_change_summary", "The agent ended without a stored change."],
   ["rejected", "You rejected the change. Nothing was merged."],
+  ["sent_back", "You sent the change back more often than this ticket allows. Nothing was merged."],
   ["approval_expired", "The approval expired before it was answered."],
   ["approval_lost_midway", "The approval was withdrawn after shipping had begun."],
   ["approval_mismatch", "The stored approval was not the one that was asked for."],
+  [
+    "answer_unreadable",
+    "The factory could not read your stored answer to an approval, so it stopped. Nothing was merged. Look at the approval, then start the ticket again.",
+  ],
   ["approval_reused", "An approval that was already used came back. Nothing more was sent."],
   ["approval_scope_incomplete", "The approval did not cover every step of shipping."],
   ["no_approval", "The change would have shipped without asking you, so it was stopped."],
@@ -117,6 +138,18 @@ const REASONS = new Map<string, string>([
   ["program_mismatch:program_version_unknown", NOT_AS_CHECKED],
   ["program_mismatch:host_tool_answered", NOT_AS_CHECKED],
   ["program_mismatch:subagent_started", NOT_AS_CHECKED],
+  [
+    "runtime_revoked",
+    "The version of the factory that this ticket began with was withdrawn, so the ticket could not go on. Nothing was merged. Start the ticket again.",
+  ],
+  [
+    "runtime_revoked:sent_back",
+    "You sent the change back. Before the agent could go on, the version of the factory that this ticket began with was withdrawn. Nothing was merged. Your words are kept with the approval. Start the ticket again.",
+  ],
+  [
+    "runtime_revoked:rejected",
+    "You rejected the change, and the version of the factory that this ticket began with was withdrawn. Nothing was merged.",
+  ],
   ["workflow_failed", "The factory failed while it worked on this item."],
   ["owner_cancelled", "You cancelled it."],
   ["cancelled_with_ship_operation_in_progress", "You cancelled it while it was shipping. Check the repository."],
@@ -150,7 +183,7 @@ const REASONS = new Map<string, string>([
 ]);
 
 /** What is said when only the beginning of a code is known. */
-const FAMILIES = [
+export const FAMILIES = [
   ["dispatch_", "The factory does not know whether a step of shipping was sent. Check the repository."],
   ["operation_", "A step of shipping was refused, or its result could not be proved. Check the repository."],
   ["ship_plan_", "The plan for shipping was not usable."],

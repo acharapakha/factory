@@ -5,6 +5,7 @@ import {
   type ApprovalChallenge,
   type ApprovalMark,
   type ApprovalQuestion,
+  type ApprovalReturns,
   type ApprovalView,
   type Causation,
   type ClientPrincipal,
@@ -20,6 +21,7 @@ import {
   type Labels,
   type ProjectId,
   type Ref,
+  type SendBackApproval,
   type SubmitApprovalDecision,
   validateItemId,
   type WithdrawApproval,
@@ -35,7 +37,6 @@ import {
   readApprovalChallenge,
   readTogether,
   recordApproval,
-  recordCitation,
   replayCommand,
   StorageError,
 } from "@acharapakha/factory-platform-db";
@@ -45,6 +46,7 @@ import { approvalFact, approvalPolicy, requestFactId } from "../approval-record.
 import { type Card, card, type StoredApproval } from "./card.ts";
 import { changeOf } from "./change.ts";
 import { markOf } from "./mark.ts";
+import { mayReturn, returnsOf } from "./returns.ts";
 import { programMay, programMayWithdraw, type Role, roleOf } from "./who-approves.ts";
 
 export type ApprovalProblem =
@@ -90,6 +92,7 @@ interface Proof {
 const DECIDE = "SubmitApprovalDecision";
 const CHALLENGE = "IssueApprovalChallenge";
 const WITHDRAW = "WithdrawApproval";
+const SEND_BACK = "SendBackApproval";
 const PLAIN: Labels = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
 
 /** What storage says when it refuses. Anything else is a fault and is thrown on. */
@@ -118,6 +121,15 @@ async function answered<T>(work: () => Answer<T>): Answer<T> {
     if (!problem) throw error;
     return err(problem);
   }
+}
+
+/** The write can have run more than once, so only the receipt in storage is of the one that counts. */
+async function storedReceipt(
+  ctx: ProjectContext,
+  request: Parameters<typeof replayCommand>[1],
+): Answer<CommandReceipt> {
+  const receipt = await replayCommand(ctx, request);
+  return receipt ? ok(receipt) : err("POLICY_STORE_UNAVAILABLE");
 }
 
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -293,7 +305,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
       schemaId,
       expectedRevision,
       payload,
-    }: Command<IssueApprovalChallenge | SubmitApprovalDecision | WithdrawApproval>,
+    }: Command<IssueApprovalChallenge | SubmitApprovalDecision | WithdrawApproval | SendBackApproval>,
   ) {
     const causation: Causation = { variant: "request", requestId: commandId, correlationId: commandId };
     const { principalScopeId, actor } = principal;
@@ -329,7 +341,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
   }
 
   /** Why the card the caller answers is not the one that stands now, if it isn't. */
-  function stale(stored: StoredApproval, command: Command<IssueApprovalChallenge | SubmitApprovalDecision>) {
+  function stale(stored: StoredApproval, command: Command<{ readonly expectedDigest: string }>) {
     const { expectedRevision, payload } = command;
     return (
       stored.state.tag !== "pending" ||
@@ -338,7 +350,10 @@ export function approvalApi(deps: ApprovalApiDeps) {
     );
   }
 
-  /** The owner's reason word for word, checked. `store` keeps it before the decision that names it. Null when it can't be kept. */
+  /**
+   * The owner's reason word for word, checked. It goes into the write that names it, so words of an answer that did not
+   * count are never stored. Null when it can't be kept.
+   */
   function reason(ctx: ProjectContext, principal: ClientPrincipal, itemId: ItemId, text: string) {
     if (!principal.verifiedOwnerChannel) throw new Error("Not an owner channel");
     const { actor, channel } = principal;
@@ -359,16 +374,17 @@ export function approvalApi(deps: ApprovalApiDeps) {
       provenanceRef: citationId,
     });
     if (!citation.ok) return null;
-    const store = () =>
-      recordCitation(ctx, { workflowId: `approval-note/${citationId}`, effectSeq: 0 }, citation.value, {
+    return {
+      citation: citation.value,
+      provenance: {
         provenanceId: citationId,
-        sourceKind: "owner_verbatim",
+        sourceKind: "owner_verbatim" as const,
         producer: actor,
         parentRefs: [],
         observedAt: receivedAt,
         labels: PLAIN,
-      });
-    return { store };
+      },
+    };
   }
 
   return {
@@ -454,20 +470,18 @@ export function approvalApi(deps: ApprovalApiDeps) {
         const challenge = await stepUp.challenge(approvalId, expectedDigest, caller.principal.sessionId);
         if (!challenge.ok)
           return err(challenge.error.kind === "unavailable" ? "POLICY_STORE_UNAVAILABLE" : "access_denied");
-        let receipt: CommandReceipt | undefined;
         await recordApproval(
           ctx,
           identity,
           approvalPolicy,
           async ({ area }) => {
             await area.issue(challenge.value, { variant: "approval", approvalId, expectedDigest });
-            receipt = await area.apply(request, resultingRef);
+            await area.apply(request, resultingRef);
             return { result: approvalId };
           },
           caller.principal,
         );
-        receipt ??= await replayCommand(ctx, request);
-        return receipt ? ok(receipt) : err("POLICY_STORE_UNAVAILABLE");
+        return storedReceipt(ctx, request);
       }),
 
     readChallenge: (caller: Caller, approvalId: string): Answer<ApprovalChallenge> =>
@@ -544,9 +558,8 @@ export function approvalApi(deps: ApprovalApiDeps) {
           }
         } else if (code) return err("invalid_request");
 
-        const citationRef = await said?.store();
+        const citationRef = said?.citation.citationId;
         const proof = evidence?.ok ? evidence.value : undefined;
-        let receipt: CommandReceipt | undefined;
         await recordApproval(
           ctx,
           identity,
@@ -563,7 +576,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
             const state = owner
               ? await area.decide(response, true, proof)
               : await area.approveWithoutOwner(response, programMay);
-            receipt = await area.apply(request, resultingRef);
+            await area.apply(request, resultingRef);
             const fact = approvalFact({
               approvalId,
               itemId,
@@ -577,12 +590,66 @@ export function approvalApi(deps: ApprovalApiDeps) {
               causation: request.causation,
               labelCursor: await labelCursor(),
             });
-            return { result: approvalId, entries: [fact] };
+            return { result: approvalId, entries: [fact], ...(said && { quotes: [said] }) };
           },
           principal,
         );
-        receipt ??= await replayCommand(ctx, request);
-        return receipt ? ok(receipt) : err("POLICY_STORE_UNAVAILABLE");
+        return storedReceipt(ctx, request);
+      }),
+
+    readReturns: (caller: Caller, approvalId: string): Answer<ApprovalReturns> =>
+      answered(async () => {
+        const found = await openAsOwner(caller, approvalId);
+        if (!found) return err("access_denied");
+        const { ctx, stored } = found;
+        const returns = await readTogether(ctx, (read) => returnsOf(read, stored));
+        return ok({ projectId: caller.projectId, approvalId, scopeDigest: stored.state.scope.scopeDigest, ...returns });
+      }),
+
+    /**
+     * Closes the request for good and has the work tried again with the owner's words. Only the owner may: a program
+     * would give an agent orders that nobody read.
+     */
+    sendBack: (caller: Caller, approvalId: string, command: Command<SendBackApproval>): Answer<CommandReceipt> =>
+      answered(async () => {
+        const found = await openAsOwner(caller, approvalId);
+        if (!found) return err("access_denied");
+        const { ctx, stored } = found;
+        const { principal } = caller;
+        const { commandId, payload } = command;
+        const { expectedDigest, note } = payload;
+        const { request, identity, resultingRef } = commandOf(caller, SEND_BACK, approvalId, command);
+        const itemId = itemOf(stored);
+        const said = reason(ctx, principal, itemId, note);
+        if (!said) return err("invalid_request");
+        const earlier = await replayCommand(ctx, request);
+        if (earlier) return ok(earlier);
+        if (stale(stored, command)) return err("stale_revision");
+        const citationRef = said.citation.citationId;
+        await recordApproval(
+          ctx,
+          identity,
+          approvalPolicy,
+          async ({ area, labelCursor }) => {
+            await area.sendBack({ commandId, approvalId, expectedDigest, decision: "deny", citationRef }, mayReturn);
+            await area.apply(request, resultingRef);
+            const fact = approvalFact({
+              approvalId,
+              itemId,
+              scopeDigest: expectedDigest,
+              state: "sent_back",
+              labels: PLAIN,
+              actor: principal.actor,
+              servingBuild: deps.servingBuild,
+              at: iso(Date.now()),
+              causation: request.causation,
+              labelCursor: await labelCursor(),
+            });
+            return { result: approvalId, entries: [fact], quotes: [said] };
+          },
+          principal,
+        );
+        return storedReceipt(ctx, request);
       }),
 
     /** As long as no step was sent, the owner takes back any approval, and a program its own. */
@@ -598,14 +665,13 @@ export function approvalApi(deps: ApprovalApiDeps) {
         const earlier = await replayCommand(ctx, request);
         if (earlier) return ok(earlier);
         if (expectedRevision !== undefined && expectedRevision !== revisionOf(stored)) return err("stale_revision");
-        let receipt: CommandReceipt | undefined;
         await recordApproval(
           ctx,
           identity,
           approvalPolicy,
           async ({ area, labelCursor }) => {
             await area.withdraw(approvalId, payload.expectedDigest);
-            receipt = await area.apply(request, resultingRef);
+            await area.apply(request, resultingRef);
             const fact = approvalFact({
               approvalId,
               itemId: itemOf(stored),
@@ -622,8 +688,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
           },
           principal,
         );
-        receipt ??= await replayCommand(ctx, request);
-        return receipt ? ok(receipt) : err("POLICY_STORE_UNAVAILABLE");
+        return storedReceipt(ctx, request);
       }),
   };
 }

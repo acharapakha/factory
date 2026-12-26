@@ -112,6 +112,7 @@ function waitTold(
 const WORK = new Map<string, readonly [string, string]>([
   ["implement", ["works on the change", "work on the change"]],
   ["validate", ["checks the change", "check the change"]],
+  ["review", ["reviews the change", "review the change"]],
 ]);
 
 const WORKER = "The terminal in which pnpm factory:up runs says whether the factory's worker is on.";
