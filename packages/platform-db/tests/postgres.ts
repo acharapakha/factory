@@ -181,6 +181,23 @@ test("fresh install and reboot through the app and service logins", async (t) =>
   assert.equal(before.length, migrationPlan().checksums.length);
   assert.equal(run().status, 0);
   assert.deepEqual(await history(), before);
+  // The owner goes back to an earlier version after an update, and has to read what to do.
+  await client.query(
+    "insert into public.schema_migrations(sequence,checksum,phase,reader_min,reader_max,status) values($1,sha256('newer'::bytea),1,1,1,1)",
+    [before.length + 1],
+  );
+  const newer = await history();
+  const older = run();
+  assert.deepEqual(
+    [older.status, older.stdout, older.stderr],
+    [
+      1,
+      "",
+      "Migration stopped. This version of the factory is older than its database and can't use it. Nothing in the database was changed. Start the newer version again, or restore the copy of the database from before the update.\n",
+    ],
+  );
+  assert.deepEqual(await history(), newer);
+  await client.query("delete from public.schema_migrations where sequence=$1", [newer.length]);
   await client.query("update public.schema_migrations set checksum=sha256('wrong'::bytea)");
   assert.equal(run().status, 1);
   assert.equal(await gate.selfCheck(appConfig), false);
@@ -3293,8 +3310,9 @@ test("a return and an item's move that stop each other are both kept", async (t)
       const deadline = Date.now() + 3500;
       while (!(await owner.query("select from pg_locks where not granted")).rows.length)
         assert.ok(Date.now() < deadline, `${name}: the move did not wait for the return, but is ${early}`);
-      // PostgreSQL looks for a circle one second after a wait began, and ends the one that finds it.
-      if (ended === "return") await setTimeout(1500);
+      // Each side looks for a circle once, a second after its own wait began, and the one that finds it is ended. So the
+      // return begins to wait half a second before the move looks, or half a second after.
+      await setTimeout(ended === "return" ? 1500 : 500);
     } finally {
       // Otherwise a failure leaves the return open, and the pool never closes.
       go.resolve();

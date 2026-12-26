@@ -6,8 +6,10 @@ import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { type IncomingMessage, request } from "node:http";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { text } from "node:stream/consumers";
 import { test } from "node:test";
 import { promisify } from "node:util";
 import { seedRepository } from "../apps/worker/tests/stand-ins/code-host.ts";
@@ -23,6 +25,26 @@ import {
 } from "./first-ticket-machine.ts";
 
 const run = promisify(execFile);
+
+/** A request as the board's own page sends it. Not with fetch, which sets the host's name itself. */
+async function askBoard(address: string, path: string, headers: Record<string, string>, body?: object) {
+  const { port } = new URL(address);
+  const name = `factory.localhost:${port}`;
+  const asked = request(`${address}${path}`, {
+    method: body ? "POST" : "GET",
+    headers: {
+      Host: name,
+      Origin: `http://${name}`,
+      "Sec-Fetch-Site": "same-origin",
+      "Content-Type": "application/json",
+      ...headers,
+    },
+  });
+  asked.end(body && JSON.stringify(body));
+  const [response]: IncomingMessage[] = await once(asked, "response");
+  assert.ok(response);
+  return { status: response.statusCode, headers: response.headers, body: await text(response) };
+}
 
 // Why: this is all that the owner sees of the start. A step that nothing asks for, or a message that comes only after
 // the step before it is done, costs them a round each, and what a stop leaves behind is in the way of the next start.
@@ -119,6 +141,16 @@ test("an empty home is told everything it lacks, and once it has it the factory 
   const stop = await started();
   const versions = await fetch(`http://127.0.0.1:${env.FACTORY_PORT}/versions`);
   assert.equal(versions.status, 200);
+  // The board, as the owner opens it the first time.
+  const board = `http://127.0.0.1:${Number(env.FACTORY_PORT) + 3}`;
+  const printed = await run(process.execPath, ["deploy/local/factory.ts", "board"], { cwd: repository, env });
+  const code = /[A-Z0-9]{4}-[A-Z0-9]{4}/.exec(printed.stdout)?.[0] ?? assert.fail(printed.stdout);
+  const entered = await askBoard(board, "/login", {}, { code });
+  assert.equal(entered.status, 200);
+  const Cookie = entered.headers["set-cookie"]?.[0]?.split(";")[0] ?? "";
+  const shown = await askBoard(board, "/data/board", { Cookie, "X-Board-Key": JSON.parse(entered.body).key });
+  assert.equal(shown.status, 200, shown.body);
+  assert.deepEqual(JSON.parse(shown.body).items, []);
   const second = await run(process.execPath, ["deploy/local/factory.ts", "up"], { cwd: repository, env }).then(
     () => "started",
     (error: { stderr: string }) => error.stderr,

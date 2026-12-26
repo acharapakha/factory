@@ -4,7 +4,6 @@ import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import { localStepUp, memoryStepUpStore } from "@acharapakha/factory-connectors/stepup-local";
 import type { SecretStore } from "@acharapakha/factory-ports/secret-store";
 import { encodeQR } from "qr";
-import { StartError } from "./database.ts";
 
 export const STEP_UP_SECRET_NAME = "stepup/owner";
 

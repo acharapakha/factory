@@ -2,7 +2,7 @@
 id: ADR-0029
 feature: authorization-and-approvals
 version: 2
-status: proposed
+status: accepted
 date: 2026-12-23
 repos: [factory]
 supersedes: authorization-and-approvals.v1.md
