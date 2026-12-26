@@ -154,13 +154,15 @@ function entity(value: unknown, scope: string, path: string): value is Record<st
 function gitObject(
   value: unknown,
   repoUrl: string,
-  kind: "commits" | "trees" | "blobs",
+  kind: "commits" | "trees" | "blobs" | "gitlink",
 ): value is Record<string, unknown> & { sha: string } {
   return (
     record(value) &&
     typeof value.sha === "string" &&
     GIT_OBJECT_ID.test(value.sha) &&
-    entity(value, repoUrl, `/git/${kind}/${value.sha}`)
+    (kind === "gitlink"
+      ? value.url === undefined || value.url === null
+      : entity(value, repoUrl, `/git/${kind}/${value.sha}`))
   );
 }
 
@@ -545,7 +547,7 @@ async function fetchWorkflowFilesAtCommit(
         entry.path.includes("\0") ||
         entries.has(entry.path) ||
         (entry.type !== "blob" && entry.type !== "tree" && entry.type !== "commit") ||
-        !gitObject(entry, session.repoUrl, `${entry.type}s`)
+        !gitObject(entry, session.repoUrl, entry.type === "commit" ? "gitlink" : `${entry.type}s`)
       ) {
         return { ok: false, reason: unverifiedReason };
       }

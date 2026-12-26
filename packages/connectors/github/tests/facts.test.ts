@@ -428,6 +428,29 @@ describe("connector-github liveFacts", () => {
     assert.deepEqual(facts.triggers_executor, { status: "known", triggeredJobs: [] });
   });
 
+  // Why: a submodule has no local commit URL but must not hide jobs in the same repository.
+  test("liveFacts finds triggered jobs alongside a root submodule", async () => {
+    const tree = [
+      { type: "commit", mode: "160000", path: "vendor", sha: SHA_B, url: null },
+      { type: "tree", path: ".github", sha: SHA_GH },
+    ];
+    const { host, repo } = createFactsHost(
+      fullOrgRoutes({
+        ...workflowRoutes("on: pull_request_target\njobs:\n  guard:\n    runs-on: ubuntu-latest\n"),
+        [`/repos/acme/widget/git/trees/${SHA_TREE}`]: json({ sha: SHA_TREE, truncated: false, tree }),
+      }),
+    );
+    const facts = okValue(
+      await host.liveFacts({
+        repo,
+        effectClass: "open_pr",
+        branch: "feat/x",
+        pushedCommitTree: pushedWorkflow("push"),
+      }),
+    );
+    assert.partialDeepStrictEqual(facts.triggers_executor, { status: "known", triggeredJobs: [{ jobId: "guard" }] });
+  });
+
   test("pull_request_target reads default workflows and filters on the PR base", async () => {
     const { host, repo } = createFactsHost(
       fullOrgRoutes({

@@ -960,6 +960,19 @@ test("verifyPocBranchProtection rechecks both branch rules and the selected rule
   }
 });
 
+// Why: a submodule points outside the repository, so GitHub can return a null URL for its commit.
+test("verifyPocBranchProtection finds the guard alongside a root submodule", async () => {
+  const h = open(login);
+  Object.assign(h.protection, { requiredCheckOnDefaultBranch: "poc-merge-guard" });
+  const tree = [
+    { type: "commit", mode: "160000", path: "vendor", sha: mergedSha, url: null },
+    { type: "tree", path: ".github", sha: secondSha },
+  ];
+  h.overrides.set(`GET /git/trees/${nextSha}`, () => json({ sha: nextSha, truncated: false, tree }));
+  const protection = value(await h.host.verifyPocBranchProtection(repo, { defaultBranch: "main" }));
+  assert.equal(protection.status, "enforced");
+});
+
 // Why: a damaged answer can contain a valid guard while obscuring the rest of the workflow evidence.
 test("verifyPocBranchProtection rejects malformed workflow entries and blob bytes", async () => {
   const blob = workflowBlob(baseSha, Buffer.from(guard));
