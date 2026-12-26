@@ -2,11 +2,14 @@ import { isDeepStrictEqual } from "node:util";
 import {
   ActivityContractError,
   type ActorRef,
+  type ApprovalAnswer,
+  type ApprovalAnswerRequest,
   type ApprovalRef,
   implementActivity,
   type PipelineApprovalResolved,
   type PolicyApprovalRequest,
   validateApprovalEvidenceBundle,
+  validateCriticalMark,
   validateDigest,
   validateGateAssessment,
 } from "@acharapakha/factory-contracts";
@@ -14,9 +17,11 @@ import type { Clock } from "@acharapakha/factory-contracts/kernel";
 import {
   listOpenApprovals,
   type ProjectContext,
+  type Reads,
   readTogether,
   recordApproval,
   StorageError,
+  StorageRefusal,
 } from "@acharapakha/factory-platform-db";
 import { approvalFact, approvalPolicy } from "../approval-record.ts";
 
@@ -33,14 +38,32 @@ function refuse(reason: string): never {
   throw new ActivityContractError("invalid_request", NAME, [reason]);
 }
 
+const knowsOfNo = (body: object) =>
+  "mark" in body && validateCriticalMark(body.mark) && body.mark.hits.some(({ rule }) => rule === "taken_back");
+
 /** The gate's own record of its assessment, never what the workflow says about it. */
 function reviewOf(body: unknown) {
   if (typeof body !== "object" || body === null) return null;
   if (!("assessment" in body && "bundle" in body && "bindingDigest" in body && "approvalScope" in body)) return null;
   const { assessment, bundle, bindingDigest, approvalScope } = body;
   return validateGateAssessment(assessment) && validateApprovalEvidenceBundle(bundle) && validateDigest(bindingDigest)
-    ? { assessment, bundle, bindingDigest, approvalScope }
+    ? { assessment, bundle, bindingDigest, approvalScope, knowsOfNo: knowsOfNo(body) }
     : null;
+}
+
+/**
+ * The approvals that come before this one, newest first, each with the pass that asked for it. The gate's assessments
+ * name them, also those whose request never arrived, so an approval that is missing here is a later one.
+ */
+async function earlierOnes(read: Pick<Reads, "shipRecords">, previous: string | undefined) {
+  const passes = new Map<string, string | undefined>();
+  for (let id = previous; id !== undefined && !passes.has(id); ) {
+    const [assessed] = await read.shipRecords("assessment", id);
+    const assessment = reviewOf(assessed)?.assessment;
+    passes.set(id, assessment?.scope.traversalId);
+    id = assessment?.previousApprovalId;
+  }
+  return passes;
 }
 
 async function request(deps: ApprovalRequestDeps, input: PolicyApprovalRequest): Promise<ApprovalRef> {
@@ -52,14 +75,13 @@ async function request(deps: ApprovalRequestDeps, input: PolicyApprovalRequest):
   const { approvalId, scopeDigest } = approvalScope;
   const ctx = await deps.context(projectId);
 
-  const { stored, review, effect, previous } = await readTogether(ctx, async (read) => {
+  const { stored, review, effect, earlier } = await readTogether(ctx, async (read) => {
     const record = reviewOf((await read.shipRecord("assessment", authorizationRef))?.body);
-    const before = record?.assessment.previousApprovalId;
     return {
       stored: await read.approval(approvalId),
       review: record,
       effect: await read.effect(proposalRef),
-      previous: before === undefined ? null : await read.approval(before),
+      earlier: await earlierOnes(read, record?.assessment.previousApprovalId),
     };
   });
   // A repeat is answered from what is stored: the operation may have moved on since.
@@ -84,8 +106,6 @@ async function request(deps: ApprovalRequestDeps, input: PolicyApprovalRequest):
     !isDeepStrictEqual(effect.proposal.scope, scope)
   )
     return refuse("the operation is not the one that was assessed");
-  // Only a voided approval is replaced. One that was used up stands on its own.
-  const replaced = previous?.state.tag === "voided" ? previous.state.scope.approvalId : undefined;
   const { actor, servingBuild } = deps;
   const correlationId = authorizationRef;
   try {
@@ -99,6 +119,16 @@ async function request(deps: ApprovalRequestDeps, input: PolicyApprovalRequest):
       },
       approvalPolicy,
       async ({ area, labelCursor }) => {
+        const before = await area.replace(itemId, [...earlier.keys()]);
+        // A no that came after the assessment is in no mark, so this approval would forget it.
+        const saidNo = before?.tag === "denied" || (before?.tag === "voided" && before.cause === "revoked");
+        if (saidNo && !review.knowsOfNo) throw new StorageRefusal("late_answer", "the owner said no meanwhile");
+        // A denial ends its pass, so only a later one may ask again. The stage may not have heard of it yet.
+        const pass = before?.tag === "denied" ? earlier.get(before.scope.approvalId) : undefined;
+        if (pass !== undefined && pass === scope.traversalId)
+          throw new StorageRefusal("late_answer", "the owner ended this pass");
+        // One that was denied or used up stands on its own.
+        const replaced = before?.tag === "voided" ? before.scope.approvalId : undefined;
         await area.open({
           scope: approvalScope,
           bindingDigest,
@@ -128,8 +158,38 @@ async function request(deps: ApprovalRequestDeps, input: PolicyApprovalRequest):
   return { approvalId, scopeDigest, state: "pending" };
 }
 
+/** What the waiting item was told of its approval, or will be. An approval of another item is none of its own. */
+async function readAnswer(
+  deps: ApprovalRequestDeps,
+  { projectId, itemId, approvalId }: ApprovalAnswerRequest,
+): Promise<ApprovalAnswer> {
+  const ctx = await deps.context(projectId);
+  const { stored, returns } = await readTogether(ctx, async (read) => ({
+    stored: await read.approval(approvalId),
+    returns: await read.sentBack(itemId),
+  }));
+  if (!stored || !isDeepStrictEqual(stored.waiter, { kind: "item", itemId })) return { variant: "none" };
+  const { state } = stored;
+  if (state.tag === "pending") return { variant: "none" };
+  return {
+    variant: "resolved",
+    resolved: {
+      projectId,
+      approvalId,
+      scopeDigest: state.scope.scopeDigest,
+      // Using an approval up is no other answer.
+      state: state.tag === "consumed" ? "approved" : state.tag,
+      ...(state.tag === "voided" && { voidCause: state.cause }),
+      ...(returns.some((one) => one.approvalId === approvalId) && { sentBack: true }),
+    },
+  };
+}
+
 export function approvalActivities(deps: ApprovalRequestDeps) {
-  return [implementActivity(NAME, (input) => request(deps, input))] as const;
+  return [
+    implementActivity(NAME, (input) => request(deps, input)),
+    implementActivity("approval.readAnswer.v1", (input) => readAnswer(deps, input)),
+  ] as const;
 }
 
 /** Withdraws an approval that no step has used up. The waiting item gets the signal from the same transaction. */

@@ -40,6 +40,24 @@ function part(code: string, from: string, to: string): string {
 type Place = "box" | "text";
 /** Every line of a card: as the factory's code has it, an example, and where the board shows it. In a card's order. */
 const LINES: readonly (readonly [source: string | null, example: string, place: Place])[] = [
+  // The owner said yes to nearly the same change a moment ago, so they have to notice what is different.
+  [
+    "The target branch … has moved. This is the same work on the new …, so you are asked again:",
+    'The target branch "main" has moved. This is the same work on the new "main", so you are asked again:',
+    "box",
+  ],
+  ["  before: …", "  before: 01", "box"],
+  ["  now:    …", "  now:    02", "box"],
+  [
+    "An approval of the earlier commit doesn't count here. Look at the list of files and the diff again: a file that was moved in the meantime can be another one now.",
+    "",
+    "box",
+  ],
+  [
+    "Nothing that the agent tried or tested was run again on this commit, and no second agent has read it. Only the repository's checks look at it before the merge.",
+    "",
+    "box",
+  ],
   // The board has a box of its own for a critical change, so this is no second warning.
   ["MAKE A CRITICAL CHANGE. Nobody but you should approve it:", "", "text"],
   ["  …: …", "  stored_data: A revert does not bring the data back.", "text"],
@@ -90,6 +108,11 @@ const LINES: readonly (readonly [source: string | null, example: string, place: 
   ],
   ["Not searched for: other words of the ticket. Compare the texts above and the files yourself.", "", "box"],
   [
+    "Not searched for: what you wrote when you sent this work back. Check that the texts above and the files don't repeat it.",
+    "",
+    "box",
+  ],
+  [
     "Not checked: changes to files that were hidden from the agent, changes to contract tests that nobody agreed to, and code taken over from an experiment.",
     "",
     "box",
@@ -111,6 +134,7 @@ test("the board puts every warning of an approval's card into its box, also one 
     ...textsIn(part(code("card"), "function describe(", "/** All facts of one card")),
     ...textsIn(part(code("jobs"), "export function jobLines", "\n}\n")),
     ...textsIn(part(code("mark"), "export function hitLines", "\n}\n")),
+    ...textsIn(part(code("joined"), "export const joinLines", "\n];\n")),
   ].filter((text) => text !== "pull request");
   // A line that is new or has changed gets its place in the list above.
   assert.deepEqual(LINES.flatMap(([source]) => source ?? []).toSorted(), written.toSorted());
