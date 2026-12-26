@@ -4,6 +4,7 @@ import SwiftUI
 
 enum DiffLinePresentation {
   static func make(_ line: Change.Line) -> (kind: FactoryDiffLine.Kind, content: String) {
+    if line.text.hasPrefix("BINARY FILE: ") { return (.notice, line.text) }
     if line.text.hasPrefix("!") { return (.notice, String(line.text.dropFirst())) }
     return switch line.kind {
     case .added: (.added, line.text.hasPrefix("+") ? String(line.text.dropFirst()) : line.text)
@@ -31,7 +32,7 @@ struct ChangeDiffSlot: View {
       FactoryBanner(tone: .danger, title: "Change does not match this request", message: "What the factory sent differs from the request digest. Nothing is shown and it cannot be approved.")
     case .shown(let diff):
       VStack(alignment: .leading, spacing: FactorySpacing.md) {
-        Text("\(diff.files.count) file\(diff.files.count == 1 ? "" : "s") · +\(diff.added) −\(diff.removed) · \(diff.lines.count) lines · \(diff.commit.prefix(12))")
+        Text("\(diff.fileCount) file\(diff.fileCount == 1 ? "" : "s") · +\(diff.added) −\(diff.removed) · \(diff.lines.count) lines · \(diff.commit.prefix(12))")
           .factoryFont(.caption).foregroundStyle(theme.textSecondary)
         if diff.writtenOut > 0 {
           FactoryBanner(tone: .attention, title: "Hidden characters written out", message: "\(diff.writtenOut) line(s) contain control, direction, or non-UTF-8 bytes marked with !.")

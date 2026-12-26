@@ -71,3 +71,14 @@ public struct Board: Hashable, Sendable {
     return harmlessA == harmlessB ? a.askedAt < b.askedAt : harmlessB
   }
 }
+
+extension WorkItem {
+  /// The status as a page has to say it. An old answer says nothing about who is needed now, and offers nothing.
+  public func status(in board: ScreenState<Board>) -> ItemStatus {
+    if board.isFresh { return status }
+    let known = ItemStatus(
+      record.facts, openApprovals: approvals.isEmpty ? nil : approvals.count, askedAt: approvals.map(\.askedAt).min(),
+      at: board.value?.asOf ?? .now)
+    return ItemStatus(attention: known.attention, now: known.now, next: known.next, since: known.since, offers: [])
+  }
+}

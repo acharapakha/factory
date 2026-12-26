@@ -1,6 +1,7 @@
 import SwiftUI
 
 /// Label-value metadata row that sits side by side at standard sizes and stacks cleanly at large Dynamic Type sizes.
+/// When a `tone` is supplied, renders a distinct geometric mark and includes the tone's meaning for VoiceOver.
 public struct FactoryKeyValueRow: View {
     @Environment(\.factoryTheme) private var theme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -10,7 +11,7 @@ public struct FactoryKeyValueRow: View {
     public let detail: String?
     public let tone: FactoryTone?
     public let monospacedValue: Bool
-    private let spokenValue: String
+    public let accessibilityValueText: String
 
     public init(
         _ label: String,
@@ -24,11 +25,16 @@ public struct FactoryKeyValueRow: View {
         self.detail = detail
         self.tone = tone
         self.monospacedValue = monospacedValue
-        if let detail {
-            self.spokenValue = "\(value), \(detail)"
-        } else {
-            self.spokenValue = value
+
+        var parts: [String] = []
+        if let tone, !value.localizedCaseInsensitiveContains(tone.accessibilityLabel) {
+            parts.append(tone.accessibilityLabel)
         }
+        parts.append(value)
+        if let detail {
+            parts.append(detail)
+        }
+        self.accessibilityValueText = parts.joined(separator: ", ")
     }
 
     public var body: some View {
@@ -48,12 +54,17 @@ public struct FactoryKeyValueRow: View {
                     Spacer(minLength: FactorySpacing.sm)
                 }
 
-                Text(value)
-                    .factoryFont(monospacedValue ? .code : .detailStrong)
-                    .foregroundStyle(tone.map(theme.text) ?? theme.textStrong)
-                    .multilineTextAlignment(stacked ? .leading : .trailing)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
+                HStack(alignment: .firstTextBaseline, spacing: FactorySpacing.xs + 2) {
+                    if let tone {
+                        FactoryToneMark(tone: tone, size: 9)
+                    }
+                    Text(value)
+                        .factoryFont(monospacedValue ? .code : .detailStrong)
+                        .foregroundStyle(tone.map(theme.text) ?? theme.textStrong)
+                        .multilineTextAlignment(stacked ? .leading : .trailing)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             if let detail {
                 Text(detail)
@@ -65,7 +76,7 @@ public struct FactoryKeyValueRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(label)
-        .accessibilityValue(spokenValue)
+        .accessibilityValue(accessibilityValueText)
         .accessibilityAddTraits(.isStaticText)
     }
 }
@@ -74,8 +85,8 @@ public struct FactoryKeyValueRow: View {
     ScrollView {
         FactoryCard {
             FactoryKeyValueRow("State", value: "Running", tone: .active)
+            FactoryKeyValueRow("Checks", value: "2 failed", tone: .danger)
             FactoryKeyValueRow("Branch", value: "apps/apple-theme", monospacedValue: true)
-            FactoryKeyValueRow("Digest", value: "sha256:9f86d081", monospacedValue: true)
             FactoryKeyValueRow(
                 "Updated",
                 value: "14:22",

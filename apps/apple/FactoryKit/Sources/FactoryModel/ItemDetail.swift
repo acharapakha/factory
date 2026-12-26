@@ -40,7 +40,10 @@ public enum Review: Hashable, Sendable {
     public let summary: String
     public let reasons: [Reason]
     public let lookedAt: [String]
-    public init(verdict: Open<Verdict>, summary: String, reasons: [Reason], lookedAt: [String]) {
+    /// The change that it read.
+    public let change: Digest
+    public init(verdict: Open<Verdict>, summary: String, reasons: [Reason], lookedAt: [String], change: Digest) {
+      self.change = change
       self.verdict = verdict
       self.summary = summary
       self.reasons = reasons
@@ -52,6 +55,11 @@ public enum Review: Hashable, Sendable {
   /// It ended without a valid answer.
   case unanswered(Subject)
   case answered(Subject, Answer)
+
+  /// Whether it speaks about exactly this change. A review of an earlier one says nothing about it.
+  public func isAbout(_ change: Change) -> Bool {
+    if case .answered(_, let answer) = self { answer.change == change.digest } else { false }
+  }
 }
 
 /// What the agents of an item used. The cost is recorded nowhere.

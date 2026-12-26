@@ -1,0 +1,12 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:ApprovalAnswerRequest:1
+title: ApprovalAnswerRequest
+$comment: "lifecycle: draft."
+description: Asks for the stored answer to an approval of this item. Each request reads what is stored at that moment.
+type: object
+additionalProperties: false
+required: [projectId, itemId, approvalId]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  approvalId: { $ref: "urn:factory:common:Id:1" }

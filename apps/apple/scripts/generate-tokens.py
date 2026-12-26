@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Generate FactoryTheme Swift tokens from apps/apple/tokens.json.
 
+Every key in apps/apple/tokens.json must be recognized and emitted into Swift;
+unknown or missing keys fail generation so token drift cannot hide.
+
 Usage:
     python3 apps/apple/scripts/generate-tokens.py           # write GeneratedTokens.swift
     python3 apps/apple/scripts/generate-tokens.py --check   # exit 1 if out of sync
@@ -25,6 +28,19 @@ DEFAULT_OUTPUT = (
 )
 
 
+def require_exact_keys(mapping: dict, expected: set[str], path: str) -> None:
+    actual = set(mapping.keys())
+    extra = sorted(actual - expected)
+    missing = sorted(expected - actual)
+    if missing or extra:
+        parts = []
+        if missing:
+            parts.append(f"missing keys: {missing}")
+        if extra:
+            parts.append(f"unsupported keys: {extra}")
+        raise ValueError(f"{path}: {', '.join(parts)}")
+
+
 def parse_hex(value: str) -> tuple[str, int, int, int, int]:
     raw = value.strip()
     if not raw.startswith("#"):
@@ -44,7 +60,21 @@ def swift_hex(value: str) -> str:
     return f'HexColor(hex: "{normalized}", r: {r}, g: {g}, b: {b}, a: {a})'
 
 
-def swift_tone(group: dict[str, str], indent: str) -> str:
+def swift_string(value: str) -> str:
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+def swift_color_scheme(value: str, path: str) -> str:
+    if value == "dark":
+        return ".dark"
+    if value == "light":
+        return ".light"
+    raise ValueError(f"{path}: expected 'dark' or 'light', got {value!r}")
+
+
+def swift_tone(group: dict[str, str], indent: str, path: str) -> str:
+    require_exact_keys(group, {"solid", "on-solid", "muted", "text", "dot"}, path)
     return "\n".join([
         "TonePalette(",
         f"{indent}    solid: {swift_hex(group['solid'])},",
@@ -56,11 +86,49 @@ def swift_tone(group: dict[str, str], indent: str) -> str:
     ])
 
 
-def swift_theme(name: str, theme: dict) -> str:
+def swift_theme(name: str, theme: dict, path: str) -> str:
+    require_exact_keys(theme, {"label", "colorScheme", "colors"}, path)
     colors = theme["colors"]
+    require_exact_keys(
+        colors,
+        {
+            "background",
+            "surface",
+            "surface-alt",
+            "surface-popover",
+            "overlay",
+            "text",
+            "text-strong",
+            "text-secondary",
+            "text-muted",
+            "accent",
+            "accent-text",
+            "accent-muted",
+            "on-accent",
+            "link",
+            "focus",
+            "border",
+            "border-emphasized",
+            "border-control",
+            "success",
+            "warning",
+            "danger",
+            "info",
+            "status",
+        },
+        f"{path}.colors",
+    )
     status = colors["status"]
+    require_exact_keys(
+        status,
+        {"running", "waiting-for-human", "failed", "done"},
+        f"{path}.colors.status",
+    )
+
     indent = "        "
     fields = [
+        ("label", swift_string(theme["label"])),
+        ("colorScheme", swift_color_scheme(theme["colorScheme"], f"{path}.colorScheme")),
         ("background", swift_hex(colors["background"])),
         ("surface", swift_hex(colors["surface"])),
         ("surfaceAlt", swift_hex(colors["surface-alt"])),
@@ -79,14 +147,17 @@ def swift_theme(name: str, theme: dict) -> str:
         ("border", swift_hex(colors["border"])),
         ("borderEmphasized", swift_hex(colors["border-emphasized"])),
         ("borderControl", swift_hex(colors["border-control"])),
-        ("success", swift_tone(colors["success"], indent)),
-        ("warning", swift_tone(colors["warning"], indent)),
-        ("danger", swift_tone(colors["danger"], indent)),
-        ("info", swift_tone(colors["info"], indent)),
-        ("statusRunning", swift_tone(status["running"], indent)),
-        ("statusWaitingForHuman", swift_tone(status["waiting-for-human"], indent)),
-        ("statusFailed", swift_tone(status["failed"], indent)),
-        ("statusDone", swift_tone(status["done"], indent)),
+        ("success", swift_tone(colors["success"], indent, f"{path}.colors.success")),
+        ("warning", swift_tone(colors["warning"], indent, f"{path}.colors.warning")),
+        ("danger", swift_tone(colors["danger"], indent, f"{path}.colors.danger")),
+        ("info", swift_tone(colors["info"], indent, f"{path}.colors.info")),
+        ("statusRunning", swift_tone(status["running"], indent, f"{path}.colors.status.running")),
+        (
+            "statusWaitingForHuman",
+            swift_tone(status["waiting-for-human"], indent, f"{path}.colors.status.waiting-for-human"),
+        ),
+        ("statusFailed", swift_tone(status["failed"], indent, f"{path}.colors.status.failed")),
+        ("statusDone", swift_tone(status["done"], indent, f"{path}.colors.status.done")),
     ]
     lines = [f"    public static let {name} = ThemePalette("]
     for index, (field, value) in enumerate(fields):
@@ -102,13 +173,45 @@ def fmt_float(value: int | float) -> str:
 
 
 def render(tokens: dict) -> str:
+    require_exact_keys(
+        tokens,
+        {"version", "defaultTheme", "typography", "spacingPx", "radiusPx", "sizePx", "themes"},
+        "tokens",
+    )
     typo = tokens["typography"]
+    require_exact_keys(typo, {"sizePx", "lineHeight", "maxLineLengthCh"}, "tokens.typography")
     size_px = typo["sizePx"]
+    require_exact_keys(
+        size_px,
+        {"xs", "sm", "body", "bodyCompact", "code", "h4", "h3", "h2", "h1"},
+        "tokens.typography.sizePx",
+    )
     line_height = typo["lineHeight"]
+    require_exact_keys(
+        line_height,
+        {"tight", "heading", "ui", "code", "body"},
+        "tokens.typography.lineHeight",
+    )
     spacing = tokens["spacingPx"]
+    require_exact_keys(
+        spacing,
+        {"0", "1", "2", "3", "4", "card", "6", "8", "10", "12"},
+        "tokens.spacingPx",
+    )
     radius = tokens["radiusPx"]
+    require_exact_keys(
+        radius,
+        {"none", "inner", "element", "container", "page", "full"},
+        "tokens.radiusPx",
+    )
     size = tokens["sizePx"]
+    require_exact_keys(
+        size,
+        {"controlMin", "controlLg", "borderWidth", "focusWidth", "focusOffset"},
+        "tokens.sizePx",
+    )
     themes = tokens["themes"]
+    require_exact_keys(themes, {"solarized-dark", "paper"}, "tokens.themes")
 
     return f"""// Generated from apps/apple/tokens.json by apps/apple/scripts/generate-tokens.py.
 // Do not edit by hand; re-run `python3 apps/apple/scripts/generate-tokens.py`.
@@ -198,6 +301,8 @@ public struct TonePalette: Sendable, Equatable, Hashable {{
 }}
 
 public struct ThemePalette: Sendable, Equatable, Hashable {{
+    public let label: String
+    public let colorScheme: ColorScheme
     public let background: HexColor
     public let surface: HexColor
     public let surfaceAlt: HexColor
@@ -228,7 +333,7 @@ public struct ThemePalette: Sendable, Equatable, Hashable {{
 
 public enum GeneratedTokens {{
     public static let version: Int = {int(tokens["version"])}
-    public static let defaultThemeKey: String = "{tokens["defaultTheme"]}"
+    public static let defaultThemeKey: String = {swift_string(tokens["defaultTheme"])}
 
     public enum Typography {{
         public static let xs: CGFloat = {fmt_float(size_px["xs"])}
@@ -274,17 +379,15 @@ public enum GeneratedTokens {{
 
     public enum Size {{
         public static let controlMin: CGFloat = {fmt_float(size["controlMin"])}
-        public static let controlSm: CGFloat = {fmt_float(size["controlSm"])}
-        public static let controlMd: CGFloat = {fmt_float(size["controlMd"])}
         public static let controlLg: CGFloat = {fmt_float(size["controlLg"])}
         public static let borderWidth: CGFloat = {fmt_float(size["borderWidth"])}
         public static let focusWidth: CGFloat = {fmt_float(size["focusWidth"])}
         public static let focusOffset: CGFloat = {fmt_float(size["focusOffset"])}
     }}
 
-{swift_theme("solarizedDark", themes["solarized-dark"])}
+{swift_theme("solarizedDark", themes["solarized-dark"], "tokens.themes.solarized-dark")}
 
-{swift_theme("paper", themes["paper"])}
+{swift_theme("paper", themes["paper"], "tokens.themes.paper")}
 }}
 """
 

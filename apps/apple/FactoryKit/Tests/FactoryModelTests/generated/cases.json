@@ -2792,6 +2792,22 @@
    "text": "The target branch has moved since the work began, so the change no longer fits it. Nothing was merged. Start the ticket again. (base_moved)"
   },
   {
+   "code": "base_clash",
+   "text": "The target branch has moved, and it changed the same places as this work. The names after the colon are the files, with a sign like / as _. The factory's output names all of them in full. Nothing was pushed. Start the ticket again. (base_clash)"
+  },
+  {
+   "code": "base_rewritten",
+   "text": "The target branch no longer holds the commit this work began with, so somebody rewrote it. Nothing was pushed. Start the ticket again. (base_rewritten)"
+  },
+  {
+   "code": "join_failed",
+   "text": "The target branch has moved, and the factory could not join this work with it. Nothing was pushed. Start the ticket again. (join_failed)"
+  },
+  {
+   "code": "join_refused",
+   "text": "The target branch has moved. This work joined with it did not pass the check that every change needs before a push. Nothing was pushed. Start the ticket again. (join_refused)"
+  },
+  {
    "code": "head_moved",
    "text": "The target branch has moved since the work began, or somebody changed the pushed code. Nothing was merged. Start the ticket again. (head_moved)"
   },
@@ -2808,6 +2824,10 @@
    "text": "You rejected the change. Nothing was merged. (rejected)"
   },
   {
+   "code": "sent_back",
+   "text": "You sent the change back more often than this ticket allows. Nothing was merged. (sent_back)"
+  },
+  {
    "code": "approval_expired",
    "text": "The approval expired before it was answered. (approval_expired)"
   },
@@ -2818,6 +2838,10 @@
   {
    "code": "approval_mismatch",
    "text": "The stored approval was not the one that was asked for. (approval_mismatch)"
+  },
+  {
+   "code": "answer_unreadable",
+   "text": "The factory could not read your stored answer to an approval, so it stopped. Nothing was merged. Look at the approval, then start the ticket again. (answer_unreadable)"
   },
   {
    "code": "approval_reused",
@@ -3024,6 +3048,18 @@
    "text": "The agent's program is not as the factory's check found it, or it doesn't tell its version. Start the factory again: it checks the program and says how to go on. Then start the ticket again. (program_mismatch:subagent_started)"
   },
   {
+   "code": "runtime_revoked",
+   "text": "The version of the factory that this ticket began with was withdrawn, so the ticket could not go on. Nothing was merged. Start the ticket again. (runtime_revoked)"
+  },
+  {
+   "code": "runtime_revoked:sent_back",
+   "text": "You sent the change back. Before the agent could go on, the version of the factory that this ticket began with was withdrawn. Nothing was merged. Your words are kept with the approval. Start the ticket again. (runtime_revoked:sent_back)"
+  },
+  {
+   "code": "runtime_revoked:rejected",
+   "text": "You rejected the change, and the version of the factory that this ticket began with was withdrawn. Nothing was merged. (runtime_revoked:rejected)"
+  },
+  {
    "code": "workflow_failed",
    "text": "The factory failed while it worked on this item. (workflow_failed)"
   },
@@ -3195,6 +3231,65 @@
    ],
    "writtenOut": 1,
    "binaryFiles": 0
+  }
+ ],
+ "fileCounts": [
+  {
+   "lines": [
+    "push a change and merge it. First what the change says about itself, then what would be done.",
+    "Pull request title: \"A title\"",
+    "Commits: 1, published with these messages:",
+    "  0123456789ab \"A message\"",
+    "  something else",
+    "Files changed: 2",
+    "  modified \"a.txt\"",
+    "A new line of the factory",
+    "  and what belongs to it",
+    "Do these steps, each at most once:",
+    "1. Push commit 0123456789ab",
+    "3. Merge it into main",
+    "4. Delete it"
+   ],
+   "files": 1,
+   "point": "The request speaks of 2 changed files, and the change has 1. Don't approve it before you know why."
+  },
+  {
+   "lines": [
+    "push a change and merge it. First what the change says about itself, then what would be done.",
+    "Pull request title: \"A title\"",
+    "Commits: 1, published with these messages:",
+    "  0123456789ab \"A message\"",
+    "  something else",
+    "Files changed: 2",
+    "  modified \"a.txt\"",
+    "A new line of the factory",
+    "  and what belongs to it",
+    "Do these steps, each at most once:",
+    "1. Push commit 0123456789ab",
+    "3. Merge it into main",
+    "4. Delete it"
+   ],
+   "files": 2
+  },
+  {
+   "lines": [
+    "  an indented first line",
+    "Files changed: ٣",
+    "MAKE A CRITICAL CHANGE. A rule says so.",
+    "  a rule"
+   ],
+   "files": 1,
+   "point": "The request doesn't say how many files it changes, and the change has 1. Don't approve it before you know why."
+  },
+  {
+   "lines": [
+    "  an indented first line",
+    "Files changed: ٣",
+    "MAKE A CRITICAL CHANGE. A rule says so.",
+    "  a rule"
+   ],
+   "files": 2,
+   "point": "The request doesn't say how many files it changes, and the change has 2. Don't approve it before you know why."
   }
  ],
  "cards": [

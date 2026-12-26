@@ -30,11 +30,13 @@ struct BoardTicketGroups {
 struct BoardPictureSlot: View {
   @Environment(\.factoryTheme) private var theme
   let groups: BoardTicketGroups
-  let board: Board?
+  let boardState: ScreenState<Board>
   @State private var expanded: Set<String> = []
   private static let cap = 10
 
-  init(tickets: [TicketQueue.Ticket], board: Board?) { self.groups = BoardTicketGroups(tickets); self.board = board }
+  init(tickets: [TicketQueue.Ticket], boardState: ScreenState<Board>) {
+    self.groups = BoardTicketGroups(tickets); self.boardState = boardState
+  }
 
   var body: some View {
     VStack(alignment: .leading, spacing: FactorySpacing.lg) {
@@ -50,13 +52,15 @@ struct BoardPictureSlot: View {
       let isOpen = expanded.contains(id)
       SectionHeading(title: "\(title) · \(rows.count)")
       ForEach(isOpen ? rows : Array(rows.prefix(Self.cap))) { ticket in
-        let linked = ticket.isStarted ? board?.items.first { $0.ticket == ticket.key } : nil
+        let linked = ticket.isStarted ? boardState.value?.items.first { $0.ticket == ticket.key } : nil
+        let linkedStatus = linked?.status(in: boardState)
         let dep = BoardTicketGroups.dependencySentence(for: ticket)
-        let tone = linked?.status.attention.tone ?? (dep?.tone == .danger ? .danger : chip.1)
+        let tone = linkedStatus?.attention.tone ?? (dep?.tone == .danger ? .danger : chip.1)
         let priority = ticket.priority == .known(.none) ? nil : ticket.priority.word.capitalized
+        let cardTone: FactoryTone? = (tone == .danger || tone == .attention) ? tone : nil
         NavigationLink(value: linked.map { PhoneRoute.item($0.id) } ?? .ticket(ticket)) {
-          FactoryCard(tone: (tone == .danger || tone == .attention) ? tone : nil, padding: FactorySpacing.lg) {
-            CardHeader(chip: linked?.status.attention.word ?? chip.0, tone: tone, meta: priority, key: ticket.key.rawValue)
+          FactoryCard(tone: cardTone, padding: FactorySpacing.lg) {
+            CardHeader(chip: linkedStatus?.attention.word ?? chip.0, tone: tone, showsIndicator: cardTone == nil, meta: priority, key: ticket.key.rawValue)
             Text(verbatim: ticket.title).factoryFont(.bodyStrong).foregroundStyle(theme.heading).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
             if let dep {
               Text(verbatim: dep.text).factoryFont(.detail).foregroundStyle(dep.tone == .neutral ? theme.text : theme.text(dep.tone))

@@ -50,12 +50,8 @@ struct ChangeText {
     return (text, true)
   }
 
-  /// A text of the factory or of somebody else for a line of its own.
-  static func written(_ text: String) -> String {
-    text.unicodeScalars.contains(where: isUnseen) ? writeOut(text, doubling: false) : text
-  }
 
-  private static func writeOut(_ text: String, doubling: Bool) -> String {
+  fileprivate static func writeOut(_ text: String, doubling: Bool) -> String {
     var out = String.UnicodeScalarView()
     for sign in text.unicodeScalars {
       switch sign {
@@ -70,7 +66,7 @@ struct ChangeText {
   }
 
   /// Control and direction characters, and every other sign that Unicode lets a screen leave out.
-  private static func isUnseen(_ sign: UnicodeScalar) -> Bool {
+  fileprivate static func isUnseen(_ sign: UnicodeScalar) -> Bool {
     if sign.value < 0x7f { return sign.value < 0x20 }
     let properties = sign.properties
     switch properties.generalCategory {
@@ -78,4 +74,9 @@ struct ChangeText {
     default: return properties.isDefaultIgnorableCodePoint
     }
   }
+}
+
+/// Somebody else's text for a line of its own: its line ends and its unseen and direction characters are written out.
+public func written(_ text: String) -> String {
+  text.unicodeScalars.contains(where: ChangeText.isUnseen) ? ChangeText.writeOut(text, doubling: false) : text
 }

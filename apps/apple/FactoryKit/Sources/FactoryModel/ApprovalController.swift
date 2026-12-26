@@ -16,6 +16,9 @@ public final class ApprovalController {
     case changed
     /// Somebody or something else has closed it.
     case closedElsewhere
+    /// A command about it was sent from here, and its end is not known. This says more than any request that is gone or
+    /// looks closed, for that may be the command's own doing.
+    case unsettled
     /// Decided here.
     case decided
   }
@@ -24,6 +27,8 @@ public final class ApprovalController {
     case stale
     /// The factory takes no decision on it now.
     case notDecidable
+    /// This app can't send a decision yet. The terminal can.
+    case notFromHere
   }
 
   public let id: ApprovalID
@@ -35,11 +40,14 @@ public final class ApprovalController {
   /// Why `prepare` got no question.
   public private(set) var questionProblem: SourceProblem?
 
+  @ObservationIgnored private let board: ScreenController<Board>
   @ObservationIgnored private let source: any FactorySource
 
-  public init(_ approval: ApprovalSummary, _ source: any FactorySource) {
+  /// `board` is the one that the request was opened from. It has to go on running: a decision needs it, too.
+  public init(_ approval: ApprovalSummary, board: ScreenController<Board>, _ source: any FactorySource) {
     id = approval.id
     digest = approval.digest
+    self.board = board
     self.source = source
     card = .approval(approval.id, source)
     command = CommandController(source)
@@ -52,16 +60,30 @@ public final class ApprovalController {
     await settling
   }
 
+  /// It is worked out anew for each question, with the time of that moment. So what a button showed is checked again
+  /// right before anything is sent.
   public var standing: Standing {
-    if case .done = command.state { return .decided }
-    guard let shown = card.state.value else {
-      if case .failed(let problem) = card.state { return problem == .gone ? .closedElsewhere : .failed(problem) }
+    Self.standing(
+      of: id, digest: digest, command: command.state, board: board.state, card: card.state, takes: source.takesCommands,
+      at: card.now())
+  }
+  /// The one place that says whether a decision may be offered: the board, the card and the clock have to agree.
+  static func standing(
+    of id: ApprovalID, digest: Digest, command: CommandState, board: ScreenState<Board>,
+    card: ScreenState<ApprovalCard>, takes: Bool, at now: Date
+  ) -> Standing {
+    if command.isUnsettled { return .unsettled }
+    if case .done = command { return .decided }
+    guard let shown = card.value else {
+      if case .failed(let problem) = card { return problem == .gone ? .closedElsewhere : .failed(problem) }
       return .loading
     }
-    if shown.digest != digest { return .changed }
+    let listed = board.value?.approvals.first { $0.id == id }
+    if shown.digest != digest || (listed.map { $0.digest != digest } ?? false) { return .changed }
     if !shown.isPending { return .closedElsewhere }
-    if !card.state.isFresh { return .notNow(.stale) }
-    return shown.isDecidable ? .open : .notNow(.notDecidable)
+    if !card.isFresh(at: now) || !board.isFresh(at: now) { return .notNow(.stale) }
+    guard let listed, listed.isDecidable, shown.isDecidable else { return .notNow(.notDecidable) }
+    return takes ? .open : .notNow(.notFromHere)
   }
   public var canReject: Bool { standing == .open && command.state == .ready }
   /// Nobody approves a change that can't be read.

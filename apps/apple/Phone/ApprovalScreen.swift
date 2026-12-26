@@ -21,9 +21,11 @@ struct ApprovalPresentation: Equatable {
     case .failed: ("Could not read request.", .danger)
     case .changed: ("Request changed. This version cannot be decided.", .danger)
     case .closedElsewhere: ("Already closed elsewhere.", .neutral)
+    case .unsettled: ("Decision sent — outcome unknown.", .attention)
     case .decided: ("Decision recorded.", .success)
     case .notNow(.stale): ("Data is stale. Refresh before deciding.", .attention)
     case .notNow(.notDecidable): ("Factory is not taking a decision now.", .neutral)
+    case .notNow(.notFromHere): ("Decisions are not available from this app yet.", .neutral)
     case .open:
       if let card, case .shown = card.change {
         card.critical.isCriticalOrUnknown ? ("Critical change. Cannot be undone once merged.", .danger) : ("Read the card, review and change before deciding.", .attention)
@@ -40,6 +42,7 @@ struct ApprovalScreen: View {
   @Environment(\.dismiss) private var dismiss
 
   let summary: ApprovalSummary
+  let board: ScreenController<Board>
   let appearance: FactoryAppearance
   @State private var approval: ApprovalController
   @State private var detail: ScreenController<ItemDetail>?
@@ -48,11 +51,14 @@ struct ApprovalScreen: View {
   @State private var rejectReason = ""
   @State private var isPreparing = false
   @State private var atDecision = false
+  #if DEBUG
+    @State private var didAutoReject = false
+  #endif
   private enum DecisionSheet: Identifiable { case approve, reject; var id: Self { self } }
 
-  init(summary: ApprovalSummary, source: any FactorySource, appearance: FactoryAppearance) {
-    self.summary = summary; self.appearance = appearance
-    _approval = State(initialValue: ApprovalController(summary, source))
+  init(summary: ApprovalSummary, board: ScreenController<Board>, source: any FactorySource, appearance: FactoryAppearance) {
+    self.summary = summary; self.board = board; self.appearance = appearance
+    _approval = State(initialValue: ApprovalController(summary, board: board, source))
     _detail = State(initialValue: summary.item.map { .detail(of: $0, source) })
   }
 
@@ -61,18 +67,14 @@ struct ApprovalScreen: View {
     ScrollViewReader { proxy in
       PhoneScroll {
         StaleBanner(state: approval.card.state, isAsking: approval.card.isAsking) { await approval.card.refresh() }
+        if approval.card.state.isFresh {
+          StaleBanner(state: board.state, isAsking: board.isAsking) { await board.refresh() }
+        }
         CommandStatusBanner(controller: approval.command)
         standingBanner
-        switch approval.card.state {
-        case .loading: LoadingCard("Reading approval card…")
-        case .failed(let problem):
-          FactoryEmptyState(title: "Could not read request", message: problem.text, tone: .danger) {
-            Button("Try again") { Task { await approval.card.refresh() } }.buttonStyle(PhoneButtonStyle(.primary))
-          }
-        case .fresh(let card, _), .stale(let card, _, _): cardContent(card, presentation: presentation)
-        }
+        cardBody(presentation: presentation)
       }
-      .refreshable { async let c: Void = approval.card.refresh(); async let d: Void = detail?.refresh() ?? (); _ = await (c, d) }
+      .refreshable { async let b: Void = board.refresh(); async let c: Void = approval.card.refresh(); async let d: Void = detail?.refresh() ?? (); _ = await (b, c, d) }
       .safeAreaInset(edge: .bottom, spacing: 0) { dock(presentation, proxy: proxy) }
     }
     .navigationTitle("Decision").navigationBarTitleDisplayMode(.inline).toolbarVisibility(.hidden, for: .tabBar)
@@ -81,10 +83,41 @@ struct ApprovalScreen: View {
       async let a: Void = approval.run(); async let d: Void = detail?.run() ?? (); _ = await (a, d)
     }
     .onChange(of: approval.standing) { if approval.standing != .open { sheet = nil } }
+    #if DEBUG
+      .onChange(of: approval.canReject) {
+        if approval.canReject, !didAutoReject, let reason = PhoneLaunchOptions.autoRejectReason {
+          didAutoReject = true
+          Task { await approval.reject(reason: reason) }
+        }
+      }
+    #endif
     .sheet(item: $sheet) { active in
       FactoryThemeRoot(appearance: appearance) {
         if let card = approval.card.state.value { decisionSheet(active, card: card, warning: presentation.irreversibleWarning) }
       }
+    }
+  }
+
+  @ViewBuilder
+  private func cardBody(presentation: ApprovalPresentation) -> some View {
+    switch approval.card.state {
+    case .loading: LoadingCard("Reading approval card…")
+    case .failed(.gone) where approval.standing == .unsettled:
+      FactoryCard(tone: .attention) {
+        Text(verbatim: summary.title).factoryFont(.h3).foregroundStyle(theme.heading)
+        Text("This request is no longer listed while the app checks what became of your decision. Do not decide again until the outcome is known.")
+          .factoryFont(.body).foregroundStyle(theme.text).fixedSize(horizontal: false, vertical: true)
+      }
+    case .failed(.gone) where approval.standing == .decided:
+      FactoryCard(tone: .success) {
+        Text(verbatim: summary.title).factoryFont(.h3).foregroundStyle(theme.heading)
+        Text("Your decision was recorded and this request is closed.").factoryFont(.body).foregroundStyle(theme.text)
+      }
+    case .failed(let problem):
+      FactoryEmptyState(title: "Could not read request", message: problem.text, tone: .danger) {
+        Button("Try again") { Task { await approval.card.refresh() } }.buttonStyle(PhoneButtonStyle(.primary))
+      }
+    case .fresh(let card, _), .stale(let card, _, _): cardContent(card, presentation: presentation)
     }
   }
 
@@ -94,6 +127,7 @@ struct ApprovalScreen: View {
     case .changed: FactoryBanner(tone: .danger, title: "This request changed while it was open", message: "Nothing was decided. Go back and open the new request.")
     case .closedElsewhere: FactoryBanner(tone: .attention, title: "Already closed elsewhere", message: "This request is no longer pending. Nothing more is needed.")
     case .notNow(.notDecidable): FactoryBanner(tone: .neutral, title: "Not decidable right now", message: "The factory is not accepting a decision on this request now.")
+    case .notNow(.notFromHere): FactoryBanner(tone: .neutral, title: "Read-only from here", message: "This app cannot send decisions to this factory yet. Decide in the terminal.")
     default: EmptyView()
     }
   }
@@ -149,10 +183,11 @@ struct ApprovalScreen: View {
     else { FactoryCard { ForEach(card.evidence, id: \.name) { FactoryKeyValueRow($0.name, value: String($0.digest.rawValue.prefix(19)), monospacedValue: true) } } }
 
     if let detail {
+      let shownChange: Change? = if case .shown(let c) = card.change { c } else { nil }
       switch detail.state {
       case .loading: SectionHeading(title: "Review"); LoadingCard("Reading review…")
       case .failed(let problem): SectionHeading(title: "Review"); FactoryBanner(tone: .attention, title: "Review could not be read", message: problem.text)
-      case .fresh(let value, _), .stale(let value, _, _): ReviewSection(review: value.review, expectedCommit: card.steps.compactMap(\.commit).first)
+      case .fresh(let value, _), .stale(let value, _, _): ReviewSection(review: value.review, expectedChange: shownChange)
       }
     }
 
@@ -166,16 +201,16 @@ struct ApprovalScreen: View {
     SectionHeading(title: "Your decision")
     FactoryBanner(tone: card.critical.isCriticalOrUnknown ? .danger : .attention, title: "Before you decide", message: presentation.irreversibleWarning)
     if let problem = approval.questionProblem { FactoryBanner(tone: .danger, title: "Could not start confirmation", message: problem.text) }
+    if approval.canApprove {
+      Button(isPreparing ? "Checking confirmation…" : "Approve…") {
+        isPreparing = true
+        Task { await approval.prepare(); isPreparing = false; if approval.question != nil || approval.questionProblem != nil { sheet = .approve } }
+      }.buttonStyle(PhoneButtonStyle(.primary)).disabled(isPreparing)
+    } else if approval.standing == .open {
+      Text("Approve is unavailable while the change cannot be read or a command is in flight.").factoryFont(.detail).foregroundStyle(theme.text(.danger))
+    }
+    if approval.canReject { Button("Reject and end item…") { sheet = .reject }.buttonStyle(PhoneButtonStyle(.danger)) }
     if approval.standing == .open {
-      if approval.canApprove {
-        Button(isPreparing ? "Checking confirmation…" : "Approve…") {
-          isPreparing = true
-          Task { await approval.prepare(); isPreparing = false; if approval.question != nil || approval.questionProblem != nil { sheet = .approve } }
-        }.buttonStyle(PhoneButtonStyle(.primary)).disabled(isPreparing)
-      } else {
-        Text("Approve is unavailable while the change cannot be read or a command is in flight.").factoryFont(.detail).foregroundStyle(theme.text(.danger))
-      }
-      if approval.canReject { Button("Reject and end item…") { sheet = .reject }.buttonStyle(PhoneButtonStyle(.danger)) }
       Button("Leave for now") { dismiss() }.buttonStyle(PhoneButtonStyle(.secondary))
       Text("Leaving keeps this request open. Nothing ships and nothing ends.").factoryFont(.caption).foregroundStyle(theme.textSecondary)
     } else if approval.standing == .notNow(.stale) {
@@ -191,6 +226,10 @@ struct ApprovalScreen: View {
         PhoneDock(note: presentation.dockNote, tone: presentation.dockTone) {
           if !atDecision { Button("Go to decision") { proxy.scrollTo("decide", anchor: .top) }.buttonStyle(PhoneButtonStyle(.secondary)) }
         }
+      }
+    case .unsettled:
+      PhoneDock(note: presentation.dockNote, tone: presentation.dockTone) {
+        Button("Ask again") { Task { await approval.command.ask() } }.buttonStyle(PhoneButtonStyle(.secondary))
       }
     case .decided, .changed, .closedElsewhere:
       PhoneDock(note: presentation.dockNote, tone: presentation.dockTone) { Button("Back to list") { dismiss() }.buttonStyle(PhoneButtonStyle(.primary)) }

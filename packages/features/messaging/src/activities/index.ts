@@ -13,7 +13,7 @@ import {
 } from "@acharapakha/factory-platform-db";
 import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
 import { ApplicationFailure } from "@temporalio/activity";
-import { objectiveContent, objectiveDerivation, objectiveSources } from "../objective.ts";
+import { objectiveContent, objectiveDerivation, objectiveSources, ownersWords } from "../objective.ts";
 
 export interface MessagingOptions {
   /** The one project this worker serves. */
@@ -62,19 +62,27 @@ export function messagingActivities({ context, files }: MessagingOptions) {
     const sources = objectiveSources(found.evidence, logicalTurn.assignmentId);
     if (!sources) return refuse("invalid_request", "No ticket text is stored for this item");
     const { ticket, finding, findings } = sources;
+    const words = ownersWords(found.evidence, found.sentBack);
+    if (!words) return refuse("invalid_request", "What the owner wrote is not stored for this item");
     // Each time a stage starts again, the reason must have been stored. An older reason would mislead.
-    if (findings < found.earlierPasses)
+    if (findings + words.length < found.earlierPasses)
       refuse("invalid_request", "This stage started again, but nothing says why it was sent back");
     const work = await text(ticket.digest);
     const reason = finding && (await text(finding.digest));
     if (!work.trim() || (reason !== undefined && !reason.trim()))
       refuse("invalid_request", "The stored ticket text or finding is empty");
-    const content = objectiveContent(work, reason);
+    const content = objectiveContent(
+      work,
+      reason,
+      words.map(({ text: said }) => said),
+    );
     // The bytes come first, so a stored digest always has its content.
     const put = await files.put(projectId, content.bytes, content.digest);
     if (!put.ok) throw new Error(`The file store refused the turn content: ${put.error.kind}`);
     const used = finding ? [ticket, finding] : [ticket];
-    const stored = await recordTurnObjective(context, request, content, (now) => objectiveDerivation(now.labels, used));
+    const stored = await recordTurnObjective(context, request, content, (now) =>
+      objectiveDerivation(now.labels, used, words),
+    );
     return bindBatch(
       context,
       request,

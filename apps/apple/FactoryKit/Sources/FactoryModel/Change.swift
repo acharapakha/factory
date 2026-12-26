@@ -38,6 +38,12 @@ public struct Change: Hashable, Sendable {
   /// Lines in which something is written out.
   public let writtenOut: Int
 
+  /// Git names a file twice when its kind changes. Here it counts once.
+  public var fileCount: Int {
+    Set(files.map { lines[$0.lines.lowerBound].text }.filter { $0.hasPrefix("diff --git ") || $0.hasPrefix("!diff --git ") })
+      .count
+  }
+
   public var added: Int { files.reduce(0) { $0 + $1.added } }
   public var removed: Int { files.reduce(0) { $0 + $1.removed } }
 

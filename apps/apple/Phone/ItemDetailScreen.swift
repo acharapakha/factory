@@ -69,7 +69,8 @@ struct ItemDetailScreen: View {
 
   @ViewBuilder
   private func itemBody(_ item: WorkItem) -> some View {
-    FactoryStateChip(item.status.attention.word, tone: item.status.attention.tone)
+    let status = item.status(in: board.state)
+    FactoryStateChip(status.attention.word, tone: status.attention.tone)
     Text(verbatim: item.title ?? "No title").factoryFont(.h2).foregroundStyle(theme.heading).fixedSize(horizontal: false, vertical: true)
 
     if !item.approvals.isEmpty {
@@ -78,7 +79,7 @@ struct ItemDetailScreen: View {
         let tone: FactoryTone = approval.critical.isCriticalOrUnknown ? .danger : .attention
         NavigationLink(value: PhoneRoute.approval(approval)) {
           FactoryCard(tone: tone, padding: FactorySpacing.lg) {
-            FactoryStateChip(approval.critical.chipTitle ?? "Approval waiting", tone: tone)
+            FactoryStateChip(approval.critical.chipTitle ?? "Approval waiting", tone: tone, showsIndicator: false)
             Text(verbatim: approval.title).factoryFont(.bodyStrong).foregroundStyle(theme.heading)
             Text("Waiting since \(Clock.short(approval.askedAt)) · Tap to read before deciding").factoryFont(.detail).foregroundStyle(theme.link)
           }
@@ -86,9 +87,9 @@ struct ItemDetailScreen: View {
       }
     }
 
-    FactoryCard(tone: item.status.attention.tone == .danger ? .danger : nil) {
-      Text(item.status.now).factoryFont(.bodyStrong).foregroundStyle(theme.heading).fixedSize(horizontal: false, vertical: true)
-      Text("Next: \(item.status.next)").factoryFont(.detail).foregroundStyle(theme.text).fixedSize(horizontal: false, vertical: true)
+    FactoryCard(tone: status.attention.tone == .danger ? .danger : nil) {
+      Text(status.now).factoryFont(.bodyStrong).foregroundStyle(theme.heading).fixedSize(horizontal: false, vertical: true)
+      Text("Next: \(status.next)").factoryFont(.detail).foregroundStyle(theme.text).fixedSize(horizontal: false, vertical: true)
     }
 
     SectionHeading(title: "History and activity")
@@ -97,7 +98,7 @@ struct ItemDetailScreen: View {
       if let stage = item.record.facts.stage { FactoryKeyValueRow("Stage", value: stage) }
       if let changed = item.record.facts.lastChange { FactoryKeyValueRow("Last change", value: Clock.short(changed)) }
       if let until = item.record.facts.waitUntil { FactoryKeyValueRow("Waits until", value: Clock.short(until), tone: .attention) }
-      if let end = item.record.facts.endReason { FactoryKeyValueRow("Ended", value: reasonText(end), tone: item.status.attention == .failed ? .danger : .neutral) }
+      if let end = item.record.facts.endReason { FactoryKeyValueRow("Ended", value: reasonText(end), tone: status.attention == .failed ? .danger : .neutral) }
       if let tasks = item.record.facts.tasks {
         if tasks.isEmpty { FactoryKeyValueRow("Tasks", value: "None recorded") }
         else { ForEach(Array(tasks.enumerated()), id: \.offset) { i, t in FactoryKeyValueRow("Task \(i + 1)", value: "\(t.state) · \(t.phase?.word ?? "no run")", monospacedValue: true) } }
@@ -123,17 +124,21 @@ struct ItemDetailScreen: View {
         Button("Try again") { Task { await detail.refresh() } }.buttonStyle(PhoneButtonStyle(.secondary, fullWidth: false))
       }
     case .fresh(let value, _), .stale(let value, _, _):
-      ReviewSection(review: value.review, expectedCommit: nil)
+      ReviewSection(review: value.review, expectedChange: nil)
       usageSection(value.usage)
     }
 
     if !item.status.offers.isEmpty {
       SectionHeading(title: "Actions")
-      if !board.state.isFresh { Text("Data is stale. Refresh before taking action.").factoryFont(.detail).foregroundStyle(theme.text(.attention)) }
-      else if command.state != .ready { Text("Wait for the current command to finish.").factoryFont(.detail).foregroundStyle(theme.textSecondary) }
-      else {
-        if item.status.offers.contains(.resume) { Button("Resume stopped run…") { pendingAction = .resume }.buttonStyle(PhoneButtonStyle(.secondary)) }
-        if item.status.offers.contains(.cancel) { Button("Cancel item…") { pendingAction = .cancel }.buttonStyle(PhoneButtonStyle(.danger)) }
+      if !command.isAvailable {
+        Text("This app cannot send commands to this factory yet. Use the terminal.").factoryFont(.detail).foregroundStyle(theme.textSecondary)
+      } else if status.offers.isEmpty {
+        Text("Data is stale. Refresh before taking action.").factoryFont(.detail).foregroundStyle(theme.text(.attention))
+      } else if command.state != .ready {
+        Text("Wait for the current command to settle.").factoryFont(.detail).foregroundStyle(theme.textSecondary)
+      } else {
+        if status.offers.contains(.resume) { Button("Resume stopped run…") { pendingAction = .resume }.buttonStyle(PhoneButtonStyle(.secondary)) }
+        if status.offers.contains(.cancel) { Button("Cancel item…") { pendingAction = .cancel }.buttonStyle(PhoneButtonStyle(.danger)) }
       }
     }
   }
@@ -156,17 +161,10 @@ struct ItemDetailScreen: View {
   }
 }
 
-struct ReviewMismatchCheck {
-  static func matchesCommit(reviewCommit: String, expectedCommit: String?) -> Bool {
-    guard let expectedCommit, !expectedCommit.isEmpty else { return true }
-    return expectedCommit.hasPrefix(reviewCommit) || reviewCommit.hasPrefix(expectedCommit)
-  }
-}
-
 struct ReviewSection: View {
   @Environment(\.factoryTheme) private var theme
   let review: Review?
-  let expectedCommit: String?
+  let expectedChange: Change?
 
   var body: some View {
     SectionHeading(title: "Review", detail: "From a second agent. It decides nothing.")
@@ -183,8 +181,8 @@ struct ReviewSection: View {
         FactoryBanner(tone: .attention, title: "Review ended without a valid answer", message: "Run \(s.run) on commit \(s.commit) gave no usable verdict.")
       case .answered(let s, let answer):
         let (vText, vTone): (String, FactoryTone) = switch answer.verdict { case .known(.approve): ("Agent suggests approve", .success); case .known(.askOwner): ("Agent asks owner", .attention); case .other(let w): (w, .neutral) }
-        if !ReviewMismatchCheck.matchesCommit(reviewCommit: s.commit, expectedCommit: expectedCommit) {
-          FactoryBanner(tone: .attention, title: "Review is for a different commit", message: "Reviewed \(s.commit); request is for \(expectedCommit.map { String($0.prefix(12)) } ?? "another commit").")
+        if let expectedChange, !review.isAbout(expectedChange) {
+          FactoryBanner(tone: .attention, title: "Review is for an earlier change", message: "Reviewed change \(answer.change.rawValue.prefix(19)); this request is for \(expectedChange.digest.rawValue.prefix(19)).")
         }
         FactoryCard(tone: vTone == .attention ? .attention : nil) {
           FactoryStateChip(vText, tone: vTone)

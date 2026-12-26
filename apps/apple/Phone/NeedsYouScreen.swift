@@ -88,7 +88,7 @@ struct NeedsYouScreen: View {
     let tone: FactoryTone = approval.critical.isCriticalOrUnknown ? .danger : .attention
     return NavigationLink(value: PhoneRoute.approval(approval)) {
       FactoryCard(tone: tone, padding: isLead ? FactorySpacing.card : FactorySpacing.lg) {
-        CardHeader(chip: approval.critical.chipTitle ?? (isLead ? "Approval waiting" : "Approval"), tone: tone, key: board.item(approval.item)?.ticket.rawValue)
+        CardHeader(chip: approval.critical.chipTitle ?? (isLead ? "Approval waiting" : "Approval"), tone: tone, showsIndicator: false, key: board.item(approval.item)?.ticket.rawValue)
         Text(verbatim: approval.title).factoryFont(isLead ? .h3 : .bodyStrong).foregroundStyle(theme.heading).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
         Text("Waiting since \(Clock.short(approval.askedAt))").factoryFont(.detail).foregroundStyle(theme.textSecondary)
         if isLead {
@@ -101,13 +101,15 @@ struct NeedsYouScreen: View {
   }
 
   private func itemRow(_ item: WorkItem) -> some View {
-    let tone = item.status.attention.tone
+    let status = item.status(in: board.state)
+    let tone = status.attention.tone
+    let cardTone: FactoryTone? = (tone == .danger || tone == .attention) ? tone : nil
     return NavigationLink(value: PhoneRoute.item(item.id)) {
-      FactoryCard(tone: (tone == .danger || tone == .attention) ? tone : nil, padding: FactorySpacing.lg) {
-        CardHeader(chip: item.status.attention.word, tone: tone, key: item.ticket.rawValue)
+      FactoryCard(tone: cardTone, padding: FactorySpacing.lg) {
+        CardHeader(chip: status.attention.word, tone: tone, showsIndicator: cardTone == nil, key: item.ticket.rawValue)
         Text(verbatim: item.title ?? "No title").factoryFont(.bodyStrong).foregroundStyle(theme.heading).multilineTextAlignment(.leading).lineLimit(3).fixedSize(horizontal: false, vertical: true)
-        Text(item.status.now).factoryFont(.detail).foregroundStyle(theme.text).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-        if let since = item.status.since { Text("Since \(Clock.short(since))").factoryFont(.caption).foregroundStyle(theme.textSecondary) }
+        Text(status.now).factoryFont(.detail).foregroundStyle(theme.text).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+        if let since = status.since { Text("Since \(Clock.short(since))").factoryFont(.caption).foregroundStyle(theme.textSecondary) }
       }
     }.buttonStyle(.plain)
   }

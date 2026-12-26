@@ -83,10 +83,6 @@ public enum FactoryTypeStyle: String, CaseIterable, Identifiable, Sendable {
     public func scaledPointSize(for dynamicTypeSize: DynamicTypeSize) -> CGFloat {
         (baseSize * dynamicTypeSize.factoryScaleFactor).rounded(.toNearestOrAwayFromZero)
     }
-
-    public func font(for dynamicTypeSize: DynamicTypeSize) -> Font {
-        .system(size: scaledPointSize(for: dynamicTypeSize), weight: weight, design: design)
-    }
 }
 
 public extension DynamicTypeSize {

@@ -25,7 +25,7 @@ struct BoardScreen: View {
           Text("Tracker as of \(Clock.short(answer.at)) (\(Clock.age(of: answer.at, at: Date())))\(answer.isComplete ? "" : " · list cut at \(answer.tickets.count)")")
             .factoryFont(.caption).foregroundStyle(theme.textSecondary)
           if answer.tickets.isEmpty { FactoryEmptyState(title: "No tickets", message: "The tracker returned no open tickets.", tone: .neutral) }
-          else { BoardPictureSlot(tickets: answer.tickets, board: board.state.value) }
+          else { BoardPictureSlot(tickets: answer.tickets, boardState: board.state) }
         } else {
           FactoryEmptyState(title: shown.isAsking ? "Asking the tracker…" : "No tracker answer yet", message: "Pull down to check again.", tone: .neutral)
         }

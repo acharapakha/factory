@@ -9,7 +9,7 @@ public final class ScreenController<Value: Sendable> {
 
   @ObservationIgnored private let read: @Sendable () async throws(SourceProblem) -> Value
   @ObservationIgnored private let changes: @Sendable () -> AsyncStream<Void>
-  @ObservationIgnored private let now: @Sendable () -> Date
+  @ObservationIgnored let now: @Sendable () -> Date
   @ObservationIgnored private var question: Task<Void, Never>?
 
   public init(
@@ -46,6 +46,8 @@ public final class ScreenController<Value: Sendable> {
       do throws(SourceProblem) {
         let value = try await read()
         state.apply(.answered(value, at: at))
+        // An answer can take so long that it is old when it comes.
+        look()
       } catch {
         state.apply(.problem(error))
       }

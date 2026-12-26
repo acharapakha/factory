@@ -35,10 +35,13 @@ struct StaleNotice: Equatable {
   let title, message: String
   let tone: FactoryTone
   static func forState<Value>(_ state: ScreenState<Value>, now: Date = Date()) -> StaleNotice? {
-    guard case .stale(_, let readAt, let problem) = state else { return nil }
-    let (time, age) = (Clock.short(readAt), Clock.age(of: readAt, at: now))
-    return if let problem { StaleNotice(title: "Showing \(time) (\(age))", message: "\(problem.text) Decisions are locked until fresh.", tone: .danger) }
-    else { StaleNotice(title: "Last update \(time) (\(age))", message: "This may have changed. Decisions are locked until refreshed.", tone: .attention) }
+    guard let note = state.staleNote, case .stale(_, let readAt, let problem) = state else { return nil }
+    let age = Clock.age(of: readAt, at: now)
+    return StaleNotice(
+      title: "Data is \(age)",
+      message: "\(note) Decisions are locked until fresh.",
+      tone: problem == nil ? .attention : .danger
+    )
   }
 }
 
@@ -59,27 +62,42 @@ struct StaleBanner<Value: Sendable>: View {
 struct CommandBannerModel: Equatable {
   let tone: FactoryTone
   let title, message: String
-  let isBusy, canSendAgain, canDismiss: Bool
+  let isBusy, canAsk, canGiveUp, canDismiss: Bool
   static func from(_ state: CommandState) -> CommandBannerModel? {
     switch state {
     case .ready: nil
-    case .sending(let c): .init(tone: .info, title: "Sending \(c.action.noun)…", message: "Waiting for the factory.", isBusy: true, canSendAgain: false, canDismiss: false)
-    case .accepted(let c): .init(tone: .active, title: "\(c.action.noun.capitalized) accepted", message: "The factory is applying it. Checking for confirmation.", isBusy: true, canSendAgain: false, canDismiss: false)
-    case .answerUnknown(let c): .init(tone: .attention, title: "Answer lost — result unknown", message: "We do not know whether your \(c.action.noun) arrived. Nothing is shown as succeeded and nothing new is sent. ID: \(c.id.uuidString.prefix(8)).", isBusy: false, canSendAgain: true, canDismiss: false)
-    case .done(let c): .init(tone: .success, title: "\(c.action.noun.capitalized) recorded", message: "The factory confirmed your \(c.action.noun).", isBusy: false, canSendAgain: false, canDismiss: true)
-    case .refused(_, let r): .init(tone: .danger, title: "Not done", message: r.text, isBusy: false, canSendAgain: false, canDismiss: true)
+    case .sending(let c):
+      .init(tone: .info, title: "Sending \(c.action.noun)…", message: "Waiting for the factory.", isBusy: true, canAsk: false, canGiveUp: false, canDismiss: false)
+    case .accepted(let c):
+      .init(tone: .active, title: "\(c.action.noun.capitalized) accepted", message: "The factory has it and is applying it. Checking for confirmation.", isBusy: true, canAsk: true, canGiveUp: true, canDismiss: false)
+    case .answerUnknown(let c):
+      .init(tone: .attention, title: "Outcome unknown", message: "Your \(c.action.noun) was sent and the answer was lost. Asking the factory what became of it. ID: \(c.id.uuidString.prefix(8)).", isBusy: true, canAsk: true, canGiveUp: false, canDismiss: false)
+    case .unresolved(let c, let why):
+      .init(tone: .attention, title: "Outcome unknown", message: "\(why.text) ID: \(c.id.uuidString.prefix(8)).", isBusy: false, canAsk: true, canGiveUp: true, canDismiss: false)
+    case .done(let c):
+      .init(tone: .success, title: "\(c.action.noun.capitalized) recorded", message: "The factory confirmed your \(c.action.noun).", isBusy: false, canAsk: false, canGiveUp: false, canDismiss: true)
+    case .refused(_, let r):
+      .init(tone: .danger, title: "Not done", message: r.text, isBusy: false, canAsk: false, canGiveUp: false, canDismiss: true)
     }
   }
 }
 
 struct CommandStatusBanner: View {
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
   let controller: CommandController
   var body: some View {
     if let m = CommandBannerModel.from(controller.state) {
       FactoryBanner(tone: m.tone, title: m.title, message: m.message) {
-        if m.isBusy { ProgressView().accessibilityLabel(m.title) }
-        else if m.canSendAgain { Button("Check same request") { Task { await controller.sendAgain() } }.buttonStyle(PhoneButtonStyle(.secondary, fullWidth: false)) }
-        else if m.canDismiss { Button("Dismiss") { controller.dismiss() }.buttonStyle(PhoneButtonStyle(.secondary, fullWidth: false)) }
+        if m.isBusy {
+          ProgressView().accessibilityLabel(m.title)
+        } else if m.canAsk || m.canGiveUp {
+          VStack(alignment: dynamicTypeSize.isAccessibilitySize ? .leading : .trailing, spacing: FactorySpacing.sm) {
+            if m.canAsk { Button("Ask again") { Task { await controller.ask() } }.buttonStyle(PhoneButtonStyle(.secondary, fullWidth: dynamicTypeSize.isAccessibilitySize)) }
+            if m.canGiveUp { Button("Give up") { Task { await controller.giveUp() } }.buttonStyle(PhoneButtonStyle(.secondary, fullWidth: dynamicTypeSize.isAccessibilitySize)) }
+          }
+        } else if m.canDismiss {
+          Button("Dismiss") { controller.dismiss() }.buttonStyle(PhoneButtonStyle(.secondary, fullWidth: false))
+        }
       }
     }
   }
@@ -90,13 +108,14 @@ struct CardHeader: View {
   @Environment(\.dynamicTypeSize) private var dynamicTypeSize
   let chip: String
   let tone: FactoryTone
+  var showsIndicator = true
   var meta: String?
   var key: String?
   var body: some View {
     let stacked = dynamicTypeSize > .xLarge
     let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: FactorySpacing.xs)) : AnyLayout(HStackLayout(alignment: .center, spacing: FactorySpacing.sm))
     layout {
-      FactoryStateChip(chip, tone: tone)
+      FactoryStateChip(chip, tone: tone, showsIndicator: showsIndicator)
       if let meta { Text(verbatim: meta).factoryFont(.captionStrong).foregroundStyle(theme.textSecondary) }
       if !stacked { Spacer(minLength: FactorySpacing.xs) }
       if let key { Text(verbatim: key).factoryFont(.codeSmall).foregroundStyle(theme.textSecondary) }
@@ -134,9 +153,9 @@ struct PhoneField: View {
     Group {
       if multiline { TextField(prompt, text: $text, axis: .vertical).lineLimit(3...6) }
       else { TextField(prompt, text: $text).keyboardType(.numberPad).textContentType(.oneTimeCode) }
-    }.padding(FactorySpacing.md)
-      .background(RoundedRectangle(cornerRadius: FactoryRadius.element).fill(theme.surfaceAlt))
-      .overlay(RoundedRectangle(cornerRadius: FactoryRadius.element).strokeBorder(theme.borderControl))
+    }.factoryFont(.body).foregroundStyle(theme.textStrong).padding(FactorySpacing.md)
+      .background(RoundedRectangle(cornerRadius: FactoryRadius.element, style: .continuous).fill(theme.surfaceAlt))
+      .overlay(RoundedRectangle(cornerRadius: FactoryRadius.element, style: .continuous).strokeBorder(theme.borderControl, lineWidth: FactoryMetrics.borderWidth))
   }
 }
 
@@ -165,7 +184,7 @@ struct QuoteBlock: View {
   var source: String?
   var body: some View {
     HStack(alignment: .top, spacing: FactorySpacing.md) {
-      Rectangle().fill(theme.borderControl).frame(width: 3).accessibilityHidden(true)
+      Rectangle().fill(theme.borderControl).frame(width: FactorySpacing.xs).accessibilityHidden(true)
       VStack(alignment: .leading, spacing: FactorySpacing.xs) {
         Text(verbatim: text).factoryFont(.body).foregroundStyle(theme.textStrong).fixedSize(horizontal: false, vertical: true)
         if let source { Text(source).factoryFont(.caption).foregroundStyle(theme.textSecondary) }
@@ -184,7 +203,7 @@ struct PhoneDock<Actions: View>: View {
     VStack(alignment: .leading, spacing: FactorySpacing.sm) {
       if let note, !dynamicTypeSize.isAccessibilitySize {
         HStack(alignment: .firstTextBaseline, spacing: FactorySpacing.sm) {
-          FactoryToneMark(tone: tone, size: 10)
+          FactoryToneMark(tone: tone)
           Text(note).factoryFont(.detailStrong).foregroundStyle(tone == .neutral ? theme.text : theme.text(tone)).fixedSize(horizontal: false, vertical: true)
         }
       }
