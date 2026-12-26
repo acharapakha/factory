@@ -79,7 +79,9 @@ function paths(
       visibility?.status === "known" && visibility.visibility !== "internal" ? visibility.visibility : "unknown",
     audience: live?.audience.status === "known" ? deps.audience(live.audience) : "unknown",
     triggers_executor:
-      live?.triggers_executor.status === "known"
+      live?.triggers_executor.status === "known" &&
+      !live.triggers_executor.listeners?.incomplete &&
+      !live.triggers_executor.listeners?.files.length
         ? live.triggers_executor.triggeredJobs.map((job) => deps.runner(job))
         : "unknown",
     integrations:

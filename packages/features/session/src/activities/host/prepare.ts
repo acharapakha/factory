@@ -30,7 +30,12 @@ function made<T>(host: SessionHostOptions, result: ContainerRuntimeResult<T>, co
   }
   return take(result, code);
 }
-export async function prepare(host: SessionHostOptions, check: Checks, receipt: AssemblyReceipt) {
+export async function prepare(
+  host: SessionHostOptions,
+  check: Checks,
+  receipt: AssemblyReceipt,
+  nativeResume: boolean,
+) {
   const { projectId, runId, attemptId, generation, sessionId, assemblyDigest } = receipt;
   const fence = { runId, attemptId, generation };
   requireHost(projectId === host.projectId && receipt.provider === "claude", "provider_unsupported");
@@ -163,7 +168,7 @@ export async function prepare(host: SessionHostOptions, check: Checks, receipt: 
       cliDigest: pins.cliDigest,
       sandboxImageDigest,
       tokenHash,
-      nativeResume: true,
+      nativeResume,
     } satisfies ProvisionDisposition;
     async function bound(presented: Fence) {
       requireHost(isCurrent(fence, presented), "attempt_superseded");

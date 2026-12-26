@@ -1,42 +1,65 @@
 import { type TicketList, validateTicketList } from "@acharapakha/factory-contracts";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
-import type { QueueTicket, WorkSource } from "@acharapakha/factory-ports/work-source";
+import { assessCandidate, type LocalCandidateState, orderCandidates } from "@acharapakha/factory-domain/work";
+import type { WorkSource } from "@acharapakha/factory-ports/work-source";
 
 type Ticket = TicketList["tickets"][number];
-
 /** By the tracker's number: 1 is the most urgent, and 0 is none. */
 const PRIORITIES: readonly Ticket["priority"][] = ["none", "urgent", "high", "medium", "low"];
-const MAX_TITLE = 500;
 
-/** A ticket without a priority comes after all that have one. Of two equal ones the older comes first. */
-const byPriorityThenAge = (a: QueueTicket, b: QueueTicket) =>
-  (a.priority || PRIORITIES.length) - (b.priority || PRIORITIES.length) || a.createdAtMs - b.createdAtMs;
-
-const shortened = (title: string) =>
-  title.length > MAX_TITLE ? `${title.slice(0, MAX_TITLE - 1).toWellFormed()}…` : title;
-
-/** Reads the tracker's open tickets and says which of them wait for nothing. */
-export async function readQueue(reader: Pick<WorkSource, "listQueue">) {
+export async function readCandidates(reader: Pick<WorkSource, "listQueue">, requireIds: boolean) {
   const result = await reader.listQueue();
   if (!result.ok) return err(result.error.kind);
   const { tickets, complete, backlog } = result.value;
-  // A key that comes twice names two tickets, and nobody could say which of them waits or is started.
-  if (new Set(tickets.map(({ key }) => key)).size !== tickets.length) return err("malformed_payload" as const);
-  // Everything here comes from outside, so the whole of it has to pass the schema before anyone sees it.
-  const list: unknown = {
-    tickets: tickets.toSorted(byPriorityThenAge).map((ticket) => ({
-      key: ticket.key,
-      title: shortened(ticket.title),
-      url: ticket.url,
-      state: ticket.category,
-      priority: PRIORITIES[ticket.priority],
-      createdAt: Number.isFinite(ticket.createdAtMs) ? new Date(ticket.createdAtMs).toISOString() : undefined,
-      // An unknown one may still be open, and the work of a cancelled one was never done.
-      ready: ticket.dependsOn.every(({ state }) => state === "closed"),
-      dependsOn: ticket.dependsOn,
-    })),
+  const candidates = tickets.flatMap(({ category, priority, ...ticket }) => {
+    const named = PRIORITIES[priority];
+    return named === undefined ? [] : [{ ...ticket, state: category, priority: named }];
+  });
+  if (candidates.length !== tickets.length) return err("malformed_payload");
+  const ordered = orderCandidates(candidates, requireIds);
+  return ordered.ok ? ok({ ...ordered.value, complete, backlog }) : ordered;
+}
+
+/** Keep source IDs beside the cached display list. They never go to the client. */
+export async function readQueue(reader: Pick<WorkSource, "listQueue">) {
+  const read = await readCandidates(reader, false);
+  if (!read.ok) return read;
+  const { ordered, ids, complete, backlog } = read.value;
+  const list = {
+    tickets: ordered.map((ticket) => {
+      const { key, title, url, state, priority, createdAtMs } = ticket;
+      const { ready, dependsOn } = assessCandidate(ticket);
+      return {
+        key,
+        title: title.length > 500 ? `${title.slice(0, 499).toWellFormed()}…` : title,
+        url,
+        state,
+        priority,
+        createdAt: Math.abs(createdAtMs) <= 8_640_000_000_000_000 ? new Date(createdAtMs).toISOString() : undefined,
+        ready,
+        dependsOn,
+      };
+    }),
     complete,
     backlog,
   };
-  return validateTicketList(list) ? ok(list) : err("malformed_payload" as const);
+  return validateTicketList(list) ? ok({ list, ids }) : err("malformed_payload");
+}
+
+/** Match a running try by source ID even after a rename. Fall back to keys for trackers without IDs. */
+export function withQueueWork(
+  list: TicketList,
+  working: ReadonlyMap<string, string>,
+  ids: ReadonlyMap<string, string>,
+): TicketList {
+  const local = new Map<string, LocalCandidateState>();
+  for (const key of working.values()) if (!ids.has(key)) local.set(key, "working");
+  for (const [key, id] of ids) if (working.has(id)) local.set(key, "working");
+  return {
+    ...list,
+    tickets: list.tickets.map((ticket) => {
+      const { state, ready, dependsOn } = assessCandidate(ticket, local);
+      return { ...ticket, state: state === "working" ? "started" : ticket.state, ready, dependsOn };
+    }),
+  };
 }

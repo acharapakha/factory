@@ -1004,8 +1004,10 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
         assert.deepEqual(queue.backlog, { count: 2, complete: true });
         assert.deepEqual(queue.tickets.map(({ key }) => key).sort(), [waiting.identifier, started.identifier].sort());
         const find = (key: string) => queue.tickets.find((ticket) => ticket.key === key);
-        const { url, dependsOn, ...ticket } = find(waiting.identifier) ?? assert.fail("the ticket is missing");
+        const { url, dependsOn, sourceId, ...ticket } =
+          find(waiting.identifier) ?? assert.fail("the ticket is missing");
         assert.equal(new URL(url).protocol, "https:");
+        if (sourceId !== undefined) assert.equal(sourceId, waiting.id);
         assert.deepEqual(ticket, {
           key: waiting.identifier,
           title: "Waiting",
@@ -1015,7 +1017,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
         });
         const byKey = (a: { readonly key: string }, b: { readonly key: string }) => (a.key < b.key ? -1 : 1);
         assert.deepEqual(
-          dependsOn.toSorted(byKey),
+          dependsOn.map(({ key, state }) => ({ key, state })).toSorted(byKey),
           [
             { key: later.identifier, state: "open" },
             { key: done.identifier, state: "closed" },
@@ -1025,7 +1027,10 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
           ].toSorted(byKey),
         );
         const { category, dependsOn: startedAfter } = find(started.identifier) ?? assert.fail("the ticket is missing");
-        assert.deepEqual([category, startedAfter], ["started", [{ key: waiting.identifier, state: "open" }]]);
+        assert.deepEqual(
+          [category, startedAfter.map(({ key, state }) => ({ key, state }))],
+          ["started", [{ key: waiting.identifier, state: "open" }]],
+        );
 
         for (const fault of PROBE_FAULTS) {
           harness.setFault(fault);
