@@ -174,7 +174,7 @@ export function deviceLogins(root: string, files: (options: { root: string }) =>
       if (!NAME.test(device) || (via !== undefined && !NAME.test(via))) return fail("name");
       if (
         channel !== undefined &&
-        (via !== undefined || (channel !== "web" && channel !== "macos" && channel !== "ios"))
+        (via !== undefined || (channel !== "api" && channel !== "web" && channel !== "macos" && channel !== "ios"))
       )
         return fail("channel");
       return update((devices) => {

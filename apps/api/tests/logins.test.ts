@@ -82,7 +82,7 @@ test("operator rotation and revocation take effect on the next request, per devi
   const check = await serve(t, env);
   assert.equal(await check("synthetic"), "login_unavailable");
   const phone = create("phone", "--channel", "ios");
-  const desk = create("desk");
+  const desk = create("desk", "--channel", "api");
   const persisted = readFileSync(file, "utf8");
   assert.equal(statSync(file).mode & 0o7777, 0o600);
   for (const token of [phone, desk]) {
@@ -133,6 +133,7 @@ test("one owner survives renewal, delegated clients never gain owner authorship"
   assert.equal(first.channel, "macos");
   assert.equal(other.channel, "ios");
   assert.equal((await identity(create("terminal"))).channel, "api");
+  assert.equal((await identity(create("terminal", "--channel", "api"))).channel, "api");
   assert.equal((await identity(create("board", "--channel", "web"))).channel, "web");
   assert.deepEqual(first.actor, other.actor);
   assert.equal(first.principalScopeId, other.principalScopeId);
@@ -188,6 +189,7 @@ test("damage, missing files, loose permissions and links never authenticate or e
 test("invalid commands explain the failure without changing the store", (t) => {
   const { create, command, file } = setup(t);
   create("desk");
+  create("phone", "--channel", "ios");
   create("bot", "--via", "bridge");
   const original = readFileSync(file, "utf8");
   for (const [message, ...args] of [
@@ -199,6 +201,7 @@ test("invalid commands explain the failure without changing the store", (t) => {
     ["Invalid login command.", "revoke"],
     ["Cannot change --via on renewal.", "create", "desk", "--via", "relay"],
     ["Cannot change --channel on renewal.", "create", "desk", "--channel", "macos"],
+    ["Cannot change --channel on renewal.", "create", "phone", "--channel", "api"],
     ["Cannot change --channel on renewal.", "create", "bot", "--channel", "ios"],
     ["Invalid login channel.", "create", "phone", "--channel", "cli"],
     ["Invalid login command.", "create", "phone", "--channel", "ios", "--via", "relay"],

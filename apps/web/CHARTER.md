@@ -51,7 +51,7 @@ Every command on a page is made in `src/page/commands.ts`. It takes nothing but 
 
 ## Limit
 
-The factory has no login yet that can only read. The one this server holds is the owner's, so whoever takes over the server's process could do what the owner can in the terminal: start and cancel work, and approve where no code is asked for. This code calls only seven reads: `ListWork`, `GetInbox`, `GetApproval`, `GetApprovalMark`, `GetEntryEvidence`, `GetSpend` and `GetTicketQueue`. The login has a name of its own, `web`, so it can be ended alone.
+The factory has no login yet that can only read. The one this server holds is the owner's, so whoever takes over the server's process could do what the owner can in the terminal: start and cancel work, and approve where no code is asked for. This code calls only seven reads: `ListWork`, `GetInbox`, `GetApproval`, `GetApprovalMark`, `GetEntryEvidence`, `GetSpend` and `GetTicketQueue`. The login has a name of its own, `factory-board`, so it can be ended alone.
 
 ## State
 

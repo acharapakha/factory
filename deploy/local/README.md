@@ -207,11 +207,11 @@ The browser stays signed in for 30 days, also after a restart. If the board ends
 FACTORY_LOGIN_ROOT="$HOME/.factory/logins" node apps/api/src/main.ts login revoke factory-board
 ```
 
-Earlier versions called the board login `web`. If you used one, revoke that old login too. It stays valid until revoked or expired.
+Earlier versions used the login `web` on the `api` channel for the board. On startup the factory revokes that login once and prints a line when it does. A login named `web` on another channel stays active.
 
 ## Device logins
 
-For a separate owner login, run `login create desk --channel macos` or `login create phone --channel ios` with the same login root and API program as above. The board uses `--channel web`. Without a channel, a new owner login uses `api`. Keep the printed credential private.
+For a separate owner login, run `login create desk --channel macos` or `login create phone --channel ios` with the same login root and API program as above. The board uses `--channel web`. A new owner login defaults to `api`. You can also specify `--channel api`. Keep the printed credential private.
 
 `login list` shows the channel or the delegated program. Creating the same device again replaces its credential and preserves its channel or delegation. Use a new name to change either. Only programs use `--via`.
 
