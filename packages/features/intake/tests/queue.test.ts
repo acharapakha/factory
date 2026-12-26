@@ -68,4 +68,6 @@ test("a long title is cut, and an answer in another shape is refused as a whole"
     { createdAtMs: Number.NaN },
   ])
     assert.deepEqual(await read(ticket("EX-1"), ticket("EX-2", wrong)), { ok: false, error: "malformed_payload" });
+  // Two tickets under one key: nobody could say which of them waits.
+  assert.deepEqual(await read(ticket("EX-1"), ticket("EX-1")), { ok: false, error: "malformed_payload" });
 });

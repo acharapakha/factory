@@ -90,7 +90,7 @@ test("a ticket is worked on, approved and merged once, though the runner and the
   const started = new Set<string>();
   /** The runner's key of each start. */
   const keys: string[] = [];
-  const [local, ...rest] = plan(at, stack, facts, env, { stackRuns: false, token: "" });
+  const [local, ...rest] = plan(at, stack, facts, env, { stackRuns: false, token: "", boardToken: "" });
   assert.ok(local);
   const shell = async (program: Program, command: readonly string[]) => {
     const [file = "", ...args] = command;
@@ -108,26 +108,25 @@ test("a ticket is worked on, approved and merged once, though the runner and the
   };
   assert.deepEqual(
     rest.map(({ name }) => name),
-    ["database migration", "project setup", "API", "proxy", "worker", "runner"],
+    ["database migration", "project setup", "API", "board", "proxy", "worker", "runner"],
   );
   /** What `pnpm factory:up` does with the plan. Gives the process IDs once everything is ready. */
   async function start() {
     prepare(at, stack);
     keys.push(readFileSync(join(at.runner, "key"), "utf8"));
-    const programs = plan(at, stack, facts, env, { stackRuns: true, token: await login("factory-up") }).map(
-      (program) => ({
-        ...program,
-        command: standIns[program.name] ?? program.command,
-        env: {
-          ...program.env,
-          ...(program.name in standIns && { FIRST_TICKET_OUTSIDE: outside }),
-          ...(program.name === "runner" && {
-            FACTORY_TEST_STAND_INS: "allowed",
-            FACTORY_CLAUDE_PROGRAM: facts.claudeProgram,
-          }),
-        },
-      }),
-    );
+    const logins = { token: await login("factory-up"), boardToken: await login("web") };
+    const programs = plan(at, stack, facts, env, { stackRuns: true, ...logins }).map((program) => ({
+      ...program,
+      command: standIns[program.name] ?? program.command,
+      env: {
+        ...program.env,
+        ...(program.name in standIns && { FIRST_TICKET_OUTSIDE: outside }),
+        ...(program.name === "runner" && {
+          FACTORY_TEST_STAND_INS: "allowed",
+          FACTORY_CLAUDE_PROGRAM: facts.claudeProgram,
+        }),
+      },
+    }));
     const stop = new AbortController();
     const ready = Promise.withResolvers<void>();
     const pids = new Map<string, number>();
