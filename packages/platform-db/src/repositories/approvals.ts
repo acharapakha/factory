@@ -3,8 +3,9 @@ import * as C from "@acharapakha/factory-contracts";
 import { digest, verifyApprovalScopeDigest } from "@acharapakha/factory-contracts/digest";
 import type { Instant, Result } from "@acharapakha/factory-contracts/kernel";
 import type { ProjectContext } from "../bindings.ts";
-import { type RefusalCode, StorageRefusal } from "../errors.ts";
+import { type RefusalCode, StorageRefusal, TransactionError } from "../errors.ts";
 import * as sql from "../statements/approvals.ts";
+import { type SentBack, save } from "../statements/ship.ts";
 import { clock } from "../statements/step-up.ts";
 import { principalKey, type Tx } from "../transaction.ts";
 import { recordActivityWith, repository } from "./activity.ts";
@@ -115,6 +116,25 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
         refuse("challenge_closed");
     }
     return {
+      /**
+       * Makes room for the item's next approval, so that it never has two that could be answered or used. The newest
+       * one is closed. It has to be one of `earlier`, which are all that the caller knows to come before the next one:
+       * otherwise a later request came first. Gives the newest one as it is now.
+       */
+      async replace(itemId: string, earlier: readonly string[]) {
+        const newest = async () => (await tx.query(sql.newestOfItem, itemId))[0];
+        const found = await newest();
+        const before = found === undefined ? null : await lockApproval(found);
+        await tx.query(sql.itemEndedAlone, itemId);
+        // Another request was faster. The next try sees its approval.
+        if ((await newest()) !== found) throw new TransactionError("conflict");
+        if (before === null || found === undefined) return null;
+        if (!earlier.includes(found)) refuse("approval_conflict", "the item has a newer approval");
+        const closed = policy.approval(before, { type: "digest_changed" });
+        if (!closed.ok) return before;
+        await saveApproval(tx, project, closed.value.state);
+        return closed.value.state;
+      },
       async open(input: Opening) {
         const { scope, bindingDigest, waiter: w, previousApprovalId, bundle } = structuredClone(input);
         const run = w.kind === "run" ? w : null;
@@ -127,7 +147,10 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
         )
           refuse("invalid_request", "approval");
         if (previousApprovalId !== undefined) await lockApproval(previousApprovalId);
-        if ((await tx.query(sql.itemEnded, w.itemId))[0]) refuse("stale_revision", "the item is over or stopping");
+        if ((await tx.query(sql.itemEndedAlone, w.itemId))[0]) refuse("stale_revision", "the item is over or stopping");
+        // An item asks about one change at a time. With two open requests the owner could answer the one nobody waits for.
+        if (scope.kind === "gate" && !run && (await tx.query(sql.gateWaits, w.itemId))[0])
+          refuse("approval_conflict", "the item already waits for its owner");
         if (
           !(
             await tx.query(
@@ -225,6 +248,36 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
         await saveApproval(tx, project, result.value.state, repo.actor, response);
         return result.value.state.tag;
       },
+      /**
+       * Closes the request and records that its change goes back to the agent, in one transaction. So no crash leaves a
+       * request that was sent back and can still be approved. `mayReturn` judges it as it stands under its lock.
+       */
+      async sendBack(
+        input: C.ApprovalResponse,
+        mayReturn: (read: Reads, approval: sql.StoredApproval) => Promise<boolean>,
+      ) {
+        const response = structuredClone(input);
+        const { approvalId, expectedDigest, decision, citationRef } = response;
+        if (!C.validateApprovalResponse(response) || decision !== "deny" || !citationRef)
+          refuse("invalid_request", "return");
+        const state = await lockApproval(approvalId);
+        const read = reads(tx, project);
+        const now = await read.approval(approvalId);
+        if (!now) refuse("unknown_approval");
+        const { itemId } = now.waiter;
+        if (state.tag !== "pending") refuse("late_answer", "return");
+        if (state.scope.scopeDigest !== expectedDigest) refuse("digest_mismatch", "return");
+        // Two requests of one item could otherwise both see its last return as free.
+        if ((await tx.query(sql.itemEndedAlone, itemId))[0]) refuse("stale_revision", "the item is over or stopping");
+        if (!(await mayReturn(read, now))) refuse("invalid_request", "this change can't go back");
+        const result = policy.approval(state, { type: "deny" });
+        if (!result.ok) refuse(result.error.rejected);
+        const number = (await read.sentBack(itemId)).length + 1;
+        const record: SentBack = { approvalId, citationRef, number };
+        if (!(await tx.query(save, project, "sent_back", approvalId, itemId, JSON.stringify(record)))[0])
+          refuse("approval_conflict", "already sent back");
+        await saveApproval(tx, project, result.value.state, repo.actor, response, true);
+      },
       /** Takes an approval back. The broker locks the same row before it sends a step, so one of the two comes first. */
       async withdraw(approvalId: string, expectedDigest: C.Digest) {
         const state = await lockApproval(approvalId);
@@ -262,6 +315,7 @@ export async function saveApproval(
   state: sql.ApprovalState,
   actor?: C.ActorRef,
   response?: C.ApprovalResponse,
+  sentBack = false,
 ) {
   const { approvalId, scopeDigest } = state.scope;
   const [waiter] = await tx.query(
@@ -289,11 +343,19 @@ export async function saveApproval(
       scopeDigest,
       state: state.tag,
       ...(state.tag === "voided" ? { voidCause: state.cause } : {}),
+      ...(sentBack && { sentBack: true }),
     },
   });
 }
+/**
+ * How often a write that lost to another one is made. An approval and an item's move take the item and the labels in a
+ * different order, so two of them can stop each other. PostgreSQL then ends one. A workflow repeats its own, but nobody
+ * repeats what the owner typed.
+ */
+const ATTEMPTS = 3;
 type RecordApproval = ReturnType<typeof recordActivityWith<ReturnType<ReturnType<typeof bind>>>>;
-export function recordApproval(
+/** `write` can run more than once, each time in a new transaction. */
+export async function recordApproval(
   ctx: ProjectContext,
   request: Parameters<RecordApproval>[1],
   policy: Policy,
@@ -302,19 +364,23 @@ export function recordApproval(
 ) {
   const client = structuredClone(principal);
   const { actor } = repository(ctx);
-  return recordActivityWith(bind(ctx, policy, client), "area_first")(
-    ctx,
-    {
-      ...request,
-      input: {
-        input: request.input,
-        owner: principalKey(actor) ?? null,
-        principal: client?.principalScopeId ?? null,
-        session: client?.sessionId ?? null,
-      },
+  const record = recordActivityWith(bind(ctx, policy, client), "area_first");
+  const identity = {
+    ...request,
+    input: {
+      input: request.input,
+      owner: principalKey(actor) ?? null,
+      principal: client?.principalScopeId ?? null,
+      session: client?.sessionId ?? null,
     },
-    write,
-  );
+  };
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await record(ctx, identity, write);
+    } catch (error) {
+      if (attempt >= ATTEMPTS || !(error instanceof TransactionError && error.code === "conflict")) throw error;
+    }
+  }
 }
 /** Approvals an item waits or waited for, newest change first. `after` is the last one of the page before. */
 export function listApprovals(
