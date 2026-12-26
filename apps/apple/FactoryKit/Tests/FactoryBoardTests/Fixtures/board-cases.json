@@ -1,0 +1,420 @@
+{
+  "cases": [
+    {
+      "name": "priority-and-age-order",
+      "source": "linear",
+      "current": true,
+      "active": [],
+      "tickets": [
+        {
+          "key": "TK-1",
+          "title": "No priority oldest",
+          "url": "https://linear.app/example/issue/TK-1",
+          "state": "unstarted",
+          "priority": "none",
+          "createdAt": "2026-01-01T08:00:00Z",
+          "dependsOn": []
+        },
+        {
+          "key": "TK-2",
+          "title": "Low priority",
+          "url": "https://linear.app/example/issue/TK-2",
+          "state": "unstarted",
+          "priority": "low",
+          "createdAt": "2026-01-01T09:00:00Z",
+          "dependsOn": []
+        },
+        {
+          "key": "TK-3",
+          "title": "Urgent newer",
+          "url": "https://linear.app/example/issue/TK-3",
+          "state": "unstarted",
+          "priority": "urgent",
+          "createdAt": "2026-01-02T10:00:00Z",
+          "dependsOn": []
+        },
+        {
+          "key": "TK-4",
+          "title": "Urgent older",
+          "url": "https://linear.app/example/issue/TK-4",
+          "state": "unstarted",
+          "priority": "urgent",
+          "createdAt": "2026-01-01T10:00:00Z",
+          "dependsOn": []
+        },
+        {
+          "key": "TK-5",
+          "title": "Medium priority",
+          "url": "https://linear.app/example/issue/TK-5",
+          "state": "unstarted",
+          "priority": "medium",
+          "createdAt": "2026-01-01T07:00:00Z",
+          "dependsOn": []
+        },
+        {
+          "key": "TK-6",
+          "title": "High priority",
+          "url": "https://linear.app/example/issue/TK-6",
+          "state": "unstarted",
+          "priority": "high",
+          "createdAt": "2026-01-03T12:00:00Z",
+          "dependsOn": []
+        }
+      ],
+      "expected": {
+        "orderedKeys": ["TK-4", "TK-3", "TK-6", "TK-5", "TK-2", "TK-1"],
+        "inProgress": 0,
+        "ready": [
+          { "key": "TK-4", "state": "ready", "url": "https://linear.app/example/issue/TK-4", "done": 0, "holdsUp": [] },
+          { "key": "TK-3", "state": "ready", "url": "https://linear.app/example/issue/TK-3", "done": 0, "holdsUp": [] },
+          { "key": "TK-6", "state": "ready", "url": "https://linear.app/example/issue/TK-6", "done": 0, "holdsUp": [] },
+          { "key": "TK-5", "state": "ready", "url": "https://linear.app/example/issue/TK-5", "done": 0, "holdsUp": [] },
+          { "key": "TK-2", "state": "ready", "url": "https://linear.app/example/issue/TK-2", "done": 0, "holdsUp": [] },
+          { "key": "TK-1", "state": "ready", "url": "https://linear.app/example/issue/TK-1", "done": 0, "holdsUp": [] }
+        ],
+        "waiting": []
+      }
+    },
+    {
+      "name": "ready-blocked-working-and-done",
+      "source": "linear",
+      "current": true,
+      "active": ["TK-14"],
+      "tickets": [
+        {
+          "key": "TK-10",
+          "title": "Add export option",
+          "url": "https://linear.app/example/issue/TK-10",
+          "state": "unstarted",
+          "priority": "urgent",
+          "createdAt": "2026-01-01T08:00:00Z",
+          "dependsOn": []
+        },
+        {
+          "key": "TK-11",
+          "title": "Clean up old logs",
+          "url": "https://linear.app.evil.example/issue/TK-11",
+          "state": "unstarted",
+          "priority": "high",
+          "createdAt": "2026-01-01T08:30:00Z",
+          "dependsOn": [{ "key": "TK-1", "state": "closed" }, { "key": "TK-2", "state": "closed" }]
+        },
+        {
+          "key": "TK-12",
+          "title": "Send report email",
+          "url": "https://linear.app/example/issue/TK-12",
+          "state": "unstarted",
+          "priority": "high",
+          "createdAt": "2026-01-01T09:00:00Z",
+          "dependsOn": [
+            { "key": "TK-10", "state": "open" },
+            { "key": "TK-13", "state": "open" },
+            { "key": "TK-14", "state": "open" },
+            { "key": "TK-15", "state": "closed" }
+          ]
+        },
+        {
+          "key": "TK-13",
+          "title": "Store generated reports",
+          "url": "https://linear.app/example/issue/TK-13",
+          "state": "started",
+          "priority": "medium",
+          "createdAt": "2026-01-01T09:15:00Z",
+          "dependsOn": []
+        },
+        {
+          "key": "TK-14",
+          "title": "Render report table",
+          "url": "https://linear.app/example/issue/TK-14",
+          "state": "unstarted",
+          "priority": "medium",
+          "createdAt": "2026-01-01T09:20:00Z",
+          "dependsOn": []
+        },
+        {
+          "key": "TK-16",
+          "title": "Archive sent reports",
+          "url": "https://linear.app/example/issue/TK-16",
+          "state": "unstarted",
+          "priority": "low",
+          "createdAt": "2026-01-01T10:00:00Z",
+          "dependsOn": [{ "key": "TK-12", "state": "open" }, { "key": "TK-99", "state": "open" }]
+        }
+      ],
+      "expected": {
+        "orderedKeys": ["TK-10", "TK-11", "TK-12", "TK-13", "TK-14", "TK-16"],
+        "inProgress": 2,
+        "ready": [
+          {
+            "key": "TK-10",
+            "state": "ready",
+            "url": "https://linear.app/example/issue/TK-10",
+            "done": 0,
+            "holdsUp": ["TK-12"]
+          },
+          { "key": "TK-11", "state": "ready", "url": null, "done": 2, "holdsUp": [] }
+        ],
+        "waiting": [
+          {
+            "key": "TK-12",
+            "state": "waiting",
+            "url": "https://linear.app/example/issue/TK-12",
+            "done": 1,
+            "circle": [],
+            "holdsUp": ["TK-16"],
+            "blockers": [
+              { "key": "TK-10", "shown": true, "state": "ready", "says": "Ready to pick up" },
+              { "key": "TK-13", "shown": false, "state": "working", "says": "In progress" },
+              { "key": "TK-14", "shown": false, "state": "working", "says": "In progress" }
+            ]
+          },
+          {
+            "key": "TK-16",
+            "state": "waiting",
+            "url": "https://linear.app/example/issue/TK-16",
+            "done": 0,
+            "circle": [],
+            "holdsUp": [],
+            "blockers": [
+              { "key": "TK-12", "shown": true, "state": "waiting", "says": "Waits for others itself" },
+              { "key": "TK-99", "shown": false, "state": "waiting", "says": "Open" }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "unknown-and-cancelled-never-ready",
+      "source": "linear",
+      "current": true,
+      "active": [],
+      "tickets": [
+        {
+          "key": "TK-20",
+          "title": "Depends on unknown state",
+          "url": "https://linear.app/example/issue/TK-20",
+          "state": "unstarted",
+          "priority": "urgent",
+          "createdAt": "2026-01-01T08:00:00Z",
+          "dependsOn": [{ "key": "TK-81", "state": "unknown" }]
+        },
+        {
+          "key": "TK-21",
+          "title": "Depends on cancelled and closed",
+          "url": "https://linear.app/example/issue/TK-21",
+          "state": "unstarted",
+          "priority": "high",
+          "createdAt": "2026-01-01T08:05:00Z",
+          "dependsOn": [{ "key": "TK-82", "state": "cancelled" }, { "key": "TK-83", "state": "closed" }]
+        },
+        {
+          "key": "TK-22",
+          "title": "Depends on missing open ticket",
+          "url": "https://linear.app/example/issue/TK-22",
+          "state": "unstarted",
+          "priority": "medium",
+          "createdAt": "2026-01-01T08:10:00Z",
+          "dependsOn": [{ "key": "TK-84", "state": "open" }]
+        }
+      ],
+      "expected": {
+        "orderedKeys": ["TK-20", "TK-21", "TK-22"],
+        "inProgress": 0,
+        "ready": [],
+        "waiting": [
+          {
+            "key": "TK-20",
+            "state": "look",
+            "url": "https://linear.app/example/issue/TK-20",
+            "done": 0,
+            "circle": [],
+            "holdsUp": [],
+            "blockers": [
+              { "key": "TK-81", "shown": false, "state": "look", "says": "Its state is unknown. Somebody should look." }
+            ]
+          },
+          {
+            "key": "TK-21",
+            "state": "look",
+            "url": "https://linear.app/example/issue/TK-21",
+            "done": 1,
+            "circle": [],
+            "holdsUp": [],
+            "blockers": [
+              {
+                "key": "TK-82",
+                "shown": false,
+                "state": "look",
+                "says": "Cancelled, so it was never done. Somebody should look."
+              }
+            ]
+          },
+          {
+            "key": "TK-22",
+            "state": "waiting",
+            "url": "https://linear.app/example/issue/TK-22",
+            "done": 0,
+            "circle": [],
+            "holdsUp": [],
+            "blockers": [{ "key": "TK-84", "shown": false, "state": "waiting", "says": "Open" }]
+          }
+        ]
+      }
+    },
+    {
+      "name": "dependency-circles",
+      "source": "linear",
+      "current": true,
+      "active": [],
+      "tickets": [
+        {
+          "key": "TK-30",
+          "title": "Circle member one",
+          "url": "https://linear.app/example/issue/TK-30",
+          "state": "unstarted",
+          "priority": "high",
+          "createdAt": "2026-01-01T08:00:00Z",
+          "dependsOn": [{ "key": "TK-31", "state": "open" }]
+        },
+        {
+          "key": "TK-31",
+          "title": "Circle member two",
+          "url": "https://linear.app/example/issue/TK-31",
+          "state": "unstarted",
+          "priority": "high",
+          "createdAt": "2026-01-01T08:05:00Z",
+          "dependsOn": [{ "key": "TK-32", "state": "open" }]
+        },
+        {
+          "key": "TK-32",
+          "title": "Circle member three",
+          "url": "https://linear.app/example/issue/TK-32",
+          "state": "unstarted",
+          "priority": "high",
+          "createdAt": "2026-01-01T08:10:00Z",
+          "dependsOn": [{ "key": "TK-30", "state": "open" }]
+        },
+        {
+          "key": "TK-33",
+          "title": "Self loop ticket",
+          "url": "https://linear.app/example/issue/TK-33",
+          "state": "unstarted",
+          "priority": "medium",
+          "createdAt": "2026-01-01T08:15:00Z",
+          "dependsOn": [{ "key": "TK-33", "state": "open" }]
+        },
+        {
+          "key": "TK-34",
+          "title": "Downstream of circle",
+          "url": "https://linear.app/example/issue/TK-34",
+          "state": "unstarted",
+          "priority": "low",
+          "createdAt": "2026-01-01T08:20:00Z",
+          "dependsOn": [{ "key": "TK-30", "state": "open" }]
+        }
+      ],
+      "expected": {
+        "orderedKeys": ["TK-30", "TK-31", "TK-32", "TK-33", "TK-34"],
+        "inProgress": 0,
+        "ready": [],
+        "waiting": [
+          {
+            "key": "TK-30",
+            "state": "look",
+            "url": "https://linear.app/example/issue/TK-30",
+            "done": 0,
+            "circle": ["TK-30", "TK-31", "TK-32"],
+            "holdsUp": ["TK-32", "TK-34"],
+            "blockers": [{ "key": "TK-31", "shown": true, "state": "waiting", "says": "Waits for others itself" }]
+          },
+          {
+            "key": "TK-31",
+            "state": "look",
+            "url": "https://linear.app/example/issue/TK-31",
+            "done": 0,
+            "circle": ["TK-30", "TK-31", "TK-32"],
+            "holdsUp": ["TK-30"],
+            "blockers": [{ "key": "TK-32", "shown": true, "state": "waiting", "says": "Waits for others itself" }]
+          },
+          {
+            "key": "TK-32",
+            "state": "look",
+            "url": "https://linear.app/example/issue/TK-32",
+            "done": 0,
+            "circle": ["TK-30", "TK-31", "TK-32"],
+            "holdsUp": ["TK-31"],
+            "blockers": [{ "key": "TK-30", "shown": true, "state": "waiting", "says": "Waits for others itself" }]
+          },
+          {
+            "key": "TK-33",
+            "state": "look",
+            "url": "https://linear.app/example/issue/TK-33",
+            "done": 0,
+            "circle": ["TK-33"],
+            "holdsUp": ["TK-33"],
+            "blockers": [{ "key": "TK-33", "shown": true, "state": "waiting", "says": "Waits for others itself" }]
+          },
+          {
+            "key": "TK-34",
+            "state": "waiting",
+            "url": "https://linear.app/example/issue/TK-34",
+            "done": 0,
+            "circle": [],
+            "holdsUp": [],
+            "blockers": [{ "key": "TK-30", "shown": true, "state": "waiting", "says": "Waits for others itself" }]
+          }
+        ]
+      }
+    },
+    {
+      "name": "stale-reading-was-ready",
+      "source": "linear",
+      "current": false,
+      "active": [],
+      "tickets": [
+        {
+          "key": "TK-40",
+          "title": "Was ready when read",
+          "url": "https://linear.app/example/issue/TK-40",
+          "state": "unstarted",
+          "priority": "high",
+          "createdAt": "2026-01-01T08:00:00Z",
+          "dependsOn": []
+        },
+        {
+          "key": "TK-41",
+          "title": "Waits on stale ready ticket",
+          "url": "https://linear.app/example/issue/TK-41",
+          "state": "unstarted",
+          "priority": "medium",
+          "createdAt": "2026-01-01T09:00:00Z",
+          "dependsOn": [{ "key": "TK-40", "state": "open" }]
+        }
+      ],
+      "expected": {
+        "orderedKeys": ["TK-40", "TK-41"],
+        "inProgress": 0,
+        "ready": [
+          {
+            "key": "TK-40",
+            "state": "was_ready",
+            "url": "https://linear.app/example/issue/TK-40",
+            "done": 0,
+            "holdsUp": ["TK-41"]
+          }
+        ],
+        "waiting": [
+          {
+            "key": "TK-41",
+            "state": "waiting",
+            "url": "https://linear.app/example/issue/TK-41",
+            "done": 0,
+            "circle": [],
+            "holdsUp": [],
+            "blockers": [{ "key": "TK-40", "shown": true, "state": "was_ready", "says": "Was ready to pick up" }]
+          }
+        ]
+      }
+    }
+  ]
+}
