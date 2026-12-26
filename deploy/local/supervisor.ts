@@ -50,8 +50,8 @@ export interface Supervision {
   readonly running?: (programs: readonly { readonly name: string; readonly pid: number }[]) => void | Promise<void>;
   /** With the name of the program that cut startup short, if one did, and of the asides that are off. */
   readonly onReady?: (without: string | undefined, off: readonly string[]) => void;
-  /** Called before tearing down the programs still running, even if startup failed. */
-  readonly onStopping?: () => void;
+  /** Called before tearing down the programs still running, even if startup failed. Teardown waits for its answer. */
+  readonly onStopping?: () => void | Promise<void>;
   readonly stopWithinMs?: number;
   /** How long an undo command may take before it is killed. Default: 2 min. */
   readonly undoWithinMs?: number;
@@ -192,6 +192,7 @@ export async function supervise(options: Supervision): Promise<void> {
     try {
       await record(started);
     } catch (error) {
+      stop();
       // Nobody else knows of it yet.
       await end(started);
       throw error;
@@ -206,15 +207,20 @@ export async function supervise(options: Supervision): Promise<void> {
       return undefined;
     }
     if (program.ready === undefined && first === done) return undefined;
-    await end(started);
-    if (typeof first !== "string" || first === "stop") return first;
-    if (first === "late") return new Error(`${name} was not ready in ${withinMs / 1000} s`);
-    if (program.maySitOut && started.child.exitCode === SITS_OUT) {
+    if (typeof first !== "string" || first === "stop") {
+      await end(started);
+      return first;
+    }
+    if (first !== "late" && program.maySitOut && started.child.exitCode === SITS_OUT) {
+      await end(started);
       satOut.push(name);
       if (program.maySitOut === "continue") report(`${name} ${first}. Startup continues.`);
       return "sits out";
     }
-    return new Error(`${name} ${first}`);
+    const error = new Error(`${name} ${first === "late" ? `was not ready in ${withinMs / 1000} s` : first}`);
+    finish(error);
+    await end(started);
+    return error;
   };
 
   /** One life of a program that the others don't need. Gives why it is gone, or `stop` when everything stops. */
@@ -318,17 +324,23 @@ export async function supervise(options: Supervision): Promise<void> {
     }
   };
 
+  let failure: { error: unknown } | undefined;
   try {
     const why = await run();
-    if (why !== "stop") throw why;
-  } finally {
-    signal.removeEventListener("abort", stop);
-    // Nothing is started again from here on.
-    stop();
-    try {
-      options.onStopping?.();
-    } finally {
-      await shutdown();
-    }
+    if (why !== "stop") failure = { error: why };
+  } catch (error) {
+    failure = { error };
   }
+  signal.removeEventListener("abort", stop);
+  // Nothing is started again from here on.
+  stop();
+  try {
+    await options.onStopping?.();
+  } catch (error) {
+    if (!failure) throw error;
+    report(`onStopping failed: ${error instanceof Error ? error.message : String(error)}`);
+  } finally {
+    await shutdown();
+  }
+  if (failure) throw failure.error;
 }

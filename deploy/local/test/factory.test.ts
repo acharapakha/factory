@@ -75,6 +75,12 @@ function alive(pid: number): boolean {
   }
 }
 
+async function waitForExit(pid: number): Promise<void> {
+  const deadline = AbortSignal.timeout(2_000);
+  while (alive(pid)) await pause(5, undefined, { signal: deadline });
+  await pause(10);
+}
+
 /** A program that says it is ready and notes in `log` when it was told to stop. */
 const lasting = (name: string, log: string, more = ""): Program => ({
   name,
@@ -107,21 +113,28 @@ async function run(
   const reported: string[] = [];
   const pids = new Set<number>();
   const stop = new AbortController();
+  const { running: onRunning, ...rest } = more;
   const result = await supervise({
     programs: programs(log),
     signal: stop.signal,
     report: (line) => reported.push(line),
-    running: (all) => {
+    running: async (all) => {
       for (const { pid } of all) pids.add(pid);
+      await onRunning?.(all);
     },
     onReady: () => stop.abort(),
-    ...more,
+    ...rest,
   }).then(
     () => "stopped",
     (error: Error) => error.message,
   );
   assert.deepEqual([...pids].filter(alive), [], "a program is still running");
-  return { result, reported, noted: existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [] };
+  return {
+    result,
+    reported,
+    pids: [...pids],
+    noted: existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [],
+  };
 }
 
 // Why: the worker needs the migrated database, and a stop in the wrong order takes the database from under it.
@@ -219,10 +232,7 @@ test("exit 75 after readiness fails supervision even during a slow PID record", 
     {
       running: async (all) => {
         const worker = all.find(({ name }) => name === "worker");
-        if (!worker) return;
-        const deadline = AbortSignal.timeout(2_000);
-        while (alive(worker.pid)) await pause(5, undefined, { signal: deadline });
-        await pause(10);
+        if (worker) await waitForExit(worker.pid);
       },
     },
   );
@@ -245,6 +255,138 @@ test("a timeout still fails startup when the stopped worker exits 75", async (t)
   assert.equal(result, "worker was not ready in 0.3 s");
   assert.deepEqual(noted, ["start worker"]);
 });
+
+// Why: a planner that fails still has to clear readiness and stop the programs it relied on.
+test("a throwing stage runs the stopping hook and tears down earlier programs", async (t) => {
+  let log: string;
+  const { result, noted } = await run(
+    t,
+    (file) => {
+      log = file;
+      return [
+        lasting("api", log),
+        () => {
+          throw new Error("could not plan runner");
+        },
+      ];
+    },
+    { onStopping: () => writeFileSync(log, "clear readiness\n", { flag: "a" }) },
+  );
+  assert.equal(result, "could not plan runner");
+  assert.deepEqual(noted, ["start api", "clear readiness", "stop api"]);
+});
+
+// Why: cleanup can fail too, but the owner still needs the reason startup failed.
+test("a throwing stopping hook preserves the startup failure", async (t) => {
+  const { result, noted, reported } = await run(t, (log) => [lasting("api", log), step("worker", "process.exit(2)")], {
+    onStopping: () => {
+      throw new Error("could not clear readiness");
+    },
+  });
+  assert.equal(result, "worker ended with exit code 2");
+  assert.ok(reported.includes("onStopping failed: could not clear readiness"));
+  assert.deepEqual(noted, ["start api", "stop api"]);
+});
+
+// Why: clearing readiness can take time, and programs must still be up until it finishes.
+test("teardown waits for an asynchronous stopping hook", async (t) => {
+  const events: string[] = [];
+  const { result } = await run(t, (log) => [lasting("api", log)], {
+    report: (line) => {
+      if (line === "Stopping api") events.push(line);
+    },
+    onStopping: async () => {
+      await pause(0);
+      events.push("cleared readiness");
+    },
+  });
+  assert.equal(result, "stopped");
+  assert.deepEqual(events, ["cleared readiness", "Stopping api"]);
+});
+
+// Why: a stop received while recording a PID takes precedence over a startup result waiting to be handled.
+test("stopping during a slow PID record wins over the program's exit", async (t) => {
+  const stop = new AbortController();
+  const { result } = await run(t, () => [step("worker", "process.exit(2)")], {
+    signal: stop.signal,
+    running: async ([worker]) => {
+      assert.ok(worker);
+      await waitForExit(worker.pid);
+      stop.abort();
+    },
+    onReady: () => assert.fail("published readiness after stopping"),
+  });
+  assert.equal(result, "stopped");
+});
+
+// Why: a stop during planning must prevent the programs the stage just returned from starting.
+test("stopping inside a stage skips its returned programs", async (t) => {
+  const stop = new AbortController();
+  const { result, reported, noted } = await run(
+    t,
+    (log) => [
+      lasting("api", log),
+      () => {
+        stop.abort();
+        return [lasting("runner", log)];
+      },
+    ],
+    { signal: stop.signal, onReady: () => assert.fail("published readiness after stopping") },
+  );
+  assert.equal(result, "stopped");
+  assert.ok(!reported.includes("Starting runner"));
+  assert.deepEqual(noted, ["start api", "stop api"]);
+});
+
+// Why: a failed startup must cancel pending retries even when the failed program takes time to stop.
+for (const failure of ["readiness timeout", "PID record failure"]) {
+  test(`an aside does not start again during teardown after a ${failure}`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const workerStarted = Promise.withResolvers<void>();
+    const reported: string[] = [];
+    const { result } = await run(
+      t,
+      (log) => [
+        { ...step("board", "process.exit(1)"), aside: "Start everything again." },
+        {
+          ...lasting(
+            "worker",
+            log,
+            'process.removeAllListeners("SIGTERM"); process.on("SIGTERM", () => console.log("stopping"))',
+          ),
+          ready: /^never$/,
+          withinMs: 1,
+        },
+      ],
+      {
+        againAfterMs: [10],
+        stopWithinMs: 100,
+        running: async (all) => {
+          if (failure !== "PID record failure" || !all.some(({ name }) => name === "worker")) return;
+          await workerStarted.promise;
+          throw new Error("could not save worker PID");
+        },
+        report: (line) => {
+          reported.push(line);
+          if (line === "[worker] ready") {
+            workerStarted.resolve();
+            if (failure === "readiness timeout") t.mock.timers.tick(1);
+          }
+          if (line === "[worker] stopping") {
+            t.mock.timers.tick(10);
+            setImmediate(() => t.mock.timers.tick(100));
+          }
+        },
+      },
+    );
+    assert.equal(
+      result,
+      failure === "readiness timeout" ? "worker was not ready in 0.001 s" : "could not save worker PID",
+    );
+    assert.ok(reported.includes("[worker] stopping"));
+    assert.ok(!reported.includes("Starting board again"));
+  });
+}
 
 // Why: a program that is gone while its child holds the output open would count as running for as long as that child lives.
 test("a program that ends is noticed although something it started keeps its output open", {
@@ -396,14 +538,21 @@ test("a warning, an empty line or an indentation doesn't hide why a program ende
 
 // Why: after a crash in the middle of a start, only this record says what was left running.
 test("a program is recorded before it is ready", async (t) => {
-  const recorded: string[][] = [];
-  const { result } = await run(t, (log) => [{ ...lasting("api", log), ready: /^never$/, withinMs: 300 }], {
+  const recorded: { name: string; pid: number }[] = [];
+  const { result, pids } = await run(t, (log) => [{ ...lasting("api", log), ready: /^never$/, withinMs: 300 }], {
     running: (all) => {
-      recorded.push(all.map(({ name }) => name));
+      recorded.push(...all);
     },
   });
   assert.equal(result, "api was not ready in 0.3 s");
-  assert.deepEqual(recorded, [["api"]]);
+  assert.deepEqual(
+    recorded.map(({ name }) => name),
+    ["api"],
+  );
+  assert.deepEqual(
+    pids,
+    recorded.map(({ pid }) => pid),
+  );
 });
 
 // Why: without its record nobody finds a started program again, so it may not outlive the start that failed to write it.
