@@ -3,9 +3,10 @@
 
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
+import { ApplicationFailure } from "@temporalio/workflow";
 import type { WorkItemSnapshot } from "../src/workflows/index.ts";
 import type { Fakes } from "./contract-checks.ts";
-import { type Item, Lab, PROJECT, shippedType, stage, task } from "./harness.ts";
+import { AT, type Item, Lab, PROJECT, shippedType, stage, task } from "./harness.ts";
 
 const approvalPending = (state: WorkItemSnapshot) => state.approval?.state === "pending";
 const reviewRuns = (state: WorkItemSnapshot) =>
@@ -166,6 +167,55 @@ describe("the shipped type with a review", () => {
       await item.command({ variant: "cancel", reasonRef: "owner_cancelled" });
       const { item: ended, lastEscalation } = await item.result();
       assert.deepEqual([ended.tag, lastEscalation], ["cancelled", "protected_value_shown"]);
+    });
+  });
+
+  // Why: the same for an item whose own workflow fails. It handles no result any more, so it has to keep the reason.
+  test("a review that shows a protected value while the item's workflow fails is the reason of its end", async () => {
+    const refused: Fakes = {
+      "pipeline.recordTransition.v1": async ({ itemId, toState, expectedRevision = 0 }) => {
+        if (toState === "paused") throw ApplicationFailure.nonRetryable("refused", "invalid_request");
+        return { itemId, revision: expectedRevision + 1, recordedAt: AT };
+      },
+    };
+    await lab.item(limited("shows_late"), refused, async (item) => {
+      await item.until("the review runs", reviewRuns);
+      const paused = item.command({ variant: "pause" }).catch(() => {});
+      await assert.rejects(item.result());
+      await paused;
+      assert.partialDeepStrictEqual(item.inputs("pipeline.recordTransition.v1").at(-1), {
+        toState: "failed",
+        reasonRef: "protected_value_shown",
+      });
+    });
+  });
+
+  // Why: the owner's pause is stored first, and that waits for storage as long as it takes. The agent must not go on
+  // with the change meanwhile.
+  test("a review whose time is over ends while a pause can't be stored", async () => {
+    let refusals = 0;
+    const away: Fakes = {
+      "pipeline.recordTransition.v1": async ({ itemId, toState, expectedRevision = 0 }) => {
+        // The test server skips time only while no activity runs, so the outage lies between two tries.
+        if (toState === "paused" && ++refusals === 1)
+          throw ApplicationFailure.create({ message: "no connection", nextRetryDelay: "3 hours" });
+        return { itemId, revision: expectedRevision + 1, recordedAt: AT };
+      },
+    };
+    await lab.item(limited("held"), away, async (item) => {
+      const { runs } = await item.until("the review runs", reviewRuns);
+      const [runId = ""] = Object.keys(runs);
+      const paused = item.command({ variant: "pause" });
+      while (refusals === 0) await new Promise((resolve) => setTimeout(resolve, 10));
+      await item.sleep("29 minutes");
+      assert.equal(await item.child(`run/${runId}`), "RUNNING");
+      await item.sleep("3 minutes");
+      assert.equal(await item.child(`run/${runId}`), "COMPLETED");
+      assert.equal(refusals, 1);
+      await item.sleep("3 hours");
+      await paused;
+      await item.command({ variant: "resume" });
+      await delivers(item);
     });
   });
 

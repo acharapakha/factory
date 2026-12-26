@@ -4,7 +4,7 @@ import type { Id, ResolutionScope, Scope, StageRuntime } from "@acharapakha/fact
 import type { AssignmentId, RunId } from "@acharapakha/factory-contracts/kernel";
 import { reconcileBackoffMs } from "@acharapakha/factory-domain/effects";
 import type { StageState, ValidWorkType } from "@acharapakha/factory-domain/work";
-import { ApplicationFailure, ParentClosePolicy, uuid4 } from "@temporalio/workflow";
+import { ApplicationFailure, CancellationScope, ParentClosePolicy, sleep, uuid4 } from "@temporalio/workflow";
 import { type GateExit, type NextStage, nextStage, ships, startable, taskMove } from "./decisions.ts";
 import { startChild } from "./generated/calls.ts";
 import { type ItemRun, newCommandId, RuntimeRevoked } from "./item-run.ts";
@@ -77,7 +77,7 @@ async function passThrough(
   if (tag === "planning") {
     await run.stage({ type: "plan_accepted", taskIds: plan.tasks.map(({ taskId }) => taskId) });
   }
-  if (!(await runTasks(run, plan, runtime, limit))) return { result: "clean" };
+  if (!(await runTasksInTime(run, plan, runtime, limit))) return { result: "clean" };
   const exit: GateExit = ships(plan) ? await ship(run, def, scope) : { result: "clean" };
   return exit.result === "clean" || exit.result === "shipped" ? assess(run, scope, exit) : exit;
 }
@@ -191,10 +191,32 @@ interface Limit {
   until?: number;
 }
 
+/** How long after its limit a stage may still be busy with a job, before its runs are told to end all the same. */
+const LATE_MS = 60_000;
+
+/** `runTasks`, and an end for its runs that no job holds up: one can wait for storage as long as that is away. */
+async function runTasksInTime(run: ItemRun, plan: StagePlan, runtime: StageRuntime, limit: Limit): Promise<boolean> {
+  if (plan.timeLimitMs === undefined) return runTasks(run, plan, runtime, limit);
+  limit.until ??= Date.now() + plan.timeLimitMs;
+  const late = Math.max(1, limit.until + LATE_MS - Date.now());
+  const alarm = new CancellationScope();
+  alarm
+    .run(async () => {
+      await sleep(late);
+      if (run.givenUp === null) await run.tellRuns("stage_time_over");
+    })
+    // The stage tells them again once it can.
+    .catch(() => {});
+  try {
+    return await runTasks(run, plan, runtime, limit);
+  } finally {
+    alarm.cancel();
+  }
+}
+
 /** Runs the tasks in dependency order until all are done, or false once one failed or the stage was given up. */
 async function runTasks(run: ItemRun, plan: StagePlan, runtime: StageRuntime, limit: Limit): Promise<boolean> {
   const { state } = run;
-  if (plan.timeLimitMs !== undefined) limit.until ??= Date.now() + plan.timeLimitMs;
   const left = () => (limit.until === undefined ? undefined : limit.until - Date.now());
   for (;;) {
     // A pause holds up what comes next, but not the end of the stage.

@@ -399,7 +399,12 @@ export class ItemRun {
 
   /** Follows a started child to its end; whatever that is, the run is closed once. */
   follow(runId: RunId, result: Promise<unknown>): void {
-    this.#closed.push(result.catch(() => {}));
+    this.#closed.push(
+      result.catch((error: unknown) => {
+        // Noted at once: an item whose workflow fails runs no job any more, and still has to say it.
+        if (endedBy(error, SHOWN)) this.state.unfinishable = SHOWN;
+      }),
+    );
     result.then(
       (outcome) => this.post("result", () => this.#closeRun(runId, outcome as RunOutcome)),
       (error) => this.post("result", () => this.#closeRun(runId, null, error)),
@@ -419,11 +424,8 @@ export class ItemRun {
     this.#notStopped(runId);
     const task = assignmentId && tasks[assignmentId];
     const own = task && "runId" in task && task.runId === runId ? task : undefined;
-    // The owner has to find out how the value got there, so the item says it.
-    if (endedBy(error, SHOWN)) {
-      this.state.unfinishable = SHOWN;
-      return;
-    }
+    // The owner has to find out how the value got there, so the item says it. `follow` has noted it.
+    if (endedBy(error, SHOWN)) return;
     if (own && !this.#mayFail()) {
       // The item has one profile for a task, so a successor would meet the provider the run just had to leave.
       if (outcome?.variant === "superseded") {
@@ -441,7 +443,7 @@ export class ItemRun {
       // Only a resumed run fails like this. The agent did nothing wrong, so the reason must not blame it.
       for (const type of NOT_RESUMED) {
         if (endedBy(error, type)) {
-          this.state.unfinishable = `run_not_resumed:${type}`;
+          this.#endsWith(`run_not_resumed:${type}`);
           return;
         }
       }
@@ -475,8 +477,12 @@ export class ItemRun {
 
   /** Tells the open runs to end, and waits until they have. One that had completed before still hands its result in. */
   async endRuns(causeRef: Id): Promise<void> {
-    for (const [runId] of this.openRuns()) await this.commandRun(runId, "cancel", { causeRef });
+    await this.tellRuns(causeRef);
     await this.joinRuns();
+  }
+
+  async tellRuns(causeRef: Id): Promise<void> {
+    for (const [runId] of this.openRuns()) await this.commandRun(runId, "cancel", { causeRef });
   }
 
   async commandRun(runId: RunId, kind: RunCommandSignal["kind"], cause: Cause): Promise<void> {
