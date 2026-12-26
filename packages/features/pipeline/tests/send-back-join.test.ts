@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import type { ReleaseRevoked } from "@acharapakha/factory-contracts";
-import { approvalPending, approve, codeHost, restless } from "./code-host.ts";
+import { approvalPending, approve, codeHost, restless, sendBack } from "./code-host.ts";
 import type { Fakes } from "./contract-checks.ts";
 import { ANOTHER_RUNTIME, AT, DIGEST, type Item, Lab, PROJECT, shippedType } from "./harness.ts";
 
@@ -27,21 +27,6 @@ describe("the owner's no beside a join and a revoked runtime", () => {
   const endsWith = async (item: Item, reason: string) =>
     assert.partialDeepStrictEqual((await item.result()).item, { tag: "failed", reasonRef: reason });
   const joins = (item: Item) => (item.inputs("gate.joinBase.v1") as { number: number }[]).map(({ number }) => number);
-  /** Sends the change of this approval back. The agent goes on from its own commit, so main has moved for it again. */
-  const sendBack = async (
-    item: Item,
-    { host, main }: ReturnType<typeof restless>,
-    approvalId: string,
-    moves: number,
-  ) => {
-    await item.until(`${approvalId} pending`, (s) => approvalPending(s) && s.approval?.approvalId === approvalId);
-    const { approval } = await item.state();
-    assert.ok(approval);
-    host.head += 1;
-    host.base = 1;
-    main.moves = moves;
-    await item.resolveApproval("denied", { approvalId, scopeDigest: approval.scopeDigest, sentBack: true });
-  };
 
   // Why: the agent's next commit doesn't hold what main got meanwhile. Shipped without another join it would be refused,
   // and with the number of the first join the storage would give back the old commit.

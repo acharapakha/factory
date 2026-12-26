@@ -37,8 +37,11 @@ function codeOf(seed: Buffer): string {
 
 /** When the worker is killed. After the push is the hardest moment: it went out, and nothing here knows. */
 const moment = process.env.FIRST_TICKET_WORKER_DIES ?? "after the push";
-/** With one of the moments a second agent reads the change before the owner is asked. The rest stays the same. */
-const reviewed = moment === "before the push";
+/**
+ * With one of the moments a second agent reads the change before the owner is asked. It is the one with a join, because
+ * only there does the owner approve another commit than the one that was read. The rest stays the same.
+ */
+const reviewed = moment === "during the join";
 
 /** A machine with the owner's three steps done, and the outside world in a folder. */
 async function machine(workType: string) {
@@ -225,7 +228,7 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
       const review = { variant: "answered", answer: "ask_owner", summary: "It changes the greeting." };
       assert.partialDeepStrictEqual(waiting.review, review);
       assert.match(told, /unsure: "Is this the wanted greeting\?" in "greeting\.txt"/);
-      assert.doesNotMatch(told, /nobody reviewed/);
+      assert.doesNotMatch(told, /of an earlier commit/);
       reviews.push(waiting.review.runId);
     } else assert.doesNotMatch(told, /Review/);
     return approvalIn(JSON.stringify(waiting)) ?? "";
@@ -278,6 +281,12 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
     assert.deepEqual(writes(), [], "something left with the approval of the earlier commit");
     card = (await factory(["approve", nextId, "--full"])).text;
     assert.match(card, /The target branch "main" has moved\./);
+    assert.match(card, /no second agent has read it/);
+    // The join began no other review, and the owner must not take the one there was for one of this commit.
+    const { text: joined } = await factory(["status", itemId]);
+    assert.match(joined, /^Review by a second agent, of an earlier commit: It asks you to look at the change/m);
+    assert.match(joined, /^ {2}The approval is for commit [0-9a-f]{40}\. No second agent has read that one\.$/m);
+    assert.equal(JSON.parse((await factory(["status", itemId, "--json"])).text).review.runId, reviews.at(-1));
     assert.ok(card.includes(`now:    ${newMain}`), card);
     // The agent's own commits aren't published: one commit with their messages is. The correction is in it, too.
     assert.match(

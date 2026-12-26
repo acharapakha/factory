@@ -54,7 +54,7 @@ const LINES: readonly (readonly [source: string | null, example: string, place: 
     "box",
   ],
   [
-    "Nothing that the agent tried or tested was run again on this commit. Only the repository's checks look at it before the merge.",
+    "Nothing that the agent tried or tested was run again on this commit, and no second agent has read it. Only the repository's checks look at it before the merge.",
     "",
     "box",
   ],

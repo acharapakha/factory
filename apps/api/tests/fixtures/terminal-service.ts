@@ -132,6 +132,11 @@ export function terminalFixture(scenario: string) {
   // What the service offers a program with its own login: no question, and nothing at all for a critical change.
   if (scenario === "program") pending.actions = [action];
   if (scenario === "program-critical") pending.actions = [];
+  if (scenario === "review-joined-later") {
+    pending.state = "approved";
+    pending.withdrawal = { eligible: true, startedSteps: [] };
+    pending.actions = [];
+  }
   if (scenario === "given") {
     pending.state = "approved";
     pending.withdrawal = { eligible: true, startedSteps: [] };
@@ -217,6 +222,8 @@ export function terminalFixture(scenario: string) {
     "agent-not-there",
     "reviewing",
     "review-ends-meanwhile",
+    "review-sent-back",
+    "review-again",
     "shipping",
     "step-under-way",
     "unknown",
@@ -275,6 +282,10 @@ export function terminalFixture(scenario: string) {
             lastTransitionAt: ago(125),
           },
           reviewing: { ...stage("review"), tasks: tasks({ runId: "run-2", phase: "in_turn" }) },
+          "review-joined": { ...stage("ship"), tasks: none },
+          "review-joined-later": { ...stage("ship"), tasks: none },
+          "review-sent-back": { ...stage("implement"), tasks: tasks(run) },
+          "review-again": { ...stage("review"), tasks: none },
           shipping: { ...stage("ship"), tasks: none },
           "step-under-way": { ...stage("ship"), tasks: none },
           unknown: { stage: undefined, tasks: none, spend: none },
@@ -306,18 +317,26 @@ export function terminalFixture(scenario: string) {
       "GetWorkReview",
       () => {
         reviewRead = true;
-        const of = { runId: "run-2", headRevision: "5".repeat(40) };
+        // The owner is asked about another commit, except where the review is about theirs.
+        const theirs = scope.steps[0]?.artifactRevision;
+        const current = ["reviewed", "review-asks", "no-review-answer"].includes(scenario);
+        const of = { runId: "run-2", headRevision: current ? theirs : "5".repeat(40) };
         const said = {
           ...of,
           variant: "answered",
           diffDigest: `sha256:${"6".repeat(64)}`,
           lookedAt: ["a.ts: all of it"],
         };
+        const fine = { ...said, answer: "approve", summary: "Refuses an empty name.", reasons: [] };
         const known: Record<string, object> = {
           reviewing: { variant: "running", ...of },
           "no-review-answer": { variant: "unanswered", ...of },
           "review-ends-meanwhile": { variant: "unanswered", ...of },
-          reviewed: { ...said, answer: "approve", summary: "Refuses an empty name.", reasons: [] },
+          reviewed: fine,
+          "review-joined": fine,
+          "review-joined-later": fine,
+          "review-sent-back": fine,
+          "review-again": fine,
           "review-asks": {
             ...said,
             answer: "ask_owner",

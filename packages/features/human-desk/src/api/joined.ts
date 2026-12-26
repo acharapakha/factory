@@ -36,5 +36,5 @@ export const joinLines = (
   `  before: ${previousBase}`,
   `  now:    ${baseRevision}`,
   "An approval of the earlier commit doesn't count here. Look at the list of files and the diff again: a file that was moved in the meantime can be another one now.",
-  "Nothing that the agent tried or tested was run again on this commit. Only the repository's checks look at it before the merge.",
+  "Nothing that the agent tried or tested was run again on this commit, and no second agent has read it. Only the repository's checks look at it before the merge.",
 ];

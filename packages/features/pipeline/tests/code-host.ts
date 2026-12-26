@@ -111,3 +111,19 @@ export const approve = async (item: Item, approvalId: string) => {
   assert.ok(approval);
   await item.resolveApproval("approved", { approvalId, scopeDigest: approval.scopeDigest });
 };
+
+/** Sends the change of this approval back. The agent goes on from its own commit, so main has moved for it again. */
+export const sendBack = async (
+  item: Item,
+  { host, main }: ReturnType<typeof restless>,
+  approvalId: string,
+  moves: number,
+) => {
+  await item.until(`${approvalId} pending`, (s) => approvalPending(s) && s.approval?.approvalId === approvalId);
+  const { approval } = await item.state();
+  assert.ok(approval);
+  host.head += 1;
+  host.base = 1;
+  main.moves = moves;
+  await item.resolveApproval("denied", { approvalId, scopeDigest: approval.scopeDigest, sentBack: true });
+};

@@ -195,9 +195,9 @@ test("an empty list names the way to start a ticket", async (t) => {
 
 // Why: the owner has to see what the second agent found, and its words must never pass for the factory's own.
 test("status shows the review of the change as a quotation", async (t) => {
-  const about = `(run run-2, commit ${"5".repeat(40)})`;
+  const about = "(run run-2, commit 0123456789abcdef0123456789abcdef01234567)";
   for (const [scenario, lines] of [
-    ["reviewing", [`Review by a second agent: Under way ${about}`]],
+    ["reviewing", [`Review by a second agent: Under way (run run-2, commit ${"5".repeat(40)})`]],
     // It may well have looked at the change, so nothing more is said.
     ["no-review-answer", [`Review by a second agent: No valid answer ${about}`]],
     [
@@ -223,6 +223,27 @@ test("status shows the review of the change as a quotation", async (t) => {
     assert.ok(result.stdout.includes(`\n${lines.join("\n")}\n`), result.stdout);
   }
   assert.doesNotMatch((await (await setup(t)).run("status", "item-1")).stdout, /Review/);
+});
+
+// Why: the owner would take "no objection" for the commit that they are asked about. A join and a correction each make a
+// new one, and only the corrected one is reviewed again.
+test("status says that a review was of an earlier commit", async (t) => {
+  const reviewed = `Review by a second agent, of an earlier commit: No objection (run run-2, commit ${"5".repeat(40)}). It read the change and was told not to run tests. It decides nothing. In its own words:
+  "Refuses an empty name."
+  Looked at: "a.ts: all of it"
+`;
+  const asked = `  The approval is for commit 0123456789abcdef0123456789abcdef01234567. No second agent has read that one.\n`;
+  const back = "  The change was sent back after this review. No second agent has read the new work.\n";
+  for (const [scenario, why] of [
+    ["review-joined", asked],
+    ["review-joined-later", asked],
+    ["review-sent-back", back],
+    // The item is in the stage of its second review, whose run has not begun.
+    ["review-again", back],
+  ] as const) {
+    const { stdout } = await (await setup(t, scenario)).run("status", "item-1");
+    assert.ok(stdout.includes(`\n${reviewed}${why}`), `${scenario}: ${stdout}`);
+  }
 });
 
 // Why: the ID and the command are what the owner needs. Both must stand alone to be copied.

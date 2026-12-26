@@ -7,7 +7,7 @@ import { diffVerb, READ_CHANGE } from "./diff-verb.ts";
 import type { Outcome, Verb } from "./index.ts";
 import { startVerb } from "./intake.ts";
 import { listVerb } from "./list-verb.ts";
-import { itemOfApproval, openApprovals } from "./open-approvals.ts";
+import { commitOf, itemOfApproval, openApprovals } from "./open-approvals.ts";
 import { commandLine, PROGRAM } from "./program.ts";
 import { ID } from "./receipt-store.ts";
 import type { Review } from "./review-text.ts";
@@ -34,7 +34,9 @@ async function givenApprovals(client: Client, itemId: string, call: Parameters<C
       if (thread?.itemId !== itemId || value.variant !== "inline" || value.data.variant !== "approval") return [];
       const { state, title, scope, actions } = value.data.view;
       const canTakeBack = actions.some(({ operationId }) => operationId === "WithdrawApproval");
-      return state === "approved" || state === "consumed" ? [{ approvalId: scope.approvalId, title, canTakeBack }] : [];
+      return state === "approved" || state === "consumed"
+        ? [{ approvalId: scope.approvalId, title, canTakeBack, commit: commitOf(scope) }]
+        : [];
     });
   } catch (error) {
     if (error instanceof ApiError) return null;
@@ -397,7 +399,7 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
               waitingApprovals: approvals?.map(({ approvalId }) => approvalId) ?? null,
               returns: [...returns.values()],
               usage,
-              approved: given,
+              approved: given?.map(({ commit: _, ...one }) => one) ?? null,
             },
             text: [
               workText({
@@ -406,6 +408,7 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
                 progress,
                 review,
                 approvals,
+                approvedCommit: given?.find(({ commit }) => commit !== undefined)?.commit,
                 usage,
                 readable: operations.includes(READ_CHANGE),
                 project,

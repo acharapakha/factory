@@ -15,5 +15,5 @@ test("a work type that takes a change back does so as often as the desk allows",
     assert.ok(validateWorkTypePackEntry(entry), name);
     return entry.definition.edges.filter(({ onOutcome }) => onOutcome === "sent_back").map(({ cap }) => cap);
   });
-  assert.deepEqual(caps, [MAX_RETURNS]);
+  assert.deepEqual(caps, [MAX_RETURNS, MAX_RETURNS]);
 });
