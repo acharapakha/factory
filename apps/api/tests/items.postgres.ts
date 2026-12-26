@@ -100,6 +100,22 @@ async function setup(t: TestContext) {
 }
 const problem = (code: string) => (error: unknown) => error instanceof ApiError && error.problem.code === code;
 
+// Knowing the owner's identity is insufficient. A retry from another device must leave the first writer on record.
+test("a start records the verified channel with the original actor", async (t) => {
+  const { start, asOwner, projectId } = await setup(t);
+  await assert.rejects(start("unverified", "EX-1", "unverified"), problem("access_denied"));
+  const receipt = await start("first", "EX-1", "phone");
+  assert.deepEqual(await start("first"), receipt);
+  assert.deepEqual(
+    await asOwner(
+      `select r.receipt->'actor' as actor, c.channel, c.xmin=r.xmin as together
+       from public.command_receipts r join public.command_channels c using (project_id,command_key)
+       where r.command_id='first'`,
+    ),
+    [{ actor: principal(`owner-${projectId}`).actor, channel: "ios", together: true }],
+  );
+});
+
 // Why: this is all the owner sees of a start. Two items for one ticket, or another tenant's item, must not come of it.
 test("a ticket starts once, and only its project sees it", async (t) => {
   const { start, owner, stranger } = await setup(t);

@@ -718,8 +718,9 @@ function onlyStart({ home }: Places): DatabaseSync {
 }
 
 /** A new login for this start, made as the owner makes one. It is never shown or stored. */
-async function newLogin({ logins }: Places, env: NodeJS.ProcessEnv, device: string): Promise<string> {
+async function newLogin({ logins }: Places, env: NodeJS.ProcessEnv, device: string, channel?: "web"): Promise<string> {
   const args = [join(REPOSITORY, "apps/api/src/main.ts"), "login", "create", device];
+  if (channel) args.push("--channel", channel);
   const token = await ask(process.execPath, args, { ...pick(env, PLAIN), FACTORY_LOGIN_ROOT: logins });
   if (!token)
     throw new Error(
@@ -757,7 +758,8 @@ export async function up(
   prepare(at, stack);
   // One after the other: only one command at a time may write to the store.
   const token = await newLogin(at, env, "factory-up");
-  const boardToken = await newLogin(at, env, "web");
+  // Older starts issued "web" on the default API channel. Renewal cannot change a device's channel.
+  const boardToken = await newLogin(at, env, "factory-board", "web");
 
   const stop = new AbortController();
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => stop.abort());

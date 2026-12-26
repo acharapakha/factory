@@ -81,7 +81,7 @@ test("operator rotation and revocation take effect on the next request, per devi
   const { env, create, run, file } = setup(t);
   const check = await serve(t, env);
   assert.equal(await check("synthetic"), "login_unavailable");
-  const phone = create("phone");
+  const phone = create("phone", "--channel", "ios");
   const desk = create("desk");
   const persisted = readFileSync(file, "utf8");
   assert.equal(statSync(file).mode & 0o7777, 0o600);
@@ -91,7 +91,7 @@ test("operator rotation and revocation take effect on the next request, per devi
     assert.equal(await check(token), "unsupported_version");
   }
   assert.equal(await check("synthetic"), "unauthenticated");
-  const renewed = create("phone");
+  const renewed = create("phone", "--channel", "ios");
   assert.ok(renewed !== phone);
   assert.equal(await check(phone), "unauthenticated");
   assert.equal(await check(renewed), "unsupported_version");
@@ -100,15 +100,15 @@ test("operator rotation and revocation take effect on the next request, per devi
   assert.equal(await check(desk), "unsupported_version");
   const list = run("list");
   assert.ok(![phone, desk, renewed].some((token) => list.includes(token)));
-  const devices = JSON.parse(list) as { device: string; expiresAt: number; revoked: boolean }[];
+  const devices = JSON.parse(list) as { device: string; channel: string; expiresAt: number; revoked: boolean }[];
   assert.deepEqual(
-    devices.map(({ device, expiresAt, revoked }) => {
+    devices.map(({ device, channel, expiresAt, revoked }) => {
       assert.ok(expiresAt > Date.now());
-      return { device, revoked };
+      return { device, channel, revoked };
     }),
     [
-      { device: "phone", revoked: true },
-      { device: "desk", revoked: false },
+      { device: "phone", channel: "ios", revoked: true },
+      { device: "desk", channel: "api", revoked: false },
     ],
   );
   const restarted = await serve(t, env);
@@ -126,10 +126,14 @@ test("one owner survives renewal, delegated clients never gain owner authorship"
     assert.ok(result.ok);
     return result.value;
   }
-  const first = await identity(create("desk"));
-  const other = await identity(create("phone"));
+  const first = await identity(create("desk", "--channel", "macos"));
+  const other = await identity(create("phone", "--channel", "ios"));
   const renewed = await identity(create("desk"));
   assert.ok(first.verifiedOwnerChannel);
+  assert.equal(first.channel, "macos");
+  assert.equal(other.channel, "ios");
+  assert.equal((await identity(create("terminal"))).channel, "api");
+  assert.equal((await identity(create("board", "--channel", "web"))).channel, "web");
   assert.deepEqual(first.actor, other.actor);
   assert.equal(first.principalScopeId, other.principalScopeId);
   assert.equal(first.accountId, other.accountId);
@@ -138,6 +142,7 @@ test("one owner survives renewal, delegated clients never gain owner authorship"
   assert.deepEqual({ ...first, sessionId: renewed.sessionId }, renewed);
   const delegated = await identity(create("bot", "--via", "bridge"));
   assert.equal(delegated.verifiedOwnerChannel, false);
+  assert.equal(delegated.channel, undefined);
   assert.equal(delegated.actor.onBehalfOf, first.actor.actorId);
   assert.equal(delegated.actor.via, "bridge");
   const token = create("bot");
@@ -183,6 +188,7 @@ test("damage, missing files, loose permissions and links never authenticate or e
 test("invalid commands explain the failure without changing the store", (t) => {
   const { create, command, file } = setup(t);
   create("desk");
+  create("bot", "--via", "bridge");
   const original = readFileSync(file, "utf8");
   for (const [message, ...args] of [
     ["Invalid login name.", "create", "../escape"],
@@ -192,6 +198,10 @@ test("invalid commands explain the failure without changing the store", (t) => {
     ["Invalid login command.", "list", "extra"],
     ["Invalid login command.", "revoke"],
     ["Cannot change --via on renewal.", "create", "desk", "--via", "relay"],
+    ["Cannot change --channel on renewal.", "create", "desk", "--channel", "macos"],
+    ["Cannot change --channel on renewal.", "create", "bot", "--channel", "ios"],
+    ["Invalid login channel.", "create", "phone", "--channel", "cli"],
+    ["Invalid login command.", "create", "phone", "--channel", "ios", "--via", "relay"],
   ]) {
     const result = command(...args);
     assert.equal(result.status, 1);
