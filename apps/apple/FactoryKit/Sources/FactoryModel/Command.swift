@@ -1,19 +1,49 @@
 import Foundation
 
 /// Something the owner wants done. The factory knows it by its ID, so what became of it can be asked for later.
-public struct FactoryCommand: Identifiable, Hashable, Sendable {
-  public enum Action: Hashable, Sendable {
+public struct FactoryCommand: Identifiable, Hashable, Sendable, Codable {
+  public enum Action: Hashable, Sendable, Codable {
     /// `code` is the one-time code where the factory asks for one.
     case approve(ApprovalID, digest: Digest, code: String?)
     case reject(ApprovalID, digest: Digest, reason: String)
+    /// Takes an approval back, as long as nothing was done under it.
+    case withdraw(ApprovalID, digest: Digest)
+    case start(TicketKey)
     case resume(ItemID)
     case cancel(ItemID, reason: String?)
+  }
+  public enum Kind: CaseIterable, Sendable { case approve, reject, withdraw, start, resume, cancel }
+  /// What a command is about. Only one at a time is under way for each.
+  public enum Subject: Hashable, Sendable {
+    case approval(ApprovalID)
+    case ticket(TicketKey)
+    case item(ItemID)
   }
   public let id: UUID
   public let action: Action
   public init(_ action: Action, id: UUID = UUID()) {
     self.id = id
     self.action = action
+  }
+}
+
+extension FactoryCommand.Action {
+  public var kind: FactoryCommand.Kind {
+    switch self {
+    case .approve: .approve
+    case .reject: .reject
+    case .withdraw: .withdraw
+    case .start: .start
+    case .resume: .resume
+    case .cancel: .cancel
+    }
+  }
+  public var subject: FactoryCommand.Subject {
+    switch self {
+    case .approve(let id, _, _), .reject(let id, _, _), .withdraw(let id, _): .approval(id)
+    case .start(let ticket): .ticket(ticket)
+    case .resume(let id), .cancel(let id, _): .item(id)
+    }
   }
 }
 
@@ -33,6 +63,12 @@ public enum Refusal: Hashable, Sendable {
   case notAllowed
   /// The factory or this app can't do it yet.
   case notOffered
+  /// The time to confirm an approval is over, or another confirmation has replaced it.
+  case confirmationOver
+  /// An earlier command about the same thing is not settled.
+  case earlierUnsettled
+  /// This device could not note the command, so it didn't send it.
+  case notSaved
   /// It surely never left this device.
   case notSent(SourceProblem)
   case other(code: String)
@@ -59,6 +95,8 @@ public enum CommandState: Hashable, Sendable {
 
   public enum Event: Hashable, Sendable {
     case send(FactoryCommand)
+    /// One from before, whose end nobody has seen.
+    case found(FactoryCommand)
     case answered(FactoryCommand.ID, CommandAnswer)
     case noAnswer(FactoryCommand.ID)
     case unresolved(FactoryCommand.ID, Unresolved)
@@ -70,7 +108,7 @@ public enum CommandState: Hashable, Sendable {
     fileprivate var about: FactoryCommand.ID? {
       switch self {
       case .answered(let id, _), .noAnswer(let id), .unresolved(let id, _): id
-      case .send, .dismiss, .giveUp: nil
+      case .send, .found, .dismiss, .giveUp: nil
       }
     }
   }
@@ -81,6 +119,7 @@ public enum CommandState: Hashable, Sendable {
     if let id = event.about, id != command?.id { return false }
     switch (self, event) {
     case (.ready, .send(let command)): self = .sending(command)
+    case (.ready, .found(let command)): self = .answerUnknown(command)
     case (.sending(let command), .answered(_, let answer)),
       (.accepted(let command), .answered(_, let answer)),
       (.answerUnknown(let command), .answered(_, let answer)),

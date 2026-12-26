@@ -40,7 +40,7 @@ public final class ApprovalController {
   /// Why `prepare` got no question.
   public private(set) var questionProblem: SourceProblem?
 
-  @ObservationIgnored private let board: ScreenController<Board>
+  @ObservationIgnored let board: ScreenController<Board>
   @ObservationIgnored private let source: any FactorySource
 
   /// `board` is the one that the request was opened from. It has to go on running: a decision needs it, too.
@@ -50,7 +50,7 @@ public final class ApprovalController {
     self.board = board
     self.source = source
     card = .approval(approval.id, source)
-    command = CommandController(source)
+    command = CommandController(source, about: .approval(approval.id))
   }
 
   /// A view starts it with `.task`.
@@ -64,7 +64,7 @@ public final class ApprovalController {
   /// right before anything is sent.
   public var standing: Standing {
     Self.standing(
-      of: id, digest: digest, command: command.state, board: board.state, card: card.state, takes: source.takesCommands,
+      of: id, digest: digest, command: command.state, board: board.state, card: card.state, takes: source.takes(.approve) || source.takes(.reject),
       at: card.now())
   }
   /// The one place that says whether a decision may be offered: the board, the card and the clock have to agree.
@@ -85,10 +85,20 @@ public final class ApprovalController {
     guard let listed, listed.isDecidable, shown.isDecidable else { return .notNow(.notDecidable) }
     return takes ? .open : .notNow(.notFromHere)
   }
-  public var canReject: Bool { standing == .open && command.state == .ready }
+  private var canDecide: Bool { standing == .open && command.state == .ready }
+  public var canReject: Bool { canDecide && source.takes(.reject) }
   /// Nobody approves a change that can't be read.
   public var canApprove: Bool {
-    if canReject, case .shown = card.state.value?.change { true } else { false }
+    if canDecide, source.takes(.approve), case .shown = card.state.value?.change { true } else { false }
+  }
+
+  /// Whether the approval of exactly this digest can still be taken back, also right after it was given here.
+  public var canWithdraw: Bool {
+    guard card.state.isFresh(at: card.now()), let shown = card.state.value, shown.digest == digest else { return false }
+    return switch command.state {
+    case .ready, .done: shown.isWithdrawable && source.takes(.withdraw)
+    case .sending, .accepted, .answerUnknown, .unresolved, .refused: false
+    }
   }
 
   /// Asks how the approval has to be confirmed. The screen then asks the owner for that.
@@ -111,6 +121,12 @@ public final class ApprovalController {
   public func reject(reason: String) async {
     guard canReject else { return }
     await command.send(.reject(id, digest: digest, reason: reason))
+    await card.refresh()
+  }
+  public func withdraw() async {
+    guard canWithdraw else { return }
+    command.dismiss()
+    await command.send(.withdraw(id, digest: digest))
     await card.refresh()
   }
 }

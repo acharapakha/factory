@@ -23,6 +23,9 @@ extension Refusal {
     case .wrongCode: "The code was refused. Nothing was approved. Wait for the next code, then try again."
     case .notAllowed: "This login may not do that. Nothing was done."
     case .notOffered: "This can't be done from here yet. Nothing was done."
+    case .confirmationOver: "The time to confirm is over. Nothing was approved. Start the approval again."
+    case .earlierUnsettled: "An earlier request about this is not settled yet. Nothing more was sent."
+    case .notSaved: "This device couldn't note the request, so nothing was sent. Unlock it, then try again."
     case .notSent(let problem): "Nothing was sent. \(problem.text)"
     case .other(let code): "The factory refused it. Nothing was done. (\(code))"
     }
@@ -45,5 +48,18 @@ extension ScreenState {
   public var staleNote: String? {
     guard case .stale(_, let readAt, let problem) = self else { return nil }
     return "Last known at \(Clock.short(readAt)). It may be different now.\(problem.map { " \($0.text)" } ?? "")"
+  }
+}
+
+extension FactoryCommand.Action {
+  public var text: String {
+    switch self {
+    case .approve(let id, _, _): "Approve request \(id)"
+    case .reject(let id, _, _): "Reject request \(id)"
+    case .withdraw(let id, _): "Take back the approval of request \(id)"
+    case .start(let ticket): "Start ticket \(ticket)"
+    case .resume(let id): "Let item \(id) go on"
+    case .cancel(let id, _): "End item \(id)"
+    }
   }
 }
