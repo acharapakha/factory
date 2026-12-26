@@ -289,6 +289,22 @@ test("a revoked, replaced or expired token is refused at the next call", async (
   assert.equal(await refused(fresh), "401 invalid_token");
 });
 
+// Why: a replacement can fall between the lookup and the check of the fence. The old process gets the same answer.
+test("a token replaced while it is being admitted is answered like any replaced one", async (t) => {
+  const project = await openProject(t);
+  const run = await startRun(project, "replaced");
+  const db: LiveProject["db"] = {
+    ...project.db,
+    lookupRunToken: async (hash) => {
+      const found = await project.db.lookupRunToken(hash);
+      await run.replace();
+      return found;
+    },
+  };
+  const { refused } = await serve(t, { db, actor: project.actor });
+  assert.equal(await refused(run.token), "401 invalid_token");
+});
+
 // Why: the raised labels are what later stops a leak. Content that left first could never be called back.
 test("a read raises the labels of the run first, and returns nothing when that write fails", async (t) => {
   const project = await openProject(t);
