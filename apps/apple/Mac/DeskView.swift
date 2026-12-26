@@ -1,0 +1,70 @@
+import FactoryModel
+import FactoryTheme
+import SwiftUI
+
+/// The window: the queue at the side, and beside it the board or what was opened.
+struct DeskView: View {
+  @Environment(\.factoryTheme) private var theme
+  @Environment(\.dynamicTypeSize) private var textSize
+  @Bindable var desk: Desk
+  @State private var columns = NavigationSplitViewVisibility.all
+  @State private var isNarrow = false
+
+  var body: some View {
+    NavigationSplitView(columnVisibility: $columns) {
+      QueueList(desk: desk)
+        .navigationSplitViewColumnWidth(min: 260, ideal: textSize.isAccessibilitySize ? 380 : 310, max: 460)
+    } detail: {
+      page
+        // Large words would else ask for a window that is higher than the screen.
+        .frame(minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .background(theme.background)
+        .toolbar {
+          ToolbarItem(placement: .principal) {
+            Picker("Page", selection: $desk.page) {
+              Text("Needs you").tag(Desk.Page.needsYou)
+              Text("Board").tag(Desk.Page.board)
+            }
+            .pickerStyle(.segmented)
+          }
+        }
+    }
+    .navigationTitle(desk.board.state.value?.project ?? "Factory")
+    .onGeometryChange(for: Bool.self) {
+      $0.size.width < 1_000
+    } action: {
+      isNarrow = $0
+    }
+    .onChange(of: desk.page, initial: true, arrange)
+    .onChange(of: desk.place, arrange)
+    .onChange(of: isNarrow && textSize.isAccessibilitySize, arrange)
+    .task { await desk.board.run() }
+  }
+
+  /// The board has the whole window, and so has an entry in large words, whose answer bar needs the room. The queue is
+  /// one click away there.
+  private func arrange() {
+    let needsRoom = desk.place != nil && isNarrow && textSize.isAccessibilitySize
+    columns = desk.page == .board || needsRoom ? .detailOnly : .all
+  }
+
+  @ViewBuilder private var page: some View {
+    if desk.page == .board {
+      Text("The board comes next").factoryFont(.body)
+    } else {
+      switch desk.place {
+      case .approval(let id):
+        Text(verbatim: desk.decision(id)?.summary.title ?? "").factoryFont(.h2)
+      case .item(let id): ItemPage(desk: desk, id: id).id(id)
+      case nil:
+        ContentUnavailableView {
+          Text("Choose an entry").factoryFont(.h3).foregroundStyle(theme.textStrong)
+        } description: {
+          Text("What needs you stands at the side. The board shows all work.").factoryFont(.body)
+            .foregroundStyle(theme.text)
+        }
+      }
+    }
+  }
+}

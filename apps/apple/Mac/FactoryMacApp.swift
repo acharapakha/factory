@@ -1,57 +1,39 @@
 import FactoryModel
 import FactoryStandIn
+import FactoryTheme
 import SwiftUI
 
 @main
 struct FactoryMacApp: App {
   /// The only place that knows which factory the screens show.
-  private let source: any FactorySource = StandInSource(.fromLaunch)
+  @State private var desk = Desk(StandInSource(.fromLaunch))
+  @AppStorage("theme") private var theme = FactoryThemeID.solarizedDark
+  @AppStorage("textSize") private var textSize = 0
+
+  /// The Mac has no text size of its own for apps, so the View menu offers one.
+  private static let sizes = DynamicTypeSize.allCases.filter { $0 >= .large }
 
   var body: some Scene {
-    WindowGroup {
-      BoardScreen(source: source)
+    Window("Factory", id: "desk") {
+      DeskView(desk: desk)
+        .environment(\.dynamicTypeSize, Self.sizes[min(max(textSize, 0), Self.sizes.count - 1)])
+        .factoryTheme(FactoryTheme(id: theme))
+        .frame(minWidth: 760, minHeight: 520)
     }
-    .defaultSize(width: 900, height: 600)
-  }
-}
-
-/// The first screen, to build on. It shows the list and lets one item be chosen.
-struct BoardScreen: View {
-  @State private var board: ScreenController<Board>
-  @State private var chosen: ItemID?
-
-  init(source: any FactorySource) {
-    _board = State(initialValue: .board(source))
-  }
-
-  var body: some View {
-    NavigationSplitView {
-      switch board.state {
-      case .loading: ProgressView("Asking the factory")
-      case .failed(let problem):
-        ContentUnavailableView("No answer", systemImage: "wifi.slash", description: Text(problem.text))
-      case .fresh(let shown, _), .stale(let shown, _, _):
-        List(shown.items, selection: $chosen) { item in
-          VStack(alignment: .leading) {
-            Text("\(item.status.attention.mark) \(item.ticket.rawValue)").font(.headline)
-            Text(item.title ?? "No title").lineLimit(2)
-          }
+    .defaultSize(width: 1_180, height: 780)
+    .commands {
+      CommandGroup(before: .toolbar) {
+        Button("Needs You") { desk.page = .needsYou }.keyboardShortcut("1")
+        Button("Board") { desk.page = .board }.keyboardShortcut("2")
+        Button("Ask Again") { desk.refresh() }.keyboardShortcut("r")
+        Divider()
+        Picker("Theme", selection: $theme) {
+          ForEach(FactoryThemeID.allCases) { Text($0.displayName).tag($0) }
         }
-        .opacity(board.state.isFresh ? 1 : 0.6)
-      }
-    } detail: {
-      if let item = board.state.value?.item(chosen) {
-        VStack(alignment: .leading, spacing: 12) {
-          Text(item.title ?? "No title").font(.title2)
-          Text(item.status.now)
-          Text("Next: \(item.status.next)").foregroundStyle(.secondary)
-        }
-        .padding()
-        .frame(maxWidth: 640, maxHeight: .infinity, alignment: .topLeading)
-      } else {
-        ContentUnavailableView("Choose an item", systemImage: "list.bullet")
+        Button("Bigger Text") { textSize += 1 }.keyboardShortcut("+").disabled(textSize >= Self.sizes.count - 1)
+        Button("Smaller Text") { textSize -= 1 }.keyboardShortcut("-").disabled(textSize <= 0)
+        Divider()
       }
     }
-    .task { await board.run() }
   }
 }

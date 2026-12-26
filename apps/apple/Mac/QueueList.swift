@@ -1,0 +1,161 @@
+import FactoryModel
+import FactoryTheme
+import SwiftUI
+
+/// What the top of the queue says. Only a fresh and complete answer says that nobody is needed.
+func headline(_ state: ScreenState<Board>) -> String {
+  guard let board = state.value else {
+    if case .failed = state { return "No answer" }
+    return "Asking the factory"
+  }
+  let count = board.approvals.count + board.needsYou.count
+  if count > 0 {
+    return state.isFresh ? "\(count) \(count == 1 ? "needs" : "need") you" : "\(count) needed you"
+  }
+  if !board.knowsAllApprovals { return "Unknown whether you are needed" }
+  if !board.unknown.isEmpty { return "The state of \(board.unknown.count) is unknown" }
+  return state.isFresh ? "Nobody is needed" : "Nobody was needed"
+}
+
+/// The sidebar: what waits for the owner, the most urgent first.
+struct QueueList: View {
+  @Environment(\.factoryTheme) private var theme
+  let desk: Desk
+
+  var body: some View {
+    let state = desk.board.state
+    VStack(alignment: .leading, spacing: 0) {
+      VStack(alignment: .leading, spacing: FactorySpacing.sm) {
+        Text(headline(state)).factoryFont(.h3).foregroundStyle(theme.textStrong)
+          .fixedSize(horizontal: false, vertical: true)
+          .accessibilityAddTraits(.isHeader)
+        if let board = state.value, !board.knowsAllApprovals {
+          Words("The inbox can't be read. Requests may wait that are not shown.", .detail, tone: .attention)
+        }
+        notice(state)
+      }
+      .padding(FactorySpacing.lg)
+      Divider().overlay(theme.border)
+      List(
+        selection: Binding {
+          desk.place
+        } set: {
+          if let next = $0 { desk.open(next) }
+        }
+      ) {
+        let unsettled = desk.unsettled
+        if !unsettled.isEmpty {
+          section("Your answer is not settled") {
+            ForEach(unsettled, id: \.summary.id) { row($0.summary, at: .now) }
+          }
+        }
+        if let board = state.value { entries(board) }
+      }
+      .listStyle(.sidebar)
+      .scrollContentBackground(.hidden)
+      if let board = state.value {
+        Divider().overlay(theme.border)
+        Words("\(board.underWay.count) under way, \(board.ended.count) ended", .detail).padding(FactorySpacing.lg)
+      }
+    }
+    .frame(minHeight: 0, maxHeight: .infinity)
+    .background(theme.surface)
+  }
+
+  @ViewBuilder private func notice(_ state: ScreenState<Board>) -> some View {
+    switch state {
+    case .loading: ProgressView().controlSize(.small)
+    case .fresh(_, let readAt): Words("As of \(Clock.short(readAt))", .detail)
+    case .failed(let problem): Words(problem.text, .detail, tone: .danger)
+    case .stale(_, let readAt, let problem):
+      TimelineView(.periodic(from: .now, by: 20)) { time in
+        Words("From \(Clock.age(of: readAt, at: time.date)). \(problem?.text ?? "")", .detail, tone: .attention)
+      }
+    }
+  }
+
+  @ViewBuilder private func entries(_ board: Board) -> some View {
+    if !board.approvals.isEmpty {
+      section("Your decision") { ForEach(board.approvals) { row($0, at: board.asOf) } }
+    }
+    if !board.needsYou.isEmpty {
+      section("Needs a look") { ForEach(board.needsYou) { row($0, at: board.asOf) } }
+    }
+    if !board.unknown.isEmpty {
+      section("State unknown") { ForEach(board.unknown) { row($0, at: board.asOf) } }
+    }
+  }
+  private func section(_ title: String, @ViewBuilder rows: () -> some View) -> some View {
+    Section {
+      rows()
+    } header: {
+      Text(title).factoryFont(.captionStrong).foregroundStyle(theme.textSecondary)
+    }
+  }
+
+  private func row(_ request: ApprovalSummary, at now: Date) -> some View {
+    let isHarmless = request.critical == .notCritical
+    return QueueRow(
+      tone: isHarmless ? .attention : .danger, title: request.title,
+      state: request.critical.word, detail: "Asked \(Clock.age(of: request.askedAt, at: now))"
+    )
+    .selectable(.approval(request.id), in: desk)
+  }
+  private func row(_ item: WorkItem, at now: Date) -> some View {
+    let since = item.status.since.map { ", since \(Clock.age(of: $0, at: now))" } ?? ""
+    return QueueRow(
+      tone: item.status.attention.tone, title: item.title ?? "No title", state: item.status.now,
+      detail: "\(item.ticket)\(since)"
+    )
+    .selectable(.item(item.id), in: desk)
+  }
+}
+
+private struct QueueRow: View {
+  @Environment(\.factoryTheme) private var theme
+  let tone: FactoryTone
+  let title: String
+  let state: String
+  let detail: String
+
+  var body: some View {
+    HStack(alignment: .firstTextBaseline, spacing: FactorySpacing.sm) {
+      FactoryToneMark(tone: tone, size: 11)
+      VStack(alignment: .leading, spacing: 2) {
+        Text(verbatim: title).factoryFont(.detailStrong).foregroundStyle(theme.textStrong).lineLimit(2)
+        Text(verbatim: state).factoryFont(.caption).foregroundStyle(theme.text(tone)).lineLimit(2)
+        Text(verbatim: detail).factoryFont(.caption).foregroundStyle(theme.textSecondary)
+      }
+    }
+    .padding(FactorySpacing.sm)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .accessibilityElement(children: .combine)
+  }
+}
+
+extension QueueRow {
+  /// The system marks a chosen row in a color on which the theme's text can't be read, so the row covers it.
+  fileprivate func selectable(_ place: Desk.Place, in desk: Desk) -> some View {
+    background { if desk.place == place { SelectionMark() } }
+      .listRowInsets(EdgeInsets())
+      .tag(place)
+  }
+}
+private struct SelectionMark: View {
+  @Environment(\.factoryTheme) private var theme
+  var body: some View {
+    RoundedRectangle(cornerRadius: FactoryRadius.element).fill(theme.background)
+      .strokeBorder(theme.accent, lineWidth: 2)
+      .padding(.horizontal, -6)
+  }
+}
+
+extension Critical {
+  var word: String {
+    switch self {
+    case .critical: "Critical"
+    case .notCritical: "No fixed rule calls it critical"
+    case .unknown: "Unknown whether it is critical"
+    }
+  }
+}
