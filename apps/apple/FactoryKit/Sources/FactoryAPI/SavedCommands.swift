@@ -1,8 +1,8 @@
 import FactoryModel
 import Foundation
 
-/// The commands to one project whose end is not known, in a file for each. They survive the end of the app, but no
-/// sign-out. They can't be read while the device is locked, and no backup takes them along.
+/// The commands to one project whose end the owner has not seen, in a file for each. They survive the end of the app, and
+/// a sign-out takes only those of the login that leaves. They can't be read while the device is locked, and no backup takes them along.
 struct SavedCommands: Sendable {
   /// What has to be known to ask for a receipt and to say what it is about. No code, no reason.
   private struct Note: Codable {
@@ -10,12 +10,13 @@ struct SavedCommands: Sendable {
     let operation: String
     let subject: String
     let digest: String?
+    let input: String
     let login: String
     let at: Date
 
-    init(_ command: FactoryCommand, login: String) {
+    init(_ command: FactoryCommand, input: String, login: String) {
       (id, operation, at) = (command.id, command.action.kind.rawValue, .now)
-      self.login = login
+      (self.input, self.login) = (input, login)
       switch command.action {
       case .approve(let approval, let digest, _), .reject(let approval, let digest, _), .withdraw(let approval, let digest):
         (subject, self.digest) = (approval.rawValue, digest.rawValue)
@@ -41,8 +42,8 @@ struct SavedCommands: Sendable {
   struct Found: Sendable {
     /// Sent with the present login.
     var own: [FactoryCommand] = []
-    /// Sent with another one, so perhaps by somebody else.
-    var others: [FactoryCommand] = []
+    /// Sent with another one, so perhaps by somebody else. `input` is the digest of all that was sent.
+    var others: [(command: FactoryCommand, input: String)] = []
     /// Files that say nothing to this app. They stay, for each may stand for a command that was carried out.
     var unreadable = 0
   }
@@ -51,6 +52,7 @@ struct SavedCommands: Sendable {
   private let own: URL
   private let login: String
 
+  private init(root: URL, own: URL, login: String) { (self.root, self.own, self.login) = (root, own, login) }
   /// A login is a long random text, so its digest tells nothing about it.
   init(in root: URL, factory: URL, project: String, login: String) {
     self.root = root
@@ -76,27 +78,33 @@ struct SavedCommands: Sendable {
     }
     for note in notes.sorted(by: { $0.at < $1.at }) {
       guard let command = note.command else { continue }
-      if note.login == login { found.own.append(command) } else { found.others.append(command) }
+      if note.login == login { found.own.append(command) } else { found.others.append((command, note.input)) }
     }
     return found
   }
 
-  func keep(_ command: FactoryCommand) throws {
+  func keep(_ command: FactoryCommand, input: String) throws {
     let attributes: [FileAttributeKey: Any] = [.posixPermissions: 0o700, .protectionKey: FileProtectionType.complete]
     try FileManager.default.createDirectory(at: own, withIntermediateDirectories: true, attributes: attributes)
     var (values, root) = (URLResourceValues(), root)
     values.isExcludedFromBackup = true
     try root.setResourceValues(values)
     let file = own.appending(path: file(command.id))
-    try JSONEncoder().encode(Note(command, login: login)).write(to: file, options: [.atomic, .completeFileProtection])
+    try JSONEncoder().encode(Note(command, input: input, login: login)).write(to: file, options: [.atomic, .completeFileProtection])
     // The command leaves only when its note would survive a power cut.
     let handle = try FileHandle(forUpdating: file)
     defer { try? handle.close() }
     try handle.synchronize()
   }
   func remove(_ command: FactoryCommand) throws { try Self.remove(own.appending(path: file(command.id))) }
-  /// Everything of every factory, project and login.
-  static func removeAll(in root: URL) throws { try remove(root) }
+  /// What this login has sent, to every project.
+  static func removeAll(of login: String, at factory: URL, in root: URL) throws {
+    guard try root.exists() else { return }
+    for folder in try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) {
+      let saved = SavedCommands(root: root, own: folder, login: mark("\(factory.absoluteString) \(login)"))
+      for command in try saved.all().own { try saved.remove(command) }
+    }
+  }
 
   private static func remove(_ url: URL) throws {
     do { try FileManager.default.removeItem(at: url) } catch CocoaError.fileNoSuchFile {}

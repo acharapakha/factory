@@ -21,6 +21,8 @@ public actor HTTPSource: FactorySource {
   var confirmations: [ApprovalID: Confirmation] = [:]
   /// Commands that were sent and are not answered yet.
   var underWay: Set<FactoryCommand.ID> = []
+  /// Commands that have ended, until the owner has seen it.
+  var ended: [FactoryCommand.ID: CommandAnswer] = [:]
   /// When a receipt was last asked for, by a screen or by the session.
   var asked: [FactoryCommand.ID: ContinuousClock.Instant] = [:]
   /// The mark of a request belongs to its exact content, so an answer stays true. Two requests can have the same digest,

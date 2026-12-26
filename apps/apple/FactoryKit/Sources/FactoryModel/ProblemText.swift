@@ -24,7 +24,7 @@ extension Refusal {
     case .notAllowed: "This login may not do that. Nothing was done."
     case .notOffered: "This can't be done from here yet. Nothing was done."
     case .confirmationOver: "The time to confirm is over. Nothing was approved. Start the approval again."
-    case .earlierUnsettled: "An earlier request about this is not settled yet. Nothing more was sent."
+    case .earlierUnsettled: "An earlier request like this from this device is not settled yet. Nothing more was sent. The terminal can still do it."
     case .notSaved: "This device couldn't note the request, so nothing was sent. Unlock it, then try again."
     case .notSent(let problem): "Nothing was sent. \(problem.text)"
     case .other(let code): "The factory refused it. Nothing was done. (\(code))"

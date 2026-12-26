@@ -45,9 +45,9 @@ public protocol FactorySource: Sendable {
   /// Notes the command on this device and sends it, once. What surely never left is refused with `notSent`.
   func send(_ command: FactoryCommand) async throws(AnswerLost) -> CommandAnswer
   /// What became of a command, or nil when the factory gives no receipt for it. This never sends it, and the command
-  /// stays noted: whoever has shown its end calls `forget`.
+  /// stays noted: when the owner has seen its end, `forget` is called.
   func outcome(of command: FactoryCommand) async throws(SourceProblem) -> CommandAnswer?
-  /// Commands that were sent, also before this start of the app, and of which no end is known. They hold no code and no
+  /// Commands that were sent, also before this start of the app, and whose end the owner has not seen. They hold no code and no
   /// reason. It throws when this device can't say.
   func unsettled() async throws(SourceProblem) -> [FactoryCommand]
   /// No longer keeps it as unsettled. False when this device can't do that now.

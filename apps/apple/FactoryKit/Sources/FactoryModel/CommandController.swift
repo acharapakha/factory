@@ -8,6 +8,7 @@ public final class CommandController {
   /// Why this device can't say whether a command from before is waiting. Nothing may be decided then.
   public private(set) var problem: SourceProblem?
   @ObservationIgnored private let source: any FactorySource
+  @ObservationIgnored private var dismissal: Task<Void, Never>?
   @ObservationIgnored private let subject: FactoryCommand.Subject?
 
   /// It takes up a command from before that is not settled: one about `subject`, or any without that.
@@ -31,8 +32,14 @@ public final class CommandController {
       await ask()
     }
   }
-  /// The owner has seen how it ended.
-  public func dismiss() { state.apply(.dismiss) }
+  /// The owner has seen how it ended. Only now its note goes.
+  public func dismiss() {
+    guard let command = state.command, state.apply(.dismiss) else { return }
+    dismissal = Task { [source, dismissal] in
+      await dismissal?.value
+      _ = await source.forget(command)
+    }
+  }
   /// The owner no longer waits for the answer and can decide anew. False when this device can't forget it now.
   @discardableResult
   public func giveUp() async -> Bool {
@@ -43,6 +50,7 @@ public final class CommandController {
   /// Takes up a command from before, and asks what became of one that is not settled. It never sends.
   public func ask() async {
     if state == .ready {
+      await dismissal?.value
       do throws(SourceProblem) {
         let command = try await source.unsettled().first { subject == nil || $0.action.subject == subject }
         problem = nil
@@ -54,8 +62,6 @@ public final class CommandController {
       do throws(SourceProblem) {
         let answer = try await source.outcome(of: command)
         state.apply(answer.map { .answered(command.id, $0) } ?? .unresolved(command.id, .notKnown))
-        // Its end is on the screen now, so its note can go.
-        if state.command == command, !state.isUnsettled { _ = await source.forget(command) }
       } catch {
         state.apply(.unresolved(command.id, .notAsked(error)))
       }

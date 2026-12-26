@@ -132,6 +132,12 @@ private struct Cases: Decodable {
   #expect(warnings("Files changed: 1", twice + "diff --git a/m b/m\n") == 1)
 }
 
+/// Why: the factory answers the same for a command that never came and for one that it may not show.
+@Test func aMissingReceiptPromisesNothing() {
+  #expect(CommandState.Unresolved.notKnown.text.contains("Nobody knows whether it was done"))
+  #expect(CommandState.Unresolved.notAsked(.offline).text.contains("Nobody knows yet whether it was done"))
+}
+
 @Test func aStepIsSaidInWordsAndAnUnknownOneAsItIs() {
   #expect(ApprovalCard.Step.words("merge") == "merging the pull request")
   #expect(ApprovalCard.Step.words("ci_green") == "all required checks have passed")
