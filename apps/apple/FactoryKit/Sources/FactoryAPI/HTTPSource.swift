@@ -21,6 +21,8 @@ public actor HTTPSource: FactorySource {
   var confirmations: [ApprovalID: Confirmation] = [:]
   /// Commands that were sent and are not answered yet.
   var underWay: Set<FactoryCommand.ID> = []
+  /// Told of a command that is refused because of a note that this login can't settle any more.
+  let onStuck: @Sendable (FactoryCommand) -> Void
   /// Commands that have ended, until the owner has seen it.
   var ended: [FactoryCommand.ID: CommandAnswer] = [:]
   /// When a receipt was last asked for, by a screen or by the session.
@@ -47,16 +49,19 @@ public actor HTTPSource: FactorySource {
   /// `transport` sends.
   init(
     _ transport: Transport, _ project: FactoryProject, login: String, commandsIn folder: URL,
-    askEvery every: Duration = .seconds(5)
+    askEvery every: Duration = .seconds(5), onStuck: @escaping @Sendable (FactoryCommand) -> Void = { _ in }
   ) {
     self.init(
       transport, project: project.id, operations: project.operations,
-      saved: SavedCommands(in: folder, factory: transport.address, project: project.id, login: login), askEvery: every)
+      saved: SavedCommands(in: folder, factory: transport.address, project: project.id, login: login), askEvery: every,
+      onStuck: onStuck)
   }
   private init(
     _ transport: Transport, project: String, operations: Set<String>, saved: SavedCommands?,
-    askEvery every: Duration = .seconds(5), answersWithin within: Duration = .seconds(10)
+    askEvery every: Duration = .seconds(5), answersWithin within: Duration = .seconds(10),
+    onStuck: @escaping @Sendable (FactoryCommand) -> Void = { _ in }
   ) {
+    self.onStuck = onStuck
     self.transport = transport
     self.project = project
     self.operations = operations

@@ -288,6 +288,63 @@ private let start = FactoryCommand.Action.start("LIB-7")
   #expect(server.questions.filter { $0.head.hasPrefix("POST") }.count == 1)
 }
 
+/// A renewed login that wants to send what the earlier one has sent, of two notes.
+@MainActor private func renewed(_ gate: Gate, _ device: Device, _ server: LocalServer) async -> FactorySession {
+  let session = await device.start()
+  await session.signIn(address: server.address.absoluteString, login: "made-up-1")
+  _ = try? await source(session)?.send(FactoryCommand(start))
+  _ = try? await source(session)?.send(FactoryCommand(.start("LIB-8")))
+  gate.set { $0.people = ["made-up-2": "alice"] }
+  let next = await device.start()
+  await next.signIn(address: server.address.absoluteString, login: "made-up-2")
+  _ = await next.giveUp()
+  try? await Task.sleep(for: .milliseconds(150))
+  return next
+}
+
+/// Why: a command that never arrived has no receipt, ever, and would forbid the same thing on this device for good.
+@MainActor @Test func aCheckedCommandCanBeSentAgain() async throws {
+  let gate = Gate()
+  let server = try await gate.serve()
+  let device = try Device()
+  defer { device.clear() }
+  let session = await renewed(gate, device, server)
+  func posts() -> Int { server.questions.filter { $0.head.hasPrefix("POST") }.count }
+  let open = try #require(source(session))
+  #expect(try await open.send(FactoryCommand(start)) == .refused(.earlierUnsettled))
+  await until { session.stuck?.action == start }
+  #expect(await session.answerStuck(sendAgain: true))
+  #expect(session.stuck == nil && posts() == 2)
+  #expect(try await open.noted().others.map(\.command.action) == [.start("LIB-8")])
+  _ = try? await open.send(FactoryCommand(start))
+  #expect(posts() == 3)
+}
+
+/// Why: who sends again while the first one's end can still be learned may do it twice for nothing.
+@MainActor @Test func nothingIsSentAgainWhileItsEndCanBeLearned() async throws {
+  let gate = Gate()
+  let server = try await gate.serve()
+  let device = try Device()
+  defer { device.clear() }
+  let session = await renewed(gate, device, server)
+  let open = try #require(source(session))
+  gate.set { $0.isBroken = true }
+  #expect(try await open.send(FactoryCommand(start)) == .refused(.earlierUnsettled))
+  try await Task.sleep(for: .milliseconds(30))
+  #expect(session.stuck == nil)
+  gate.set { $0.isBroken = false }
+  _ = try await open.send(FactoryCommand(start))
+  await until { session.stuck != nil }
+  // The receipt comes after all, between the offer and the answer: the note stays, and its end is shown.
+  gate.set { $0.disposition = "applied" }
+  #expect(await session.answerStuck(sendAgain: true))
+  #expect(device.notes.count == 2)
+  await until { session.ends.first?.command.action == start }
+  #expect(try await open.send(FactoryCommand(.start("LIB-8"))) == .refused(.earlierUnsettled))
+  try await Task.sleep(for: .milliseconds(30))
+  #expect(session.stuck == nil)
+}
+
 /// Why: the banner of one person's command must not stand over the sign-in of the next.
 @MainActor @Test func whatHasEndedLeavesWithTheLogin() async throws {
   let gate = Gate()

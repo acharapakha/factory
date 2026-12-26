@@ -38,12 +38,17 @@ struct SavedCommands: Sendable {
       return FactoryCommand(action, id: id)
     }
   }
+  struct Other: Sendable {
+    let command: FactoryCommand
+    let input: String
+    let at: Date
+  }
   /// The oldest first.
   struct Found: Sendable {
     /// Sent with the present login.
     var own: [FactoryCommand] = []
     /// Sent with another one, so perhaps by somebody else. `input` is the digest of all that was sent.
-    var others: [(command: FactoryCommand, input: String)] = []
+    var others: [Other] = []
     /// Files that say nothing to this app. They stay, for each may stand for a command that was carried out.
     var unreadable = 0
   }
@@ -78,7 +83,7 @@ struct SavedCommands: Sendable {
     }
     for note in notes.sorted(by: { $0.at < $1.at }) {
       guard let command = note.command else { continue }
-      if note.login == login { found.own.append(command) } else { found.others.append((command, note.input)) }
+      if note.login == login { found.own.append(command) } else { found.others.append(Other(command: command, input: note.input, at: note.at)) }
     }
     return found
   }

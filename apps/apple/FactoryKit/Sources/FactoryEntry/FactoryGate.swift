@@ -28,6 +28,11 @@ public struct FactoryGate<Screens: View>: View {
         .padding(FactorySpacing.sm)
         .background(theme.background)
         .factoryTheme(theme)
+      } else if let command = session.stuck {
+        StuckNote(session: session, command: command)
+          .padding(FactorySpacing.sm)
+          .background(theme.background)
+          .factoryTheme(theme)
       }
       if case .open(let source) = session.state {
         screens(source)
@@ -96,6 +101,31 @@ private struct Notice<Actions: View>: View {
       .padding(FactorySpacing.lg)
     }
     .defaultScrollAnchor(.center, for: .alignment)
+  }
+}
+
+/// The one way on when no receipt can come. It names only what the owner has just tried to send.
+private struct StuckNote: View {
+  let session: FactorySession
+  let command: FactoryCommand
+  @State private var failed = false
+
+  var body: some View {
+    FactoryEmptyState(
+      title: "The same request was sent before",
+      message:
+        "\(command.action.text): an earlier login on this device has sent it, and this login can't learn how it ended. Check on the board or in the terminal first whether it was done. A second one could act twice.",
+      tone: .attention
+    ) {
+      VStack(alignment: .leading, spacing: FactorySpacing.sm) {
+        Button("I have checked, let me send it again") {
+          Task { failed = await !session.answerStuck(sendAgain: true) }
+        }
+        Button("Not now") { Task { _ = await session.answerStuck(sendAgain: false) } }
+      }
+      .buttonStyle(.bordered).controlSize(.large)
+    }
+    .notRemoved($failed)
   }
 }
 

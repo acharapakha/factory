@@ -287,6 +287,22 @@ extension LocalServer {
   #expect(folder.files.isEmpty)
 }
 
+/// Why: a command that has just left can still arrive, and its receipt with it.
+@Test func aFreshNoteIsNotOfferedToBeDropped() async throws {
+  let desk = Desk()
+  let server = try await desk.serve()
+  desk.world.withLock { $0.losesCommands = true }
+  _ = try? await connect(server.address, desk.folder.url).send(FactoryCommand(.start("LIB-7")))
+  let transport = try #require(Transport(address: server.address, logins: TestLogin(token: "next")))
+  let offered = Mutex(false)
+  let next = HTTPSource(
+    transport, FactoryProject(id: "proj-1", name: "one", operations: everything), login: "next",
+    commandsIn: desk.folder.url
+  ) { _ in offered.withLock { $0 = true } }
+  #expect(try await next.send(FactoryCommand(.start("LIB-7"))) == .refused(.earlierUnsettled))
+  #expect(!offered.withLock { $0 })
+}
+
 /// Why: only this digest tells a receipt for one command from a receipt for another with the same ID. The values were
 /// taken from the contract's own `digest`, over what the bindings of the factory give it.
 @Test func aNoteHoldsTheDigestThatTheReceiptWillHave() async throws {

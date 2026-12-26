@@ -91,10 +91,14 @@ extension HTTPSource {
       let own = notes.own.filter { $0.action.subject == command.action.subject }
       // The same one was sent already. Only its receipt can tell more.
       if own.contains(where: { $0.id == command.id }) { throw AnswerLost() }
-      let sameOfOthers = notes.others.contains {
+      let same = notes.others.first {
         $0.command.action.subject == command.action.subject && $0.command.action.kind == command.action.kind
       }
-      if sameOfOthers || own.contains(where: { ended[$0.id] == nil }) { return .refused(.earlierUnsettled) }
+      if let same {
+        if await isStuck(same) { onStuck(same.command) }
+        return .refused(.earlierUnsettled)
+      }
+      if own.contains(where: { ended[$0.id] == nil }) { return .refused(.earlierUnsettled) }
       try saved.keep(command, input: ready.input)
     } catch let lost as AnswerLost {
       throw lost
@@ -159,6 +163,19 @@ extension HTTPSource {
     do { try saved?.keep(command, input: input) } catch { throw .loginUnavailable }
     if answer != .accepted { ended[command.id] = answer }
     return answer
+  }
+  /// Whether no receipt can come for this login: the factory was asked and has none, and the command left so long ago
+  /// that it isn't on its way any more. A factory that can't be asked says nothing about it.
+  private func isStuck(_ note: SavedCommands.Other) async -> Bool {
+    guard note.at.addingTimeInterval((every * 12) / .seconds(1)) < .now else { return false }
+    do throws(SourceProblem) { return try await claim(note.command, input: note.input) == nil } catch { return false }
+  }
+  /// Drops the note of one command that is still stuck, and sends nothing. False when this device can't do that now.
+  func release(_ command: FactoryCommand) async -> Bool {
+    guard let note = try? noted().others.first(where: { $0.command.id == command.id }), await isStuck(note) else {
+      return true
+    }
+    return forget(command)
   }
   func noted() throws(SourceProblem) -> SavedCommands.Found {
     do { return try saved?.all() ?? .init() } catch { throw .loginUnavailable }

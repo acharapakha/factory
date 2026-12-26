@@ -37,6 +37,8 @@ public final class FactorySession {
   public private(set) var state = State.opening
   /// Shown one by one, from the first. Each stays noted until the owner has seen it.
   public private(set) var ends: [End] = []
+  /// The owner wants to send what an earlier login has sent, too, and nobody can say how that ended.
+  public private(set) var stuck: FactoryCommand?
   /// False when this device can't keep the login, so that it is asked for again at the next start.
   public private(set) var keepsLogin = true
   public var address: String { settings.string(forKey: Self.addressKey) ?? "" }
@@ -141,6 +143,15 @@ public final class FactorySession {
     _ = await source?.forget(ends.remove(at: index).command)
   }
 
+  /// The owner has checked what `stuck` did, or leaves it at that. Only with `sendAgain` its note goes, so that the
+  /// same thing can be sent anew; this sends nothing. False when this device can't forget it now.
+  public func answerStuck(sendAgain: Bool) async -> Bool {
+    guard let command = stuck, let source else { return true }
+    if sendAgain, await !source.release(command) { return false }
+    if stuck == command { stuck = nil }
+    return true
+  }
+
   /// Removes the login and then its notes from this device. The login itself is ended in the terminal. False when not
   /// everything could be removed; the session goes on then, and it can be tried again.
   public func signOut() -> Bool {
@@ -162,7 +173,7 @@ public final class FactorySession {
   private func leave(_ next: State) {
     turn += 1
     connection?.login.end()
-    (connection, source, ends) = (nil, nil, [])
+    (connection, source, ends, stuck) = (nil, nil, [], nil)
     state = next
   }
 
@@ -193,7 +204,11 @@ public final class FactorySession {
     guard let project = found.first(where: { $0.id == last }) ?? (found.count == 1 ? found[0] : nil) else {
       return state = found.isEmpty ? .waiting(.gone) : .choosing(found)
     }
-    source = HTTPSource(new.transport, project, login: new.login.text, commandsIn: folder, askEvery: every)
+    source = HTTPSource(
+      new.transport, project, login: new.login.text, commandsIn: folder, askEvery: every
+    ) { [weak self, login = new.login] command in
+      Task { @MainActor in if let self, self.connection?.login === login { self.stuck = command } }
+    }
     await settle()
   }
   /// The screens come only when each command from before has an end, is known to be under way, or was given up.
@@ -204,14 +219,14 @@ public final class FactorySession {
     do throws(SourceProblem) {
       let notes = try await source.noted()
       var others = 0
-      for (command, input) in notes.others {
-        let answer = try await source.claim(command, input: input)
+      for note in notes.others {
+        let answer = try await source.claim(note.command, input: note.input)
         guard turn == mine else { return }
         guard let answer else {
           others += 1
           continue
         }
-        if answer != .accepted { ends.append(End(command: command, answer: answer)) }
+        if answer != .accepted { ends.append(End(command: note.command, answer: answer)) }
       }
       for command in notes.own where !ends.contains(where: { $0.command.id == command.id }) {
         var why = CommandState.Unresolved.notKnown
