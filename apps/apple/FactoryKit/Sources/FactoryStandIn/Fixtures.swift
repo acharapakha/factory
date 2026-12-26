@@ -158,11 +158,13 @@ struct Fixtures {
                 code: "weak_test", text: "No test tries a code that was used before.",
                 paths: ["src/account/second-factor.test.ts"])
             ],
-            lookedAt: ["The check of the code", "Where the page asks for it"]))
+            lookedAt: ["The check of the code", "Where the page asks for it"],
+            change: Diffs.digest(Diffs.secondFactor)))
       case "item-42":
         .answered(
           subject,
-          .init(verdict: .known(.approve), summary: "Small and tested.", reasons: [], lookedAt: ["All three files"]))
+          .init(verdict: .known(.approve), summary: "Small and tested.", reasons: [], lookedAt: ["All three files"],
+            change: Diffs.digest(Diffs.openingHours)))
       case "item-39": .underWay(subject)
       case "item-37": .unanswered(subject)
       default: .none

@@ -5,7 +5,7 @@ Native apps in Swift 6 and SwiftUI, for macOS 26 and iOS 26 and later. They use 
 - `Mac/`, `Phone/`: the screens of each app. Xcode finds new files there by itself, so the project file rarely changes.
 - `FactoryKit/Sources/FactoryModel`: what the screens show, the states of a screen and of a command, the controllers, and `FactorySource`, the only way to the factory.
 - `FactoryKit/Sources/FactoryStandIn`: a made-up factory with a scenario for each state that is hard to reach.
-- `FactoryKit/Sources/FactoryAPI`: the real factory over HTTP.
+- `FactoryKit/Sources/FactoryAPI`: the real factory over HTTP. It only reads so far, and says so with `takesCommands`. The login is behind `LoginStore`.
 - `generated/`: words and types that `node scripts/apple-generate.ts` takes from the terminal, the board and the HTTP contract. `scripts/apple-generate.test.ts` fails when they are out of date.
 
 Both apps link the one product `FactoryKit`. A new target is added to its list in `Package.swift`.
@@ -37,4 +37,4 @@ swift test --package-path FactoryKit
 xcodebuild test -project Factory.xcodeproj -scheme FactoryPhone -destination 'platform=iOS Simulator,name=iPhone 17'
 ```
 
-No test takes the mouse or the keyboard, reads a login or leaves this machine.
+No test takes the mouse or the keyboard, reads a login or leaves this machine. With `FACTORY_TEST_API=<address>` the HTTP source is also read against a development API that runs there.

@@ -9,6 +9,9 @@ public final class CommandController {
 
   public init(_ source: any FactorySource) { self.source = source }
 
+  /// Whether a screen offers commands at all.
+  public var isAvailable: Bool { source.takesCommands }
+
   /// Does nothing while another command is on its way.
   public func send(_ action: FactoryCommand.Action) async {
     let command = FactoryCommand(action)

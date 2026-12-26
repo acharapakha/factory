@@ -8,6 +8,8 @@ public enum SourceProblem: Error, Hashable, Sendable {
   case noAnswer
   /// What was asked for is not there, or not for this login.
   case gone
+  /// The login on this device can't be read now, for example while the device is locked.
+  case loginUnavailable
   /// This app is too old for the factory, or the factory for this app.
   case versionsDiffer
 }
@@ -35,6 +37,8 @@ public protocol FactorySource: Sendable {
   /// Gives a sign whenever it is worth asking again, until the reader stops. Each call gives a stream of its own.
   func changes() -> AsyncStream<Void>
 
+  /// Whether commands can be sent through this source. Without that a screen shows what waits and says where to decide.
+  var takesCommands: Bool { get }
   /// How the factory wants this request confirmed. It can start a question there that ends after some minutes.
   func question(for approval: ApprovalID, digest: Digest) async throws(SourceProblem) -> ApprovalQuestion
   /// The same command, with the same ID, can be sent again and is done at most once. What surely never left is refused

@@ -105,7 +105,7 @@ public struct ApprovalCard: Identifiable, Hashable, Sendable {
     self.isDecidable = isDecidable
     self.critical = critical
     let said = if case .critical = critical { true } else { false }
-    let texts = would.split(separator: "\n", omittingEmptySubsequences: false).map { ChangeText.written(String($0)) }
+    let texts = would.split(separator: "\n", omittingEmptySubsequences: false).map { written(String($0)) }
     lines = zip(texts, CardLines.warnings(in: texts, saidCritical: said)).map { Line(text: $0, isWarning: $1) }
     self.isUntrusted = isUntrusted
     self.steps = steps

@@ -106,6 +106,8 @@ public actor StandInSource: FactorySource {
 
   // MARK: Commands
 
+  public nonisolated var takesCommands: Bool { true }
+
   public func question(for approval: ApprovalID, digest: Digest) async throws(SourceProblem) -> ApprovalQuestion {
     try await answer()
     guard cards[approval]?.digest == digest else { throw .gone }

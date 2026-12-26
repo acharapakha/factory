@@ -24,6 +24,8 @@ public final class ApprovalController {
     case stale
     /// The factory takes no decision on it now.
     case notDecidable
+    /// This app can't send a decision yet. The terminal can.
+    case notFromHere
   }
 
   public let id: ApprovalID
@@ -61,6 +63,7 @@ public final class ApprovalController {
     if shown.digest != digest { return .changed }
     if !shown.isPending { return .closedElsewhere }
     if !card.state.isFresh { return .notNow(.stale) }
+    if !source.takesCommands { return .notNow(.notFromHere) }
     return shown.isDecidable ? .open : .notNow(.notDecidable)
   }
   public var canReject: Bool { standing == .open && command.state == .ready }

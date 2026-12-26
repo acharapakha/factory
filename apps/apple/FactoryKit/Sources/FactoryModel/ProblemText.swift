@@ -8,6 +8,7 @@ extension SourceProblem {
     case .signedOut: "This device is not signed in, or its login is no longer valid."
     case .noAnswer: "The factory gave no usable answer. This app keeps trying."
     case .gone: "This is no longer there, or not for this login."
+    case .loginUnavailable: "The login on this device can't be read now. Unlock the device."
     case .versionsDiffer: "This app and the factory have no common version. Update the older one."
     }
   }
