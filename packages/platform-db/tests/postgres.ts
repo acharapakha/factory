@@ -17,11 +17,11 @@ import {
   type ActorRef,
   type Citation,
   type ItemLink,
+  OWNER_CHANNELS,
   type SettingsSnapshotResult,
   type TransitionRecordRequest,
   validateItemId,
   validateProjectId,
-  validateTransitionRecordRequest,
 } from "@acharapakha/factory-contracts";
 import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
 import {
@@ -82,6 +82,7 @@ import {
 import { type Expansion, migrationPlan } from "../src/migrate.ts";
 import { openDirectory, openSetupRepositories } from "../src/provision.ts";
 import { authorities, declareForLiveProofOnly, recordAudit } from "../src/statements.ts";
+import { rebuildFromLedger } from "./rebuild-items.ts";
 
 const [first, second] = aProjectPair();
 const p1 = first.turn.projectId;
@@ -178,14 +179,24 @@ test("fresh install and reboot through the app and service logins", async (t) =>
   const gate = readiness("factory_app");
   t.after(() => gate.close());
   assert.equal(await gate.selfCheck(appConfig), false);
-  const run = () => spawnSync(process.execPath, ["apps/migrate/src/main.ts"], { encoding: "utf8" });
-  assert.equal(run().status, 0);
-  assert.equal(await gate.selfCheck(appConfig), true);
+  const run = (...args: string[]) =>
+    spawnSync(process.execPath, ["apps/migrate/src/main.ts", ...args], { encoding: "utf8" });
   const client = await login("factory_migrator");
   t.after(() => client.end());
+  const verification = run("verify");
+  assert.equal(verification.status, 1);
+  assert.equal(verification.stderr, "Database verification stopped.\n");
+  assert.deepEqual((await client.query("select to_regclass('public.schema_migrations') as history")).rows, [
+    { history: null },
+  ]);
+  assert.equal(run().status, 0);
+  assert.equal(await gate.selfCheck(appConfig), true);
   const history = async () => (await client.query("select xmin::text,* from public.schema_migrations")).rows;
   const before = await history();
   assert.equal(before.length, migrationPlan().checksums.length);
+  assert.equal(run("verify").status, 0);
+  assert.equal(await plan.verify(config), "stopped");
+  assert.deepEqual(await history(), before);
   assert.equal(run().status, 0);
   assert.deepEqual(await history(), before);
   // The owner goes back to an earlier version after an update, and has to read what to do.
@@ -204,8 +215,10 @@ test("fresh install and reboot through the app and service logins", async (t) =>
     ],
   );
   assert.deepEqual(await history(), newer);
+  assert.equal(run("verify").status, 1);
   await client.query("delete from public.schema_migrations where sequence=$1", [newer.length]);
   await client.query("update public.schema_migrations set checksum=sha256('wrong'::bytea)");
+  assert.equal(run("verify").status, 1);
   assert.equal(run().status, 1);
   assert.equal(await gate.selfCheck(appConfig), false);
   for (const row of before)
@@ -215,6 +228,16 @@ test("fresh install and reboot through the app and service logins", async (t) =>
     ]);
   assert.deepEqual(await Promise.all([plan.run(config), plan.run(config)]), ["ready", "ready"]);
   assert.equal(await migrationPlan([]).run(config), "RECOVERY_PLAN_REQUIRED");
+  assert.equal(
+    await plan.verify({
+      ...config,
+      password(role) {
+        assert.equal(role, "factory_migrator");
+        return config.password(role);
+      },
+    }),
+    "ready",
+  );
 });
 
 async function login(user: string) {
@@ -222,6 +245,18 @@ async function login(user: string) {
   await client.connect();
   return client;
 }
+
+// A new owner channel needs a database change before its commands can be recorded.
+test("command channels admit exactly the verified owner channels", async (t) => {
+  const owner = await login("factory_migrator");
+  t.after(() => owner.end());
+  const { rows } = await owner.query(
+    `select pg_get_expr(conbin, conrelid) as guard from pg_constraint
+     where conrelid='public.command_channels'::regclass and contype='c'`,
+  );
+  const channels = OWNER_CHANNELS.map((channel) => `'${channel}'::text`).join(", ");
+  assert.deepEqual(rows, [{ guard: `((channel)::text = ANY (ARRAY[${channels}]))` }]);
+});
 
 // The owner is subject to FORCE too. Only a scoped transaction can seed a tenant.
 test("raw service SQL enforces visibility, write checks and complete references", async (t) => {
@@ -1616,11 +1651,13 @@ test("service admission closes on reconnect and catalog or role drift", async (t
       assert.equal(gate.open, false);
       assert.equal(await check, false, change);
       assert.equal(await plan.run(config), "stopped", change);
+      assert.equal(await plan.verify(config), "stopped", change);
     } finally {
       await admin.query(restore);
     }
   }
   assert.equal(await gate.selfCheck(appConfig), true);
+  assert.equal(await plan.verify(config), "ready");
   await gate.close();
   assert.equal(gate.open, false);
 });
@@ -1661,6 +1698,9 @@ test("resumes a scoped copy and retains the expansion without clearance", async 
     if (project === p2) await owner.query("delete from public.protected_rows where id=3");
     await owner.query("commit");
   }
+  // The pending copy can now succeed. Verification must still leave it pending.
+  assert.equal(await copy.verify(config), "stopped");
+  assert.equal(await gate.selfCheck(appConfig), false);
   assert.equal(await copy.run(config), "ready");
   assert.equal(await gate.selfCheck(appConfig), true);
   await owner.query("begin");
@@ -2245,81 +2285,6 @@ test("citation guards bind authority, evidence and replay independently", async 
   }
 });
 
-// Rebuild using the same paged reader available to a service. Never consult a projection during replay.
-async function rebuild(ctx: ProjectContext) {
-  type Item = NonNullable<Awaited<ReturnType<typeof readItem>>>;
-  type Output = Awaited<ReturnType<typeof readStageOutputs>>[number];
-  const items = new Map<string, Item>();
-  const stages = new Map<string, Output[]>();
-  const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
-  let after = 0;
-  for (;;) {
-    const rows = await readLedger(ctx, after, 2);
-    if (!rows.length) break;
-    for (const { body, eventId, position } of rows) {
-      after = position;
-      if (body.variant !== "fact" || body.factType !== "item.transition") continue;
-      const request = body.data?.value;
-      assert.ok(validateTransitionRecordRequest(request));
-      const delta = JSON.parse(body.statement) as Parameters<typeof recordItemTransition>[2];
-      const previous = items.get(request.itemId);
-      const links = [...(previous?.links ?? []), ...(delta.links ?? [])];
-      const parent = links.find((l) => l.kind === "spawned");
-      const depth = parent ? Number(items.get(parent.sourceItemId)?.depth) + 1 : 0;
-      const revision = (previous?.revision ?? 0) + 1;
-      if (request.stageEvidence) {
-        const { traversalId, outputs } = request.stageEvidence;
-        const recorded = stages.get(request.itemId) ?? [];
-        for (const output of outputs)
-          recorded.push({ ...output, traversalId, headRevision: delta.headRevision ?? null });
-        stages.set(request.itemId, recorded);
-      }
-      const route = previous?.route ?? [];
-      const enter = delta.enter ?? request.enteredStage;
-      if (enter) {
-        const traversalSeq = (route.at(-1)?.traversalSeq ?? 0) + 1;
-        const cut = route.findIndex((r) => r.stageId === enter.stageId);
-        if (cut !== -1) route.length = cut;
-        route.push({ ...enter, traversalSeq });
-      }
-      const edges = previous?.edges ?? [];
-      if (delta.edge) {
-        const edge = edges.find((e) => e.edgeId === delta.edge?.edgeId);
-        if (edge) {
-          edge.count++;
-          edge.revision = revision;
-          edge.cap = delta.edge.cap ?? null;
-        } else edges.push({ edgeId: delta.edge.edgeId, cap: delta.edge.cap ?? null, count: 1, revision });
-      }
-      items.set(request.itemId, {
-        status: request.toState,
-        workType: delta.workType ?? previous?.workType ?? null,
-        cohort: delta.cohort ?? previous?.cohort ?? { variant: "stable" },
-        manifestId: delta.manifestId ?? previous?.manifestId ?? null,
-        route,
-        depth,
-        revision,
-        factRef: eventId,
-        edges,
-        links,
-        endReason: request.reasonRef ?? previous?.endReason ?? null,
-        ciWaitUntil: request.ciWaitUntil ?? null,
-      });
-    }
-  }
-  const rebuilt = new Map<string, { item: Item; outputs: Output[] }>();
-  for (const [id, item] of items) {
-    item.links.sort((a, b) => compare(a.sourceItemId, b.sourceItemId) || compare(a.kind, b.kind));
-    item.edges.sort((a, b) => compare(a.edgeId, b.edgeId));
-    const latest = new Map<string, Output>();
-    for (const step of item.route)
-      for (const output of stages.get(id) ?? [])
-        if (output.traversalId === step.traversalId) latest.set(output.outputId, output);
-    rebuilt.set(id, { item, outputs: [...latest.values()].sort((a, b) => compare(a.outputId, b.outputId)) });
-  }
-  return rebuilt;
-}
-
 // Rework must invalidate old evidence, and a rejected write must leave the ledger and every projection unchanged.
 test("item facts rebuild the route, lineage and edge counts within each project", async (t) => {
   const { db } = await repositories(t);
@@ -2433,7 +2398,7 @@ test("item facts rebuild the route, lineage and edge counts within each project"
     assert.deepEqual(await readStageOutputs(ctx, itemId), [
       { outputId: "code", outputRef, traversalId: "build1", headRevision: "head" },
     ]);
-    assert.deepEqual((await rebuild(ctx)).get(itemId)?.outputs, await readStageOutputs(ctx, itemId));
+    assert.deepEqual((await rebuildFromLedger(ctx)).get(itemId)?.outputs, await readStageOutputs(ctx, itemId));
     const rework = { ...start, fromState: "running", toState: "running", effectSeq: 5 } as const;
     const next = { expectedRevision: 4, edge: change.edge, enter: { ...firstPass, traversalId: "build2" } };
     const before = await listPositions(ctx);
@@ -2442,7 +2407,7 @@ test("item facts rebuild the route, lineage and edge counts within each project"
     assert.equal((await readItem(ctx, itemId))?.revision, 4);
     await recordItemTransition(ctx, rework, next, fact("rework"));
     assert.deepEqual(await readStageOutputs(ctx, itemId), []);
-    assert.deepEqual((await rebuild(ctx)).get(itemId)?.outputs, []);
+    assert.deepEqual((await rebuildFromLedger(ctx)).get(itemId)?.outputs, []);
     await assert.rejects(
       recordItemTransition(ctx, { ...pass, effectSeq: 6 }, { expectedRevision: 5 }, fact("late")),
       /STALE_TRAVERSAL/,
@@ -2529,7 +2494,7 @@ test("item facts rebuild the route, lineage and edge counts within each project"
       ["failed", null, "ci_failed", 11],
     );
     await assert.rejects(move(12, {}), /STALE_ITEM/);
-    const rebuilt = await rebuild(ctx);
+    const rebuilt = await rebuildFromLedger(ctx);
     assert.equal(rebuilt.size, 3);
     for (const [id, { item, outputs }] of rebuilt) {
       assert.deepEqual(await readStageOutputs(ctx, id), outputs);

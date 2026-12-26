@@ -17,7 +17,6 @@ interface BoardCase {
   readonly queueFailure: NonNullable<QueueInput["failure"]> | null;
   readonly complete: boolean;
   readonly backlog?: WireList["backlog"];
-  readonly boardItems: readonly { readonly key: string; readonly status: string }[];
   readonly tickets: WireList["tickets"];
   readonly expected: {
     readonly current: boolean;
@@ -53,7 +52,7 @@ const parsed = JSON.parse(readFileSync(FIXTURE_PATH, "utf8")) as { readonly case
 // Why: the native Apple board and the web board must run their real production evaluators on identical
 // wire-shaped inputs and agree on displayed readiness, active work, blockers, circles, stale/failed states, and URLs.
 test("web production queue display agrees with shared board-cases.json", () => {
-  assert.ok(parsed.cases.length >= 11);
+  assert.ok(parsed.cases.length >= 12);
 
   for (const c of parsed.cases) {
     const queue: QueueInput = {
@@ -69,7 +68,6 @@ test("web production queue display agrees with shared board-cases.json", () => {
       },
     };
     const view = evaluateQueue(queue, {
-      boardItems: c.boardItems.map(({ key, status }) => ({ status: { status }, ticket: { key } })),
       boardFresh: c.boardFresh,
       failed: c.queueFailed ?? false,
       now: Date.parse(c.now),

@@ -166,11 +166,7 @@ public struct BoardProjection: Equatable, Sendable {
     let isCurrent = boardState.isFresh(at: now) && queueState.isFresh(at: now) && queue?.failure == nil && answer != nil && !isAnswerOld
     let notices = buildNotices(boardState: boardState, queueState: queueState, effectiveSource: effectiveSource,
                                tracker: tracker, isAnswerOld: isAnswerOld, now: now)
-    let endedIDs = Set((board?.ended ?? []).map(\.id))
-    let activeItems = (board?.items ?? []).filter { !endedIDs.contains($0.id) }
-    var activeByKey: [TicketKey: WorkItem] = Dictionary(minimumCapacity: activeItems.count)
-    for item in activeItems where activeByKey[item.ticket] == nil { activeByKey[item.ticket] = item }
-    let (activeKeys, tickets) = (Set(activeByKey.keys), answer?.tickets ?? [])
+    let tickets = answer?.tickets ?? []
     var indexByKey: [TicketKey: Int] = Dictionary(minimumCapacity: tickets.count)
     for (idx, ticket) in tickets.enumerated() where indexByKey[ticket.key] == nil { indexByKey[ticket.key] = idx }
 
@@ -188,7 +184,7 @@ public struct BoardProjection: Equatable, Sendable {
     let ticketDeps = tickets.enumerated().map { i, ticket in
       let blockers = ticket.dependsOn.compactMap {
         $0.state == .known(.closed)
-          ? nil : makeBlocker($0, tickets: tickets, indexByKey: indexByKey, activeKeys: activeKeys, isCurrent: isCurrent)
+          ? nil : makeBlocker($0, tickets: tickets, indexByKey: indexByKey, isCurrent: isCurrent)
       }
       return (
         blockers: blockers, circle: circleByIndex[i], done: ticket.dependsOn.count - blockers.count,
@@ -197,18 +193,16 @@ public struct BoardProjection: Equatable, Sendable {
     }
     let waitingKeys = Set(
       tickets.enumerated()
-        .filter { !$1.isStarted && !activeKeys.contains($1.key) && !ticketDeps[$0].isConsistentReady }
+        .filter { !$1.isStarted && !ticketDeps[$0].isConsistentReady }
         .map(\.element.key)
     )
 
     var columns = emptyColumns
-    var trackerStarted: [(Int, TicketQueue.Ticket)] = []
-    var inProgressCount = 0
+    var started: [(Int, TicketQueue.Ticket)] = []
 
     for (i, ticket) in tickets.enumerated() {
-      if ticket.isStarted || activeKeys.contains(ticket.key) {
-        inProgressCount += 1
-        if ticket.isStarted && !activeKeys.contains(ticket.key) { trackerStarted.append((i, ticket)) }
+      if ticket.isStarted {
+        started.append((i, ticket))
         continue
       }
       let deps = ticketDeps[i]
@@ -227,10 +221,19 @@ public struct BoardProjection: Equatable, Sendable {
 
     var needsYouWork: [(rank: Int, seq: Int, card: BoardCard)] = []
     var (inProgressWork, shownItemIDs, seq) = ([BoardCard](), Set<ItemID>(), 0)
-    for item in activeItems where activeByKey[item.ticket]?.id == item.id {
+    // A started ticket uses the item's card for approvals, navigation and dependency lines.
+    // Only the queue decides which tickets have started.
+    let endedIDs = Set((board?.ended ?? []).map(\.id))
+    var workCardKeys = Set<TicketKey>()
+    for item in board?.items ?? [] where !endedIDs.contains(item.id) && workCardKeys.insert(item.ticket).inserted {
       shownItemIDs.insert(item.id)
       let status = item.status(in: boardState)
-      let idx = indexByKey[item.ticket]
+      // A renamed item's old key may now belong to a different, unstarted ticket.
+      // Keep that ticket's key for the graph and give the work card a distinct identity.
+      let index = indexByKey[item.ticket]
+      let reused = index.map { !tickets[$0].isStarted } ?? false
+      let cardID = reused ? TicketKey("\(item.ticket) (\(item.id))") : item.ticket
+      let idx = reused ? nil : index
       let (qt, deps) = (idx.map { tickets[$0] }, idx.map { ticketDeps[$0] })
       let hasApprovals = !item.approvals.isEmpty
       let needsPerson = hasApprovals || [.stuck, .needsYou, .unknown].contains(status.attention)
@@ -238,13 +241,13 @@ public struct BoardProjection: Equatable, Sendable {
         : ((hasApprovals || status.attention == .needsYou) ? .attention
           : (status.attention == .working ? .active : (status.attention == .waiting ? .info : .neutral)))
       let card = BoardCard(
-        id: item.ticket, title: item.title ?? qt?.title ?? "Untitled", priority: qt?.priority,
+        id: cardID, title: item.title ?? qt?.title ?? "Untitled", priority: qt?.priority,
         createdAt: qt?.createdAt ?? item.startedAt, url: validatedURL(qt?.url, source: effectiveSource),
         column: needsPerson ? .needsYou : .inProgress,
         kind: .work(itemID: item.id, attention: status.attention, next: status.next),
         stateWord: hasApprovals ? "Approval needed" : status.attention.word, tone: tone, summary: status.now,
         blockers: deps?.blockers ?? [], circle: deps?.circle ?? [], doneDependencies: deps?.done ?? 0,
-        holdsUp: holdsUpByKey[item.ticket] ?? []
+        holdsUp: holdsUpByKey[cardID] ?? []
       )
       if needsPerson {
         let rank = status.attention == .stuck ? 0 : (hasApprovals ? 1 : (status.attention == .needsYou ? 2 : 3))
@@ -260,12 +263,13 @@ public struct BoardProjection: Equatable, Sendable {
       seq += 1
     }
     columns[BoardColumn.needsYou.rawValue] = needsYouWork.sorted { ($0.rank, $0.seq) < ($1.rank, $1.seq) }.map(\.card)
-    columns[BoardColumn.inProgress.rawValue] = inProgressWork + trackerStarted.map { i, t in
+    columns[BoardColumn.inProgress.rawValue] = inProgressWork + started.compactMap { i, t in
+      guard !workCardKeys.contains(t.key) else { return nil }
       let deps = ticketDeps[i]
       return BoardCard(
         id: t.key, title: t.title, priority: t.priority, createdAt: t.createdAt,
         url: validatedURL(t.url, source: effectiveSource), column: .inProgress, kind: .trackerInProgress,
-        stateWord: "In progress", tone: .active, summary: "In progress in \(tracker).",
+        stateWord: "In progress", tone: .active, summary: "In progress in \(tracker) or this factory.",
         blockers: deps.blockers, circle: deps.circle, doneDependencies: deps.done, holdsUp: holdsUpByKey[t.key] ?? []
       )
     }
@@ -289,20 +293,19 @@ public struct BoardProjection: Equatable, Sendable {
     return BoardProjection(
       projectName: board?.project, trackerName: tracker, phase: phase, isCurrent: isCurrent,
       isComplete: answer?.isComplete ?? false, backlogCount: backlogCount, isBacklogComplete: isBacklogComplete,
-      notices: notices, columns: columns, cardsByID: cardsByID, edges: edges, inProgressCount: inProgressCount
+      notices: notices, columns: columns, cardsByID: cardsByID, edges: edges, inProgressCount: started.count
     )
   }
 
   private static func makeBlocker(
     _ dep: TicketQueue.Ticket.Dependency, tickets: [TicketQueue.Ticket],
-    indexByKey: [TicketKey: Int], activeKeys: Set<TicketKey>, isCurrent: Bool
+    indexByKey: [TicketKey: Int], isCurrent: Bool
   ) -> BoardBlocker {
     let target = indexByKey[dep.key].map { tickets[$0] }
-    let working = activeKeys.contains(dep.key) || target?.isStarted == true
     let (state, says): (BoardBlockerState, String) =
       if dep.state == .known(.cancelled) { (.look, "Cancelled, so it was never done. Somebody should look.") }
       else if dep.state != .known(.open) { (.look, "Its state is unknown. Somebody should look.") }
-      else if working { (.working, "In progress") }
+      else if target?.isStarted == true { (.working, "In progress") }
       else if let target {
         if target.isReady != target.dependsOn.allSatisfy({ $0.state == .known(.closed) }) {
           (.look, "Its state is unknown. Somebody should look.")

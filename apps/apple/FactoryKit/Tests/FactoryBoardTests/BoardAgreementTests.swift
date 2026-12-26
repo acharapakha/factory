@@ -55,7 +55,7 @@ struct BoardAgreementTests {
   @Test func productionProjectionAgreesWithSharedCases() throws {
     let url = try #require(Bundle.module.url(forResource: "board-cases", withExtension: "json", subdirectory: "Fixtures"))
     let file = try JSONDecoder().decode(SharedCasesFile.self, from: Data(contentsOf: url))
-    #expect(file.cases.count >= 11)
+    #expect(file.cases.count >= 12)
     let iso = ISO8601DateFormatter()
 
     for shared in file.cases {
@@ -86,6 +86,15 @@ struct BoardAgreementTests {
       #expect(projection.isComplete == shared.expected.complete, "\(shared.name): complete")
       #expect(projection.backlogText == (shared.expected.backlogText ?? "none"), "\(shared.name): backlogText")
       #expect(projection.inProgressCount == shared.expected.inProgress, "\(shared.name): inProgress")
+      for record in records where record.facts.state == .known(.running) {
+        let work = try #require(projection.cardsByID.values.first {
+          if case .work(let id, _, _) = $0.kind { return id == record.id }
+          return false
+        })
+        if tickets.contains(where: { $0.key == record.ticket && !$0.isStarted }) {
+          #expect(work.id != record.ticket && work.url == nil && work.holdsUp.isEmpty)
+        }
+      }
       #expect(projection.isCurrent ? projection.wasReadyCount == 0 : projection.readyCount == 0)
       if !projection.isCurrent || !projection.isComplete { #expect(!projection.notices.isEmpty, "\(shared.name): notice") }
 
@@ -159,10 +168,13 @@ struct BoardAgreementTests {
                          facts: ItemFacts(state: .known(.running), lastChange: now, stage: "implement", tasks: [.init(state: "running", phase: .known(.inTurn))]))
     let q = Self.queue(tickets: [
       .init(key: "TK-1", title: "Open prerequisite", url: nil, isStarted: false, priority: .known(.urgent), createdAt: now, isReady: true, dependsOn: []),
-      .init(key: "TK-2", title: "Active dependent", url: nil, isStarted: false, priority: .known(.high), createdAt: now, isReady: false, dependsOn: [.init(key: "TK-1", state: .known(.open))]),
+      .init(key: "TK-2", title: "Active dependent", url: nil, isStarted: true, priority: .known(.high), createdAt: now, isReady: false, dependsOn: [.init(key: "TK-1", state: .known(.open))]),
       .init(key: "TK-3", title: "Started dependent", url: nil, isStarted: true, priority: .known(.medium), createdAt: now, isReady: false, dependsOn: [.init(key: "TK-1", state: .known(.open))]),
     ])
     let projection = BoardProjection.make(board: .fresh(Self.board(records: [rec]), readAt: now), queue: .fresh(q, readAt: now), now: now)
+    #expect(projection.inProgressCount == 2 && projection.cardsByID["TK-3"]?.kind == .trackerInProgress)
+    if case .work(let id, _, _) = projection.cardsByID["TK-2"]?.kind { #expect(id == rec.id) }
+    else { Issue.record("Expected the started ticket to use its work card") }
     #expect(projection.cardsByID["TK-2"]?.blockers.map(\.key) == ["TK-1"] && projection.cardsByID["TK-3"]?.blockers.map(\.key) == ["TK-1"])
     #expect(Set(projection.edges) == [BoardEdge(from: "TK-1", to: "TK-2", isTrouble: false), BoardEdge(from: "TK-1", to: "TK-3", isTrouble: false)])
     let scene = BoardLayout.buildScene(for: projection, geometry: .forWidth(1280))

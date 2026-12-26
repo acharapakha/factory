@@ -22,6 +22,7 @@ import { removeMirrors } from "./mirrors.ts";
 import { type Prepared, prepare } from "./prepare.ts";
 import { hash, privateParent, requireHost } from "./private.ts";
 import { checks } from "./probe.ts";
+import { recoverUsage } from "./used.ts";
 
 /** One host slot. A teardown can interrupt a running turn even while the worker is awaiting it. */
 export async function createSessionHost(options: SessionHostOptions) {
@@ -31,7 +32,6 @@ export async function createSessionHost(options: SessionHostOptions) {
   let executing: AbortController | undefined;
   /** Settles once the running turn has its last record, before it is cleared away. */
   let recorded: Promise<void> | undefined;
-  const sessions = new Map<string, Resume>();
   let tail = Promise.resolve();
   function serial<T>(work: () => Promise<T>) {
     const next = tail.then(work);
@@ -44,6 +44,7 @@ export async function createSessionHost(options: SessionHostOptions) {
   const tools = [...host.factoryTools.map((name) => `mcp__factory__${name}`), ...WORKSPACE_TOOLS];
   const checkFolder = join(tmpdir(), `factory-check-${hash(root).slice(7)}`);
   try {
+    requireHost(/^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$/.test(host.hostId), "invalid_host_id");
     await privateParent(root);
     await rm(join(root, "turns"), { force: true, recursive: true });
     await recover(host);
@@ -53,6 +54,7 @@ export async function createSessionHost(options: SessionHostOptions) {
   } catch {
     throw failure("host_recovery_failed");
   }
+  const retryUsage = await recoverUsage(host);
   function createRuntime() {
     try {
       return host.createRuntime({
@@ -70,7 +72,8 @@ export async function createSessionHost(options: SessionHostOptions) {
   }
   const runtime = createRuntime();
   const check = checks(host, runtime, tools);
-  const resumable = ({ receipt: { sessionId } }: Prepared) => sessions.has(sessionId) && { resumeRef: sessionId };
+  const sessions = runtime.capabilities().resume ? new Map<string, Resume>() : undefined;
+  const resumable = ({ receipt: { sessionId } }: Prepared) => sessions?.has(sessionId) && { resumeRef: sessionId };
   async function cleanup(p: Prepared) {
     active = undefined;
     return p.resources.cleanup();
@@ -85,7 +88,7 @@ export async function createSessionHost(options: SessionHostOptions) {
         return active.ready;
       }
       await recover(host);
-      active = await prepare(host, check, receipt);
+      active = await prepare(host, check, receipt, sessions !== undefined);
       return active.ready;
     } catch (error) {
       return failed(error);
@@ -147,7 +150,7 @@ export async function createSessionHost(options: SessionHostOptions) {
       await p.bound(fence);
       if (p.resources.state === "binding_token") p.resources.move("bound");
       p.resources.move("start");
-      const events = await execute(host, runtime, sessions, p, request, text, signal);
+      const events = await execute(host, runtime, sessions, p, request, text, signal, record.journalId);
       // A call can outlive the program that made it, and what its output shows decides about the turn.
       await p.tools.endCalls();
       interrupted(signal);
@@ -249,6 +252,7 @@ export async function createSessionHost(options: SessionHostOptions) {
   ] as const;
   return {
     activities,
+    retryUsage,
     pins: async () => {
       try {
         return await runtime.pins();

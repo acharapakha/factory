@@ -145,7 +145,7 @@
           "key": "TK-14",
           "title": "Render report table",
           "url": "https://linear.app/example/issue/TK-14",
-          "state": "unstarted",
+          "state": "started",
           "priority": "medium",
           "createdAt": "2026-01-01T09:20:00Z",
           "ready": true,
@@ -206,6 +206,76 @@
       }
     },
     {
+      "name": "renamed-work-and-reused-key",
+      "source": "linear",
+      "now": "2026-01-04T12:00:00Z",
+      "answerAt": "2026-01-04T11:55:00Z",
+      "boardFresh": true,
+      "queueFailure": null,
+      "complete": true,
+      "boardItems": [{ "key": "OLD-1", "status": "running" }],
+      "tickets": [
+        {
+          "key": "NEW-1",
+          "title": "Renamed during a run",
+          "url": "https://linear.app/example/issue/NEW-1",
+          "state": "started",
+          "priority": "high",
+          "createdAt": "2026-01-01T08:00:00Z",
+          "ready": true,
+          "dependsOn": []
+        },
+        {
+          "key": "OLD-1",
+          "title": "Different ticket with the old key",
+          "url": "https://linear.app/example/issue/OLD-1",
+          "state": "unstarted",
+          "priority": "medium",
+          "createdAt": "2026-01-02T08:00:00Z",
+          "ready": true,
+          "dependsOn": []
+        },
+        {
+          "key": "TK-17",
+          "title": "Wait for both tickets",
+          "url": "https://linear.app/example/issue/TK-17",
+          "state": "unstarted",
+          "priority": "low",
+          "createdAt": "2026-01-03T08:00:00Z",
+          "ready": false,
+          "dependsOn": [{ "key": "NEW-1", "state": "open" }, { "key": "OLD-1", "state": "open" }]
+        }
+      ],
+      "expected": {
+        "current": true,
+        "complete": true,
+        "inProgress": 1,
+        "ready": [
+          {
+            "key": "OLD-1",
+            "state": "ready",
+            "url": "https://linear.app/example/issue/OLD-1",
+            "done": 0,
+            "holdsUp": ["TK-17"]
+          }
+        ],
+        "waiting": [
+          {
+            "key": "TK-17",
+            "state": "waiting",
+            "url": "https://linear.app/example/issue/TK-17",
+            "done": 0,
+            "circle": [],
+            "holdsUp": [],
+            "blockers": [
+              { "key": "NEW-1", "shown": false, "state": "working", "says": "In progress" },
+              { "key": "OLD-1", "shown": true, "state": "ready", "says": "Ready to pick up" }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "name": "unknown-and-cancelled-never-ready",
       "source": "linear",
       "now": "2026-01-04T12:00:00Z",
@@ -213,7 +283,7 @@
       "boardFresh": true,
       "queueFailure": null,
       "complete": true,
-      "boardItems": [],
+      "boardItems": [{ "key": "TK-84", "status": "running" }],
       "tickets": [
         {
           "key": "TK-20",
@@ -501,7 +571,7 @@
           "key": "TK-52",
           "title": "Still stopping in factory",
           "url": "https://linear.app/example/issue/TK-52",
-          "state": "unstarted",
+          "state": "started",
           "priority": "low",
           "createdAt": "2026-01-01T10:00:00Z",
           "ready": true,

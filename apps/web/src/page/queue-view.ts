@@ -7,7 +7,6 @@ export {
   evaluateQueue,
   failureText,
   isAnswerOld,
-  type Known,
   type QueueCard,
   type QueueState,
   type QueueView,

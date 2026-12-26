@@ -7,7 +7,7 @@ import { digest } from "@acharapakha/factory-contracts/digest";
 import type { AllActivities } from "@acharapakha/factory-contracts/temporal";
 import * as db from "@acharapakha/factory-platform-db";
 import { ApplicationFailure } from "@temporalio/activity";
-import { head, lost, openDatabase, type Project, project, untrusted } from "./control-lab.ts";
+import { head, lost, openDatabase, type Project, project, steps, untrusted } from "./control-lab.ts";
 import { Lab } from "./harness.ts";
 
 const races = Number(process.env.CONTROL_RACES ?? 50);
@@ -659,54 +659,6 @@ test("the token of an ended run opens nothing, and no new one can be bound", asy
   const next = { ...token, tokenHash: `sha256:${"9".repeat(64)}` as const };
   await assert.rejects(p.control["session.bindRunToken.v1"](next), refused("attempt_superseded"));
 });
-
-/** The steps of the workflow up to the sealed turn, without Temporal. */
-function steps(p: Project) {
-  const { control, f, host } = p;
-  const { projectId, runId, itemId, traversalId, assignmentId, provider, profileId } = f.start;
-  const fence = () =>
-    control["session.fenceAttempt.v1"]({
-      variant: "new_attempt",
-      requestId: crypto.randomUUID(),
-      attemptId: crypto.randomUUID() as Fence["attemptId"],
-      projectId,
-      runId,
-    });
-  async function assemble(current: Fence) {
-    const record = f.fakes["session.recordAssembly.v1"];
-    assert.ok(record);
-    await record({
-      ...{ projectId, itemId, traversalId, assignmentId, provider, profileId, fence: current },
-      ...{ runtimeManifestRef: "resolved", selectionRevision: 2, sessionId: crypto.randomUUID() },
-      ...{ roleMode: "default", purpose: "standard" },
-    });
-  }
-  async function sealed(
-    current: Fence,
-    { publicationSlot, ...fields }: Parameters<typeof host.seal>[1] & { publicationSlot?: number } = {
-      wipCommit: head,
-    },
-  ) {
-    const reservation = { requestId: crypto.randomUUID(), projectId, assignmentId, fence: current };
-    const logicalTurn = await control["session.reserveTurn.v1"](reservation);
-    const bind = f.fakes["messaging.bindBatch.v1"];
-    const batch = await bind?.({ logicalTurn, fence: current });
-    assert.ok(batch && batch.variant !== "empty");
-    const { batchId, objectiveRef } = batch;
-    const execution = { logicalTurn, fence: current, batchId, objectiveRef, deliveryIds: [], possiblySeen: false };
-    const { result } = host.seal(
-      { ...execution, turnContentDigest: `sha256:${"b".repeat(64)}` },
-      {
-        ...fields,
-        ...(publicationSlot !== undefined && { stagedRequests: [{ logicalTurn, publicationSlot }] }),
-      },
-    );
-    assert.ok(result.variant === "completed");
-    const { journalRef, journalDigest } = result;
-    return { logicalTurn, fence: current, batchId, journalRef, journalDigest };
-  }
-  return { fence, assemble, sealed };
-}
 
 // Why: a crash can hit the attempt that took a finished turn over. The journal is still the first one's.
 test("a finished turn outlives a second crash, and only its own attempt and seal count", async () => {

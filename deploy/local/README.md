@@ -206,8 +206,16 @@ pnpm factory:board
 The browser stays signed in for 30 days, also after a restart. If the board ends or can't start, the rest of the factory goes on. The board is started again up to three times, after 5 seconds, 30 seconds and 2 minutes. If it then stays off, a line in the factory's terminal says why and how to get it back. To sign out every browser, remove `~/.factory/board/sessions.json`. The board has a login of its own. This ends it until the next start:
 
 ```sh
-FACTORY_LOGIN_ROOT="$HOME/.factory/logins" node apps/api/src/main.ts login revoke web
+FACTORY_LOGIN_ROOT="$HOME/.factory/logins" node apps/api/src/main.ts login revoke factory-board
 ```
+
+Earlier versions used the login `web` on the `api` channel for the board. On startup the factory revokes that login once and prints a line when it does. A login named `web` on another channel stays active.
+
+## Device logins
+
+For a separate owner login, run `login create desk --channel macos` or `login create phone --channel ios` with the same login root and API program as above. The board uses `--channel web`. A new owner login defaults to `api`. You can also specify `--channel api`. Keep the printed credential private.
+
+`login list` shows the channel or the delegated program. Creating the same device again replaces its credential and preserves its channel or delegation. Use a new name to change either. Only programs use `--via`.
 
 ## Good to know
 

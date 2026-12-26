@@ -1,6 +1,7 @@
 // Linear work-source connector that works through a short-lived headless agent with the owner's integration.
 
 import type {
+  QueueReader,
   WorkSource,
   WorkSourceCapabilities,
   WorkSourceEffectClass,
@@ -13,6 +14,7 @@ import {
   decodeTeamStates,
   decodeTeams,
   decodeUser,
+  ID,
   MEMBER_FIELDS,
   TEAM_FIELDS,
   TEAM_STATE_FIELDS,
@@ -24,7 +26,7 @@ import { probe } from "./probe.ts";
 import { type AgentProcess, runAgentProcess } from "./process.ts";
 import { listQueue } from "./queue.ts";
 import { approved, render } from "./render.ts";
-import { ID, id, type Scope, ticketReader } from "./tickets.ts";
+import { id, type Scope, ticketReader } from "./tickets.ts";
 import { ticketWriter } from "./write.ts";
 
 export type { AgentSettings } from "./agent.ts";
@@ -76,7 +78,9 @@ const DECLARATIONS: readonly WorkSourceEffectDeclaration[] = [
 ];
 
 /** Creates a work source bound to one workspace and its allowed teams. */
-export function linearAgentWorkSource(given: LinearAgentOptions): WorkSource & { dispose(): Promise<void> } {
+export function linearAgentWorkSource(
+  given: LinearAgentOptions,
+): WorkSource & QueueReader & { dispose(): Promise<void> } {
   // Everything a caller hands in is copied once at the entry, so changing it later changes nothing here.
   const { now = Date.now, run = runAgentProcess, ...settings } = given;
   const options = structuredClone(settings);
@@ -175,6 +179,9 @@ export function linearAgentWorkSource(given: LinearAgentOptions): WorkSource & {
       }),
 
     getIssue: (ref) => attempt(async () => reader.readIssue(structuredClone(ref))),
+
+    instanceId: options.instanceId,
+    getIssueFacts: (ids) => attempt(() => reader.readFacts(ids)),
 
     listIssues: (given) =>
       attempt(async () => {

@@ -16,7 +16,7 @@ Decides how a work item moves: which intake records may be admitted, which stage
 
 ## Boundary
 
-- **Owns:** intake records and admission, items, stage traversals, tasks (assignments), follow-up proposals, edge counters and caps, item links and lineage depth, joins, check-in gates.
+- **Owns:** intake records and admission, candidate ordering and readiness, items, stage traversals, tasks (assignments), follow-up proposals, edge counters and caps, item links and lineage depth, joins, check-in gates.
 - **Does not own:** runs and turns (`domain-runs`), effect operations and receipts (`domain-effects`), gate verdicts (`domain-decisions`; they arrive here as events), leases (`domain-leases`), steer messages (`domain-channel`), the work-type data itself (packs).
 - **May import:** `kernel`, `contracts` (types and check-in input validation). Pure: no I/O, no Temporal, no SQL, no clock, randomness or locale (check C4). Generated work transitions use the kernel transition helper.
 
@@ -31,6 +31,7 @@ Decides how a work item moves: which intake records may be admitted, which stage
 - A revocation affects a traversal when it names any artifact digest of the traversal's runtime set. Every entry into `gating` requests the gates, also for a failed outcome. `runtime_available` is delivered to both the blocked traversal and the parked item.
 - Every terminal outcome of an item names its linked waiters: `linked_resumed` (with the updated criteria and inputs, which the waiting task keeps for its next run) or `linked_superseded` (with the replacing items) as the delivered outcome says, `linked_ended_unresolved` otherwise.
 - `admit(record: IntakeRecord, manifest: ItemManifestRef): Result<AdmittedItem, AdmissionRejection>`: structural shape only. A record that already admitted an item is refused as `already_admitted`, a manifest of another project as `project_mismatch`; an admitted item carries what the intake machine's `admission_selected` event needs.
+- `orderCandidates` orders normalized queue candidates by priority (none last), creation time and key and refuses malformed entries, conflicting identities and closed dependencies listed as open tickets. `assessCandidate` derives readiness from tracker facts and local tries. A key alias must agree with the source ID's fact.
 - `validateWorkType(definition: WorkDefinition): Result<ValidWorkType, readonly DefinitionError[]>`: takes the contracts `WorkDefinition` and returns a `ValidWorkType`: a deep-frozen plain-data copy (made without globals, refusing non-JSON values) behind a nominal type that only `validateWorkType` can make (no spread or literal passes for it), read through `.definition`; structural shape only, every error reported. Refuses no stages, a duplicate stage, an undeclared initial stage, an edge leaving or entering an undeclared stage, a duplicate required output or edge, a broken cap or on-cap chain, an undeclared termination outcome, a spawn without a matching route admission rule, and a transition limit that is not a positive safe integer. The full pack rules stay with the contracts pack validator.
 - `resolveRoutingOutcome(exited, signals)` turns an exited traversal and its classified findings, shipping disposition, or remediation disposition into a routing outcome and reason. Missing classifications or contradictory verdicts escalate. Traversal failures take precedence over shipping, shipping over remediation, and remediation over stage findings.
 - Routing after a traversal exits reads only a `ValidWorkType`: `candidateEdges(def, stage, outcome)` lists the edges leaving the stage on the outcome; `route` escalates with `no_route` when there are none, takes the only one, or asks the chooser (`choose`) and takes its answer, refusing one it was not offered with `not_a_candidate`. Each edge taken adds one to its counter (`EdgeCounters`, workflow state passed in and returned). An edge at its cap, raised by owner `EdgeExtension`s that keep the count, takes its on-cap edge instead (following the chain past any capped on-cap edge), never a silent skip; a capped edge's counter does not rise, and the decision's `capped` records the hit; a stage transition past `limits.maxTransitions` escalates with `max_transitions`. The decision carries what the transition record needs: from, edge, chosen by, capped edges, counters.
@@ -45,6 +46,7 @@ Machines `intake_record`, `item`, `stage_traversal`, `task`, `follow_up`, `check
 ## Language
 
 - **Item**: one unit of work the factory owns from admission to outcome. _Avoid_: ticket, job.
+- **Candidate**: a queued external work entry considered for admission, before an intake record exists.
 - **Intake record**: an inbound request before admission. _Avoid_: event, issue.
 - **Stage**: a step of a work type's graph. _Avoid_: phase.
 - **Traversal**: one pass of an item through a stage; a rework edge back into the stage starts a new one.

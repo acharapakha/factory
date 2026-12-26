@@ -293,7 +293,8 @@ class Turn {
               return byItself;
             });
             // A turn that failed before the provider counted reports zeros, which are no measurement.
-            if (!frame.failed || frame.usage.outputTokens) yield { type: "usage", ...frame.usage, quality: "exact" };
+            if (!frame.failed || frame.usage.inputTokens || frame.usage.outputTokens)
+              yield { type: "usage", ...frame.usage, quality: "exact" };
             break;
         }
       }

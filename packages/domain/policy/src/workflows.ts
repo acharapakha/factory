@@ -47,7 +47,21 @@ export function workflowOf(text: string): Workflow | null {
   }
 }
 
-const HOSTED = /^(?:ubuntu|windows|macos)-[\w.-]+$/;
+/**
+ * The labels of GitHub's own runners, as it documents them. A runner of your own can have any other name. A new one is
+ * added here once it is in https://docs.github.com/en/actions/reference/runners/github-hosted-runners or, for the
+ * larger macOS runners, in https://docs.github.com/en/actions/reference/runners/larger-runners, or in the table of
+ * https://github.com/actions/runner-images. Until then a job that uses it counts as able to act outside.
+ */
+const HOSTED = new Set([
+  ...["ubuntu-latest", "ubuntu-26.04", "ubuntu-24.04", "ubuntu-22.04", "ubuntu-slim"],
+  ...["ubuntu-26.04-arm", "ubuntu-24.04-arm", "ubuntu-22.04-arm"],
+  ...["windows-latest", "windows-2025", "windows-2025-vs2026", "windows-2022"],
+  ...["windows-11-arm", "windows-11-vs2026-arm"],
+  ...["macos-latest", "macos-26", "macos-15", "macos-26-intel", "macos-15-intel", "xcode-27"],
+  ...["macos-latest-large", "macos-26-large", "macos-15-large"],
+  ...["macos-latest-xlarge", "macos-26-xlarge", "macos-15-xlarge", "xcode-27-xlarge"],
+]);
 /** A secret, the riskiest trigger, or a command or action that sends something out. */
 const SENDS = /\bsecrets\b|\bpull_request_target\b|\bpublish\b|\b(?:docker|git)\s+push\b/i;
 
@@ -71,7 +85,7 @@ function actsOutside({ shared, jobs }: Workflow, id: string): boolean {
   return (
     // A called workflow can bring an environment or a runner of its own, and the change doesn't show it.
     job.uses !== undefined ||
-    !(typeof runsOn === "string" && HOSTED.test(runsOn)) ||
+    !(typeof runsOn === "string" && HOSTED.has(runsOn)) ||
     job.environment !== undefined ||
     mayWrite(job.permissions ?? shared.permissions) ||
     sends([shared, job])

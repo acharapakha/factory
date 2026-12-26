@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
 import { moveBranch, SETTLE_TIME_MS, seedRepository } from "../apps/worker/tests/stand-ins/code-host.ts";
-import { type Machine, plan, prepare, readProject, readStack } from "../deploy/local/factory.ts";
+import { type Machine, plan, prepare, readProject, readStack, startLogins } from "../deploy/local/factory.ts";
 import { type Program, supervise } from "../deploy/local/supervisor.ts";
 import {
   ACCOUNT,
@@ -76,13 +76,8 @@ async function machine(workType: string) {
     claudeProgram: claude,
   };
   const stack = readStack(docker("compose", "config", "--format", "json"));
-  const logins: string[] = [];
-  const login = async (device: string) => {
-    const token = (await node("apps/api/src/main.ts", "login", "create", device)).trim();
-    logins.push(token);
-    return token;
-  };
-  return { user, at, env, outside, turns, tokens, faults, secret, facts, stack, project, login, logins };
+  const token = (await node("apps/api/src/main.ts", "login", "create", "desk")).trim();
+  return { user, at, env, outside, turns, tokens, faults, secret, facts, stack, project, token };
 }
 
 // Why: every part is tested alone. Only this shows that what one program writes is what the next one reads, that the
@@ -90,9 +85,10 @@ async function machine(workType: string) {
 test("a ticket is worked on, sent back, corrected, approved and merged once, though the runner and the worker are killed", {
   timeout: 2_100_000,
 }, async (t) => {
-  const { user, at, env, outside, turns, tokens, faults, secret, facts, stack, project, login, logins } = await machine(
+  const { user, at, env, outside, turns, tokens, faults, secret, facts, stack, project, token } = await machine(
     reviewed ? "ticket_with_review" : "ticket_without_validation",
   );
+  const logins = [token];
   const output: string[] = [];
   const report = (line: string) => {
     output.push(line);
@@ -125,8 +121,9 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
   async function start() {
     prepare(at, stack);
     keys.push(readFileSync(join(at.runner, "key"), "utf8"));
-    const logins = { token: await login("factory-up"), boardToken: await login("web") };
-    const programs = plan(at, stack, facts, env, { stackRuns: true, ...logins }).map((program) => ({
+    const issued = await startLogins(at, env, report);
+    logins.push(issued.token, issued.boardToken);
+    const programs = plan(at, stack, facts, env, { stackRuns: true, ...issued }).map((program) => ({
       ...program,
       command: standIns[program.name] ?? program.command,
       env: {
@@ -172,7 +169,6 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
     };
   }
 
-  const token = await login("desk");
   const factory = ownersTerminal(user, env.FACTORY_PORT, token, output);
   const writes = (): string[] => {
     const remote = join(outside, "remote.json");
