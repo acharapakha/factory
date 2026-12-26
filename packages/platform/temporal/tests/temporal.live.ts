@@ -18,6 +18,7 @@ import {
   createWorkers,
   DEPLOYMENT_NAME,
   ensureProjectNamespace,
+  inspectTemporal,
   outboxSink,
   runWorkers,
   type WorkerRegistration,
@@ -250,4 +251,159 @@ test("a lost intake acknowledgement survives a client restart and neither start 
     execution: { workflowId: route.workflowId },
   });
   assert.equal(history?.events?.filter((e) => e.workflowExecutionSignaledEventAttributes).length, 1);
+});
+
+// Why: recovery, backup and restore inspection rely on real Temporal visibility pagination, namespace errors and
+// continue-as-new histories for both running and closed workflows, while staying strictly read-only.
+test("inspectTemporal paginates live running workflows, reads running and closed histories across continue-as-new, and reports a missing namespace", {
+  timeout: 120_000,
+}, async (t) => {
+  const projectId = randomUUID() as ProjectId;
+  const missingProjectId = randomUUID() as ProjectId;
+  const connection = await run(t, [{ role: "control", projectId, workflowBundle, activities: [unused] }]);
+  const client = clientFor(connection, projectId);
+
+  const openParentRoute = buildRoute({ kind: "work_item", projectId, itemId: "open-parent" });
+  const openChildRoute = buildRoute({ kind: "run", projectId, runId: "child-open" });
+  const openExtraRoute = buildRoute({ kind: "work_item", projectId, itemId: "open-extra" });
+  const closedParentRoute = buildRoute({ kind: "work_item", projectId, itemId: "closed-parent" });
+  const closedChildRoute = buildRoute({ kind: "run", projectId, runId: "child-closed" });
+  const absentRoute = buildRoute({ kind: "work_item", projectId, itemId: "never-started" });
+  const missingNsRoute = buildRoute({ kind: "work_item", projectId: missingProjectId, itemId: "never-started" });
+
+  await within(
+    "start closed parent",
+    client.start(closedParentRoute, "WorkItemWorkflow", {
+      projectId,
+      itemId: "closed-parent",
+      childRunId: "child-closed",
+      continueOnce: true,
+      holdOpen: false,
+    }),
+  );
+  assert.deepEqual(await within("closed parent result", client.result(closedParentRoute)), {
+    itemId: "closed-parent",
+    state: "done",
+  });
+
+  const startedOpenParent = await within(
+    "start open parent",
+    client.start(openParentRoute, "WorkItemWorkflow", {
+      projectId,
+      itemId: "open-parent",
+      childRunId: "child-open",
+      continueOnce: true,
+      holdOpen: true,
+    }),
+  );
+  await within(
+    "start open extra",
+    client.start(openExtraRoute, "WorkItemWorkflow", {
+      projectId,
+      itemId: "open-extra",
+      holdOpen: true,
+    }),
+  );
+
+  // Wait for open-parent to finish continuing as new and for visibility to index all three running workflows.
+  let lastSeen = "";
+  await within(
+    "visibility indexing and continue-as-new",
+    (async () => {
+      for (;;) {
+        const [visible, openParent, openChild] = await Promise.all([
+          client.listRunning(),
+          client.inspect(openParentRoute),
+          client.inspect(openChildRoute),
+        ]);
+        lastSeen = JSON.stringify({ visible: visible.map((v) => v.workflowId), openParent, openChild });
+        if (
+          visible.length === 3 &&
+          openParent.state === "open" &&
+          openParent.runId !== startedOpenParent.firstExecutionRunId &&
+          openParent.started.includes(openChildRoute.workflowId)
+        ) {
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+    })(),
+  ).catch((error: unknown) => {
+    throw new Error(`${error instanceof Error ? error.message : String(error)}: ${lastSeen}`);
+  });
+
+  const [registered, missing] = await within(
+    "paginated read-only inspection",
+    inspectTemporal(
+      address,
+      [
+        {
+          projectId,
+          routes: [openParentRoute, openChildRoute, closedParentRoute, closedChildRoute, absentRoute],
+        },
+        { projectId: missingProjectId, routes: [missingNsRoute] },
+      ],
+      { pageSize: 2 },
+    ),
+  );
+  assert.equal(registered?.state, "registered");
+  assert.equal(registered.projectId, projectId);
+  assert.equal(registered.namespace, `proj-${projectId}`);
+  assert.deepEqual(
+    registered.running
+      .map(({ workflowId, target }) => ({ workflowId, target }))
+      .sort((a, b) => a.workflowId.localeCompare(b.workflowId)),
+    [
+      { workflowId: "run/child-open", target: { kind: "run", id: "child-open" } },
+      { workflowId: "wi/open-extra", target: { kind: "work_item", id: "open-extra" } },
+      { workflowId: "wi/open-parent", target: { kind: "work_item", id: "open-parent" } },
+    ],
+  );
+
+  const byId = new Map(registered.workflows.map((entry) => [entry.route.workflowId, entry]));
+  const openParent = byId.get("wi/open-parent")?.presence;
+  assert.equal(openParent?.state, "open");
+  assert.equal(openParent.status, "RUNNING");
+  assert.equal(openParent.type, "WorkItemWorkflow");
+  assert.equal(openParent.taskQueue, "control");
+  assert.deepEqual(openParent.started, ["run/child-open"]);
+
+  const openChild = byId.get("run/child-open")?.presence;
+  assert.equal(openChild?.state, "open");
+  assert.equal(openChild.status, "RUNNING");
+  assert.equal(openChild.type, "session.RunWorkflow.v1");
+  assert.deepEqual(openChild.started, []);
+
+  const closedParent = byId.get("wi/closed-parent")?.presence;
+  assert.equal(closedParent?.state, "closed");
+  assert.equal(closedParent.status, "COMPLETED");
+  assert.equal(closedParent.type, "WorkItemWorkflow");
+  assert.equal(closedParent.taskQueue, "control");
+  assert.deepEqual(closedParent.started, ["run/child-closed"]);
+
+  const closedChild = byId.get("run/child-closed")?.presence;
+  assert.equal(closedChild?.state, "closed");
+  assert.equal(closedChild.status, "COMPLETED");
+  assert.equal(closedChild.type, "session.RunWorkflow.v1");
+  assert.deepEqual(closedChild.started, []);
+
+  assert.deepEqual(byId.get("wi/never-started")?.presence, { state: "missing" });
+  assert.deepEqual(missing, {
+    projectId: missingProjectId,
+    namespace: `proj-${missingProjectId}`,
+    state: "missing_namespace",
+  });
+
+  // A second read proves inspection neither created the missing namespace nor started the missing workflow.
+  const [againProject, againMissing] = await within(
+    "second read-only inspection",
+    inspectTemporal(address, [{ projectId, routes: [absentRoute] }, { projectId: missingProjectId }]),
+  );
+  assert.equal(againProject?.state, "registered");
+  assert.deepEqual(againProject.workflows[0]?.presence, { state: "missing" });
+  assert.deepEqual(againMissing, {
+    projectId: missingProjectId,
+    namespace: `proj-${missingProjectId}`,
+    state: "missing_namespace",
+  });
 });

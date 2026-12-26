@@ -17,6 +17,8 @@ import {
   DispatchContractError,
   type DispatchIntent,
   dispatchSink,
+  inspectProject,
+  inspectTemporal,
   type ManagedWorker,
   outboxSink,
   RouteMismatchError,
@@ -862,10 +864,11 @@ const notFound = (details: readonly unknown[] = []) =>
 /** One length-delimited protobuf field. */
 const field = (number: number, value: string | Buffer) =>
   Buffer.concat([Buffer.from([number * 8 + 2, Buffer.byteLength(value)]), Buffer.from(value)]);
-const missingNamespace = () => {
+const missingNamespaceDetail = () => {
   const type = "type.googleapis.com/temporal.api.errordetails.v1.NamespaceNotFoundFailure";
-  return notFound([field(3, Buffer.concat([field(1, type), field(2, field(1, "gone"))]))]);
+  return field(3, Buffer.concat([field(1, type), field(2, field(1, "gone"))]));
 };
+const missingNamespace = () => notFound([missingNamespaceDetail()]);
 const failing = (code: number) =>
   Object.assign(new Error("failure"), { code, details: "", metadata: { get: () => [] } });
 
@@ -1034,4 +1037,344 @@ test("an untyped failed Update is refused without disclosing its type", async ()
     }),
     "target_rejected",
   );
+});
+
+describe("inspection", () => {
+  const startedChild = (workflowId: string) => ({
+    childWorkflowExecutionStartedEventAttributes: { workflowExecution: { workflowId } },
+  });
+  const execution = (workflowId: string, runId: string, name: string, taskQueue = "control") => ({
+    execution: { workflowId, runId },
+    type: { name },
+    taskQueue,
+  });
+
+  // Why: recovery and maintenance need the started child IDs and execution identity of running and closed workflows alike,
+  // and a missing or corrupt latest history must never pass as a healthy workflow.
+  test("client.inspect reads running and closed histories across continue-as-new and rejects a missing latest history", async () => {
+    const runHistory = (status: number) =>
+      recordingConnection(({ method, request }) => {
+        if (method === "describeWorkflowExecution")
+          return {
+            workflowExecutionInfo: {
+              ...described(status).workflowExecutionInfo,
+              taskQueue: "control",
+            },
+          };
+        const execution = JSON.stringify(request.execution);
+        if (execution.includes("oldest")) throw notFound();
+        const earlier = execution.includes("earlier");
+        return {
+          history: {
+            events: [
+              { workflowExecutionStartedEventAttributes: { continuedExecutionRunId: earlier ? "oldest" : "earlier" } },
+              startedChild(earlier ? "run/one" : "run/two"),
+              startedChild("hs/step-1"),
+            ],
+          },
+        };
+      });
+
+    const open = await clientFor(runHistory(1).connection, P1).inspect(itemRoute);
+    assert.deepEqual(open, {
+      state: "open",
+      runId: "last",
+      type: "WorkItemWorkflow",
+      taskQueue: "control",
+      status: "RUNNING",
+      started: ["run/two", "hs/step-1", "run/one", "hs/step-1"],
+    });
+
+    const closed = await clientFor(runHistory(5).connection, P1).inspect(itemRoute);
+    assert.deepEqual(closed, {
+      state: "closed",
+      runId: "last",
+      type: "WorkItemWorkflow",
+      taskQueue: "control",
+      status: "TERMINATED",
+      started: ["run/two", "hs/step-1", "run/one", "hs/step-1"],
+    });
+
+    const missingLatestHistory = recordingConnection(({ method }) => {
+      if (method === "describeWorkflowExecution") return described(1);
+      throw notFound();
+    });
+    await assert.rejects(clientFor(missingLatestHistory.connection, P1).inspect(itemRoute), /not found/);
+
+    const corruptStart = recordingConnection(({ method }) =>
+      method === "describeWorkflowExecution" ? described(1) : { history: { events: [{}] } },
+    );
+    await assert.rejects(clientFor(corruptStart.connection, P1).inspect(itemRoute), /Missing workflow start/);
+
+    const vanishedNamespace = recordingConnection(({ method, request }) => {
+      if (method === "describeWorkflowExecution") return described(2);
+      if (JSON.stringify(request.execution).includes("earlier")) throw missingNamespace();
+      return {
+        history: { events: [{ workflowExecutionStartedEventAttributes: { continuedExecutionRunId: "earlier" } }] },
+      };
+    });
+    await assert.rejects(clientFor(vanishedNamespace.connection, P1).inspect(itemRoute));
+  });
+
+  // Why: idle maintenance checks must include every page of running workflows and tell a missing namespace apart from an unreadable server.
+  test("client.namespaceState and client.listRunning verify namespace state and paginate all running workflows", async () => {
+    const registered = recordingConnection(() => ({ namespaceInfo: { state: 1 } }));
+    assert.equal(await clientFor(registered.connection, P1).namespaceState(), "registered");
+
+    const absent = recordingConnection(() => {
+      throw missingNamespace();
+    });
+    assert.equal(await clientFor(absent.connection, P1).namespaceState(), "missing");
+
+    for (const answer of [
+      () => ({ namespaceInfo: { state: 2 } }),
+      () => {
+        throw notFound();
+      },
+      () => {
+        throw failing(14);
+      },
+    ]) {
+      const broken = recordingConnection(answer);
+      await assert.rejects(clientFor(broken.connection, P1).namespaceState());
+    }
+
+    const token1 = new Uint8Array([1, 2]);
+    const token2 = new Uint8Array([3]);
+    const paginated = recordingConnection(({ method, request }) => {
+      assert.equal(method, "listWorkflowExecutions");
+      assert.equal(request.namespace, `proj-${P1}`);
+      assert.equal(request.query, 'ExecutionStatus = "Running"');
+      assert.equal(request.pageSize, 2);
+      const token =
+        request.nextPageToken instanceof Uint8Array ? Buffer.from(request.nextPageToken).toString("hex") : "";
+      if (token === "")
+        return {
+          executions: [
+            execution("wi/i1", "exec-i1", "WorkItemWorkflow"),
+            execution("run/r1", "exec-r1", "session.RunWorkflow.v1"),
+          ],
+          nextPageToken: token1,
+        };
+      if (token === "0102")
+        return {
+          executions: [
+            execution("hs/s1", "exec-s1", "humanDesk.HumanStepWorkflow.v1"),
+            execution(`reconciler/${P2}`, "exec-foreign", "UnknownWorkflow"),
+          ],
+          nextPageToken: token2,
+        };
+      assert.equal(token, "03");
+      return {
+        executions: [execution("custom-job", "exec-custom", "CustomWorkflow", "other")],
+        nextPageToken: new Uint8Array(0),
+      };
+    });
+
+    for (const badSize of [0, -1, 1.5, Number.NaN]) {
+      await assert.rejects(clientFor(paginated.connection, P1).listRunning({ pageSize: badSize }), RouteMismatchError);
+    }
+    assert.equal(paginated.calls.length, 0);
+
+    const running = await clientFor(paginated.connection, P1).listRunning({ pageSize: 2 });
+    assert.equal(paginated.calls.length, 3);
+    const listed = (
+      workflowId: string,
+      runId: string,
+      type: string,
+      target: { readonly kind: string; readonly id: string } | null,
+      taskQueue = "control",
+    ) => ({ workflowId, runId, type, taskQueue, target });
+    assert.deepEqual(running, [
+      listed("wi/i1", "exec-i1", "WorkItemWorkflow", { kind: "work_item", id: "i1" }),
+      listed("run/r1", "exec-r1", "session.RunWorkflow.v1", { kind: "run", id: "r1" }),
+      listed("hs/s1", "exec-s1", "humanDesk.HumanStepWorkflow.v1", { kind: "human_step", id: "s1" }),
+      listed(`reconciler/${P2}`, "exec-foreign", "UnknownWorkflow", null),
+      listed("custom-job", "exec-custom", "CustomWorkflow", null, "other"),
+    ]);
+
+    const incomplete = recordingConnection(() => ({
+      executions: [{ execution: { workflowId: "wi/i1" }, type: { name: "WorkItemWorkflow" } }],
+      nextPageToken: new Uint8Array(0),
+    }));
+    await assert.rejects(clientFor(incomplete.connection, P1).listRunning(), /Incomplete running workflow/);
+  });
+
+  // Why: recovery and pre-backup checks inspect exact routes and every running page read-only, refusing foreign or malformed routes before touching Temporal.
+  test("inspectProject checks exact routes upfront, reports missing namespaces and reads all pages and histories without mutating Temporal", async () => {
+    const runRoute = buildRoute({ kind: "run", projectId: P1, runId: "r1" });
+    const missingRoute = buildRoute({ kind: "work_item", projectId: P1, itemId: "absent" });
+    const foreignRoute = buildRoute({ kind: "work_item", projectId: P2, itemId: "i1" });
+
+    const untouched = recordingConnection();
+    for (const bad of [
+      () => inspectProject(untouched.connection, { projectId: "bad/id" as ProjectId }),
+      () => inspectProject(untouched.connection, { projectId: P1, routes: [foreignRoute] }),
+      () => inspectProject(untouched.connection, { projectId: P1, routes: [{ ...itemRoute, taskQueue: "run.h1" }] }),
+      () => inspectProject(untouched.connection, { projectId: P1, routes: [{ ...itemRoute, workflowId: "plain" }] }),
+      () => inspectProject(untouched.connection, { projectId: P1 }, { pageSize: 0 }),
+      () => inspectProject(untouched.connection, { projectId: P1 }, { timeoutMs: 0 }),
+    ]) {
+      await assert.rejects(bad(), RouteMismatchError);
+    }
+    assert.deepEqual(untouched.calls, []);
+
+    const absentAtStart = recordingConnection(({ method }) => {
+      assert.equal(method, "describeNamespace");
+      throw missingNamespace();
+    });
+    assert.deepEqual(await inspectProject(absentAtStart.connection, { projectId: P1, routes: [itemRoute] }), {
+      projectId: P1,
+      namespace: `proj-${P1}`,
+      state: "missing_namespace",
+    });
+    assert.equal(absentAtStart.calls.length, 1);
+
+    const droppedMidPass = recordingConnection(({ method }) => {
+      if (method === "describeNamespace") return { namespaceInfo: { state: 1 } };
+      throw missingNamespace();
+    });
+    assert.deepEqual(await inspectProject(droppedMidPass.connection, { projectId: P1, routes: [itemRoute] }), {
+      projectId: P1,
+      namespace: `proj-${P1}`,
+      state: "missing_namespace",
+    });
+
+    const limit = { signal: new AbortController().signal, deadline: Date.now() + 5_000 };
+    const token = new Uint8Array([9]);
+    const live = recordingConnection(({ method, request }) => {
+      if (method === "describeNamespace") return { namespaceInfo: { state: 1 } };
+      if (method === "listWorkflowExecutions") {
+        const next = request.nextPageToken instanceof Uint8Array && request.nextPageToken.length > 0;
+        return {
+          executions: [execution(next ? "wi/extra" : "wi/i1", next ? "exec-extra" : "exec-i1", "WorkItemWorkflow")],
+          nextPageToken: next ? new Uint8Array(0) : token,
+        };
+      }
+      if (method === "describeWorkflowExecution") {
+        const id = valueAt(request, "execution.workflowId");
+        if (id === "wi/absent") throw notFound();
+        return {
+          workflowExecutionInfo: {
+            execution: { workflowId: id, runId: id === "wi/i1" ? "exec-i1" : "exec-r1" },
+            type: { name: id === "wi/i1" ? "WorkItemWorkflow" : "session.RunWorkflow.v1" },
+            taskQueue: "control",
+            status: id === "wi/i1" ? 1 : 2,
+            historyLength: { toNumber: () => 2 },
+            startTime: {},
+          },
+        };
+      }
+      if (method === "getWorkflowExecutionHistory") {
+        const id = valueAt(request, "execution.workflowId");
+        return {
+          history: {
+            events: [
+              { workflowExecutionStartedEventAttributes: {} },
+              ...(id === "wi/i1" ? [startedChild("run/r1")] : []),
+            ],
+          },
+        };
+      }
+      throw new Error(`unexpected RPC ${method}`);
+    });
+
+    const report = await inspectProject(
+      live.connection,
+      { projectId: P1, routes: [itemRoute, runRoute, itemRoute, missingRoute] },
+      { pageSize: 1, limit },
+    );
+    assert.deepEqual(report, {
+      projectId: P1,
+      namespace: `proj-${P1}`,
+      state: "registered",
+      running: [
+        {
+          workflowId: "wi/i1",
+          runId: "exec-i1",
+          type: "WorkItemWorkflow",
+          taskQueue: "control",
+          target: { kind: "work_item", id: "i1" },
+        },
+        {
+          workflowId: "wi/extra",
+          runId: "exec-extra",
+          type: "WorkItemWorkflow",
+          taskQueue: "control",
+          target: { kind: "work_item", id: "extra" },
+        },
+      ],
+      workflows: [
+        {
+          route: itemRoute,
+          target: { kind: "work_item", id: "i1" },
+          presence: {
+            state: "open",
+            runId: "exec-i1",
+            type: "WorkItemWorkflow",
+            taskQueue: "control",
+            status: "RUNNING",
+            started: ["run/r1"],
+          },
+        },
+        {
+          route: runRoute,
+          target: { kind: "run", id: "r1" },
+          presence: {
+            state: "closed",
+            runId: "exec-r1",
+            type: "session.RunWorkflow.v1",
+            taskQueue: "control",
+            status: "COMPLETED",
+            started: [],
+          },
+        },
+        {
+          route: missingRoute,
+          target: { kind: "work_item", id: "absent" },
+          presence: { state: "missing" },
+        },
+      ],
+    });
+    const readOnlyMethods = new Set([
+      "describeNamespace",
+      "listWorkflowExecutions",
+      "describeWorkflowExecution",
+      "getWorkflowExecutionHistory",
+    ]);
+    for (const call of live.calls) {
+      assert.ok(readOnlyMethods.has(call.method), `unexpected mutating RPC ${call.method}`);
+      assert.equal(call.abort, limit.signal, call.method);
+      assert.equal(call.deadline, limit.deadline, call.method);
+    }
+  });
+
+  // Why: local recovery and backup callers pass only an address; bad inputs and expired limits must fail before opening a socket.
+  test("inspectTemporal validates all requests and limits before connecting", async () => {
+    for (const bad of [
+      () => inspectTemporal("", [{ projectId: P1 }]),
+      () => inspectTemporal("   ", [{ projectId: P1 }]),
+      () => inspectTemporal("127.0.0.1:1", [{ projectId: P1 }, { projectId: P2, routes: [itemRoute] }]),
+      () => inspectTemporal("127.0.0.1:1", [{ projectId: P1 }], { pageSize: -1 }),
+      () => inspectTemporal("127.0.0.1:1", [{ projectId: P1 }], { timeoutMs: 0 }),
+    ]) {
+      await assert.rejects(bad(), RouteMismatchError);
+    }
+
+    const aborted = new AbortController();
+    aborted.abort();
+    await assert.rejects(
+      inspectTemporal("127.0.0.1:1", [{ projectId: P1 }], {
+        limit: { signal: aborted.signal, deadline: Date.now() + 5_000 },
+      }),
+      { name: "AbortError" },
+    );
+
+    await assert.rejects(
+      inspectTemporal("127.0.0.1:1", [{ projectId: P1 }], {
+        limit: { signal: new AbortController().signal, deadline: Date.now() - 1 },
+      }),
+      /deadline exceeded before connecting/,
+    );
+  });
 });
