@@ -24,25 +24,17 @@ struct ChangeDiffSlot: View {
 
   var body: some View {
     switch change {
-    case .none:
-      Text("No single file change is attached to this request.").factoryFont(.detail).foregroundStyle(theme.textSecondary)
+    case .none: Text("No single file change is attached to this request.").factoryFont(.detail).foregroundStyle(theme.textSecondary)
     case .unreadable:
-      FactoryBanner(
-        tone: .danger, title: "The change could not be read",
-        message: "Approve is unavailable because the stored change cannot be read. You can still reject this request.")
+      FactoryBanner(tone: .danger, title: "The change could not be read", message: "Approve is unavailable because the stored change cannot be read. You can still reject it.")
     case .differs:
-      FactoryBanner(
-        tone: .danger, title: "Change does not match this request",
-        message: "What the factory sent differs from the request digest. Nothing is shown and it cannot be approved.")
+      FactoryBanner(tone: .danger, title: "Change does not match this request", message: "What the factory sent differs from the request digest. Nothing is shown and it cannot be approved.")
     case .shown(let diff):
       VStack(alignment: .leading, spacing: FactorySpacing.md) {
-        Text(
-          "\(diff.files.count) file\(diff.files.count == 1 ? "" : "s") · +\(diff.added) −\(diff.removed) · \(diff.lines.count) lines · \(diff.commit.prefix(12))"
-        ).factoryFont(.caption).foregroundStyle(theme.textSecondary)
+        Text("\(diff.files.count) file\(diff.files.count == 1 ? "" : "s") · +\(diff.added) −\(diff.removed) · \(diff.lines.count) lines · \(diff.commit.prefix(12))")
+          .factoryFont(.caption).foregroundStyle(theme.textSecondary)
         if diff.writtenOut > 0 {
-          FactoryBanner(
-            tone: .attention, title: "Hidden characters written out",
-            message: "\(diff.writtenOut) line(s) contain control, direction, or non-UTF-8 bytes marked with !.")
+          FactoryBanner(tone: .attention, title: "Hidden characters written out", message: "\(diff.writtenOut) line(s) contain control, direction, or non-UTF-8 bytes marked with !.")
         }
         let inline = diff.lines.count <= Self.inlineLimit
         if !inline { Text("Tap a file to read all of its lines.").factoryFont(.detail).foregroundStyle(theme.textSecondary) }
@@ -56,14 +48,11 @@ struct ChangeDiffSlot: View {
           NavigationStack {
             List(file.lines, id: \.self) { index in
               let row = DiffLinePresentation.make(diff.lines[index])
-              FactoryDiffLine(kind: row.kind, content: row.content)
-                .listRowInsets(EdgeInsets()).listRowSeparator(.hidden).listRowBackground(theme.surface)
-            }
-            .listStyle(.plain).scrollContentBackground(.hidden).background(theme.background.ignoresSafeArea())
-            .navigationTitle(file.path).navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { selectedFile = nil } } }
-          }
-          .presentationDetents([.large])
+              FactoryDiffLine(kind: row.kind, content: row.content).listRowInsets(EdgeInsets()).listRowSeparator(.hidden).listRowBackground(theme.surface)
+            }.listStyle(.plain).scrollContentBackground(.hidden).background(theme.background.ignoresSafeArea())
+              .navigationTitle(file.path).navigationBarTitleDisplayMode(.inline)
+              .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { selectedFile = nil } } }
+          }.presentationDetents([.large])
         }
       }
     }
@@ -74,8 +63,7 @@ struct ChangeDiffSlot: View {
     return VStack(alignment: .leading, spacing: 0) {
       HStack(alignment: .firstTextBaseline, spacing: FactorySpacing.sm) {
         VStack(alignment: .leading, spacing: FactorySpacing.xs) {
-          Text(verbatim: file.path).factoryFont(.code).foregroundStyle(theme.heading).multilineTextAlignment(.leading)
-            .fixedSize(horizontal: false, vertical: true)
+          Text(verbatim: file.path).factoryFont(.code).foregroundStyle(theme.heading).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
           HStack(spacing: FactorySpacing.md) {
             Text("+\(file.added)").foregroundStyle(theme.text(.success))
             Text("−\(file.removed)").foregroundStyle(theme.text(.danger))
@@ -84,8 +72,7 @@ struct ChangeDiffSlot: View {
         }
         Spacer(minLength: FactorySpacing.xs)
         if !inline { Image(systemName: "chevron.right").foregroundStyle(theme.textSecondary).accessibilityHidden(true) }
-      }
-      .padding(FactorySpacing.md).frame(maxWidth: .infinity, alignment: .leading).background(theme.surfaceAlt)
+      }.padding(FactorySpacing.md).frame(maxWidth: .infinity, alignment: .leading).background(theme.surfaceAlt)
       if inline {
         LazyVStack(alignment: .leading, spacing: 0) {
           ForEach(file.lines, id: \.self) { index in
@@ -94,8 +81,6 @@ struct ChangeDiffSlot: View {
           }
         }
       }
-    }
-    .background(theme.surface).clipShape(shape)
-    .overlay(shape.strokeBorder(theme.border, lineWidth: FactoryMetrics.borderWidth))
+    }.background(theme.surface).clipShape(shape).overlay(shape.strokeBorder(theme.border, lineWidth: FactoryMetrics.borderWidth))
   }
 }

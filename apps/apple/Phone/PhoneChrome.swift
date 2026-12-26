@@ -2,16 +2,8 @@ import FactoryModel
 import FactoryTheme
 import SwiftUI
 
-enum PhoneRoute: Hashable {
-  case item(ItemID)
-  case approval(ApprovalSummary)
-  case ticket(TicketQueue.Ticket)
-}
-
-enum PhoneTab: String, Hashable {
-  case needsYou
-  case board
-}
+enum PhoneRoute: Hashable { case item(ItemID), approval(ApprovalSummary), ticket(TicketQueue.Ticket) }
+enum PhoneTab: String, Hashable { case needsYou, board }
 
 extension Attention {
   var tone: FactoryTone {
@@ -27,43 +19,26 @@ extension Attention {
 }
 
 extension Critical {
-  var isCriticalOrUnknown: Bool {
-    switch self {
-    case .critical, .unknown: true
-    case .notCritical: false
-    }
-  }
-
+  var isCriticalOrUnknown: Bool { if case .notCritical = self { false } else { true } }
   var chipTitle: String? {
-    switch self {
-    case .critical: "Critical change"
-    case .unknown: "Criticality unknown"
-    case .notCritical: nil
-    }
+    switch self { case .critical: "Critical change"; case .unknown: "Criticality unknown"; case .notCritical: nil }
+  }
+}
+
+extension FactoryCommand.Action {
+  var noun: String {
+    switch self { case .approve: "approval"; case .reject: "rejection"; case .resume: "resume"; case .cancel: "cancellation" }
   }
 }
 
 struct StaleNotice: Equatable {
-  let title: String
-  let message: String
+  let title, message: String
   let tone: FactoryTone
-
   static func forState<Value>(_ state: ScreenState<Value>, now: Date = Date()) -> StaleNotice? {
     guard case .stale(_, let readAt, let problem) = state else { return nil }
-    let age = Clock.age(of: readAt, at: now)
-    let time = Clock.short(readAt)
-    if let problem {
-      return StaleNotice(
-        title: "Showing \(time) (\(age))",
-        message: "\(problem.text) Decisions are locked until data is fresh.",
-        tone: .danger
-      )
-    }
-    return StaleNotice(
-      title: "Last update \(time) (\(age))",
-      message: "This may have changed. Decisions are locked until refreshed.",
-      tone: .attention
-    )
+    let (time, age) = (Clock.short(readAt), Clock.age(of: readAt, at: now))
+    return if let problem { StaleNotice(title: "Showing \(time) (\(age))", message: "\(problem.text) Decisions are locked until fresh.", tone: .danger) }
+    else { StaleNotice(title: "Last update \(time) (\(age))", message: "This may have changed. Decisions are locked until refreshed.", tone: .attention) }
   }
 }
 
@@ -71,15 +46,11 @@ struct StaleBanner<Value: Sendable>: View {
   let state: ScreenState<Value>
   let isAsking: Bool
   let onRefresh: () async -> Void
-
   var body: some View {
     if let notice = StaleNotice.forState(state) {
       FactoryBanner(tone: notice.tone, title: notice.title, message: notice.message) {
-        Button(isAsking ? "Checking…" : "Check now") {
-          Task { await onRefresh() }
-        }
-        .buttonStyle(PhoneButtonStyle(.secondary))
-        .disabled(isAsking)
+        Button(isAsking ? "Checking…" : "Check now") { Task { await onRefresh() } }
+          .buttonStyle(PhoneButtonStyle(.secondary, fullWidth: false)).disabled(isAsking)
       }
     }
   }
@@ -87,101 +58,104 @@ struct StaleBanner<Value: Sendable>: View {
 
 struct CommandBannerModel: Equatable {
   let tone: FactoryTone
-  let title: String
-  let message: String
-  let isBusy: Bool
-  let canSendAgain: Bool
-  let canDismiss: Bool
-
+  let title, message: String
+  let isBusy, canSendAgain, canDismiss: Bool
   static func from(_ state: CommandState) -> CommandBannerModel? {
     switch state {
-    case .ready:
-      return nil
-    case .sending(let command):
-      return CommandBannerModel(
-        tone: .info, title: "Sending \(command.action.noun)…",
-        message: "Waiting for the factory to answer.", isBusy: true, canSendAgain: false, canDismiss: false)
-    case .accepted(let command):
-      return CommandBannerModel(
-        tone: .active, title: "\(command.action.capitalizedNoun) accepted",
-        message: "The factory has it and is applying it. Checking for confirmation.", isBusy: true,
-        canSendAgain: false, canDismiss: false)
-    case .answerUnknown(let command):
-      return CommandBannerModel(
-        tone: .attention, title: "Answer lost — result unknown",
-        message:
-          "We do not know yet whether your \(command.action.noun) arrived. Nothing is shown as succeeded and nothing new will be sent. Request ID: \(command.id.uuidString.prefix(8)).",
-        isBusy: false, canSendAgain: true, canDismiss: false)
-    case .done(let command):
-      return CommandBannerModel(
-        tone: .success, title: "\(command.action.capitalizedNoun) recorded",
-        message: "The factory confirmed your \(command.action.noun).", isBusy: false,
-        canSendAgain: false, canDismiss: true)
-    case .refused(_, let refusal):
-      return CommandBannerModel(
-        tone: .danger, title: "Not done",
-        message: refusal.text, isBusy: false, canSendAgain: false, canDismiss: true)
+    case .ready: nil
+    case .sending(let c): .init(tone: .info, title: "Sending \(c.action.noun)…", message: "Waiting for the factory.", isBusy: true, canSendAgain: false, canDismiss: false)
+    case .accepted(let c): .init(tone: .active, title: "\(c.action.noun.capitalized) accepted", message: "The factory is applying it. Checking for confirmation.", isBusy: true, canSendAgain: false, canDismiss: false)
+    case .answerUnknown(let c): .init(tone: .attention, title: "Answer lost — result unknown", message: "We do not know whether your \(c.action.noun) arrived. Nothing is shown as succeeded and nothing new is sent. ID: \(c.id.uuidString.prefix(8)).", isBusy: false, canSendAgain: true, canDismiss: false)
+    case .done(let c): .init(tone: .success, title: "\(c.action.noun.capitalized) recorded", message: "The factory confirmed your \(c.action.noun).", isBusy: false, canSendAgain: false, canDismiss: true)
+    case .refused(_, let r): .init(tone: .danger, title: "Not done", message: r.text, isBusy: false, canSendAgain: false, canDismiss: true)
     }
-  }
-}
-
-extension FactoryCommand.Action {
-  var noun: String {
-    switch self {
-    case .approve: "approval"
-    case .reject: "rejection"
-    case .resume: "resume"
-    case .cancel: "cancellation"
-    }
-  }
-
-  var capitalizedNoun: String {
-    noun.prefix(1).uppercased() + noun.dropFirst()
   }
 }
 
 struct CommandStatusBanner: View {
   let controller: CommandController
-
   var body: some View {
-    if let model = CommandBannerModel.from(controller.state) {
-      FactoryBanner(tone: model.tone, title: model.title, message: model.message) {
-        if model.isBusy {
-          ProgressView()
-            .accessibilityLabel(model.title)
-        } else if model.canSendAgain {
-          Button("Check same request") {
-            Task { await controller.sendAgain() }
-          }
-          .buttonStyle(PhoneButtonStyle(.secondary))
-        } else if model.canDismiss {
-          Button("Dismiss") { controller.dismiss() }
-            .buttonStyle(PhoneButtonStyle(.secondary))
-        }
+    if let m = CommandBannerModel.from(controller.state) {
+      FactoryBanner(tone: m.tone, title: m.title, message: m.message) {
+        if m.isBusy { ProgressView().accessibilityLabel(m.title) }
+        else if m.canSendAgain { Button("Check same request") { Task { await controller.sendAgain() } }.buttonStyle(PhoneButtonStyle(.secondary, fullWidth: false)) }
+        else if m.canDismiss { Button("Dismiss") { controller.dismiss() }.buttonStyle(PhoneButtonStyle(.secondary, fullWidth: false)) }
       }
     }
   }
+}
+
+struct CardHeader: View {
+  @Environment(\.factoryTheme) private var theme
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+  let chip: String
+  let tone: FactoryTone
+  var meta: String?
+  var key: String?
+  var body: some View {
+    let stacked = dynamicTypeSize > .xLarge
+    let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: FactorySpacing.xs)) : AnyLayout(HStackLayout(alignment: .center, spacing: FactorySpacing.sm))
+    layout {
+      FactoryStateChip(chip, tone: tone)
+      if let meta { Text(verbatim: meta).factoryFont(.captionStrong).foregroundStyle(theme.textSecondary) }
+      if !stacked { Spacer(minLength: FactorySpacing.xs) }
+      if let key { Text(verbatim: key).factoryFont(.codeSmall).foregroundStyle(theme.textSecondary) }
+    }.frame(maxWidth: .infinity, alignment: .leading)
+  }
+}
+
+struct PhoneScroll<Content: View>: View {
+  @Environment(\.factoryTheme) private var theme
+  @ViewBuilder let content: Content
+  var body: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: FactorySpacing.lg) { content }
+        .padding(FactorySpacing.lg).frame(maxWidth: .infinity, alignment: .leading)
+    }.background(theme.background.ignoresSafeArea())
+  }
+}
+
+struct PhoneSheet<Content: View>: View {
+  let onClose: () -> Void
+  @ViewBuilder let content: Content
+  var body: some View {
+    NavigationStack { PhoneScroll { content }.toolbar { ToolbarItem(placement: .cancellationAction) { Button("Go back", action: onClose) } } }
+      .presentationDetents([.large])
+  }
+}
+
+struct PhoneField: View {
+  @Environment(\.factoryTheme) private var theme
+  let label, prompt: String
+  @Binding var text: String
+  var multiline = false
+  var body: some View {
+    Text(label).factoryFont(.detailStrong).foregroundStyle(theme.heading)
+    Group {
+      if multiline { TextField(prompt, text: $text, axis: .vertical).lineLimit(3...6) }
+      else { TextField(prompt, text: $text).keyboardType(.numberPad).textContentType(.oneTimeCode) }
+    }.padding(FactorySpacing.md)
+      .background(RoundedRectangle(cornerRadius: FactoryRadius.element).fill(theme.surfaceAlt))
+      .overlay(RoundedRectangle(cornerRadius: FactoryRadius.element).strokeBorder(theme.borderControl))
+  }
+}
+
+struct LoadingCard: View {
+  @Environment(\.factoryTheme) private var theme
+  let text: String
+  init(_ text: String) { self.text = text }
+  var body: some View { FactoryCard { HStack(spacing: FactorySpacing.md) { ProgressView(); Text(text).factoryFont(.bodyStrong).foregroundStyle(theme.heading) } } }
 }
 
 struct SectionHeading: View {
   @Environment(\.factoryTheme) private var theme
   let title: String
   var detail: String?
-
   var body: some View {
     VStack(alignment: .leading, spacing: FactorySpacing.xs) {
-      Text(title)
-        .factoryFont(.h3)
-        .foregroundStyle(theme.heading)
-        .accessibilityAddTraits(.isHeader)
-      if let detail {
-        Text(detail)
-          .factoryFont(.detail)
-          .foregroundStyle(theme.textSecondary)
-      }
-    }
-    .fixedSize(horizontal: false, vertical: true)
-    .frame(maxWidth: .infinity, alignment: .leading)
+      Text(title).factoryFont(.h3).foregroundStyle(theme.heading).accessibilityAddTraits(.isHeader)
+      if let detail { Text(detail).factoryFont(.detail).foregroundStyle(theme.textSecondary) }
+    }.fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
   }
 }
 
@@ -189,26 +163,14 @@ struct QuoteBlock: View {
   @Environment(\.factoryTheme) private var theme
   let text: String
   var source: String?
-
   var body: some View {
     HStack(alignment: .top, spacing: FactorySpacing.md) {
-      Rectangle()
-        .fill(theme.borderControl)
-        .frame(width: 3)
-        .accessibilityHidden(true)
+      Rectangle().fill(theme.borderControl).frame(width: 3).accessibilityHidden(true)
       VStack(alignment: .leading, spacing: FactorySpacing.xs) {
-        Text(verbatim: text)
-          .factoryFont(.body)
-          .foregroundStyle(theme.textStrong)
-          .fixedSize(horizontal: false, vertical: true)
-        if let source {
-          Text(source)
-            .factoryFont(.caption)
-            .foregroundStyle(theme.textSecondary)
-        }
+        Text(verbatim: text).factoryFont(.body).foregroundStyle(theme.textStrong).fixedSize(horizontal: false, vertical: true)
+        if let source { Text(source).factoryFont(.caption).foregroundStyle(theme.textSecondary) }
       }
-    }
-    .frame(maxWidth: .infinity, alignment: .leading)
+    }.frame(maxWidth: .infinity, alignment: .leading)
   }
 }
 
@@ -217,35 +179,19 @@ struct PhoneDock<Actions: View>: View {
   @Environment(\.dynamicTypeSize) private var dynamicTypeSize
   let note: String?
   let tone: FactoryTone
-  private let actions: Actions
-
-  init(note: String? = nil, tone: FactoryTone = .neutral, @ViewBuilder actions: () -> Actions) {
-    self.note = note
-    self.tone = tone
-    self.actions = actions()
-  }
-
+  @ViewBuilder let actions: Actions
   var body: some View {
     VStack(alignment: .leading, spacing: FactorySpacing.sm) {
       if let note, !dynamicTypeSize.isAccessibilitySize {
         HStack(alignment: .firstTextBaseline, spacing: FactorySpacing.sm) {
           FactoryToneMark(tone: tone, size: 10)
-          Text(note)
-            .factoryFont(.detailStrong)
-            .foregroundStyle(tone == .neutral ? theme.text : theme.text(tone))
-            .fixedSize(horizontal: false, vertical: true)
+          Text(note).factoryFont(.detailStrong).foregroundStyle(tone == .neutral ? theme.text : theme.text(tone)).fixedSize(horizontal: false, vertical: true)
         }
       }
       actions
-    }
-    .padding(.horizontal, FactorySpacing.lg)
-    .padding(.top, FactorySpacing.md)
-    .padding(.bottom, FactorySpacing.sm)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .background(theme.surface.ignoresSafeArea(edges: .bottom))
-    .overlay(alignment: .top) {
-      Rectangle().fill(theme.borderEmphasized).frame(height: FactoryMetrics.borderWidth)
-    }
+    }.padding(.horizontal, FactorySpacing.lg).padding(.top, FactorySpacing.md).padding(.bottom, FactorySpacing.sm)
+      .frame(maxWidth: .infinity, alignment: .leading).background(theme.surface.ignoresSafeArea(edges: .bottom))
+      .overlay(alignment: .top) { Rectangle().fill(theme.borderEmphasized).frame(height: FactoryMetrics.borderWidth) }
   }
 }
 
@@ -254,59 +200,24 @@ struct PhoneButtonStyle: ButtonStyle {
   @Environment(\.factoryTheme) private var theme
   @Environment(\.isEnabled) private var isEnabled
   let kind: Kind
-
-  init(_ kind: Kind) { self.kind = kind }
-
+  let fullWidth: Bool
+  init(_ kind: Kind, fullWidth: Bool = true) { self.kind = kind; self.fullWidth = fullWidth }
   func makeBody(configuration: Configuration) -> some View {
     let shape = RoundedRectangle(cornerRadius: FactoryRadius.container, style: .continuous)
-    let foreground: Color =
-      if !isEnabled { theme.textMuted } else {
-        switch kind {
-        case .primary: theme.onAccent
-        case .secondary: theme.textStrong
-        case .danger: theme.text(.danger)
-        }
-      }
-    let fill: Color =
-      if !isEnabled { theme.surfaceAlt } else {
-        switch kind {
-        case .primary: theme.accent.opacity(configuration.isPressed ? 0.8 : 1)
-        case .secondary: configuration.isPressed ? theme.surfacePopover : theme.surfaceAlt
-        case .danger: configuration.isPressed ? theme.fill(.danger) : theme.surfaceAlt
-        }
-      }
-    let border: Color =
-      if !isEnabled { theme.border } else {
-        switch kind {
-        case .primary: .clear
-        case .secondary: theme.borderControl
-        case .danger: theme.mark(.danger)
-        }
-      }
-
-    configuration.label
-      .factoryFont(.bodyStrong)
-      .multilineTextAlignment(.center)
-      .foregroundStyle(foreground)
-      .padding(.horizontal, FactorySpacing.lg)
-      .padding(.vertical, FactorySpacing.md)
-      .frame(maxWidth: .infinity, minHeight: FactoryMetrics.controlLg)
-      .background(shape.fill(fill))
-      .overlay(shape.strokeBorder(border, lineWidth: FactoryMetrics.borderWidth))
-      .contentShape(Rectangle())
+    let fg = !isEnabled ? theme.textMuted : kind == .primary ? theme.onAccent : kind == .danger ? theme.text(.danger) : theme.textStrong
+    let bg = !isEnabled ? theme.surfaceAlt : kind == .primary ? theme.accent.opacity(configuration.isPressed ? 0.8 : 1) : configuration.isPressed ? (kind == .danger ? theme.fill(.danger) : theme.surfacePopover) : theme.surfaceAlt
+    let border = !isEnabled ? theme.border : kind == .primary ? .clear : kind == .danger ? theme.mark(.danger) : theme.borderControl
+    configuration.label.factoryFont(.bodyStrong).multilineTextAlignment(.center).foregroundStyle(fg)
+      .padding(.horizontal, FactorySpacing.lg).padding(.vertical, FactorySpacing.md)
+      .frame(maxWidth: fullWidth ? .infinity : nil, minHeight: fullWidth ? FactoryMetrics.controlLg : FactoryMetrics.controlMin)
+      .background(shape.fill(bg)).overlay(shape.strokeBorder(border, lineWidth: FactoryMetrics.borderWidth)).contentShape(Rectangle())
   }
 }
 
 struct ThemeToggleButton: View {
   let appearance: FactoryAppearance
-
   var body: some View {
-    Button {
-      appearance.toggleTheme()
-    } label: {
-      Image(systemName: appearance.themeID == .solarizedDark ? "sun.max" : "moon")
-    }
-    .accessibilityLabel(
-      appearance.themeID == .solarizedDark ? "Switch to Paper light theme" : "Switch to Solarized Dark theme")
+    Button { appearance.toggleTheme() } label: { Image(systemName: appearance.themeID == .solarizedDark ? "sun.max" : "moon") }
+      .accessibilityLabel(appearance.themeID == .solarizedDark ? "Switch to Paper light theme" : "Switch to Solarized Dark theme")
   }
 }
