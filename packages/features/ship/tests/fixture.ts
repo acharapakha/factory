@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {
   type AcceptedRevision,
+  type BaseJoin,
   type GateAssessmentInput,
   type ShipPlan,
   type StageRequest,
@@ -93,6 +94,9 @@ export class Store implements ShipStore {
     this.plans.set(input.requestId, plan);
     return plan;
   }
+  async join(): Promise<BaseJoin> {
+    return { variant: "unmoved" };
+  }
   async readGate() {
     return this.snapshot;
   }
@@ -167,6 +171,7 @@ export async function fixture(overrides: Partial<ShipSource> = {}) {
     validation: { status: "missing" },
     declaredScope: { globs: ["src/**"], contractTests: [], evidenceRefs: [] },
     steers: { status: "present", steers: [] },
+    mayReturn: false,
     amendments: [],
     justifications: [],
     actor: { actorId: "gate", instanceId: "instance", kind: "service" },
@@ -176,6 +181,7 @@ export async function fixture(overrides: Partial<ShipSource> = {}) {
       ownSources: ["text"],
       ticketNamed: [],
       takenBack: false,
+      sentBack: false,
     },
     evidence: [
       {

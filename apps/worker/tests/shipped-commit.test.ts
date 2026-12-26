@@ -10,7 +10,7 @@ const SCRIPT = `
   import { readFileSync } from "node:fs";
   import { loadPacks } from "@acharapakha/factory-platform/packs";
   import { shipping, writesIn } from "./src/bindings/shipping.ts";
-  const { workType, base, stages } = JSON.parse(readFileSync(0, "utf8"));
+  const { workType, base, stages, joined } = JSON.parse(readFileSync(0, "utf8"));
   const { workTypes, roles } = await loadPacks();
   const read = {
     item: async () => ({ workType, route: stages.map(({ stageId }, i) => ({ stageId, traversalId: "t" + i })) }),
@@ -21,9 +21,13 @@ const SCRIPT = `
       record: { sourceObject: { sourceObjectId: "id-1" } },
     }),
     traversalRuns: async (_item, id) => stages[Number(id.slice(1))].runs.map((run, i) => ({ runId: id + "-" + i, ...run })),
-    changeSummary: async () => ({ baseRevision: base }),
+    changeSummary: async (_item, head) => ({ baseRevision: head === joined?.headRevision ? joined.baseRevision : base }),
+    // The last pass is the one that ships.
+    shipRecords: async () =>
+      joined ? [{ request: { traversalId: ship.traversalId, number: 1 }, result: { variant: "joined" }, joined }] : [],
     runResult: async (runId) => "journal-" + runId,
   };
+  const ship = { itemId: "item-1", traversalId: "t" + (stages.length - 1), stageId: "ship", requestId: "req-1" };
   const { source, reviewed } = shipping({
     projectId: "11111111-aaaa-4111-8111-000000000001",
     machineId: "machine",
@@ -40,7 +44,6 @@ const SCRIPT = `
     criticalPaths: [],
     passthrough: false,
   });
-  const ship = { itemId: "item-1", traversalId: "t" + (stages.length - 1), stageId: "ship", requestId: "req-1" };
   const review = await reviewed("item-1", "t" + (stages.length - 2), read);
   const ships = (await source(ship, read))?.headRevision ?? null;
   console.log(JSON.stringify({ ships, reviewed: review?.workspace.baseRevision ?? null }));
@@ -48,11 +51,14 @@ const SCRIPT = `
 type Run = { phase: string; headRevision: string | null };
 const ended = (phase: string, headRevision: string | null = null): Run => ({ phase, headRevision });
 
-function shipped(...stages: [stageId: string, ...runs: Run[]][]): unknown {
+type Stage = [stageId: string, ...runs: Run[]];
+/** What an item reads and ships after these stages, and after this join of the change that ships. */
+const shipped = (...stages: Stage[]) => asked(stages);
+function asked(stages: Stage[], joined?: Readonly<Record<string, string>>): unknown {
   const all = [...stages, ["ship"] as const].map(([stageId, ...runs]) => ({ stageId, runs }));
   const { stdout, stderr } = spawnSync(process.execPath, ["--input-type=module", "--eval", SCRIPT], {
     cwd: new URL("../", import.meta.url),
-    input: JSON.stringify({ workType: "ticket_with_review", base, stages: all }),
+    input: JSON.stringify({ workType: "ticket_with_review", base, stages: all, joined }),
     encoding: "utf8",
   });
   assert.ok(stdout, stderr);
@@ -92,4 +98,16 @@ test("no commit is read or ships when the last work has none", () => {
     ["review", ended("completed")],
   );
   assert.deepEqual(found, { ships: null, reviewed: null });
+});
+
+// Why: a joined commit is made while the change ships, so no agent has read it. If the review were told that it is about
+// that commit, the owner would be shown an answer about other people's work that nobody looked at.
+test("a change that was joined with its target branch ships joined, and its review stays about the agent's own commit", () => {
+  const [moved, joined] = [commit("e"), commit("f")];
+  const stages: Stage[] = [
+    ["implement", ended("completed", built)],
+    ["review", ended("completed")],
+  ];
+  const join = { from: built, previousBase: base, baseRevision: moved, headRevision: joined, mirror: "copy" };
+  assert.deepEqual(asked(stages, join), { ships: joined, reviewed: built });
 });

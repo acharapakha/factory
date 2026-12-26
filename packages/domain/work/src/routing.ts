@@ -13,6 +13,8 @@ const findingDispositions = [
   "local_fix",
   "systemic_redesign",
   "rejected",
+  // The owner wants something changed in the work and said what. A rejection ends it instead.
+  "sent_back",
   "ship_condition_unmet",
   "still_active",
   "cleared_false_positive",

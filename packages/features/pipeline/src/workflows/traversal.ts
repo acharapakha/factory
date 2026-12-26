@@ -7,9 +7,10 @@ import type { StageState, ValidWorkType } from "@acharapakha/factory-domain/work
 import { ApplicationFailure, CancellationScope, ParentClosePolicy, sleep, uuid4 } from "@temporalio/workflow";
 import { type GateExit, type NextStage, nextStage, ships, startable, taskMove } from "./decisions.ts";
 import { startChild } from "./generated/calls.ts";
+import { failureOf, RUNTIME_REVOKED } from "./io.ts";
 import { type ItemRun, newCommandId, RuntimeRevoked } from "./item-run.ts";
 import { reported } from "./reasons.ts";
-import { ship } from "./ship-stage.ts";
+import { recordedNo, ship } from "./ship-stage.ts";
 import type { StagePlan, TaskPlan } from "./types.ts";
 
 export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextStage> {
@@ -137,9 +138,16 @@ async function selectRuntime(
     const parked = state.stage?.tag === "blocked_runtime";
     if (!parked) await run.running();
     const settings = await run.during(run.call.snapshotSettings({ scope, applyPoint: "next_stage" }));
-    const selected = await run.during(
-      run.call.resolveRuntime({ projectId, itemId, traversalId, itemManifestRef, trigger }),
-    );
+    const selected = await run
+      .during(run.call.resolveRuntime({ projectId, itemId, traversalId, itemManifestRef, trigger }))
+      .catch(async (error: unknown) => {
+        if (failureOf(error) !== RUNTIME_REVOKED) throw error;
+        // The item's release is gone, and the factory has no way to another. What the owner said last stays in the reason.
+        await run.resumed();
+        const denied = await recordedNo(run, scope);
+        const said = denied && (denied.sentBack === true ? "sent_back" : "rejected");
+        return run.stop(said ? `${RUNTIME_REVOKED}:${said}` : RUNTIME_REVOKED);
+      });
     if (selected.variant === "revocation_not_affecting") {
       // A fact about the revocation, not a runtime: the stage, already taken back, selects again.
       trigger = { variant: "stage_entered" };

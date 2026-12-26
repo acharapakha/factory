@@ -84,7 +84,10 @@ function resolved(evidence: RunEvidence, projectId: ProjectId) {
     ref: refOf({ kind: "ledger", id: stored.id }),
     evidence: stored.agent ? bodyOf(stored.body) : stored.body,
   }));
-  const citations = new Map(evidence.citations.map((c) => [c.citationId, c]));
+  // A value with actors of two instances is refused by its contract. The owner's login has an instance of its own, so an
+  // entry that cited their note would make everything about the item unreadable. The objective tells the note instead.
+  const own = evidence.citations.filter(({ actor }) => actor.instanceId === evidence.producer.instanceId);
+  const citations = new Map(own.map((c) => [c.citationId, c]));
   const checks = new Map<string, ResolvedCheck>();
   for (const { id: entryId, producer, evidence: body } of entries)
     if (body.variant === "fact" && body.outcome)
@@ -184,7 +187,7 @@ export function deriveRecord(evidence: RunEvidence, projectId: ProjectId, input:
 /** The briefing of the run's item. A part that is read here for the first time leaves `notProvided`. */
 export function selectContext(evidence: RunEvidence, projectId: ProjectId, input: GetWorkContextInput) {
   if (input.itemId !== evidence.run.itemId) throw new Refused("access_denied");
-  const { entries } = resolved(evidence, projectId);
+  const { entries, citations } = resolved(evidence, projectId);
   const selected = selectBriefing({
     projectId,
     itemRef: input.itemId,
@@ -200,7 +203,7 @@ export function selectContext(evidence: RunEvidence, projectId: ProjectId, input
         body,
       }),
     ),
-    citations: evidence.citations,
+    citations: [...citations.values()],
     artifactRefs: evidence.artifacts.map(({ id, digest, labels, provenanceRef }) => ({
       projectId,
       kind: "artifact",

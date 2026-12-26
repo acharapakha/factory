@@ -3,6 +3,8 @@ import type {
   ActorRef,
   ApprovalEvidenceBundle,
   ApprovalScope,
+  BaseJoin,
+  BaseJoinRequest,
   ChangeSummary,
   CriticalMark,
   Destination,
@@ -72,7 +74,10 @@ export interface ShipSnapshot {
     ownSources: readonly string[];
     ticketNamed: readonly string[];
     takenBack: boolean | "unknown";
+    sentBack: boolean;
   } | null;
+  /** Whether the item's kind of work goes back to its agent when the owner sends this change back. */
+  mayReturn: boolean;
   /** Includes the diff and the labeled references for all other committed evidence. */
   evidence: ApprovalEvidenceBundle["items"];
 }
@@ -87,6 +92,8 @@ export interface AssessmentRecord {
   approvalScope?: ApprovalScope;
   /** Whether the change is critical. The evidence names its digest, so the approval covers it. */
   mark?: CriticalMark;
+  /** Set when the owner can send the change back instead of an answer. The desk offers it only then. */
+  mayReturn?: true;
 }
 
 export interface MergeSnapshot {
@@ -110,6 +117,8 @@ export interface MergeSnapshot {
 }
 
 export interface ShipStore {
+  /** Joins the finished change with the target branch as it is now, and stores the first result by request ID. */
+  join(input: BaseJoinRequest): Promise<BaseJoin>;
   /** Verify the stage and pin the source and result by project and request ID on first use. */
   plan(input: StageRequest, build: (source: ShipSource | null) => ShipPlan): Promise<ShipPlan>;
   readGate(input: GateAssessmentInput): Promise<ShipSnapshot | null>;
