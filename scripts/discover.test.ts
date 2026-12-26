@@ -1,0 +1,52 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+
+const action = readFileSync(new URL("../.github/actions/discover/action.yml", import.meta.url), "utf8");
+const run = action.match(/^      run: \|\n((?: {8}[^\n]*\n|\n)+)/m)?.[1];
+assert.ok(run);
+
+test("discover expands the test shard count and defaults to one test job", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "discover-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const output = join(root, "output");
+  writeFileSync(join(root, "package.json"), JSON.stringify({ name: "root", private: true }));
+  writeFileSync(join(root, "pnpm-workspace.yaml"), "packages: [packages/*]\n");
+
+  const writePackage = (name: string, ci?: { testShards: number }) => {
+    const dir = join(root, "packages", name);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name, scripts: { test: "node --test" }, ci }));
+  };
+  const discover = () =>
+    spawnSync("bash", ["-c", run.replace(/^ {8}/gm, "")], {
+      cwd: root,
+      encoding: "utf8",
+      env: { ...process.env, GITHUB_OUTPUT: output, SINCE: "" },
+    });
+
+  writePackage("plain");
+  writePackage("sharded", { testShards: 2 });
+  const result = discover();
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  const packages = readFileSync(output, "utf8").match(/^packages=(.*)$/m)?.[1];
+  assert.ok(packages);
+  assert.deepEqual(
+    JSON.parse(packages).map(({ name, testShards }: { name: string; testShards: string[] }) => ({ name, testShards })),
+    [
+      { name: "plain", testShards: ["1/1"] },
+      { name: "sharded", testShards: ["1/2", "2/2"] },
+    ],
+  );
+
+  // An invalid manifest must fail discovery even when a valid package follows it.
+  writePackage("plain", { testShards: 1.5 });
+  const invalid = discover();
+  assert.ifError(invalid.error);
+  assert.notEqual(invalid.status, 0);
+  assert.match(invalid.stderr, /ci\.testShards must be an integer/);
+});

@@ -96,6 +96,8 @@ export class ItemRun {
   readonly #closed: Promise<unknown>[] = [];
   /** Why the open stage is given up: its runs are ended, its steps withdrawn, and the stage that follows a failure begins. */
   givenUp: "stage_time_over" | "unfinishable" | null = null;
+  /** How often the item was stopped or left a stop. Compared only within one run of the workflow. */
+  pauses = 0;
   /** The setup requests the desk has not answered yet. */
   #setupRequests = 0;
 
@@ -164,6 +166,21 @@ export class ItemRun {
     return call;
   }
 
+  /**
+   * `during` for work whose result is stored and changes what comes next. A revocation takes hold only at the next
+   * wait, so that nothing starts again beside work that is still going on.
+   */
+  async outlast<T>(call: Promise<T>): Promise<T> {
+    let settled = false;
+    const mark = () => {
+      settled = true;
+    };
+    call.then(mark, mark);
+    await this.settle(() => settled || isOver(this.state.item));
+    if (isOver(this.state.item)) throw new ItemEnded();
+    return call;
+  }
+
   /** `during` for what must be known before the item closes: a cancel is carried out meanwhile and does not leave. */
   async finish<T>(call: Promise<T>): Promise<T> {
     let settled = false;
@@ -178,6 +195,15 @@ export class ItemRun {
   /** Passes when the item runs; called before anything new starts, so a pause or cancel takes hold there. */
   running(): Promise<void> {
     return this.waitUntil(() => this.state.item.tag === "running");
+  }
+
+  /**
+   * Waits while the owner has the item stopped, and tells whether it was stopped or resumed after `since`. A parked item
+   * needs no resume.
+   */
+  async resumed(since = this.pauses): Promise<boolean> {
+    if (this.state.item.tag === "paused") await this.waitUntil(() => this.state.item.tag !== "paused");
+    return this.pauses !== since;
   }
 
   /** `running` for what follows a merge: a cancel can't take that back, so it is carried on to its end. */
@@ -205,6 +231,7 @@ export class ItemRun {
       ...(stageEvidence === undefined ? {} : { stageEvidence }),
       ...(reasonRef === undefined ? {} : { reasonRef }),
     });
+    if ((next.tag === "paused") !== (state.item.tag === "paused")) this.pauses += 1;
     state.item = next;
     await this.#perform(effects, cause);
   }
