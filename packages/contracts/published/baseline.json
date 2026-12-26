@@ -3,9 +3,9 @@
   "compat": "compat/v1/openapi.compat.v1.json",
   "http": ["http/v1/openapi.public.v1.json", "http/v1/openapi.instance.v1.json"],
   "files": {
-    "http/v1/openapi.public.v1.json": "sha256:dd43356cd2f917473a1b573e5f50c6fa56ea1c57cc4f0bcbfbc490d5f41da917",
+    "http/v1/openapi.public.v1.json": "sha256:a57455c807d61e9d6816f89f38ad4c7eb6ed9712c9e1b3d777ca56215423efbb",
     "http/v1/openapi.instance.v1.json": "sha256:0482ed9d99c5b54130c75256dc0e0c117639330bf1a7e0124fcf4958d892e531",
-    "compat/v1/openapi.compat.v1.json": "sha256:059c58db9e31a04bf15308d8e75bb1b49f511cd954c1829e55d0ff3e332de873"
+    "compat/v1/openapi.compat.v1.json": "sha256:efa063b3ae8fbf748eade0d99bac782dd54a42fe83d9046a7646acea5faa8c6f"
   },
   "families": {
     "attach/v1": {
@@ -22613,6 +22613,107 @@
               "cursor": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,512}$" }
             }
           }
+        },
+        "urn:factory:work:WorkReview:1": {
+          "name": "WorkReview",
+          "digest": "sha256:5f4dcb92290eae00f916969c3625e57d3646650e5537ec9dae8a761058e8197d",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:factory:work:WorkReview:1",
+            "title": "WorkReview",
+            "description": "What a second agent said about the finished change of an item. It decides nothing. Every text in it is that agent's own word, so show it as a quotation.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["projectId", "itemId", "review"],
+            "properties": {
+              "projectId": { "$ref": "urn:factory:common:ProjectId:1" },
+              "itemId": { "$ref": "urn:factory:common:ItemId:1" },
+              "review": {
+                "description": "none means that no review of this item has started. running and unanswered name the last review: an unanswered one is over without a valid answer.",
+                "type": "object",
+                "discriminator": { "propertyName": "variant" },
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["variant"],
+                    "properties": { "variant": { "const": "none" } }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["variant", "runId", "headRevision"],
+                    "properties": {
+                      "variant": { "const": "running" },
+                      "runId": { "$ref": "urn:factory:common:RunId:1" },
+                      "headRevision": { "$ref": "urn:factory:common:Id:1" }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["variant", "runId", "headRevision"],
+                    "properties": {
+                      "variant": { "const": "unanswered" },
+                      "runId": { "$ref": "urn:factory:common:RunId:1" },
+                      "headRevision": { "$ref": "urn:factory:common:Id:1" }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "variant",
+                      "runId",
+                      "headRevision",
+                      "diffDigest",
+                      "answer",
+                      "summary",
+                      "reasons",
+                      "lookedAt"
+                    ],
+                    "properties": {
+                      "variant": { "const": "answered" },
+                      "runId": { "$ref": "urn:factory:common:RunId:1" },
+                      "headRevision": { "$ref": "urn:factory:common:Id:1" },
+                      "diffDigest": { "$ref": "urn:factory:common:Digest:1", "x-factory-digest": "bytes" },
+                      "answer": {
+                        "description": "approve means no objection. ask_owner means that the agent wants the owner to look at it.",
+                        "type": "string",
+                        "x-factory-open": true,
+                        "pattern": "^[a-z][a-z0-9_]{0,63}$",
+                        "x-extensible-enum": ["approve", "ask_owner"]
+                      },
+                      "summary": { "type": "string", "minLength": 1, "maxLength": 2000 },
+                      "reasons": {
+                        "type": "array",
+                        "maxItems": 50,
+                        "items": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": ["code", "text", "paths"],
+                          "properties": {
+                            "code": { "$ref": "urn:factory:common:Id:1" },
+                            "text": { "type": "string", "minLength": 1, "maxLength": 2000 },
+                            "paths": {
+                              "type": "array",
+                              "maxItems": 100,
+                              "items": { "type": "string", "minLength": 1, "maxLength": 1024 }
+                            }
+                          }
+                        }
+                      },
+                      "lookedAt": {
+                        "type": "array",
+                        "maxItems": 100,
+                        "items": { "type": "string", "minLength": 1, "maxLength": 2000 }
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
         }
       },
       "declarations": {},
@@ -22989,7 +23090,53 @@
             }
           }
         ],
-        "urn:factory:work:WorkListInput:1": [{ "name": "next-page", "value": { "limit": 25, "cursor": "aXRlbS0x" } }]
+        "urn:factory:work:WorkListInput:1": [{ "name": "next-page", "value": { "limit": 25, "cursor": "aXRlbS0x" } }],
+        "urn:factory:work:WorkReview:1": [
+          {
+            "name": "answered",
+            "value": {
+              "projectId": "proj-1",
+              "itemId": "item-1",
+              "review": {
+                "variant": "answered",
+                "runId": "run-1",
+                "headRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "diffDigest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                "answer": "ask_owner",
+                "summary": "Refuses an empty name.",
+                "reasons": [
+                  { "code": "weaker_test", "text": "The test no longer checks the text.", "paths": ["name.test.js"] }
+                ],
+                "lookedAt": ["name.js: the new check"]
+              }
+            }
+          },
+          { "name": "none", "value": { "projectId": "proj-1", "itemId": "item-1", "review": { "variant": "none" } } },
+          {
+            "name": "running",
+            "value": {
+              "projectId": "proj-1",
+              "itemId": "item-1",
+              "review": {
+                "variant": "running",
+                "runId": "run-1",
+                "headRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              }
+            }
+          },
+          {
+            "name": "unanswered",
+            "value": {
+              "projectId": "proj-1",
+              "itemId": "item-1",
+              "review": {
+                "variant": "unanswered",
+                "runId": "run-1",
+                "headRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              }
+            }
+          }
+        ]
       }
     }
   },

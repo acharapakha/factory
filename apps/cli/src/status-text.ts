@@ -1,6 +1,7 @@
 import type { Client } from "./commands.ts";
 import { commandLine } from "./program.ts";
 import { reasonText } from "./reason-text.ts";
+import { type Review, reviewLines } from "./review-text.ts";
 import type { Returns } from "./send-back.ts";
 import { span, usageLines } from "./usage-text.ts";
 
@@ -20,6 +21,8 @@ interface Facts {
   readonly reason: Partial<Reason>;
   /** Empty for a server from before this read. */
   readonly progress: Partial<Progress>;
+  /** Empty for a server from before this read, and in a list. */
+  readonly review: Partial<Review>;
   /** Null when it can't be said for sure whether one is open. */
   readonly approvals: readonly OpenApproval[] | null;
   /** Null when the server can't say it or this login may not see it. */
@@ -139,6 +142,8 @@ function stageWords(stageId: string): { readonly work: string; readonly next: st
       return { work: "the change", next: "the factory checks the change and asks for an approval." };
     case "validate":
       return { work: "the validation of the change", next: "an approval is asked for, or the change is fixed first." };
+    case "review":
+      return { work: "the review of the change", next: "an approval is asked for, whatever the review says." };
     default:
       return { work: `the step "${stageId}"`, next: "what follows depends on the result." };
   }
@@ -325,7 +330,7 @@ export function endWord({ status }: Work): string | undefined {
 
 /** What the owner reads. The first line says what happens now, and the second what comes next or who has to act. */
 export function workText(facts: Facts): string {
-  const { work, progress } = facts;
+  const { work, progress, review } = facts;
   const end = endTold(facts);
   const [now, next] = end ?? openTold(facts);
   // Since when an approval waits is said with it. A pause and a new end of a wait are changes, too, so no step is named.
@@ -334,6 +339,7 @@ export function workText(facts: Facts): string {
     now,
     `Next: ${next}`,
     ...(end ? [] : approvalLines(facts)),
+    ...reviewLines(review),
     ...(at === undefined ? [] : [`${end ? "Ended" : "Last change"}: ${minute(at)}, ${age(at)} ago`]),
     ...(facts.usage ? usageLines(facts.usage) : []),
     ...pullRequestLines(progress, end !== undefined),

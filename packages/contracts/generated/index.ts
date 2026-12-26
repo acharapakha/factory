@@ -357,6 +357,7 @@ export type { PrepareCommitRequest } from "./types/session/PrepareCommitRequest.
 export type { ProvisionDisposition } from "./types/session/ProvisionDisposition.ts";
 export type { QuotaPollRequest } from "./types/session/QuotaPollRequest.ts";
 export type { ReadTurnRequest } from "./types/session/ReadTurnRequest.ts";
+export type { ReviewAnswer } from "./types/session/ReviewAnswer.ts";
 export type { RunCommandSignal } from "./types/session/RunCommandSignal.ts";
 export type { RunFence } from "./types/session/RunFence.ts";
 export type { RunOutcome } from "./types/session/RunOutcome.ts";
@@ -497,6 +498,7 @@ export type { WorkList } from "./types/work/WorkList.ts";
 export type { WorkListInput } from "./types/work/WorkListInput.ts";
 export type { WorkProgress } from "./types/work/WorkProgress.ts";
 export type { WorkReason } from "./types/work/WorkReason.ts";
+export type { WorkReview } from "./types/work/WorkReview.ts";
 export type { WorkStatus } from "./types/work/WorkStatus.ts";
 export {
   validateAttachChangedEvent,
@@ -900,6 +902,7 @@ export {
   validateProvisionDisposition,
   validateQuotaPollRequest,
   validateReadTurnRequest,
+  validateReviewAnswer,
   validateRunCommandSignal,
   validateRunFence,
   validateRunOutcome,
@@ -1056,5 +1059,6 @@ export {
   validateWorkListInput,
   validateWorkProgress,
   validateWorkReason,
+  validateWorkReview,
   validateWorkStatus,
 } from "./validators/work.js";

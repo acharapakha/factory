@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import type { ApprovalDetail, Board, Change, OpenApproval } from "../reads.ts";
 import { filesNamed, warningsIn } from "./card-lines.ts";
-import { commandFor } from "./commands.ts";
+import { approveCommand, commandFor } from "./commands.ts";
 import { useApproval, useUsage } from "./connection.ts";
 import { type DiffLine, readDiff } from "./diff.ts";
 import { Command, CriticalWord, Line, PullRequest, placeOn, Since, StateWord, Warning } from "./parts.tsx";
@@ -185,11 +185,12 @@ interface DecideProps {
   readonly detail: ApprovalDetail;
   readonly decidable: boolean;
   readonly fresh: boolean;
-  readonly line: (verb: "approve" | "reject" | "diff") => string | undefined;
+  readonly approve: string | undefined;
+  readonly line: (verb: "reject" | "diff") => string | undefined;
 }
 /** The command stands here only while the request waits as far as anyone knows, and its change can be read. */
-function Decide({ detail, decidable, fresh, line }: DecideProps) {
-  const { change, critical, scopeDigest } = detail;
+function Decide({ detail, decidable, fresh, approve, line }: DecideProps) {
+  const { change, critical } = detail;
   if (!fresh) return <Warning>Whether this still waits is unknown at the moment, so no command stands here.</Warning>;
   if (!decidable || !detail.decidable)
     return <Warning>The factory takes no decision on this now. The text above says why, if it is known.</Warning>;
@@ -206,10 +207,11 @@ function Decide({ detail, decidable, fresh, line }: DecideProps) {
       )}
       {critical.state !== "not_critical" && <CriticalWord critical={critical} />}
       <OpenPoints detail={detail} />
-      <p>Run this in the factory's repository. It shows the request again and asks before it approves.</p>
-      <Command command={line("approve")} label="Copy the command" />
-      <p>It must ask about this digest. If it names another one, the request has changed: don't approve it.</p>
-      <pre>{scopeDigest}</pre>
+      <p>
+        Run this in the factory's repository. It shows the request again and asks before it approves. If the request has
+        changed since, it refuses.
+      </p>
+      <Command command={approve} label="Copy the command" />
       <p>
         To reject it instead, add your reason in quotes to this. It rejects at once, without asking, and ends the work
         on this ticket.
@@ -260,7 +262,13 @@ function Approval({ approval, projectId, itemId, request, fresh, onChange }: App
       </section>
       <section>
         <h2 id={placeOn(itemId, request)}>Decide</h2>
-        <Decide detail={detail} decidable={decidable} fresh={fresh} line={line} />
+        <Decide
+          detail={detail}
+          decidable={decidable}
+          fresh={fresh}
+          approve={approveCommand(projectId, approvalId, detail.scopeDigest)}
+          line={line}
+        />
       </section>
     </>
   );

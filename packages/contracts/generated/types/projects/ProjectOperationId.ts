@@ -33,6 +33,7 @@ export type ProjectOperationId =
   | "GetWorkContext"
   | "GetWorkProgress"
   | "GetWorkReason"
+  | "GetWorkReview"
   | "GetWorkStatus"
   | "HumanReport"
   | "IssueApprovalChallenge"

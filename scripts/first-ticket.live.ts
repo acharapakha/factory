@@ -35,8 +35,13 @@ function codeOf(seed: Buffer): string {
   return String((mac.readUInt32BE(mac.readUInt8(19) & 15) & 0x7fffffff) % 1_000_000).padStart(6, "0");
 }
 
+/** When the worker is killed. After the push is the hardest moment: it went out, and nothing here knows. */
+const moment = process.env.FIRST_TICKET_WORKER_DIES ?? "after the push";
+/** With one of the moments a second agent reads the change before the owner is asked. The rest stays the same. */
+const reviewed = moment === "before the push";
+
 /** A machine with the owner's three steps done, and the outside world in a folder. */
-async function machine() {
+async function machine(workType: string) {
   const { user, env, outside, at } = await emptyHome();
   const node = async (...args: string[]) =>
     (await run(process.execPath, args, { cwd: repository, env: { ...env, FACTORY_LOGIN_ROOT: at.logins } })).stdout;
@@ -44,7 +49,7 @@ async function machine() {
   const { secret, account, approvalCode, project: writeProject } = ownerSteps(at);
   account();
   approvalCode();
-  writeProject(true);
+  writeProject(true, workType);
 
   await seedRepository({ folder: outside, repo }, { "greeting.txt": "Hello\n" }, "sha1");
   const ticket = { identifier: "EX-1", teamId: "team-1", title: "Greet the world", description: "Say hello to all." };
@@ -82,8 +87,9 @@ async function machine() {
 test("a ticket is worked on, sent back, corrected, approved and merged once, though the runner and the worker are killed", {
   timeout: 2_100_000,
 }, async (t) => {
-  const { user, at, env, outside, turns, tokens, faults, secret, facts, stack, project, login, logins } =
-    await machine();
+  const { user, at, env, outside, turns, tokens, faults, secret, facts, stack, project, login, logins } = await machine(
+    reviewed ? "ticket_with_review" : "ticket_without_validation",
+  );
   const output: string[] = [];
   const report = (line: string) => {
     output.push(line);
@@ -208,9 +214,20 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
 
   const second = await start();
   const approvalIn = (text: string) => /"waitingApprovals":\["([^"]+)"/.exec(text)?.[1];
+  /** The run of the review that each request came with. */
+  const reviews: string[] = [];
   const request = async (what: string, other?: string) => {
     const waiting = await item(what, 300_000, second.ended, (text) => ![undefined, other].includes(approvalIn(text)));
     assert.deepEqual(writes(), [], "something left before the approval");
+    const { text: told } = await factory(["status", itemId]);
+    if (reviewed) {
+      // What the reviewer answered is there in time, and its objection stops nothing.
+      const review = { variant: "answered", answer: "ask_owner", summary: "It changes the greeting." };
+      assert.partialDeepStrictEqual(waiting.review, review);
+      assert.match(told, /unsure: "Is this the wanted greeting\?" in "greeting\.txt"/);
+      assert.doesNotMatch(told, /nobody reviewed/);
+      reviews.push(waiting.review.runId);
+    } else assert.doesNotMatch(told, /Review/);
     return approvalIn(JSON.stringify(waiting)) ?? "";
   };
   const firstId = await request("the first approval request");
@@ -221,6 +238,7 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
   assert.equal(back.code, 0, back.text);
   // The next run gets the owner's words and goes on from the first change, or it would have nothing new to commit.
   const approvalId = await request("the request for the corrected change", firstId);
+  assert.equal(new Set(reviews).size, reviewed ? 2 : 0, "the corrected change is reviewed again");
   const late = await factory(["approve", firstId], codeOf(secret));
   assert.match(late.text, /This approval request is closed/);
   // The card shows what the push publishes, read from the real mirror. The ticket's title is another text.
@@ -237,9 +255,7 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
   const wrong = await factory(["approve", approvalId], codeOf(randomBytes(20)));
   assert.notEqual(wrong.code, 0, wrong.text);
   assert.deepEqual(writes(), []);
-  // After the push is the hardest moment: it went out, and nothing here knows. FIRST_TICKET_WORKER_DIES names another.
   const dying = join(outside, "worker-dies");
-  const moment = process.env.FIRST_TICKET_WORKER_DIES ?? "after the push";
   writeFileSync(dying, moment);
   // Main moves while the owner decides, so their yes is for a commit that no longer fits. The worker dies in the join.
   const newMain =
@@ -285,7 +301,11 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
   // The runner's numbers came all the way to the owner's terminal.
   const used = (await factory(["status", itemId])).text;
   assert.match(used, /^Agent time: /m);
-  assert.match(used, /^Tokens: 30 new input, 2,000 cached input, 40 output/m);
+  // The reviewer's turns cost the owner as much as the writer's.
+  const counted = reviewed
+    ? /^Tokens: 60 new input, 4,000 cached input, 80 output/m
+    : /^Tokens: 30 new input, 2,000 cached input, 40 output/m;
+  assert.match(used, counted);
   // The words came from the commit, and are the ones that the card showed.
   const { pulls } = JSON.parse(readFileSync(join(outside, "remote.json"), "utf8"));
   const title = "Say hello to the world";

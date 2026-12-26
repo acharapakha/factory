@@ -1,6 +1,12 @@
 import { join } from "node:path";
 import { publishedTexts } from "@acharapakha/factory-connectors/github";
-import type { ActorRef, ChangeSummary, ProjectId, WorkTypePackEntry } from "@acharapakha/factory-contracts";
+import type {
+  ActorRef,
+  ChangeSummary,
+  ProjectId,
+  RoleDefinition,
+  WorkTypePackEntry,
+} from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import {
   type BrokerResolver,
@@ -10,6 +16,7 @@ import {
   pullRequestText,
 } from "@acharapakha/factory-features/broker/activities";
 import type { githubRepository } from "@acharapakha/factory-features/projects/api";
+import type { AssemblyHost } from "@acharapakha/factory-features/session/activities";
 import { joinedMirrors, lastJoin, type ShipResolver } from "@acharapakha/factory-features/ship/activities";
 import { type Reads, StorageRefusal } from "@acharapakha/factory-platform-db";
 import { approverStillCounts, criticalFacts } from "./critical.ts";
@@ -30,6 +37,8 @@ export interface ShippingOptions extends Pick<JoiningOptions, "files" | "scanner
   };
   readonly workTypes: readonly WorkTypePackEntry[];
   readonly service: ActorRef;
+  /** Whether the agents of a stage change the repository. */
+  readonly writes: (workType: string | null | undefined, stageId: string) => boolean;
   /** Paths of the repository whose change always waits for the owner, as the project file names them. */
   readonly criticalPaths: readonly string[];
   /** Whether a program with its own login may approve what no rule calls critical. */
@@ -48,12 +57,14 @@ const REQUIRED_CHECKS: string[] = [];
 /** The same name that the run was told to use. */
 const branchOf = (itemId: string) => `factory/${itemId}`;
 
-interface EarlierWork {
+interface ForRuns {
   /** The change that the assignment finished in an earlier pass. Undefined on its first pass. */
   earlier(
     scope: { readonly itemId: string; readonly assignmentId: string; readonly traversalId: string },
     read: Reads,
   ): Promise<{ readonly headRevision: string; readonly journalId: string } | undefined>;
+  /** What a review in this stage is about: the agent's own finished change, before any join with the target branch. */
+  reviewed(itemId: string, traversalId: string, read: Reads): ReturnType<AssemblyHost["reviewed"]>;
 }
 
 /** Whether a change that the owner sends back from this pass is worked on again. Not every work type has such a way. */
@@ -63,6 +74,15 @@ function leadsBack({ definition }: WorkTypePackEntry, { route }: Item, traversal
     ({ from, onOutcome, to }) => from === at && onOutcome === "sent_back" && to.variant === "stage",
   );
 }
+
+/** Answers whether a stage's agents change the repository, by the role that its work type gives the stage. */
+export const writesIn =
+  (workTypes: readonly WorkTypePackEntry[], roles: readonly RoleDefinition[]): ShippingOptions["writes"] =>
+  (workType, stageId) => {
+    const type = workTypes.find(({ definition }) => definition.typeId === workType);
+    const role = type?.stageBindings.find((binding) => binding.stageId === stageId)?.primaryRole;
+    return roles.find(({ roleId }) => roleId === role)?.writeAccess !== "none";
+  };
 
 /**
  * What the ship gate and the broker need to know of a change. Everything comes from storage and from the files of the
@@ -75,14 +95,18 @@ export function shipping({
   repository,
   workTypes,
   service,
+  writes,
   criticalPaths,
   passthrough,
   ...joining
-}: ShippingOptions): BrokerResolver & Pick<ShipResolver, "source" | "facts" | "join"> & EarlierWork {
+}: ShippingOptions): BrokerResolver & Pick<ShipResolver, "source" | "facts" | "join"> & ForRuns {
   const { repoId, baseRef, connectorInstanceId, place } = repository;
   const repo = { ...place.repo, defaultBranch: baseRef };
 
-  /** The change of the last stage that ran before this traversal, and the host's sealed mirror of its commit. */
+  /**
+   * The change of the last stage that ran before this traversal, and the host's sealed mirror of its commit. A stage
+   * that only reads, such as a review, is passed over.
+   */
   async function finishedChange(itemId: string | undefined, traversalId: string | undefined, read: Reads) {
     const item = itemId ? await read.item(itemId) : null;
     if (!itemId || !item) return null;
@@ -91,7 +115,7 @@ export function shipping({
     return changeIn(
       itemId,
       item,
-      before.map((step) => step.traversalId),
+      before.filter(({ stageId }) => writes(item.workType, stageId)).map((step) => step.traversalId),
       read,
     );
   }
@@ -211,6 +235,15 @@ export function shipping({
         if (over || (old && !(await joinedMirrors(read, owner)).has(name))) leftOver.push(name);
       }
       return () => joinChange({ ...joining, projectId, dataRoot, repository }, change, leftOver);
+    },
+    async reviewed(itemId, traversalId, read) {
+      const change = await finishedChange(itemId, traversalId, read);
+      if (!change) return undefined;
+      const { headRevision, baseRevision, journalId, summary } = change;
+      return {
+        workspace: { repository: repoId, baseRevision: headRevision },
+        review: { baseRevision, diffDigest: summary.diffDigest, journalId },
+      };
     },
     async source({ itemId, traversalId }, read) {
       const change = await changeOf(itemId, traversalId, read);

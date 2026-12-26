@@ -10,6 +10,7 @@ import { listVerb } from "./list-verb.ts";
 import { itemOfApproval, openApprovals } from "./open-approvals.ts";
 import { commandLine, PROGRAM } from "./program.ts";
 import { ID } from "./receipt-store.ts";
+import type { Review } from "./review-text.ts";
 import { returnsOf, sendBackVerb } from "./send-back.ts";
 import { type Progress, type Reason, type Usage, workText } from "./status-text.ts";
 import { withdrawVerb } from "./withdraw.ts";
@@ -53,11 +54,11 @@ function decisionVerb(commands: Commands, name: "approve" | "reject"): Verb {
     name,
     summary: reject
       ? 'Reject <approval> "<reason>".'
-      : "Review and approve <approval>. Without a terminal, --yes <digest> approves what has that digest, if the factory asks for no code. With --unless-critical it approves nothing that may need the owner.",
+      : "Review and approve <approval>. With --digest <digest> it asks only if the request still has that digest. Without a terminal, --yes <digest> approves what has that digest, if the factory asks for no code. With --unless-critical it approves nothing that may need the owner.",
     options: {
       "command-id": { type: "string" },
       full: { type: "boolean" },
-      ...(!reject && { yes: { type: "string" }, "unless-critical": { type: "boolean" } }),
+      ...(!reject && { digest: { type: "string" }, yes: { type: "string" }, "unless-critical": { type: "boolean" } }),
     },
     async run({ args, options, project, show, requireHiddenInput, askHidden, ask }) {
       const [id, note] = args;
@@ -75,7 +76,7 @@ function decisionVerb(commands: Commands, name: "approve" | "reject"): Verb {
           status: "usage",
           message: reject
             ? `use ${PROGRAM} reject <approval> "<reason>" [--full] [--command-id <id>]`
-            : `use ${PROGRAM} approve <approval> [--full] [--yes <digest>] [--unless-critical] [--command-id <id>]`,
+            : `use ${PROGRAM} approve <approval> [--full] [--digest <digest>] [--yes <digest>] [--unless-critical] [--command-id <id>]`,
         };
 
       return commands.read(project, ["GetApproval", operation, "GetCommand"], async (scope, call) => {
@@ -103,8 +104,9 @@ function decisionVerb(commands: Commands, name: "approve" | "reject"): Verb {
         if (refusal) return refusal;
         const offers = (wanted: string) => view.actions.some(({ operationId }) => operationId === wanted);
         if (!offers(operation)) return { status: "refused", code: "approval_unavailable" };
-        const { yes } = options;
-        if (yes !== undefined && yes !== expectedDigest) return { status: "refused", code: "approval_digest_differs" };
+        const { digest, yes } = options;
+        if ([digest, yes].some((named) => named !== undefined && named !== expectedDigest))
+          return { status: "refused", code: "approval_digest_differs" };
         const confirmed = async () =>
           yes === expectedDigest || (await ask("Type yes to approve this digest:")) === "yes";
 
@@ -355,6 +357,7 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
           let work = await client.getWorkStatus(id, call);
           let reason: Partial<Reason> = {};
           let progress: Partial<Progress> = {};
+          let review: Partial<Review> = {};
           // A server from before this read says nothing about reasons.
           if (operations.includes("GetWorkReason")) {
             // The reason names no revision. It belongs to the status only when the item did not move around it.
@@ -367,6 +370,7 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
                 // A check that fails moves the end of the wait, but not the item.
                 ({ ciWaitUntil: until } = await client.getWorkReason(id, call));
               }
+              if (operations.includes("GetWorkReview")) review = await client.getWorkReview(id, call);
               work = await client.getWorkStatus(id, call);
               // A start that is refused has no transition, so its revision stays and only the status changes.
               if (work.revision === before.revision && work.status === before.status && until === reason.ciWaitUntil)
@@ -389,6 +393,7 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
               ...work,
               ...reason,
               ...progress,
+              ...review,
               waitingApprovals: approvals?.map(({ approvalId }) => approvalId) ?? null,
               returns: [...returns.values()],
               usage,
@@ -399,6 +404,7 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
                 work,
                 reason,
                 progress,
+                review,
                 approvals,
                 usage,
                 readable: operations.includes(READ_CHANGE),

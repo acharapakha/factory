@@ -117,7 +117,7 @@ const RETURNED = `
     settingsLayer: async () => undefined,
   };
   const resolver = shipping({
-    projectId: "p", machineId: "m", dataRoot: "/none", workTypes: [], criticalPaths: [], passthrough: false,
+    projectId: "p", machineId: "m", dataRoot: "/none", workTypes: [], criticalPaths: [], passthrough: false, writes: () => true,
     repository: { repoId: "repo", baseRef: "main", place: { repo: {} } },
     updateSource: async () => ({ ok: true, value: { baseRevision: "old" } }),
   });

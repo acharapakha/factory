@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { ApplicationFailure } from "@temporalio/workflow";
-import { fixture, Lab } from "./harness.ts";
+import { completion, fixture, Lab } from "./harness.ts";
 
 const lab = new Lab();
 before(() => lab.open());
@@ -22,11 +22,17 @@ for (const [reason, submissionPhase, type, detail] of [
       const loss = { kind: "runtime_error", errorClass: "adapter_incompatible", submissionPhase, reason };
       throw ApplicationFailure.nonRetryable("lost", "turn_lost", loss);
     };
+    f.fakes["session.readJournal.v1"] = async ({ projectId, runId, logicalTurn, fence }) => {
+      const loss = { kind: "runtime_error", errorClass: "adapter_incompatible", submissionPhase, reason } as const;
+      const { journalRef: journalId, journalDigest: digest } = completion({ logicalTurn, fence });
+      const turn = { projectId, runId, logicalTurn, fence, batchId: "batch", journalId, digest };
+      return { variant: "found", ...turn, phase: "lost", loss };
+    };
     await assert.rejects(lab.run(f), (error: unknown) => {
       let cause = error;
       while (cause instanceof Error && cause.cause) cause = cause.cause;
       assert.ok(cause instanceof ApplicationFailure, String(cause));
-      assert.deepEqual([cause.type, cause.details], [type, [detail]]);
+      assert.deepEqual([cause.type, cause.details], [type, [detail, { safe: true }]]);
       return true;
     });
     assert.equal(turns, 1);

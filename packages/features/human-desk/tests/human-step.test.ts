@@ -100,6 +100,9 @@ test("an overdue check precedes an overdue reminder after an instruction retry",
   checkClosure(desk, outcome);
 });
 
+/** A slow machine moves a timer by a second or two. For waits of days a minute is exact enough. */
+const toMinute = (seconds: number) => Math.round(seconds / 60) * 60;
+
 test("a 90-day human wait repeats the last reminder delay across continuations", async () => {
   const desk = new Desk(absent, absent, absent, met);
   desk.schedule.remindAfterMs = [10 * day, 17 * day];
@@ -126,7 +129,7 @@ test("a 90-day human wait repeats the last reminder delay across continuations",
   assert.equal(desk.runs.length, 6);
   // Reminders on days 10, 27, 44, 61 and 78. Polls stay on days 30, 60 and 90.
   assert.deepEqual(
-    desk.timers.map(Math.round),
+    desk.timers.map(toMinute),
     [10, 17, 3, 14, 16, 1, 17, 12].map((days) => days * 86400),
   );
   checkClosure(desk, outcome);
@@ -213,7 +216,7 @@ test("lost answers and redelivery across a 30-day outage post each judgment once
   assert.equal(desk.runs[0]?.at(-1), "messaging.publishOwner.v1");
   assert.deepEqual(desk.runs[2], ["humanDesk.observeStep.v1"]);
   assert.deepEqual(
-    desk.timers.map(Math.round),
+    desk.timers.map(toMinute),
     [2, 7, 7, 7, 7].map((days) => days * 86400),
   );
   checkClosure(desk, outcome);

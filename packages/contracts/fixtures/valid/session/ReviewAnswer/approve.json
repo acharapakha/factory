@@ -1,0 +1,11 @@
+{
+  "value": {
+    "schemaVersion": 1,
+    "headRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "diffDigest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "answer": "approve",
+    "summary": "Refuses an empty name.",
+    "reasons": [],
+    "lookedAt": ["name.js: the new check"]
+  }
+}

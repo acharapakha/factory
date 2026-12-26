@@ -16,7 +16,7 @@ export interface Line {
 }
 
 /** The contract is checked on both sides of the stand-in, by the wrapper that real activities use. */
-function standIn<N extends ActivityName>(name: N, answer: (world: World) => ActivityHandler<N>): Line {
+export function standIn<N extends ActivityName>(name: N, answer: (world: World) => ActivityHandler<N>): Line {
   return { name, bind: (world) => implementActivity(name, answer(world)) };
 }
 

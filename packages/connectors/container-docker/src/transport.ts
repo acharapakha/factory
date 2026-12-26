@@ -192,12 +192,35 @@ async function interpret(operation: Operation, id: string, response: EngineRespo
   if (operation === "removeNetwork" && status === 403) return fail({ kind: "network_in_use", id });
   if (operation === "logs" && status === 501)
     return fail({ kind: "unsupported", capability: "logs", reason: "logging driver does not support reading" });
-  // The daemon's own text can quote a request, so only the status is passed on.
   if ((operation === "start" && (status === 400 || status === 500)) || (operation === "startProbe" && status === 400)) {
     const error = `the daemon refused the start with status ${status}`;
     return fail({ kind: "start_failed", id, exit: { exitCode: null, oomKillSeen: false, error } });
   }
-  return io("Docker request failed", status);
+  if (!changes.has(operation)) return io("Docker request failed", status);
+  const answer = await readJson(response);
+  const words = answer.ok && record(answer.value) ? plainWords(answer.value.message) : "";
+  if (operation === "createNetwork" && words.startsWith(NO_NETWORK_LEFT))
+    return io(
+      `Docker has no room for another network: ${NO_NETWORK_LEFT}. Remove networks that nothing uses any more, then try again`,
+      status,
+    );
+  return io(words ? `Docker refused ${operation}: ${words}` : "Docker request failed", status);
+}
+
+const NO_NETWORK_LEFT = "all predefined address pools have been fully subnetted";
+
+/**
+ * The daemon's own words up to the first one that could be a value. Its text can quote a request, which holds paths and
+ * the proxy's token, so a quoted part is left out, and a path, a number, an ID or an assignment ends the text.
+ */
+function plainWords(message: unknown): string {
+  if (typeof message !== "string") return "";
+  const words: string[] = [];
+  for (const word of message.replace(/"[^"\\]*"/g, "…").split(/\s+/)) {
+    if (!/^(?:…|[A-Za-z][a-z'-]{0,19})[,.:;]?$/.test(word)) return words.length > 0 ? `${words.join(" ")} …` : "";
+    words.push(word);
+  }
+  return words.join(" ");
 }
 
 export function record(value: unknown): value is Record<string, unknown> {

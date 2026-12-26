@@ -45,7 +45,7 @@ for (const phase of ["headers", "body"]) {
     assert.equal(path, "/version");
   });
 
-  // The body of an error answer is never read, so only its headers can stall.
+  // The body of a started exec is its output, which has no deadline, so only its headers can stall.
   for (const operation of phase === "headers" ? ["startExec", "inspectExec"] : ["inspectExec"]) {
     test(`${operation} times out on stalled ${phase} and stops the container`, async (t) => {
       let path: string | undefined;

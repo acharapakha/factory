@@ -1,0 +1,15 @@
+{
+  "value": {
+    "model": "model-a",
+    "effort": "medium",
+    "sandboxImageDigest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "skills": [],
+    "rules": "Run the project checks.",
+    "review": {
+      "baseRevision": "cccccccccccccccccccccccccccccccccccccccc",
+      "diffDigest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "journalId": "journal-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  },
+  "rejectedBy": "review-workspace"
+}

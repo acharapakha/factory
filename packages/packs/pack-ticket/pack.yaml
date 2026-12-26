@@ -2,9 +2,10 @@ schemaVersion: 1
 packId: ticket
 version: 0.1.0
 kind: work_type
-description: The planned ticket work type, and a small one without a validator.
+description: The planned ticket work type, and two small ones, without and with a second agent that reads the change.
 requiresCorePack: "^0.1.0"
 contents:
   workTypes:
     - work-types/ticket.yaml
     - work-types/ticket-first.yaml
+    - work-types/ticket-with-review.yaml
