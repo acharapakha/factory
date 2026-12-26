@@ -262,7 +262,12 @@ export function createRegistry(): { add(verb: Verb): void; run(argv: readonly st
           }
           case "pending": {
             const { status, commandId } = outcome;
-            writeLine(io.out, json ? JSON.stringify({ status, commandId }) : `Pending: ${commandId}`);
+            writeLine(
+              io.out,
+              json
+                ? JSON.stringify({ status, commandId })
+                : `Pending: ${commandId}. The factory has the command and is not done with it yet. See what came of it with: ${commandLine(undefined, "command", commandId)}`,
+            );
             break;
           }
           case "unknown": {

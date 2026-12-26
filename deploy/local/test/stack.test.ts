@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { type Program, supervise } from "../supervisor.ts";
 
 function stack(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "stack-"));
@@ -40,6 +41,7 @@ if [[ $1 == compose ]]; then shift; fi
 case "$1" in
   -f) ! grep -qx 'COMPOSE_PROJECT_NAME=' "\${COMPOSE_ENV_FILES:-.env}" ;;
   config) cat config.json ;;
+  info) echo "29.0.0" ;;
   port) echo "127.0.0.1:12345" ;;
   inspect) exit 42 ;;
   up)
@@ -197,6 +199,21 @@ test("unreadable settings end in one line before anything starts or is removed",
   }
 });
 
+// Compose reads the settings without the running service, so only asking the service shows that it is down.
+test("a Docker that does not answer ends in one line before anything starts or is removed", (t) => {
+  for (const command of ["up", "down", "reset"]) {
+    const { run, has, put } = stack(t);
+    if (command === "up") assert.equal(run("down").status, 0);
+    put("fail-info");
+    const result = run(command);
+    assert.equal(result.status, 1, command);
+    assert.equal(result.stdout, "", command);
+    assert.equal(result.stderr, "FAIL  stack: Docker does not answer. Start it (on a Mac: OrbStack) and try again.\n");
+    assert.equal(has("running"), command !== "up", command);
+    assert.ok(has("blue_db") && has(".runtime/blue"), command);
+  }
+});
+
 test("a missing docker program is named", (t) => {
   const { env, run, has } = stack(t);
   // Only what the script needs to get this far, so an installed docker stays out of reach.
@@ -247,4 +264,41 @@ test("cancellation removes partial containers and keeps data", async (t) => {
   child.kill("SIGINT");
   assert.equal((await closed)[0], 130);
   assert.ok(!has("running") && has("blue_db"));
+});
+
+// Docker can stop answering while the factory stops. An undo command that hangs must not keep the factory from ending.
+test("an undo command that never ends is killed, and the others still run", { timeout: 20_000 }, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "undo-"));
+  const pids = () => readFileSync(join(dir, "pids"), "utf8").trim().split(" ").map(Number);
+  t.after(() => {
+    // Only a failed run leaves the command's group behind.
+    try {
+      process.kill(-(pids()[0] as number), "SIGKILL");
+    } catch {
+      // It is gone.
+    }
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const step = (name: string, undo: string): Program => ({
+    name,
+    cwd: dir,
+    env: { PATH: process.env.PATH ?? "" },
+    command: ["sh", "-c", ":"],
+    undo: ["sh", "-c", undo],
+  });
+  const reported: string[] = [];
+  const stop = new AbortController();
+  await supervise({
+    // Undone in the opposite order, so the one that hangs comes first.
+    programs: [step("first", "touch undone"), step("stack", 'sleep 60 & echo "$$ $!" > pids; wait')],
+    signal: stop.signal,
+    report: (line) => reported.push(line),
+    onReady: () => stop.abort(),
+    undoWithinMs: 1000,
+  });
+  assert.ok(reported.includes("stack could not be undone: it was not done in 1 s"), reported.join("\n"));
+  assert.ok(existsSync(join(dir, "undone")));
+  const started = pids();
+  assert.equal(started.length, 2);
+  for (const pid of started) assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
 });

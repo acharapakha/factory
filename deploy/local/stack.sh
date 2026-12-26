@@ -18,6 +18,11 @@ if [[ -f .env || -n ${COMPOSE_ENV_FILES:-} ]]; then docker compose -f compose.ya
 
 # Compose owns file selection and interpolation. Keep credentials out of argv.
 config=$(docker compose config --format json) || fail "$unreadable"
+# Compose reads the settings without the running service. Ask it before anything needs it.
+if [[ $cmd != check && $cmd != logs ]]; then
+  docker info --format '{{.ServerVersion}}' >/dev/null 2>&1 ||
+    fail "Docker does not answer. Start it (on a Mac: OrbStack) and try again."
+fi
 plan=$(printf '%s' "$config" | node -e '
   const {name, services, volumes = {}} = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
   const fail = reason => { console.error("FAIL  stack: " + reason); process.exit(1); };

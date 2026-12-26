@@ -125,7 +125,12 @@ test("a verb's outcome sets the exit code", () => {
   assert.equal(factory(["say"]).status, 0);
   assert.equal(factory(["refuse"]).status, 1);
   assert.deepEqual(factory(["misuse"]), { status: 2, stdout: "", stderr: "factory: name an item\n" });
-  assert.deepEqual(factory(["wait"]), { status: 3, stdout: "Pending: command-1\n", stderr: "" });
+  assert.deepEqual(factory(["wait"]), {
+    status: 3,
+    stdout:
+      "Pending: command-1. The factory has the command and is not done with it yet. See what came of it with: node apps/cli/src/main.ts command command-1\n",
+    stderr: "",
+  });
   assert.deepEqual(factory(["crash"]), {
     status: 1,
     stdout: "",

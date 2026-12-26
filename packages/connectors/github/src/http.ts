@@ -82,6 +82,27 @@ function rejected({ status, headers }: Response, now: number): CodeHostResult<ne
   return unavailable("GitHub request failed", status);
 }
 
+/** Far above what GitHub sends. It keeps one answer from using up the worker's memory. */
+const MAX_ANSWER_BYTES = 16 * 1024 * 1024;
+
+class TooLarge extends Error {}
+
+/** `response.json()` with a largest size, counted after decompression. No announced length is trusted. */
+async function json(response: Response): Promise<unknown> {
+  const chunks: Uint8Array[] = [];
+  const reader = response.body?.getReader();
+  let size = 0;
+  for (let part = await reader?.read(); part && !part.done; part = await reader?.read()) {
+    size += part.value.byteLength;
+    if (size > MAX_ANSWER_BYTES) {
+      void reader?.cancel().catch(() => undefined);
+      throw new TooLarge();
+    }
+    chunks.push(part.value);
+  }
+  return JSON.parse(new TextDecoder().decode(Buffer.concat(chunks)));
+}
+
 export interface Reply {
   readonly status: number;
   readonly body: unknown;
@@ -114,7 +135,7 @@ export function client(transport: HttpTransport, timeoutMs: number, now: () => n
         }),
       );
       if (response.status === 422 && method === "POST" && url.endsWith("/pulls")) {
-        const error: unknown = await response.json();
+        const error: unknown = await json(response);
         const duplicate = (value: unknown) =>
           record(value) &&
           ((value.resource === "PullRequest" && value.code === "already_exists") ||
@@ -126,7 +147,10 @@ export function client(transport: HttpTransport, timeoutMs: number, now: () => n
       const commit = method === "GET" && response.status === 422 ? checkedCommit(url) : undefined;
       if (commit !== undefined) {
         // GitHub answers 422 to other things too. Only the message tells them apart.
-        const error: unknown = await response.json().catch(() => null);
+        const error: unknown = await json(response).catch((cause: unknown) => {
+          if (cause instanceof TooLarge) throw cause;
+          return null;
+        });
         if (record(error) && error.message === `No commit found for SHA: ${commit}`) return unavailable(NO_COMMIT, 422);
         return rejected(response, now());
       }
@@ -140,7 +164,7 @@ export function client(transport: HttpTransport, timeoutMs: number, now: () => n
       const { status } = response;
       if (method !== "POST" && status !== (method === "DELETE" ? 204 : 200))
         return unavailable("Unexpected GitHub status", status);
-      const payload: unknown = status === 204 ? null : await response.json();
+      const payload: unknown = status === 204 ? null : await json(response);
       if (JSON.stringify(payload).includes(bearer)) return unavailable("Invalid GitHub response");
       return ok({
         status,
@@ -149,6 +173,8 @@ export function client(transport: HttpTransport, timeoutMs: number, now: () => n
         oauthScopes: response.headers.get("x-oauth-scopes"),
       });
     } catch (error) {
+      // No status code, as for a broken answer: a write then counts as unknown and isn't sent again.
+      if (error instanceof TooLarge) return unavailable("GitHub response too large");
       const timedOut = error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
       return unavailable(timedOut ? "GitHub request timed out" : "GitHub request or response failed");
     }

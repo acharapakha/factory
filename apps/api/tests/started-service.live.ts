@@ -131,7 +131,11 @@ test("the owner starts, sees and cancels work through the terminal program", asy
   const itemId = "item-started";
   await seedItem(await openAsClient(), itemId);
   assert.match((await factory("status", itemId)).output, /^The ticket is accepted\. [\s\S]*^Item: item-started\n/m);
-  const pending = { code: 3, output: "Pending: cancel-1\n" };
+  const pending = {
+    code: 3,
+    output:
+      "Pending: cancel-1. The factory has the command and is not done with it yet. See what came of it with: node apps/cli/src/main.ts command cancel-1\n",
+  };
   assert.deepEqual(await factory("cancel", itemId, "not needed", "--command-id", "cancel-1"), pending);
   assert.deepEqual(await factory("command", "cancel-1"), pending);
   const waiting = await asOwner(

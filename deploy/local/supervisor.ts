@@ -41,6 +41,8 @@ export interface Supervision {
   /** With the name of the program that sits out, if one does, and of those that are off although the others go on. */
   readonly onReady?: (without: string | undefined, off: readonly string[]) => void;
   readonly stopWithinMs?: number;
+  /** How long an undo command may take before it is killed. Default: 2 min. */
+  readonly undoWithinMs?: number;
   /** The pauses before a program that the others don't need is started again. Default: 5 s, 30 s and 2 min. */
   readonly againAfterMs?: readonly number[];
 }
@@ -80,7 +82,8 @@ function timer(ms: number): { readonly done: Promise<"late">; clear(): void } {
  * the promise rejects with that program's name, unless it is one that the others don't need. Either way nothing it started is left when it settles.
  */
 export async function supervise(options: Supervision): Promise<void> {
-  const { programs, signal, report, stopWithinMs = 20_000, againAfterMs = [5_000, 30_000, 120_000] } = options;
+  const { programs, signal, report, againAfterMs = [5_000, 30_000, 120_000] } = options;
+  const { stopWithinMs = 20_000, undoWithinMs = 120_000 } = options;
   const running: Running[] = [];
   const undo: Program[] = [];
   /** Those that the others don't need. Each settles when everything stops, or when it isn't tried again. */
@@ -274,7 +277,15 @@ export async function supervise(options: Supervision): Promise<void> {
     for (const { name, cwd, env, undo: command } of undo.toReversed()) {
       if (command === undefined) continue;
       report(`Undoing ${name}`);
-      const result = await start({ name, cwd, env, command }).ended;
+      const { child, ended } = start({ name, cwd, env, command });
+      const limit = timer(undoWithinMs);
+      let result = await Promise.race([ended, limit.done]);
+      limit.clear();
+      if (result === "late") {
+        send(child, "SIGKILL");
+        await ended;
+        result = `was not done in ${undoWithinMs / 1000} s`;
+      }
       if (result !== done) report(`${name} could not be undone: it ${result}`);
     }
   }
