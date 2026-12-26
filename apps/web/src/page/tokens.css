@@ -230,7 +230,7 @@
       --card-link: #a6cbdd;
       --card-red: #f7afa5;
       --card-focus: #e3b830;
-      --queue-line: #6b828a;
+      --queue-line: #93a1a1;
       --state-unknown-edge: #6b828a;
       --state-unknown-word: #c5cfcf;
       --state-quiet-fill: #04323d;
@@ -257,6 +257,10 @@
       font-family: var(--font-family-body);
     }
 
+    .astryx-button {
+      transition-property: background-image, opacity, transform;
+    }
+
     .astryx-button[data-variant="secondary"] {
       background-color: var(--color-background-surface);
       border-width: 1px;
@@ -275,6 +279,7 @@
       border-width: 1px;
       border-style: solid;
       border-color: transparent;
+      transition-duration: 0s;
     }
 
     .astryx-segmented-control-item[data-selected="selected"] {
@@ -388,7 +393,7 @@
       --card-link: #1a568a;
       --card-red: #9e1c13;
       --card-focus: #1a568a;
-      --queue-line: #76746c;
+      --queue-line: #575550;
       --state-unknown-edge: #76746c;
       --state-unknown-word: #2f2e2b;
       --state-quiet-fill: #fafaf8;
@@ -415,6 +420,10 @@
       font-family: var(--font-family-body);
     }
 
+    .astryx-button {
+      transition-property: background-image, opacity, transform;
+    }
+
     .astryx-button[data-variant="secondary"] {
       background-color: var(--color-background-surface);
       border-width: 1px;
@@ -433,6 +442,7 @@
       border-width: 1px;
       border-style: solid;
       border-color: transparent;
+      transition-duration: 0s;
     }
 
     .astryx-segmented-control-item[data-selected="selected"] {

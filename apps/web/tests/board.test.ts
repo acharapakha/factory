@@ -36,7 +36,7 @@ async function firstLine(child: ChildProcess, starts: string): Promise<string> {
 }
 
 /** The board with its own server, and a stand-in for the factory's API whose answers a test can change. */
-async function setup(t: TestContext) {
+async function setup(t: TestContext, withQueue = false) {
   const folder = realpathSync(mkdtempSync(join(tmpdir(), "board-")));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   const lives = (child: ChildProcess) => {
@@ -50,7 +50,8 @@ async function setup(t: TestContext) {
   const code = `
     import { startHttp } from "./src/bindings/http.ts";
     import { boardFixture } from "./tests/fixtures/board-service.ts";
-    const { options, bindings } = boardFixture();
+    import { queueAnswers } from "./tests/fixtures/queue-answers.ts";
+    const { options, bindings } = boardFixture(${withQueue ? "queueAnswers()" : ""});
     const server = await startHttp(options, bindings);
     console.log("API " + server.address().port);
   `;
@@ -801,4 +802,254 @@ test("the page has the terminal's own words for a change, a reason and what was 
     const [ours, theirs] = [web, cli].map((path) => readFileSync(join(import.meta.dirname, path), "utf8"));
     assert.equal(ours, theirs, web);
   }
+});
+
+interface MeasuredContrast {
+  readonly count: number;
+  readonly minRatio: number;
+  readonly belowFloor: readonly string[];
+}
+
+/** Measures WCAG 2.x contrast in the live page for every visible text-bearing element. */
+function measurePageContrast(page: Page, floor = 4.5): Promise<MeasuredContrast> {
+  return page.evaluate((minAllowed) => {
+    type Rgba = readonly [number, number, number, number];
+    const parseColor = (raw: string): Rgba | null => {
+      const match = /^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[,/\s]+([\d.]+))?\s*\)$/.exec(raw);
+      if (!match) return null;
+      return [Number(match[1]), Number(match[2]), Number(match[3]), match[4] === undefined ? 1 : Number(match[4])];
+    };
+    const composite = (top: Rgba, bottom: readonly [number, number, number]): readonly [number, number, number] => {
+      const a = top[3];
+      return [top[0] * a + bottom[0] * (1 - a), top[1] * a + bottom[1] * (1 - a), top[2] * a + bottom[2] * (1 - a)];
+    };
+    const luminance = (rgb: readonly [number, number, number]): number => {
+      const channel = (value: number) => {
+        const s = value / 255;
+        return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+      };
+      return 0.2126 * channel(rgb[0]) + 0.7152 * channel(rgb[1]) + 0.0722 * channel(rgb[2]);
+    };
+    const backgroundUnder = (el: Element): readonly [number, number, number] => {
+      const rect = el.getBoundingClientRect();
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+      const layers: Rgba[] = [];
+      for (let node: Element | null = el; node; node = node.parentElement) {
+        if (node !== el && node !== document.body && node !== document.documentElement) {
+          const box = node.getBoundingClientRect();
+          if (cx < box.left || cx > box.right || cy < box.top || cy > box.bottom) continue;
+        }
+        const parsed = parseColor(getComputedStyle(node).backgroundColor);
+        if (parsed && parsed[3] > 0) {
+          layers.push(parsed);
+          if (parsed[3] >= 1) break;
+        }
+      }
+      let base: readonly [number, number, number] = [255, 255, 255];
+      for (let index = layers.length - 1; index >= 0; index -= 1) {
+        const layer = layers[index];
+        if (layer) base = composite(layer, base);
+      }
+      return base;
+    };
+
+    const belowFloor: string[] = [];
+    let count = 0;
+    let minRatio = Number.POSITIVE_INFINITY;
+
+    for (const el of document.querySelectorAll("body *")) {
+      if (!(el instanceof HTMLElement)) continue;
+      const hasDirectText = [...el.childNodes].some(
+        (child) => child.nodeType === Node.TEXT_NODE && (child.textContent?.trim().length ?? 0) > 0,
+      );
+      if (!hasDirectText) continue;
+      if (!el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) continue;
+      if (el.closest(":disabled, [aria-disabled='true']")) continue;
+      const style = getComputedStyle(el);
+      const rect = el.getBoundingClientRect();
+      if ((rect.width <= 1 && rect.height <= 1) || style.clipPath === "inset(50%)") continue;
+
+      const fgRaw = parseColor(style.color);
+      if (!fgRaw) continue;
+      const bg = backgroundUnder(el);
+      const fg = composite(fgRaw, bg);
+      const [l1, l2] = [luminance(fg), luminance(bg)];
+      const ratio = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+      count += 1;
+      if (ratio < minRatio) minRatio = ratio;
+      if (ratio < minAllowed) {
+        const text = el.textContent?.trim().slice(0, 32) ?? "";
+        belowFloor.push(`${el.tagName.toLowerCase()}.${[...el.classList].join(".")} "${text}" ${ratio.toFixed(2)}:1`);
+      }
+    }
+    return { count, minRatio, belowFloor };
+  }, floor);
+}
+
+// Why: the reader switches between Solarized dark and Paper in the header, keeps that choice across reloads without a
+// dark flash or an automatic flip to the OS colour scheme, and reads every pair at 4.5:1 or better at 1280 and 400 px.
+test("the theme switch changes between Solarized dark and Paper, survives a reload without flashing, and keeps 4.5:1 contrast", {
+  timeout: 180_000,
+}, async (t) => {
+  const board = await setup(t, true);
+  await board.start();
+  const browser = await chromium.launch({ channel: "chrome" });
+  t.after(() => browser.close());
+
+  // Emulate a light OS preference: the page must still start in Solarized dark and never follow the system by itself.
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, colorScheme: "light" });
+  const page = await context.newPage();
+  const problems: string[] = [];
+  let expecting502 = false;
+  page.on("pageerror", (error) => problems.push(error.message));
+  page.on("console", (message) => {
+    if (
+      message.type() === "error" &&
+      !/status of 40[13]/.test(message.text()) &&
+      !(expecting502 && /status of 502/.test(message.text()))
+    )
+      problems.push(message.text());
+  });
+  const checkA11yAndContrast = async (label: string) => {
+    const { violations } = await new AxeBuilder({ page })
+      .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+      .analyze();
+    assert.deepEqual(
+      violations.map(({ id, nodes }) => [id, nodes.map(({ html }) => html)]),
+      [],
+      label,
+    );
+    const measured = await measurePageContrast(page, 4.5);
+    assert.ok(measured.count > 0, `${label}: measured no text elements`);
+    assert.deepEqual(measured.belowFloor, [], `${label}: contrast below 4.5:1`);
+  };
+  const readDocumentTheme = () =>
+    page.evaluate(() => ({
+      theme: document.documentElement.dataset.theme,
+      astryxTheme: document.documentElement.dataset.astryxTheme,
+      colorScheme: document.querySelector('meta[name="color-scheme"]')?.getAttribute("content"),
+      themeColor: document.querySelector('meta[name="theme-color"]')?.getAttribute("content"),
+      background: getComputedStyle(document.body).backgroundColor,
+    }));
+
+  await page.goto(board.address);
+  assert.deepEqual(await readDocumentTheme(), {
+    theme: "dark",
+    astryxTheme: "solarized-dark",
+    colorScheme: "dark",
+    themeColor: "#002b36",
+    background: "rgb(0, 43, 54)",
+  });
+  await page.getByLabel("One-time code").fill("AAAA-AAAA");
+  await page.keyboard.press("Enter");
+  await page.getByRole("alert").getByText("There is no valid code now").waitFor();
+  await checkA11yAndContrast("sign-in solarized-dark");
+
+  await page.getByLabel("One-time code").fill(board.newCode());
+  await page.keyboard.press("Enter");
+  await page.getByText("Critical change", { exact: true }).waitFor();
+  await page.getByText("Already in progress, in Linear or in this factory: 2.").waitFor();
+  await page.locator("details:not([open]) > summary").first().click();
+  await page.getByText("CI failed. Nothing was merged. (ci_failed)").waitFor();
+
+  const headerSwitch = page.locator("header").getByRole("radiogroup", { name: "Theme" });
+  const darkOption = headerSwitch.getByRole("radio", { name: "Solarized Dark" });
+  const paperOption = headerSwitch.getByRole("radio", { name: "Paper" });
+  assert.equal(await darkOption.getAttribute("aria-checked"), "true");
+  assert.equal(await paperOption.getAttribute("aria-checked"), "false");
+
+  await checkA11yAndContrast("board solarized-dark 1280");
+  await page.setViewportSize({ width: 400, height: 800 });
+  assert.equal(await sidewaysScroll(page), 0);
+  await checkA11yAndContrast("board solarized-dark 400");
+
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.getByRole("link", { name: "EX-2 Drop the old audit columns" }).click();
+  await page.getByText(/^End of the change: /).waitFor();
+  await checkA11yAndContrast("item solarized-dark 1280");
+  await page.setViewportSize({ width: 400, height: 800 });
+  assert.equal(await sidewaysScroll(page), 0);
+  await checkA11yAndContrast("item solarized-dark 400");
+
+  // Switch to Paper from the header on the item page, check both widths, then return to the board.
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await paperOption.click();
+  assert.equal(await paperOption.getAttribute("aria-checked"), "true");
+  assert.deepEqual(await readDocumentTheme(), {
+    theme: "light",
+    astryxTheme: "paper",
+    colorScheme: "light",
+    themeColor: "#ffffff",
+    background: "rgb(255, 255, 255)",
+  });
+  await checkA11yAndContrast("item paper 1280");
+  await page.setViewportSize({ width: 400, height: 800 });
+  assert.equal(await sidewaysScroll(page), 0);
+  await checkA11yAndContrast("item paper 400");
+
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.getByRole("link", { name: "Back to the board" }).click();
+  await page.getByRole("heading", { level: 1, name: "Factory board" }).waitFor();
+  await page.locator("details:not([open]) > summary").first().click();
+  await checkA11yAndContrast("board paper 1280");
+  await page.setViewportSize({ width: 400, height: 800 });
+  assert.equal(await sidewaysScroll(page), 0);
+  await checkA11yAndContrast("board paper 400");
+
+  // Also check the sticky warning banner in Paper and Solarized dark.
+  await page.setViewportSize({ width: 1280, height: 900 });
+  expecting502 = true;
+  await board.answers("revoked");
+  await page.getByText("The factory no longer accepts the board's login.").waitFor();
+  await checkA11yAndContrast("stale banner paper");
+  await darkOption.click();
+  await checkA11yAndContrast("stale banner solarized-dark");
+  await paperOption.click();
+  await board.answers("usual");
+  await page.getByText("The factory no longer accepts the board's login.").waitFor({ state: "detached" });
+  expecting502 = false;
+
+  // Reload while holding the React bundle: first paint (HTML + /theme.js + CSS) must already be Paper, with no flash.
+  const bundleAsked = Promise.withResolvers<void>();
+  const releaseBundle = Promise.withResolvers<void>();
+  await page.route(
+    "**/assets/index-*.js",
+    async (route) => {
+      const response = await passed(route);
+      bundleAsked.resolve();
+      await releaseBundle.promise;
+      await route.fulfill({ response });
+    },
+    { times: 1 },
+  );
+  const reloading = page.reload();
+  await bundleAsked.promise;
+  // Wait for body and the stylesheet to apply while the React bundle is still held back.
+  await page.waitForFunction(() => Boolean(document.body) && getComputedStyle(document.body).lineHeight !== "normal");
+  assert.deepEqual(await readDocumentTheme(), {
+    theme: "light",
+    astryxTheme: "paper",
+    colorScheme: "light",
+    themeColor: "#ffffff",
+    background: "rgb(255, 255, 255)",
+  });
+  releaseBundle.resolve();
+  await reloading;
+  await page.getByText("Critical change", { exact: true }).waitFor();
+  assert.equal(await paperOption.getAttribute("aria-checked"), "true");
+
+  // A dark OS preference does not flip a stored Paper choice back to dark either.
+  const darkOs = await browser.newContext({
+    viewport: { width: 1280, height: 900 },
+    colorScheme: "dark",
+    storageState: await context.storageState(),
+  });
+  const darkOsPage = await darkOs.newPage();
+  await darkOsPage.goto(board.address);
+  await darkOsPage.getByText("Critical change", { exact: true }).waitFor();
+  assert.equal(await darkOsPage.evaluate(() => getComputedStyle(document.body).backgroundColor), "rgb(255, 255, 255)");
+  await darkOs.close();
+
+  assert.deepEqual(problems, []);
 });

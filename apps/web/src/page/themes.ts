@@ -203,7 +203,7 @@ function defineRawTheme(id: ThemeId, spec: ThemeSpec): DefinedTheme {
       "--card-link": cardLink,
       "--card-red": cardRed,
       "--card-focus": cardFocus,
-      "--queue-line": c["border-control"],
+      "--queue-line": c["text-secondary"],
       "--state-unknown-edge": c["border-control"],
       "--state-unknown-word": c.text,
       ...Object.fromEntries(
@@ -216,6 +216,9 @@ function defineRawTheme(id: ThemeId, spec: ThemeSpec): DefinedTheme {
     },
     components: {
       button: {
+        base: {
+          transitionProperty: "background-image, opacity, transform",
+        },
         "variant:secondary": {
           backgroundColor: "var(--color-background-surface)",
           borderWidth: "1px",
@@ -236,6 +239,7 @@ function defineRawTheme(id: ThemeId, spec: ThemeSpec): DefinedTheme {
           borderWidth: "1px",
           borderStyle: "solid",
           borderColor: "transparent",
+          transitionDuration: "0s",
         },
         "selected:selected": {
           backgroundColor: "var(--color-background-popover)",
