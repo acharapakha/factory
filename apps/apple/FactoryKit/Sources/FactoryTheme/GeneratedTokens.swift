@@ -86,6 +86,8 @@ public struct TonePalette: Sendable, Equatable, Hashable {
 }
 
 public struct ThemePalette: Sendable, Equatable, Hashable {
+    public let label: String
+    public let colorScheme: ColorScheme
     public let background: HexColor
     public let surface: HexColor
     public let surfaceAlt: HexColor
@@ -162,8 +164,6 @@ public enum GeneratedTokens {
 
     public enum Size {
         public static let controlMin: CGFloat = 44.0
-        public static let controlSm: CGFloat = 44.0
-        public static let controlMd: CGFloat = 44.0
         public static let controlLg: CGFloat = 48.0
         public static let borderWidth: CGFloat = 1.0
         public static let focusWidth: CGFloat = 2.0
@@ -171,6 +171,8 @@ public enum GeneratedTokens {
     }
 
     public static let solarizedDark = ThemePalette(
+        label: "Solarized Dark",
+        colorScheme: .dark,
         background: HexColor(hex: "#002b36", r: 0, g: 43, b: 54, a: 255),
         surface: HexColor(hex: "#073642", r: 7, g: 54, b: 66, a: 255),
         surfaceAlt: HexColor(hex: "#03313c", r: 3, g: 49, b: 60, a: 255),
@@ -187,7 +189,7 @@ public enum GeneratedTokens {
         link: HexColor(hex: "#4ea8e6", r: 78, g: 168, b: 230, a: 255),
         focus: HexColor(hex: "#b58900", r: 181, g: 137, b: 0, a: 255),
         border: HexColor(hex: "#1d4a55", r: 29, g: 74, b: 85, a: 255),
-        borderEmphasized: HexColor(hex: "#336774", r: 51, g: 103, b: 116, a: 255),
+        borderEmphasized: HexColor(hex: "#6b828a", r: 107, g: 130, b: 138, a: 255),
         borderControl: HexColor(hex: "#6b828a", r: 107, g: 130, b: 138, a: 255),
         success: TonePalette(
             solid: HexColor(hex: "#859900", r: 133, g: 153, b: 0, a: 255),
@@ -248,6 +250,8 @@ public enum GeneratedTokens {
     )
 
     public static let paper = ThemePalette(
+        label: "Paper",
+        colorScheme: .light,
         background: HexColor(hex: "#ffffff", r: 255, g: 255, b: 255, a: 255),
         surface: HexColor(hex: "#f7f6f3", r: 247, g: 246, b: 243, a: 255),
         surfaceAlt: HexColor(hex: "#efeee9", r: 239, g: 238, b: 233, a: 255),

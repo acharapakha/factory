@@ -58,15 +58,13 @@ struct TokenSyncTests {
         #expect(GeneratedTokens.Radius.full == CGFloat(doc.radiusPx.full))
 
         #expect(GeneratedTokens.Size.controlMin == CGFloat(doc.sizePx.controlMin))
-        #expect(GeneratedTokens.Size.controlSm == CGFloat(doc.sizePx.controlSm))
-        #expect(GeneratedTokens.Size.controlMd == CGFloat(doc.sizePx.controlMd))
         #expect(GeneratedTokens.Size.controlLg == CGFloat(doc.sizePx.controlLg))
         #expect(GeneratedTokens.Size.borderWidth == CGFloat(doc.sizePx.borderWidth))
         #expect(GeneratedTokens.Size.focusWidth == CGFloat(doc.sizePx.focusWidth))
         #expect(GeneratedTokens.Size.focusOffset == CGFloat(doc.sizePx.focusOffset))
 
-        assertPalette(GeneratedTokens.solarizedDark, matches: try #require(doc.themes["solarized-dark"]?.colors), label: "solarized-dark")
-        assertPalette(GeneratedTokens.paper, matches: try #require(doc.themes["paper"]?.colors), label: "paper")
+        assertTheme(GeneratedTokens.solarizedDark, matches: try #require(doc.themes["solarized-dark"]), label: "solarized-dark")
+        assertTheme(GeneratedTokens.paper, matches: try #require(doc.themes["paper"]), label: "paper")
     }
 
     #if os(macOS)
@@ -86,6 +84,13 @@ struct TokenSyncTests {
         #expect(process.terminationStatus == 0, "generate-tokens.py --check failed: \(stderrText)")
     }
     #endif
+
+    private func assertTheme(_ palette: ThemePalette, matches theme: ThemeFile, label: String) {
+        #expect(palette.label == theme.label, "\(label).label")
+        let expectedScheme: String = (palette.colorScheme == .dark) ? "dark" : "light"
+        #expect(expectedScheme == theme.colorScheme, "\(label).colorScheme")
+        assertPalette(palette, matches: theme.colors, label: label)
+    }
 
     private func assertPalette(_ palette: ThemePalette, matches raw: ThemeColorsFile, label: String) {
         #expect(palette.background.hex == raw.background.lowercased(), "\(label).background")
@@ -173,8 +178,6 @@ private struct RadiusFile: Decodable {
 
 private struct SizeFile: Decodable {
     let controlMin: Double
-    let controlSm: Double
-    let controlMd: Double
     let controlLg: Double
     let borderWidth: Double
     let focusWidth: Double
@@ -182,6 +185,8 @@ private struct SizeFile: Decodable {
 }
 
 private struct ThemeFile: Decodable {
+    let label: String
+    let colorScheme: String
     let colors: ThemeColorsFile
 }
 

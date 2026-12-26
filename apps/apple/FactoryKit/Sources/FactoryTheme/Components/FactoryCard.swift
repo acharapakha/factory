@@ -1,30 +1,51 @@
 import SwiftUI
 
-/// Bordered surface card with generous padding and an optional leading tonal stripe.
+/// Bordered surface card with generous padding and an optional tonal stripe, geometric mark,
+/// and accessible tone description so state is never conveyed by color alone.
 public struct FactoryCard<Content: View>: View {
     @Environment(\.factoryTheme) private var theme
 
     public let tone: FactoryTone?
+    public let toneLabel: String?
     public let padding: CGFloat
     public let focused: Bool
     private let content: Content
 
     public init(
         tone: FactoryTone? = nil,
+        toneLabel: String? = nil,
         padding: CGFloat = FactorySpacing.card,
         focused: Bool = false,
         @ViewBuilder content: () -> Content
     ) {
         self.tone = tone
+        self.toneLabel = toneLabel
         self.padding = padding
         self.focused = focused
         self.content = content()
     }
 
+    /// Accessible description announced for a toned card, or `nil` for a plain card.
+    public var resolvedToneAccessibilityLabel: String? {
+        guard let tone else { return nil }
+        return toneLabel ?? tone.accessibilityLabel
+    }
+
     public var body: some View {
         let shape = RoundedRectangle(cornerRadius: FactoryRadius.container, style: .continuous)
-        VStack(alignment: .leading, spacing: FactorySpacing.md) {
-            content
+        HStack(alignment: .top, spacing: FactorySpacing.sm) {
+            if let tone {
+                FactoryToneMark(
+                    tone: tone,
+                    size: 12,
+                    accessibilityLabel: resolvedToneAccessibilityLabel
+                )
+                .padding(.top, FactorySpacing.xs)
+            }
+            VStack(alignment: .leading, spacing: FactorySpacing.md) {
+                content
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(padding)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -44,6 +65,7 @@ public struct FactoryCard<Content: View>: View {
                 lineWidth: focused ? FactoryMetrics.focusWidth : FactoryMetrics.borderWidth
             )
         )
+        .accessibilityElement(children: .contain)
     }
 }
 
@@ -62,7 +84,7 @@ public struct FactoryCard<Content: View>: View {
                 Text("Approval waiting for review")
                     .factoryFont(.h4)
                     .foregroundStyle(FactoryTheme.solarizedDark.textStrong)
-                Text("A leading tonal stripe marks attention without lowering contrast inside the card.")
+                Text("A leading tonal stripe and geometric mark identify state without relying on color alone.")
                     .factoryFont(.detail)
             }
         }

@@ -8,15 +8,15 @@ public enum FactoryThemeID: String, CaseIterable, Identifiable, Sendable, Codabl
 
     public var displayName: String {
         switch self {
-        case .solarizedDark: "Solarized Dark"
-        case .paper: "Paper"
+        case .solarizedDark: GeneratedTokens.solarizedDark.label
+        case .paper: GeneratedTokens.paper.label
         }
     }
 
     public var colorScheme: ColorScheme {
         switch self {
-        case .solarizedDark: .dark
-        case .paper: .light
+        case .solarizedDark: GeneratedTokens.solarizedDark.colorScheme
+        case .paper: GeneratedTokens.paper.colorScheme
         }
     }
 
@@ -46,9 +46,27 @@ public enum FactoryTone: String, CaseIterable, Identifiable, Sendable, Codable {
     case info
 
     public var id: String { rawValue }
+
+    /// Spoken meaning of this tone so VoiceOver never relies on color alone.
+    public var accessibilityLabel: String {
+        switch self {
+        case .neutral: "Neutral"
+        case .active: "Active"
+        case .attention: "Needs attention"
+        case .danger: "Alert"
+        case .success: "Success"
+        case .info: "Information"
+        }
+    }
 }
 
 public struct FactoryToneColors: Sendable, Equatable {
+    public let textToken: HexColor
+    public let markToken: HexColor
+    public let fillToken: HexColor
+    public let solidToken: HexColor
+    public let onSolidToken: HexColor
+
     public let text: Color
     public let mark: Color
     public let fill: Color
@@ -62,11 +80,50 @@ public struct FactoryToneColors: Sendable, Equatable {
         solid: HexColor,
         onSolid: HexColor
     ) {
+        self.textToken = text
+        self.markToken = mark
+        self.fillToken = fill
+        self.solidToken = solid
+        self.onSolidToken = onSolid
         self.text = text.color
         self.mark = mark.color
         self.fill = fill.color
         self.solid = solid.color
         self.onSolid = onSolid.color
+    }
+}
+
+public struct FactoryDiffLineColors: Sendable, Equatable {
+    /// Translucent or opaque fill painted over the containing surface, or `nil` when transparent.
+    public let backgroundToken: HexColor?
+    public let contentToken: HexColor
+    public let signToken: HexColor
+    public let gutterToken: HexColor
+
+    public let background: Color
+    public let content: Color
+    public let sign: Color
+    public let gutter: Color
+
+    init(
+        background: HexColor?,
+        content: HexColor,
+        sign: HexColor,
+        gutter: HexColor
+    ) {
+        self.backgroundToken = background
+        self.contentToken = content
+        self.signToken = sign
+        self.gutterToken = gutter
+        self.background = background?.color ?? .clear
+        self.content = content.color
+        self.sign = sign.color
+        self.gutter = gutter.color
+    }
+
+    public func resolvedBackground(over base: HexColor) -> HexColor {
+        guard let backgroundToken else { return base }
+        return backgroundToken.over(base)
     }
 }
 
@@ -103,6 +160,12 @@ public struct FactoryTheme: Sendable, Equatable {
     private let dangerTone: FactoryToneColors
     private let successTone: FactoryToneColors
     private let infoTone: FactoryToneColors
+
+    private let contextDiffColors: FactoryDiffLineColors
+    private let addedDiffColors: FactoryDiffLineColors
+    private let removedDiffColors: FactoryDiffLineColors
+    private let hunkDiffColors: FactoryDiffLineColors
+    private let noticeDiffColors: FactoryDiffLineColors
 
     public init(id: FactoryThemeID) {
         self.id = id
@@ -177,6 +240,37 @@ public struct FactoryTheme: Sendable, Equatable {
             solid: p.info.solid,
             onSolid: p.info.onSolid
         )
+
+        self.contextDiffColors = FactoryDiffLineColors(
+            background: nil,
+            content: p.text,
+            sign: p.textSecondary,
+            gutter: p.textSecondary
+        )
+        self.addedDiffColors = FactoryDiffLineColors(
+            background: p.statusDone.muted,
+            content: p.textStrong,
+            sign: p.statusDone.text,
+            gutter: p.text
+        )
+        self.removedDiffColors = FactoryDiffLineColors(
+            background: p.statusFailed.muted,
+            content: p.textStrong,
+            sign: p.statusFailed.text,
+            gutter: p.text
+        )
+        self.hunkDiffColors = FactoryDiffLineColors(
+            background: p.surfaceAlt,
+            content: p.info.text,
+            sign: p.info.text,
+            gutter: p.textSecondary
+        )
+        self.noticeDiffColors = FactoryDiffLineColors(
+            background: p.statusWaitingForHuman.muted,
+            content: p.textStrong,
+            sign: p.statusWaitingForHuman.text,
+            gutter: p.text
+        )
     }
 
     public static let solarizedDark = FactoryTheme(id: .solarizedDark)
@@ -203,58 +297,13 @@ public struct FactoryTheme: Sendable, Equatable {
     public func solid(_ tone: FactoryTone) -> Color { colors(for: tone).solid }
     public func onSolid(_ tone: FactoryTone) -> Color { colors(for: tone).onSolid }
 
-    public func textHex(_ tone: FactoryTone) -> HexColor {
-        switch tone {
-        case .neutral: palette.textSecondary
-        case .active: palette.statusRunning.text
-        case .attention: palette.statusWaitingForHuman.text
-        case .danger: palette.statusFailed.text
-        case .success: palette.statusDone.text
-        case .info: palette.info.text
-        }
-    }
-
-    public func markHex(_ tone: FactoryTone) -> HexColor {
-        switch tone {
-        case .neutral: palette.borderControl
-        case .active: palette.statusRunning.dot
-        case .attention: palette.statusWaitingForHuman.dot
-        case .danger: palette.statusFailed.dot
-        case .success: palette.statusDone.dot
-        case .info: palette.info.dot
-        }
-    }
-
-    public func fillHex(_ tone: FactoryTone) -> HexColor {
-        switch tone {
-        case .neutral: palette.surfaceAlt
-        case .active: palette.statusRunning.muted
-        case .attention: palette.statusWaitingForHuman.muted
-        case .danger: palette.statusFailed.muted
-        case .success: palette.statusDone.muted
-        case .info: palette.info.muted
-        }
-    }
-
-    public func solidHex(_ tone: FactoryTone) -> HexColor {
-        switch tone {
-        case .neutral: palette.surfaceAlt
-        case .active: palette.statusRunning.solid
-        case .attention: palette.statusWaitingForHuman.solid
-        case .danger: palette.statusFailed.solid
-        case .success: palette.statusDone.solid
-        case .info: palette.info.solid
-        }
-    }
-
-    public func onSolidHex(_ tone: FactoryTone) -> HexColor {
-        switch tone {
-        case .neutral: palette.textStrong
-        case .active: palette.statusRunning.onSolid
-        case .attention: palette.statusWaitingForHuman.onSolid
-        case .danger: palette.statusFailed.onSolid
-        case .success: palette.statusDone.onSolid
-        case .info: palette.info.onSolid
+    public func diffLineColors(for kind: FactoryDiffLine.Kind) -> FactoryDiffLineColors {
+        switch kind {
+        case .context: contextDiffColors
+        case .added: addedDiffColors
+        case .removed: removedDiffColors
+        case .hunk: hunkDiffColors
+        case .notice: noticeDiffColors
         }
     }
 }
@@ -283,8 +332,6 @@ public enum FactoryRadius {
 
 public enum FactoryMetrics {
     public static let controlMin: CGFloat = GeneratedTokens.Size.controlMin
-    public static let controlSm: CGFloat = GeneratedTokens.Size.controlSm
-    public static let controlMd: CGFloat = GeneratedTokens.Size.controlMd
     public static let controlLg: CGFloat = GeneratedTokens.Size.controlLg
     public static let borderWidth: CGFloat = GeneratedTokens.Size.borderWidth
     public static let focusWidth: CGFloat = GeneratedTokens.Size.focusWidth
@@ -329,27 +376,22 @@ public final class FactoryAppearance {
 }
 
 public struct FactoryThemeRoot<Content: View>: View {
+    @Environment(\.dynamicTypeSize) private var inheritedDynamicTypeSize
     public let appearance: FactoryAppearance
-    private let content: () -> Content
+    private let content: Content
 
     public init(
         appearance: FactoryAppearance,
-        @ViewBuilder content: @escaping () -> Content
+        @ViewBuilder content: () -> Content
     ) {
         self.appearance = appearance
-        self.content = content
+        self.content = content()
     }
 
     public var body: some View {
-        let theme = appearance.theme
-        Group {
-            if let overrideSize = appearance.dynamicTypeSizeOverride {
-                content().environment(\.dynamicTypeSize, overrideSize)
-            } else {
-                content()
-            }
-        }
-        .factoryTheme(theme)
+        content
+            .environment(\.dynamicTypeSize, appearance.dynamicTypeSizeOverride ?? inheritedDynamicTypeSize)
+            .factoryTheme(appearance.theme)
     }
 }
 
