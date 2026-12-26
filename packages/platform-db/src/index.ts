@@ -22,6 +22,7 @@ export {
   readChangeSummary,
   readLaunchBinding,
   readLaunchContent,
+  readRunAdmission,
   readRunSettings,
   recordAssembly,
   recordTranscript,

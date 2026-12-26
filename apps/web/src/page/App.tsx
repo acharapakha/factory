@@ -9,6 +9,7 @@ import { CriticalWord, focusLinkTo, Heading, Line, PROBLEMS, PullRequest, Since,
 import { Queue } from "./Queue.tsx";
 import { SignIn } from "./SignIn.tsx";
 import type { Problem } from "./source.ts";
+import { ThemeSwitch } from "./ThemeSwitch.tsx";
 import { type ApprovalCard, age, type Card, clock, sameDay, viewOf, waiting } from "./view.ts";
 
 /** An answer older than this no longer says how it is now. */
@@ -265,6 +266,7 @@ function Shown({ board, problem, itemId, approvals, usage, queue, onRefreshQueue
         <p className={fresh ? "quiet" : "problem"}>
           As of <time dateTime={board.asOf}>{clock(board.asOf)}</time>
         </p>
+        <ThemeSwitch />
       </header>
       <main>
         {!fresh && (
