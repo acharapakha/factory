@@ -113,11 +113,21 @@ export const available = declare<[string, string | null], ReturnType<typeof pool
   pool,
 );
 
-/** Who holds the slots of a profile, and whether the stored state of that run is final. */
+/**
+ * Who holds the slots of a profile, and whether that run has ended: its stored state is final, or its item has ended or
+ * left the stage, which it does only once the workflows of its runs have closed. A run that broke never stores a final
+ * state. Its item is found as in `waitingForSlot`.
+ */
 export const holders = declare<[string, string | null], { requestId: string; runId: RunId; ended: boolean }>(
   "callback",
   `select r.request_id,r.run_id,
-          coalesce(f.run_state->>'tag' in ('completed','failed','superseded','cancelled'),false) as ended
+          coalesce(f.run_state->>'tag' in ('completed','failed','superseded','cancelled'),false) or exists(
+            select from public.activity_results a
+            join public.stage_runtime_pins s on s.stage_runtime_ref=a.result->>'stageRuntimeRef'
+            join public.items_projection i on (i.project_id,i.item_id)=(s.project_id,s.item_id)
+            where a.workflow_id='run/'||r.run_id and a.operation='releases.resolveRuntime.v1' and s.project_id=r.project_id
+              and (i.status in ('delivered','failed','closed','cancelled') or i.route->-1->>'traversalId'<>s.traversal_id)
+          ) as ended
    from public.capacity_reservations r join public.capacity_pools p using(project_id,pool_id)
    left join public.run_fences f using(project_id,run_id)
    where p.profile_id=$1 and ($2::text is null or p.host_id=$2) and r.released_at is null
@@ -153,14 +163,15 @@ export const waitingForSlot = declare<[readonly string[]], string>(
 
 /**
  * For how many seconds the item's runs have held a slot. A run that was killed never gives its slot back itself, so
- * once its stored state is final, its last fact is the end. That can be too early, because the end of a lost run is known
- * to nobody. The times are the worker's, and a run counts only once its first session is assembled.
+ * once its stored state is final or its slot was taken from it, its last fact is the end. That can be too early, because
+ * the end of a lost run is known to nobody. The times are the worker's, and a run counts only once its first session is
+ * assembled.
  */
 export const agentSeconds = declare<[string], number>(
   "callback",
   `select coalesce(sum(greatest(0,extract(epoch from
      case when c.released_at is not null and c.release_reason is distinct from 'run_ended' then c.released_at
-          when f.run_state->>'tag' in ('completed','failed','superseded','cancelled')
+          when c.released_at is not null or f.run_state->>'tag' in ('completed','failed','superseded','cancelled')
           then public.last_recorded_at('run',c.run_id)
           else statement_timestamp() end - c.granted_at))),0)::bigint as seconds
    from public.capacity_reservations c join public.runs r using(project_id,run_id)

@@ -29,7 +29,7 @@ The database counts the held slots of a capacity pool under a lock and remembers
 
 `schedulingActivities({ context, hostId })` returns the activities of one project.
 
-- `scheduling.admit.v1` grants a slot on `hostId`, or answers `unavailable` while the pool is full. The run polls with the same request. `heldBy` names the runs in the way. An attempt that was taken over is refused with `attempt_superseded`. A run whose stored state is final loses its slot to the next one.
+- `scheduling.admit.v1` grants a slot on `hostId`, or answers `unavailable` while the pool is full. The run polls with the same request. `heldBy` names the runs in the way. An attempt that was taken over is refused with `attempt_superseded`. A run whose stored state is final loses its slot to the next one, and so does a run whose item has ended or gone on to another stage: an item does that only once its runs have closed.
 - `scheduling.release.v1` frees the slot. A generation older than the grant's is answered with `stale_generation` and changes nothing.
 - `scheduling.chooseProfile.v1` answers exactly the profile the request names. It fails for good with `invalid_request` when the stage's release lacks that profile or this host has no pool for it. A request that names none gets the only profile of the release with a pool here, and fails when there are none or several. A revoked release and another selection fail too. It never falls back to a second profile.
 
@@ -42,7 +42,7 @@ The first version has one open item at a time, and these cases need two:
 - A run that waits between turns gives its slot back but keeps the session host. Another run would get the slot and then `host_busy`.
 - A new attempt that recovers a turn keeps the grant of the old one, so a late release by the old attempt still frees it.
 
-A run that was killed before it stored a final state keeps its slot. `heldBy` names it. Nothing asks Temporal whether it still runs.
+A run that was killed before it stored a final state keeps its slot until its item has ended or gone on. `heldBy` names it. Nothing asks Temporal whether it still runs.
 
 ## State
 

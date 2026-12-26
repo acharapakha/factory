@@ -47,11 +47,11 @@ export const session = declare<[string], Session>(
     return { assembly: r.assembly, content: r.launch_content, snapshotId: r.snapshot_id };
   },
 );
-/** What the run's session was started with. */
-export const launchOf = declare<[string], C.LaunchContent>(
+/** What the session of this attempt was started with. A run that was resumed has several sessions. */
+export const launchOf = declare<Execution, C.LaunchContent>(
   "callback",
-  `select v.launch_content from public.session_assemblies a join public.visible_launch_content v using(project_id,session_id)
- where a.run_id=$1`,
+  `select v.launch_content from public.assembly_results a join public.visible_launch_content v using(project_id,session_id)
+ where a.run_id=$1 and a.generation=$2 and a.attempt_id=$3`,
   ({ launch_content: content }) => {
     if (!C.validateLaunchContent(content)) throw new Error("Invalid stored assembly");
     return content;

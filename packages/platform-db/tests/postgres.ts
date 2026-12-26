@@ -5,7 +5,14 @@ import { once } from "node:events";
 import { createServer, connect as dial } from "node:net";
 import { type TestContext, test } from "node:test";
 import { setTimeout } from "node:timers/promises";
-import type { AssemblyRequest, Fence, LogicalTurn, SessionAssembly, TurnCommit } from "@acharapakha/factory-contracts";
+import type {
+  AssemblyRequest,
+  Fence,
+  LogicalTurn,
+  ReviewAnswer,
+  SessionAssembly,
+  TurnCommit,
+} from "@acharapakha/factory-contracts";
 import {
   type ActorRef,
   type Citation,
@@ -4990,6 +4997,42 @@ test("a concurrent fence bump admits no partial or late checkpoint", async (t) =
     await assert.rejects(session.stageMessage(ctx, input, proposedMessage(order), channelRules), /attempt_superseded/);
     await assert.rejects(session.bindBatch(ctx, input, batch, channelRules, digest("objective")), /attempt_superseded/);
   }
+});
+
+// A resumed run has a session for each attempt. An answer to an earlier one must not pass as one about the present change.
+test("a review counts only for the change that its own attempt was started for", async (t) => {
+  const { ctx, base, request, data, bump, reserve } = await setupRun(t, "reviews");
+  const about = { diffDigest: digest("diff"), journalId: `journal-${"d".repeat(64)}`, baseRevision: "c".repeat(40) };
+  const heads = ["e".repeat(40), "f".repeat(40)];
+  let fence = base.fence;
+  for (const [index, head] of heads.entries()) {
+    fence = await bump(`about-${index}`);
+    const sessionId = `reviews-${index}`;
+    await session.recordAssembly(
+      ctx,
+      { ...request, fence, sessionId },
+      {
+        ...data,
+        assembly: { ...data.assembly, sessionId, attemptId: fence.attemptId },
+        content: { ...data.content, workspace: { repository: "repo", baseRevision: head }, review: about },
+      },
+    );
+  }
+  const logicalTurn = await reserve("answer", fence);
+  const { batch, command } = turnInput(logicalTurn, fence);
+  await session.bindBatch(ctx, { logicalTurn, fence }, batch, channelRules, digest("objective"));
+  const result = { ...completion(command).completion, turnOutcome: "result" } as const;
+  const answered = (headRevision: string) => {
+    const review: ReviewAnswer = {
+      ...{ schemaVersion: 1, headRevision, diffDigest: about.diffDigest, answer: "approve" },
+      ...{ summary: "Fine.", reasons: [], lookedAt: ["a.js"] },
+    };
+    const prepared = { labels: clear, completion: result, resultRef: "result", review };
+    return session.commitTurn(ctx, command, prepared, channelRules);
+  };
+  const [earlier = "", present = ""] = heads;
+  await assert.rejects(answered(earlier), /invalid_request/);
+  assert.equal((await answered(present)).checkpointId, command.checkpointId);
 });
 
 // The caller can't know whether a write whose reply was lost took place, so the same call must find it.

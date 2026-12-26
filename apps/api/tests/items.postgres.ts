@@ -405,6 +405,41 @@ test("the progress of an item says that its next run waits for a slot, until it 
     await assert.rejects(hidden, problem("access_denied"));
 });
 
+// Why: a run that breaks while storage is away can neither give its slot back nor store its end. The host has one slot, so
+// every other ticket would wait for it for ever. While the item is still there, the run may be, too.
+for (const over of ["ends", "goes on to another stage"] as const)
+  test(`a broken run loses its slot once its item ${over}, and not before`, async (t) => {
+    const { open, context, projectId, asOwner } = await slotProject(t);
+    const one = await open("one", "EX-1");
+    const two = await open("two", "EX-2");
+    const admit = await one.ask(1);
+    const next = await two.ask(1);
+    await recordCapacityPool(context, {
+      poolId: "pool",
+      hostId: "host",
+      profileId: "profile",
+      provider: "local",
+      providerAccountRef: "account",
+      totalSlots: 1,
+      updatedAt: now,
+    });
+    const at = (traversalId: string) =>
+      asOwner("update public.items_projection set route=$3 where project_id=$1 and item_id=$2", [
+        projectId,
+        one.itemId,
+        JSON.stringify([{ stageId: "review", traversalId }]),
+      ]);
+    await one.become("running");
+    await at("stage");
+    assert.equal((await admit()).variant, "granted");
+    for (const status of ["running", "stopping"]) {
+      await one.become(status);
+      assert.deepEqual(await next(), { variant: "unavailable", reason: "no_slot", heldBy: ["run-one"] });
+    }
+    await (over === "ends" ? one.become("failed") : at("next-stage"));
+    assert.equal((await next()).variant, "granted");
+  });
+
 // Why: a reviewer that broke keeps its last state. The owner would wait for an answer that never comes.
 test("a review is under way only while its item is in that stage", async (t) => {
   const { owner, member, stranger, ...project } = await setup(t);
@@ -772,9 +807,22 @@ test("the owner sees agent time and tokens of an item, and how many turns have n
     "update public.fact_feed set committed_at=now()-interval '5 minutes' where project_id=$1 and aggregate_id=$2",
     [projectId, silent.runId],
   );
-  const after = await owner.getSpend(one.itemId, "own");
-  const ended = after.quantitiesByUnit.find(({ unit }) => unit === "agent_seconds")?.quantity ?? 0;
-  assert.ok(ended >= 3900 && ended < 3960, String(ended));
+  const ends = async () => {
+    const after = await owner.getSpend(one.itemId, "own");
+    const ended = after.quantitiesByUnit.find(({ unit }) => unit === "agent_seconds")?.quantity ?? 0;
+    assert.ok(ended >= 3900 && ended < 3960, String(ended));
+  };
+  await ends();
+  // The same for a run that broke before it could store its end, once another run was given its slot.
+  await asOwner(`update public.run_fences set run_state='{"tag":"idle"}' where project_id=$1 and run_id=$2`, [
+    projectId,
+    silent.runId,
+  ]);
+  await asOwner(
+    "update public.capacity_reservations set released_at=now(),release_reason='run_ended' where project_id=$1 and request_id='held'",
+    [projectId],
+  );
+  await ends();
 
   await assert.rejects(member.getSpend(one.itemId, "own"), problem("access_denied"));
   await assert.rejects(owner.getSpend("item-none", "own"), problem("access_denied"));

@@ -840,7 +840,8 @@ test("what a reviewer said changes nothing about who may approve", async (t) => 
       ["harmless", harmless],
       ["critical", { mark: lost, covered: digest(lost) }],
     ] as const) {
-      const asked = await ask(`${said.replace("_", "-")}-${rule}`, false, ["test"], undefined, marked);
+      // The approval is asked for after the review, as in a real item. So its opening could already count the answer.
+      const asked = await ask(`${said.replace("_", "-")}-${rule}`, true, ["test"], undefined, marked);
       // A run is assembled only for the manifest of its item.
       await asOwner("update public.items_projection set manifest_id='manifest' where project_id=$1 and item_id=$2", [
         p1,
@@ -872,6 +873,8 @@ test("what a reviewer said changes nothing about who may approve", async (t) => 
         shown.variant === "answered" ? [shown.answer, shown.headRevision] : shown.variant,
         said === "nothing" ? "unanswered" : [said, head],
       );
+      const { approvalId, scopeDigest } = asked;
+      assert.deepEqual(await asked.request(), { approvalId, scopeDigest, state: "pending" });
       // A program approves by the fixed rules alone, and what a reviewer said is no part of that.
       await assert.rejects(as("program").getWorkReview(asked.itemId), refused("access_denied"));
       assert.deepEqual([await state(asked), await signals(asked)], ["pending", []]);

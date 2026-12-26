@@ -13,7 +13,7 @@ import type { LedgerEntry } from "./evidence.ts";
 import type { Intent } from "./outbox.ts";
 import { conflict, invalid, superseded } from "./refusal.ts";
 import type { LabelRules, TurnRules } from "./runs.ts";
-import { assertFence, bytes, joinedLabels, json, key, reserved } from "./runs.ts";
+import { assertFence, bytes, execution, joinedLabels, json, key, reserved } from "./runs.ts";
 
 interface PresentationRules {
   deliveryTransition(
@@ -362,7 +362,8 @@ async function checkpoint(
   const labels = await joinedLabels(tx, fence.runId, data.labels, channel.joinLabels);
   if (data.summary) await saveChangeSummary(tx, t.projectId, row.lineage, data.summary);
   if (data.review) {
-    const [launch] = await tx.query(launchOf, fence.runId);
+    // The attempt that wrote the answer, however often its turn was adopted since.
+    const [launch] = await tx.query(launchOf, ...execution(data.completion.fence));
     if (!launch || !verifyReviewAnswer(launch, data.review)) invalid("The answer is not about the reviewed change");
   }
   const posts = await publications(tx, command, data, staged, labels, channel);
