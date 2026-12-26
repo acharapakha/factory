@@ -496,6 +496,7 @@ async function open(
     return {
       id,
       itemId,
+      diffDigest,
       approvalId,
       scopeDigest: approvalScope.scopeDigest,
       input,
@@ -850,9 +851,10 @@ test("what a reviewer said changes nothing about who may approve", async (t) => 
       const { runId, logicalTurn } = await startRun({ projectId: p1, context: ctx, asOwner }, `review-${asked.id}`, {
         item: asked.id,
         reviews: head,
+        diffDigest: asked.diffDigest,
       });
       const reasons = said === "approve" ? [] : [{ code: "unsure", text: "Look at it.", paths: [] }];
-      const review = { headRevision: head, diffDigest: digest("diff"), summary: "Read.", reasons, lookedAt: ["all"] };
+      const review = { headRevision: head, diffDigest: asked.diffDigest, summary: "Read.", reasons, lookedAt: ["all"] };
       const checkpoint = said === "nothing" ? {} : { review: { schemaVersion: 1, answer: said, ...review } };
       await asOwner(
         `update public.turns set reserved=false,checkpoint_id='checkpoint-'||run_id,command_digest=$3,checkpoint=$4

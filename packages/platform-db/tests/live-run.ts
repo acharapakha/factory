@@ -3,6 +3,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
 import {
   type AssemblyRequest,
+  type Digest,
   type Labels,
   type LaunchContent,
   type Provenance,
@@ -85,6 +86,7 @@ export async function startRun(
     traversal = name,
     expiresAt = later(),
     reviews,
+    diffDigest = digest("diff"),
   }: {
     assignment?: string;
     item?: string;
@@ -92,6 +94,8 @@ export async function startRun(
     expiresAt?: string;
     /** The commit under review, for a run that reviews. */
     reviews?: string;
+    /** The change under review. */
+    diffDigest?: Digest;
   } = {},
 ) {
   const itemId = `item-${item}`;
@@ -158,7 +162,7 @@ export async function startRun(
     rules: "rules",
     ...(reviews !== undefined && {
       workspace: { repository: "repo", baseRevision: reviews },
-      review: { baseRevision: "c".repeat(40), diffDigest: digest("diff"), journalId: `journal-${"d".repeat(64)}` },
+      review: { baseRevision: "c".repeat(40), diffDigest, journalId: `journal-${"d".repeat(64)}` },
     }),
   };
   const request: AssemblyRequest = {
