@@ -310,6 +310,9 @@ export function App({ controller }: { readonly controller: BoardController }) {
     controller.subscribe,
     controller.getSnapshot,
   );
+  useEffect(() => {
+    if (connection.state !== "shown") document.title = "Factory board";
+  }, [connection.state]);
   switch (connection.state) {
     case "loading":
       return (
@@ -327,12 +330,13 @@ export function App({ controller }: { readonly controller: BoardController }) {
             title="The state of the factory is unknown"
             description={PROBLEMS[connection.problem]}
           />
-          <Button label="Load the page again" onClick={controller.retry} />
+          <Button label="Load the page again" onClick={() => location.reload()} />
         </Alone>
       );
     case "shown":
       return (
         <Shown
+          key={connection.board.projectId}
           board={connection.board}
           problem={connection.problem}
           itemId={itemId}

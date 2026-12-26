@@ -15,15 +15,8 @@ const TYPES: Readonly<Record<string, string>> = {
 
 const WEB_ROOT = join(import.meta.dirname, "..");
 
-const SCENARIO_ENTRY = `
-import "@astryxdesign/core/reset.css";
-import "@astryxdesign/core/astryx.css";
-import "./board.css";
-import { StrictMode } from "react";
-import { createRoot } from "react-dom/client";
-import { App } from "./App.tsx";
-import { attachBrowser, createBoardController } from "./controller.ts";
-import { scenarioSource } from "./scenario-source.ts";
+const SCENARIO_SOURCE = `
+import { scenarioSource } from "./client.ts";
 import {
   DIGEST_B,
   openApproval,
@@ -53,8 +46,7 @@ const source = scenarioSource({
   signInCode: "ABCD-EFGH",
 });
 
-const controller = createBoardController(source);
-attachBrowser(controller);
+export const liveSource = () => source;
 
 Object.defineProperty(window, "__scenario", {
   value: {
@@ -71,14 +63,6 @@ Object.defineProperty(window, "__scenario", {
     },
   },
 });
-
-const root = document.getElementById("root");
-if (root)
-  createRoot(root).render(
-    <StrictMode>
-      <App controller={controller} />
-    </StrictMode>,
-  );
 `;
 
 async function buildScenarioFiles(): Promise<Map<string, { readonly type: string; readonly bytes: Uint8Array }>> {
@@ -89,10 +73,10 @@ async function buildScenarioFiles(): Promise<Map<string, { readonly type: string
     build: { write: false, assetsInlineLimit: 0 },
     plugins: [
       {
-        name: "scenario-entry",
+        name: "scenario-source",
         enforce: "pre",
         load(id) {
-          return id === join(WEB_ROOT, "src/page/main.tsx") ? SCENARIO_ENTRY : undefined;
+          return id === join(WEB_ROOT, "src/page/live-source.ts") ? SCENARIO_SOURCE : undefined;
         },
       },
     ],

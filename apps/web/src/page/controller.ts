@@ -2,7 +2,7 @@
 import type { TicketQueue } from "../queue-read.ts";
 import type { ApprovalDetail, Board, ItemUsage } from "../reads.ts";
 import { isId } from "./commands.ts";
-import type { ChangeHint, FactorySource, Problem, SignInResult } from "./source.ts";
+import type { ChangeHint, FactorySource, Problem, ReadQuery, ReadResult, SignInResult } from "./source.ts";
 import { itemOf } from "./view.ts";
 
 export type Connection =
@@ -54,7 +54,6 @@ export interface BoardController {
   start(): void;
   stop(): void;
   signIn(code: string): Promise<SignInResult>;
-  retry(): void;
   refreshQueue(): void;
   setItemId(itemId: string | undefined): void;
   setVisible(visible: boolean): void;
@@ -71,7 +70,7 @@ const QUEUE_WITHIN_MS = 30_000;
 
 const ITEM_HASH = "#/items/";
 /** The item that the page's address names. */
-export const itemIn = (hash: string): string | undefined =>
+const itemIn = (hash: string): string | undefined =>
   hash.startsWith(ITEM_HASH) ? hash.slice(ITEM_HASH.length).replace(/\/\d+\/(\d+|decide)$/, "") : undefined;
 
 export const approvalKey = (approvalId: string, scopeDigest: string) => `${approvalId} ${scopeDigest}`;
@@ -87,18 +86,20 @@ interface ApprovalTask {
   readonly scopeDigest: string;
   decidable: boolean;
   state: Asked;
-  abort?: AbortController | undefined;
+  cancel?: Cancel | undefined;
   timer?: TimerHandle | undefined;
-  stopped: boolean;
+  complete: boolean;
 }
 
+type Cancel = () => void;
+const OFFLINE = { ok: false, problem: "offline" } as const;
 const EMPTY_QUEUE: QueueState = { failed: false, refreshing: false };
 
 /** Creates the board's external store for a single window against any `FactorySource`. */
 export function createBoardController(source: FactorySource, clock: Clock = realClock): BoardController {
   let started = false;
   let visible = true;
-  let authEpoch = 0;
+  let cancelSignIn: Cancel | undefined;
 
   let connection: Connection = { state: "loading" };
   let now = clock.now();
@@ -107,20 +108,20 @@ export function createBoardController(source: FactorySource, clock: Clock = real
   let usageState: Used = { state: "loading" };
   let queueState: QueueState = EMPTY_QUEUE;
 
-  let boardAsking = false;
   let boardPending = false;
-  let boardAbort: AbortController | undefined;
+  let cancelBoard: Cancel | undefined;
   let boardTimer: TimerHandle | undefined;
 
   let tickTimer: TimerHandle | undefined;
   let unsubscribeChanges: (() => void) | undefined;
 
-  let usageKey: string | undefined;
-  let usageAbort: AbortController | undefined;
+  let usageItem: string | undefined;
+  let usageStep: string | undefined;
+  let cancelUsage: Cancel | undefined;
 
   let queueActive = false;
   let queuePending = false;
-  let queueAbort: AbortController | undefined;
+  let cancelQueue: Cancel | undefined;
   let queueTimer: TimerHandle | undefined;
 
   const approvalTasks = new Map<string, ApprovalTask>();
@@ -153,10 +154,39 @@ export function createBoardController(source: FactorySource, clock: Clock = real
     approvalsMap = next;
   }
 
-  function withTimeout(withinMs: number): readonly [AbortController, () => void] {
+  // Settle even if the source ignores abort. Only the first answer or failure wins.
+  function request<T>(send: (signal: AbortSignal) => Promise<T>, withinMs: number) {
     const attempt = new AbortController();
-    const timer = clock.setTimeout(() => attempt.abort(), withinMs);
-    return [attempt, () => clock.clearTimeout(timer)];
+    const { promise, resolve } = Promise.withResolvers<T | typeof OFFLINE>();
+    const fail = () => resolve(OFFLINE);
+    const cancel = () => {
+      clock.clearTimeout(timer);
+      fail();
+      attempt.abort();
+    };
+    const timer = clock.setTimeout(cancel, withinMs);
+    try {
+      send(attempt.signal).then(resolve, fail);
+    } catch {
+      fail();
+    }
+    return { cancel, result: promise.finally(() => clock.clearTimeout(timer)) };
+  }
+
+  function read<Q extends ReadQuery>(query: Q, receive: (answer: ReadResult<Q["kind"], Problem>) => void): Cancel {
+    const within = query.kind === "queue" ? QUEUE_WITHIN_MS : READ_WITHIN_MS;
+    const pending = request((signal) => source.read(query, signal), within);
+    let cancelled = false;
+    void pending.result.then((answer) => {
+      if (cancelled) return;
+      if (answer.ok) receive(answer);
+      else if (answer.problem === "signed_out") reset("signed_out");
+      else receive({ ok: false, problem: answer.problem });
+    });
+    return () => {
+      cancelled = true;
+      pending.cancel();
+    };
   }
 
   function clearBoardPoll() {
@@ -164,9 +194,8 @@ export function createBoardController(source: FactorySource, clock: Clock = real
       clock.clearTimeout(boardTimer);
       boardTimer = undefined;
     }
-    boardAbort?.abort();
-    boardAbort = undefined;
-    boardAsking = false;
+    cancelBoard?.();
+    cancelBoard = undefined;
     boardPending = false;
   }
 
@@ -175,119 +204,90 @@ export function createBoardController(source: FactorySource, clock: Clock = real
       clock.clearTimeout(queueTimer);
       queueTimer = undefined;
     }
-    queueAbort?.abort();
-    queueAbort = undefined;
+    cancelQueue?.();
+    cancelQueue = undefined;
     queuePending = false;
   }
 
   function stopApprovalTask(task: ApprovalTask) {
-    task.stopped = true;
-    if (task.timer !== undefined) {
-      clock.clearTimeout(task.timer);
-      task.timer = undefined;
-    }
-    task.abort?.abort();
-    task.abort = undefined;
+    if (task.timer !== undefined) clock.clearTimeout(task.timer);
+    task.timer = undefined;
+    task.cancel?.();
+    task.cancel = undefined;
   }
 
-  function pollApproval(key: string, task: ApprovalTask) {
-    if (!started || task.stopped) return;
-    if (task.timer !== undefined) {
-      clock.clearTimeout(task.timer);
-      task.timer = undefined;
-    }
-    task.abort?.abort();
-    const [attempt, clearTimeoutHandle] = withTimeout(READ_WITHIN_MS);
-    task.abort = attempt;
-    void (async () => {
-      try {
-        const result = await source.read({ kind: "approval", approvalId: task.approvalId }, attempt.signal);
-        if (task.stopped || task.abort !== attempt) return;
-        task.abort = undefined;
-        const detail = result.ok ? result.value : undefined;
-        const same =
-          detail?.approvalId === task.approvalId && detail.scopeDigest === task.scopeDigest && detail.pending;
-        task.state = same ? { state: "read", detail } : { state: "unreadable" };
-        rebuildApprovals();
-        notify();
-        // The digest covers the rest, so one full answer stays true.
-        const whole =
-          same &&
-          detail.decidable === task.decidable &&
-          detail.change.state !== "unreadable" &&
-          detail.critical.state !== "unknown";
-        if (!whole) {
-          task.timer = clock.setTimeout(() => {
-            task.timer = undefined;
-            pollApproval(key, task);
-          }, APPROVAL_EVERY_MS);
-        }
-      } finally {
-        clearTimeoutHandle();
-      }
-    })();
+  // Drop both published data and pending work before another session or project can be shown.
+  function clearData() {
+    cancelSignIn?.();
+    cancelSignIn = undefined;
+    clearBoardPoll();
+    connection = { state: "loading" };
+    syncEffects();
   }
 
-  function readUsage(targetItemId: string, expectedKey: string) {
-    usageAbort?.abort();
-    const [attempt, clearTimeoutHandle] = withTimeout(READ_WITHIN_MS);
-    usageAbort = attempt;
-    void (async () => {
-      try {
-        const result = await source.read({ kind: "usage", itemId: targetItemId }, attempt.signal);
-        if (!started || usageKey !== expectedKey || usageAbort !== attempt) return;
-        usageAbort = undefined;
-        usageState = result.ok ? { state: "read", usage: result.value, at: result.at } : { state: "unreadable" };
-        notify();
-      } finally {
-        clearTimeoutHandle();
-      }
-    })();
+  function reset(state: "loading" | "signed_out") {
+    clearData();
+    connection = { state };
+    now = clock.now();
+    notify();
+  }
+
+  function pollApproval(task: ApprovalTask) {
+    stopApprovalTask(task);
+    task.complete = false;
+    if (!started || !visible) return;
+    task.cancel = read({ kind: "approval", approvalId: task.approvalId }, (result) => {
+      task.cancel = undefined;
+      const detail = result.ok ? result.value : undefined;
+      const same = detail?.approvalId === task.approvalId && detail.scopeDigest === task.scopeDigest && detail.pending;
+      task.state = same ? { state: "read", detail } : { state: "unreadable" };
+      // The digest covers the rest, so one full answer stays true.
+      task.complete =
+        same &&
+        detail.decidable === task.decidable &&
+        detail.change.state !== "unreadable" &&
+        detail.critical.state !== "unknown";
+      if (!task.complete && visible) task.timer = clock.setTimeout(() => pollApproval(task), APPROVAL_EVERY_MS);
+      rebuildApprovals();
+      notify();
+    });
   }
 
   function pollQueue(askNow: boolean) {
     if (!started || !queueActive) return;
     if (!askNow && !visible) return;
-    if (!askNow && queueAbort !== undefined) return;
+    if (!askNow && cancelQueue !== undefined) return;
     if (queueTimer !== undefined) {
       clock.clearTimeout(queueTimer);
       queueTimer = undefined;
     }
-    queueAbort?.abort();
-    const [attempt, clearTimeoutHandle] = withTimeout(QUEUE_WITHIN_MS);
-    queueAbort = attempt;
+    cancelQueue?.();
+    cancelQueue = read({ kind: "queue", askNow }, (result) => {
+      cancelQueue = undefined;
+      queueState = result.ok
+        ? {
+            queue: result.value,
+            refreshFrom: askNow ? result.value.refreshFrom : queueState.refreshFrom,
+            failed: false,
+            refreshing: false,
+          }
+        : { ...queueState, failed: true, refreshing: false };
+      if (queuePending && visible) {
+        queuePending = false;
+        pollQueue(false);
+      } else {
+        const delay = result.ok && result.value.asking ? QUEUE_SOON_MS : QUEUE_EVERY_MS;
+        queueTimer = clock.setTimeout(() => {
+          queueTimer = undefined;
+          if (visible) pollQueue(false);
+        }, delay);
+      }
+      notify();
+    });
     if (askNow) {
       queueState = { ...queueState, refreshing: true };
       notify();
     }
-    void (async () => {
-      try {
-        const result = await source.read({ kind: "queue", askNow }, attempt.signal);
-        if (!started || !queueActive || queueAbort !== attempt) return;
-        queueAbort = undefined;
-        queueState = result.ok
-          ? {
-              queue: result.value,
-              refreshFrom: askNow ? result.value.refreshFrom : queueState.refreshFrom,
-              failed: false,
-              refreshing: false,
-            }
-          : { ...queueState, failed: true, refreshing: false };
-        notify();
-        if (queuePending && visible) {
-          queuePending = false;
-          pollQueue(false);
-        } else {
-          const delay = result.ok && result.value.asking ? QUEUE_SOON_MS : QUEUE_EVERY_MS;
-          queueTimer = clock.setTimeout(() => {
-            queueTimer = undefined;
-            if (visible) pollQueue(false);
-          }, delay);
-        }
-      } finally {
-        clearTimeoutHandle();
-      }
-    })();
   }
 
   /** Reconciles item usage, open approval reads, and queue polling with the current screen and board. */
@@ -310,17 +310,24 @@ export function createBoardController(source: FactorySource, clock: Clock = real
     const validItem = board !== undefined && itemId !== undefined && isId(itemId) ? itemId : undefined;
     const itemView = validItem !== undefined && board !== undefined ? itemOf(board, validItem, now) : undefined;
 
-    const nextUsageKey =
-      validItem !== undefined && itemView?.step !== undefined ? `${validItem}\0${itemView.step}` : undefined;
-    if (nextUsageKey !== usageKey) {
-      usageAbort?.abort();
-      usageAbort = undefined;
-      usageKey = nextUsageKey;
-      usageState = { state: "loading" };
-      if (nextUsageKey !== undefined && validItem !== undefined && started) readUsage(validItem, nextUsageKey);
+    const step = itemView?.step;
+    if (validItem !== usageItem || step !== usageStep) {
+      cancelUsage?.();
+      cancelUsage = undefined;
+      if (validItem !== usageItem || step === undefined || usageState.state !== "read")
+        usageState = { state: "loading" };
+      usageItem = validItem;
+      usageStep = step;
+      if (validItem !== undefined && step !== undefined && started) {
+        cancelUsage = read({ kind: "usage", itemId: validItem }, (result) => {
+          cancelUsage = undefined;
+          usageState = result.ok ? { state: "read", usage: result.value, at: result.at } : { state: "unreadable" };
+          notify();
+        });
+      }
     }
 
-    const open = validItem !== undefined && itemView !== undefined ? itemView.open : [];
+    const open = itemView?.open ?? [];
     const wanted = new Set(open.map(({ approvalId, scopeDigest }) => approvalKey(approvalId, scopeDigest)));
     let approvalsDirty = false;
     for (const [key, task] of approvalTasks) {
@@ -339,14 +346,14 @@ export function createBoardController(source: FactorySource, clock: Clock = real
           scopeDigest: approval.scopeDigest,
           decidable: approval.decidable,
           state: { state: "loading" },
-          stopped: false,
+          complete: false,
         };
         approvalTasks.set(key, task);
         approvalsDirty = true;
-        if (started) pollApproval(key, task);
+        pollApproval(task);
       } else if (existing.decidable !== approval.decidable) {
         existing.decidable = approval.decidable;
-        if (started) pollApproval(key, existing);
+        pollApproval(existing);
       }
     }
     if (approvalsDirty) rebuildApprovals();
@@ -354,49 +361,32 @@ export function createBoardController(source: FactorySource, clock: Clock = real
 
   function pollBoard() {
     if (!started || !visible || connection.state === "signed_out") return;
-    if (boardAsking) return;
-    if (boardTimer !== undefined) {
-      clock.clearTimeout(boardTimer);
-      boardTimer = undefined;
-    }
-    boardAsking = true;
-    const epoch = authEpoch;
-    const [attempt, clearTimeoutHandle] = withTimeout(READ_WITHIN_MS);
-    boardAbort = attempt;
-    void (async () => {
-      try {
-        const result = await source.read({ kind: "board" }, attempt.signal);
-        if (!started || epoch !== authEpoch || boardAbort !== attempt) return;
-        boardAbort = undefined;
-        boardAsking = false;
-        if (result.ok) {
-          connection = { state: "shown", board: result.value };
-        } else if (result.problem === "signed_out") {
-          connection = { state: "signed_out" };
-        } else {
-          connection =
-            connection.state === "shown"
-              ? { ...connection, problem: result.problem }
-              : { state: "failed", problem: result.problem };
+    if (cancelBoard) return;
+    if (boardTimer !== undefined) clock.clearTimeout(boardTimer);
+    boardTimer = undefined;
+    cancelBoard = read({ kind: "board" }, (result) => {
+      cancelBoard = undefined;
+      if (result.ok) {
+        if (connection.state === "shown" && connection.board.projectId !== result.value.projectId) {
+          clearData();
         }
-        now = clock.now();
-        syncEffects();
-        notify();
-        if (connection.state !== "signed_out") {
-          if (boardPending && visible) {
-            boardPending = false;
-            pollBoard();
-          } else {
-            boardTimer = clock.setTimeout(() => {
-              boardTimer = undefined;
-              pollBoard();
-            }, BOARD_EVERY_MS);
-          }
-        }
-      } finally {
-        clearTimeoutHandle();
+        connection = { state: "shown", board: result.value };
+      } else {
+        connection =
+          connection.state === "shown"
+            ? { ...connection, problem: result.problem }
+            : { state: "failed", problem: result.problem };
       }
-    })();
+      now = clock.now();
+      syncEffects();
+      if (boardPending && visible) {
+        boardPending = false;
+        pollBoard();
+      } else {
+        boardTimer = clock.setTimeout(pollBoard, BOARD_EVERY_MS);
+      }
+      notify();
+    });
   }
 
   function scheduleTick() {
@@ -411,13 +401,15 @@ export function createBoardController(source: FactorySource, clock: Clock = real
   }
 
   function onHint(hint: ChangeHint) {
-    if (!started || !visible) return;
+    if (!started) return;
+    if (hint === "signed_out") return reset("signed_out");
+    if (!visible) return;
     if ((hint === "board" || hint === "all") && connection.state !== "signed_out") {
-      if (boardAsking) boardPending = true;
+      if (cancelBoard) boardPending = true;
       else pollBoard();
     }
     if ((hint === "queue" || hint === "all") && queueActive) {
-      if (queueAbort !== undefined) queuePending = true;
+      if (cancelQueue !== undefined) queuePending = true;
       else pollQueue(false);
     }
   }
@@ -436,8 +428,8 @@ export function createBoardController(source: FactorySource, clock: Clock = real
       now = clock.now();
       unsubscribeChanges = source.changes(onHint);
       scheduleTick();
-      syncEffects();
-      if (visible && connection.state !== "signed_out") pollBoard();
+      notify();
+      pollBoard();
     },
     stop() {
       if (!started) return;
@@ -448,41 +440,20 @@ export function createBoardController(source: FactorySource, clock: Clock = real
         clock.clearTimeout(tickTimer);
         tickTimer = undefined;
       }
-      clearBoardPoll();
-      clearQueuePoll();
-      queueActive = false;
-      usageAbort?.abort();
-      usageAbort = undefined;
-      usageKey = undefined;
-      for (const task of approvalTasks.values()) stopApprovalTask(task);
-      approvalTasks.clear();
+      reset("loading");
     },
     async signIn(code) {
-      const [attempt, clearTimeoutHandle] = withTimeout(READ_WITHIN_MS);
-      try {
-        const result = await source.signIn(code, attempt.signal);
-        if (result.ok) {
-          authEpoch += 1;
-          clearBoardPoll();
-          connection = { state: "loading" };
-          now = clock.now();
-          syncEffects();
-          notify();
-          if (started && visible) pollBoard();
-        }
-        return result;
-      } finally {
-        clearTimeoutHandle();
+      cancelSignIn?.();
+      const pending = request((signal) => source.signIn(code, signal), READ_WITHIN_MS);
+      cancelSignIn = pending.cancel;
+      const result = await pending.result;
+      if (cancelSignIn !== pending.cancel) return OFFLINE;
+      cancelSignIn = undefined;
+      if (result.ok) {
+        reset("loading");
+        pollBoard();
       }
-    },
-    retry() {
-      authEpoch += 1;
-      clearBoardPoll();
-      connection = { state: "loading" };
-      now = clock.now();
-      syncEffects();
-      notify();
-      if (started && visible) pollBoard();
+      return result;
     },
     refreshQueue() {
       if (started && queueActive) pollQueue(true);
@@ -499,7 +470,10 @@ export function createBoardController(source: FactorySource, clock: Clock = real
       notify();
       if (started && visible) {
         if (connection.state !== "signed_out") pollBoard();
-        if (queueActive && queueAbort === undefined) pollQueue(false);
+        if (queueActive && cancelQueue === undefined) pollQueue(false);
+        for (const task of approvalTasks.values()) {
+          if (!task.complete && !task.cancel) pollApproval(task);
+        }
       }
     },
     refreshClock() {

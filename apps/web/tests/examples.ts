@@ -229,10 +229,7 @@ export function fakeClock(startMs = BASE_NOW): FakeClock {
   let nextId = 1;
   const timers = new Map<number, { readonly at: number; readonly fn: () => void }>();
 
-  const flush = async () => {
-    for (let i = 0; i < 6; i += 1) await Promise.resolve();
-  };
-
+  const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
   return {
     now: () => current,
     setTimeout(fn, ms) {

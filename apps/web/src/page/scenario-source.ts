@@ -1,6 +1,4 @@
 // An in-memory source with a fixed clock and scripted events, for previews and tests without a server.
-import type { TicketQueue } from "../queue-read.ts";
-import type { ApprovalDetail, Board, ItemUsage } from "../reads.ts";
 import { isId } from "./commands.ts";
 import type { ChangeHint, FactorySource, ReadQuery, ReadResult, ReadValues, SignInResult } from "./source.ts";
 
@@ -111,7 +109,7 @@ export function scenarioSource(options: ScenarioOptions): ScenarioSource {
       signedIn = false;
       pendingCode = nextCode;
       remainingTries = nextCode === undefined ? 0 : MAX_TRIES;
-      emit("board");
+      emit("signed_out");
     },
     async read<Q extends ReadQuery>(query: Q, signal: AbortSignal): Promise<ReadResult<Q["kind"]>> {
       reads.push(query);
@@ -142,5 +140,3 @@ export function scenarioSource(options: ScenarioOptions): ScenarioSource {
     },
   };
 }
-
-export type { ApprovalDetail, Board, ItemUsage, TicketQueue };

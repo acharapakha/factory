@@ -5,34 +5,27 @@ import type { FactorySource, ReadQuery, ReadResult, SignInResult } from "./sourc
 /** Kept for this origin alone, so no other port gets it. The cookie opens nothing without it. */
 const KEY = "board-key";
 
-const get = (path: string, signal: AbortSignal) =>
-  fetch(path, { headers: { "X-Board-Key": localStorage.getItem(KEY) ?? "" }, signal });
-
-async function readBoard(signal: AbortSignal): Promise<ReadResult<"board">> {
-  try {
-    const response = await get("/data/board", signal);
-    if (response.ok) return { ok: true, value: await response.json(), at: new Date().toISOString() };
-    if (response.status === 401) {
-      await response.text();
-      return { ok: false, problem: "signed_out" };
-    }
-    const { problem } = await response.json();
-    return { ok: false, problem: problem === "login_refused" ? problem : "no_answer" };
-  } catch {
-    return { ok: false, problem: "offline" };
+function pathFor(query: ReadQuery) {
+  switch (query.kind) {
+    case "board":
+      return "/data/board";
+    case "approval":
+      return isId(query.approvalId) ? `/data/approvals/${query.approvalId}` : undefined;
+    case "usage":
+      return isId(query.itemId) ? `/data/usage/${query.itemId}` : undefined;
+    case "queue":
+      return query.askNow ? "/data/queue/now" : "/data/queue";
   }
 }
 
-async function readJson<K extends Exclude<ReadQuery["kind"], "board">>(
-  path: string,
-  signal: AbortSignal,
-): Promise<ReadResult<K>> {
-  try {
-    const response = await get(path, signal);
-    if (response.ok) return { ok: true, value: await response.json(), at: new Date().toISOString() };
-    await response.text();
-  } catch {
-    // Reported below, like every other answer that is none.
+async function read<Q extends ReadQuery>(query: Q, signal: AbortSignal): Promise<ReadResult<Q["kind"]>> {
+  const path = pathFor(query);
+  if (!path) return { ok: false, problem: "no_answer" };
+  const response = await fetch(path, { headers: { "X-Board-Key": localStorage.getItem(KEY) ?? "" }, signal });
+  if (response.status === 401) return { ok: false, problem: "signed_out" };
+  if (response.ok) return { ok: true, value: await response.json(), at: new Date().toISOString() };
+  if (query.kind === "board" && (await response.json()).problem === "login_refused") {
+    return { ok: false, problem: "login_refused" };
   }
   return { ok: false, problem: "no_answer" };
 }
@@ -47,6 +40,7 @@ async function signIn(code: string, signal: AbortSignal): Promise<SignInResult> 
     });
     const { key, problem } = await response.json();
     if (response.ok) {
+      signal.throwIfAborted();
       localStorage.setItem(KEY, key);
       return { ok: true };
     }
@@ -59,21 +53,7 @@ async function signIn(code: string, signal: AbortSignal): Promise<SignInResult> 
 /** Reads from the board's own server. No live change stream exists yet, so `changes` is a no-op seam. */
 export function liveSource(): FactorySource {
   return {
-    async read<Q extends ReadQuery>(query: Q, signal: AbortSignal): Promise<ReadResult<Q["kind"]>> {
-      switch (query.kind) {
-        case "board":
-          return (await readBoard(signal)) as ReadResult<Q["kind"]>;
-        case "approval":
-          if (!isId(query.approvalId)) return { ok: false, problem: "no_answer" };
-          return (await readJson<"approval">(`/data/approvals/${query.approvalId}`, signal)) as ReadResult<Q["kind"]>;
-        case "usage":
-          return (await readJson<"usage">(`/data/usage/${query.itemId}`, signal)) as ReadResult<Q["kind"]>;
-        case "queue":
-          return (await readJson<"queue">(query.askNow ? "/data/queue/now" : "/data/queue", signal)) as ReadResult<
-            Q["kind"]
-          >;
-      }
-    },
+    read,
     signIn,
     changes: () => () => {},
   };

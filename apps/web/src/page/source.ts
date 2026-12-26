@@ -19,14 +19,14 @@ export interface ReadValues {
   readonly queue: TicketQueue;
 }
 
-export type ReadResult<K extends ReadQuery["kind"]> =
+export type ReadResult<K extends ReadQuery["kind"], Failure extends ReadFailure = ReadFailure> =
   | { readonly ok: true; readonly value: ReadValues[K]; readonly at: string }
-  | { readonly ok: false; readonly problem: ReadFailure };
+  | { readonly ok: false; readonly problem: Failure };
 
 export type SignInResult = { readonly ok: true } | { readonly ok: false; readonly problem: string };
 
-/** Refresh hint from a change stream (SSE later, scripted events in scenarios). */
-export type ChangeHint = "board" | "queue" | "all";
+/** Sign-out takes effect immediately. Other changes prompt a refresh. */
+export type ChangeHint = "board" | "queue" | "all" | "signed_out";
 
 export interface FactorySource {
   read<Q extends ReadQuery>(query: Q, signal: AbortSignal): Promise<ReadResult<Q["kind"]>>;
