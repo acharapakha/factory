@@ -27,6 +27,7 @@ const REASONS = [
   "approval_reused",
   "approvals_exhausted",
   "approval_mismatch",
+  "answer_unreadable",
   "approval_expired",
   "approval_voided_repeatedly",
   // While shipping.

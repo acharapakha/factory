@@ -1383,15 +1383,22 @@ test("two decisions at once give one", async (t) => {
 test("a decision whose write was lost gives the receipt that is stored", async (t) => {
   const { admin, ask, decide } = await open(t);
   const asked = await ask("lost-write");
-  // The first write waits until the copy waits for it, and then fails as a deadlock does. A sequence survives that.
+  // The first write fails as a deadlock does, but only once the copy waits for it. The sequence survives that failure: it
+  // then holds the time, and at last 2 when the copy was stored, which began before that time, or 3 for the first again.
   await admin.query(`
     create sequence public.lost_write;
-    grant usage on sequence public.lost_write to public;
+    grant all on sequence public.lost_write to public;
     create function public.lose_once() returns trigger language plpgsql as $$ begin
       if nextval('public.lost_write') = 1 then
-        perform pg_sleep(1);
+        for tries in 1..500 loop
+          exit when exists(select from pg_locks where not granted and locktype = 'transactionid'
+            and transactionid = pg_current_xact_id()::xid);
+          perform pg_sleep(0.01);
+        end loop;
+        perform setval('public.lost_write', (extract(epoch from clock_timestamp()) * 1000000)::bigint);
         raise exception using errcode = '40P01';
       end if;
+      perform setval('public.lost_write', case when extract(epoch from now()) * 1000000 < lastval() then 2 else 3 end);
       return null;
     end $$;
     create constraint trigger lose_once after insert on public.command_receipts deferrable initially deferred
@@ -1399,8 +1406,8 @@ test("a decision whose write was lost gives the receipt that is stored", async (
   try {
     const deny = () => decide(asked, { decision: "deny", commandId: `lost-${asked.id}` });
     const both = await Promise.all([deny(), deny()]);
-    const { rows } = await admin.query("select last_value::int as writes from public.lost_write");
-    assert.equal(rows[0]?.writes, 2, "one write is lost and one is stored");
+    const { rows } = await admin.query("select last_value::text as winner from public.lost_write");
+    assert.equal(rows[0]?.winner, "2", "the copy is stored");
     const stored = await deny();
     assert.deepEqual(both, [stored, stored]);
   } finally {

@@ -20,7 +20,7 @@ import {
   type StepEvent,
 } from "@acharapakha/factory-domain/effects";
 import type { ValidWorkType } from "@acharapakha/factory-domain/work";
-import { ApplicationFailure, patched, uuid4 } from "@temporalio/workflow";
+import { ApplicationFailure, uuid4 } from "@temporalio/workflow";
 import {
   CI_WAIT,
   dispatchEvents,
@@ -64,8 +64,6 @@ const MAX_JOINS = 5;
  * a ticket whose signal was lost would wait for ever. Often enough for that, and few enough for a wait of months.
  */
 const ANSWER_POLL_MS = 6 * 60 * 60_000;
-/** How long a signal that was stored may take. Without it the withdrawal counts as one more void. */
-const SIGNAL_WITHIN_MS = 60_000;
 
 const SHIP_ENDS: ReadonlySet<ShipPhase> = new Set(["shipped", "finding", "escalated"]);
 
@@ -172,9 +170,7 @@ export async function ship(run: ItemRun, def: ValidWorkType, scope: StageScope):
       state.approval = { approvalId, scopeDigest, state: "voided" };
     }
     while (state.approval?.state === "pending") {
-      // An item that began to wait before there was this question has no timer in its history.
-      const patience = asksStorage() ? ANSWER_POLL_MS : undefined;
-      await run.waitUntil(() => state.approval?.state !== "pending", patience);
+      await run.waitUntil(() => state.approval?.state !== "pending", ANSWER_POLL_MS);
       if (state.approval?.state === "pending") await recordedNo(run, scope);
     }
     switch (state.approval?.state) {
@@ -219,23 +215,29 @@ export async function ship(run: ItemRun, def: ValidWorkType, scope: StageScope):
 const denialIn = ({ state }: ItemRun, { traversalId }: StageScope): Approval | undefined =>
   state.usedApprovals.find((used) => used.traversalId === traversalId && used.answer?.state === "denied")?.answer;
 
-const asksStorage = () => patched("recorded-answer");
-
 /**
  * The owner's no in this pass, as storage has it. Storage decides, and a signal only wakes the stage: it can be late, or
- * given up after an outage. Takes every other answer in as well.
+ * given up after an outage. Takes every other answer in as well. The item is not stopped afterwards, and what was
+ * answered during a stop is known. Without an answer from storage the item ends, because nobody knows what the owner said.
  */
 export async function recordedNo(run: ItemRun, scope: StageScope): Promise<Approval | undefined> {
   const { state } = run;
-  const open = state.usedApprovals.filter(
-    ({ traversalId, answer }) =>
-      traversalId === scope.traversalId && (answer?.state === "pending" || answer?.state === "approved"),
-  );
-  if (open.length === 0 || !asksStorage()) return denialIn(run, scope);
   const { projectId, itemId } = scope;
-  for (const { approvalId } of open) {
-    const stored = await run.during(orNull(run.call.readAnswer({ projectId, itemId, approvalId })));
-    if (stored?.variant === "resolved") noteAnswer(state, stored.resolved);
+  const unanswered = () =>
+    state.usedApprovals.filter(
+      ({ traversalId, answer }) =>
+        traversalId === scope.traversalId && (answer?.state === "pending" || answer?.state === "approved"),
+    );
+  for (let open = unanswered(); open.length > 0 && !denialIn(run, scope); open = unanswered()) {
+    let unread = false;
+    for (const { approvalId } of open) {
+      const stored = await run.during(orNull(run.call.readAnswer({ projectId, itemId, approvalId })));
+      if (stored === null) unread = true;
+      else if (stored.variant === "resolved") noteAnswer(state, stored.resolved);
+    }
+    if (await run.resumed()) continue;
+    if (unread && !denialIn(run, scope)) return run.stop("answer_unreadable");
+    break;
   }
   return denialIn(run, scope);
 }
@@ -332,7 +334,6 @@ async function settledDespiteRevocation(run: ItemRun, scope: StageScope): Promis
     try {
       await run.running();
       await recordedNo(run, scope);
-      await run.running();
       return revoked;
     } catch (error) {
       if (!(error instanceof RuntimeRevoked)) throw error;
@@ -380,7 +381,7 @@ interface Authority {
  */
 async function dispatchAll(
   run: ItemRun,
-  scope: Scope,
+  scope: StageScope,
   { proposal, mergeStepId }: ShipPlan,
   authority: Authority,
 ): Promise<"complete" | "not_started" | "base_moved" | GateExit> {
@@ -465,15 +466,13 @@ async function dispatchAll(
       continue;
     }
     if (receipt === "denied" && answer.recoveryRef === APPROVAL_WITHDRAWN) {
-      // The broker saw it first. The signal that says the same is on its way.
-      await run.waitUntil(() => state.approval?.state !== "approved", SIGNAL_WITHIN_MS);
+      // The broker saw it first, so storage has it. Its cause decides whether it counts as a void.
+      await recordedNo(run, scope);
       return lost();
     }
     if (receipt === "denied" && answer.recoveryRef === BASE_MOVED) {
-      // Once the branch is pushed only new work can include the new commits. A push that was tried and then proved absent
-      // is none.
-      const nothingSent = plan.steps.every(({ receipt: r }) => r.tag === "proposed" && r.applied === "not_applied");
-      return nothingSent ? "base_moved" : leave(run, "target_moved", baseMoved(approvalId));
+      // A push that was tried can still land, also after a probe proved it absent, and a join would then go over it.
+      return plan.tag === "planned" ? "base_moved" : leave(run, "target_moved", baseMoved(approvalId));
     }
     if (stepId === mergeStepId && receipt === "denied") {
       move(run, "merge_denied");
