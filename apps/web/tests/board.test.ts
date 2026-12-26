@@ -49,25 +49,21 @@ async function setup(t: TestContext, withQueue = false) {
     });
     return child;
   };
-  const code = `
-    import { startHttp } from "./src/bindings/http.ts";
-    import { boardFixture } from "./tests/fixtures/board-service.ts";
-    import { queueAnswers } from "./tests/fixtures/queue-answers.ts";
-    const { options, bindings } = boardFixture(${withQueue ? "queueAnswers()" : ""});
-    const server = await startHttp(options, bindings);
-    console.log("API " + server.address().port);
-  `;
   const api = lives(
-    spawn(process.execPath, ["--input-type=module", "--eval", code], {
-      cwd: join(import.meta.dirname, "../../api"),
-      stdio: ["ignore", "pipe", "inherit", "ipc"],
-    }),
+    spawn(
+      "bash",
+      [join(import.meta.dirname, "../../api/tests/stand-in/start.sh"), "usual", ...(withQueue ? [] : ["--no-tracker"])],
+      {
+        env: { ...process.env, NODE: process.execPath },
+        stdio: ["ignore", "pipe", "inherit", "ipc"],
+      },
+    ),
   );
-  const apiPort = (await firstLine(api, "API ")).slice(4);
+  const apiUrl = (await firstLine(api, "API ")).slice(4);
   const port = await freePort();
   const env = {
     PATH: process.env.PATH,
-    FACTORY_API_URL: `http://127.0.0.1:${apiPort}`,
+    FACTORY_API_URL: apiUrl,
     FACTORY_TOKEN: LOGIN,
     FACTORY_PROJECT: "proj-1",
     FACTORY_BOARD_PORT: String(port),
@@ -144,7 +140,7 @@ test("only the page itself, opened with a one-time code, gets the project's data
 
   const good = await read(signedIn);
   assert.equal(good.status, 200);
-  assert.equal(JSON.parse(good.body).items.length, 12);
+  assert.equal(JSON.parse(good.body).items.length, 25);
   const refused = [
     [421, await read({ ...signedIn, Host: `evil.example:${port}` })],
     [421, await read({ ...signedIn, Host: `127.0.0.1:${port}` })],
@@ -373,7 +369,7 @@ test("the page shows what waits for the owner, and says so when it no longer kno
   assert.match(await ended.getByRole("listitem").first().innerText(), /EX-10/);
   const dayOf = (minutes: number) => new Date(Date.now() - minutes * 60_000).toDateString();
   const delivered = dayOf(2) === dayOf(0) ? 1 : 0;
-  await ended.getByText(`Today: ${delivered} delivered, 0 failed (of the 12 started last)`, { exact: true }).waitFor();
+  await ended.getByText(`Today: ${delivered} delivered, 0 failed (of the 25 started last)`, { exact: true }).waitFor();
   await region("Under way")
     .getByText(/^Started 34 min ago, last step 4 min ago$/)
     .waitFor();
