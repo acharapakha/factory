@@ -21,7 +21,7 @@ Runs the Claude program that is installed and logged in on this machine, one pro
 
 ## Interface
 
-- `claudeRuntime(options)` implements `WorkerRuntime` for one model, one effort and one list of tools. The host gives the program's path, a private folder for checks and `runToken(fence)`, which is asked for the run's token when a turn starts. A session can name fewer `tools` than were checked. The program must then report exactly those.
+- `claudeRuntime(options)` implements `WorkerRuntime` for one model, one effort and one list of tools. The host gives the program's path, a private folder for checks and `runToken(fence)`, which is asked for the run's token when a turn starts. It may also give `providerAccountRef` (default `host-login`), which names the account on quota observations folded from the stream. A session can name fewer `tools` than were checked. The program must then report exactly those.
 - `probe(request)` checks the installed program. The request must name what `pins()` returns: versions, the digest of the program file, the digest of the start settings and the tools. The check makes two short calls to a real model. Checks run one after another. A new request takes the earlier pass away at once, and only the newest result counts.
 - `start(spec)` and `resume(ref, spec)` give a handle for one turn. `sessionRef(nativeSessionId)` gives the reference for a resume. Resume refuses a session that this runtime didn't see start, and another project, assignment, prompt, program file or settings.
 - `spec.runDir` must not exist yet, in a folder of this user that others can't write to. It is removed when the turn ends. The token file goes first, by itself.
@@ -62,7 +62,7 @@ The time before a start, with the wait for the token, is one minute. A turn may 
 - A fixed answer shape: `output_schema_unsupported`.
 - A stop reason other than a finished answer: `stop_reason_unsupported`.
 - A frame this connector doesn't know: `unknown_frame_<type>_<subtype>`, or `unknown_frame` when the line has no usable name. Only letters, digits and `_` are taken over, never anything else of the line. A new program version may need a new adapter version. The check refuses such a frame with the same code, but it makes no long call: lines that come only then are met by `pnpm run live-claude`, which should run for every new version.
-- The reset time and kind of a usage limit. A limit is reported as `rate` with no reset time, and no quota is observed.
+- Polling quota outside a turn: `pollQuota` is absent, because the program reports quota only on a turn's stream. A reset time or utilization that the program omits, writes in an invalid form or contradicts with the window's status stays unknown.
 - A child process that leaves the process group on purpose. It is noticed only when it keeps the output open (`process_left_behind`), and it isn't ended. The program's own tools, which could start one, are off.
 
 The program itself writes a session record and logs to its own folders in the user's home. They stay after a turn, because a resume needs the record.

@@ -1,6 +1,7 @@
 // Reads the program's output: one JSON object per line. A frame this file doesn't know stops the turn, because
 // it means the program changed.
 
+import { formats } from "@acharapakha/factory-contracts";
 import type { RuntimeErrorClass } from "@acharapakha/factory-ports/worker-runtime";
 
 const FRAME_BYTES = 16 * 1024 * 1024;
@@ -23,6 +24,9 @@ export interface Usage {
   readonly outputTokens?: number;
   readonly cachedTokens?: number;
 }
+
+export type RateLimitStatus = "allowed" | "allowed_warning" | "rejected";
+export type FieldReading<T> = { readonly kind: "present"; readonly value: T } | { readonly kind: "absent" | "invalid" };
 
 export type Frame =
   | {
@@ -56,8 +60,17 @@ export type Frame =
       readonly terminalReason: string | undefined;
       /** The status of the provider's answer when that is what failed. */
       readonly status: number | undefined;
+      readonly rateLimited: boolean;
       readonly loggedOut: boolean;
       readonly usage: Usage;
+    }
+  | {
+      readonly kind: "rate_limit";
+      readonly status: RateLimitStatus;
+      readonly window: string | undefined;
+      readonly reset: FieldReading<string>;
+      readonly remaining: FieldReading<number>;
+      readonly creditsRequired: boolean;
     };
 
 type Fields = Readonly<Record<string, unknown>>;
@@ -191,6 +204,7 @@ function result(fields: Fields): Frame {
     stopReason: typeof fields.stop_reason === "string" ? fields.stop_reason : undefined,
     terminalReason: typeof fields.terminal_reason === "string" ? fields.terminal_reason : undefined,
     status: count(fields, "api_error_status"),
+    rateLimited: fields.api_error_type === "rate_limit_error",
     loggedOut: fields.api_error === "no_credential",
     usage: {
       // With a part missing the sum would look whole and be too small.
@@ -228,6 +242,89 @@ function reportsProgress(fields: Fields): boolean {
   }
 }
 
+const WINDOW_KIND = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
+const MAX_INSTANT_MS = 253_402_300_799_999;
+const RFC_3339 = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|([+-])(\d{2}):(\d{2}))$/;
+
+/** Converts Unix seconds or an RFC 3339 timestamp with an explicit offset to the canonical UTC wire instant. */
+function parseReset(value: unknown): string | undefined {
+  if (typeof value === "number") {
+    if (!Number.isFinite(value) || value <= 0) return undefined;
+    const ms = Math.round(value * 1_000);
+    if (ms <= 0 || ms > MAX_INSTANT_MS) return undefined;
+    const iso = new Date(ms).toISOString();
+    return formats["date-time"](iso) ? iso : undefined;
+  }
+  if (typeof value !== "string") return undefined;
+  const match = RFC_3339.exec(value);
+  if (match === null) return undefined;
+  const [, date = "", time = "", fraction = "", zone = "", sign = "", hours = "0", minutes = "0"] = match;
+  if (!formats["date-time"](`${date}T${time}.000Z`)) return undefined;
+  const offsetHours = Number(hours);
+  const offsetMinutes = Number(minutes);
+  if (zone !== "Z" && (offsetHours > 23 || offsetMinutes > 59)) return undefined;
+  const localMs = Date.parse(`${date}T${time}.${fraction.slice(0, 3).padEnd(3, "0")}Z`);
+  const offsetMs = zone === "Z" ? 0 : (sign === "+" ? 1 : -1) * (offsetHours * 3_600_000 + offsetMinutes * 60_000);
+  const utcMs = localMs - offsetMs;
+  if (utcMs < 0 || utcMs > MAX_INSTANT_MS) return undefined;
+  const iso = new Date(utcMs).toISOString();
+  return formats["date-time"](iso) ? iso : undefined;
+}
+
+function rateLimit(fields: Fields): Frame {
+  if (!ownLine(fields) || !isFields(fields.rate_limit_info)) throw unknown();
+  const info = fields.rate_limit_info;
+  const { status } = info;
+  if (status !== "allowed" && status !== "allowed_warning" && status !== "rejected") throw unknown();
+
+  const camelWindow = info.rateLimitType ?? undefined;
+  const snakeWindow = info.rate_limit_type ?? undefined;
+  if (camelWindow !== undefined && snakeWindow !== undefined && camelWindow !== snakeWindow) throw unknown();
+  const window = camelWindow ?? snakeWindow;
+  if (window !== undefined && (typeof window !== "string" || !WINDOW_KIND.test(window))) throw unknown();
+
+  const camelReset = info.resetsAt ?? undefined;
+  const snakeReset = info.resets_at ?? undefined;
+  let reset: FieldReading<string>;
+  if (camelReset === undefined && snakeReset === undefined) {
+    reset = { kind: "absent" };
+  } else if (camelReset !== undefined && snakeReset !== undefined && camelReset !== snakeReset) {
+    reset = { kind: "invalid" };
+  } else {
+    const parsed = parseReset(camelReset ?? snakeReset);
+    reset = parsed === undefined ? { kind: "invalid" } : { kind: "present", value: parsed };
+  }
+
+  const limitReached = status === "rejected";
+  const rawUtilization = info.utilization ?? undefined;
+  let remaining: FieldReading<number>;
+  if (rawUtilization === undefined) {
+    remaining = { kind: "absent" };
+  } else if (
+    typeof rawUtilization !== "number" ||
+    !Number.isFinite(rawUtilization) ||
+    rawUtilization < 0 ||
+    rawUtilization > 1
+  ) {
+    remaining = { kind: "invalid" };
+  } else {
+    const percent = Number(((1 - rawUtilization) * 100).toPrecision(12));
+    remaining =
+      (limitReached && percent > 0) || (!limitReached && percent === 0)
+        ? { kind: "invalid" }
+        : { kind: "present", value: percent };
+  }
+
+  const errorCode = info.errorCode ?? info.error_code;
+  return {
+    kind: "rate_limit",
+    status,
+    window,
+    reset,
+    remaining,
+    creditsRequired: errorCode === "credits_required",
+  };
+}
 /** Whether a line names its session. Another session's was refused before. */
 const ownLine = (fields: Fields): boolean => typeof fields.session_id === "string";
 
@@ -264,7 +361,7 @@ function known(fields: Fields): readonly Frame[] {
     case "result":
       return [result(fields)];
     case "rate_limit_event":
-      return [];
+      return [rateLimit(fields)];
     // Every 30 seconds while one tool call runs. Its parent is that call, not a subagent.
     case "tool_progress":
       if (!ownLine(fields)) throw unknown();

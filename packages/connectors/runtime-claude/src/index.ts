@@ -2,17 +2,18 @@
 // so that it acts only through the factory's tool servers.
 
 import { randomUUID } from "node:crypto";
-import type {
-  AssignmentId,
-  Digest,
-  Fence,
-  Id,
-  Labels,
-  ProjectId,
-  QuotaObservation,
-  RequestIdentity,
-  SessionProbeRequest,
-  SessionProbeResult,
+import {
+  type AssignmentId,
+  type Digest,
+  type Fence,
+  type Id,
+  type Labels,
+  type ProjectId,
+  type QuotaObservation,
+  type RequestIdentity,
+  type SessionProbeRequest,
+  type SessionProbeResult,
+  validateId,
 } from "@acharapakha/factory-contracts";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import {
@@ -76,6 +77,8 @@ export interface ClaudeRuntimeOptions {
    * folder. The signal says that the turn no longer needs it.
    */
   readonly runToken: (fence: Fence, signal: AbortSignal) => Promise<string>;
+  /** The account whose login the installed program uses. Default: `host-login`. */
+  readonly providerAccountRef?: Id;
   /** Longest the whole check may take. Default: 3 minutes. */
   readonly checkTimeoutMs?: number;
   /** Longest one reading of the program's version may take. Default: 10 seconds. */
@@ -98,6 +101,8 @@ export interface ClaudeRuntime extends WorkerRuntime<ClaudeValues> {
 export function claudeRuntime(options: ClaudeRuntimeOptions): ClaudeRuntime {
   const settings = fixSettings(options.profile, options.tools);
   const { profile, tools } = settings;
+  const account = String(options.providerAccountRef ?? "host-login");
+  if (!validateId(account)) throw new RuntimeFault("fatal", "account_invalid");
   const { checkFolder, runToken, checkTimeoutMs = 180_000, versionTimeoutMs = 10_000 } = options;
   const readProgram = programReader(options.program, versionTimeoutMs);
   /** The program that passed the newest check. In memory: a restarted worker checks again. */
@@ -164,10 +169,11 @@ export function claudeRuntime(options: ClaudeRuntimeOptions): ClaudeRuntime {
     const urls: ServerUrls = { factory: spec.gatewayUrl, sandbox: spec.workspaceToolsUrl };
     checkUrls(urls);
     const { digest } = await checkedProgram(expected);
-    return openSession<ClaudeValues>({
+    return openSession({
       native,
       profile,
       tools: own,
+      account,
       runDir: spec.runDir,
       program: () => checkedProgram(digest),
       stillChecked: () => {

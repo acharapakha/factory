@@ -1,6 +1,8 @@
 // One session handle: one turn of the program. The `claude_session` machine decides what may happen when; this
 // file carries it out.
 
+import { randomUUID } from "node:crypto";
+import type { Id, QuotaWindow } from "@acharapakha/factory-contracts";
 import type {
   InterruptReason,
   RuntimeErrorClass,
@@ -12,6 +14,7 @@ import type {
 } from "@acharapakha/factory-ports/worker-runtime";
 import { RuntimeFault } from "@acharapakha/factory-ports/worker-runtime";
 import { type Frame, OutputProblem, readFrames, readLines } from "./frames.ts";
+import type { ClaudeValues } from "./index.ts";
 import {
   CLAUDE_SESSION_INITIAL,
   type ClaudeSessionEventType,
@@ -43,6 +46,7 @@ export interface SessionPlan {
   readonly native: NativeSession;
   readonly profile: SessionProfile;
   readonly tools: readonly string[];
+  readonly account?: Id;
   readonly runDir: string;
   /** Gives the program to start, or refuses when it isn't the one that was checked. */
   program(): Promise<Program>;
@@ -64,7 +68,32 @@ export interface SessionPlan {
 
 type Init = Extract<Frame, { kind: "init" }>;
 type Result = Extract<Frame, { kind: "result" }>;
-type Event = RuntimeEvent<RuntimeValues>;
+type RateLimit = Extract<Frame, { kind: "rate_limit" }>;
+type Event = RuntimeEvent<ClaudeValues>;
+
+function foldWindow(prior: QuotaWindow | undefined, frame: RateLimit & { readonly window: string }): QuotaWindow {
+  const limitReached = frame.status === "rejected";
+  const resetsAt =
+    frame.reset.kind === "present" ? frame.reset.value : frame.reset.kind === "absent" ? prior?.resetsAt : undefined;
+  const keptRemaining =
+    prior?.remaining !== undefined &&
+    !((limitReached && prior.remaining > 0) || (!limitReached && prior.remaining === 0))
+      ? prior.remaining
+      : undefined;
+  const remaining =
+    frame.remaining.kind === "present"
+      ? frame.remaining.value
+      : frame.remaining.kind === "absent"
+        ? keptRemaining
+        : undefined;
+  return {
+    kind: frame.window,
+    unit: remaining === undefined ? "unknown" : "percent",
+    limitReached,
+    ...(remaining === undefined ? {} : { remaining }),
+    ...(resetsAt === undefined ? {} : { resetsAt }),
+  };
+}
 
 const failure = (errorClass: RuntimeErrorClass, detail: string): Event => ({ type: "error", errorClass, detail });
 
@@ -248,6 +277,7 @@ class Turn {
   async *#read(running: Running, program: Program): AsyncGenerator<Event, Event> {
     const open = new Map<string, string>();
     const seen = new Set<string>();
+    const windows = new Map<string, QuotaWindow>();
     let result: Result | undefined;
     for await (const line of readLines(running.output)) {
       for (const frame of readFrames(line, this.#plan.native.id)) {
@@ -285,6 +315,11 @@ class Turn {
             yield { type: "tool.completed", tool, callId: frame.id, status };
             break;
           }
+          case "rate_limit":
+            if (frame.window !== undefined) {
+              windows.set(frame.window, foldWindow(windows.get(frame.window), { ...frame, window: frame.window }));
+            }
+            break;
           case "result":
             result = frame;
             this.#step("result");
@@ -299,6 +334,21 @@ class Turn {
       }
     }
     if (result === undefined) return failure("transient", "output_ended_early");
+    if (this.#state !== "stopping" && windows.size > 0) {
+      yield {
+        type: "rate_limit_observed",
+        observation: {
+          variant: "observed",
+          provider: "claude",
+          providerAccountRef: this.#plan.account ?? "host-login",
+          observedAt: new Date().toISOString(),
+          origin: "stream",
+          windows: [...windows.values()],
+          measurementQuality: "reported",
+          evidenceRef: `claude-${randomUUID()}`,
+        },
+      };
+    }
     const end = verdict(result);
     return end.type === "turn.completed" && open.size > 0 ? failure("adapter_incompatible", "call_left_open") : end;
   }
@@ -341,17 +391,16 @@ class Turn {
 }
 
 /** A handle for one turn. Nothing is started, written or sent before `turn` is read. */
-export function openSession<V extends RuntimeValues>(plan: SessionPlan): SessionHandle<V> {
+export function openSession(plan: SessionPlan): SessionHandle<ClaudeValues> {
   const turn = new Turn(plan);
-  const message = (input: TurnInput<V>): string | RuntimeFault => {
+  const message = (input: TurnInput<ClaudeValues>): string | RuntimeFault => {
     // A fixed answer shape would add a tool that the check didn't see.
     if (input.outputSchema !== undefined) return new RuntimeFault("fatal", "output_schema_unsupported");
     if (input.objective.text.trim() === "") return new RuntimeFault("fatal", "objective_missing");
     return presentation(input);
   };
   return {
-    // Only `rate_limit_observed` carries a value of V, and this connector never yields it.
-    turn: (input) => turn.run(message(input)) as AsyncGenerator<RuntimeEvent<V>>,
+    turn: (input) => turn.run(message(input)),
     interrupt: (reason) => turn.stop(reason),
     close: () => turn.stop("closed"),
   };

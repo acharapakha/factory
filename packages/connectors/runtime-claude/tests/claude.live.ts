@@ -19,6 +19,7 @@ import {
   checkSessionProbeResult,
   type ProjectId,
   type RunId,
+  validateQuotaObservation,
 } from "@acharapakha/factory-contracts";
 import type { RuntimeEvent, SessionHandle, SessionSpec, TurnInput } from "@acharapakha/factory-ports/worker-runtime";
 
@@ -114,7 +115,13 @@ test("the installed program passes the check, works through a tool server, resum
       messages: [],
       possiblySeen: false,
     };
-    for await (const event of handle.turn(given)) events.push(event);
+    for await (const event of handle.turn(given)) {
+      if (event.type === "rate_limit_observed") {
+        assert.ok(validateQuotaObservation(event.observation));
+        assert.deepEqual(checkRules(event.observation), []);
+      }
+      events.push(event);
+    }
     assert.equal(existsSync(spec.runDir), false);
     return events;
   };
