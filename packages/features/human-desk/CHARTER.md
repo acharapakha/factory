@@ -18,10 +18,14 @@ external:
     verdict: direct
     dev: true
     reason: test worker and history replay
+  - name: yaml
+    verdict: direct
+    dev: true
+    reason: reads the shipped work types in a test
 entries: ["./activities", "./api", "./workflows"]
 activities:
   imports: [contracts, domain-ledger, domain-policy, kernel, platform-db]
-  implements: [approval.request.v1]
+  implements: [approval.readAnswer.v1, approval.request.v1]
 api:
   imports: [contracts, domain-ledger, domain-policy, kernel, platform-db, ports/artifact-store, ports/step-up]
 workflow:
@@ -64,6 +68,7 @@ delivery and the closing transaction, including late reports and waiter notifica
 - **Owns:** the request, the card, the inbox page, the challenge and decision commands, and which stored refusal becomes which answer.
 - **Uses:** the approval and challenge machines of domain-policy, the step-up port for the owner's answers, and storage for the transaction that joins decision, receipt, fact and signal.
 - **Relies on:** the gate's stored assessment for what may be asked, and the broker's stored operation for what would be sent. The app names the one person who may approve, and says whether that person wants a code and whether programs may approve.
+- **Holds:** an item has at most one open approval. The request for the next one closes the one before in the same transaction. It is refused unless the gate's assessments show that the stored one came before it, and when the owner said no after the assessment, since the card would not show that.
 - **Left out:** an approval inside a run (`invalid_request`), a step added to an open approval (`invalid_request`), taking an approval back once a step was sent, and a notice after five wrong codes.
 
 ### Desk conversations
@@ -82,20 +87,22 @@ observation can prove completion. An owner decline or the final withdrawal cance
 
 ### Approvals
 
-- `approvalActivities({ context, actor, servingBuild, clock })` from `./activities` implements `approval.request.v1`. A request that differs from the gate's stored assessment, or whose operation has moved on, is refused for good. A repeat returns the stored state.
+- `approvalActivities({ context, actor, servingBuild, clock })` from `./activities` implements `approval.request.v1`. A request that differs from the gate's stored assessment, or whose operation has moved on, is refused for good. A repeat returns the stored state. An item has one open request: one that a revoked runtime left behind is closed when the stage asks again. When the owner said no meanwhile and the assessment doesn't know it, or the no was to the same pass through the ship stage, nothing opens and the request is refused.
 - `voidApproval(context, approvalId, cause)` from `./activities` withdraws an approval that no step has used up. The waiting item gets the signal.
+- The same function implements `approval.readAnswer.v1`: the stored answer to an approval of the item, in the words of its signal, or `none`.
 - `closeItemApprovals(context, itemId)` from `./activities` voids what an item left open that ended or was cancelled, with `item_cancelled`. The app passes it to the pipeline's activities, which call it after they store an end or that the item is stopping. An approval request that arrives later is refused.
-- `approvalApi({ resolve, owner, approvalCode, passthrough, stepUp, files, servingBuild })` from `./api` gives `get`, `readChange`, `inbox`, `issueChallenge`, `readQuestion`, `readChallenge`, `readMark`, `decide` and `withdraw`. Each returns a value or a problem code. Unknown, foreign and forbidden approvals all give `access_denied`.
+- `approvalApi({ resolve, owner, approvalCode, passthrough, stepUp, files, servingBuild })` from `./api` gives `get`, `readChange`, `inbox`, `issueChallenge`, `readQuestion`, `readChallenge`, `readMark`, `decide`, `withdraw`, `readReturns` and `sendBack`. Each returns a value or a problem code. Unknown, foreign and forbidden approvals all give `access_denied`.
   - `readChange` gives the exact change the approval is bound to, before and after the decision, to whoever may read the card. Its bytes come from `files` by the digest in the evidence. When they are missing or damaged, the answer is `POLICY_STORE_UNAVAILABLE`, never a part of the change. Other evidence is not served.
   - The card shows every commit message, because a push publishes them. A long one is shortened, with its length, so that it never prevents a decision. The search for the ticket covers all of it. When the change names its ticket, the title and the first lines of the text say so and where. The owner can still approve.
   - `readMark` says whether the change is critical, from the mark that the gate stored and the approval's evidence names. The card begins with the reasons. A mark that is missing or has another digest is `unknown`. Nothing is judged a second time.
   - The card names the workflow jobs that the push, the pull request and the merge can start, or says why they are unknown. A job that several steps start stands once, under all of them.
   - The card is plain text with one fact per line. It states the rule the merge really follows and names what nobody checked. Text from outside is quoted and its control and direction characters are written out. When the operation, its digests or the complete file list can't be matched to the approval, the card offers no action and an approval is refused.
-  - A decision needs the digest that was shown. An approval also needs the challenge this session asked for and its answer: a code, or `yes` for a merge gate when `approvalCode` is false. `readQuestion` says which. `readChallenge` can only name a code and refuses otherwise. The ledger entry says how the owner confirmed. A code is checked last, so a refusal for another reason doesn't spend it. A wrong code is `invalid_request`, a lock is `access_denied`. Both are counted by the step-up connector.
+  - A decision needs the digest that was shown. An approval also needs the challenge this session asked for and its answer: a code, or `yes` for a merge gate when `approvalCode` is false. `readQuestion` says which. `readChallenge` can only name a code and refuses otherwise. The ledger entry says how the owner confirmed. The owner's note is stored with the answer in one transaction, so words of an answer that did not count are never kept. A code is checked last, so a refusal for another reason doesn't spend it. A wrong code is `invalid_request`, a lock is `access_denied`. Both are counted by the step-up connector.
   - The owner needs the owner's right on the project, too. As a plain member they see the inbox and may open or answer nothing.
-  - With `passthrough` a program with a login of its own may read the inbox, a card, its mark and its exact change, and approve a gate whose mark is `not_critical`. The mark is judged again in the transaction that stores the answer. It gives no no, no words and no answer to a challenge. The record and the title name the program and say that the owner did not approve. `src/api/who-approves.ts` holds these rules.
+  - With `passthrough` a program with a login of its own may read the inbox, a card, its mark and its exact change, and approve a gate whose mark is `not_critical`. The mark is judged again in the transaction that stores the answer. That one also looks for a change of the ticket that was sent back, because a return can be newer than the mark. It gives no no, no words and no answer to a challenge. The record and the title name the program and say that the owner did not approve. `src/api/who-approves.ts` holds these rules.
   - `withdraw` takes an approval back as long as no step of it was reserved, also one that was given back later: the owner any, a program its own. The gate then calls the next approval of the change critical, so only the owner can give it.
-  - A repeated command ID gets the first receipt. The inbox pages are read live: a snapshot ID or a damaged cursor gives `cursor_expired`.
+  - `sendBack` closes a pending request as denied and has the agent work on its change again, with the owner's words. One transaction holds the closed request, the numbered record of the return, the owner's words as a citation and the signal to the item. The words stand in no card, signal or ledger entry. Only the owner may, at most `MAX_RETURNS` times a ticket, and only when the gate stored that the work type has such a way (`mayReturn`). `readReturns` tells the owner whether it can go back and how often it did.
+  - A repeated command ID gets the first receipt. A receipt is always read from storage after the write, because a write that lost to another one is made again. The inbox pages are read live: a snapshot ID or a damaged cursor gives `cursor_expired`.
 
 ### Desk conversations
 

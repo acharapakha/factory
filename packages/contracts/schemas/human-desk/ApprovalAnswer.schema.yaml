@@ -1,0 +1,22 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:ApprovalAnswer:1
+title: ApprovalAnswer
+$comment: "lifecycle: draft."
+description: >-
+  The stored answer to an approval, in the words of the signal that tells of it. That signal can be late or lost, and
+  this answer can't.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    description: The item has no such approval, or it still waits for its answer.
+    additionalProperties: false
+    required: [variant]
+    properties:
+      variant: { const: none }
+  - type: object
+    additionalProperties: false
+    required: [variant, resolved]
+    properties:
+      variant: { const: resolved }
+      resolved: { $ref: "urn:factory:pipeline:PipelineApprovalResolved:1" }

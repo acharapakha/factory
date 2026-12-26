@@ -1,0 +1,9 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "approvalId": "appr-1",
+    "scopeDigest": "sha256:7777777777777777777777777777777777777777777777777777777777777777",
+    "state": "denied",
+    "sentBack": true
+  }
+}

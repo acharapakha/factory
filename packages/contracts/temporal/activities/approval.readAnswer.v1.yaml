@@ -1,0 +1,16 @@
+id: approval.readAnswer.v1
+kind: activity
+execution: control
+owner: human-desk
+callers:
+  - pipeline.WorkItemWorkflow
+input: urn:factory:human-desk:ApprovalAnswerRequest:1
+output: urn:factory:human-desk:ApprovalAnswer:1
+identity: none
+authority: workflowControl
+evidence: []
+failures:
+  - invalid_request
+  - access_denied
+lifecycle: draft
+version: 1.0.0
