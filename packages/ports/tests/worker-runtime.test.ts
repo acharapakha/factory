@@ -19,6 +19,33 @@ workerRuntimeConformance("stand-in, early limit and slow start", async () =>
   openStandIn("lines", ["limits_before_start", "starts_slowly"]),
 );
 
+test("fresh-only conformance requires the unsupported resume reason", async () => {
+  const cases = (reason: string) =>
+    workerRuntimeCases<StandInValues>(async () => {
+      const fixture = openStandIn("lines");
+      return {
+        ...fixture,
+        resumes: false,
+        runtime: {
+          ...fixture.runtime,
+          capabilities: () => ({ ...fixture.runtime.capabilities(), resume: false }),
+          resume: async () => {
+            throw new RuntimeFault("fatal", reason);
+          },
+        },
+      };
+    });
+  const accepted = cases("resume_unsupported");
+  for (const name of ["without resume support", "start and resume launch nothing"]) {
+    const found = accepted.find((candidate) => candidate.name.includes(name));
+    assert.ok(found);
+    await found.run();
+  }
+  const refused = cases("session_unknown").find((candidate) => candidate.name.includes("without resume support"));
+  assert.ok(refused);
+  await assert.rejects(refused.run());
+});
+
 describe("the suite catches a runtime that lacks a check", () => {
   const open =
     (framing: Framing, ...faults: (Fault | Trait)[]): OpenRuntime<StandInValues> =>

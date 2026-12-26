@@ -353,14 +353,27 @@ export interface IssuePage {
  */
 export type QueueDependencyState = "open" | "closed" | "cancelled" | "unknown";
 
-/** A ticket that must be closed first. It can be in a team that is not allowed, so only its key and state are given. */
+/** Readiness needs current identity, state and edges, without ticket text. */
+export interface IssueFacts
+  extends Pick<WorkSourceIssue, "id" | "identifier" | "teamId" | "archived" | "sourceRevision" | "relations"> {
+  readonly category: WorkflowStateCategory;
+}
+
+export interface QueueReader extends Pick<WorkSource, "listQueue"> {
+  readonly instanceId: string;
+  getIssueFacts(ids: readonly string[]): Promise<WorkSourceResult<readonly IssueFacts[]>>;
+}
+
+/** A ticket that must be closed first. It can be in another team. */
 export interface QueueDependency {
+  readonly sourceId?: string;
   readonly key: string;
   readonly state: QueueDependencyState;
 }
 
 /** An open ticket that is marked as to do (`unstarted`) or already being worked on (`started`). */
 export interface QueueTicket {
+  readonly sourceId?: string;
   /** The human-facing key, such as `ISS-123`. */
   readonly key: string;
   /** Untrusted text. */

@@ -69,7 +69,7 @@ function startLine(open: Item | undefined, noneReady: boolean, project: string |
   return `Start a ticket with: ${commandLine(project, "start", "<ticket>")}`;
 }
 
-function queueText(
+export function queueText(
   { source, asking, refreshFrom, answer, failure }: Queue,
   open: Item | undefined,
   project: string | undefined,
