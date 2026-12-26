@@ -123,11 +123,9 @@ function resolved(evidence: RunEvidence, projectId: ProjectId) {
 const join = (first: Labels, others: readonly Labels[]) => others.reduce(joinLabels, first);
 const none: Labels = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
 
-/**
- * The run's labels once it can read the content. No tool served here lets a run choose where content goes, so
- * there is no such capability to take away.
- */
-export function received(context: Labels, content: Labels): Labels {
+/** The gateway cannot verify that the run has no open tunnel. Refuse before committing a presentation. */
+function received(context: Labels, content: Labels): Labels {
+  if (content.sensitive) throw new Refused("access_denied");
   return presentationCheck({ labels: context, discretionaryEgress: [] }, content, undefined, { sensitive: [] }).after
     .labels;
 }
@@ -213,7 +211,12 @@ export function selectContext(evidence: RunEvidence, projectId: ProjectId, input
     linkedItems: evidence.item.links.map(({ sourceItemId, kind }) => ({ itemId: sourceItemId, kind })),
   });
   if (!selected.ok) throw new Error(`Briefing failed: ${selected.error.rule}`);
-  const content = join(none, selected.value.selectedLabels);
+  // A briefing can show the standing of an entry without including the follow-up that changed it.
+  const shown = new Set(selected.value.context.entries.map(({ ref }) => ref.id));
+  const followUps = entries.filter(
+    ({ evidence: body }) => body.variant !== "fact" && body.follows && shown.has(body.follows.entryId),
+  );
+  const content = join(none, [...selected.value.selectedLabels, ...followUps.map((e) => e.labels)]);
   const context = assembleBriefing(selected.value, content);
   if (!context.ok) throw new Error(`Briefing failed: ${context.error.rule}`);
   const value: WorkContext = context.value;

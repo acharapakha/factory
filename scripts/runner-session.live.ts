@@ -208,9 +208,13 @@ for (const [name, says] of [
   ["the account's address", JSON.stringify(ACCOUNT)],
 ] as const)
   test(`an answer with ${name} is withheld`, async (t) => {
-    const { calls, execution, list, reports } = await run(t, says);
+    const canary = "withheld-transcript";
+    const { calls, execution, host, list, reports } = await run(t, `"${canary} " + ${says}`);
     await assert.rejects(calls["session.runTurn.v1"](execution), { type: "turn_lost" });
-    assert.equal(list("quarantine").length, 1);
+    for (const file of readdirSync(host, { recursive: true, withFileTypes: true })) {
+      if (file.isFile()) assert.ok(!readFileSync(join(file.parentPath, file.name)).includes(canary));
+    }
+    assert.deepEqual(list("quarantine"), []);
     assert.deepEqual(list("outputs"), []);
     assert.deepEqual(reports, [
       "Session host: protected_value_shown. The agent had a value that no output may contain. The turn failed",

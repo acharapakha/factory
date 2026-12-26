@@ -9,7 +9,7 @@ import {
 } from "@acharapakha/factory-contracts";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { ok } from "@acharapakha/factory-contracts/kernel";
-import { recordItemText, recordSettingsLayer } from "@acharapakha/factory-platform-db";
+import { recordCitation, recordItemText, recordSettingsLayer } from "@acharapakha/factory-platform-db";
 import {
   type LiveProject,
   now,
@@ -173,6 +173,57 @@ test("a run lists its tools, records evidence and reads it back with its standin
     "transcriptAvailability",
   ]);
   assert.equal(await code("pipeline_read", {}), "answered");
+});
+
+// Why: a clean entry can reveal a sensitive follow-up even when a filter leaves that follow-up off the page.
+test("sensitive evidence, its citations and the standing it changes are withheld together", async (t) => {
+  const project = await openProject(t);
+  const { itemId, token, runId } = await startRun(project, "private");
+  const { seen, connect } = await serve(t, project);
+  const { record, code, read } = await connect(token);
+  const first = await record(claim("Original"));
+  await record(claim("Unrelated"));
+  const text = "Private quotation";
+  const labels = { ...untrusted("source"), sensitive: true, sSources: ["source"] };
+  await recordCitation(
+    project.context,
+    { workflowId: "quote", effectSeq: 0 },
+    {
+      citationId: "quote",
+      projectId: project.projectId,
+      itemId,
+      kind: "quoted_third_party",
+      actor: project.actor,
+      channel: "api",
+      labels,
+      text,
+      textDigest: digestBytes(Buffer.from(text)),
+      provenanceRef: "quote",
+      receivedAt: now,
+    },
+    project.provenance("quote", labels),
+  );
+  const second = await record(
+    claim("Private correction", {
+      variant: "correction",
+      reason: "New information",
+      follows: { entryId: first.evidenceId, relation: "refutes" },
+      evidence: [{ variant: "citation", citationId: "quote" }],
+    }),
+  );
+  const direct = (id: string) => code("evidence_read", { ref: { kind: "ledger", id } });
+  const answers = [
+    await direct(second.evidenceId),
+    await direct(first.evidenceId),
+    await code("evidence_read", { kinds: ["claim"] }),
+    await code("evidence_read", { text: "correction" }),
+    await code("get_work_context", { itemId, depth: "full" }),
+    await code("get_work_context", { itemId, depth: "summary" }),
+  ];
+  assert.deepEqual(answers, Array(answers.length).fill("access_denied"));
+  assert.doesNotMatch(seen.join(""), /Private quotation|Private correction/);
+  assert.deepEqual(await project.received(runId), []);
+  assert.equal((await read({ text: "Unrelated" })).entries.length, 1);
 });
 
 // Why: a lost reply makes the agent send the call again. It must not count twice or replace what was recorded.

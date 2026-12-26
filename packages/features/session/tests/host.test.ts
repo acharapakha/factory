@@ -958,7 +958,7 @@ test("a private value that JSON escapes withholds the result", async (t) => {
   await a.ready();
   await assert.rejects(a.run(execution), lost("protected_value_shown"));
   assert.deepEqual(f.errors, ["protected_value_shown", "exact_match"]);
-  assert.ok(quarantined[0]?.includes(secret));
+  assert.deepEqual(quarantined, []);
 });
 
 // A run folder holds the token. It goes at the start of the worker, even when no other trace of the run is left.

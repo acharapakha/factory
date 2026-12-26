@@ -71,13 +71,15 @@ test("admission expires and ignores a late grant", { timeout: 1000 }, async (t) 
   assert.equal(discovered.mock.callCount(), 0);
 });
 
-for (const stage of ["tool", "scan"] as const) {
+for (const stage of ["input", "tool", "scan"] as const) {
   // Why: a callback can ignore cancellation and resolve later with data that must never be published.
   test(`${stage} timeout discards late results`, { timeout: 1500 }, async (t) => {
+    const timeout = stage === "input" ? "scan" : stage;
     const pending = Promise.withResolvers<void>();
     let signal: AbortSignal | undefined;
-    const scan = t.mock.fn(async (_bytes: Uint8Array, cancellation: AbortSignal) => {
-      if (stage === "scan") {
+    let dispatched = false;
+    const scan = t.mock.fn(async (bytes: Uint8Array, cancellation: AbortSignal) => {
+      if (stage === "input" || (stage === "scan" && Buffer.from(bytes).includes("private"))) {
         signal = cancellation;
         await pending.promise;
       }
@@ -85,10 +87,11 @@ for (const stage of ["tool", "scan"] as const) {
     });
     const client = await connect(t, {
       ...options(),
-      timeouts: { [stage]: 10 },
+      timeouts: { [timeout]: 10 },
       scanner: { scan },
       handlers: {
         async pipeline_read(_run, _input, cancellation) {
+          dispatched = true;
           signal = cancellation;
           if (stage === "tool") await pending.promise;
           return ok({ items: [], nextCursor: "private" });
@@ -97,11 +100,12 @@ for (const stage of ["tool", "scan"] as const) {
     });
     const result = await client.callTool({ name: "pipeline_read", arguments: {} });
     assert.equal(result.isError, true);
-    assert.equal(decodeProblemCore(result.structuredContent)?.code, `${stage}_timeout`);
+    assert.equal(decodeProblemCore(result.structuredContent)?.code, `${timeout}_timeout`);
     assert.ok(!JSON.stringify(result).includes("private"));
     assert.equal(signal?.aborted, true);
     pending.resolve();
     await new Promise<void>((resolve) => setImmediate(resolve));
-    assert.equal(scan.mock.callCount(), stage === "tool" ? 0 : 1);
+    assert.equal(dispatched, stage !== "input");
+    assert.equal(scan.mock.callCount(), stage === "scan" ? 2 : 1);
   });
 }

@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -27,10 +27,18 @@ async function setup(t: TestContext, settings: (projectId: string) => Readonly<R
   const [logins, state] = [join(home, "logins"), join(home, "state")];
   for (const folder of [logins, state]) mkdirSync(folder, { mode: 0o700 });
   const project = await openProject(t);
+  const scanner = await run(process.execPath, [file("../../../packages/platform/scan/scripts/fetch-gitleaks.ts")]);
+  for (const folder of ["postgres", "runner"]) mkdirSync(join(home, folder), { mode: 0o700 });
+  writeFileSync(join(home, "postgres/factory_app"), project.options.password.revealText(), { mode: 0o600 });
+  writeFileSync(join(home, "runner/key"), "synthetic-runner-key", { mode: 0o600 });
+  writeFileSync(join(home, "account"), "owner@example.invalid", { mode: 0o600 });
   const env = {
     ...process.env,
     FACTORY_API_PORT: "0",
     FACTORY_LOGIN_ROOT: logins,
+    FACTORY_SECRETS_ROOT: home,
+    FACTORY_SCANNER: scanner.stdout.trim(),
+    FACTORY_ACCOUNT_FILE: join(home, "account"),
     ...settings(project.projectId),
   };
   const created = await run(process.execPath, [file("../src/main.ts"), "login", "create", "phone"], { env });
@@ -80,7 +88,8 @@ async function setup(t: TestContext, settings: (projectId: string) => Readonly<R
     });
     return createClient({ baseUrl: address, token: made.stdout.trim(), projectId: project.projectId });
   };
-  return { ...project, grant, factory, asProgram, stop };
+  const owner = createClient({ baseUrl: address, token, projectId: project.projectId });
+  return { ...project, grant, factory, owner, asProgram, stop };
 }
 
 /** Stores an item, as a start with a setup would. */
@@ -143,6 +152,31 @@ test("the owner starts, sees and cancels work through the terminal program", asy
     [projectId, itemId],
   );
   assert.deepEqual(waiting, [{ variant: "cancel" }, { variant: null }]);
+  assert.deepEqual(await stop(), [0, null]);
+});
+
+// Why: the API stores the owner's reason even when there is no tool server.
+test("commands with protected values or secret patterns leave no receipt without MCP", async (t) => {
+  const { owner, grant, openAsClient, stop } = await setup(t);
+  await grant(1);
+  const itemId = "item-private";
+  await seedItem(await openAsClient(), itemId);
+  const commandId = "retry";
+  assert.ok(validateCommandId(commandId));
+  const cancel = (reason: string) =>
+    owner.cancelWork(itemId, {
+      commandId,
+      schemaId: "urn:factory:work:CancelWork:1",
+      expectedRevision: "0",
+      payload: { target: { variant: "item" }, reason },
+    });
+  for (const reason of ["owner@example.invalid", "synthetic-runner-key", `ya29.${"x".repeat(32)}`]) {
+    await assert.rejects(
+      cancel(reason),
+      (error) => error instanceof ApiError && error.problem.code === "invalid_request",
+    );
+  }
+  assert.equal((await cancel("finished")).disposition, "accepted");
   assert.deepEqual(await stop(), [0, null]);
 });
 

@@ -25,7 +25,7 @@ export async function serve(env: NodeJS.ProcessEnv, outside: Outside = { tracker
     items?.bindings ?? [],
   );
   // Agents and the runner get an answer only once everything before works.
-  const tools = await startMcp(env);
+  const tools = await startMcp(env, items?.checks);
   const answers = await startRunnerAnswers(env);
   const address = server.address();
   if (address === null || typeof address === "string") throw new Error("No TCP listener");
