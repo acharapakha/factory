@@ -127,6 +127,8 @@ export async function startRun(
     expiresAt = later(),
     reviews,
     diffDigest = digest("diff"),
+    provider = "local",
+    model = "model",
   }: {
     assignment?: string;
     item?: string;
@@ -136,6 +138,8 @@ export async function startRun(
     reviews?: string;
     /** The change under review. */
     diffDigest?: Digest;
+    provider?: string;
+    model?: string;
   } = {},
 ) {
   const itemId = `item-${item}`;
@@ -158,7 +162,7 @@ export async function startRun(
     assignmentId,
     traversalId,
     sessionId: `session-${name}`,
-    provider: "local",
+    provider,
     profileId: "profile",
     runtimeManifestRef: "runtime",
   };
@@ -195,7 +199,7 @@ export async function startRun(
     credentialIsolationEvidenceRef: "isolated",
   };
   const content: LaunchContent = {
-    model: "model",
+    model,
     effort: "high",
     sandboxImageDigest: assembly.sandboxImageDigest,
     skills: [],

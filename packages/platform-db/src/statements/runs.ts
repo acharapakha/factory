@@ -192,6 +192,14 @@ export interface TurnUsage {
   cachedInputTokens: number;
   outputTokens: number;
 }
+type UsageCounts = Pick<TurnUsage, "newInputTokens" | "cachedInputTokens" | "outputTokens">;
+function usageCounts(row: Readonly<Record<string, unknown>>): UsageCounts {
+  return {
+    newInputTokens: counter(row.new_input_tokens),
+    cachedInputTokens: counter(row.cached_input_tokens),
+    outputTokens: counter(row.output_tokens),
+  };
+}
 export const itemUsage = declare<[string], TurnUsage>(
   "callback",
   `select u.* from public.turn_usage u join public.runs r using(project_id,run_id)
@@ -203,9 +211,57 @@ export const itemUsage = declare<[string], TurnUsage>(
       runId,
       generation: counter(row.generation),
       turn: counter(row.logical_turn_seq),
-      newInputTokens: counter(row.new_input_tokens),
-      cachedInputTokens: counter(row.cached_input_tokens),
-      outputTokens: counter(row.output_tokens),
+      ...usageCounts(row),
+    };
+  },
+);
+interface AttemptUsage extends Pick<TurnUsage, "runId" | "generation" | "turn"> {
+  traversalId: C.Id;
+  stageId: C.Id | null;
+  provider: C.Id;
+  model: string;
+  counts: UsageCounts | null;
+}
+/** Reservations that could execute, including those that never reported counts. */
+export const itemAttemptUsage = declare<[string], AttemptUsage>(
+  "callback",
+  `select t.run_id,g.generation,t.logical_turn_seq,r.traversal_id,stage.value->>'stageId' as stage_id,
+   a.assembly->>'provider' as provider,v.launch_content->>'model' as model,
+   u.new_input_tokens,u.cached_input_tokens,u.output_tokens
+ from public.runs r join public.turns t using(project_id,run_id)
+ join public.items_projection i using(project_id,item_id)
+ cross join lateral jsonb_array_elements(t.lineage) as attempt(fence)
+ cross join lateral (select (attempt.fence->>'generation')::bigint as generation) g
+ join public.assembly_results ar on (ar.project_id,ar.run_id,ar.generation)=(t.project_id,t.run_id,g.generation)
+ join public.session_assemblies a on (a.project_id,a.session_id)=(ar.project_id,ar.session_id)
+ join public.visible_launch_content v on (v.project_id,v.session_id)=(a.project_id,a.session_id)
+ left join lateral jsonb_array_elements(i.route) stage(value) on stage.value->>'traversalId'=r.traversal_id
+ left join public.turn_usage u on (u.project_id,u.run_id,u.generation,u.logical_turn_seq)=
+   (t.project_id,t.run_id,g.generation,t.logical_turn_seq)
+ where r.item_id=$1 and not exists (
+   select from public.turn_reservations res
+   where (res.project_id,res.assignment_id,res.logical_turn_seq)=(t.project_id,t.assignment_id,t.logical_turn_seq)
+   and res.request->'fence'=attempt.fence and res.request#>>'{adoption,variant}'='adopt_completed_journal')
+ order by t.run_id,t.logical_turn_seq,g.generation`,
+  (row) => {
+    const { run_id: runId, traversal_id: traversalId, stage_id: stageId, provider, model } = row;
+    if (
+      !C.validateRunId(runId) ||
+      !C.validateId(traversalId) ||
+      (stageId !== null && !C.validateId(stageId)) ||
+      !C.validateId(provider) ||
+      typeof model !== "string"
+    )
+      throw new Error("Invalid stored attempt");
+    return {
+      runId,
+      generation: counter(row.generation),
+      turn: counter(row.logical_turn_seq),
+      traversalId,
+      stageId,
+      provider,
+      model,
+      counts: row.new_input_tokens === null ? null : usageCounts(row),
     };
   },
 );
