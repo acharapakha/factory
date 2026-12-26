@@ -1,17 +1,11 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { extname, join } from "node:path";
+import { join } from "node:path";
 import { test } from "node:test";
 import { AxeBuilder } from "@axe-core/playwright";
 import { chromium } from "playwright-core";
-import { build } from "vite";
-
-const TYPES: Readonly<Record<string, string>> = {
-  ".css": "text/css; charset=utf-8",
-  ".html": "text/html; charset=utf-8",
-  ".js": "text/javascript; charset=utf-8",
-};
+import { pageFiles } from "../src/main.ts";
 
 const WEB_ROOT = join(import.meta.dirname, "..");
 
@@ -65,38 +59,19 @@ Object.defineProperty(window, "__scenario", {
 });
 `;
 
-async function buildScenarioFiles(): Promise<Map<string, { readonly type: string; readonly bytes: Uint8Array }>> {
-  const built = await build({
-    root: WEB_ROOT,
-    configFile: false,
-    logLevel: "error",
-    build: { write: false, assetsInlineLimit: 0 },
-    plugins: [
-      {
-        name: "scenario-source",
-        enforce: "pre",
-        load(id) {
-          return id === join(WEB_ROOT, "src/page/live-source.ts") ? SCENARIO_SOURCE : undefined;
-        },
-      },
-    ],
-  });
-  const files = new Map<string, { readonly type: string; readonly bytes: Uint8Array }>();
-  for (const part of Array.isArray(built) ? built : "output" in built ? [built] : [])
-    for (const file of part.output) {
-      const type = TYPES[extname(file.fileName)];
-      if (!type) throw new Error(`Unknown asset kind: ${file.fileName}`);
-      const bytes = Buffer.from(file.type === "chunk" ? file.code : file.source);
-      files.set(file.fileName === "index.html" ? "/" : `/${file.fileName}`, { type, bytes });
-    }
-  return files;
-}
-
 // Why: the views must work identically on ScenarioSource with zero HTTP API calls, proving the view/controller/source split.
 test("the board renders and reacts to scripted events on ScenarioSource without any API calls", {
   timeout: 120_000,
 }, async (t) => {
-  const files = await buildScenarioFiles();
+  const files = await pageFiles([
+    {
+      name: "scenario-source",
+      enforce: "pre",
+      load(id) {
+        return id === join(WEB_ROOT, "src/page/live-source.ts") ? SCENARIO_SOURCE : undefined;
+      },
+    },
+  ]);
   const server = createServer((req, res) => {
     const file = files.get(req.url ?? "");
     if (!file) {
@@ -124,7 +99,9 @@ test("the board renders and reacts to scripted events on ScenarioSource without 
   });
   page.on("pageerror", (error) => pageErrors.push(error.message));
 
+  const boot = page.waitForResponse(`${address}/theme.js`);
   await page.goto(address);
+  assert.equal((await boot).status(), 200);
 
   // Sign-in runs purely through ScenarioSource.
   await page.getByLabel("One-time code").fill("XXXX-YYYY");
