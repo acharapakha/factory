@@ -892,8 +892,27 @@ function measurePageContrast(page: Page, floor = 4.5): Promise<MeasuredContrast>
 test("the theme switch changes between Solarized dark and Paper, survives a reload without flashing, and keeps 4.5:1 contrast", {
   timeout: 180_000,
 }, async (t) => {
+  for (const sheet of ["../src/page/board.css", "../src/page/queue.css"]) {
+    const css = readFileSync(join(import.meta.dirname, sheet), "utf8");
+    assert.doesNotMatch(css, /#[0-9a-fA-F]{3,8}\b|\brgba?\(|\bhsla?\(/, `${sheet} holds a literal colour`);
+  }
+  const tokensCss = readFileSync(join(import.meta.dirname, "../src/page/tokens.css"), "utf8");
+  assert.match(tokensCss, /@scope \(\[data-astryx-theme="solarized-dark"\]\)/);
+  assert.match(tokensCss, /@scope \(\[data-astryx-theme="paper"\]\)/);
+
   const board = await setup(t, true);
   await board.start();
+  const hostHeader = { Host: `factory.localhost:${board.port}` };
+  const rootPage = await send(board.port, "GET", "/", hostHeader);
+  assert.equal(rootPage.status, 200);
+  assert.match(rootPage.body, /<script src="\/theme\.js"><\/script>/);
+  assert.doesNotMatch(rootPage.body, /<script(?![^>]*\bsrc=)[^>]*>/i);
+  assert.doesNotMatch(rootPage.body, /<style\b/i);
+  const bootReply = await send(board.port, "GET", "/theme.js", hostHeader);
+  assert.equal(bootReply.status, 200);
+  assert.equal(bootReply.headers["content-type"], "text/javascript; charset=utf-8");
+  assert.doesNotMatch(bootReply.body, /prefers-color-scheme|matchMedia/);
+
   const browser = await chromium.launch({ channel: "chrome" });
   t.after(() => browser.close());
 

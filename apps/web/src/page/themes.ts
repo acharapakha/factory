@@ -47,18 +47,6 @@ function withAlpha(hex: string, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
-export function contrastRatio(foregroundHex: string, backgroundHex: string): number {
-  const luminance = (hex: string) => {
-    const [r, g, b] = channels(hex).map((channel) => {
-      const srgb = channel / 255;
-      return srgb <= 0.03928 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
-    }) as [number, number, number];
-    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-  };
-  const [l1, l2] = [luminance(foregroundHex), luminance(backgroundHex)];
-  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
-}
-
 /** Soft card fills, borders and state words derived from the theme's semantic tokens. */
 export function cardTints(c: ThemeSpec["colors"], isDark: boolean): Readonly<Record<CardTintName, CardTint>> {
   const tint = (tone: Tone, fillPart: number, edgePart: number, base = c.surface): CardTint => {
@@ -309,65 +297,4 @@ export function themeBootScript(): string {
     'if (color) color.setAttribute("content", chosen.color);',
     "",
   ].join("\n");
-}
-
-export interface ContrastPair {
-  readonly themeId: ThemeId;
-  readonly label: string;
-  readonly fg: string;
-  readonly bg: string;
-  readonly kind: "text" | "ui";
-}
-
-/** Every foreground/background pair that the board's CSS and Astryx controls draw in either theme. */
-export function themePairs(): readonly ContrastPair[] {
-  const pairs: ContrastPair[] = [];
-  for (const themeId of THEME_IDS) {
-    const spec = tokens.themes[themeId];
-    const c = spec.colors;
-    const { tints, cardLink, cardRed, cardFocus } = derivedPalette(spec);
-    const add = (label: string, fg: string, bg: string, kind: "text" | "ui" = "text") =>
-      pairs.push({ themeId, label, fg, bg, kind });
-
-    for (const [surfaceName, bg] of [
-      ["background", c.background],
-      ["surface", c.surface],
-      ["surface-alt", c["surface-alt"]],
-      ["surface-popover", c["surface-popover"]],
-    ] as const) {
-      add(`text on ${surfaceName}`, c.text, bg);
-      add(`text-strong on ${surfaceName}`, c["text-strong"], bg);
-      add(`text-secondary on ${surfaceName}`, c["text-secondary"], bg);
-      add(`text-muted on ${surfaceName}`, c["text-muted"], bg);
-      add(`accent-text on ${surfaceName}`, c["accent-text"], bg);
-      add(`link on ${surfaceName}`, c.link, bg);
-      add(`focus on ${surfaceName}`, c.focus, bg, "ui");
-      add(`border-control on ${surfaceName}`, c["border-control"], bg, "ui");
-    }
-
-    add("primary button on-accent on accent", c["on-accent"], c.accent);
-    add("secondary button strong on surface", c["text-strong"], c.surface);
-    add("segmented unselected on surface-alt", c["text-secondary"], c["surface-alt"]);
-    add("segmented selected on surface-popover", c["text-strong"], c["surface-popover"]);
-    add("problem text on background", c.status["waiting-for-human"].text, c.background);
-    add("critical red on background", cardRed, c.background);
-    add("banner warning text on warning-muted", c.status["waiting-for-human"].text, tints["needs-you"].fill);
-    add("warning box text on needs-you fill", c.text, tints["needs-you"].fill);
-    add("warning box strong on needs-you fill", c["text-strong"], tints["needs-you"].fill);
-    add("diff + text on working fill", c.text, tints.working.fill);
-    add("diff - text on failed fill", c.text, tints.failed.fill);
-    add("diff @ text on quiet fill", c.info.text, tints.quiet.fill);
-    add("diff ! strong on needs-you fill", c["text-strong"], tints["needs-you"].fill);
-
-    for (const [state, card] of Object.entries(tints)) {
-      add(`card ${state} word on fill`, card.word, card.fill);
-      add(`card ${state} word on background`, card.word, c.background);
-      add(`card ${state} text on fill`, c.text, card.fill);
-      add(`card ${state} strong on fill`, c["text-strong"], card.fill);
-      add(`card ${state} link on fill`, cardLink, card.fill);
-      add(`card ${state} red on fill`, cardRed, card.fill);
-      add(`card ${state} focus on fill`, cardFocus, card.fill, "ui");
-    }
-  }
-  return pairs;
 }
