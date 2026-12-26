@@ -76,6 +76,25 @@ test("a fresh admission governs each list and call", async (t) => {
   assert.equal(handler.mock.callCount(), 0);
 });
 
+// Why: an agent must get no way to propose an outside effect, even if a catalogue, an assembly and a binding offer one.
+test("a tool that proposes an effect is neither listed nor run", async (t) => {
+  const opts = options(run(["propose_git_push", "get_work_context"]));
+  const propose = t.mock.fn(async () => ok({}));
+  const client = await connect(t, {
+    ...opts,
+    catalogue: [...opts.catalogue, { ...entry("propose_git_push"), effects: ["git_push"] }],
+    handlers: { ...opts.handlers, ...{ propose_git_push: propose } },
+  });
+  assert.deepEqual(
+    (await client.listTools()).tools.map((t) => t.name),
+    ["get_work_context"],
+  );
+  const reply = await client.callTool({ name: "propose_git_push", arguments: {} });
+  assert.ok(validateProblem(reply.structuredContent));
+  assert.equal(reply.structuredContent.code, "access_denied");
+  assert.equal(propose.mock.callCount(), 0);
+});
+
 // Why: authority fields, cross-field violations and token copies must not reach a handler.
 test("argument validation and exact scanning precede dispatch", async (t) => {
   const opts = options();

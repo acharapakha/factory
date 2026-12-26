@@ -27,8 +27,8 @@ export function SignIn({ signIn }: { readonly signIn: (code: string) => Promise<
     <main className="alone">
       <h1>Factory board</h1>
       <p>
-        Make a one-time code in the folder of the factory's repository and enter it here. This browser then stays signed
-        in for 30 days.
+        Make a one-time code in the folder of the factory's repository and enter it here. With browser storage enabled,
+        you stay signed in for 30 days.
       </p>
       <pre>pnpm factory:board</pre>
       <form onSubmit={submit}>

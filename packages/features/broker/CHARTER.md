@@ -40,7 +40,8 @@ storage only through the `read` they receive. `publishedChange(texts, ticket, { 
 waits for, after a failed check also until when. It reads the broker's own calls and probes, never the title or text of the change.
 
 - `effect.propose.v1` records a plan and refreshes facts while planned. Only gate assessment may follow.
-- `effect.dispatch.v1` checks one approved step and commits its reservation before calling the host.
+- `effect.dispatch.v1` checks one approved step and commits its reservation before calling the host. A push whose
+  approved lease and head are the same can succeed by reading that exact branch and commit without writing.
 - `effect.probe.v1` checks the recorded target. A matching observation verifies a reported success.
 - `effect.reconcile.v1` verifies an uncertain call using the broker's own matching probe evidence.
   Owner decisions and effects outside the code host are unsupported.
@@ -63,6 +64,7 @@ was ever answered as done. An answer that comes after the release makes the next
 An absent push counts only on the item's own branch, `factory/<itemId>`. If the first push lands after the
 proof, the host refuses the second one, and the probe adopts the approved commit. If the item was cancelled
 or its approval voided by then, the branch with the approved commit stays on the host. Nothing removes it.
+On the item's own branch, an exact read of the approved old revision after the settle time also proves the push's effect absent.
 The broker alone judges that and passes the judgment on as `authoritative`. The step is then `proposed`
 again, and a new attempt goes through the whole check.
 What the checks of a commit mean is judged in one place, `judgeChecks` of the code-host port. While they are

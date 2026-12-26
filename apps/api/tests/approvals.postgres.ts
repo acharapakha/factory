@@ -952,7 +952,10 @@ test("what a reviewer said changes nothing about who may approve", async (t) => 
       await asOwner("update public.items_projection set route=$3 where project_id=$1 and item_id=$2", [
         p1,
         asked.itemId,
-        JSON.stringify([{ stageId: "ship", traversalId: "pass" }]),
+        JSON.stringify([
+          { stageId: "review", traversalId: `traversal-review-${asked.id}` },
+          { stageId: "ship", traversalId: "pass" },
+        ]),
       ]);
       const shown = (await as("owner").getWorkReview(asked.itemId)).review;
       assert.deepEqual(
