@@ -1,60 +1,104 @@
 import FactoryModel
 import FactoryStandIn
+import FactoryTheme
 import SwiftUI
 
 @main
 struct FactoryPhoneApp: App {
   /// The only place that knows which factory the screens show.
   private let source: any FactorySource = StandInSource(.fromLaunch)
+  @State private var appearance = PhoneLaunchOptions.initialAppearance()
 
   var body: some Scene {
     WindowGroup {
-      BoardScreen(source: source)
+      FactoryThemeRoot(appearance: appearance) {
+        PhoneRootView(source: source, appearance: appearance)
+      }
     }
   }
 }
 
-/// The first screen, to build on. It shows the list and what one item does.
-struct BoardScreen: View {
-  @Environment(\.scenePhase) private var phase
-  @State private var board: ScreenController<Board>
+enum PhoneLaunchOptions {
+  static func initialAppearance() -> FactoryAppearance {
+    #if DEBUG
+      let defaults = UserDefaults.standard
+      let themeID = defaults.string(forKey: "theme").flatMap(FactoryThemeID.parse) ?? .solarizedDark
+      let textSize = defaults.string(forKey: "textSize").flatMap(parseDynamicType)
+      return FactoryAppearance(themeID: themeID, dynamicTypeSizeOverride: textSize)
+    #else
+      return FactoryAppearance(themeID: .solarizedDark)
+    #endif
+  }
 
-  init(source: any FactorySource) {
+  #if DEBUG
+    static var initialOpen: String? { UserDefaults.standard.string(forKey: "open") }
+
+    private static func parseDynamicType(_ raw: String) -> DynamicTypeSize? {
+      switch raw.lowercased() {
+      case "accessibility5", "ax5": .accessibility5
+      case "accessibility3", "ax3": .accessibility3
+      case "large", "default": .large
+      default: nil
+      }
+    }
+  #endif
+}
+
+struct PhoneRootView: View {
+  @Environment(\.scenePhase) private var phase
+  let source: any FactorySource
+  let appearance: FactoryAppearance
+
+  @State private var board: ScreenController<Board>
+  @State private var queue: ScreenController<TicketQueue>
+  @State private var selectedTab: PhoneTab = .needsYou
+  @State private var needsYouPath: [PhoneRoute] = []
+  @State private var boardPath: [PhoneRoute] = []
+
+  init(source: any FactorySource, appearance: FactoryAppearance) {
+    self.source = source
+    self.appearance = appearance
     _board = State(initialValue: .board(source))
+    _queue = State(initialValue: .queue(source))
   }
 
   var body: some View {
-    NavigationStack {
-      Group {
-        switch board.state {
-        case .loading: ProgressView("Asking the factory")
-        case .failed(let problem):
-          ContentUnavailableView("No answer", systemImage: "wifi.slash", description: Text(problem.text))
-        case .fresh(let shown, _), .stale(let shown, _, _):
-          List(shown.items) { item in
-            NavigationLink(value: item.id) {
-              VStack(alignment: .leading) {
-                Text("\(item.status.attention.mark) \(item.ticket.rawValue)").font(.headline)
-                Text(item.title ?? "No title").lineLimit(2)
-              }
-            }
-          }
-          .opacity(board.state.isFresh ? 1 : 0.6)
-          .refreshable { await board.refresh() }
+    let badge = NeedsYouSummary.from(board.state)?.badgeCount ?? 0
+    TabView(selection: $selectedTab) {
+      Tab("Needs you", systemImage: "tray.full", value: PhoneTab.needsYou) {
+        NavigationStack(path: $needsYouPath) {
+          NeedsYouScreen(board: board, appearance: appearance)
+            .navigationDestination(for: PhoneRoute.self) { destination($0) }
         }
       }
-      .navigationTitle("Factory")
-      .navigationDestination(for: ItemID.self) { id in
-        if let item = board.state.value?.item(id) {
-          List {
-            Text(item.status.now)
-            Text("Next: \(item.status.next)").foregroundStyle(.secondary)
-          }
-          .navigationTitle(item.ticket.rawValue)
+      .badge(badge)
+
+      Tab("Board", systemImage: "rectangle.split.3x1", value: PhoneTab.board) {
+        NavigationStack(path: $boardPath) {
+          Text("Board coming next")
+            .navigationTitle("Board")
+            .navigationDestination(for: PhoneRoute.self) { destination($0) }
         }
       }
     }
-    // Nothing is asked while nobody can see the app.
-    .task(id: phase == .background) { if phase != .background { await board.run() } }
+    .task(id: phase == .background) {
+      guard phase != .background else { return }
+      async let runBoard: Void = board.run()
+      async let runQueue: Void = queue.run()
+      await runBoard
+      await runQueue
+    }
+  }
+
+  @ViewBuilder
+  private func destination(_ route: PhoneRoute) -> some View {
+    switch route {
+    case .item(let id):
+      Text(verbatim: id.rawValue)
+    case .approval(let summary):
+      Text(verbatim: summary.title)
+    case .ticket(let ticket):
+      Text(verbatim: ticket.title)
+    }
   }
 }
