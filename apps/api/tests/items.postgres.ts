@@ -31,6 +31,7 @@ import {
 import { clean, now, openProject, startRun } from "@acharapakha/factory-platform-db/live-run";
 import { aFence, aLogicalTurn, aRelease, testRunRules } from "@acharapakha/factory-testkit";
 import { principal } from "./fixtures/client-sessions.ts";
+import { ownSpendOnly, workPages } from "./fixtures/read-pages.ts";
 
 async function setup(t: TestContext) {
   const project = await openProject(t);
@@ -523,7 +524,19 @@ test("an answer is shown only if its run completed and the item went on from the
   await shows(unanswered);
   await become("running");
   await startRun(project, "ship", { item: "review" });
+  // As the store keeps it: a stage that is entered again takes itself and all that followed out of the route.
+  const goes = (...route: (readonly [stageId: string, traversalId: string])[]) =>
+    asOwner("update public.items_projection set route=$3 where project_id=$1 and item_id=$2", [
+      ...[projectId, itemId],
+      JSON.stringify(route.map(([stageId, traversalId]) => ({ stageId, traversalId }))),
+    ]);
+  const first = [["implement", "one"] as const, ["review", "traversal-review"] as const];
+  await goes(...first, ["ship", "traversal-ship"]);
   await shows({ variant: "answered", runId, ...said });
+  // The change was sent back. The next review ended before its session was put together, so no run of it is stored here.
+  await goes(["implement", "two"], ["review", "again"], ["ship", "traversal-ship"]);
+  await shows(unanswered);
+  await goes(...first, ["ship", "traversal-ship"]);
   await ends("cancelled");
   await shows(unanswered);
 });
@@ -592,13 +605,7 @@ test("the list pages through every started item, newest first, and only for its 
     assert.deepEqual(progress, await owner.getWorkProgress(status.itemId));
   }
 
-  let cursor: string | undefined;
-  for (const [index, item] of items.entries()) {
-    const page = await owner.listWork({ limit: 1, ...(cursor !== undefined && { cursor }) });
-    assert.deepEqual(page.items, [item]);
-    assert.equal(page.next !== undefined, index < items.length - 1);
-    cursor = page.next ?? cursor;
-  }
+  const cursor = await workPages(owner);
 
   // Someone with rights in another project sees only that one, and a cursor of this one means nothing there.
   const other = await setup(t);
@@ -874,7 +881,7 @@ test("the owner sees agent time and tokens of an item, and how many turns have n
 
   await assert.rejects(member.getSpend(one.itemId, "own"), problem("access_denied"));
   await assert.rejects(owner.getSpend("item-none", "own"), problem("access_denied"));
-  await assert.rejects(owner.getSpend(one.itemId, "chain"), problem("invalid_request"));
+  await ownSpendOnly(owner, one.itemId);
 });
 
 // Why: a member may look. What spends the owner's money or ends the owner's work is the owner's to decide.
