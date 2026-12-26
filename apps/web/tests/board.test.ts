@@ -424,7 +424,12 @@ test("an item shows the exact change its approval is about, and no command once 
   await copy.press("Enter");
   await page.getByText("Copied.").waitFor();
   const command = "node apps/cli/src/main.ts --project proj-1 approve appr-2";
-  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), command);
+  const digestNow = async () =>
+    (await answered(page)).approvals.find(({ approvalId }) => approvalId === "appr-2")?.scopeDigest;
+  // The terminal refuses this command once the request has another digest than the one read here.
+  const before = await digestNow();
+  assert.match(before ?? "", /^sha256:[0-9a-f]{64}$/);
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), `${command} --digest ${before}`);
   // The terminal rejects without asking. So what is copied lacks the reason, and the terminal refuses it like that.
   await page.getByRole("button", { name: "Copy the command to reject" }).press("Enter");
   await page.getByText("Copied.").nth(1).waitFor();
@@ -469,8 +474,6 @@ test("an item shows the exact change its approval is about, and no command once 
       all.flatMap((line) => (/^(---|\+\+\+|-select)/.test(line.textContent) ? [line.getAttribute("data-sign")] : [])),
     );
   assert.deepEqual(signs, [null, null, "-"]);
-  const digest = page.getByText(/^sha256:[0-9a-f]{64}$/);
-  const before = await digest.textContent();
   await clean();
   await page.setViewportSize({ width: 400, height: 800 });
   assert.equal(await sidewaysScroll(page), 0);
@@ -507,13 +510,12 @@ test("an item shows the exact change its approval is about, and no command once 
   await page.evaluate(() => new Promise((next) => requestAnimationFrame(next)));
   const change = page.locator("section", { hasText: "The exact change" }).locator(".lines > div");
   assert.deepEqual((await change.allTextContents()).slice(-2), ["-select 1;", "+drop table invoices;"]);
-  const now = (await answered(page)).approvals.find(({ approvalId }) => approvalId === "appr-2")?.scopeDigest;
+  const now = await digestNow();
   assert.notEqual(now, before);
-  assert.equal(await digest.textContent(), now);
   await copy.press("Enter");
   await page.getByText("Copied.").waitFor();
-  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), command);
-  await page.getByText(command, { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), `${command} --digest ${now}`);
+  await page.getByText(`${command} --digest ${now}`, { exact: true }).waitFor();
 
   // One of the two answers says that no decision is possible: no command. Once both agree, it is back.
   await page.route("**/data/approvals/appr-2", async (route) => {
@@ -531,6 +533,8 @@ test("an item shows the exact change its approval is about, and no command once 
   await page.reload();
   await copy.waitFor();
   assert.equal(await replaced.count(), 0);
+  // The digest stands in the command.
+  const digest = page.getByText(/ approve appr-2 --digest sha256:[0-9a-f]{64}$/);
   let shown = String(await digest.textContent());
   // Whoever is at a command then hears it, and whether the code is another one than just before.
   for (const [scenario, code] of [
