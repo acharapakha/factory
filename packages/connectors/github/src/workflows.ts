@@ -147,7 +147,8 @@ function matchingTriggerEvents(onField: unknown, targets: readonly EventTarget[]
   if (record(onField)) {
     for (const t of targets) {
       if (!Object.hasOwn(onField, t.event)) continue;
-      const decision = eventMatchesConfig(onField[t.event], t.refBranch);
+      // Its filters name other workflows and their branches. They are not read, so it counts after any run.
+      const decision = t.event === "workflow_run" || eventMatchesConfig(onField[t.event], t.refBranch);
       if (decision === "unknown") return "unknown";
       if (decision && !matched.includes(t.event)) matched.push(t.event);
     }
@@ -279,6 +280,12 @@ export function analyzeWorkflowTriggers(input: WorkflowAnalysisInput): WorkflowA
       for (const refBranch of prBases) events.push({ event: "pull_request_target", refBranch });
     }
     const err = analyzeWorkflowSet("base", files, events, starts, found);
+    if (err !== null) return { status: "unknown", reason: err };
+  }
+  // The end of any run can start a job of the default branch, which the change itself doesn't name.
+  if (found.jobs.length > 0 && defaultBranch !== undefined) {
+    const next = [{ event: "workflow_run", refBranch: defaultBranch }];
+    const err = analyzeWorkflowSet("base", input.baseFiles.get(defaultBranch) ?? [], next, () => true, found);
     if (err !== null) return { status: "unknown", reason: err };
   }
   return { status: "known", triggeredJobs: found.jobs };
