@@ -11,11 +11,13 @@ export const remarks: Expansion = {
       ["citation_id"],
       {
         nullable: ["logical_turn_seq"],
+        checks: ["(sequence > 0)"],
         unique: [{ columns: key("item_id", "sequence") }],
         foreignKeys: [
           { table: "runs", columns: key("run_id", "assignment_id"), target: key("run_id", "assignment_id") },
         ],
         references: {
+          items_projection: key("item_id"),
           citations: key("citation_id"),
           turns: turnKey,
         },

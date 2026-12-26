@@ -2,17 +2,26 @@ import * as C from "@acharapakha/factory-contracts";
 import { byItem } from "./citations.ts";
 import { declare } from "./declare.ts";
 
-export const writer = declare<[string], { runId: C.RunId; assignmentId: C.AssignmentId }>(
-  "callback",
-  `select r.run_id,r.assignment_id from public.runs r
+// A stop can be resumed. The same fence bump on exit from an error leaves no turn to receive a remark.
+const writers = `select r.run_id,r.assignment_id from public.runs r
  join public.items_projection i using(project_id,item_id)
  join public.run_fences f using(project_id,run_id)
  where r.item_id=$1 and i.status in ('running','paused') and i.route->-1->>'traversalId'=r.traversal_id
- and not f.terminal and f.run_state->>'tag' not in ('completed','failed','cancelled','superseded')
- and (f.attempt_id is not null or f.reason='stop')
+ and not f.terminal and case
+   when f.run_state->>'tag' in ('completed','failed','cancelled','superseded') then false
+   when f.run_state->>'tag'='stopping' and f.run_state->'interrupt'->>'kind' is distinct from 'stop' then false
+   when f.attempt_id is not null then true
+   else f.reason='stop' and f.run_state->>'tag' in ('stopped','stopping')
+ end
+ and not exists(select from public.runs newer where newer.assignment_id=r.assignment_id
+   and newer.item_id=r.item_id and public.run_began_at(newer.run_id)>public.run_began_at(r.run_id))
  and exists(select from public.session_assemblies a join public.visible_launch_content v using(project_id,session_id)
    where a.run_id=r.run_id and v.launch_content->>'writer'='true' and v.launch_content->'review' is null)
- and not exists(select from public.turns t where t.run_id=r.run_id and t.checkpoint->'outcome'->>'turnOutcome'='result')`,
+ and not exists(select from public.turns t where t.run_id=r.run_id and t.checkpoint->'outcome'->>'turnOutcome'='result')`;
+
+export const writer = declare<[string], { runId: C.RunId; assignmentId: C.AssignmentId }>(
+  "callback",
+  writers,
   ({ run_id: runId, assignment_id: assignmentId }) => {
     if (!C.validateRunId(runId) || !C.validateAssignmentId(assignmentId)) throw new Error("Invalid writer");
     return { runId, assignmentId };
@@ -21,13 +30,12 @@ export const writer = declare<[string], { runId: C.RunId; assignmentId: C.Assign
 
 export const remarks = declare<[string], C.WriterTalk["entries"][number]>(
   "callback",
-  `select m.citation_id,m.run_id,c.body->>'text' as words,
+  `with writers as (${writers})
+ select m.citation_id,m.run_id,c.body->>'text' as words,
  case when t.checkpoint_id is not null then 'received'
- when i.status in ('cancelled','failed','closed') or f.terminal
-   or f.run_state->>'tag' in ('failed','cancelled','superseded') then 'cancelled'
- else 'pending' end as state
- from public.owner_remarks m join public.items_projection i using(project_id,item_id)
- join public.run_fences f using(project_id,run_id)
+ when w.run_id is not null then 'pending'
+ else 'cancelled' end as state
+ from public.owner_remarks m left join writers w using(run_id,assignment_id)
  left join public.turns t using(project_id,run_id,assignment_id,logical_turn_seq)
  left join public.visible_citations c using(project_id,item_id,citation_id)
  where m.item_id=$1 order by m.sequence`,

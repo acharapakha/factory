@@ -57,7 +57,7 @@ async function setup(t: TestContext) {
     import { startHttp } from "./src/bindings/http.ts";
     import { intakeBindings } from "./src/bindings/intake.ts";
     import { spendBindings } from "./src/bindings/spend.ts";
-    import { cleanRemark, talkBindings } from "./src/bindings/talk.ts";
+    import { remarkCheck, talkBindings } from "./src/bindings/talk.ts";
     import { ticketBindings } from "./src/bindings/tickets.ts";
     import { workBindings } from "./src/bindings/work.ts";
     import { clientAuth, itemSource } from "./tests/fixtures/items-service.ts";
@@ -72,17 +72,23 @@ async function setup(t: TestContext) {
       const { channel, ...user } = (await login("token-owner").authenticate()).value;
       return { ok: true, value: { ...user, verifiedOwnerChannel: false } };
     };
+    let opens = 0;
     const server = await startHttp({
       host: "127.0.0.1", port: 0, visibleProjects: () => [{ projectId: PROJECT, name: "test" }],
       clientAuth: token => token === "token-unverified" ? { authenticate: unverified } : login(token),
     }, [
       ...intakeBindings({ db, servingBuild: "test", source: async () => source }),
       ...workBindings(db, "test"),
-      ...talkBindings(db, "test", text => cleanRemark(text, {
-        scan: async bytes => ({
-          ok: true, value: Buffer.from(bytes).includes("pattern-hit") ? [{ kind: "rule" }] : [],
-        }),
-      }, ["private-value"])),
+      ...talkBindings(db, "test", async () => {
+        // The first attempt has no settings. Once available the verified scanner should be reused.
+        if (++opens === 1) return remarkCheck({}, {});
+        if (opens > 2) throw new Error("opened again");
+        return { values: ["private-value"], scanner: {
+          scan: async bytes => Buffer.from(bytes).includes("scan-failed") ? { ok: false } : ({
+            ok: true, value: Buffer.from(bytes).includes("pattern-hit") ? [{ kind: "rule" }] : [],
+          }),
+        }};
+      }),
       ...spendBindings(db),
       ...commandBindings(db),
       ...ticketBindings(db, async () => source),
@@ -943,21 +949,28 @@ test("only the owner can steer the writer, and the terminal recovers the origina
   await assert.rejects(send("change", s.unverified), problem("access_denied"));
   await assert.rejects(member.getWriterTalk(itemId), problem("access_denied"));
   await assert.rejects(send("change", member), problem("access_denied"));
-  for (const text of ["private-value", "pattern-hit", "token-owner"]) {
+  for (const text of ["missing-settings", "scan-failed"])
+    await assert.rejects(send(text), problem("POLICY_STORE_UNAVAILABLE"));
+  const wrapped = Buffer.from("token-owner").toString("base64").replace(/.{8}/g, "$&\n");
+  for (const text of ["private-value", "pattern-hit", "token-owner", wrapped]) {
     await assert.rejects(send(text), problem("invalid_request"));
   }
   assert.deepEqual(await s.asOwner("select citation_id from public.citations"), []);
   assert.deepEqual(await owner.getWriterTalk(itemId), { itemId, runId, revision: "0", entries: [] });
-  const state = await mkdtemp(join(tmpdir(), "factory-talk-"));
-  t.after(() => rm(state, { recursive: true, force: true }));
+  const root = await mkdtemp(join(tmpdir(), "factory-talk-"));
+  let state = root;
+  t.after(() => rm(root, { recursive: true, force: true }));
   const cli = (...args: string[]) =>
     execFileSync(process.execPath, [fileURLToPath(new URL("../../cli/src/main.ts", import.meta.url)), ...args], {
       encoding: "utf8",
+      stdio: "pipe",
       env: { FACTORY_STATE_DIR: state, FACTORY_API_URL: s.baseUrl, FACTORY_TOKEN: "token-owner" },
     });
   const text = "Keep the old spelling.\x1b[2J";
   const steer = () => cli("steer", itemId, text, "--command-id", "remark");
   assert.match(steer(), /Recorded/);
+  assert.match(steer(), /Already recorded/);
+  state = join(root, "fresh");
   assert.match(steer(), /Already recorded/);
   const shown = cli("talk", itemId);
   assert.match(shown, /Keep the old spelling.*Not yet received/);
@@ -965,6 +978,9 @@ test("only the owner can steer the writer, and the terminal recovers the origina
   assert.equal((await owner.getWriterTalk(itemId)).entries.length, 1);
   await assert.rejects(send("different"), problem("IDEMPOTENCY_CONFLICT"));
   assert.equal((await send("late", owner, "late")).decline?.code, "stale_revision");
+  assert.throws(() => cli("steer", itemId, "late", "--command-id", "late"), /declined: stale_revision/);
+  await s.asOwner("update public.items_projection set status='delivered' where item_id=$1", [itemId]);
+  assert.match(cli("talk", itemId), /Keep the old spelling.*Not received/);
   const review = await startRun(s, "reading", { reviews: "a".repeat(40) });
   assert.equal((await owner.getWriterTalk(review.itemId)).runId, undefined);
 });

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { after, before, type TestContext, test } from "node:test";
 import { setTimeout } from "node:timers/promises";
 import type { ProfileChoiceRequest, RunCommandSignal, TurnExecution } from "@acharapakha/factory-contracts";
+import { Worker } from "@temporalio/worker";
 import { ApplicationFailure, CancelledFailure } from "@temporalio/workflow";
 import { at, completion, exhausted, fixture, Lab, projectId, selected, turnContentDigest } from "./harness.ts";
 
@@ -48,6 +49,28 @@ test("runs on the granted host and returns the committed result", async () => {
   }
   assert.equal(f.executions[0]?.turnContentDigest, turnContentDigest);
   assert.equal(f.commits[0]?.journalRef, "journal");
+
+  // An older worker scheduled the transition directly after commit, without a patch marker.
+  const events = histories[0]?.events;
+  assert.ok(events);
+  const index = events.findIndex(
+    (e) => e.activityTaskScheduledEventAttributes?.activityType?.name === "session.readTurn.v1",
+  );
+  const read = events[index];
+  assert.ok(read?.activityTaskScheduledEventAttributes);
+  const before = events.slice(0, index).findLastIndex((e) => e.workflowTaskCompletedEventAttributes) + 1;
+  const first = events[before];
+  assert.ok(first?.eventId);
+  const legacy = events.slice(0, before);
+  legacy.push({
+    ...read,
+    eventId: first.eventId,
+    activityTaskScheduledEventAttributes: {
+      ...read.activityTaskScheduledEventAttributes,
+      activityType: { name: "session.recordTransition.v1" },
+    },
+  });
+  await Worker.runReplayHistory({ workflowBundle: lab.bundle }, { events: legacy }, `run/${f.start.runId}`);
 });
 
 // Why: even a retry after an uncertain commit must settle before cancellation.

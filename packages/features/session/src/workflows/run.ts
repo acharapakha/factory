@@ -579,14 +579,18 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       { type: "commit", fence: stored.committedFence, current: fenceState, digest: journalDigest },
     );
     requireValid(logical.ok && logical.value.state.tag === "committed");
-    const committed = await io.readTurn({ logicalTurn, checkpointId: stored.checkpointId });
-    const outcome = committed.turnOutcome;
+    const key = { logicalTurn, checkpointId: stored.checkpointId };
+    // Older histories recorded the transition before reading the checkpoint.
+    const committed = patched("read-turn-before-transition") ? await io.readTurn(key) : undefined;
+    const outcome = committed?.turnOutcome ?? result.turnOutcome;
     requireValid(
-      committed.restart ? result.turnOutcome === "result" && outcome === "continue" : outcome === result.turnOutcome,
+      committed?.restart ? result.turnOutcome === "result" && outcome === "continue" : outcome === result.turnOutcome,
     );
     turn.step({ type: "turn_committed", outcome });
     await move({ type: "turn_committed", outcome }, { causeRef: stored.checkpointId });
-    await read(committed);
+    const storedTurn = committed ?? (await io.readTurn(key));
+    requireValid(storedTurn.turnOutcome === outcome);
+    await read(storedTurn);
     turn = undefined;
     unfinished = false;
   }

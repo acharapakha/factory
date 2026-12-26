@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { ApiError } from "@acharapakha/factory-contracts/sdk";
 import { quoted } from "./change-text.ts";
-import type { createCommands } from "./commands.ts";
+import { type createCommands, receiptOutcome } from "./commands.ts";
 import type { Verb } from "./index.ts";
 import { PROGRAM } from "./program.ts";
 import { ID } from "./receipt-store.ts";
@@ -16,7 +17,7 @@ export function talkVerb(commands: Commands): Verb {
       if (!id || !ID.test(id) || args.length !== 1) return { status: "usage", message: `use ${PROGRAM} talk <item>` };
       return commands.read(project, ["GetWriterTalk"], async ({ client }, call) => {
         const data = await client.getWriterTalk(id, call);
-        const states = { pending: "Not yet received", received: "Received", cancelled: "Cancelled before receipt" };
+        const states = { pending: "Not yet received", received: "Received", cancelled: "Not received" };
         const lines = data.entries.map(({ text, state }) => `You  ${quoted(text)}  ${states[state]}`);
         return { status: "ok", data, text: lines.join("\n") || "No remarks yet." };
       });
@@ -42,15 +43,21 @@ export function steerVerb(commands: Commands): Verb {
       )
         return { status: "usage", message: `use ${PROGRAM} steer <item> "<text>" [--command-id <id>]` };
       return commands.read(project, ["GetWriterTalk", "SubmitSteer", "GetCommand"], async (scope, call) => {
+        // The first post may have advanced the revision, even on another device.
+        const receipt =
+          options["command-id"] === undefined
+            ? undefined
+            : await scope.client.getCommand(commandId, call).catch((error: unknown) => {
+                if (error instanceof ApiError && error.problem.code === "access_denied") return undefined;
+                throw error;
+              });
         const { revision, runId, entries } = await scope.client.getWriterTalk(id, call);
-        // A successful post advanced the revision. Recover its receipt without posting against a different one.
-        if (options["command-id"] !== undefined) {
-          const known = await commands.lookup(commandId, scope.project);
-          if (known.status === "applied") {
-            if (known.result.kind !== "citation" || !entries.some((e) => e.id === known.result.id && e.text === text))
-              return { status: "refused", code: "IDEMPOTENCY_CONFLICT", commandId };
-            return { ...known, note: "Already recorded." };
-          }
+        if (receipt) {
+          const known = receiptOutcome(receipt, { commandId, project: scope.project, operation: "SubmitSteer" });
+          if (known.status !== "applied") return known;
+          if (known.result.kind !== "citation" || !entries.some((e) => e.id === known.result.id && e.text === text))
+            return { status: "refused", code: "IDEMPOTENCY_CONFLICT", commandId };
+          return { ...known, note: "Already recorded." };
         }
         if (!runId) return { status: "refused", code: "writer_finished" };
         const result = await commands.submit({

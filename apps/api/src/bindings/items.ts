@@ -40,7 +40,7 @@ export async function openItems(
   const bindings = [
     ...intakeBindings({ db, servingBuild, source }),
     ...workBindings(db, servingBuild),
-    ...talkBindings(db, servingBuild, remarkCheck(env, login.password)),
+    ...talkBindings(db, servingBuild, () => remarkCheck(env, login.password)),
     ...spendBindings(db),
     ...commandBindings(approving),
     ...ticketBindings(db, source),

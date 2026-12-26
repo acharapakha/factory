@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { type TestContext, test } from "node:test";
 import {
   type Labels,
+  type RunId,
   type TurnExecution,
   validateDigest,
   validatePublishOwnerRequest,
@@ -20,6 +21,7 @@ import {
   readTurn,
   recordActivity,
   recordItemText,
+  recordRunTransition,
   reserveTurn,
   writerTalk,
 } from "@acharapakha/factory-platform-db";
@@ -334,16 +336,16 @@ async function writing(t: TestContext) {
   await s.save("ticket_objective", run, "Change the name", untrusted("tracker"));
   const text = 'Keep the "old" spelling too.';
   const talk = () => writerTalk(owner, itemId);
-  const post = () =>
+  const post = (target = runId, commandId = "remark", revision = "0") =>
     postRemark(owner, {
-      commandId: "remark",
+      commandId,
       operationName: "SubmitSteer",
       target: itemId,
       originalSchemaId: "urn:factory:work:SubmitSteer:1",
       servingBuild: "test",
       causation: { variant: "root", correlationId: "remark" },
-      preconditions: { expectedRevision: "0" },
-      payload: { variant: "direct", text, reviewedThrough: 0, target: { variant: "run", runId } },
+      preconditions: { expectedRevision: revision },
+      payload: { variant: "direct", text, reviewedThrough: 0, target: { variant: "run", runId: target } },
     });
   const next = async (current = fence) =>
     present(s, {
@@ -475,6 +477,35 @@ for (const postFirst of [true, false])
     assert.equal((await finish(third.execution)).turnOutcome, "result");
   });
 
+// The order of the first transition facts tells which run began later.
+function firstMove(s: Setup, runId: RunId, toState: "stopped" | "provisioning") {
+  const causation = { variant: "root", correlationId: runId } as const;
+  return recordRunTransition(
+    s.context,
+    {
+      projectId: s.projectId,
+      runId,
+      workflowId: `run/${runId}`,
+      effectSeq: 1,
+      causation,
+      fromState: "requested",
+      toState,
+    },
+    () => ({
+      event: toState === "stopped" ? ({ type: "stop_authorized" } as const) : ({ type: "slots_granted" } as const),
+    }),
+    testRunRules,
+    {
+      eventId: runId,
+      contexts: [{ kind: "run", id: runId }],
+      labels: clean,
+      provenance: s.provenance(runId, clean),
+      causation,
+      servingBuild: "test",
+    },
+  );
+}
+
 // The objective cannot change under a running turn. An interrupted presentation is no receipt.
 test("a remark stays private until the next turn and survives abandonment", async (t) => {
   const { s, run, post, talk, text, next } = await writing(t);
@@ -489,6 +520,7 @@ test("a remark stays private until the next turn and survives abandonment", asyn
   await abandon(first.execution);
   const second = await next();
   assert.ok(second.content.objective.includes(JSON.stringify(text)));
+  await firstMove(s, run.runId, "stopped");
   await fenceAttempt(
     s.context,
     { variant: "stop", runId: run.runId, projectId: s.projectId, requestId: "stop" },
@@ -507,5 +539,86 @@ test("a remark stays private until the next turn and survives abandonment", asyn
   assert.deepEqual(
     (await talk())?.entries.map((e) => e.state),
     ["cancelled"],
+  );
+});
+
+// A remark must have an item and a place in its conversation even when written outside the command handler.
+test("remark rows require a positive sequence and an existing item", async (t) => {
+  const { s, post } = await writing(t);
+  await post();
+  await assert.rejects(s.asOwner("update public.owner_remarks set sequence=0"), { code: "23514" });
+  await assert.rejects(s.asOwner("update public.owner_remarks set item_id='missing'"), { code: "23503" });
+});
+
+// Talk, admission and the ship gate must agree about whether another turn can receive the remark.
+test("only a writer that can still take a turn keeps a remark pending", async (t) => {
+  const { s, run, post, talk } = await writing(t);
+  const { resultingRef } = await post();
+  const { runId, itemId } = run;
+  for (const [status, tag, reason, interrupt, pending] of [
+    ["running", "idle", "new_attempt", null, true],
+    ["paused", "stopped", "stop", null, true],
+    ["running", "stopping", "stop", "stop", true],
+    ["running", "stopping", "new_attempt", "stop", true],
+    ["running", "suspended", "new_attempt", null, true],
+    ["running", "stopping", "new_attempt", "cancel", false],
+    ["running", "stopping", "new_attempt", "fence", false],
+    ["running", "stopped", "revoked", null, false],
+    ["running", "stopped", "successor", null, false],
+    ["running", "idle", "stop", null, false],
+    ["running", "suspended", "stop", null, false],
+    ["running", "completed", "new_attempt", null, false],
+    ["running", "failed", "new_attempt", null, false],
+    ["running", "cancelled", "new_attempt", null, false],
+    ["running", "superseded", "new_attempt", null, false],
+    ["delivered", "idle", "new_attempt", null, false],
+    ["stopping", "idle", "new_attempt", null, false],
+  ] as const) {
+    await s.asOwner("update public.items_projection set status=$1", [status]);
+    await s.asOwner(
+      `update public.run_fences set run_state=$1, reason=$2, terminal=($2::varchar='successor'),
+       attempt_id=case when $2::varchar='new_attempt' then prior_attempt_id end`,
+      [JSON.stringify({ runId, tag, ...(interrupt && { interrupt: { kind: interrupt } }) }), reason],
+    );
+    const view = await talk();
+    assert.deepEqual(
+      [view?.entries[0]?.state, view?.runId],
+      pending ? ["pending", runId] : ["cancelled", undefined],
+      [status, tag, reason, interrupt].join(" "),
+    );
+    assert.deepEqual(await readTogether(s.context, (r) => r.pendingRemarks(itemId)), pending ? [resultingRef?.id] : []);
+  }
+  await s.asOwner("update public.items_projection set status='running',route='[]'");
+  assert.equal((await talk())?.entries[0]?.state, "cancelled");
+});
+
+// A stopped run can receive more remarks until another run takes over the same work.
+test("a replacement writer in the same traversal accepts remarks immediately", async (t) => {
+  const { s, run, post, talk } = await writing(t);
+  await post();
+  await abandonTurn(
+    s.context,
+    { logicalTurn: run.logicalTurn, fence: run.fence, event: "stop_or_cancel" },
+    testRunRules,
+  );
+  await firstMove(s, run.runId, "stopped");
+  await fenceAttempt(
+    s.context,
+    { variant: "stop", runId: run.runId, projectId: s.projectId, requestId: "close" },
+    testRunRules,
+  );
+  assert.equal((await talk())?.runId, run.runId);
+  const replacement = await startRun(s, "replacement", {
+    item: "writing",
+    assignment: run.assignmentId,
+    traversal: "writing",
+    writing: baseRevision,
+  });
+  await firstMove(s, replacement.runId, "provisioning");
+  assert.equal((await talk())?.runId, replacement.runId);
+  assert.equal((await post(replacement.runId, "another", "1")).disposition, "applied");
+  assert.deepEqual(
+    (await talk())?.entries.map((e) => e.state),
+    ["cancelled", "pending"],
   );
 });

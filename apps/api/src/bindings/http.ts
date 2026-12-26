@@ -281,8 +281,14 @@ export async function startHttp(
     if (route.operationId === "SubmitSteer") {
       const token = request.headersDistinct.authorization?.[0]?.slice(7);
       if (!token) return problem(request, response, "invalid_request");
-      const found = scanExact(Buffer.from(JSON.stringify(input.value)), [token]);
-      if (!found.ok || found.value.length) return problem(request, response, "invalid_request");
+      const raw: string[] = [];
+      const json = JSON.stringify(input.value, (_key, value: unknown) => {
+        if (typeof value === "string") raw.push(value);
+        return value;
+      });
+      const found = scanExact(Buffer.from([json, ...raw].join("\n")), [token]);
+      if (!found.ok) return problem(request, response, "POLICY_STORE_UNAVAILABLE");
+      if (found.value.length) return problem(request, response, "invalid_request");
     }
     const result: unknown = security.stepUp
       ? await route.handler(principal, input.value, params, security.stepUp)

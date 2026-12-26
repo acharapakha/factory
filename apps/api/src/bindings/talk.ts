@@ -6,26 +6,32 @@ import { commandRequest, openForOwner, type Repositories, readCommand, storeComm
 import { type Binding, OperationProblem } from "./http.ts";
 import { protectedValues } from "./mcp.ts";
 
-export function remarkCheck(env: NodeJS.ProcessEnv, password: Secret) {
-  return async (text: string) => {
-    const scanner = await openScanner({ binaryPath: env.FACTORY_SCANNER ?? "" });
-    return scanner.ok && cleanRemark(text, scanner.value, [password.revealText(), ...(await protectedValues(env))]);
-  };
+interface Checks {
+  scanner: Scanner;
+  values: readonly string[];
 }
 
-export async function cleanRemark(text: string, scanner: Scanner, values: readonly string[]) {
-  const bytes = Buffer.from([text, JSON.stringify(text)].join("\n"));
-  const exact = scanExact(bytes, values);
-  if (!exact.ok || exact.value.length) return false;
-  const patterns = await scanner.scan(bytes);
-  return patterns.ok && patterns.value.length === 0;
+export async function remarkCheck(env: NodeJS.ProcessEnv, password: Secret): Promise<Checks> {
+  const scanner = await openScanner({ binaryPath: env.FACTORY_SCANNER ?? "" });
+  if (!scanner.ok) throw new OperationProblem("POLICY_STORE_UNAVAILABLE");
+  return { scanner: scanner.value, values: [password.revealText(), ...(await protectedValues(env))] };
 }
 
-export function talkBindings(
-  db: Repositories,
-  build: string,
-  clean: (text: string) => Promise<boolean>,
-): readonly Binding[] {
+export function talkBindings(db: Repositories, build: string, open: () => Promise<Checks>): readonly Binding[] {
+  let ready: Promise<Checks> | undefined;
+  async function clean(text: string) {
+    ready ??= open().catch((error: unknown) => {
+      ready = undefined;
+      throw error;
+    });
+    const { scanner, values } = await ready;
+    const bytes = Buffer.from([text, JSON.stringify(text)].join("\n"));
+    const exact = scanExact(bytes, values);
+    if (!exact.ok) return;
+    if (exact.value.length) return false;
+    const patterns = await scanner.scan(bytes);
+    return patterns.ok ? patterns.value.length === 0 : undefined;
+  }
   return [
     [
       "GetWriterTalk",
@@ -50,10 +56,13 @@ export function talkBindings(
           payload.supersedes !== undefined ||
           !payload.text.trim() ||
           payload.text.includes("\0") ||
-          !payload.text.isWellFormed() ||
-          !(await clean(payload.text).catch(() => false))
+          !payload.text.isWellFormed()
         )
           throw new OperationProblem("invalid_request");
+        // Replace this and the HTTP bearer scan with the shared command check after authorization.
+        const safe = await clean(payload.text).catch(() => undefined);
+        if (safe === undefined) throw new OperationProblem("POLICY_STORE_UNAVAILABLE");
+        if (!safe) throw new OperationProblem("invalid_request");
         return storeCommand(
           postRemark(
             context,
