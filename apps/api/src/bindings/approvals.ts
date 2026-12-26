@@ -10,6 +10,7 @@ import {
   validateIssueApprovalChallenge,
   validateProjectId,
   validateSubmitApprovalDecision,
+  validateWithdrawApproval,
 } from "@acharapakha/factory-contracts";
 import { type ApprovalApiDeps, type ApprovalProblem, approvalApi } from "@acharapakha/factory-features/human-desk/api";
 import { type openRepositories, stepUpStore } from "@acharapakha/factory-platform-db";
@@ -23,6 +24,8 @@ export interface ApprovalOptions {
   readonly owner: ActorRef;
   /** Whether that person confirms a merge with a code, or with a plain yes. */
   readonly approvalCode: boolean;
+  /** Whether a program with its own login may approve what no rule calls critical. */
+  readonly passthrough: boolean;
   /** Read for each check, so a new setup counts at once. Null while nothing is set up. */
   credentials(): Promise<StepUpCredentials | null>;
   /** Where the exact changes are kept. Without it nobody can read them here, and that operation is not bound. */
@@ -60,6 +63,7 @@ export function approvalBindings({
   repositories,
   owner,
   approvalCode,
+  passthrough,
   credentials,
   files,
   servingBuild,
@@ -68,6 +72,7 @@ export function approvalBindings({
     resolve: (principal, ref) => repositories.resolveScope(principal, ref),
     owner,
     approvalCode,
+    passthrough,
     async stepUp(scope, method) {
       const own: { store: StepUpStore; now(): number; monotonicNow(): number } = stepUpStore(scope);
       if (method === "yes") return localConfirmation(own);
@@ -131,6 +136,11 @@ export function approvalBindings({
             stepUp,
           ),
         ),
+    ],
+    [
+      "WithdrawApproval",
+      (principal, input, params) =>
+        send(api.withdraw(caller(principal, params), params.id ?? "", command(input, validateWithdrawApproval))),
     ],
   ];
 }

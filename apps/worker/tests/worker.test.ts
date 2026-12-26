@@ -41,4 +41,26 @@ describe("apps/worker process startup", () => {
     assert.equal(out.status, 1);
     assert.match(out.stderr, /Set FACTORY_HOST_ID/);
   });
+
+  // Why: the worker counts what a program approved. It must not do so for another project's switch or beside a code,
+  // whatever the API was told.
+  test("refuses to let programs approve for another project, or where a code is needed", () => {
+    const own = {
+      ...{ FACTORY_PROJECTS: P1, FACTORY_WORKFLOW_BUILD: "build", FACTORY_INSTANCE_ID: "local" },
+      ...{ FACTORY_HOST_ID: "host", FACTORY_DATA_ROOT: "/nowhere", FACTORY_SANDBOX_IMAGE: "image" },
+    };
+    const other = "22222222-aaaa-4222-8222-222222222222";
+    for (const [settings, reason] of [
+      [{ FACTORY_PASSTHROUGH: "true", FACTORY_APPROVAL_CODE: "false" }, /FACTORY_PASSTHROUGH must be false or/],
+      [{ FACTORY_PASSTHROUGH: other, FACTORY_APPROVAL_CODE: "false" }, /FACTORY_PASSTHROUGH must be false or/],
+      [{ FACTORY_PASSTHROUGH: P1 }, /needs FACTORY_APPROVAL_CODE=false/],
+      [{ FACTORY_PASSTHROUGH: P1, FACTORY_APPROVAL_CODE: "true" }, /needs FACTORY_APPROVAL_CODE=false/],
+    ] as const) {
+      const out = runWorker({ ...own, ...settings });
+      assert.equal(out.status, 1);
+      assert.match(out.stderr, reason);
+    }
+    const allowed = runWorker({ ...own, FACTORY_PASSTHROUGH: P1, FACTORY_APPROVAL_CODE: "false" });
+    assert.doesNotMatch(allowed.stderr, /FACTORY_PASSTHROUGH/);
+  });
 });

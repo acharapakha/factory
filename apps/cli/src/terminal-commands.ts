@@ -2,14 +2,16 @@ import { randomUUID } from "node:crypto";
 import { ApiError, type StepUpOptions } from "@acharapakha/factory-contracts/sdk";
 import { approvalCard } from "./approval-card.ts";
 import type { Client, createCommands } from "./commands.ts";
+import { criticalOf, criticalRefusal } from "./critical.ts";
 import { diffVerb, READ_CHANGE } from "./diff-verb.ts";
 import type { Outcome, Verb } from "./index.ts";
 import { startVerb } from "./intake.ts";
 import { listVerb } from "./list-verb.ts";
 import { openApprovals } from "./open-approvals.ts";
 import { commandLine, PROGRAM } from "./program.ts";
-import { digest, ID } from "./receipt-store.ts";
+import { ID } from "./receipt-store.ts";
 import { type Progress, type Reason, type Usage, workText } from "./status-text.ts";
+import { withdrawVerb } from "./withdraw.ts";
 
 type Commands = ReturnType<typeof createCommands>;
 
@@ -19,6 +21,22 @@ async function usageOf(client: Client, itemId: string, call: Parameters<Client["
     return await client.getSpend(itemId, "own", call);
   } catch {
     return null;
+  }
+}
+
+/** What was approved for the item so far, newest first. Null when that can't be read. */
+async function givenApprovals(client: Client, itemId: string, call: Parameters<Client["getInbox"]>[1]) {
+  try {
+    const { entries } = await client.getInbox({ state: "all", limit: 100 }, call);
+    return entries.flatMap(({ thread, body: { value } }) => {
+      if (thread?.itemId !== itemId || value.variant !== "inline" || value.data.variant !== "approval") return [];
+      const { state, title, scope, actions } = value.data.view;
+      const canTakeBack = actions.some(({ operationId }) => operationId === "WithdrawApproval");
+      return state === "approved" || state === "consumed" ? [{ approvalId: scope.approvalId, title, canTakeBack }] : [];
+    });
+  } catch (error) {
+    if (error instanceof ApiError) return null;
+    throw error;
   }
 }
 
@@ -42,23 +60,6 @@ const whatNow = (decision: "approve" | "reject", status: string) =>
   decision === "approve"
     ? `Approved. The decision is stored. The worker ships the change, or does so as soon as it runs again. It is merged when the checks are green, which can take a while. See how far it is with: ${status}`
     : `Rejected. Nothing of this change is pushed or merged, and the work on this ticket ends. For another attempt, write into the ticket what should be different and start it again. See the end with: ${status}`;
-
-type Approval = Awaited<ReturnType<Client["getApproval"]>>;
-type Mark = Awaited<ReturnType<Client["getApprovalMark"]>>;
-
-/** What the evidence of an approval names when no rule found anything. */
-const EMPTY_MARK = digest('{"hits":[]}');
-
-/** Not critical is only what the approval's own evidence says, too. Any answer that doesn't fit together is `unknown`. */
-function criticalOf({ scope, bundle }: Approval, read: Mark | null) {
-  const hits = read?.scopeDigest === scope.scopeDigest ? read.mark?.hits : undefined;
-  if (read?.state === "critical" && hits?.length) return { state: "critical", hits } as const;
-  const [named, ...others] = bundle.items.filter(({ ref }) => ref.kind === "critical_mark");
-  const empty = hits?.length === 0 && named?.digest === EMPTY_MARK && others.length === 0;
-  return read?.state === "not_critical" && empty
-    ? ({ state: "not_critical", hits } as const)
-    : ({ state: "unknown" } as const);
-}
 
 function decisionVerb(commands: Commands, name: "approve" | "reject"): Verb {
   const reject = name === "reject";
@@ -113,15 +114,12 @@ function decisionVerb(commands: Commands, name: "approve" | "reject"): Verb {
         const shown = { full, readable: scope.operations.includes(READ_CHANGE) };
         show(approvalCard(view, project, shown), { critical });
         if (view.state !== "pending") return { status: "refused", code: "approval_closed" };
-        if (!view.actions.some(({ operationId }) => operationId === operation))
-          return { status: "refused", code: "approval_unavailable" };
+        const refusal = options["unless-critical"] === true ? criticalRefusal(critical) : undefined;
+        if (refusal) return refusal;
+        const offers = (wanted: string) => view.actions.some(({ operationId }) => operationId === wanted);
+        if (!offers(operation)) return { status: "refused", code: "approval_unavailable" };
         const { yes } = options;
         if (yes !== undefined && yes !== expectedDigest) return { status: "refused", code: "approval_digest_differs" };
-        if (options["unless-critical"] === true && critical.state !== "not_critical")
-          return {
-            status: "refused",
-            code: critical.state === "critical" ? "approval_critical" : "approval_critical_unknown",
-          };
         const confirmed = async () =>
           yes === expectedDigest || (await ask("Type yes to approve this digest:")) === "yes";
 
@@ -142,7 +140,8 @@ function decisionVerb(commands: Commands, name: "approve" | "reject"): Verb {
 
         let stepUp: StepUpOptions["stepUp"] | undefined;
         let coded = false;
-        if (!reject && view.stepUpRequired) {
+        // A program with its own login is asked no question. The service offers it only what it may approve alone.
+        if (!reject && offers("IssueApprovalChallenge")) {
           if (["IssueApprovalChallenge", "GetApprovalQuestion"].some((op) => !scope.operations.includes(op)))
             return { status: "refused", code: "operation_unavailable" };
           if (yes === undefined) requireHiddenInput();
@@ -392,6 +391,11 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
           }
           const approvals = (await openApprovals(scope, call))(id);
           const usage = operations.includes("GetSpend") ? await usageOf(client, id, call) : null;
+          const given = operations.includes("GetInbox") ? await givenApprovals(client, id, call) : null;
+          const givenLines = (given ?? []).map(
+            ({ approvalId, title, canTakeBack }) =>
+              `Approved: ${approvalId} ${JSON.stringify(title)}${canTakeBack ? `. Take it back with: ${commandLine(project, "withdraw", approvalId)}` : ""}`,
+          );
           return {
             status: "ok",
             data: {
@@ -400,16 +404,20 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
               ...progress,
               waitingApprovals: approvals?.map(({ approvalId }) => approvalId) ?? null,
               usage,
+              approved: given,
             },
-            text: workText({
-              work,
-              reason,
-              progress,
-              approvals,
-              usage,
-              readable: operations.includes(READ_CHANGE),
-              project,
-            }),
+            text: [
+              workText({
+                work,
+                reason,
+                progress,
+                approvals,
+                usage,
+                readable: operations.includes(READ_CHANGE),
+                project,
+              }),
+              ...givenLines,
+            ].join("\n"),
           };
         });
       },
@@ -420,5 +428,6 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
     diffVerb(commands),
     decisionVerb(commands, "approve"),
     decisionVerb(commands, "reject"),
+    withdrawVerb(commands),
   ];
 }

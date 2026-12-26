@@ -4,7 +4,7 @@ import { clientAuth } from "./logins.ts";
 import { startMcp } from "./mcp.ts";
 import { linearTracker, type OpenTracker } from "./project-source.ts";
 import { startRunnerAnswers } from "./runner.ts";
-import { approvalNeedsCode } from "./step-up.ts";
+import { approvalNeedsCode, programsMayApprove } from "./switches.ts";
 
 /** The outside world of the service. A test on this machine brings its own tickets. */
 export interface Outside {
@@ -17,7 +17,9 @@ export async function serve(env: NodeJS.ProcessEnv, outside: Outside = { tracker
   const port = env.FACTORY_API_PORT ?? "8080";
   if (!host.trim() || !/^\d+$/.test(port) || Number(port) > 65535) throw new Error("Invalid HTTP address");
 
-  const items = await openItems(env, outside.tracker, await approvalNeedsCode(env, host));
+  const approvalCode = await approvalNeedsCode(env, host);
+  const passthrough = programsMayApprove(env, approvalCode);
+  const items = await openItems(env, outside.tracker, { approvalCode, passthrough });
   const server = await startHttp(
     { host, port: Number(port), clientAuth, ...(items && { visibleProjects: items.visibleProjects }) },
     items?.bindings ?? [],

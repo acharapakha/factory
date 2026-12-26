@@ -16,6 +16,7 @@ export const APPROVAL_FINAL = [
 ] as const;
 export const APPROVAL_EVENTS = [
   "approve",
+  "approve_without_owner",
   "deny",
   "ttl_elapsed",
   "digest_changed",
@@ -27,6 +28,7 @@ export const APPROVAL_EVENTS = [
 ] as const;
 export const APPROVAL_GUARDS = [
   "eligible_approver_with_step_up",
+  "gate_with_nothing_critical",
   "kind_action",
   "scopes_remain",
 ] as const;
@@ -36,6 +38,7 @@ export type ApprovalEventType = (typeof APPROVAL_EVENTS)[number];
 export type ApprovalGuard = (typeof APPROVAL_GUARDS)[number];
 export type ApprovalTransitionId =
   | "pending.approve.approved"
+  | "pending.approve_without_owner.approved"
   | "pending.deny.denied"
   | "pending.ttl_elapsed.expired"
   | "pending.digest_changed.voided"
@@ -76,6 +79,10 @@ export function approvalStep(
     case "pending":
       if (type === "approve") {
         if (guard("eligible_approver_with_step_up")) return { id: "pending.approve.approved", to: "approved" };
+        return null;
+      }
+      if (type === "approve_without_owner") {
+        if (guard("gate_with_nothing_critical")) return { id: "pending.approve_without_owner.approved", to: "approved" };
         return null;
       }
       if (type === "deny") {

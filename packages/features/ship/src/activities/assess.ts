@@ -10,9 +10,9 @@ import {
 } from "@acharapakha/factory-contracts";
 import { approvalScopeDigest, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
 import { assessGate } from "@acharapakha/factory-domain/decisions";
-import { criticalFindings } from "@acharapakha/factory-domain/policy";
 import { type Bound, bind, type GateHost, unknownLabels } from "./bind.ts";
 import { fingerprint, recordId } from "./identity.ts";
+import { markEvidence, markOf } from "./mark.ts";
 import type { AssessmentRecord, ShipStore } from "./types.ts";
 
 function review(bound: Bound, assessment: GateAssessment, mark: CriticalMark) {
@@ -34,18 +34,7 @@ function review(bound: Bound, assessment: GateAssessment, mark: CriticalMark) {
           provenanceRef: assessmentId,
         },
       },
-      {
-        variant: "other",
-        digest: fingerprint(mark),
-        ref: {
-          projectId: scope.projectId,
-          kind: "critical_mark",
-          id: recordId([assessmentId, "mark"]),
-          labels: bundle.labels,
-          schemaId: "urn:factory:ship:CriticalMark:1",
-          provenanceRef: assessmentId,
-        },
-      },
+      markEvidence(mark, assessment, bundle.labels),
     ],
   };
   const evidenceDigest = fingerprint(evidence);
@@ -134,11 +123,7 @@ export async function assess(store: ShipStore, host: GateHost, input: GateAssess
     await commit(store, { assessment, facts, bindingDigest });
     return { variant: "failed", assessmentRef, reasonCode: finding.reasonCode };
   }
-  const { changes, ...known } = bound.critical;
-  const { findings } = assessment;
-  // The evidence can be private although the change itself is not.
-  const { labels } = bound.bundle;
-  const mark = { hits: [...changes, ...criticalFindings({ ...known, findings, labels })] };
+  const mark = markOf(bound.critical, assessment.findings, bound.bundle.labels);
   const { bundle, approvalScope } = review(bound, assessment, mark);
   await commit(store, {
     assessment: { ...assessment, approvalId: approvalScope.approvalId, scopeDigest: approvalScope.scopeDigest },

@@ -8,6 +8,7 @@ import {
 } from "@acharapakha/factory-contracts";
 import { canonicalJson, digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
 import { err } from "@acharapakha/factory-contracts/kernel";
+import { instanceProject } from "../directory.ts";
 import { StorageRefusal, TransactionError } from "../errors.ts";
 import { lookupToken } from "../statements/assemblies.ts";
 import {
@@ -22,7 +23,7 @@ import {
 import { consume } from "../statements/delivery.ts";
 import { ledgerPage } from "../statements/evidence.ts";
 import { openStore, type ProjectContext } from "../store.ts";
-import type { Options, ProjectTx, Tx } from "../transaction.ts";
+import { isProject, type Options, type ProjectTx, type Tx } from "../transaction.ts";
 import { type Artifact, appendEntries, type LedgerEntry, labelCursor, raise } from "./evidence.ts";
 import { enqueueIntent, type Intent } from "./outbox.ts";
 import { conflict, invalid } from "./refusal.ts";
@@ -48,6 +49,14 @@ export function repository(ctx: ProjectContext) {
 /** Whether the context was opened by an owner of the project, and not only by a member. */
 export const isOwner = (ctx: ProjectContext): boolean => repository(ctx).owner;
 
+/** Whether the login store issued this login to a program on behalf of `sponsor`. */
+const actsFor = ({ actor, origin }: ClientPrincipal, sponsor: ActorRef): boolean =>
+  origin === "connector" &&
+  actor.kind === "client" &&
+  actor.via !== undefined &&
+  actor.onBehalfOf === sponsor.actorId &&
+  actor.instanceId === sponsor.instanceId;
+
 export const openRepositories = (options: Options) => openRepositoriesFor(openStore(options));
 
 export function openRepositoriesFor(
@@ -66,20 +75,28 @@ export function openRepositoriesFor(
     /** The projects this client can open. */
     listProjects: (client: ClientPrincipal) =>
       validateClientPrincipal(client) ? store.listProjects(client.actor) : Promise.resolve([]),
-    async resolveScope(principal: ActorRef | ClientPrincipal, ref: string) {
+    /**
+     * With `sponsor` a login that was issued to a program on this person's behalf opens a project that this person
+     * owns, as a member and never as the owner. What it does is recorded under its own name.
+     */
+    async resolveScope(principal: ActorRef | ClientPrincipal, ref: string, sponsor?: ActorRef) {
       if (!principal || typeof principal !== "object") return err("not_found" as const);
       const identity = structuredClone(principal);
       const client = validateClientPrincipal(identity) ? identity : undefined;
       if ("actor" in identity && !client) return err("not_found" as const);
       const actor = "actor" in identity ? identity.actor : identity;
-      const scope = await store.resolveScope(actor, ref);
+      const own = isProject(ref) && ref !== instanceProject;
+      const grantee = own && sponsor && client && actsFor(client, sponsor) ? sponsor : actor;
+      const scope = await store.resolveScope(grantee, ref);
+      // Being a member is not enough to let a program in.
+      if (scope.ok && grantee !== actor && !store.isOwner(scope.value)) return err("not_found" as const);
       if (scope.ok) {
         const context = scope.value;
         issued.set(context, {
           ownerChannel: client?.verifiedOwnerChannel ? client.channel : undefined,
           actor,
           principalScopeId: client?.principalScopeId,
-          owner: store.isOwner(context),
+          owner: grantee === actor && store.isOwner(context),
           run: (fn) => store.withProjectTx(context, fn),
           snapshot: (fn) => store.withProjectTx(context, fn, "read"),
           runOnSnapshot: (fn) => store.withProjectTx(context, fn, "write"),

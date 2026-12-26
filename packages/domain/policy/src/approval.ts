@@ -39,6 +39,8 @@ export interface Approver {
 export type ApprovalEvent =
   /** `expectedDigest`: the scope digest the approver saw. */
   | { readonly type: "approve"; readonly expectedDigest: Digest; readonly approver: Approver }
+  /** A program that the owner lets approve. Trusted code found out that no rule calls the change critical. */
+  | { readonly type: "approve_without_owner"; readonly expectedDigest: Digest; readonly nothingCritical: boolean }
   | { readonly type: "deny" }
   | { readonly type: "ttl_elapsed" }
   | { readonly type: "digest_changed" }
@@ -60,7 +62,7 @@ export type ApprovalEffect = {
  * Why an event was refused:
  * - `late_answer`: an answer to a closed approval, to be recorded as evidence and applied to nothing;
  * - `digest_mismatch`: the approver saw another scope digest;
- * - `ineligible_approver`: the approver may not answer this approval;
+ * - `ineligible_approver`: the approver may not answer this approval, a program for example not a critical one;
  * - `step_up_required`: a T3 approval answered without a verified step-up;
  * - `invalid_transition`: the state does not accept the event (a gate has no expiry).
  */
@@ -85,6 +87,15 @@ function approveRefusal(scope: ApprovalScope, e: Approve): Exclude<ApprovalRejec
   return null;
 }
 
+/** The same for a program. It never answers what a run waits for, and never has the owner's code. */
+function withoutOwnerRefusal(
+  scope: ApprovalScope,
+  e: Extract<ApprovalEvent, { readonly type: "approve_without_owner" }>,
+): "digest_mismatch" | "ineligible_approver" | null {
+  if (e.expectedDigest !== scope.scopeDigest) return "digest_mismatch";
+  return scope.kind === "gate" && e.nothingCritical === true ? null : "ineligible_approver";
+}
+
 /** True while some step scope has fewer consumed invocations than its limit; reserved ones do not count. */
 function scopesRemain(scope: ApprovalScope, rows: readonly InvocationRow[]): boolean {
   return scope.steps.some(
@@ -98,6 +109,7 @@ function scopesRemain(scope: ApprovalScope, rows: readonly InvocationRow[]): boo
 
 const guards: Readonly<Record<ApprovalGuard, (state: ApprovalState, event: ApprovalEvent) => boolean>> = {
   eligible_approver_with_step_up: (s, e) => e.type === "approve" && approveRefusal(s.scope, e) === null,
+  gate_with_nothing_critical: (s, e) => e.type === "approve_without_owner" && withoutOwnerRefusal(s.scope, e) === null,
   kind_action: (s) => s.scope.kind === "action",
   scopes_remain: (s, e) => e.type === "step_consumed" && scopesRemain(s.scope, e.rows),
 };
@@ -115,6 +127,10 @@ const voided =
 
 const build: { readonly [K in Id]: Build<K> } = {
   "pending.approve.approved": ({ scope }) => ({
+    state: { tag: "approved", scope },
+    effects: notify(scope, "approved"),
+  }),
+  "pending.approve_without_owner.approved": ({ scope }) => ({
     state: { tag: "approved", scope },
     effects: notify(scope, "approved"),
   }),
@@ -146,14 +162,19 @@ export function openApproval(scope: ApprovalScope): ApprovalState {
   return { tag: "pending", scope };
 }
 
+function refusalOf(state: ApprovalState, event: ApprovalEvent): ApprovalRejection | null {
+  if (state.tag !== "pending") return null;
+  if (event.type === "approve") return approveRefusal(state.scope, event);
+  return event.type === "approve_without_owner" ? withoutOwnerRefusal(state.scope, event) : null;
+}
+
 /** The approval machine. A refused event names why; an answer to a closed approval is a late answer. */
 export const approval: Transition<ApprovalState, ApprovalEvent, ApprovalEffect, ApprovalRejection> = (state, event) => {
   const next = fire(state, event);
   if (next !== null) return ok(next);
-  const answer = event.type === "approve" || event.type === "deny";
+  const answer = event.type === "approve" || event.type === "approve_without_owner" || event.type === "deny";
   const closed = state.tag !== "pending" && state.tag !== "approved";
-  const refusal = event.type === "approve" && state.tag === "pending" ? approveRefusal(state.scope, event) : null;
-  const rejected = answer && closed ? "late_answer" : (refusal ?? "invalid_transition");
+  const rejected = answer && closed ? "late_answer" : (refusalOf(state, event) ?? "invalid_transition");
   return err({ rejected, state, event });
 };
 

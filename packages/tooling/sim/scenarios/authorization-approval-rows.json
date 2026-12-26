@@ -55,6 +55,10 @@
       "m": "approval",
       "from": "pending"
     },
+    "pProgram": {
+      "m": "approval",
+      "from": "pending"
+    },
     "xTarget": {
       "m": "approval",
       "from": "approved"
@@ -195,6 +199,14 @@
       "i": "pRevoked",
       "e": "revoked",
       "expect": "voided"
+    },
+    {
+      "i": "pProgram",
+      "e": "approve_without_owner",
+      "g": {
+        "gate_with_nothing_critical": true
+      },
+      "expect": "approved"
     },
     {
       "i": "xTarget",

@@ -4,7 +4,7 @@ import { pullRequestText } from "@acharapakha/factory-features/broker/activities
 
 const said = (...messages: string[]) =>
   pullRequestText(messages.map((message, index) => ({ id: `${index}`, message })));
-const MADE = "This change was made by the factory and approved by its owner.";
+const MADE = "This change was made by the factory and approved there. Its records name who approved it.";
 
 // Why: whoever reads the repository's history must learn from the pull request what changed.
 test("the title is the commit's subject, and the text is its message and who made the change", () => {

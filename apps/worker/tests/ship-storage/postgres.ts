@@ -5,6 +5,7 @@ import { type TestContext, test } from "node:test";
 import {
   type ActorRef,
   type ClientPrincipal,
+  type GateAssessmentInput,
   validateApprovalEvidenceBundle,
   validateCommandId,
   validateDigest,
@@ -248,7 +249,8 @@ function shipSource(branch: string): ShipSource {
     shipping: true,
     triggersExecutor: "unknown" as const,
     factsRevision: "config",
-    checkedAt,
+    // Each look at the destinations has its own time, as in the worker.
+    checkedAt: new Date().toISOString(),
   });
   return {
     repository: "repo",
@@ -269,6 +271,9 @@ function shipSource(branch: string): ShipSource {
 function instant(value: number): value is Instant {
   return Number.isSafeInteger(value) && value >= 0;
 }
+
+type Verdict = Awaited<ReturnType<ReturnType<typeof shipActivities>["gate.assess.v1"]>>;
+type Asked = Pick<Extract<Verdict, { variant: "owner_required" }>, "approvalScope" | "assessmentRef">;
 
 async function factory(t: TestContext, itemId: string, lateMerge?: string) {
   const branch = `factory/${itemId}`;
@@ -389,9 +394,14 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string) {
   const { operationKey } = proposal;
   const { operationId } = await broker["effect.propose.v1"](proposal);
   assert.ok(operationId);
-  const assess = () => gate["gate.assess.v1"]({ gateKind: "ship", scope: proposal.scope, operationKey });
+  const assess = (previousApprovalId?: GateAssessmentInput["previousApprovalId"]) =>
+    gate["gate.assess.v1"]({
+      ...{ gateKind: "ship", scope: proposal.scope, operationKey },
+      ...(previousApprovalId === undefined ? {} : { previousApprovalId }),
+    });
   const verdict = await assess();
   assert.ok(verdict.variant === "owner_required", JSON.stringify(verdict));
+  const asked: Asked = verdict;
   const { approvalScope: approved } = verdict;
   const { approvalId } = approved;
 
@@ -405,13 +415,14 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string) {
       owner,
     );
   // The desk opens the question from the stored assessment, never from what a workflow passes on.
-  async function approve() {
-    const assessed = await readTogether(desk, (read) => read.shipRecord("assessment", verdict.assessmentRef));
+  async function approve({ approvalScope: approved, assessmentRef }: Asked = asked) {
+    const { approvalId } = approved;
+    const assessed = await readTogether(desk, (read) => read.shipRecord("assessment", assessmentRef));
     const { bundle, bindingDigest } = Object(assessed?.body);
     assert.ok(validateApprovalEvidenceBundle(bundle) && validateDigest(bindingDigest));
     const { scopeDigest: expectedDigest } = approved;
-    const stepUpEvidenceRef = `challenge-${itemId}`;
-    const commandId = `approve-${itemId}`;
+    const stepUpEvidenceRef = `challenge-${approvalId}`;
+    const commandId = `approve-${approvalId}`;
     assert.ok(validateCommandId(commandId));
     await atDesk(async ({ area }) => {
       await area.open({ scope: approved, bindingDigest, bundle, waiter: { kind: "item", itemId } });
@@ -427,7 +438,8 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string) {
     }));
   }
   let attempts = 0;
-  const dispatch = (stepId: string) => {
+  const dispatch = (stepId: string, { approvalScope: approved }: Asked = asked) => {
+    const { approvalId } = approved;
     const stepScopeDigest = approved.steps.find((s) => s.stepId === stepId)?.stepScopeDigest;
     assert.ok(stepScopeDigest);
     return broker["effect.dispatch.v1"]({
@@ -689,6 +701,34 @@ test("a merge that was not sent before the cancel is neither sent nor accepted",
   await assert.rejects(f.probe("merge", "reconciling"));
   await assert.rejects(accept(), refused("operation"));
   assert.deepEqual(f.sent, ["push", "pr"]);
+});
+
+// Why: whoever takes an approval back wants to decide again. The change must not end there, or wait for nobody.
+test("a change whose approval was taken back before its first step is asked about again and then ships", async (t) => {
+  const f = await factory(t, "asked-again");
+  await f.approve();
+  const { scopeDigest } = f.verdict.approvalScope;
+  await f.atDesk(async ({ area }) => ({ result: await area.withdraw(f.approvalId, scopeDigest) }));
+  // The workflow has not heard of it yet and asks for the step.
+  const { receiptState, recoveryRef } = await f.dispatch("push");
+  assert.deepEqual([receiptState, recoveryRef], ["denied", "approval_withdrawn"]);
+  assert.deepEqual(f.sent, []);
+
+  const planned = await f.gate["gate.planShip.v1"]({ ...f.request, requestId: "plan-asked-again-2" });
+  assert.equal(planned.proposal.operationKey, f.proposal.operationKey);
+  assert.equal((await f.broker["effect.propose.v1"](planned.proposal)).operationId, f.operationId);
+  const next = await f.assess(f.approvalId);
+  assert.ok(next.variant === "owner_required", JSON.stringify(next));
+  assert.notEqual(next.approvalScope.approvalId, f.approvalId);
+  // No program may answer this one: the owner said no to the same change before.
+  const { body } = (await readTogether(f.service, (read) => read.shipRecord("assessment", next.assessmentRef))) ?? {};
+  assert.match(JSON.stringify(Object(body).mark), /"rule":"taken_back"/);
+
+  await f.approve(next);
+  assert.equal((await f.dispatch("push")).receiptState, "denied");
+  assert.deepEqual(f.sent, []);
+  assert.equal((await f.dispatch("push", next)).receiptState, "observed");
+  assert.deepEqual(f.sent, ["push"]);
 });
 
 // The owner withdraws after the use was reserved and before the call. Nothing may leave, and the reason stays readable.

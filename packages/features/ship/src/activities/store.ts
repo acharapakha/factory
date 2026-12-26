@@ -1,11 +1,11 @@
 import {
   type AcceptedRevision,
   ActivityContractError,
+  type EffectProposal,
   type GateAssessmentInput,
   type ShipPlan,
   type StageRequest,
   validateAcceptedRevision,
-  validateCriticalMark,
   validateGateAssessment,
   validateShipPlan,
   validateStageRequest,
@@ -20,6 +20,7 @@ import {
 } from "@acharapakha/factory-platform-db";
 import { branchTarget } from "./accept.ts";
 import { fingerprint, IDEMPOTENCY_CONFLICT } from "./identity.ts";
+import { takenBack } from "./mark.ts";
 import type { MergeSnapshot, ShipSnapshot, ShipSource, ShipStore } from "./types.ts";
 
 /** What the app knows beyond storage. All run inside the store's transaction and read storage only through `read`. */
@@ -85,22 +86,15 @@ async function shipped(read: Reads, operationKey: string) {
 }
 
 /**
- * Whether the owner said no to the approval before this one or took it back, also when that was some approvals ago.
- * Each mark carries that on, so one that isn't there or isn't the approval's own leaves it unknown from then on.
+ * An operation that is asked about again must be the one that the broker knows. So its destinations keep the time of
+ * their first look. Whether they are still as they were, the broker finds out itself.
  */
-export async function takenBack(
-  read: Pick<Reads, "approval" | "shipRecords">,
-  approvalId: string | undefined,
-): Promise<boolean | "unknown"> {
-  if (approvalId === undefined) return false;
-  const approval = await read.approval(approvalId);
-  const state = approval?.state;
-  if (state?.tag === "denied" || (state?.tag === "voided" && state.cause === "revoked")) return true;
-  const [assessed] = await read.shipRecords("assessment", approvalId);
-  const mark = record(assessed) ? assessed.mark : undefined;
-  const [named, ...others] = approval?.bundle?.items.filter(({ ref }) => ref.kind === "critical_mark") ?? [];
-  if (!validateCriticalMark(mark) || others.length > 0 || named?.digest !== fingerprint(mark)) return "unknown";
-  return mark.hits.some(({ rule }) => rule === "taken_back");
+function asProposed(source: ShipSource, before: EffectProposal | undefined): ShipSource {
+  const keep = (id: keyof ShipSource["destinations"]) => {
+    const { checkedAt } = before?.steps.find(({ stepId }) => stepId === id)?.destination ?? source.destinations[id];
+    return { ...source.destinations[id], checkedAt };
+  };
+  return { ...source, destinations: { push: keep("push"), pr: keep("pr"), merge: keep("merge") } };
 }
 
 /** Binds the gate's store to the project's database. */
@@ -125,7 +119,9 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
           const current = item?.status === "running" ? item.route.at(-1) : undefined;
           if (current?.traversalId !== input.traversalId || current.stageId !== input.stageId)
             refuse("gate.planShip.v1", "stage");
-          const source = await resolver.source(input, read);
+          const found = await resolver.source(input, read);
+          const { operationKey } = build(found).proposal;
+          const source = found && asProposed(found, (await read.effect({ operationKey }))?.proposal);
           const plan = build(source);
           return { body: { request: input, source, plan }, subjectId: plan.proposal.operationKey };
         }),

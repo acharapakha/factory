@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { changedFiles, publishedTexts } from "@acharapakha/factory-connectors/github";
+import { publishedTexts } from "@acharapakha/factory-connectors/github";
 import type { ActorRef, ChangeSummary, ProjectId, WorkTypePackEntry } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import {
@@ -10,8 +10,9 @@ import {
   pullRequestText,
 } from "@acharapakha/factory-features/broker/activities";
 import type { githubRepository } from "@acharapakha/factory-features/projects/api";
-import { contentMatters, type ShipResolver } from "@acharapakha/factory-features/ship/activities";
+import type { ShipResolver } from "@acharapakha/factory-features/ship/activities";
 import { type Reads, StorageRefusal } from "@acharapakha/factory-platform-db";
+import { approverStillCounts, criticalFacts } from "./critical.ts";
 
 export interface ShippingOptions {
   readonly projectId: ProjectId;
@@ -28,6 +29,8 @@ export interface ShippingOptions {
   readonly service: ActorRef;
   /** Paths of the repository whose change always waits for the owner, as the project file names them. */
   readonly criticalPaths: readonly string[];
+  /** Whether a program with its own login may approve what no rule calls critical. */
+  readonly passthrough: boolean;
 }
 
 /**
@@ -54,6 +57,7 @@ export function shipping({
   workTypes,
   service,
   criticalPaths,
+  passthrough,
 }: ShippingOptions): BrokerResolver & Pick<ShipResolver, "source" | "facts"> {
   const { repoId, baseRef, connectorInstanceId, place } = repository;
   const repo = { ...place.repo, defaultBranch: baseRef };
@@ -93,11 +97,6 @@ export function shipping({
     if (!texts.ok) throw new host_unreadable("The commits of the finished change can't be read now");
     const { title, body } = recorded ?? pullRequestText(texts.value.commits);
     return { title, body, published: publishedChange(texts.value, ticket, { title, body, branch: branchOf(itemId) }) };
-  }
-  async function filesOf({ headRevision, baseRevision, mirrorPath }: Change) {
-    const files = await changedFiles({ mirrorPath, baseSha: baseRevision, headSha: headRevision }, contentMatters);
-    if (!files.ok) throw new host_unreadable("The files of the finished change can't be read now");
-    return files.value;
   }
   async function settingsNow(read: Reads) {
     const settings = await read.settingsSnapshot(machineId);
@@ -156,13 +155,17 @@ export function shipping({
       const change = await changeOf(itemId, traversalId, read);
       const { snapshot, snapshotId } = await settingsNow(read);
       const { values, policyVersion } = snapshot;
+      // A push lets a protected file through because the gate names it here. So both must go by the same paths.
+      const layer = await read.settingsLayer({ layer: "project", subjectId: projectId });
+      const added = layer?.values["policy.protected_paths"] ?? [];
+      const protectedPaths = [...new Set([...values["policy.protected_paths"], ...added])];
       const mergePolicy = workTypes.find(({ definition }) => definition.typeId === change?.item.workType)?.mergePolicy;
       const current = change?.headRevision === source.headRevision ? change : null;
       return {
         ...(current && { mirrorPath: current.mirrorPath }),
         changeSet: current && { headRevision: current.headRevision, labels: current.summary.labels },
         // No setting names paths that can't be taken back. The gate has its own list of them.
-        policy: { version: String(policyVersion), protectedPaths: values["policy.protected_paths"], oneWayPaths: [] },
+        policy: { version: String(policyVersion), protectedPaths, oneWayPaths: [] },
         settings: mergePolicy ? { snapshotId, policy: values["project.ship_gate.policy"], mergePolicy } : null,
         // This version has no validator, no declared scope and no steers. The gate names what is missing to the owner.
         validation: { status: "missing" },
@@ -171,11 +174,7 @@ export function shipping({
         amendments: [],
         justifications: [],
         actor: service,
-        critical: current && {
-          files: await filesOf(current),
-          paths: criticalPaths,
-          ownSources: current.ownSources,
-        },
+        critical: current && (await criticalFacts(current, criticalPaths)),
         evidence: current ? [evidenceOf(current.summary)] : [],
       };
     },
@@ -201,7 +200,8 @@ export function shipping({
         mirror: { path: mirrorPath, headSha: headRevision },
       };
     },
-    async access({ scope: { itemId } }, _decision, read) {
+    async access({ scope: { itemId }, approval }, _decision, read) {
+      const given = approval ? await read.approval(approval.approvalId) : null;
       const item = itemId ? await read.item(itemId) : null;
       const { snapshot } = await settingsNow(read);
       return {
@@ -210,8 +210,8 @@ export function shipping({
         policyRevision: String(snapshot.policyVersion),
         // Whoever stops or cancels the item takes the work back.
         revocationClear: item?.status === "running",
-        // Only the owner's own login can decide, and storage checks that with the decision.
-        approverEligible: true,
+        // Who may decide was checked with the decision. Only the mode can have ended since.
+        approverEligible: approverStillCounts(given?.approver, passthrough),
       };
     },
   };

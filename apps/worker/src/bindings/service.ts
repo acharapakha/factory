@@ -56,8 +56,8 @@ async function readSetup(context: ProjectContext, { projectId, hostId, buildId }
 
 /** Serves one project until a shutdown signal, or until something it can't work without is gone. */
 export async function serve(config: WorkerConfig, report: (line: string) => void, { codeHost }: Outside = github) {
-  const { projectId, dataRoot, instanceId, hostId, image, buildId, temporalAddress, namespaceMode, criticalPaths } =
-    config;
+  const { projectId, dataRoot, instanceId, hostId, image, buildId, temporalAddress, namespaceMode } = config;
+  const { criticalPaths, passthrough } = config;
   const actor = serviceIdentities(instanceId).worker;
   const gone = Promise.withResolvers<never>();
   gone.promise.catch(() => {});
@@ -85,6 +85,7 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
       repository,
       service: actor,
       criticalPaths,
+      passthrough,
       build: buildId,
       packs,
       defaults: machineDefaults({ image, dataRoot }, packs),
