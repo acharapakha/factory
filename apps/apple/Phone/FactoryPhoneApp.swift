@@ -75,8 +75,7 @@ struct PhoneRootView: View {
 
       Tab("Board", systemImage: "rectangle.split.3x1", value: PhoneTab.board) {
         NavigationStack(path: $boardPath) {
-          Text("Board coming next")
-            .navigationTitle("Board")
+          BoardScreen(queue: queue, board: board, appearance: appearance)
             .navigationDestination(for: PhoneRoute.self) { destination($0) }
         }
       }
@@ -98,7 +97,7 @@ struct PhoneRootView: View {
     case .approval(let summary):
       Text(verbatim: summary.title)
     case .ticket(let ticket):
-      Text(verbatim: ticket.title)
+      TicketDetailView(ticket: ticket)
     }
   }
 }
