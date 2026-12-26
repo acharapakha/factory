@@ -338,6 +338,51 @@ describe("the stored answer of the owner", () => {
       });
     });
 
+  // Why: a new runtime leaves the first request open beside the second. Each read takes a while, so what a signal told of
+  // one during the read of the other is known, too.
+  for (const told of ["the first", "the second"] as const)
+    test(`a withdrawal of ${told} of two requests counts whichever of them is being read`, async () => {
+      const { host, fakes } = codeHost(["green"]);
+      const [withdrawn, other] = told === "the first" ? ["appr-1", "appr-1-next"] : ["appr-1-next", "appr-1"];
+      const reading = Promise.withResolvers<void>();
+      const signalled = Promise.withResolvers<void>();
+      let polled = false;
+      let failed = false;
+      const blind: Fakes = {
+        ...fakes,
+        ...ANOTHER_RUNTIME,
+        "approval.readAnswer.v1": async ({ approvalId }) => {
+          if (!polled) return { variant: "none" };
+          if (approvalId === other) {
+            reading.resolve();
+            await signalled.promise;
+          } else if (!failed) {
+            failed = true;
+            throw ApplicationFailure.nonRetryable("no", "access_denied");
+          }
+          return { variant: "none" };
+        },
+      };
+      await lab.item(given, blind, async (item) => {
+        await item.until("asked", approvalPending);
+        await item.signal("pipeline.runtimeRevoked.v1", revocation);
+        await item.until("asked again", (s) => approvalPending(s) && s.approval?.approvalId === "appr-1-next");
+        polled = true;
+        const slept = item.sleep("2 days");
+        await reading.promise;
+        await item.resolveApproval("voided", { approvalId: withdrawn, voidCause: "revoked" });
+        await item.until("the signal was taken in", ({ usedApprovals }) =>
+          usedApprovals.some((used) => used.approvalId === withdrawn && used.answer?.state === "voided"),
+        );
+        signalled.resolve();
+        await approve(item, told === "the first" ? "appr-1-next" : "appr-1-next-next");
+        await slept;
+        assert.equal((await item.result()).item.tag, "closed");
+        assert.equal(host.sent.length, 3);
+        assert.ok(failed);
+      });
+    });
+
   // Why: storage plans nothing for a stopped item, so a plan asked for then would end the ticket.
   test("a stop while storage is asked holds the next plan back", async () => {
     const { host, fakes } = restless(1, "broker");
