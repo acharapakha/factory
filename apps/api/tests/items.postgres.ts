@@ -5,6 +5,7 @@ import { once } from "node:events";
 import { createInterface } from "node:readline";
 import { type TestContext, test } from "node:test";
 import {
+  type ItemId,
   type TransitionRecordRequest,
   validateCommandId,
   validateItemId,
@@ -316,37 +317,54 @@ test("status and reason follow the stored item, and stop, resume and cancel are 
 });
 
 /** Items whose runs ask for a slot as a run does: it selects its item's runtime first. No slot is there at first. */
+/** What an item was admitted with, which its stages need for their runtime. */
+function manifestOf(
+  { context, projectId }: Pick<Awaited<ReturnType<typeof setup>>, "context" | "projectId">,
+  release: ReturnType<typeof aRelease>,
+  itemId: ItemId,
+  name: string,
+) {
+  const component = release.manifest.sandboxImage;
+  return recordItemManifest(
+    context,
+    { projectId, itemId, admissionId: `admission-${name}`, workType: "ticket", riskRef: "risk" },
+    {
+      projectId,
+      itemId,
+      manifestId: `manifest-${name}`,
+      admittedReleaseRef: release.releaseId,
+      workflowBuild: { ...component, kind: "workflow_build" },
+      pack: { ...component, kind: "work_type_pack" },
+      effectiveWorkDefinitionRef: "work",
+      contractMajors: {},
+      cohort: { variant: "stable" },
+      followPolicyRef: "pinned",
+      admittedAt: now,
+    },
+  );
+}
+
 async function slotProject(t: TestContext) {
   const project = await setup(t);
   const { context, projectId, asOwner, start } = project;
   const release = aRelease({ profiles: ["profile"] });
   await recordRuntimeRelease(context, { workflowId: "setup", effectSeq: 0 }, release);
+  /** Asks for a slot as an attempt of a run, which may have no item. */
+  const slotOf = async (name: string, generation: number) => {
+    const { runId, attemptId } = aFence({ runId: `run-${name}`, attemptId: `${name}-${generation}` });
+    const attempt = { projectId, runId, variant: "new_attempt", attemptId, requestId: attemptId } as const;
+    const fence = await fenceAttempt(context, attempt, testRunRules);
+    const { assignmentId } = aLogicalTurn();
+    const request = { projectId, requestId: attemptId, runId, assignmentId, fence, profileId: "profile" };
+    const admit = () => admitCapacitySlot(context, request, { reservationId: attemptId, grantedAt: now });
+    return { runId, attemptId, assignmentId, admit };
+  };
   const open = async (name: string, ticket: string) => {
     const itemId = (await start(name, ticket)).resultingRef?.id;
     assert.ok(validateItemId(itemId));
-    const component = release.manifest.sandboxImage;
-    await recordItemManifest(
-      context,
-      { projectId, itemId, admissionId: `admission-${name}`, workType: "ticket", riskRef: "risk" },
-      {
-        projectId,
-        itemId,
-        manifestId: `manifest-${name}`,
-        admittedReleaseRef: release.releaseId,
-        workflowBuild: { ...component, kind: "workflow_build" },
-        pack: { ...component, kind: "work_type_pack" },
-        effectiveWorkDefinitionRef: "work",
-        contractMajors: {},
-        cohort: { variant: "stable" },
-        followPolicyRef: "pinned",
-        admittedAt: now,
-      },
-    );
+    await manifestOf(project, release, itemId, name);
     const ask = async (generation: number) => {
-      const { runId, attemptId } = aFence({ runId: `run-${name}`, attemptId: `${name}-${generation}` });
-      const attempt = { projectId, runId, variant: "new_attempt", attemptId, requestId: attemptId } as const;
-      const fence = await fenceAttempt(context, attempt, testRunRules);
-      const { assignmentId } = aLogicalTurn();
+      const { runId, attemptId, assignmentId, admit } = await slotOf(name, generation);
       await recordStageRuntime(
         context,
         {
@@ -360,8 +378,6 @@ async function slotProject(t: TestContext) {
         },
         { stageRuntimeRef: `stage-${name}`, settingsSnapshotRef: "settings", pinnedAt: now },
       );
-      const request = { projectId, requestId: attemptId, runId, assignmentId, fence, profileId: "profile" };
-      const admit = () => admitCapacitySlot(context, request, { reservationId: attemptId, grantedAt: now });
       assert.equal((await admit()).variant, "unavailable");
       return admit;
     };
@@ -375,7 +391,7 @@ async function slotProject(t: TestContext) {
     const nothing = { projectId, itemId, pullRequest: { variant: "none" } };
     return { itemId, ask, become, nothing, waits: { ...nothing, waitsFor: { kind: "run_slot" } } };
   };
-  return { ...project, open };
+  return { ...project, open, slotOf };
 }
 
 // Why: a run that waits for its first slot isn't linked to its item yet. The owner would see an item that does nothing.
@@ -409,11 +425,11 @@ test("the progress of an item says that its next run waits for a slot, until it 
 // every other ticket would wait for it for ever. While the item is still there, the run may be, too.
 for (const over of ["ends", "goes on to another stage"] as const)
   test(`a broken run loses its slot once its item ${over}, and not before`, async (t) => {
-    const { open, context, projectId, asOwner } = await slotProject(t);
+    const { open, slotOf, context, projectId, asOwner } = await slotProject(t);
     const one = await open("one", "EX-1");
-    const two = await open("two", "EX-2");
     const admit = await one.ask(1);
-    const next = await two.ask(1);
+    // A project has one open item at a time, so the next run has none here.
+    const { admit: next } = await slotOf("next", 1);
     await recordCapacityPool(context, {
       poolId: "pool",
       hostId: "host",
@@ -813,11 +829,43 @@ test("the owner sees agent time and tokens of an item, and how many turns have n
     assert.ok(ended >= 3900 && ended < 3960, String(ended));
   };
   await ends();
-  // The same for a run that broke before it could store its end, once another run was given its slot.
+  // The same for a run that broke before it could store its end: once its item has ended or gone on, also if nobody asks
+  // for its slot, and once another run was given that. Until then it may still work.
   await asOwner(`update public.run_fences set run_state='{"tag":"idle"}' where project_id=$1 and run_id=$2`, [
     projectId,
     silent.runId,
   ]);
+  const release = aRelease({ profiles: ["profile"] });
+  await recordRuntimeRelease(context, { workflowId: "setup", effectSeq: 0 }, release);
+  await manifestOf(project, release, one.itemId, "used");
+  const { assignmentId: task, runId: silentId } = silent;
+  await recordStageRuntime(
+    context,
+    {
+      projectId,
+      itemId: one.itemId,
+      traversalId: "traversal-silent",
+      itemManifestRef: "manifest-used",
+      workflowId: `run/${silentId}`,
+      effectSeq: 2,
+      trigger: { variant: "provision_session", assignmentId: task, sessionId: "session-silent" },
+    },
+    { stageRuntimeRef: "stage-silent", settingsSnapshotRef: "settings", pinnedAt: now },
+  );
+  const item = (status: string, traversalId: string) =>
+    asOwner("update public.items_projection set status=$3,route=$4 where project_id=$1 and item_id=$2", [
+      projectId,
+      one.itemId,
+      status,
+      JSON.stringify([{ stageId: "build", traversalId }]),
+    ]);
+  const { quantitiesByUnit } = await owner.getSpend(one.itemId, "own");
+  assert.ok((quantitiesByUnit.find(({ unit }) => unit === "agent_seconds")?.quantity ?? 0) >= 4200);
+  await item("failed", "traversal-silent");
+  await ends();
+  await item("running", "traversal-next");
+  await ends();
+  await item("running", "traversal-silent");
   await asOwner(
     "update public.capacity_reservations set released_at=now(),release_reason='run_ended' where project_id=$1 and request_id='held'",
     [projectId],
