@@ -1,95 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { validateProjectId, type WorkTypePackEntry } from "@acharapakha/factory-contracts";
-import type { QueueTicket, WorkSourceIssue } from "@acharapakha/factory-ports/work-source";
+import type { IssueFacts, QueueTicket } from "@acharapakha/factory-ports/work-source";
 import { type ReadyTicketQuery, readQueue, selectReadyTicket } from "../src/api/index.ts";
+import { entry, project } from "./project.ts";
 
-const projectId = "demo";
-assert(validateProjectId(projectId));
-const project = {
-  projectId,
-  connectorInstanceId: "tracker",
-  allowedTeamIds: ["team"],
-  workType: "change",
-  provider: "claude" as const,
-  profileId: "default",
-  riskRef: "risk",
-  confidenceThreshold: 1,
-  observeWindowMs: 1000,
-  values: { "item.history_soft_limit": 10000 },
-};
-
-const entry: WorkTypePackEntry = {
-  schemaVersion: 1,
-  description: "Implement",
-  verificationLevel: "minimal",
-  humanInteraction: "autonomous",
-  mergePolicy: "forbidden",
-  defaultBudget: { softTokenBudget: 100, warnPercent: [80], maxDurationMs: 5000 },
-  workTypeSkills: [],
-  workTypeTools: [],
-  definition: {
-    schemaVersion: 1,
-    typeId: "change",
-    version: "1",
-    initialStage: "implement",
-    stages: [{ stageId: "implement" }],
-    edges: [
-      { edgeId: "done", from: "implement", onOutcome: "passed", to: { variant: "terminate", outcomeId: "done" } },
-    ],
-    terminationOutcomes: [{ outcomeId: "done", successful: true }],
-    requiredOutputs: [],
-    completionPredicates: [],
-    humanCheckpoints: [],
-    permittedEffectClasses: [],
-    linkedAdmissionRules: [],
-    limits: { maxTransitions: 3 },
-    lineageRules: { maximumDepth: 1 },
-  },
-  stageBindings: [
-    {
-      stageId: "implement",
-      primaryRole: "lead",
-      allowedDetourRoles: [],
-      parallelism: "single",
-      gates: [],
-      hostedCiPolicy: "none",
-      skills: [],
-      tools: [],
-      permittedEffectClasses: [],
-    },
-  ],
-};
-
-function makeIssue(
-  id: string,
-  identifier: string,
-  more: Partial<WorkSourceIssue> & { readonly category?: WorkSourceIssue["state"]["category"] } = {},
-): WorkSourceIssue {
-  const { category = "unstarted", teamId = "team", sourceRevision = "rev-1", ...rest } = more;
+function makeIssue(id: string, identifier: string, more: Partial<IssueFacts> = {}): IssueFacts {
   return {
     id,
     identifier,
-    teamId,
-    title: `Title of ${identifier}`,
-    description: `Body of ${identifier}`,
-    state: { id: category, teamId, name: category, category },
-    labelIds: [],
-    priority: 0,
+    teamId: "team",
+    category: "unstarted",
     archived: false,
-    createdAtMs: 1,
-    updatedAtMs: 1,
-    sourceRevision,
-    authorship: {
-      connectorInstanceId: "tracker",
-      sourceObjectId: id,
-      sourceRevision,
-      objectKind: "issue",
-      verdict: "unattributed",
-    },
-    comments: [],
+    sourceRevision: "rev-1",
     relations: [],
-    ...rest,
+    ...more,
   };
 }
 
@@ -123,15 +47,16 @@ const queue =
 test("choice reads the tracker anew, even when a display has an earlier answer", async () => {
   let listQueue = queue([queued(2)]);
   const reader: Reader = {
+    instanceId: "tracker",
     listQueue: () => listQueue(),
-    getIssues: async (ids) => {
+    getIssueFacts: async (ids) => {
       assert.deepEqual(ids, ["issue-1"]);
       return { ok: true, value: [makeIssue("issue-1", "EX-1")] };
     },
   };
   const display = await readQueue(reader);
   assert(display.ok);
-  assert.equal(display.value.tickets[0]?.key, "EX-2");
+  assert.equal(display.value.list.tickets[0]?.key, "EX-2");
   const choose = () => selectReadyTicket({ reader, project, workType: entry });
   listQueue = async () => ({ ok: false, error: { kind: "timeout", timeoutMs: 1, operation: "listQueue" } });
   assert.deepEqual(await choose(), { ok: false, error: "timeout" });
@@ -149,8 +74,9 @@ test("choice reads the selected ticket and every blocker together before buildin
     project,
     workType: entry,
     reader: {
+      instanceId: "tracker",
       listQueue: queue([queued(2), queued(1, [dep(3), dep(4)])]),
-      async getIssues(ids) {
+      async getIssueFacts(ids) {
         calls.push(ids);
         return { ok: true, value: [lastBlocker, candidate, firstBlocker] };
       },
@@ -162,8 +88,8 @@ test("choice reads the selected ticket and every blocker together before buildin
   assert.deepEqual(calls, [["issue-1", "issue-3", "issue-4"]]);
 });
 
-const changed = (more: Partial<WorkSourceIssue>) => [{ ...candidate, ...more }, firstBlocker, lastBlocker];
-const cases: Readonly<Record<string, Awaited<ReturnType<Reader["getIssues"]>>>> = {
+const changed = (more: Partial<IssueFacts>) => [{ ...candidate, ...more }, firstBlocker, lastBlocker];
+const cases: Readonly<Record<string, Awaited<ReturnType<Reader["getIssueFacts"]>>>> = {
   "a removed edge": { ok: true, value: changed({ relations: [edge(4)] }) },
   "a new edge": { ok: true, value: changed({ relations: [...candidate.relations, edge(5)] }) },
   "an unknown edge": { ok: true, value: changed({ relations: [...candidate.relations, edge(5, "unknown")] }) },
@@ -173,7 +99,7 @@ const cases: Readonly<Record<string, Awaited<ReturnType<Reader["getIssues"]>>>> 
   },
   "a missing blocker": { ok: true, value: [candidate, lastBlocker] },
   "a renamed blocker": { ok: true, value: [candidate, { ...firstBlocker, identifier: "EX-9" }, lastBlocker] },
-  "a reopened blocker": { ok: true, value: [candidate, { ...firstBlocker, state: second.state }, lastBlocker] },
+  "a reopened blocker": { ok: true, value: [candidate, { ...firstBlocker, category: second.category }, lastBlocker] },
   "a blocker outside the team": { ok: true, value: [candidate, { ...firstBlocker, teamId: "other" }, lastBlocker] },
   "a blocker the tracker cannot find": { ok: false, error: { kind: "not_found", id: "issue-3", resource: "issue" } },
 };
@@ -183,8 +109,9 @@ for (const [reason, reply] of Object.entries(cases)) {
       project,
       workType: entry,
       reader: {
+        instanceId: "tracker",
         listQueue: queue([queued(2), queued(1, [dep(3), dep(4)])]),
-        getIssues: async ([id]) => (id === "issue-1" ? reply : { ok: true, value: [second] }),
+        getIssueFacts: async ([id]) => (id === "issue-1" ? reply : { ok: true, value: [second] }),
       },
     });
     assert(choice.ok && choice.value.variant === "ready", JSON.stringify(choice));
@@ -197,8 +124,9 @@ test("choice stops on tracker failure and skips conflicting local aliases before
   const outage = { kind: "rate_limited", retryAfterMs: 50 } as const;
   const calls: string[] = [];
   const reader: Reader = {
+    instanceId: "tracker",
     listQueue,
-    async getIssues(ids) {
+    async getIssueFacts(ids) {
       calls.push(...ids);
       return ids.includes("issue-1") ? { ok: false, error: outage } : { ok: true, value: [second] };
     },
@@ -206,12 +134,72 @@ test("choice stops on tracker failure and skips conflicting local aliases before
   assert.deepEqual(await selectReadyTicket({ reader, project, workType: entry }), { ok: false, error: "rate_limited" });
   assert.deepEqual(calls.splice(0), ["issue-1", "issue-3", "issue-4"]);
 
-  const local = new Map([
-    ["EX-3", "completed"],
-    ["issue-3", "working"],
-  ] as const);
-  const choice = await selectReadyTicket({ reader, project, workType: entry, local });
-  assert(choice.ok && choice.value.variant === "ready");
-  assert.equal(choice.value.key, "EX-2");
-  assert.deepEqual(calls, ["issue-2"]);
+  for (const n of [1, 3]) {
+    for (const [byId, byKey] of [
+      ["working", "completed"],
+      ["completed", "working"],
+    ] as const) {
+      const local = new Map([
+        [`issue-${n}`, byId],
+        [`EX-${n}`, byKey],
+      ]);
+      const choice = await selectReadyTicket({ reader, project, workType: entry, local });
+      assert(choice.ok && choice.value.variant === "ready");
+      assert.equal(choice.value.key, "EX-2");
+      assert.deepEqual(calls.splice(0), ["issue-2"]);
+    }
+  }
+});
+
+test("bad queue identities end the choice before a lower ticket can win", async () => {
+  const { sourceId: _id, ...missing } = queued(1);
+  for (const first of [
+    missing,
+    { ...missing, priority: 0 },
+    { ...queued(1), sourceId: " " },
+    queued(1, [{ key: "EX-3", state: "closed" }]),
+    queued(1, [{ ...dep(3), sourceId: "" }]),
+    queued(1, [dep(3), dep(3)]),
+    queued(1, [{ ...dep(3), sourceId: "issue-2" }]),
+    queued(1, [dep(2)]),
+    queued(1, [{ ...dep(2), sourceId: "other", state: "open" }]),
+    { ...queued(1), sourceId: "issue-2" },
+  ]) {
+    const reader: Reader = {
+      instanceId: "tracker",
+      listQueue: queue([first, queued(2)]),
+      getIssueFacts: async () => assert.fail("checked a ticket in an invalid queue"),
+    };
+    assert.deepEqual(await selectReadyTicket({ reader, project, workType: entry }), {
+      ok: false,
+      error: "malformed_payload",
+    });
+  }
+});
+
+test("a connector from another instance ends the choice", async () => {
+  const reader: Reader = {
+    instanceId: "tracker",
+    listQueue: queue([queued(1), queued(2)]),
+    getIssueFacts: async () => ({ ok: true, value: [second] }),
+  };
+  const outside = { ...project, connectorInstanceId: "other" };
+  assert.deepEqual(await selectReadyTicket({ reader, project: outside, workType: entry }), {
+    ok: false,
+    error: "invalid_source",
+  });
+});
+
+test("bad or repeated source IDs in a successful tracker answer end the choice", async () => {
+  for (const id of ["", "issue-1"]) {
+    const reader: Reader = {
+      instanceId: "tracker",
+      listQueue: queue([queued(1, [dep(3), dep(4)]), queued(2)]),
+      getIssueFacts: async () => ({ ok: true, value: [candidate, { ...firstBlocker, id }, lastBlocker] }),
+    };
+    assert.deepEqual(await selectReadyTicket({ reader, project, workType: entry }), {
+      ok: false,
+      error: "malformed_payload",
+    });
+  }
 });

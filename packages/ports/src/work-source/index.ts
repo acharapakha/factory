@@ -353,7 +353,18 @@ export interface IssuePage {
  */
 export type QueueDependencyState = "open" | "closed" | "cancelled" | "unknown";
 
-/** A ticket that must be closed first. It can be in a team that is not allowed, so only its key and state are given. */
+/** Readiness needs current identity, state and edges, without ticket text. */
+export interface IssueFacts
+  extends Pick<WorkSourceIssue, "id" | "identifier" | "teamId" | "archived" | "sourceRevision" | "relations"> {
+  readonly category: WorkflowStateCategory;
+}
+
+export interface QueueReader extends Pick<WorkSource, "listQueue"> {
+  readonly instanceId: string;
+  getIssueFacts(ids: readonly string[]): Promise<WorkSourceResult<readonly IssueFacts[]>>;
+}
+
+/** A ticket that must be closed first. It can be in another team. */
 export interface QueueDependency {
   readonly sourceId?: string;
   readonly key: string;
@@ -638,8 +649,6 @@ export interface WorkSource {
   ): WorkSourceResult<RenderedWorkSourcePayload>;
   liveFacts(target: WorkSourceFactTarget): Promise<WorkSourceResult<WorkSourceLiveFacts>>;
   getIssue(ref: WorkSourceIssueRef): Promise<WorkSourceResult<WorkSourceIssue>>;
-  /** Reads issue facts by ID in one tracker answer. Missing or out-of-scope issues refuse the batch. */
-  getIssues?(ids: readonly string[]): Promise<WorkSourceResult<readonly WorkSourceIssue[]>>;
   listIssues(query: ListIssuesQuery): Promise<WorkSourceResult<IssuePage>>;
   /** The open tickets of the allowed teams, in no promised order, without their texts and comments. */
   listQueue(): Promise<WorkSourceResult<WorkSourceQueue>>;

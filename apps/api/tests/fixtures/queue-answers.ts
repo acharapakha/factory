@@ -77,10 +77,10 @@ export function queueAnswers(now = Date.now) {
       backlog: { count: 12, complete },
     });
     const tickets = few();
-    const working = new Set(["usual", "one-open", "tracker-failed"].includes(scenario) ? ["EX-1"] : []);
+    const working = new Map(["usual", "one-open", "tracker-failed"].includes(scenario) ? [["id-1", "EX-1"]] : []);
     const answer = {
       at: lastRefreshAt === undefined ? ago(3) : new Date(lastRefreshAt).toISOString(),
-      list: withQueueWork(list(tickets), working),
+      list: withQueueWork(list(tickets), working, new Map()),
     };
     switch (scenario) {
       case "no-tracker":

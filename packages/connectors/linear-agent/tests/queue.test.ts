@@ -154,15 +154,69 @@ test("the queue and one batch read bind candidates and blockers to the same sour
   assert.equal(ticket?.sourceId, waiting.id);
   assert.equal(ticket?.dependsOn[0]?.sourceId, blocker.id);
 
+  for (const { id } of [waiting, blocker]) for (let i = 0; i < 51; i++) fake.addComment(id, "Long discussion");
   const before = fake.commands.length;
-  const batch = await source.getIssues([waiting.id, blocker.id]);
+  const batch = await source.getIssueFacts([waiting.id, blocker.id]);
   assert(batch.ok);
   assert.deepEqual(
-    batch.value.map(({ id, state }) => [id, state.category]),
+    batch.value.map(({ id, category }) => [id, category]),
     [
       [waiting.id, "unstarted"],
       [blocker.id, "completed"],
     ],
   );
   assert.equal(fake.commands.length - before, 1);
+  assert.doesNotMatch(fake.commands[before]?.input ?? "", /"comments"|"title"|"description"/);
+  assert.equal(batch.value[0]?.relations[0]?.issueId, blocker.id);
+});
+
+test("the queue refuses malformed source IDs on tickets and their dependencies", async () => {
+  const {
+    fake,
+    source,
+    issues: [waiting],
+  } = open();
+  assert(waiting);
+  const blocker = fake.addIssue({ teamId: TEAM, title: "First", stateId: state("completed") });
+  for (const [id, type] of [
+    [waiting.id, "blocks"],
+    [blocker.id, "blocks"],
+    [blocker.id, "related"],
+  ] as const) {
+    fake.relations.splice(0, 1, { source: blocker.id, target: waiting.id, type });
+    fake.tamper = ({ answer }) => ({ answer: rewrite(answer, id, " ") });
+    const result = await source.listQueue();
+    assert(!result.ok);
+    assert.equal(result.error.kind, "malformed_payload");
+  }
+});
+
+test("an empty or ambiguous request never reaches the tracker", async () => {
+  const { fake, source } = open();
+  for (const ids of [[], ["one", ""], ["one", "one"]]) {
+    const read = await source.getIssueFacts(ids);
+    assert(!read.ok);
+    assert.equal(read.error.kind, "invalid_input");
+  }
+  assert.equal(fake.commands.length, 0);
+});
+
+test("a repeated answer is malformed and an out-of-team batch ends without reading comments", async () => {
+  const {
+    fake,
+    source,
+    issues: [first, second],
+  } = open(2);
+  assert(first && second);
+  fake.tamper = ({ answer }) => ({ answer: rewrite(answer, second.id, first.id) });
+  const result = await source.getIssueFacts([first.id, second.id]);
+  assert(!result.ok);
+  assert.equal(result.error.kind, "malformed_payload");
+  fake.tamper = () => ({});
+  for (let i = 0; i < 51; i++) fake.addComment(first.id, "Discussion");
+  second.teamId = "outside";
+  const outside = await source.getIssueFacts([first.id, second.id]);
+  assert(!outside.ok);
+  assert.equal(outside.error.kind, "not_found");
+  assert.equal(fake.commands.length, 2);
 });

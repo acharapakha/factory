@@ -31,7 +31,7 @@ test("tickets are ordered by priority, those without one last, then by age and k
   );
   assert(queue.ok);
   assert.deepEqual(
-    queue.value.tickets.map(({ key, priority }) => [key, priority]),
+    queue.value.list.tickets.map(({ key, priority }) => [key, priority]),
     [
       ["EX-4", "urgent"],
       ["EX-5", "urgent"],
@@ -57,7 +57,7 @@ test("a ticket is ready only when everything it waits for is known to be closed"
   );
   assert(queue.ok);
   assert.deepEqual(
-    queue.value.tickets.map(({ ready }) => ready),
+    queue.value.list.tickets.map(({ ready }) => ready),
     [true, true, false, false, false],
   );
 });
@@ -66,7 +66,7 @@ test("a ticket is ready only when everything it waits for is known to be closed"
 test("a long title is cut, and an answer in another shape is refused as a whole", async () => {
   const long = await read(ticket("EX-1", { title: "x".repeat(5000) }));
   assert(long.ok);
-  assert.equal(long.value.tickets[0]?.title, `${"x".repeat(499)}…`);
+  assert.equal(long.value.list.tickets[0]?.title, `${"x".repeat(499)}…`);
   for (const wrong of [
     { url: "http://tracker.example/EX-2" },
     { key: "EX 2\n" },

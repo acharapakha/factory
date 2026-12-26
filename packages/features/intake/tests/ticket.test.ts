@@ -3,21 +3,9 @@ import test from "node:test";
 import { validateProjectId, type WorkTypePackEntry } from "@acharapakha/factory-contracts";
 import type { WorkSourceIssue, WorkSourceIssueRef } from "@acharapakha/factory-ports/work-source";
 import { buildWorkItemStart, readTicket } from "../src/api/index.ts";
+import { entry, project } from "./project.ts";
 
-const projectId = "demo";
-assert(validateProjectId(projectId));
-const project = {
-  projectId,
-  connectorInstanceId: "tracker",
-  allowedTeamIds: ["team"],
-  workType: "change",
-  provider: "claude" as const,
-  profileId: "default",
-  riskRef: "risk",
-  confidenceThreshold: 1,
-  observeWindowMs: 1000,
-  values: { "item.history_soft_limit": 10000 },
-};
+const { projectId } = project;
 const authorship = {
   connectorInstanceId: "tracker",
   sourceObjectId: "issue",
@@ -127,48 +115,6 @@ test("refuse incomplete reads", async () => {
   );
   assert.deepEqual(answer, { ok: false, error: "malformed_payload" });
 });
-
-const entry: WorkTypePackEntry = {
-  schemaVersion: 1,
-  description: "Implement",
-  verificationLevel: "minimal",
-  humanInteraction: "autonomous",
-  mergePolicy: "forbidden",
-  defaultBudget: { softTokenBudget: 100, warnPercent: [80], maxDurationMs: 5000 },
-  workTypeSkills: [],
-  workTypeTools: [],
-  definition: {
-    schemaVersion: 1,
-    typeId: "change",
-    version: "1",
-    initialStage: "implement",
-    stages: [{ stageId: "implement" }],
-    edges: [
-      { edgeId: "done", from: "implement", onOutcome: "passed", to: { variant: "terminate", outcomeId: "done" } },
-    ],
-    terminationOutcomes: [{ outcomeId: "done", successful: true }],
-    requiredOutputs: [],
-    completionPredicates: [],
-    humanCheckpoints: [],
-    permittedEffectClasses: [],
-    linkedAdmissionRules: [],
-    limits: { maxTransitions: 3 },
-    lineageRules: { maximumDepth: 1 },
-  },
-  stageBindings: [
-    {
-      stageId: "implement",
-      primaryRole: "lead",
-      allowedDetourRoles: [],
-      parallelism: "single",
-      gates: [],
-      hostedCiPolicy: "none",
-      skills: [],
-      tools: [],
-      permittedEffectClasses: [],
-    },
-  ],
-};
 
 // A retry after a text change still starts the same workflow without waiting for type confirmation.
 test("build a stable start", async () => {
