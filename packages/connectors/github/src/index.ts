@@ -280,10 +280,7 @@ function appCredentials(
     }
 
     // Publish the in-flight request before calling the credential provider.
-    const pending = Promise.resolve().then(() => {
-      readCheckpoint();
-      return outsideRead(() => mint(scope));
-    });
+    const pending = outsideRead(() => Promise.resolve().then(() => mint(scope)));
     const entry: Minting = { state: "minting", key: scope.key, pending };
     tokens.add(entry);
     try {

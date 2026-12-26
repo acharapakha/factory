@@ -330,24 +330,17 @@ export async function stepLog(
   const bearer = access.token.reveal();
   if (
     typeof location !== "string" ||
-    /[\\\s\p{Cc}]/u.test(location) ||
+    /[^\x21-\x7e]|\\/.test(location) ||
     location.includes(bearer) ||
     !/^https:\/\/[^/]/i.test(location)
   )
     return;
   const url = URL.parse(location);
-  if (
-    url?.protocol !== "https:" ||
-    url.port ||
-    url.username ||
-    url.password ||
-    url.hash ||
-    url.href.includes(bearer) ||
-    decodeURIComponent(url.href).includes(bearer)
-  )
-    return;
+  if (url?.protocol !== "https:" || url.port || url.username || url.password || url.hash) return;
   readCheckpoint();
   for (const address of new Set([location, url.href])) {
+    const decoded = decodeURIComponent(address);
+    if (/[^\x21-\x7e]/.test(decoded) || /%[0-9a-f]{2}/i.test(decoded) || decoded.includes(bearer)) return;
     const exact = scanExact(Buffer.from(address), [bearer]);
     if (!exact.ok || exact.value.length) return;
   }

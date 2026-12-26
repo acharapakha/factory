@@ -234,6 +234,22 @@ test("incomplete or conflicting identities never reach a log", async () => {
   assert.deepEqual(await fixture().read([aggregate]), { kind: "unavailable", reason: "no_failed_step" });
 });
 
+test("binds carried-over jobs to the attempts that ran them", async () => {
+  const f = fixture();
+  f.head.run.run_attempt = 3;
+  f.json(f.head.path.replace("/2/", "/3/"), { total_count: 1, jobs: [{ ...f.summary, run_attempt: 3 }] });
+  f.json(f.head.path, { total_count: 0, jobs: [] });
+  for (const { path, job } of [f.head, f.base])
+    f.json(path.replace("/2/", "/1/"), { total_count: 1, jobs: [{ ...job, run_attempt: 1 }] });
+  f.json(f.base.path, { total_count: 1, jobs: [{ ...f.base.job, name: "other" }] });
+  const result = await f.read();
+  assert.equal(result.kind, "available");
+  assert.deepEqual([result.failed.attempt, result.passed.attempt], [1, 1]);
+
+  f.json(f.head.path, { total_count: 1, jobs: [{ ...f.head.job, run_attempt: 1 }] });
+  assert.deepEqual(await f.read(), { kind: "unavailable", reason: "identity_unknown" });
+});
+
 test("only one redirect to a log host that GitHub publishes is allowed", async () => {
   for (const location of [
     "https://productionresultssa20.blob.core.windows.net/",
@@ -265,6 +281,16 @@ test("only one redirect to a log host that GitHub publishes is allowed", async (
   f.answers.set(signed, () => Response.redirect(`https://${logHost}/again`));
   assert.deepEqual(await f.read(), { kind: "unavailable", reason: "log_unavailable" });
   assert.equal(f.calls.at(-1)?.url, signed);
+});
+
+test("requires a printable ASCII redirect without nested percent escapes", async () => {
+  for (const query of ["t=%252573ynthetic-login", `${"p=%C3%A9".repeat(20)}&t=%2573ynthetic-login`, "p=é", "p=%20"]) {
+    const f = fixture();
+    const location = `${signed}&${query}`;
+    f.answers.set(api, () => new Response(null, { status: 302, headers: { location } }));
+    assert.deepEqual(await f.read(), { kind: "unavailable", reason: "log_unavailable" });
+    assert.ok(!f.calls.some((c) => new URL(c.url).hostname === logHost), query);
+  }
 });
 
 test("rejects malformed or oversized streams before scanning or returning a prefix", async () => {
@@ -473,6 +499,29 @@ test("retains a failed suite with no check runs and refuses a partial diagnosis"
   assert.ok(!f.calls.some((c) => c.url.endsWith("/logs")));
 });
 
+test("refuses evidence when a failing run is absent from the supplied checks", async () => {
+  const f = fixture();
+  const other = f.attempt(51, headSha, "failure");
+  other.run.workflow_id = 6;
+  f.json(`${root}/actions/runs?head_sha=${headSha}&per_page=100`, {
+    total_count: 2,
+    workflow_runs: [f.head.run, other.run],
+  });
+  assert.deepEqual(await f.read(), { kind: "unavailable", reason: "identity_unknown" });
+  assert.ok(!f.calls.some((c) => c.url.endsWith("/logs")));
+});
+
+test("skipped and neutral workflows alongside a failure allow evidence", async () => {
+  const f = fixture();
+  const skipped = f.attempt(51, headSha, "skipped");
+  const neutral = f.attempt(52, headSha, "neutral");
+  f.json(`${root}/actions/runs?head_sha=${headSha}&per_page=100`, {
+    total_count: 3,
+    workflow_runs: [f.head.run, { ...skipped.run, workflow_id: 6 }, { ...neutral.run, workflow_id: 7 }],
+  });
+  assert.equal((await f.read()).kind, "available");
+});
+
 test("a cancelled check still refuses when nothing replaced its run", async () => {
   for (const change of [
     { run_number: 12 },
@@ -501,7 +550,9 @@ test("an unusual newer run cannot replace a cancelled run or be omitted", async 
     ["completed", null],
     ["in_progress", null],
   ] as const) {
-    for (const previous of ["cancelled", "failure"]) {
+    const previousRuns =
+      conclusion === "skipped" || conclusion === "neutral" ? ["cancelled"] : ["cancelled", "failure"];
+    for (const previous of previousRuns) {
       const f = fixture();
       const run = { ...f.head.run, workflow_id: 6, id: 51, url: `${root}/actions/runs/51`, check_suite_id: 61 };
       const newer = { ...run, id: 52, url: `${root}/actions/runs/52`, check_suite_id: 62, run_number: 52 };

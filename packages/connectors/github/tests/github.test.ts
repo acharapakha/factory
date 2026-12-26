@@ -481,6 +481,34 @@ describe("connector-github", () => {
   });
 });
 
+test("a shared App mint starts even when the reader expires before it runs", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { host, calls } = open([grant(), response(page)], {
+    timeoutMs: 20,
+    checkLogs: { protectedValues: () => [], clean: async () => true },
+  });
+  const sha = "a".repeat(40);
+  try {
+    const reading = host.readCheckEvidence({
+      repo,
+      headSha: sha,
+      baseSha: "b".repeat(40),
+      checks: { headSha: sha, overall: "failed", entries: [] },
+    });
+    const sharing = host.checkAccess(repo, "read");
+    t.mock.timers.tick(80);
+    const [evidence, access] = await Promise.all([reading, sharing]);
+    assert.deepEqual(evidence, { kind: "unavailable", reason: "log_unavailable" });
+    assert.deepEqual(access, { ok: true, value: read });
+    assert.deepEqual(
+      calls.map((call) => call.method),
+      ["POST", "GET"],
+    );
+  } finally {
+    await host.dispose();
+  }
+});
+
 test("the check reader's deadline leaves shared App minting and revocation independent", async () => {
   for (const badGrant of [false, true]) {
     const key = Promise.withResolvers<{ reveal(): Uint8Array; revealText(): string }>();

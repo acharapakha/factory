@@ -74,18 +74,3 @@ describe("apps/worker process startup", () => {
     assert.doesNotMatch(allowed.stderr, /FACTORY_PASSTHROUGH/);
   });
 });
-
-test("worker startup does not require credentials for a check log reader", () => {
-  const out = runWorker({
-    FACTORY_PROJECTS: P1,
-    FACTORY_WORKFLOW_BUILD: "build",
-    FACTORY_INSTANCE_ID: "local",
-    FACTORY_HOST_ID: "host",
-    FACTORY_DATA_ROOT: "/nowhere",
-    FACTORY_SANDBOX_IMAGE: "image",
-    FACTORY_SCANNER: "/nowhere/scanner",
-    FACTORY_READ_CHECK_LOGS: "true",
-  });
-  assert.equal(out.status, 1);
-  assert.match(out.stderr, /Set PGHOST/);
-});

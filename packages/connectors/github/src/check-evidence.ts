@@ -27,7 +27,8 @@ async function list(session: ReadSession, path: string, field: "workflow_runs" |
   let total: number | undefined;
   const rows = new Map<number, Row>();
   for (const page of pages.value) {
-    if (!record(page) || !isPositiveInt(page.total_count) || !Array.isArray(page[field])) return;
+    if (!record(page) || (!isPositiveInt(page.total_count) && page.total_count !== 0) || !Array.isArray(page[field]))
+      return;
     total ??= page.total_count;
     if (total !== page.total_count) return;
     for (const row of page[field]) {
@@ -85,6 +86,9 @@ const superseded = (run: Row, rows: readonly Row[]) =>
 const ordinaryRun = (run: Row) =>
   run.status === "completed" && (run.conclusion === "success" || run.conclusion === "failure");
 
+const settledRun = (run: Row) =>
+  ordinaryRun(run) || (run.status === "completed" && (run.conclusion === "skipped" || run.conclusion === "neutral"));
+
 function unique<T>(rows: readonly T[] | undefined) {
   if (rows?.length === 1) return rows[0];
 }
@@ -99,13 +103,20 @@ async function execution(
   head: boolean,
 ) {
   if (run?.status !== "completed" || !isPositiveInt(entry.appId)) return;
-  const { workflow_id: workflowId, id: runId, run_attempt: attempt, check_suite_id: suiteId } = run;
-  if (!isPositiveInt(workflowId) || !isPositiveInt(attempt) || !isPositiveInt(suiteId)) return;
-  const pathToJobs = `runs/${runId}/attempts/${attempt}/jobs?`;
-  const jobs = cache.get(pathToJobs) ?? (await list(session, pathToJobs, "jobs", sha));
-  if (!jobs) return;
-  cache.set(pathToJobs, jobs);
-  const job = unique(jobs.filter((j) => j.name === entry.name));
+  const { workflow_id: workflowId, id: runId, run_attempt: latestAttempt, check_suite_id: suiteId } = run;
+  if (!isPositiveInt(workflowId) || !isPositiveInt(latestAttempt) || !isPositiveInt(suiteId)) return;
+  let job: Row | undefined;
+  let attempt = latestAttempt;
+  for (; attempt >= 1; attempt--) {
+    const pathToJobs = `runs/${runId}/attempts/${attempt}/jobs?`;
+    const jobs = cache.get(pathToJobs) ?? (await list(session, pathToJobs, "jobs", sha));
+    if (!jobs) return;
+    cache.set(pathToJobs, jobs);
+    const matches = jobs.filter((j) => j.name === entry.name);
+    if (matches.length > 1) return;
+    job = matches[0];
+    if (job) break;
+  }
   if (
     !job ||
     job.run_id !== runId ||
@@ -230,7 +241,7 @@ export async function readEvidence(
   if (!head) return unknown;
   if (new Set(head.map((r) => r.check_suite_id)).size !== head.length) return unknown;
   const replaced = new Set(head.filter((r) => superseded(r, head)).map((r) => r.check_suite_id));
-  if (head.some((r) => !replaced.has(r.check_suite_id) && !ordinaryRun(r))) return unknown;
+  if (head.some((r) => !replaced.has(r.check_suite_id) && !settledRun(r))) return unknown;
   const failures = checks.entries.filter((e) => hasFailed(e) && !(e.kind === "check_run" && replaced.has(e.suiteId)));
   if (
     !failures.length ||
@@ -244,8 +255,9 @@ export async function readEvidence(
     )
   )
     return unknown;
-  const failedSuiteIds = new Set(failures.map((entry) => entry.suiteId));
+  const failedSuiteIds = new Set<unknown>(failures.map((entry) => entry.suiteId));
   if (checks.failedSuites?.some(({ id }) => !replaced.has(id) && !failedSuiteIds.has(id))) return unknown;
+  if (head.some((r) => r.conclusion === "failure" && !failedSuiteIds.has(r.check_suite_id))) return unknown;
   const verified: { entry: CheckEntry; failed: CheckExecution; job: Row }[] = [];
   const identities = new Set<string>();
   const checkIds = new Set<number>();
