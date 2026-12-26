@@ -398,6 +398,17 @@ test("only a range rooted at the trusted commit is accepted", async (t) => {
   await denied({ ...input(baseRevision), baseRevision: head }, "untrusted_fetch");
 });
 
+// Why: a prototype can supply its own guard job, even if a later commit removes the workflow.
+test("a poc push refuses workflow changes anywhere in the range", async (t) => {
+  const { commit, input, denied } = fixture(t);
+  const file = ".github/workflows/other.yml";
+  const branch = "poc/trial";
+  const added = commit({ [file]: "on: push\njobs:\n  poc-merge-guard: {}\n" });
+  await denied({ ...input(added), branch }, "poc_workflow_change");
+  const reverted = commit({ [file]: null, note: "trial" });
+  await denied({ ...input(reverted), branch, protectedPaths: ["policy/**"] }, "poc_workflow_change");
+});
+
 // Why: patch comparison alone cannot see empty exploratory commits carried into shipping history.
 test("exploratory source refs and recorded ancestry block ordinary branches", async (t) => {
   const { commit, input, denied, host } = fixture(t);
