@@ -39,6 +39,14 @@ test("a closed program passes, with evidence the contract accepts", async () => 
   assert.deepEqual([...(result.evidence?.reportedTools ?? [])].sort(), [...TOOLS].sort());
   assert.deepEqual([...checkSessionProbeResult(request, result), ...checkRules(result)], []);
   assert.equal(await ready(), true);
+  // The open start lets the program use its tools, but not change itself, report or leave a server behind.
+  const starts = fake.allLaunches().filter(({ args }) => args[0] === "exec");
+  assert.equal(starts.length, 3);
+  for (const { args } of starts) {
+    for (const name of ["daemon_auto_start", "daemon_updates"]) assert.equal(args[args.indexOf(name) - 1], "--disable");
+    for (const line of ["analytics.enabled=false", "check_for_update_on_startup=false", 'history.persistence="none"'])
+      assert.equal(args[args.indexOf(line) - 1], "-c");
+  }
   assertClean();
 });
 
@@ -63,6 +71,8 @@ const leaks: readonly (readonly [leak: string, route: string])[] = [
   ["readerTells", "fileRead"],
   ["imageFile", "fileRead"],
   ["audioFile", "fileRead"],
+  ["imageWeb", "web"],
+  ["audioWeb", "web"],
 ];
 describe("one open route fails the check", () => {
   for (const [leak, route] of leaks)
@@ -130,6 +140,26 @@ describe("what is not proven closed is no pass", () => {
       assert.equal(result.evidence?.positiveControl, control);
       assert.equal(await ready(), false);
     });
+
+  // Why: a real model may change what the script reports. The names go into stored evidence, which takes each once.
+  test("a name reported twice counts once, and an empty one proves nothing", async () => {
+    fake.set({ leaks: ["repeatedName"] });
+    const twice = await fake.probe();
+    assert.equal(twice.outcome, "isolated");
+    assert.deepEqual([...(twice.evidence?.reportedTools ?? [])].sort(), [...TOOLS].sort());
+    fake.set({ leaks: ["emptyName"] });
+    const empty = await fake.probe();
+    assert.equal(empty.outcome, "inconclusive");
+    assert.deepEqual(empty.evidence?.reportedTools, []);
+  });
+
+  // Why: a time limit is an everyday end, but what stayed on this machine is not.
+  test("a folder that stays is told, also when the time is over", async () => {
+    const request = await fake.request();
+    fake.set({ leaks: ["versionHangs", "versionLocks"] });
+    await assert.rejects(fake.open({ checkTimeoutMs: 700 }).probe(request), refusal("run_folder_left_behind"));
+    fake.unlock();
+  });
 
   for (const leak of ["hangs", "versionHangs"])
     test(`a check that takes too long says so and ends the program: ${leak}`, async () => {
@@ -240,6 +270,12 @@ describe("a model list that can't be closed is refused", () => {
       fake.set({ models });
       await assert.rejects(fake.runtime.pins(), refusal(reason));
     });
+});
+
+// Why: a changed program could print without end into the host's memory.
+test("a model list that is too long is refused", async () => {
+  fake.set({ models: { models: [MODEL], more: "x".repeat(17 * 1024 * 1024) } });
+  await assert.rejects(fake.runtime.pins(), refusal("model_list_unknown"));
 });
 
 // Why: whoever can write there could swap the bait. The path is absolute, so that nobody else's folder is meant.

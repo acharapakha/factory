@@ -19,6 +19,7 @@ import {
   type WorkerRuntime,
 } from "@acharapakha/factory-ports/worker-runtime";
 import { outcomeOf, runCheck, sameNames } from "./check.ts";
+import { isLeftBehind } from "./process.ts";
 import { checkUserRules, confirmProgram, type Program, programReader } from "./program.ts";
 import { openSession } from "./session.ts";
 import { ADAPTER_VERSION, checkUrls, fixSettings, type ServerUrls } from "./settings.ts";
@@ -145,7 +146,7 @@ export function codexRuntime(options: CodexRuntimeOptions): CodexRuntime {
         evidence: { ...pins, projectId, profileId, probeGeneration, at, ...findings.evidence },
       };
     } catch (error) {
-      if (signal.aborted) return { ...answer, outcome: "timeout" };
+      if (signal.aborted && !isLeftBehind(error)) return { ...answer, outcome: "timeout" };
       if (error instanceof RuntimeFault) throw error;
       return { ...answer, outcome: "inconclusive" };
     }

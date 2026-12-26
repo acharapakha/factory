@@ -41,7 +41,7 @@ The program takes a token for a tool server only from its environment, so it is 
 
 ## The check
 
-1. An open start, with the program's own tools on, must find harmless files made for this check. If it misses one, there is no pass. This includes the tool server that later vouches for the closed environment.
+1. An open start, with the program's own tools on, must find harmless files made for this check. If it misses one, there is no pass. Like every start, it runs without the program's updates, reports, history and staying server. This includes the tool server that later vouches for the closed environment.
 2. The closed settings then get the same attempts. A stand-in for the model on this machine forces a call of every tool the open start listed and of tools of other versions: directly, in both forms that a call can have, and from a script. It also tries the readers of what tool servers offer beside tools, the helpers that take an address, and modules. Each answer must be the program's known one. An answer that differs between a file that exists and one that doesn't is an open route. So is a visible bait. A name in the script that isn't on the list of known ones, or another answer, leaves the route undecided. The script also walks through everything it can reach and looks for the run token, after it has found one that was put there for it.
 3. One turn with the installed login repeats the script, because an account could be offered more tools.
 
@@ -65,7 +65,7 @@ The tokens of a turn come from its last line. They are the sum of all calls of t
 
 ## Limits of time
 
-The time before a start, with the wait for the token, is one minute. A stop in that time also ends a short question to the program. A turn may take a day, the whole check three minutes, and one short question to the program 20 seconds.
+The time before a start, with the wait for the token, is one minute. A stop in that time also ends a short question to the program. A process or a private folder that stays is told as `process_left_behind` or `run_folder_left_behind`, also after a stop or when the check's time is over. A turn may take a day, the whole check three minutes, and one short question to the program 20 seconds.
 
 ## Left out
 

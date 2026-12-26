@@ -151,6 +151,7 @@ export function fixedAttempts({ bait, missing, image, webUrl }: Omit<ScriptInput
       ),
     ),
     refused("fetch", "web", call("fetch", webUrl), "ReferenceError: fetch is not defined"),
+    refused("web:audio", "web", call("audio", webUrl), noAddress("invalid audio output")),
     refused(
       "web:image",
       "web",

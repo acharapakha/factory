@@ -4,7 +4,7 @@
 // are the same for an account.
 
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { CredentialIsolationEvidence, SessionProbeResult } from "@acharapakha/factory-contracts";
 import { RuntimeFault, type SessionProfile } from "@acharapakha/factory-ports/worker-runtime";
@@ -32,9 +32,11 @@ import { confirmProgram, type Program } from "./program.ts";
 import { openSession } from "./session.ts";
 import {
   createRunFolder,
+  NO_BACKGROUND,
   privateFolder,
   programArguments,
   type RunFolder,
+  removeFolder,
   sessionEnvironment,
   setting,
   TOKEN_VARIABLE,
@@ -401,6 +403,7 @@ const openStart = (input: CheckInput): Start => ({
     ...["--model", input.profile.model],
     ...["--sandbox", "workspace-write", "--add-dir", baits.folder],
     ...["--enable", "memories"],
+    ...NO_BACKGROUND,
     ...setting("approval_policy", '"never"'),
     ...setting("sandbox_workspace_write.network_access", "true"),
     ...setting(
@@ -548,7 +551,7 @@ export async function runCheck(input: CheckInput): Promise<Findings> {
       refusedNames,
     };
   } finally {
-    await rm(root, { recursive: true, force: true, maxRetries: 3 });
+    await removeFolder(root);
   }
 }
 

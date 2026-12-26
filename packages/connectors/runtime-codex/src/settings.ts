@@ -29,6 +29,18 @@ const SERVER_START_SECONDS = 30;
 /** The only way the program takes a token for a tool server without having it in its arguments. */
 export const TOKEN_VARIABLE = "FACTORY_RUN_TOKEN";
 
+/** What the program does beside a turn: a server that stays, updates of itself, reports and a record. No start has it. */
+const BACKGROUND_FEATURES = ["daemon_auto_start", "daemon_updates"] as const;
+const BACKGROUND_SETTINGS = [
+  "analytics.enabled=false",
+  "check_for_update_on_startup=false",
+  'history.persistence="none"',
+] as const;
+export const NO_BACKGROUND: readonly string[] = [
+  ...BACKGROUND_FEATURES.flatMap((name) => ["--disable", name]),
+  ...BACKGROUND_SETTINGS.flatMap((line) => ["-c", line]),
+];
+
 /**
  * Every feature that could give the program a tool of the host, bring in something of its user, or replace the
  * program. `code_mode_host` stays on: without it the model reaches no tool at all.
@@ -59,8 +71,6 @@ const FEATURES_OFF = [
   "workspace_dependencies",
   "auth_elicitation",
   "tool_call_mcp_elicitation",
-  "daemon_auto_start",
-  "daemon_updates",
 ] as const;
 
 /** Settings that no feature switch covers. The values are TOML. */
@@ -74,9 +84,6 @@ const CLOSED_SETTINGS = [
   'permissions.factory.filesystem={":root"="deny",":minimal"="read"}',
   // Where the plan is served. A key that bills per token is refused there, so it can never be used up here.
   'openai_base_url="https://chatgpt.com/backend-api/codex"',
-  "analytics.enabled=false",
-  "check_for_update_on_startup=false",
-  'history.persistence="none"',
 ] as const;
 
 const FIXED = { PATH: "/usr/bin:/bin", LANG: "en_US.UTF-8" };
@@ -138,6 +145,7 @@ export function programArguments(
     ...setting("model_reasoning_effort", JSON.stringify(profile.effort)),
     ...FEATURES_OFF.flatMap((name) => ["--disable", name]),
     ...CLOSED_SETTINGS.flatMap((line) => ["-c", line]),
+    ...NO_BACKGROUND,
     ...setting("model_catalog_json", JSON.stringify(files.catalogue)),
     ...setting("model_instructions_file", JSON.stringify(files.instructions)),
     ...SERVERS.flatMap((name) => serverSetting(name, urls[name], tools)),
@@ -253,14 +261,14 @@ export async function createRunFolder(path: string, content: FolderContent): Pro
     await writeFile(folder.instructions, instructions, own);
     return folder;
   } catch {
-    await removeRunFolder(folder);
+    await removeFolder(folder.root);
     throw new RuntimeFault("fatal", "run_folder_unusable");
   }
 }
 
-export async function removeRunFolder(folder: RunFolder): Promise<void> {
+export async function removeFolder(path: string): Promise<void> {
   try {
-    await rm(folder.root, { recursive: true, force: true, maxRetries: 3 });
+    await rm(path, { recursive: true, force: true, maxRetries: 3 });
   } catch {
     throw new RuntimeFault("fatal", "run_folder_left_behind");
   }

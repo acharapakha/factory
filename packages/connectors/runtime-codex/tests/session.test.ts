@@ -13,6 +13,7 @@ import {
   type TurnInput,
 } from "@acharapakha/factory-ports/worker-runtime";
 import { DECEPTIVE_TEXT, workerRuntimeConformance } from "@acharapakha/factory-ports/worker-runtime/conformance";
+import { openSession } from "../src/session.ts";
 import { alive, type Control, type Installed, input, install, MODEL, PROFILE, TOKEN, TOOLS, until } from "./fake.ts";
 
 type Events = RuntimeEvent<CodexValues>[];
@@ -199,6 +200,14 @@ describe("a program that doesn't start names the cause and nothing else", () => 
     test(detail, async () => {
       assert.deepEqual(await play({ scenario: "no_start", text }), [{ type: "error", errorClass, detail }]);
     });
+});
+
+// Why: a program that complains without end must not fill the host's memory. What is cut off is not looked at.
+test("only the beginning of a complaint is read", async () => {
+  const text = "Error: required MCP servers failed to initialize";
+  assert.deepEqual(await play({ scenario: "long_complaint", text }), [
+    { type: "error", errorClass: "transient", detail: "output_ended_early" },
+  ]);
 });
 
 describe("the start", () => {
@@ -404,6 +413,36 @@ describe("stopping", () => {
     assert.deepEqual(fake.children().filter(alive), []);
     fake.set({ leaks: [] });
     assert.deepEqual(await events, [{ type: "error", errorClass: "transient", detail: "interrupted_stop" }]);
+  });
+
+  // Why: a stop is an everyday end, but what stayed on this machine is not. The host must hear it both ways.
+  test("doesn't hide a folder that a short question left", async () => {
+    const handle = await fake.runtime.start(fake.spec);
+    const asked = fake.children().length;
+    fake.set({ leaks: ["versionHangs", "versionLocks"] });
+    const events = read(handle);
+    await until(() => fake.children().length > asked, "the question");
+    const stopped = handle.interrupt("stop");
+    await assert.rejects(stopped, refusal("run_folder_left_behind"));
+    fake.set({ leaks: [] });
+    fake.unlock();
+    assert.deepEqual(await events, [{ type: "error", errorClass: "fatal", detail: "run_folder_left_behind" }]);
+  });
+
+  // No signal leaves a process alive here, so this one goes in below the port, with a question that ends as it would.
+  test("doesn't hide a process that a short question left", async () => {
+    const handle = openSession<CodexValues>({
+      ...{ profile: PROFILE, tools: TOOLS, refusedNames: [], runDir: fake.spec.runDir, rules: "Rules." },
+      urls: { factory: fake.spec.gatewayUrl, sandbox: fake.spec.workspaceToolsUrl },
+      token: async () => TOKEN,
+      program: async (signal) => {
+        await new Promise((done) => signal.addEventListener("abort", done));
+        throw new RuntimeFault("fatal", "process_left_behind");
+      },
+    });
+    const events = read(handle);
+    await assert.rejects(handle.interrupt("stop"), refusal("process_left_behind"));
+    assert.deepEqual(await events, [{ type: "error", errorClass: "fatal", detail: "process_left_behind" }]);
   });
 
   test("a process outside the group can't keep the turn open", async () => {

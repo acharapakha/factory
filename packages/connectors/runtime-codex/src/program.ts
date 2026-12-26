@@ -3,7 +3,7 @@
 
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { lstat, mkdtemp, readdir, realpath, rm, stat } from "node:fs/promises";
+import { lstat, mkdtemp, readdir, realpath, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -12,7 +12,7 @@ import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { RuntimeFault } from "@acharapakha/factory-ports/worker-runtime";
 import { isFields } from "./frames.ts";
 import { runBriefly } from "./process.ts";
-import { programEnvironment, type Settings, settingsDigest } from "./settings.ts";
+import { programEnvironment, removeFolder, type Settings, settingsDigest } from "./settings.ts";
 
 export interface Program {
   /** The real file, so an update that moves the launcher's link can't change what a turn starts. */
@@ -124,7 +124,7 @@ export function programReader(
         signal ? AbortSignal.any([signal, late]) : late,
       );
     } finally {
-      await rm(home, { recursive: true, force: true, maxRetries: 3 });
+      await removeFolder(home);
     }
   };
 

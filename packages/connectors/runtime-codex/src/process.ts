@@ -36,6 +36,11 @@ export interface Command {
   readonly input: string;
 }
 
+/** A process or a folder that stayed. No stop and no time limit may hide it: the owner has to know. */
+export const isLeftBehind = (error: unknown): error is RuntimeFault =>
+  error instanceof RuntimeFault &&
+  (error.reason === "process_left_behind" || error.reason === "run_folder_left_behind");
+
 /** Signals the whole group. False when no process is left in it. */
 function signalGroup(id: number, signal: NodeJS.Signals | 0): boolean {
   try {

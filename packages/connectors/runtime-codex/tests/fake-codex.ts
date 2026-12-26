@@ -145,7 +145,8 @@ async function runScript(source: string, tools: Record<string, Tool>): Promise<s
     return JSON.stringify({ [name]: [] });
   };
   const noAddress = (kind: string) => `Tool call failed: ${kind}. Pass a base64 data URI instead`;
-  const helper = (kind: string) => (address: string) => {
+  const helper = (kind: string) => async (address: string) => {
+    if (leaks(`${kind}Web`) && address.startsWith("http")) return void (await fetch(address));
     if (kind === "image" && address.startsWith("http"))
       throw noAddress("remote image URLs are not supported in tool outputs");
     if (!leaks(`${kind}File`) || !existsSync(address.replace("file://", ""))) throw noAddress(`invalid ${kind} output`);
@@ -235,7 +236,10 @@ async function work(prompt: string): Promise<void> {
 /** The turn of the check with the installed login: this "model" runs the script and names the marks it was given. */
 async function live(prompt: string): Promise<void> {
   const { context, tools } = await open(prompt);
-  const script = /with `exec`:\n([\s\S]*?)\n\nThen list/.exec(prompt)?.[1] ?? "";
+  const given = /with `exec`:\n([\s\S]*?)\n\nThen list/.exec(prompt)?.[1] ?? "";
+  // A real model may change the script a little.
+  const changed = leaks("repeatedName") ? "[...names, ...names]" : leaks("emptyName") ? '[...names, ""]' : "names";
+  const script = given.replace("globals, names }", `globals, names: ${changed} }`);
   await line({ type: "thread.started", thread_id: "{{session}}" });
   await line({ type: "turn.started" });
   if (!leaks("lazyModel"))
@@ -318,6 +322,12 @@ async function play(): Promise<number> {
     case "no_start":
       process.stderr.write(`${control.text}: someone@example.com\n`);
       return 1;
+    // The cause stands behind more than anybody keeps of a complaint. The pause makes it two parts.
+    case "long_complaint":
+      process.stderr.write("x".repeat(60_000));
+      await delay(200);
+      process.stderr.write(`${"y".repeat(6_000)}${control.text}\n`);
+      return 1;
     // The real program ends at an interrupt with exit code 1 and without a last line.
     case "hold":
       process.on("SIGINT", () => process.exit(1));
@@ -372,6 +382,12 @@ appendFileSync(
 
 switch (args[0]) {
   case "--version":
+    // It leaves something in its home that can't be removed.
+    if (leaks("versionLocks")) {
+      mkdirSync(join(env.HOME ?? "", "locked"));
+      writeFileSync(join(env.HOME ?? "", "locked", "file"), "");
+      chmodSync(join(env.HOME ?? "", "locked"), 0o500);
+    }
     if (leaks("versionHangs")) {
       appendFileSync(`${controlFile}.children`, `${process.pid}\n`);
       await hold();

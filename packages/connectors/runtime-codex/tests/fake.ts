@@ -102,6 +102,8 @@ export interface Installed {
   given(): { readonly input: string; readonly instructions: string; readonly catalogue: string };
   /** Processes the program started and left running. */
   children(): readonly number[];
+  /** Removes what `versionLocks` left. */
+  unlock(): void;
   dispose(): void;
 }
 
@@ -202,6 +204,13 @@ export function install(): Installed {
     launches: () => allLaunches().filter((launch) => launch.args[0] === "exec" && !launch.checking),
     given: () => JSON.parse(readFileSync(`${file}.last`, "utf8")),
     children: () => lines(`${file}.children`).map(Number),
+    unlock: () => {
+      const homes = allLaunches().flatMap(({ args, env }) => (args[0] === "--version" && env.HOME ? [env.HOME] : []));
+      for (const left of homes.filter((path) => existsSync(join(path, "locked")))) {
+        chmodSync(join(left, "locked"), 0o700);
+        rmSync(left, { recursive: true });
+      }
+    },
     dispose: () => {
       if (realHome === undefined) delete process.env.HOME;
       else process.env.HOME = realHome;

@@ -18,14 +18,14 @@ import {
   type CodexSessionTag,
   codexSessionStep,
 } from "./machines/codex_session.generated.ts";
-import { launch, type Running, settles } from "./process.ts";
+import { isLeftBehind, launch, type Running, settles } from "./process.ts";
 import { checkUserRules, confirmProgram, type Program } from "./program.ts";
 import {
   checkToken,
   createRunFolder,
   programArguments,
   type RunFolder,
-  removeRunFolder,
+  removeFolder,
   type ServerUrls,
   sessionEnvironment,
 } from "./settings.ts";
@@ -104,6 +104,8 @@ class Turn {
   #folder: RunFolder | undefined;
   #stopped: Stop | undefined;
   #nothingLeft: Promise<void> | undefined;
+  /** What a short question to the program left before the start. */
+  #left: RuntimeFault | undefined;
   readonly #preparing = new AbortController();
   /** Starts with the result: whether the program then ended by itself. If not, it is stopped. */
   #ending: Promise<boolean> | undefined;
@@ -142,7 +144,7 @@ class Turn {
       const folder = this.#folder;
       const left: unknown[] = [];
       // One step that fails doesn't keep the next from its work.
-      for (const step of [() => running?.stop(), () => folder && removeRunFolder(folder)])
+      for (const step of [() => running?.stop(), () => folder && removeFolder(folder.root)])
         try {
           await step();
         } catch (error) {
@@ -160,7 +162,7 @@ class Turn {
       const result = await work;
       if (!signal.aborted) return result;
     } catch (error) {
-      if (!signal.aborted) throw error;
+      if (!signal.aborted || isLeftBehind(error)) throw error;
     }
     throw new OutputProblem("transient", "preparation_ended");
   }
@@ -193,6 +195,7 @@ class Turn {
     } catch (error) {
       this.#step("violation");
       last = this.#failed(error);
+      if (isLeftBehind(error)) this.#left = error;
     } finally {
       clearTimeout(late);
       last = await this.#clean(last);
@@ -334,6 +337,7 @@ class Turn {
     }
     try {
       await this.#leaveNothing(running);
+      if (this.#left !== undefined) throw this.#left;
       this.#cleaned.resolve();
     } catch (error) {
       const left = error instanceof RuntimeFault ? error : new RuntimeFault("fatal", "run_left_behind");
