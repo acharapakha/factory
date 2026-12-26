@@ -1,3 +1,4 @@
+import type { CallOptions } from "@acharapakha/factory-contracts/sdk";
 import type { Client, createCommands } from "./commands.ts";
 import type { Verb } from "./index.ts";
 import { commandLine, PROGRAM } from "./program.ts";
@@ -5,8 +6,12 @@ import { age } from "./status-text.ts";
 
 type Queue = Awaited<ReturnType<Client["getTicketQueue"]>>;
 type Ticket = NonNullable<Queue["answer"]>["list"]["tickets"][number];
+type Item = Awaited<ReturnType<Client["listWork"]>>["items"][number];
 
 const TITLE_LIMIT = 200;
+const NAMED_LIMIT = 10;
+/** An item in one of these states lets another ticket start. A delivered one does not yet. */
+const FREE: readonly string[] = ["closed", "failed", "cancelled"];
 
 /** Quoted on one line, so that no title can pass for a line of the factory. */
 function quoted(title: string): string {
@@ -34,7 +39,41 @@ const group = (name: string, tickets: readonly Ticket[]) => [
   ...tickets.flatMap(ticketLines),
 ];
 
-function queueText({ source, asking, refreshFrom, answer, failure }: Queue, project: string | undefined): string {
+function inProgress(tickets: readonly Ticket[]): string {
+  if (!tickets.length) return "None";
+  const named = tickets.slice(0, NAMED_LIMIT).map(({ key }) => key);
+  return `${tickets.length} (${[...named, ...(tickets.length > NAMED_LIMIT ? ["…"] : [])].join(", ")})`;
+}
+
+/** Undefined also when it can't be found out. The queue is shown all the same. */
+async function openItem(
+  { client, operations }: { readonly client: Client; readonly operations: readonly string[] },
+  call: CallOptions,
+): Promise<Item | undefined> {
+  if (!operations.includes("ListWork")) return undefined;
+  try {
+    // A project has one open item at most, the one started last, so the newest items hold it.
+    const { items } = await client.listWork({}, call);
+    return items.find(({ status }) => !FREE.includes(status.status));
+  } catch {
+    return undefined;
+  }
+}
+
+function startLine(open: Item | undefined, noneReady: boolean, project: string | undefined): string {
+  if (open) {
+    const see = commandLine(project, "status", open.status.itemId);
+    return `No other ticket can be started now: ${open.ticket.key} is still open. See it with: ${see}`;
+  }
+  if (noneReady) return "No ticket is ready, so there is none to start.";
+  return `Start a ticket with: ${commandLine(project, "start", "<ticket>")}`;
+}
+
+function queueText(
+  { source, asking, refreshFrom, answer, failure }: Queue,
+  open: Item | undefined,
+  project: string | undefined,
+): string {
   if (source === undefined) return "This project has no ticket tracker that the factory can read.";
   const again = commandLine(project, "queue");
   const lines = [
@@ -49,6 +88,7 @@ function queueText({ source, asking, refreshFrom, answer, failure }: Queue, proj
   if (!answer) return [...lines, "Nothing is known about its tickets yet."].join("\n");
   const { tickets, complete, backlog } = answer.list;
   const todo = tickets.filter(({ state }) => state === "unstarted");
+  const ready = todo.filter(({ ready }) => ready);
   return [
     ...lines,
     `Tickets in ${source}, as of ${age(answer.at)} ago. Ask again now with: ${again} --refresh`,
@@ -58,17 +98,14 @@ function queueText({ source, asking, refreshFrom, answer, failure }: Queue, proj
       : [
           "The list is not complete. The tracker has more tickets than are shown here, or it changed while it was read.",
         ]),
-    ...group(
-      "Ready",
-      todo.filter(({ ready }) => ready),
-    ),
+    ...group("Ready", ready),
     ...group(
       "Waiting for other tickets",
       todo.filter(({ ready }) => !ready),
     ),
-    `Already in progress, in the tracker or this factory: ${tickets.length - todo.length || "None"}`,
+    `Already in progress, in the tracker or this factory: ${inProgress(tickets.filter(({ state }) => state !== "unstarted"))}`,
     `Not marked as to do (backlog and triage): ${backlog.complete ? backlog.count || "None" : `${backlog.count} or more`}`,
-    `Start a ticket with: ${commandLine(project, "start", "<ticket>")}`,
+    startLine(open, complete && ready.length === 0, project),
   ].join("\n");
 }
 
@@ -80,9 +117,11 @@ export function queueVerb(commands: ReturnType<typeof createCommands>): Verb {
     options: { refresh: { type: "boolean" } },
     async run({ args, options, project }) {
       if (args.length !== 0) return { status: "usage", message: `use ${PROGRAM} queue [--refresh]` };
-      return commands.read(project, ["GetTicketQueue"], async ({ client }, call) => {
-        const queue = await client.getTicketQueue(options.refresh === true ? { refresh: "now" } : {}, call);
-        return { status: "ok", data: queue, text: queueText(queue, project) };
+      return commands.read(project, ["GetTicketQueue"], async (scope, call) => {
+        const queue = await scope.client.getTicketQueue(options.refresh === true ? { refresh: "now" } : {}, call);
+        // Only a queue with an answer ends in a line about starting.
+        const open = queue.answer && (await openItem(scope, call));
+        return { status: "ok", data: queue, text: queueText(queue, open, project) };
       });
     },
   };
