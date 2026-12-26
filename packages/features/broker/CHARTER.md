@@ -40,7 +40,8 @@ storage only through the `read` they receive. `publishedChange(texts, ticket, { 
 waits for, after a failed check also until when. It reads the broker's own calls and probes, never the title or text of the change.
 
 - `effect.propose.v1` records a plan and refreshes facts while planned. Only gate assessment may follow.
-- `effect.dispatch.v1` checks one approved step and commits its reservation before calling the host.
+- `effect.dispatch.v1` checks one approved step and commits its reservation before calling the host. A push whose
+  approved lease and head are the same can succeed by reading that exact branch and commit without writing.
 - `effect.probe.v1` checks the recorded target. A matching observation verifies a reported success.
 - `effect.reconcile.v1` verifies an uncertain call using the broker's own matching probe evidence.
   Owner decisions and effects outside the code host are unsupported.
@@ -63,6 +64,7 @@ was ever answered as done. An answer that comes after the release makes the next
 An absent push counts only on the item's own branch, `factory/<itemId>`. If the first push lands after the
 proof, the host refuses the second one, and the probe adopts the approved commit. If the item was cancelled
 or its approval voided by then, the branch with the approved commit stays on the host. Nothing removes it.
+On the item's own branch, an exact read of the approved old revision after the settle time also proves the push's effect absent.
 The broker alone judges that and passes the judgment on as `authoritative`. The step is then `proposed`
 again, and a new attempt goes through the whole check.
 What the checks of a commit mean is judged in one place, `judgeChecks` of the code-host port. While they are
@@ -80,8 +82,8 @@ adopted all the same, whatever the time or the checks say, and whatever became o
 for it, and a probe proves it.
 A fact that can't be read says nothing about the target. The step is then `proposed` with `host_unreadable`, whatever
 its action, and the approval stays. A known change of the target voids it at once, whatever else can't be read.
-The approval also falls when a step could start a workflow job that the plan doesn't name. If the plan said that the jobs
-are unknown, only the reach counts.
+The approval also falls when a step could start a direct job missing from a known list or when a workflow listening
+for those runs changes. The broker compares the full lists even if the card only had room for part of them.
 The change was made for one commit of the target branch. Once that branch is read to be elsewhere, or gone, the approval
 falls at once, before any step, and the denied step says `base_moved`. Only a target branch that can't be read waits.
 A first step whose approval was taken back before is denied with `approval_withdrawn`. Nothing was reserved, so the operation can be approved again.

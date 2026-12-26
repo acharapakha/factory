@@ -32,7 +32,6 @@ export async function createSessionHost(options: SessionHostOptions) {
   let executing: AbortController | undefined;
   /** Settles once the running turn has its last record, before it is cleared away. */
   let recorded: Promise<void> | undefined;
-  const sessions = new Map<string, Resume>();
   let tail = Promise.resolve();
   function serial<T>(work: () => Promise<T>) {
     const next = tail.then(work);
@@ -74,7 +73,8 @@ export async function createSessionHost(options: SessionHostOptions) {
   }
   const runtime = createRuntime();
   const check = checks(host, runtime, tools);
-  const resumable = ({ receipt: { sessionId } }: Prepared) => sessions.has(sessionId) && { resumeRef: sessionId };
+  const sessions = runtime.capabilities().resume ? new Map<string, Resume>() : undefined;
+  const resumable = ({ receipt: { sessionId } }: Prepared) => sessions?.has(sessionId) && { resumeRef: sessionId };
   async function cleanup(p: Prepared) {
     active = undefined;
     return p.resources.cleanup();
@@ -89,7 +89,7 @@ export async function createSessionHost(options: SessionHostOptions) {
         return active.ready;
       }
       await recover(host);
-      active = await prepare(host, check, receipt);
+      active = await prepare(host, check, receipt, sessions !== undefined);
       return active.ready;
     } catch (error) {
       return failed(error);

@@ -215,6 +215,7 @@ test("fresh turn directories, native resume, sealed replay and cleanup", async (
   });
   const a = await f.open();
   const prepared = await a.ready();
+  assert.equal(prepared.nativeResume, true);
   const result = await a.run(execution);
   assert.equal(result.variant, "completed");
   assert.equal(result.turnOutcome, "waiting_for");
@@ -227,6 +228,7 @@ test("fresh turn directories, native resume, sealed replay and cleanup", async (
   );
   const found = await a.read();
   assert.ok(found.variant === "found" && found.phase === "completed");
+  assert.equal(found.resumeRef, prepared.sessionId);
   assert.deepEqual(found.result, result);
   const next = await a.run({ ...execution, logicalTurn: turn(2) });
   assert.equal(next.variant, "completed");
@@ -239,6 +241,30 @@ test("fresh turn directories, native resume, sealed replay and cleanup", async (
   for (const secret of [f.state.token, email, raw, f.root])
     assert.ok(!JSON.stringify([prepared, found, next, f.errors]).includes(secret));
   assert.equal((await a.end()).disposition, "absent");
+});
+
+test("a fresh-only runtime starts each turn without a native reference", async (t) => {
+  const f = fixtureHost(t);
+  const { createRuntime } = f.options;
+  f.options.createRuntime = (options) => ({
+    ...createRuntime(options),
+    capabilities: () => ({ runsOn: "host", resume: false }),
+    sessionRef: () => assert.fail("a fresh-only runtime has no session reference"),
+    resume: async () => assert.fail("the host must start a fresh turn"),
+  });
+  f.options.facts = async ({ logicalTurn }) => ({
+    waiting: logicalTurn.logicalTurnSeq === 1,
+    stagedRequests: [],
+    failureObservations: [],
+  });
+  const a = await f.open();
+  assert.equal((await a.ready()).nativeResume, false);
+  assert.equal((await a.run(execution)).variant, "completed");
+  const found = await a.read();
+  assert.ok(found.variant === "found" && found.phase === "completed");
+  assert.ok(!("resumeRef" in found));
+  assert.equal((await a.run({ ...execution, logicalTurn: turn(2) })).variant, "completed");
+  assert.equal(f.specs.length, 2);
 });
 
 // Wrong provenance, changed contents and interrupted replacement cannot be mistaken for a completion.

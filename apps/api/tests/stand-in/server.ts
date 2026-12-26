@@ -227,7 +227,7 @@ function wouldOf(number: number, change: Uint8Array, critical: boolean, head: st
     `  ${head.slice(0, 12)} ${JSON.stringify(`${title}\n\nThe reader gives back the place instead of throwing.\n`)}`,
     `Files changed: ${files.length}`,
     ...files.map((file) => `  modified "${file}"${file?.endsWith(".png") ? " (binary)" : " +6 -2"}`),
-    "Workflow jobs that each step can start, as the workflow files say. Jobs that another workflow starts are not looked for:",
+    "Jobs each step can start directly and workflows that may start after them:",
     "  The push: none.",
     "  The pull request:",
     '    "unit_test" of ".github/workflows/ci.yml"',
