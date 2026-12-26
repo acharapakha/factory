@@ -3,9 +3,9 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { type Blocker, evaluateQueue, type QueueState } from "../src/page/view.ts";
-import type { TicketQueue } from "../src/queue-read.ts";
 
-type WireList = NonNullable<TicketQueue["answer"]>["list"];
+type QueueInput = Parameters<typeof evaluateQueue>[0];
+type WireList = NonNullable<NonNullable<QueueInput["answer"]>["list"]>;
 
 interface BoardCase {
   readonly name: string;
@@ -14,7 +14,7 @@ interface BoardCase {
   readonly answerAt: string;
   readonly boardFresh: boolean;
   readonly queueFailed?: boolean;
-  readonly queueFailure: NonNullable<TicketQueue["failure"]> | null;
+  readonly queueFailure: NonNullable<QueueInput["failure"]> | null;
   readonly complete: boolean;
   readonly backlog?: WireList["backlog"];
   readonly boardItems: readonly { readonly key: string; readonly status: string }[];
@@ -56,7 +56,7 @@ test("web production queue display agrees with shared board-cases.json", () => {
   assert.ok(parsed.cases.length >= 11);
 
   for (const c of parsed.cases) {
-    const queue: Pick<TicketQueue, "source" | "answer" | "failure"> = {
+    const queue: QueueInput = {
       source: c.source,
       ...(c.queueFailure !== null && { failure: c.queueFailure }),
       answer: {

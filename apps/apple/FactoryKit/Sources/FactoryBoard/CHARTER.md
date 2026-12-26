@@ -11,6 +11,7 @@ One evaluator (`BoardProjection.make`) decides readiness, contradictory answer f
 ## Host app wiring
 
 A host app runs `ScreenController.board(source)` and `ScreenController.queue(source)` together, keeps `@State private var boardModel = BoardModel()`, and supplies a periodic clock `now: Date`:
+
 - **Mac**: Mount `MacBoardView(model: boardModel, board: board.state, queue: queue.state, now: now)`. It updates `boardModel` off the main actor and switches to `BoardListView` for narrow widths, accessibility text sizes, and VoiceOver.
 - **iPhone**: Drive `boardModel.update(board: board.state, queue: queue.state, now: now)` in `.task(id: BoardModel.key(board: board.state, queue: queue.state, now: now))` (and `boardModel.clearOnAccessRefusal` on state changes) and mount `BoardListView(projection: boardModel.projection, selection: $boardModel.selection)`.
 - **Navigation and sign-out**: Read `boardModel.selectedCard?.kind` (`.work`, `.approval`, `.trackerInProgress`, `.queue`) for detail navigation. Either `.signedOut` or `.gone` clears `projection`, `scene`, `walkTrail`, and `selection` at once.
