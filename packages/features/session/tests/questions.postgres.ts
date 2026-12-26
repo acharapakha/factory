@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { test } from "node:test";
 import { type BoundBatch, validateLogicalTurn } from "@acharapakha/factory-contracts";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
@@ -6,7 +7,8 @@ import { deliveryTransition } from "@acharapakha/factory-domain/channel";
 import { bindBatch, readTogether, recordSettingsLayer, reserveTurn } from "@acharapakha/factory-platform-db";
 import { now, openProject, startRun } from "@acharapakha/factory-platform-db/live-run";
 import { aFence, testRunRules } from "@acharapakha/factory-testkit";
-import { hostStore } from "../src/api/index.ts";
+import { liveAnswers } from "../src/activities/host/index.ts";
+import { hostStore, serveHostQuestions } from "../src/api/index.ts";
 
 const objective = digestBytes(Buffer.from("objective"));
 
@@ -147,4 +149,67 @@ test("the live attempt gets the stored facts of its own run, and a replaced one 
   await assert.rejects(wrong.binding(binding), { code: "scope_mismatch" });
   await assert.rejects(wrong.ended(asked), { code: "scope_mismatch" });
   await assert.rejects(wrong.open({ projectId }), { code: "scope_mismatch" });
+});
+
+// Why: two projects can hold runs with the same run ID, and usage carries no project field. Each project's store must
+// keep its own scope checks and record usage under its own project when served from one listener.
+test("two projects with the same run ID route binding and usage to their own stores", async (t) => {
+  const first = await openProject(t);
+  const second = await openProject(t);
+  const run1 = await startRun(first, "shared");
+  const run2 = await startRun(second, "shared");
+  assert.equal(run1.runId, run2.runId);
+
+  const key = randomBytes(32).toString("base64url");
+  const store1 = hostStore({ db: first.db, principal: first.actor, projectId: first.projectId });
+  const store2 = hostStore({ db: second.db, principal: second.actor, projectId: second.projectId });
+  const server = await serveHostQuestions(
+    new Map([
+      [first.projectId, store1],
+      [second.projectId, store2],
+    ]),
+    key,
+  );
+  t.after(() => server.close());
+
+  const live1 = liveAnswers({ url: server.url, key, projectId: first.projectId });
+  const live2 = liveAnswers({ url: server.url, key, projectId: second.projectId });
+  const bind1 = {
+    projectId: first.projectId,
+    fence: run1.fence,
+    assemblyDigest: run1.receipt.assemblyDigest,
+    tokenHash: digestBytes(Buffer.from(run1.token)),
+  };
+  const bind2 = {
+    projectId: second.projectId,
+    fence: run2.fence,
+    assemblyDigest: run2.receipt.assemblyDigest,
+    tokenHash: digestBytes(Buffer.from(run2.token)),
+  };
+
+  assert.equal(await live1.binding(bind1), "bound");
+  assert.equal(await live2.binding(bind2), "bound");
+  await assert.rejects(live1.binding(bind2), { message: "no_live_answer" });
+  await assert.rejects(liveAnswers({ url: server.url, key }).binding(bind1), { message: "no_live_answer" });
+
+  const baseUsed = {
+    runId: run1.runId,
+    generation: run1.fence.generation,
+    turn: run1.logicalTurn.logicalTurnSeq,
+    newInputTokens: 10,
+    cachedInputTokens: 100,
+  };
+  assert.equal(await live1.used({ ...baseUsed, outputTokens: 20 }), true);
+  assert.equal(await live2.used({ ...baseUsed, outputTokens: 77 }), true);
+
+  const usage1 = await readTogether(first.context, (read) => read.itemUsage(run1.itemId));
+  const usage2 = await readTogether(second.context, (read) => read.itemUsage(run2.itemId));
+  assert.deepEqual(
+    usage1.attempts.map(({ outputTokens }) => outputTokens),
+    [20],
+  );
+  assert.deepEqual(
+    usage2.attempts.map(({ outputTokens }) => outputTokens),
+    [77],
+  );
 });

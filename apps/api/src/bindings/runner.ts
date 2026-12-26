@@ -1,7 +1,22 @@
 import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
-import { validateProjectId } from "@acharapakha/factory-contracts";
+import { type ProjectId, validateProjectId } from "@acharapakha/factory-contracts";
 import { hostStore, serveHostQuestions } from "@acharapakha/factory-features/session/api";
 import { databaseLogin, gateway, openDatabase, optionalPort, StartError } from "./database.ts";
+
+function parseRunnerProjects(raw: string | undefined): readonly ProjectId[] {
+  const trimmed = raw?.trim() ?? "";
+  if (!trimmed) throw new StartError("FACTORY_PROJECTS must name at least one project");
+  const projectIds: ProjectId[] = [];
+  const seen = new Set<string>();
+  for (const part of trimmed.split(",")) {
+    const projectId = part.trim();
+    if (!validateProjectId(projectId)) throw new StartError("FACTORY_PROJECTS names an invalid projectId");
+    if (seen.has(projectId)) throw new StartError("FACTORY_PROJECTS names a project more than once");
+    seen.add(projectId);
+    projectIds.push(projectId);
+  }
+  return projectIds;
+}
 
 /**
  * Answers the runner's questions about live runs on their own loopback port, for the holder of the key in
@@ -11,15 +26,15 @@ import { databaseLogin, gateway, openDatabase, optionalPort, StartError } from "
 export async function startRunnerAnswers(env: NodeJS.ProcessEnv) {
   const port = optionalPort(env, "FACTORY_RUNNER_PORT");
   if (port === undefined) return undefined;
-  const projectId = env.FACTORY_PROJECTS?.trim();
-  if (!validateProjectId(projectId)) throw new StartError("FACTORY_PROJECTS must name the runner's one project");
+  const projectIds = parseRunnerProjects(env.FACTORY_PROJECTS);
   const key = await fileSecretStore({ root: env.FACTORY_SECRETS_ROOT ?? "" }).get("runner/key");
   if (!key.ok) throw new StartError("The runner's key is not available");
   const principal = gateway(env);
-  const { db, close } = await openDatabase(await databaseLogin(env), 2);
+  const { db, close } = await openDatabase(await databaseLogin(env), Math.min(8, Math.max(2, projectIds.length * 2)));
   try {
     const text = new TextDecoder().decode(key.value.reveal());
-    const server = await serveHostQuestions(hostStore({ db, principal, projectId }), text, port);
+    const stores = new Map(projectIds.map((projectId) => [projectId, hostStore({ db, principal, projectId })]));
+    const server = await serveHostQuestions(stores, text, port);
     return {
       url: server.url,
       async close() {
