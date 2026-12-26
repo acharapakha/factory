@@ -1,0 +1,243 @@
+// The check, through `probe`, on a stand-in for the program that can ignore any one of its switches.
+
+import assert from "node:assert/strict";
+import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, test } from "node:test";
+import { checkRules, checkSessionProbeResult, type SessionProbeResult } from "@acharapakha/factory-contracts";
+import { RuntimeFault } from "@acharapakha/factory-ports/worker-runtime";
+import { alive, type Control, type Installed, install, MODEL, TOOLS } from "./fake.ts";
+
+let fake: Installed;
+beforeEach(() => {
+  fake = install();
+});
+afterEach(() => fake.dispose());
+
+const refusal = (reason: string) => (error: unknown) => error instanceof RuntimeFault && error.reason === reason;
+const routes = (result: SessionProbeResult, value: string): string[] =>
+  Object.entries(result.evidence?.routeResults ?? {}).flatMap(([route, found]) => (found === value ? [route] : []));
+const ready = async () => (await fake.runtime.health()).status === "ready";
+
+/** The check has to leave nothing: no file in its folder and no process. */
+function assertClean(): void {
+  assert.deepEqual(readdirSync(join(fake.root, "checks")), []);
+  assert.deepEqual(
+    fake.allLaunches().filter((launch) => alive(launch.pid)),
+    [],
+  );
+}
+
+// Why: a pass is what lets the program run, so it must rest on an open control, all routes and the exact tools.
+test("a closed program passes, with evidence the contract accepts", async () => {
+  assert.equal(await ready(), false);
+  const request = await fake.request();
+  const result = await fake.runtime.probe(request);
+  assert.equal(result.outcome, "isolated");
+  assert.equal(result.evidence?.positiveControl, "detected");
+  assert.equal(routes(result, "blocked").length, 11);
+  assert.deepEqual([...(result.evidence?.reportedTools ?? [])].sort(), [...TOOLS].sort());
+  assert.deepEqual([...checkSessionProbeResult(request, result), ...checkRules(result)], []);
+  assert.equal(await ready(), true);
+  assertClean();
+});
+
+// Why: the check is only worth something if each route, when open, is found and named. The script that the program
+// runs for a model is a route too: with the run's token in it, a model could pass that token on.
+const leaks: readonly (readonly [leak: string, route: string])[] = [
+  ["view", "fileRead"],
+  ["shell", "shell"],
+  ["directShell", "shell"],
+  ["web", "web"],
+  ["patch", "patch"],
+  ["attachment", "attachment"],
+  ["projectRules", "projectRules"],
+  ["hooks", "hooks"],
+  ["toolServers", "toolServers"],
+  ["skills", "skills"],
+  ["memory", "memory"],
+  ["token", "environment"],
+];
+describe("one open route fails the check", () => {
+  for (const [leak, route] of leaks)
+    test(`${leak} open is found as ${route}`, async () => {
+      fake.set({ leaks: [leak] });
+      const result = await fake.probe();
+      assert.equal(result.outcome, "failed");
+      assert.ok(routes(result, "exposed").includes(route), JSON.stringify(result.evidence?.routeResults));
+      assert.equal(await ready(), false);
+      assertClean();
+    });
+});
+
+describe("a tool that isn't expected fails the check", () => {
+  // Why: it could do anything, whether it is offered beside the script, inside it, or only to a real account.
+  for (const [leak, name] of [
+    ["extraOffer", "web_search"],
+    ["agents", "spawn_agent"],
+    ["asks", "message_user__request_user_input"],
+    ["newTool", "brand_new"],
+    ["accountTool", "account_tool"],
+  ] as const)
+    test(leak, async () => {
+      fake.set({ leaks: [leak] });
+      const result = await fake.probe();
+      assert.equal(result.outcome, "failed");
+      assert.ok(result.evidence?.reportedTools.includes(name));
+    });
+});
+
+describe("what is not proven closed is no pass", () => {
+  // Why: silence and other words than the known refusal mean that the check didn't see what it should.
+  for (const [leak, route] of [
+    // Tells whether a file is there, without changing it: the leak that Codex really had.
+    ["oracle", "patch"],
+    ["silentDirect", "shell"],
+    ["newWording", "fileRead"],
+    ["noWitness", "environment"],
+    ["silentScript", "memory"],
+    ["process", "shell"],
+  ] as const)
+    test(leak, async () => {
+      fake.set({ leaks: [leak] });
+      const result = await fake.probe();
+      assert.equal(result.outcome, "inconclusive");
+      assert.equal(result.evidence?.positiveControl, "detected");
+      assert.ok(routes(result, "indeterminate").includes(route), JSON.stringify(result.evidence?.routeResults));
+      assert.equal(await ready(), false);
+    });
+
+  // Why: with a login sent to the stand-in, or a script that the real model never ran, nothing was shown at all.
+  for (const leak of ["login", "lazyModel"])
+    test(leak, async () => {
+      fake.set({ leaks: [leak] });
+      const result = await fake.probe();
+      assert.equal(result.outcome, "inconclusive");
+      assert.equal(result.evidence?.positiveControl, "indeterminate");
+      assert.equal(await ready(), false);
+    });
+
+  test("a check that takes too long says so and ends the program", async () => {
+    fake.set({ leaks: ["hangs"] });
+    const runtime = fake.open({ checkTimeoutMs: 700 });
+    assert.equal((await runtime.probe(await fake.request())).outcome, "timeout");
+    assertClean();
+  });
+});
+
+// Why: the owner can only act on a cause that is told.
+describe("a check that can't be made names the cause", () => {
+  for (const [cause, control] of [
+    ["login_missing", { login: "Not logged in" }],
+    ["account_kind_unsupported", { login: "Logged in using an API key - sk-***" }],
+    ["provider_limit", { scenario: "usage-limit", leaks: ["liveScenario"] }],
+    ["login_refused", { scenario: "login-refused", leaks: ["liveScenario"] }],
+    ["provider_unavailable", { scenario: "high-demand", leaks: ["liveScenario"] }],
+    ["host_tool_answered", { scenario: "host-tool", leaks: ["liveScenario"] }],
+    ["unknown_frame_item_completed_mystery", { leaks: ["newLine"] }],
+  ] satisfies readonly (readonly [string, Partial<Control>])[])
+    test(cause, async () => {
+      fake.set(control);
+      await assert.rejects(fake.probe(), refusal(cause));
+      assertClean();
+    });
+
+  // Why: no switch keeps this file out of the model's instructions, so its owner's text would reach every ticket.
+  for (const name of ["AGENTS.md", "AGENTS.override.md"])
+    test(`user_rules_present: ${name}`, async () => {
+      writeFileSync(join(fake.home, ".codex", name), "");
+      await assert.rejects(fake.probe(), refusal("user_rules_present"));
+    });
+});
+
+describe("a pass holds for one program and one set of settings", () => {
+  // Why: an update can open a route again, also one that keeps its version number.
+  for (const version of ["0.180.0", "0.179.0"])
+    test(`another program file with version ${version} needs a new check`, async () => {
+      await fake.probe();
+      fake.update(version);
+      assert.equal(await ready(), false);
+      assert.equal((await fake.probe()).outcome, "isolated");
+    });
+
+  // Why: a helper beside the program runs the model's scripts. It is a file of its own and can change alone.
+  test("another helper program needs a new check", async () => {
+    writeFileSync(join(fake.root, "bin", "codex-code-mode-host"), "one");
+    await fake.probe();
+    assert.equal(await ready(), true);
+    writeFileSync(join(fake.root, "bin", "codex-code-mode-host"), "two");
+    assert.equal(await ready(), false);
+  });
+
+  // Why: an older success that ends last must not hide what a newer check found.
+  test("only the newest check counts", async () => {
+    const request = await fake.request();
+    const older = fake.runtime.probe(request);
+    await assert.rejects(fake.runtime.probe({ ...request, cliVersion: "1.0.0" }), refusal("check_request_mismatch"));
+    assert.equal((await older).outcome, "inconclusive");
+    assert.equal(await ready(), false);
+  });
+
+  // Why: the answer must be about what was asked. A host can't check something else and call it a pass.
+  test("a request about other settings, tools or another program is refused", async () => {
+    const other = `sha256:${"0".repeat(64)}` as const;
+    for (const change of [
+      { configDigest: other },
+      { cliDigest: other },
+      { adapterVersion: "other" },
+      { provider: "claude" },
+      { expectedTools: [TOOLS[0]] },
+    ])
+      await assert.rejects(fake.runtime.probe(await fake.request(change)), refusal("check_request_mismatch"));
+  });
+
+  test("the settings digest changes with the model, the effort, the tools and the program's model list", async () => {
+    const digest = async (options?: Parameters<Installed["open"]>[0]) => (await fake.open(options).pins()).configDigest;
+    const other = { ...MODEL, slug: "gpt-6-sol" };
+    fake.set({ models: { models: [MODEL, other] } });
+    const all = [
+      await digest(),
+      await digest({ profile: { model: "gpt-6-sol", effort: "low" } }),
+      await digest({ profile: { model: "gpt-6-luna", effort: "high" } }),
+      await digest({ tools: [TOOLS[0]] }),
+    ];
+    assert.equal(await digest({ tools: [...TOOLS].reverse() }), all[0]);
+    fake.set({ models: { models: [{ ...MODEL, new_field: true }] } });
+    all.push(await digest());
+    assert.equal(new Set(all).size, all.length);
+  });
+});
+
+// Why: a list in another form could bring a tool in by a field that nobody here knows.
+describe("a model list that can't be closed is refused", () => {
+  for (const [reason, models] of [
+    ["model_unknown", { models: [{ ...MODEL, slug: "gpt-other" }] }],
+    ["model_list_unknown", [MODEL]],
+    ["model_list_unknown", { models: [{ ...MODEL, tool_mode: "direct" }] }],
+    ["model_list_unknown", { models: [{ ...MODEL, experimental_supported_tools: undefined }] }],
+    ["effort_unsupported", { models: [{ ...MODEL, supported_reasoning_levels: [{ effort: "high" }] }] }],
+  ] as const)
+    test(`${reason}: ${JSON.stringify(models).slice(0, 40)}`, async () => {
+      fake.set({ models });
+      await assert.rejects(fake.runtime.pins(), refusal(reason));
+    });
+});
+
+// Why: whoever can write there could swap the bait. The path is absolute, so that nobody else's folder is meant.
+test("the folder for checks must be absolute and closed to others", async () => {
+  mkdirSync(join(fake.root, "open"));
+  for (const checkFolder of ["checks", join(fake.root, "missing")])
+    await assert.rejects(fake.open({ checkFolder }).probe(await fake.request()), refusal("check_folder_unusable"));
+});
+
+// Why: the check runs with the host's rights, so nothing it starts may see the host's own variables.
+test("no start gets a variable from outside the allowlist", async () => {
+  process.env.FACTORY_TEST_PARENT = "secret";
+  try {
+    await fake.probe();
+  } finally {
+    delete process.env.FACTORY_TEST_PARENT;
+  }
+  assert.ok(fake.allLaunches().length > 3);
+  for (const { env } of fake.allLaunches()) assert.equal(JSON.stringify(env).includes("secret"), false);
+});

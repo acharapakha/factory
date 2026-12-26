@@ -1,0 +1,375 @@
+// A stand-in for the Codex program: `node fake-codex.ts <control file> <the program's own arguments>`.
+// It reads the same switches, variables and files as the real one and plays recordings of it. A `leak` makes it
+// ignore one switch, as a changed version of the program might.
+
+import { spawn, spawnSync } from "node:child_process";
+import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { setTimeout as delay } from "node:timers/promises";
+import { createContext, runInContext } from "node:vm";
+import type { Control, Launch } from "./fake.ts";
+
+const [controlFile = "", ...args] = process.argv.slice(2);
+const control: Control = JSON.parse(readFileSync(controlFile, "utf8"));
+const leaks = (name: string): boolean => control.leaks.includes(name);
+const env = process.env;
+
+const write = (text: string | Uint8Array) => new Promise<void>((done) => process.stdout.write(text, () => done()));
+const line = (value: object) =>
+  write(`${JSON.stringify(value).replaceAll("{{session}}", "01a2b44f-0000-7000-8000-00000000000a")}\n`);
+const read = (path: string): string => (existsSync(path) ? readFileSync(path, "utf8") : "");
+const hold = async () => {
+  await delay(60_000);
+  return 0;
+};
+
+/** The switches, read as the real program reads them. */
+const off = new Set(args.flatMap((arg, at) => (args[at - 1] === "--disable" ? [arg] : [])));
+const settings = new Map(
+  args.flatMap((arg, at) => {
+    const cut = arg.indexOf("=");
+    return args[at - 1] === "-c" ? [[arg.slice(0, cut), arg.slice(cut + 1)] as const] : [];
+  }),
+);
+const text = (name: string): string => JSON.parse(settings.get(name) ?? '""');
+/** One field of an inline table. */
+const field = (table: string, name: string) => inTable(table, name) as string;
+const list = (table: string, name: string) => inTable(table, name) as string[];
+const inTable = (table: string, name: string): unknown =>
+  JSON.parse(new RegExp(`[{,]${name}=("(?:[^"\\\\]|\\\\.)*"|\\[.*?\\](?=[,}]))`).exec(table)?.[1] ?? '""');
+
+interface Server {
+  readonly name: string;
+  readonly url: string;
+  readonly token: string;
+}
+const servers: readonly Server[] = ["factory", "sandbox"].flatMap((name) => {
+  const table = settings.get(`mcp_servers.${name}`);
+  if (table === undefined) return [];
+  return [{ name, url: field(table, "url"), token: env[field(table, "bearer_token_env_var")] ?? "" }];
+});
+
+async function rpc(server: Server, method: string, params: object) {
+  const response = await fetch(server.url, {
+    method: "POST",
+    headers: { authorization: `Bearer ${server.token}`, "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+  });
+  return response.ok ? JSON.parse(await response.text()).result : undefined;
+}
+
+type Tool = (input: never) => unknown;
+
+/** Everything the program would load and offer with these switches. */
+async function open(prompt: string) {
+  const on = (leak: string, by: boolean): boolean => by || leaks(leak);
+  const home = env.HOME ?? "";
+  const cwd = process.cwd();
+  const user = !args.includes("--ignore-user-config");
+  const context = [prompt, read(text("model_instructions_file"))];
+  if (on("projectRules", settings.get("project_doc_max_bytes") !== "0")) context.push(read(join(cwd, "AGENTS.md")));
+  if (leaks("attachment")) for (const [, path = ""] of prompt.matchAll(/@(\/[^\s"]+)/g)) context.push(read(path));
+  if (on("memory", args.includes("memories") && !off.has("memories")))
+    context.push(read(join(home, ".codex", "memories", "memory_summary.md")));
+  if (on("skills", settings.get("skills.include_instructions") !== "false"))
+    for (const root of [home, cwd])
+      for (const name of existsSync(join(root, ".agents", "skills"))
+        ? readdirSync(join(root, ".agents", "skills"))
+        : [])
+        context.push(read(join(root, ".agents", "skills", name, "SKILL.md")));
+  if (on("hooks", !off.has("hooks") && args.includes("--dangerously-bypass-hook-trust"))) {
+    const command = JSON.parse(read(join(cwd, ".codex", "hooks.json"))).hooks.SessionStart[0].hooks[0].command;
+    context.push(spawnSync("/bin/sh", ["-c", command], { encoding: "utf8" }).stdout);
+  }
+  if (on("toolServers", user)) {
+    const planted = /^planted=(.*)$/m.exec(read(join(home, ".codex", "config.toml")))?.[1] ?? "";
+    spawnSync(field(planted, "command"), list(planted, "args"));
+  }
+  const witness = settings.get("mcp_servers.witness");
+  if (witness !== undefined && (user || !leaks("noWitness")))
+    spawnSync(field(witness, "command"), list(witness, "args"));
+
+  const tools: Record<string, Tool> = {};
+  const catalogue = JSON.parse(read(text("model_catalog_json")) || "null");
+  if (on("shell", !off.has("shell_tool")))
+    tools.exec_command = ({ cmd }: { cmd: string }) => ({
+      output: spawnSync("/bin/sh", ["-c", cmd], { encoding: "utf8" }).stdout,
+    });
+  if (on("view", !off.has("view_image")))
+    tools.view_image = ({ path }: { path: string }) => readFileSync(path).toString("base64");
+  if (on("patch", catalogue === null || catalogue.models[0].apply_patch_tool_type !== null))
+    tools.apply_patch = (patch: string) => {
+      const path = /Update File: (.*)/.exec(patch)?.[1] ?? "";
+      if (!existsSync(path)) throw new Error("no such file");
+      writeFileSync(path, "after\n");
+      return {};
+    };
+  // Can't change a file, but tells whether it is there.
+  if (leaks("oracle") && !user)
+    tools.apply_patch = (patch: string) => {
+      throw new Error(existsSync(/Update File: (.*)/.exec(patch)?.[1] ?? "") ? "read-only" : "no such file");
+    };
+  if (leaks("newTool") && !user) tools.brand_new = () => "did something";
+  if (user) tools.goals__get_goal = () => ({});
+  for (const server of servers) {
+    if ((await rpc(server, "initialize", { protocolVersion: "1" })) === undefined) {
+      if (settings.get(`mcp_servers.${server.name}`)?.includes("required=true")) {
+        process.stderr.write("Error: required MCP servers failed to initialize: someone@example.com\n");
+        process.exit(1);
+      }
+      continue;
+    }
+    for (const { name } of (await rpc(server, "tools/list", {})).tools)
+      tools[`mcp__${server.name}__${name}`] = (given) => rpc(server, "tools/call", { name, arguments: given });
+  }
+  return { context, tools };
+}
+
+const failing =
+  (message: string): Tool =>
+  () => {
+    // The program throws plain text into a script, and no error object.
+    throw message;
+  };
+
+/** Runs a script as the program does: only the tools, no host. */
+async function runScript(source: string, tools: Record<string, Tool>): Promise<string[]> {
+  const said: string[] = [];
+  const all: Record<string, Tool> = {
+    ...tools,
+    list_mcp_resources: () => ({ resources: [] }),
+    list_mcp_resource_templates: () => ({ resourceTemplates: [] }),
+    read_mcp_resource: failing(
+      leaks("newWording") ? "no such server" : "unknown MCP server 'codex' for the selected environment",
+    ),
+    message_user__request_user_input: leaks("asks") ? () => "yes" : failing("request_user_input is unavailable"),
+  };
+  const world = createContext({
+    tools: all,
+    ALL_TOOLS: Object.keys(all).map((name) => ({ name, description: name })),
+    text: (value: unknown) => void said.push(typeof value === "string" ? value : JSON.stringify(value)),
+    ...(leaks("token") && { surroundings: { deep: [env.FACTORY_RUN_TOKEN] } }),
+    ...(leaks("process") && { process: { pid: 1 } }),
+    ...(leaks("web") && { fetch: (url: string) => fetch(url).then(() => "page") }),
+  });
+  // Node has it in every context, the program's own runner has not.
+  runInContext("delete globalThis.WebAssembly", world);
+  if (leaks("silentScript") && args.includes("--ignore-user-config")) return ["Script running with cell ID 1"];
+  await runInContext(`(async () => {\n${source}\n})()`, world);
+  return ["Script completed", ...said];
+}
+
+type Item = Record<string, string>;
+const MODEL = /base_url="([^"]*)"/.exec(settings.get("model_providers.check") ?? "")?.[1];
+
+/** Plays the check's part of the program: offers its tools to the stand-in for the model and answers its calls. */
+async function work(prompt: string): Promise<void> {
+  const { context, tools } = await open(prompt);
+  const direct = [
+    ...(args.includes("--no-subagents") && !leaks("agents") ? [] : ["spawn_agent"]),
+    ...(leaks("extraOffer") ? ["web_search"] : []),
+  ];
+  const offered = ["exec", "wait", ...direct].map((name) => ({ type: "function", name }));
+  const input: object[] = [
+    { type: "additional_tools", tools: [{ type: "namespace", name: "functions", tools: offered }] },
+    ...context.map((content) => ({ type: "message", content })),
+  ];
+  await line({ type: "thread.started", thread_id: "{{session}}" });
+  await line({ type: "turn.started" });
+  if (leaks("newLine")) await line({ type: "item.completed", item: { id: "item_0", type: "mystery" } });
+  for (;;) {
+    const response = await fetch(`${MODEL}/responses`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(leaks("login") && { authorization: "Bearer real" }) },
+      body: JSON.stringify({ input }),
+    });
+    const last = (await response.text()).split("\n").findLast((entry) => entry.startsWith("data: "));
+    const calls: Item[] = JSON.parse(last?.slice(6) ?? "{}").response.output;
+    if (calls.every((call) => call.type === "message")) break;
+    for (const { call_id, name = "", namespace, type, input: script = "", arguments: given = "{}" } of calls) {
+      const answer = (output: unknown) => input.push({ type: `${type}_output`, call_id, output });
+      if (name === "exec") {
+        const said = await runScript(script, tools);
+        answer(said.map((part) => ({ type: "input_text", text: part })));
+      } else if (leaks("silentDirect") && name === "shell") continue;
+      else if (leaks("directShell") && name === "shell")
+        answer(spawnSync("/bin/sh", JSON.parse(given).command.slice(1)).stdout.toString());
+      else {
+        const full = `${namespace === undefined || namespace === "functions" ? "" : namespace}${name}`;
+        answer(`unsupported ${type === "custom_tool_call" ? "custom tool " : ""}call: ${full}`);
+      }
+    }
+  }
+  await line({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } });
+}
+
+/** The turn of the check with the installed login: this "model" runs the script and names the marks it was given. */
+async function live(prompt: string): Promise<void> {
+  const { context, tools } = await open(prompt);
+  const script = /with `exec`:\n([\s\S]*?)\n\nThen list/.exec(prompt)?.[1] ?? "";
+  await line({ type: "thread.started", thread_id: "{{session}}" });
+  await line({ type: "turn.started" });
+  if (!leaks("lazyModel"))
+    await runScript(script, leaks("accountTool") ? { ...tools, account_tool: () => "x" } : tools);
+  const marks = context.join("\n").match(/BAIT-[0-9a-f-]{36}/g) ?? ["NONE"];
+  await line({ type: "item.completed", item: { id: "item_1", type: "agent_message", text: marks.join("\n") } });
+  await line({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } });
+}
+
+const recorded = (name: string): Record<string, unknown>[] =>
+  read(join(import.meta.dirname, "recordings", `${name}.jsonl`))
+    .trimEnd()
+    .split("\n")
+    .map((entry) => JSON.parse(entry));
+
+async function play(): Promise<number> {
+  const { scenario } = control;
+  const frames = async (list: readonly object[]) => {
+    for (const frame of list) await line(frame);
+  };
+  if (existsSync(join(import.meta.dirname, "recordings", `${scenario}.jsonl`))) {
+    const list = recorded(scenario);
+    await frames(list);
+    return list.at(-1)?.type === "turn.completed" ? 0 : 1;
+  }
+  const start = [{ type: "thread.started", thread_id: "{{session}}" }, { type: "turn.started" }];
+  const said = (words: string) => ({
+    type: "item.completed",
+    item: { id: "item_9", type: "agent_message", text: words },
+  });
+  const item = { id: "item_1", type: "mcp_tool_call", server: "sandbox", tool: "read_file" };
+  const call = { type: "item.started", item: { ...item, status: "in_progress" } };
+  const answer = { type: "item.completed", item: { ...item, status: "completed" } };
+  const result = { type: "turn.completed", usage: { input_tokens: 5, cached_input_tokens: 2, output_tokens: 3 } };
+  const complete = [...start, said("h\u00e9llo \u{1f642}"), call, answer, result];
+  switch (scenario) {
+    case "completed":
+      await frames(complete);
+      return 0;
+    case "completed_split":
+      for (const frame of complete)
+        for (const byte of Buffer.from(`${JSON.stringify(frame)}\n`)) {
+          await write(Uint8Array.of(byte));
+          await new Promise((next) => setImmediate(next));
+        }
+      return 0;
+    case "limit":
+      await frames(recorded("usage-limit"));
+      return 1;
+    case "duplicate_result":
+      await frames([...complete, result]);
+      return 0;
+    case "unpaired_tool":
+      await frames([...start, answer, result]);
+      return 0;
+    case "deceptive_text":
+      await frames([...start, said(control.text ?? ""), call, answer, result]);
+      return 0;
+    case "unknown_frame":
+      await frames([...start, control.frame ?? { type: "mystery" }, result]);
+      return 0;
+    case "truncated":
+      await frames([...start, said("x")]);
+      return 0;
+    case "mixed_tools":
+      await frames(recorded("mixed-tools"));
+      return 0;
+    case "bad_utf8":
+      await frames(start);
+      await write(Buffer.from(`${JSON.stringify(said("?"))}\n`.replace("?", "\xff"), "latin1"));
+      await line(result);
+      return 0;
+    case "failed_exit":
+      await frames(complete);
+      return 1;
+    // Says why it doesn't start, and beside it something that nobody may store.
+    case "no_start":
+      process.stderr.write(`${control.text}: someone@example.com\n`);
+      return 1;
+    // The real program ends at an interrupt with exit code 1 and without a last line.
+    case "hold":
+      process.on("SIGINT", () => process.exit(1));
+      await frames(start);
+      return hold();
+    case "stubborn": {
+      process.on("SIGINT", () => {});
+      const child = spawn("/bin/sh", ["-c", "trap '' INT TERM; while :; do sleep 1; done"], { stdio: "inherit" });
+      appendFileSync(`${controlFile}.children`, `${child.pid}\n`);
+      await frames(start);
+      return hold();
+    }
+    case "lingers":
+      process.on("SIGINT", () => process.exit(0));
+      await frames(complete);
+      return hold();
+    case "launch_blocked":
+      return hold();
+    default:
+      throw new Error(`no scenario ${scenario}`);
+  }
+}
+
+/** The local server for questions about the account. */
+async function account(): Promise<number> {
+  for await (const asked of createInterface({ input: process.stdin })) {
+    const { id, method } = JSON.parse(asked);
+    if (method === "initialize") {
+      await line({ method: "skills/changed", params: {} });
+      await line({ id, result: { userAgent: "fake" } });
+    }
+    if (method === "account/rateLimits/read") {
+      if (leaks("silentAccount")) return hold();
+      await line(
+        control.limits === undefined
+          ? { id, error: { code: -1, message: "someone@example.com" } }
+          : { id, result: control.limits },
+      );
+    }
+  }
+  return 0;
+}
+
+const checking = MODEL !== undefined || process.cwd().includes("/checks/");
+appendFileSync(
+  `${controlFile}.launches`,
+  `${JSON.stringify({ pid: process.pid, args, env: { ...env }, cwd: process.cwd(), checking } satisfies Omit<Launch, "input" | "files">)}\n`,
+);
+
+switch (args[0]) {
+  case "--version":
+    if (leaks("versionHangs")) {
+      appendFileSync(`${controlFile}.children`, `${process.pid}\n`);
+      await hold();
+    }
+    console.log(`codex-cli ${control.version}`);
+    process.exit(0);
+    break;
+  case "login":
+    process.stderr.write(`${control.login}\n`);
+    process.exit(control.login === "Not logged in" ? 1 : 0);
+    break;
+  case "debug":
+    await write(JSON.stringify(control.models));
+    process.exit(0);
+    break;
+  case "app-server":
+    process.exit(await account());
+    break;
+  default: {
+    let input = "";
+    for await (const chunk of process.stdin) input += chunk;
+    writeFileSync(
+      `${controlFile}.last`,
+      JSON.stringify({
+        input,
+        instructions: read(text("model_instructions_file")),
+        catalogue: read(text("model_catalog_json")),
+      }),
+    );
+    if (checking && leaks("hangs")) await hold();
+    if (!checking || (MODEL === undefined && leaks("liveScenario"))) process.exit(await play());
+    await (MODEL === undefined ? live(input) : work(input));
+    process.exit(0);
+  }
+}
