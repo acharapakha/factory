@@ -260,6 +260,21 @@ describe("a result decides only what it says", () => {
       assert.equal(last?.type === "error" ? last.detail : last?.type, detail);
     });
 
+  test("a failed result still reports measured input when it produced no output", async () => {
+    const usage = { input_tokens: 4, cache_creation_input_tokens: 0, cache_read_input_tokens: 2, output_tokens: 0 };
+    const events = await play({ scenario: "result_override", result: { is_error: true, usage } });
+    assert.deepEqual(
+      events.find((event) => event.type === "usage"),
+      {
+        type: "usage",
+        inputTokens: 6,
+        cachedTokens: 2,
+        outputTokens: 0,
+        quality: "exact",
+      },
+    );
+  });
+
   // Why: a count that is left out must not look like zero, or the sum looks whole and is too small.
   test("a missing count is missing in the usage as well", async () => {
     const counts = { input_tokens: 1, cache_creation_input_tokens: 2, cache_read_input_tokens: 3, output_tokens: 4 };

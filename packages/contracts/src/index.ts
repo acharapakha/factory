@@ -64,3 +64,6 @@ export {
 export function epochMilliseconds(value: string): number | undefined {
   return dateTime(value) ? Date.parse(value) : undefined;
 }
+
+/** Largest count accepted in one turn usage report. */
+export const MAX_TURN_USAGE_COUNT = 1e10;
