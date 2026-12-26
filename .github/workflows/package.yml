@@ -21,7 +21,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
         with:
           mode: restore
       - run: pnpm --filter "$NAME" run typecheck
@@ -44,7 +44,7 @@ jobs:
           persist-credentials: false
           # The PR merge commit's first parent is the base. On main it is the previous commit.
           fetch-depth: ${{ fromJSON(inputs.package).dir == 'packages/contracts' && startsWith(matrix.shard, '1/') && 2 || 1 }}
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
         with:
           mode: restore
       - name: Install oasdiff for contracts
@@ -84,7 +84,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
         with:
           mode: restore
       - run: pnpm --filter "$NAME" run build
@@ -134,7 +134,8 @@ jobs:
         run: |
           mkdir clean && cd clean
           npm init -y > /dev/null
-          npm install --no-audit --no-fund ../pack/*.tgz
+          # The tarball this run built. A lockfile would hide what a user of the package gets.
+          npm install --no-audit --no-fund ../pack/*.tgz # zizmor: ignore[adhoc-packages]
           for bin in $(echo "$BINS" | jq -r '.[]'); do
             echo "::group::$bin --help"
             npx --no-install "$bin" --help

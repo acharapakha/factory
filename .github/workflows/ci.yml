@@ -54,11 +54,11 @@ jobs:
           persist-credentials: false
           # Two commits: HEAD^1 is the base (the PR merge commit, or the previous main).
           fetch-depth: 2
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
         with:
           mode: install
       - id: discover
-        uses: ./.github/actions/discover
+        uses: $/.github/actions/discover
         with:
           # PRs run only the packages the change affects (and their dependents); main runs all.
           since: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
@@ -102,7 +102,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
         with:
           mode: none
       - run: pnpm audit --audit-level low
@@ -115,7 +115,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
         with:
           mode: restore
       - run: pnpm run lint
@@ -139,7 +139,7 @@ jobs:
           persist-credentials: false
           # Two commits: HEAD^1 is the base the protected-paths summary diffs against.
           fetch-depth: 2
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
         with:
           mode: restore
       - run: pnpm run boundaries
@@ -177,7 +177,7 @@ jobs:
           persist-credentials: false
           # Full history so every commit in the range (including merged branches) is scanned.
           fetch-depth: 0
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
         with:
           mode: none
       - name: Scan workflows with zizmor
@@ -206,7 +206,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
         with:
           mode: restore
       - run: time bash packages/platform-db/tests/postgres.sh
@@ -221,7 +221,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
         with:
           mode: restore
       - run: docker compose -f deploy/local/compose.yaml config -q
@@ -243,7 +243,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
         with:
           mode: none
       - run: node deploy/local/test/jaeger.test.mjs
@@ -260,7 +260,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
         with:
           mode: restore
       - run: shellcheck images/build.sh images/sandbox-base/sandbox-entry
@@ -286,7 +286,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
         with:
           mode: restore
       - run: images/build.sh
@@ -317,7 +317,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
         with:
           mode: restore
       - run: images/build.sh
@@ -333,7 +333,7 @@ jobs:
       matrix:
         package: ${{ fromJSON(needs.prepare.outputs.packages) }}
     name: package (${{ matrix.package.id }})
-    uses: ./.github/workflows/package.yml
+    uses: $/.github/workflows/package.yml
     with:
       package: ${{ toJSON(matrix.package) }}
 
