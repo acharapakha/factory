@@ -1382,6 +1382,7 @@ async function readFacts(
 }
 
 export {
+  encodeRefPath,
   entity,
   fetchBranchProtection,
   fetchChecksOnHead,

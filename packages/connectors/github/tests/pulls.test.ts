@@ -130,14 +130,18 @@ function open(gh?: typeof login & { exec?: GhExec }) {
   }
   let fault: ConformanceProbeFaultKind | undefined, timeout: ConformanceWriteTimeoutTarget | undefined;
   let mutations = 0;
-  const protection: Parameters<ConformanceCodeHost["setPocProtection"]>[0] & { integration: number; workflow: string } =
-    {
-      requiredCheckOnDefaultBranch: null,
-      appCanBypass: false,
-      guardWorkflowOnDefaultBranch: true,
-      integration: 15368,
-      workflow: guard,
-    };
+  const protection: Parameters<ConformanceCodeHost["setPocProtection"]>[0] & {
+    integration: number;
+    workflow: string;
+    bypassActors: readonly unknown[] | undefined;
+  } = {
+    requiredCheckOnDefaultBranch: null,
+    appCanBypass: false,
+    guardWorkflowOnDefaultBranch: true,
+    integration: 15368,
+    workflow: guard,
+    bypassActors: [],
+  };
   const calls: string[] = [];
   const overrides = new Map<string, (r: Request) => Response | undefined>();
   function pull(number: number) {
@@ -413,6 +417,7 @@ function open(gh?: typeof login & { exec?: GhExec }) {
           source: repository.full_name,
           enforcement: "active",
           current_user_can_bypass: protection.appCanBypass ? "always" : "never",
+          ...(protection.bypassActors === undefined ? {} : { bypass_actors: protection.bypassActors }),
           rules: [rule],
         });
       return missing();
@@ -865,6 +870,149 @@ test("requires a pinned Actions source and the guarded target workflow", async (
       change,
     );
   }
+});
+
+// Why: an omitted bypass list hides who can merge past the guard, and any bypass actor can merge exploratory work.
+test("verifyPocBranchProtection requires a visible empty bypass list and refuses any bypass actor", async () => {
+  for (const auth of [undefined, login]) {
+    const hidden = open(auth);
+    Object.assign(hidden.protection, { requiredCheckOnDefaultBranch: "poc-merge-guard", bypassActors: undefined });
+    assert.deepEqual(value(await hidden.host.verifyPocBranchProtection(repo, { defaultBranch: "main" })), {
+      status: "unverifiable",
+      missingReasons: ["bypass_actors"],
+    });
+
+    const bypassed = open(auth);
+    Object.assign(bypassed.protection, {
+      requiredCheckOnDefaultBranch: "poc-merge-guard",
+      bypassActors: [{ actor_id: 5, actor_type: "RepositoryRole", bypass_mode: "always" }],
+    });
+    assert.deepEqual(value(await bypassed.host.verifyPocBranchProtection(repo, { defaultBranch: "main" })), {
+      status: "not_enforced",
+      missingReasons: ["bypass"],
+    });
+
+    const prBypass = open(auth);
+    Object.assign(prBypass.protection, { requiredCheckOnDefaultBranch: "poc-merge-guard" });
+    prBypass.overrides.set("GET /rulesets/7", () =>
+      json({
+        id: 7,
+        target: "branch",
+        source_type: "Repository",
+        source: repository.full_name,
+        enforcement: "active",
+        current_user_can_bypass: "pull_requests_only",
+        bypass_actors: [],
+        rules: [
+          {
+            type: "required_status_checks",
+            parameters: { required_status_checks: [{ context: "poc-merge-guard", integration_id: 15368 }] },
+          },
+        ],
+      }),
+    );
+    assert.deepEqual(value(await prBypass.host.verifyPocBranchProtection(repo, { defaultBranch: "main" })), {
+      status: "not_enforced",
+      missingReasons: ["bypass"],
+    });
+
+    const malformed = open(auth);
+    Object.assign(malformed.protection, { requiredCheckOnDefaultBranch: "poc-merge-guard", bypassActors: [null] });
+    assert.deepEqual(value(await malformed.host.verifyPocBranchProtection(repo, { defaultBranch: "main" })), {
+      status: "unverifiable",
+      missingReasons: ["ruleset"],
+    });
+
+    const clean = open(auth);
+    Object.assign(clean.protection, { requiredCheckOnDefaultBranch: "poc-merge-guard", bypassActors: [] });
+    assert.deepEqual(value(await clean.host.verifyPocBranchProtection(repo, { defaultBranch: "main" })), {
+      status: "enforced",
+      mechanism: "required_status_check",
+      checkName: "poc-merge-guard",
+      rulesetOrProtectionId: "7",
+    });
+  }
+});
+
+// Why: pull_request_target runs from GitHub's live default branch, so a wrong or moving default branch leaves merges unguarded.
+test("verifyPocBranchProtection refuses a mismatched or changing default branch, a moved ref and a mismatched prefix", async () => {
+  const repoMismatch = open();
+  Object.assign(repoMismatch.protection, { requiredCheckOnDefaultBranch: "poc-merge-guard" });
+  assert.deepEqual(
+    value(
+      await repoMismatch.host.verifyPocBranchProtection({ ...repo, defaultBranch: "other" }, { defaultBranch: "main" }),
+    ),
+    { status: "not_enforced", missingReasons: ["default_branch"] },
+  );
+
+  const hostMismatch = open();
+  Object.assign(hostMismatch.protection, { requiredCheckOnDefaultBranch: "poc-merge-guard" });
+  hostMismatch.overrides.set("GET ", () => json({ ...repository, default_branch: "trunk" }));
+  assert.deepEqual(value(await hostMismatch.host.verifyPocBranchProtection(repo, { defaultBranch: "main" })), {
+    status: "not_enforced",
+    missingReasons: ["default_branch"],
+  });
+
+  const branchMoved = open();
+  Object.assign(branchMoved.protection, { requiredCheckOnDefaultBranch: "poc-merge-guard" });
+  branchMoved.overrides.set(`GET /git/blobs/${baseSha}`, () => {
+    branchMoved.overrides.set("GET ", () => json({ ...repository, default_branch: "trunk" }));
+    return undefined;
+  });
+  assert.deepEqual(value(await branchMoved.host.verifyPocBranchProtection(repo, { defaultBranch: "main" })), {
+    status: "unverifiable",
+    missingReasons: ["default_branch_changed"],
+  });
+
+  const refMoved = open();
+  Object.assign(refMoved.protection, { requiredCheckOnDefaultBranch: "poc-merge-guard" });
+  refMoved.overrides.set(`GET /git/blobs/${baseSha}`, () => {
+    refMoved.refs.set("main", thirdSha);
+    return undefined;
+  });
+  assert.deepEqual(value(await refMoved.host.verifyPocBranchProtection(repo, { defaultBranch: "main" })), {
+    status: "unverifiable",
+    missingReasons: ["default_ref_changed"],
+  });
+
+  const wrongPrefix = open();
+  Object.assign(wrongPrefix.protection, { requiredCheckOnDefaultBranch: "poc-merge-guard" });
+  assert.deepEqual(
+    value(await wrongPrefix.host.verifyPocBranchProtection(repo, { defaultBranch: "main", pocBranchPrefix: "exp/" })),
+    { status: "not_enforced", missingReasons: ["guard_workflow"] },
+  );
+});
+
+// Why: malformed or mutated policy input must fail before authentication and cannot redirect an in-flight check.
+test("verifyPocBranchProtection validates and snapshots policy before authentication", async () => {
+  const h = open(login);
+  for (const bad of [
+    { defaultBranch: "../bad" },
+    { defaultBranch: "main", pocGuardCheckName: "  " },
+    { defaultBranch: "main", pocBranchPrefix: "poc" },
+  ]) {
+    const result = await h.host.verifyPocBranchProtection(repo, bad);
+    assert.ok(!result.ok && result.error.kind === "invalid_spec" && result.error.field === "policy");
+  }
+  for (const nonObject of [undefined, "main"]) {
+    const result: CodeHostResult<unknown> = await Reflect.apply(h.host.verifyPocBranchProtection, h.host, [
+      repo,
+      nonObject,
+    ]);
+    assert.ok(!result.ok && result.error.kind === "invalid_spec" && result.error.field === "policy");
+  }
+  assert.deepEqual([h.commands, h.calls], [[], []]);
+
+  const policy = { defaultBranch: "main" };
+  const live = open({
+    ...login,
+    exec: async () => {
+      policy.defaultBranch = "other";
+      return `${token}1\n`;
+    },
+  });
+  Object.assign(live.protection, { requiredCheckOnDefaultBranch: "poc-merge-guard" });
+  assert.equal(value(await live.host.verifyPocBranchProtection(repo, policy)).status, "enforced");
 });
 
 // Why: a login or matching timestamps do not identify the editor of a revision.
