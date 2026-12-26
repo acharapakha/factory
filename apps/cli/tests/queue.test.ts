@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
 import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { factoryEnvironment, terminalServer } from "./terminal-fixture.ts";
 
-async function queue(t: TestContext, scenario: string, ...args: string[]) {
-  const { baseUrl } = await terminalServer(t, scenario);
+async function queueAt(t: TestContext, baseUrl: string, ...args: string[]) {
   const env = await factoryEnvironment(t, baseUrl);
   const main = fileURLToPath(new URL("../src/main.ts", import.meta.url));
   return new Promise<string>((resolve, reject) => {
@@ -14,6 +14,63 @@ async function queue(t: TestContext, scenario: string, ...args: string[]) {
     );
   });
 }
+
+async function queue(t: TestContext, scenario: string, ...args: string[]) {
+  const { baseUrl } = await terminalServer(t, scenario);
+  return queueAt(t, baseUrl, ...args);
+}
+
+/** The board's stand-in, with any list of tickets. `work` names what it says about the factory's items. */
+async function boardQueue(t: TestContext, work: string, tickets: readonly object[], complete = true) {
+  const child = spawn(
+    process.execPath,
+    [
+      "--input-type=module",
+      "--eval",
+      `
+    import { startHttp } from "./src/bindings/http.ts";
+    import { boardFixture } from "./tests/fixtures/board-service.ts";
+    const list = { tickets: JSON.parse(process.env.TICKETS), complete: process.env.COMPLETE === "true",
+      backlog: { count: 0, complete: true } };
+    const { options, bindings } = boardFixture(() => ({ projectId: "proj-1", source: "tracker", asking: false,
+      answer: { at: new Date().toISOString(), list } }));
+    const server = await startHttp(options, bindings);
+    process.once("message", () => process.send("http://127.0.0.1:" + server.address().port));
+    process.send("listening");
+  `,
+    ],
+    {
+      cwd: new URL("../../api/", import.meta.url),
+      env: { TICKETS: JSON.stringify(tickets), COMPLETE: String(complete) },
+      stdio: ["ignore", "ignore", "inherit", "ipc"],
+    },
+  );
+  const closed = once(child, "close");
+  t.after(async () => {
+    child.kill();
+    await closed;
+  });
+  await Promise.race([once(child, "message"), closed]);
+  // The stand-in takes the message as its scenario. The answer to it is "changed", then comes the address.
+  const replies: unknown[] = [];
+  child.on("message", (reply) => replies.push(reply));
+  child.send(work);
+  while (replies.length < 2 && child.exitCode === null) await Promise.race([once(child, "message"), closed]);
+  const baseUrl = replies.find((reply) => reply !== "changed");
+  assert.ok(typeof baseUrl === "string");
+  return queueAt(t, baseUrl);
+}
+
+const ticket = (number: number, state = "unstarted") => ({
+  key: `EX-${number}`,
+  title: `Title of EX-${number}`,
+  url: `https://tracker.example/EX-${number}`,
+  state,
+  priority: "none",
+  createdAt: "2026-01-02T03:04:05.000Z",
+  ready: true,
+  dependsOn: [],
+});
 
 // Why: the owner picks the next ticket from this. A cut list or an unknown dependency must be plain to see, and a title
 // from outside must not pass for a line of the factory.
@@ -31,9 +88,9 @@ Waiting for other tickets: 1
     Priority: none. Created 3 h 0 min ago. https://tracker.example/EX-2
     Waits for: EX-3 (open), EX-4 (unknown), EX-6 (cancelled)
     Cancelled, so never done: EX-6. Somebody should look whether this ticket still needs it.
-Already in progress, in the tracker or this factory: 1
+Already in progress, in the tracker or this factory: 1 (EX-3)
 Not marked as to do (backlog and triage): 50 or more
-Start a ticket with: node apps/cli/src/main.ts start <ticket>
+No other ticket can be started now: EX-2 is still open. See it with: node apps/cli/src/main.ts status item-2
 `,
   );
 });
@@ -50,4 +107,39 @@ test("queue says when the tracker failed, is still being asked, was asked too ea
   );
   assert.match(await queue(t, "tracker-slow"), /is being asked\..*\nNothing is known about its tickets yet\.\n$/);
   assert.equal(await queue(t, "no-tracker"), "This project has no ticket tracker that the factory can read.\n");
+});
+
+// Why: a start is refused while an item is open, so the queue must not offer one then, nor when nothing is ready.
+test("queue names the open item instead of offering a start, with the project the caller named", async (t) => {
+  assert.match(
+    await queue(t, "pending", "--project", "proj-1"),
+    /\nNo other ticket can be started now: EX-2 is still open\. See it with: node apps\/cli\/src\/main\.ts --project proj-1 status item-2\n$/,
+  );
+});
+
+test("queue offers a start when no item is open and a ticket is ready", async (t) => {
+  const offered = /\nStart a ticket with: node apps\/cli\/src\/main\.ts start <ticket>\n$/;
+  assert.match(await queue(t, "nothing-started"), offered);
+  // The open item of the other scenarios is what takes the offer away, not the ticket in progress.
+  assert.match(await queue(t, "nothing-started"), /factory: 1 \(EX-3\)\n/);
+  // Items that are closed, failed or cancelled are no longer open.
+  assert.match(await boardQueue(t, "all-ended", [ticket(1)]), offered);
+  // A list of work that can't be read must not take the queue away.
+  assert.match(await boardQueue(t, "no-work-list", [ticket(1)]), offered);
+});
+
+test("queue says that there is none to start only when the list is complete and no ticket is ready", async (t) => {
+  const none = /\nNo ticket is ready, so there is none to start\.\n$/;
+  assert.match(await boardQueue(t, "all-ended", []), none);
+  assert.match(await boardQueue(t, "all-ended", [], false), /\nStart a ticket with: [^\n]*\n$/);
+});
+
+test("queue names the tickets in progress, the first ten of them when there are more", async (t) => {
+  const started = Array.from({ length: 11 }, (_, index) => ticket(index + 1, "started"));
+  const text = await boardQueue(t, "all-ended", started);
+  assert.match(
+    text,
+    /\nAlready in progress, in the tracker or this factory: 11 \(EX-1, EX-2, EX-3, EX-4, EX-5, EX-6, EX-7, EX-8, EX-9, EX-10, …\)\n/,
+  );
+  assert.match(text, /\nNo ticket is ready, so there is none to start\.\n$/);
 });
