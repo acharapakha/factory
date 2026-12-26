@@ -106,13 +106,13 @@ for (const [name, base, changed, card] of [
     "a workflow",
     { [CI]: workflow("ubuntu-latest") },
     {},
-    ["  The push:", job("push"), "  The pull request:", job("pull_request"), "  The merge:", job("push")],
+    ["  The push and the merge:", job("push"), "  The pull request:", job("pull_request")],
   ],
   [
     "a workflow that the change adds",
     {},
     { [CI]: workflow("ubuntu-latest") },
-    ["  The push:", job("push"), "  The pull request:", job("pull_request"), "  The merge:", job("push")],
+    ["  The push and the merge:", job("push"), "  The pull request:", job("pull_request")],
   ],
   [
     "a workflow that the change alters",
@@ -252,4 +252,33 @@ test("the card tells apart whose workflow starts a job and on which runner", () 
     "  The merge:",
     `    "${CI}" job "test", runner group "prod", "x64" (on push)`,
   ]);
+});
+
+// Why: a job that follows another run starts at every step. Listed each time, a long list left nothing to approve.
+test("a job that several steps start is listed once, under all of them", () => {
+  const job = (jobId: string, event: string, runner: object = { runsOn: ["prod"] }) => {
+    return { source: "base", workflowPath: CI, jobId, event, ...runner };
+  };
+  const step = (...triggeredJobs: object[]) => ({ live: { triggers_executor: { status: "known", triggeredJobs } } });
+  const after = Array.from({ length: 180 }, (_, n) => job(`j${n}`, "workflow_run"));
+  const lines = jobLines(
+    [
+      step(job("test", "push"), ...after),
+      step(...after),
+      step(job("release", "push", { runsOn: [], unresolved: "dynamic_runs_on" }), ...after),
+    ],
+    JSON.stringify,
+  );
+  const now = "; from the workflow files the repository has now";
+  assert.equal(lines.length, after.length + 5);
+  assert.deepEqual(
+    lines.filter((line) => !/ job "j\d+"/.test(line)),
+    [
+      "  The push:",
+      `    "${CI}" job "test", runner "prod" (on push${now})`,
+      "  The push, the pull request and the merge:",
+      "  The merge:",
+      `    "${CI}" job "release", runner unknown, because a job names its runner only when it runs (on push${now})`,
+    ],
+  );
 });

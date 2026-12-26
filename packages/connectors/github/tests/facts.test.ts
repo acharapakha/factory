@@ -577,7 +577,11 @@ describe("connector-github liveFacts", () => {
       const base = Number.parseInt(sha.slice(0, 1), 16) - 9;
       const [tree, github, workflows] = [id(base), id(base + 3), id(base + 6)];
       const folder = (name: string, sha: string) =>
-        json({ sha: name, truncated: false, tree: [{ path: sha.split(":")[0], type: "tree", sha: sha.split(":")[1] }] });
+        json({
+          sha: name,
+          truncated: false,
+          tree: [{ path: sha.split(":")[0], type: "tree", sha: sha.split(":")[1] }],
+        });
       const blobs = Object.values(files).map((content, at) => ({ sha: `${sha.slice(0, 1)}${at}`.repeat(20), content }));
       return {
         [`/repos/acme/widget/git/ref/heads/${branch}`]: json({
@@ -632,7 +636,7 @@ describe("connector-github liveFacts", () => {
         "b.yml": after("B", "workflows: [A], branches: [main]", "second"),
         "c.yml": after("C", "workflows: [B]", "third"),
         "d.yml": after("D", "workflows: [C]", "too-deep"),
-        "other.yml": after("E", "workflows: [Release]", "unrelated", "${{ inputs.runner }}"),
+        "other.yml": after("E", "workflows: [Release]", "unrelated", `\${{ inputs.runner }}`),
         "tags.yml": after("F", "workflows: [CI], branches: [main]", "other-branch"),
       });
       assert.deepEqual(await jobs(main, ci), [
@@ -647,7 +651,7 @@ describe("connector-github liveFacts", () => {
     // Why: one job that can't be told must not hide the others, which the approval then would no longer compare.
     test("keeps what can't be told to the listener it is about", async () => {
       const main = branchRoutes("main", SHA_A, {
-        "a.yml": after("A", "workflows: [CI]", "dynamic", "${{ inputs.runner }}"),
+        "a.yml": after("A", "workflows: [CI]", "dynamic", `\${{ inputs.runner }}`),
         "b.yml": "on: [",
         "c.yml": after("C", "workflows: ['C*']", "pattern"),
       });
