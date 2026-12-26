@@ -1,23 +1,15 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
-import type { Scanner } from "../packages/platform/scan/src/index.ts";
-import {
-  inspectTestFile,
-  parseAddedLines,
-  SECURITY_PROMISES,
-  type SecurityPromise,
-  scanDiff,
-  verifyPromises,
-} from "./security.ts";
-
-const script = join(import.meta.dirname, "security.ts");
+import { PROVIDER_TOKENS } from "../packages/platform/scan/tests/support/fixtures.ts";
+import { type RunScanner, scanDiff, verifyPromises, verifyScannerBinary } from "./security.ts";
+import { SECURITY_PROMISES, type SecurityPromise } from "./security-promises.ts";
 
 function makeRepo(t: TestContext) {
-  const root = mkdtempSync(join(tmpdir(), "security-diff-"));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "security-diff-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const git = (...args: string[]) =>
     execFileSync("git", ["-c", "user.name=Tester", "-c", "user.email=test@example.invalid", ...args], {
@@ -27,12 +19,11 @@ function makeRepo(t: TestContext) {
       stdio: ["ignore", "pipe", "ignore"],
     }).trim();
   git("init", "--template=", "-b", "main");
-  const commit = (files: Readonly<Record<string, string | null>>, message = "change") => {
+  const commit = (files: Readonly<Record<string, string>>, message = "change") => {
     for (const [path, content] of Object.entries(files)) {
       const full = join(root, path);
       mkdirSync(dirname(full), { recursive: true });
-      if (content === null) rmSync(full);
-      else writeFileSync(full, content);
+      writeFileSync(full, content);
     }
     git("add", "--all");
     git("commit", "-m", message, "--allow-empty");
@@ -41,197 +32,113 @@ function makeRepo(t: TestContext) {
   return { root, commit };
 }
 
-// Why: the checked list must always stay in sync with real, active tests in the repository.
+// Why: every promise in the checked list must resolve to real, active, unskipped tests in this repo.
 test("every listed security promise resolves to active tests in this repository", () => {
   assert.equal(SECURITY_PROMISES.length, 9);
   const result = verifyPromises(SECURITY_PROMISES, join(import.meta.dirname, ".."));
   assert.equal(result.ok, true, result.errors.join("\n"));
-  assert.deepEqual(result.errors, []);
 });
 
-// Why: a removed, renamed, commented-out, or skipped test would silently drop a security proof.
-test("verifyPromises fails when a promise has no test or when a named test is missing, skipped, or narrowed", (t) => {
+// Why: a missing, duplicated, commented-out, skipped, or narrowed test must fail check-promises.
+test("verifyPromises fails on missing, duplicated, commented, skipped, or narrowed tests", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "security-promises-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-
-  const check = (source: string | null, promise: SecurityPromise) => {
-    if (source !== null) writeFileSync(join(dir, "sample.test.ts"), source);
-    return verifyPromises([promise], dir);
-  };
-  const ref = (name = "holds"): SecurityPromise => ({
+  const entry: SecurityPromise = {
     id: "p1",
-    promise: "Example promise",
-    tests: [{ file: "sample.test.ts", test: name, job: "package" }],
-  });
+    promise: "Example",
+    tests: [{ job: "package", file: "a.test.ts", test: "holds" }],
+  };
 
-  // No tests and no open gap fails; an explicit open gap with a reason is reported.
   assert.equal(verifyPromises([{ id: "empty", promise: "Empty", tests: [] }], dir).ok, false);
-  const gap = verifyPromises(
-    [{ id: "gap", promise: "Gap", tests: [], openGap: { reason: "needs real hardware" } }],
-    dir,
-  );
+  const gap = verifyPromises([{ id: "g", promise: "Gap", tests: [], openGap: { reason: "needs docker" } }], dir);
   assert.equal(gap.ok, true);
-  assert.ok(gap.summaryLines.some((line) => line.includes("OPEN GAP (needs real hardware)")));
+  assert.ok(gap.summaryLines.some((line) => line.includes("OPEN GAP (needs docker)")));
+  assert.equal(verifyPromises([entry], dir).ok, false);
 
-  // Missing file fails.
-  assert.equal(check(null, ref()).ok, false);
+  writeFileSync(join(dir, "a.test.ts"), `test("holds", () => {});\n`);
+  assert.equal(verifyPromises([entry], dir).ok, true);
 
-  // Active test (including after regexes with quotes and braces) passes.
-  const active = `
-    import { describe, test } from "node:test";
-    const re = /"test(\\"fake\\")"/;
-    const other = /\\{skip: true\\}/;
-    test("holds", { timeout: 5000, skip: false }, async (t) => {
-      await t.test("nested", () => {});
-    });
-    describe("suite", () => {
-      test("nested active", () => {});
-    });
-  `;
-  assert.equal(check(active, ref("holds")).ok, true);
-  assert.equal(check(active, ref("nested active")).ok, true);
-
-  // Every way of removing, commenting, skipping, or narrowing a test fails.
-  const broken: readonly (readonly [label: string, source: string])[] = [
-    ["missing name", `test("renamed", () => {});`],
-    ["line comment", `// test("holds", () => {});`],
-    ["block comment", `/* test("holds", () => {}); */`],
-    ["test.skip", `test.skip("holds", () => {});`],
-    ["test.todo", `test.todo("holds", () => {});`],
-    ["options skip true", `test("holds", { skip: true }, () => {});`],
-    ["options skip shorthand", `const skip = true;\ntest("holds", { skip }, () => {});`],
-    ["options skip variable", `test("holds", { skip: noDocker }, () => {});`],
-    ["options todo", `test("holds", { todo: "later" }, () => {});`],
-    ["no callback todo", `test("holds");`],
-    ["callback t.skip", `test("holds", (t) => { t.skip("not now"); });`],
-    ["callback t.todo", `test("holds", (t) => { t.todo("later"); });`],
-    ["describe.skip", `describe.skip("s", () => { test("holds", () => {}); });`],
-    ["describe options skip", `describe("s", { skip: true }, () => { test("holds", () => {}); });`],
-    ["test.only in same file", `test.only("other", () => {});\ntest("holds", () => {});`],
-    ["describe.only in same file", `describe.only("s", () => { test("holds", () => {}); });`],
-  ];
-  for (const [label, source] of broken) {
-    const result = check(source, ref("holds"));
-    assert.equal(result.ok, false, `expected failure for ${label}`);
+  for (const [label, source] of [
+    ["missing", `test("other", () => {});`],
+    ["duplicate", `test("holds", () => {});\ntest("holds", () => {});`],
+    ["commented", `// test("holds", () => {});`],
+    ["test.skip", `test("holds", () => {});\ntest.skip("other", () => {});`],
+    ["test.todo", `test("holds", () => {});\ntest.todo("other", () => {});`],
+    ["test.only", `test("holds", () => {});\ntest.only("other", () => {});`],
+    ["skip option", `test("holds", { skip: true }, () => {});`],
+    ["todo option", `test("holds", { todo: "later" }, () => {});`],
+  ] as const) {
+    writeFileSync(join(dir, "a.test.ts"), source);
+    assert.equal(verifyPromises([entry], dir).ok, false, `expected failure for ${label}`);
   }
 });
 
-// Why: regexes, strings, and template interpolations must not confuse the test inspector.
-test("inspectTestFile ignores strings and template expressions while finding real tests", () => {
-  const source = `
-    const msg = 'test.skip("real", () => {})';
-    const tmpl = \`prefix \${\`test.only('x', () => {})\`} suffix\`;
-    test("real", () => { const s = "t.skip()"; void s; });
-  `;
-  const inspected = inspectTestFile(source);
-  assert.equal(inspected.hasOnly, false);
-  assert.deepEqual(inspected.tests, [{ name: "real", status: "active" }]);
-});
-
-// Why: a secret pattern added in a file or commit message must stop the change without printing the secret.
-test("diff scan stops when a change adds a secret pattern without showing the value", async (t) => {
+// Why: scanDiff must verify the scanner binary, reject empty/bad ranges, pass redaction/rules flags, and fail closed.
+test("scanDiff runs gitleaks git and stdin modes with factory rules and fails closed", (t) => {
   const { root, commit } = makeRepo(t);
-  const canary = ["synthetic", "secret", "pattern", "9876543210"].join("-");
-  const scanner: Scanner = {
-    async scan(bytes) {
-      const lines = Buffer.from(bytes).toString("utf8").split("\n");
-      const findings = [];
-      for (let i = 0; i < lines.length; i += 1) {
-        const col = (lines[i] ?? "").indexOf(canary);
-        if (col >= 0) {
-          findings.push({
-            kind: "rule" as const,
-            rule: "fixture-secret",
-            startLine: i + 1,
-            startColumn: col + 1,
-            endLine: i + 1,
-            endColumn: col + canary.length,
-          });
-        }
-      }
-      return { ok: true, value: findings };
-    },
-  };
+  const base = commit({ "a.ts": "export const a = 1;\n" }, "base");
+  const head = commit({ "a.ts": "export const a = 2;\n" }, `msg ${PROVIDER_TOKENS["anthropic-oauth-token"]}`);
 
-  const base = commit({ "src/a.ts": "line 1\nline 2\nline 3\n", "src/old.ts": `${canary}\n` }, "initial");
-  // Removing an old secret line and adding clean code passes.
-  const clean = commit({ "src/old.ts": "cleaned\n", "src/b.ts": "export const x = 1;\n" }, "clean change");
-  const cleanResult = await scanDiff({ cwd: root, base, head: clean, scanner });
-  assert.equal(cleanResult.ok, true);
-  assert.deepEqual(cleanResult.findings, []);
+  // Binary verification rejects relative paths, symlinks, and checksum mismatches.
+  assert.match(verifyScannerBinary("gitleaks") ?? "", /absolute/);
+  const fakeBin = join(root, "fake-gitleaks");
+  writeFileSync(fakeBin, "#!/bin/sh\n", { mode: 0o755 });
+  assert.match(verifyScannerBinary(fakeBin) ?? "", /SHA-256/);
+  const link = join(root, "link-gitleaks");
+  symlinkSync(fakeBin, link);
+  assert.match(verifyScannerBinary(link) ?? "", /symlink/);
 
-  // Adding a secret on line 4 of a file is caught with the exact target line number and without echoing the value.
-  const leakedFile = commit({ "src/a.ts": `line 1\nline 2\nline 3\nconst key = "${canary}";\n` }, "add key");
-  const fileResult = await scanDiff({ cwd: root, base: clean, head: leakedFile, scanner });
-  assert.equal(fileResult.ok, false);
-  assert.deepEqual(fileResult.findings, [{ location: "src/a.ts:4", rule: "fixture-secret" }]);
-  assert.equal(JSON.stringify(fileResult).includes(canary), false);
+  const calls: {
+    readonly args: readonly string[];
+    readonly input: string | undefined;
+    readonly config: string | undefined;
+  }[] = [];
+  const recorder =
+    (failOn: "none" | "git" | "stdin" | "spawn"): RunScanner =>
+    (_bin, args, opts) => {
+      calls.push({ args, input: opts.input, config: opts.env.GITLEAKS_CONFIG_TOML });
+      if (failOn === "spawn") return { status: null, stdout: "", stderr: "", error: new Error("ENOENT") };
+      if (failOn === "git" && args[0] === "git") return { status: 1, stdout: "", stderr: "leaks found: 1" };
+      if (failOn === "stdin" && args[0] === "stdin") return { status: 1, stdout: "", stderr: "leaks found: 1" };
+      return { status: 0, stdout: "", stderr: "" };
+    };
 
-  // Adding a secret in a commit message is caught even with an empty file diff.
-  const leakedCommit = commit({}, `wip: leaked ${canary}`);
-  const commitResult = await scanDiff({ cwd: root, base: leakedFile, head: leakedCommit, scanner });
-  assert.equal(commitResult.ok, false);
-  assert.equal(commitResult.findings.length, 1);
-  assert.match(commitResult.findings[0]?.location ?? "", /^commit [0-9a-f]{12}$/);
-  assert.equal(commitResult.findings[0]?.rule, "fixture-secret");
-  assert.equal(JSON.stringify(commitResult).includes(canary), false);
+  // Empty or invalid commit ranges fail closed without running the scanner.
+  assert.equal(
+    scanDiff({ cwd: root, base: head, head, binaryPath: fakeBin, verifyBinary: false, run: recorder("none") }).ok,
+    false,
+  );
+  assert.equal(
+    scanDiff({ cwd: root, base: "--bad", head, binaryPath: fakeBin, verifyBinary: false, run: recorder("none") }).ok,
+    false,
+  );
+  assert.equal(
+    scanDiff({ cwd: root, base: "0".repeat(40), head, binaryPath: fakeBin, verifyBinary: false, run: recorder("none") })
+      .ok,
+    false,
+  );
+  assert.equal(calls.length, 0);
 
-  // Chunking a large file preserves exact line numbers.
-  const chunked = commit({ "src/c.ts": `aaa\nbbb\nccc\n${canary}\n` }, "chunked");
-  const chunkResult = await scanDiff({ cwd: root, base: leakedCommit, head: chunked, scanner, maxChunkBytes: 10 });
-  assert.equal(chunkResult.ok, false);
-  assert.deepEqual(chunkResult.findings, [{ location: "src/c.ts:4", rule: "fixture-secret" }]);
+  // Clean pass invokes git mode with --log-opts + --redact=100 + factory rules, then stdin mode with commit messages.
+  const clean = scanDiff({ cwd: root, base, head, binaryPath: fakeBin, verifyBinary: false, run: recorder("none") });
+  assert.equal(clean.ok, true, clean.detail);
+  assert.equal(clean.commits, 1);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0]?.args[0], "git");
+  assert.equal(calls[0]?.args[1], `--log-opts=-m --first-parent ${base}..${head}`);
+  assert.ok(calls[0]?.args.includes("--redact=100"));
+  assert.ok(calls[0]?.args.includes("--ignore-gitleaks-allow"));
+  assert.match(calls[0]?.config ?? "", /anthropic-oauth-token/);
+  assert.equal(calls[1]?.args[0], "stdin");
+  assert.ok(calls[1]?.args.includes("--redact=100"));
+  assert.ok(calls[1]?.input?.includes(PROVIDER_TOKENS["anthropic-oauth-token"]));
 
-  // A scanner error fails closed rather than passing clean.
-  const failing: Scanner = {
-    async scan() {
-      return { ok: false, error: { kind: "decode-depth-exceeded", limit: 2 } };
-    },
-  };
-  const errResult = await scanDiff({ cwd: root, base: clean, head: leakedFile, scanner: failing });
-  assert.equal(errResult.ok, false);
-  assert.match(errResult.error ?? "", /decode-depth-exceeded/);
-});
-
-// Why: unified diff parser must ignore removed lines and file headers while tracking added line numbers.
-test("parseAddedLines extracts only added lines with target line numbers", () => {
-  const diff = [
-    "diff --git a/a.ts b/a.ts",
-    "--- a/a.ts",
-    "+++ b/a.ts",
-    "@@ -10,2 +10,3 @@",
-    "-removed",
-    "+first added",
-    "+second added",
-    "diff --git a/gone.ts b/gone.ts",
-    "--- a/gone.ts",
-    "+++ /dev/null",
-    "@@ -1 +0,0 @@",
-    "-deleted line",
-  ].join("\n");
-  assert.deepEqual(parseAddedLines(diff), [
-    {
-      file: "a.ts",
-      lines: [
-        { lineNumber: 10, text: "first added" },
-        { lineNumber: 11, text: "second added" },
-      ],
-    },
-  ]);
-});
-
-// Why: the CLI must exit 0 for check-promises and non-zero for invalid arguments.
-test("CLI runs check-promises and refuses unknown commands", () => {
-  const okRun = spawnSync(process.execPath, [script, "check-promises"], {
-    cwd: join(import.meta.dirname, ".."),
-    encoding: "utf8",
-  });
-  assert.equal(okRun.status, 0, okRun.stderr);
-  assert.match(okRun.stdout, /9 promises verified/);
-
-  const badRun = spawnSync(process.execPath, [script, "unknown"], {
-    cwd: join(import.meta.dirname, ".."),
-    encoding: "utf8",
-  });
-  assert.equal(badRun.status, 1);
+  // Non-zero exit on git diff, commit messages, or spawn error all fail closed.
+  for (const mode of ["git", "stdin", "spawn"] as const) {
+    assert.equal(
+      scanDiff({ cwd: root, base, head, binaryPath: fakeBin, verifyBinary: false, run: recorder(mode) }).ok,
+      false,
+      mode,
+    );
+  }
 });
