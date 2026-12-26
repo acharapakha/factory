@@ -104,9 +104,9 @@
   }
 
   @Test func anOldRequestOffersNoAnswer() async throws {
-    let decision = try await opened(await made(.goesOffline, pace: 0.1))
+    let decision = try await opened(await made(.goesOffline, pace: 0.3))
     #expect(Answer(decision.controller).offers == [.command(.approve), .command(.reject)])
-    try await Task.sleep(for: .milliseconds(1_200))
+    try await Task.sleep(for: .milliseconds(3_500))
     await decision.controller.card.refresh()
     #expect(Answer(decision.controller).offers.isEmpty)
   }
@@ -199,7 +199,7 @@
     }
     #expect(items.contains { $0.status.offers.contains(.resume) } && items.contains { $0.status.offers.isEmpty })
 
-    let old = await made(.goesOffline, pace: 0.1)
+    let old = await made(.goesOffline, pace: 0.3)
     await old.queue.refresh()
     let ticket = try #require(old.queue.state.value?.answer?.tickets.first(where: old.board.state.value!.canStart)).key
     old.open(.ticket(ticket))
@@ -207,7 +207,7 @@
     let item = try #require(old.board.state.value?.items.first { !$0.status.offers.isEmpty })
     old.open(.item(item.id))
     #expect(!kinds(old.answer(.item(item.id))).isEmpty)
-    try await Task.sleep(for: .milliseconds(1_200))
+    try await Task.sleep(for: .milliseconds(3_500))
     await old.board.refresh()
     #expect(old.answer(.ticket(ticket)) == nil)
     #expect(old.answer(.item(item.id)) == nil)

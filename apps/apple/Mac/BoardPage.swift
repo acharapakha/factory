@@ -70,7 +70,9 @@ struct BoardPicture: View {
 
   var body: some View {
     ScrollViewReader { page in
-      if !groups.isEmpty { Words("⌘↓ and ⌘↑ mark a row, ⌘↩ opens it.", .detail) }
+      if !groups.isEmpty {
+        Words("⌘↓ and ⌘↑ mark a row, ⌘↩ opens it.", .detail).frame(maxWidth: .infinity, alignment: .leading)
+      }
       ScrollView {
         LazyVStack(alignment: .leading, spacing: FactorySpacing.sm) {
           ForEach(groups) { group in
