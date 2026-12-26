@@ -32,7 +32,10 @@ private let quick = 0.01
   #expect(!board.nobodyIsNeeded)
   #expect(try await StandInSource(.nobodyNeeded, pace: quick).board().nobodyIsNeeded)
   // Why: an inbox that can't be read may hold a request.
-  #expect(try await !StandInSource(.inboxUnknown, pace: quick).board().knowsAllApprovals)
+  let unsure = try await StandInSource(.inboxUnknown, pace: quick).board()
+  #expect(!unsure.nobodyIsNeeded)
+  #expect(unsure.item("item-42")?.status.attention == .unknown)
+  #expect(!unsure.items.contains { $0.status.next.contains("Nobody has to do anything") })
 }
 
 @MainActor @Test func anApprovalIsReadConfirmedAndSent() async throws {
