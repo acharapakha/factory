@@ -8,15 +8,15 @@ public enum FactoryThemeID: String, CaseIterable, Identifiable, Sendable, Codabl
 
     public var displayName: String {
         switch self {
-        case .solarizedDark: "Solarized Dark"
-        case .paper: "Paper"
+        case .solarizedDark: GeneratedTokens.solarizedDark.label
+        case .paper: GeneratedTokens.paper.label
         }
     }
 
     public var colorScheme: ColorScheme {
         switch self {
-        case .solarizedDark: .dark
-        case .paper: .light
+        case .solarizedDark: GeneratedTokens.solarizedDark.colorScheme
+        case .paper: GeneratedTokens.paper.colorScheme
         }
     }
 
@@ -283,8 +283,6 @@ public enum FactoryRadius {
 
 public enum FactoryMetrics {
     public static let controlMin: CGFloat = GeneratedTokens.Size.controlMin
-    public static let controlSm: CGFloat = GeneratedTokens.Size.controlSm
-    public static let controlMd: CGFloat = GeneratedTokens.Size.controlMd
     public static let controlLg: CGFloat = GeneratedTokens.Size.controlLg
     public static let borderWidth: CGFloat = GeneratedTokens.Size.borderWidth
     public static let focusWidth: CGFloat = GeneratedTokens.Size.focusWidth
