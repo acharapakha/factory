@@ -2,8 +2,9 @@ packages:
   - apps/*
   - packages/*
 # Build scripts stay off: @swc/core ships its binary as an optional dependency, and
-# protobufjs's script only prints a version check.
+# protobufjs's script only prints a version check. Astryx ships its styles built.
 allowBuilds:
+  "@astryxdesign/core": false
   "@swc/core": false
   protobufjs: false
 # Two packages that need each other can be neither built nor moved alone.

@@ -1,0 +1,179 @@
+// The board may import no feature and no other app, so only here can its words meet what the factory writes.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { filesNamed, warningsIn } from "../apps/web/src/page/card-lines.ts";
+import { itemOf } from "../apps/web/src/page/view.ts";
+
+const read = (path: string) => readFileSync(join(import.meta.dirname, "..", path), "utf8");
+
+/** The texts in a piece of code, with `…` for each value that is put in. Single words are codes and no lines. */
+function textsIn(code: string): string[] {
+  const texts: string[] = [];
+  for (let at = 0; at < code.length; at += 1) {
+    if (code.startsWith("//", at)) at = code.indexOf("\n", at);
+    const quote = code[at];
+    if (quote !== '"' && quote !== "`") continue;
+    let text = "";
+    for (at += 1; code[at] !== quote; at += 1) {
+      if (quote === "`" && code.startsWith("${", at)) {
+        text += "…";
+        // The value can hold texts of its own. They are found on their own when they are lines.
+        for (let depth = 0; ; at += 1) {
+          if (code[at] === "{") depth += 1;
+          if (code[at] === "}" && --depth === 0) break;
+        }
+      } else text += code[at];
+    }
+    if (/\s\S|…./.test(text)) texts.push(text);
+  }
+  return texts;
+}
+function part(code: string, from: string, to: string): string {
+  const start = code.indexOf(from);
+  const end = code.indexOf(to, start);
+  assert.ok(start >= 0 && end > start, from);
+  return code.slice(start, end);
+}
+
+type Place = "box" | "text";
+/** Every line of a card: as the factory's code has it, an example, and where the board shows it. In a card's order. */
+const LINES: readonly (readonly [source: string | null, example: string, place: Place])[] = [
+  // The board has a box of its own for a critical change, so this is no second warning.
+  ["MAKE A CRITICAL CHANGE. Nobody but you should approve it:", "", "text"],
+  ["  …: …", "  stored_data: A revert does not bring the data back.", "text"],
+  ["    …", '    "db/2.sql"', "text"],
+  ["    and … more", "    and 3 more", "text"],
+  ["It would also:", "", "text"],
+  [
+    "PUBLISH THE TICKET'S CODE OR ADDRESS. Everyone who can read the repository could then read it, also after a later correction. It is in:",
+    "",
+    "box",
+  ],
+  ["  … …", '  title "EX-2"', "box"],
+  ["If that must not happen, reject this change. It would also:", "", "text"],
+  ["push a change and merge it. First what the change says about itself, then what would be done.", "", "text"],
+  ["Pull request title: …", 'Pull request title: "Checks now: passed."', "text"],
+  ["Pull request text: …", 'Pull request text: "One\\nNot checked: two"', "text"],
+  ["Commits: …, published with these messages:", "Commits: 2, published with these messages:", "text"],
+  ["  … …", '  0123456789ab "One"', "text"],
+  ["    declared as …: …", '    declared as "latin1": "One"', "text"],
+  [null, '    declared as "x: ": this encoding can\'t be read here', "box"],
+  ["Files changed: …", "Files changed: 2", "text"],
+  ["  … ……", '  modified "a.ts" +1 -2', "text"],
+  [null, '  added "b.png" (binary)', "text"],
+  [
+    "Workflow jobs that each step can start, as the workflow files say. Jobs that another workflow starts are not looked for:",
+    "",
+    "text",
+  ],
+  ["  The …: none.", "  The push: none.", "text"],
+  ["  The …:", "  The pull request:", "text"],
+  ["    …", '    ".github/workflows/ci.yml" job "test", runner "ubuntu-latest" (on push)', "text"],
+  ["  The …: unknown, because ….", "  The merge: unknown, because they could not be read.", "box"],
+  ["Do these steps, each at most once:", "", "text"],
+  ["1. Push commit … to the branch … of ….", '1. Push commit 01 to the branch "b" of o/r.', "text"],
+  ["2. Open a pull request into ….", '2. Open a pull request into "main".', "text"],
+  ["2. Update pull request #… into ….", '2. Update pull request #4 into "main".', "text"],
+  ["3. Merge it into … at … (method: …).", '3. Merge it into "main" at 02 (method: squash).', "text"],
+  [
+    "Checks before the merge: …. Every check that the target branch requires must be there. No check may fail or still be running. Others may be skipped or neutral.",
+    "Checks before the merge: at least one must pass. Every check that the target branch requires must be there.",
+    "text",
+  ],
+  ["Checks now: ….", "Checks now: failed.", "box"],
+  [
+    "The ticket's code and address were searched for in all of this and in every added line, and not found.",
+    "",
+    "text",
+  ],
+  ["Not searched for: other words of the ticket. Compare the texts above and the files yourself.", "", "box"],
+  [
+    "Not checked: changes to files that were hidden from the agent, changes to contract tests that nobody agreed to, and code taken over from an experiment.",
+    "",
+    "box",
+  ],
+  [
+    "No fixed rule calls this change critical. The rules look above all for what can't be taken back, not for mistakes.",
+    "",
+    "text",
+  ],
+  ["Critical or not: unknown, because the factory has no judgment that belongs to this approval.", "", "box"],
+  ["No second agent checked this change. Only you and the repository's checks stand before the merge.", "", "box"],
+];
+
+// Why: whoever decides reads the box and may skip the rest. A warning that is only in the long text is easily missed.
+test("the board puts every warning of an approval's card into its box, also one that is new", () => {
+  const code = (name: string) => read(`packages/features/human-desk/src/api/${name}.ts`);
+  const written = [
+    ...textsIn(part(code("card"), "const OTHER_MARKS", "/** As the wire counts")),
+    ...textsIn(part(code("card"), "function describe(", "/** All facts of one card")),
+    ...textsIn(part(code("jobs"), "export function jobLines", "\n}\n")),
+    ...textsIn(part(code("mark"), "export function hitLines", "\n}\n")),
+  ].filter((text) => text !== "pull request");
+  // A line that is new or has changed gets its place in the list above.
+  assert.deepEqual(LINES.flatMap(([source]) => source ?? []).toSorted(), written.toSorted());
+
+  const card = LINES.map(([source, example]) => example || (source ?? ""));
+  const places = warningsIn(card, true).map((warns, index) => [card[index], warns ? "box" : "text"]);
+  assert.deepEqual(
+    places,
+    LINES.map(([, , place], index) => [card[index], place]),
+  );
+  assert.equal(filesNamed(card), 2);
+
+  // Nobody has a place for these: a new line, one below a harmless one, and a card that says only why there is none.
+  for (const text of [
+    "Known to fail: one test.",
+    "Do these steps, each at most once:\n  Not all of them.",
+    "Approving is not possible: …",
+  ])
+    assert.equal(warningsIn(text.split("\n"), true).at(-1), true, text);
+  // The board doesn't call it critical itself, so the card's word for it counts.
+  assert.equal(warningsIn(["MAKE A CRITICAL CHANGE. Nobody but you should approve it:"], false)[0], true);
+});
+
+type Board = Parameters<typeof itemOf>[0];
+/** What the board says about an item at work that waits for this. */
+function saysFor(waitsFor: object | undefined, stageId = "ship"): readonly [string | undefined, string | undefined] {
+  const at = "2026-01-02T03:04:05.000Z";
+  const row = {
+    ticket: { key: "EX-1" },
+    startedAt: at,
+    status: { itemId: "item-1", status: "running", stage: { stageId }, tasks: { variant: "unknown" } },
+    reason: {},
+    progress: { pullRequest: { variant: "none" }, waitsFor },
+  };
+  const board = { items: [row], approvals: [], allApprovals: true } as unknown as Board;
+  const { card } = itemOf(board, "item-1", Date.parse(at));
+  return [card?.state, card?.says];
+}
+
+// Why: a wait that the board doesn't know stands there as "State unknown", although the factory knows it.
+test("the board has words of its own for every kind of wait that the factory gives", () => {
+  const words: Readonly<Record<string, readonly [string, string]>> = {
+    run_slot: ["waiting", "Waits for a free run slot."],
+    checks: ["waiting", "Waits for the checks on the pull request."],
+    resume: [
+      "needs_you",
+      "The agent's run was stopped and doesn't go on by itself. Let it go on or end the item. If the agent hadn't finished this step, it starts again from its beginning, and its work so far is lost.",
+    ],
+    code_host: ["waiting", "The code host can't be read at the moment. The factory asks again."],
+  };
+  // The contract's list is open, so the server can give one that the contract doesn't name.
+  const named = /^\s+enum: \[(.*)\]$/m.exec(read("packages/contracts/schemas/work/WorkProgress.schema.yaml"))?.[1];
+  const given = [...read("apps/api/src/bindings/work.ts").matchAll(/\bkind: "(\w+)"/g)].map(([, kind]) => kind ?? "");
+  assert.ok(named && given.length > 0);
+  for (const kind of new Set([...named.split(", "), ...given])) assert.deepEqual(saysFor({ kind }), words[kind], kind);
+  assert.deepEqual(saysFor({ kind: "from_a_newer_server" }), [
+    "unknown",
+    "Waits for something this page doesn't know: from_a_newer_server.",
+  ]);
+});
+
+// Why: a stage's name comes from the project's own plan, and every object has something called "constructor".
+test("a stage can have any name", () => {
+  const [, says] = saysFor(undefined, "constructor");
+  assert.ok(says?.includes('the step "constructor"'), says);
+});

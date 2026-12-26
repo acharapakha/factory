@@ -20,6 +20,8 @@ export async function readQueue(reader: Pick<WorkSource, "listQueue">) {
   const result = await reader.listQueue();
   if (!result.ok) return err(result.error.kind);
   const { tickets, complete, backlog } = result.value;
+  // A key that comes twice names two tickets, and nobody could say which of them waits or is started.
+  if (new Set(tickets.map(({ key }) => key)).size !== tickets.length) return err("malformed_payload" as const);
   // Everything here comes from outside, so the whole of it has to pass the schema before anyone sees it.
   const list: unknown = {
     tickets: tickets.toSorted(byPriorityThenAge).map((ticket) => ({

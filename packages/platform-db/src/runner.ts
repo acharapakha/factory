@@ -80,10 +80,10 @@ type Row = Record<string, unknown>;
 // Only a recorded copy on the last applied step may resume. An unknown phase or
 // quarantined record must never look like an unapplied expansion.
 export function inspect(steps: Steps, rows: readonly Row[]) {
-  if (rows.length > steps.length) return "RECOVERY_PLAN_REQUIRED";
   for (const [index, row] of rows.entries()) {
     const step = steps[index];
-    if (!step) return "stopped";
+    // All steps of this version are there as it knows them, and a newer one has added more.
+    if (!step) return "RECOVERY_PLAN_REQUIRED";
     const copying = row.phase === 0 && step.batches.length > 0 && index === rows.length - 1;
     if (
       !isDeepStrictEqual(row, {

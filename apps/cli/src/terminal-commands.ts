@@ -69,11 +69,11 @@ function decisionVerb(commands: Commands, name: "approve" | "reject"): Verb {
     name,
     summary: reject
       ? 'Reject <approval> "<reason>".'
-      : "Review and approve <approval>. Without a terminal, --yes <digest> approves what has that digest, if the factory asks for no code. With --unless-critical it approves nothing that may need the owner.",
+      : "Review and approve <approval>. With --digest <digest> it asks only if the request still has that digest. Without a terminal, --yes <digest> approves what has that digest, if the factory asks for no code. With --unless-critical it approves nothing that may need the owner.",
     options: {
       "command-id": { type: "string" },
       full: { type: "boolean" },
-      ...(!reject && { yes: { type: "string" }, "unless-critical": { type: "boolean" } }),
+      ...(!reject && { digest: { type: "string" }, yes: { type: "string" }, "unless-critical": { type: "boolean" } }),
     },
     async run({ args, options, project, show, requireHiddenInput, askHidden, ask }) {
       const [id, note] = args;
@@ -91,7 +91,7 @@ function decisionVerb(commands: Commands, name: "approve" | "reject"): Verb {
           status: "usage",
           message: reject
             ? `use ${PROGRAM} reject <approval> "<reason>" [--full] [--command-id <id>]`
-            : `use ${PROGRAM} approve <approval> [--full] [--yes <digest>] [--unless-critical] [--command-id <id>]`,
+            : `use ${PROGRAM} approve <approval> [--full] [--digest <digest>] [--yes <digest>] [--unless-critical] [--command-id <id>]`,
         };
 
       return commands.read(project, ["GetApproval", operation, "GetCommand"], async (scope, call) => {
@@ -119,8 +119,9 @@ function decisionVerb(commands: Commands, name: "approve" | "reject"): Verb {
         if (refusal) return refusal;
         const offers = (wanted: string) => view.actions.some(({ operationId }) => operationId === wanted);
         if (!offers(operation)) return { status: "refused", code: "approval_unavailable" };
-        const { yes } = options;
-        if (yes !== undefined && yes !== expectedDigest) return { status: "refused", code: "approval_digest_differs" };
+        const { digest, yes } = options;
+        if ([digest, yes].some((named) => named !== undefined && named !== expectedDigest))
+          return { status: "refused", code: "approval_digest_differs" };
         const confirmed = async () =>
           yes === expectedDigest || (await ask("Type yes to approve this digest:")) === "yes";
 

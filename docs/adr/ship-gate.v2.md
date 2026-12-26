@@ -2,7 +2,7 @@
 id: ADR-0036
 feature: ship-gate
 version: 2
-status: proposed
+status: accepted
 date: 2026-12-23
 repos: [factory]
 supersedes: ship-gate.v1.md
