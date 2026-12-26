@@ -69,7 +69,7 @@
   }
 
   @Test func aLostAnswerIsNoSuccessAndBringsNoSecondOne() async throws {
-    let desk = await made(.answerLost)
+    let desk = await made(.answerLost, pace: 0.1)
     let decision = try await opened(desk)
     await decision.controller.prepare()
     await decision.controller.approve()
