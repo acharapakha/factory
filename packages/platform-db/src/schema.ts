@@ -105,7 +105,7 @@ function permitted([fact, kind, schema, name, detail, role, privilege, ...rest]:
   if (schema !== "public" || name === "migration_progress") return false;
   if (name === "schema_migrations") return kind === "table" && detail === "" && privilege === "SELECT";
   if (role !== "factory_app" || name.includes(".")) return false;
-  if (kind === "column" && name === "command_receipts" && privilege === "UPDATE") return false;
+  if ((name === "command_receipts" || name === "command_channels") && privilege === "UPDATE") return false;
   if (kind === "column")
     return !!detail && (privilege === "UPDATE" || privilege === "SELECT" || privilege === "INSERT");
   return (kind === "table" || kind === "view") && detail === "" && (privilege === "SELECT" || privilege === "INSERT");
