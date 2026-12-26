@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import { isDeepStrictEqual } from "node:util";
 import {
   type AudienceFact,
@@ -519,7 +520,7 @@ async function fetchWorkflowFilesAtCommit(
   }
 
   let treeSha = commitBody.tree.sha;
-  let entries: readonly unknown[] = [];
+  const entries = new Map<string, { type: "blob" | "tree" | "commit"; sha: string }>();
   for (const directory of [".github", "workflows", null]) {
     const path = `/git/trees/${treeSha}`;
     const res = await session.get(session.repoUrl + path);
@@ -534,23 +535,34 @@ async function fetchWorkflowFilesAtCommit(
       return { ok: false, reason: unverifiedReason };
     }
     if (tree.truncated) return { ok: false, reason: "truncated_tree" };
-    entries = tree.tree;
+    entries.clear();
+    for (const entry of tree.tree) {
+      if (
+        !record(entry) ||
+        typeof entry.path !== "string" ||
+        !entry.path ||
+        entry.path.includes("/") ||
+        entry.path.includes("\0") ||
+        entries.has(entry.path) ||
+        (entry.type !== "blob" && entry.type !== "tree" && entry.type !== "commit") ||
+        !gitObject(entry, session.repoUrl, `${entry.type}s`)
+      ) {
+        return { ok: false, reason: unverifiedReason };
+      }
+      entries.set(entry.path, { type: entry.type, sha: entry.sha });
+    }
     if (directory === null) break;
-    const child = entries.find((entry) => record(entry) && entry.path === directory);
+    const child = entries.get(directory);
     if (!child) return { ok: true, files: [] };
-    if (!gitObject(child, session.repoUrl, "trees") || child.type !== "tree") {
+    if (child.type !== "tree") {
       return { ok: false, reason: unverifiedReason };
     }
     treeSha = child.sha;
   }
 
   const files: WorkflowFileSnapshot[] = [];
-  for (const entry of entries) {
-    if (!record(entry) || entry.type !== "blob" || typeof entry.path !== "string") continue;
-    if (!/\.ya?ml$/i.test(entry.path)) continue;
-    if (!gitObject(entry, session.repoUrl, "blobs")) {
-      return { ok: false, reason: unverifiedReason };
-    }
+  for (const [path, entry] of entries) {
+    if (entry.type !== "blob" || !/\.ya?ml$/i.test(path)) continue;
     const blobRes = await session.get(`${session.repoUrl}/git/blobs/${entry.sha}`);
     if (!blobRes.ok) {
       return { ok: false, reason: unverified(blobRes.error, unverifiedReason) };
@@ -564,8 +576,12 @@ async function fetchWorkflowFilesAtCommit(
     ) {
       return { ok: false, reason: unverifiedReason };
     }
-    const content = Buffer.from(blob.content.replace(/\s+/g, ""), "base64").toString("utf8");
-    files.push({ path: `.github/workflows/${entry.path}`, content });
+    const encoded = blob.content.replace(/[\r\n]/g, "");
+    const bytes = Buffer.from(encoded, "base64");
+    if (bytes.toString("base64") !== encoded || bytes.length !== blob.size || !isUtf8(bytes)) {
+      return { ok: false, reason: unverifiedReason };
+    }
+    files.push({ path: `.github/workflows/${path}`, content: bytes.toString("utf8") });
   }
   return { ok: true, files };
 }

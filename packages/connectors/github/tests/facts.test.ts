@@ -257,6 +257,7 @@ function workflowRoutes(baseWorkflow: string, root = SHA_TREE) {
       sha: SHA_BLOB,
       encoding: "base64",
       content: b64(baseWorkflow),
+      size: Buffer.byteLength(baseWorkflow),
     }),
   };
 }

@@ -76,6 +76,19 @@ jobs:
             esac
           done <<< "$HEAD_REF"$'\\n'"$names"
 `;
+const guardEntry = { type: "blob", path: "poc-merge-guard.yml", sha: baseSha };
+const guardWorkflow = {
+  id: 8,
+  name: "poc-merge-guard",
+  path: ".github/workflows/poc-merge-guard.yml",
+  state: "active",
+};
+const workflowBlob = (sha: string, bytes: Buffer) => ({
+  sha,
+  encoding: "base64",
+  content: bytes.toString("base64"),
+  size: bytes.length,
+});
 function delivery(event: string) {
   const rawBody = JSON.stringify({
     repository,
@@ -390,11 +403,11 @@ function open(gh?: typeof login & { exec?: GhExec }) {
             ? { type: "tree", path: ".github", sha: secondSha }
             : sha === secondSha
               ? { type: "tree", path: "workflows", sha: thirdSha }
-              : { type: "blob", path: "poc-merge-guard.yml", sha: baseSha };
+              : guardEntry;
         return json({ sha, truncated: false, tree: protection.guardWorkflowOnDefaultBranch ? [child] : [] });
       }
-      if (path === `/git/blobs/${baseSha}`)
-        return json({ sha: baseSha, encoding: "base64", content: Buffer.from(protection.workflow).toString("base64") });
+      if (path === `/git/blobs/${baseSha}`) return json(workflowBlob(baseSha, Buffer.from(protection.workflow)));
+      if (path === "/actions/workflows/poc-merge-guard.yml") return json(guardWorkflow);
       const rule = {
         type: "required_status_checks",
         parameters: {
@@ -851,24 +864,98 @@ test("blocks exploratory work even under a normal branch name", async () => {
 
 // Why: checking only the workflow or job name accepts forged or disabled guards.
 test("requires a pinned Actions source and the guarded target workflow", async () => {
-  for (const change of ["pin", "pull_request_target", "runs-on:", "exit 1", "branches-where-head", "contents: read"]) {
+  for (const [from, to] of [
+    ["pin", ""],
+    ["pull_request_target", "pull_request"],
+    ["runs-on:", "if: false\n    runs-on:"],
+    ["runs-on:", "needs: other\n    runs-on:"],
+    ["    types:", "    branches: [other]\n    types:"],
+    ["    types:", "    paths: ['src/**']\n    types:"],
+    ["exit 1", "changed"],
+    ["branches-where-head", "changed"],
+    ["contents: read", "changed"],
+  ] as const) {
     const h = open();
     Object.assign(h.protection, { requiredCheckOnDefaultBranch: "poc-merge-guard" });
-    if (change === "pin") h.protection.integration = 1;
-    else
-      h.protection.workflow = guard.replace(
-        change,
-        change === "runs-on:"
-          ? "if: false\n    runs-on:"
-          : change === "pull_request_target"
-            ? "pull_request"
-            : "changed",
-      );
-    assert.notEqual(
+    if (from === "pin") h.protection.integration = 1;
+    else h.protection.workflow = guard.replace(from, to);
+    assert.equal(
       value(await h.host.verifyPocBranchProtection(repo, { defaultBranch: "main" })).status,
-      "enforced",
-      change,
+      "not_enforced",
+      to,
     );
+  }
+});
+
+// Why: the Actions app ID is shared by workflows, so the guard needs its own active identity.
+test("verifyPocBranchProtection requires the canonical active workflow and an unambiguous check name", async () => {
+  for (const [workflow, metadata] of [
+    [guard.replace("name: poc-merge-guard", "name: other"), guardWorkflow],
+    [guard.replace("  poc-merge-guard:", "  other:"), guardWorkflow],
+    [guard, { ...guardWorkflow, state: "disabled_manually" }],
+    [guard, { ...guardWorkflow, path: ".github/workflows/other.yml" }],
+  ] as const) {
+    const h = open();
+    Object.assign(h.protection, { requiredCheckOnDefaultBranch: "poc-merge-guard", workflow });
+    h.overrides.set("GET /actions/workflows/poc-merge-guard.yml", () => json(metadata));
+    assert.deepEqual(value(await h.host.verifyPocBranchProtection(repo, { defaultBranch: "main" })), {
+      status: "not_enforced",
+      missingReasons: ["guard_workflow"],
+    });
+  }
+  for (const [tree, other] of [
+    [[{ ...guardEntry, path: "other.yml", sha: secondSha }], guard],
+    [[guardEntry, { ...guardEntry, path: "other.yml", sha: secondSha }], "jobs:\n  poc-merge-guard: {name: other}"],
+    [[guardEntry, { ...guardEntry, path: "other.yml", sha: secondSha }], "jobs:\n  other: {name: poc-merge-guard}"],
+    [
+      [guardEntry, { ...guardEntry, path: "other.yml", sha: secondSha }],
+      `jobs:\n  other: {name: '\${{ inputs.name }}'}`,
+    ],
+  ] as const) {
+    const h = open();
+    Object.assign(h.protection, { requiredCheckOnDefaultBranch: "poc-merge-guard" });
+    h.overrides.set(`GET /git/trees/${thirdSha}`, () => json({ sha: thirdSha, truncated: false, tree }));
+    h.overrides.set(`GET /git/blobs/${secondSha}`, () => json(workflowBlob(secondSha, Buffer.from(other))));
+    assert.deepEqual(value(await h.host.verifyPocBranchProtection(repo, { defaultBranch: "main" })), {
+      status: "unverifiable",
+      missingReasons: ["guard_check_identity"],
+    });
+  }
+});
+
+// Why: a stable default ref does not imply the rules or bypass actors stayed the same.
+test("verifyPocBranchProtection rechecks both branch rules and the selected ruleset", async () => {
+  for (const change of ["rules", "ruleset"]) {
+    const h = open();
+    Object.assign(h.protection, { requiredCheckOnDefaultBranch: "poc-merge-guard" });
+    h.overrides.set(`GET /git/blobs/${baseSha}`, () => {
+      if (change === "rules") h.overrides.set("GET /rules/branches/main", () => json([]));
+      else h.protection.bypassActors = [{ actor_id: 5, actor_type: "RepositoryRole", bypass_mode: "always" }];
+      return undefined;
+    });
+    assert.deepEqual(value(await h.host.verifyPocBranchProtection(repo, { defaultBranch: "main" })), {
+      status: "unverifiable",
+      missingReasons: [`${change}_changed`],
+    });
+  }
+});
+
+// Why: a damaged answer can contain a valid guard while obscuring the rest of the workflow evidence.
+test("verifyPocBranchProtection rejects malformed workflow entries and blob bytes", async () => {
+  const blob = workflowBlob(baseSha, Buffer.from(guard));
+  for (const [path, body] of [
+    [`/git/trees/${thirdSha}`, { sha: thirdSha, truncated: false, tree: [guardEntry, null] }],
+    [`/git/blobs/${baseSha}`, { ...blob, size: blob.size + 10 }],
+    [`/git/blobs/${baseSha}`, { ...blob, content: `!${blob.content}` }],
+    [`/git/blobs/${baseSha}`, workflowBlob(baseSha, Buffer.concat([Buffer.from(`${guard}# `), Buffer.of(0xff)]))],
+  ] as const) {
+    const h = open();
+    Object.assign(h.protection, { requiredCheckOnDefaultBranch: "poc-merge-guard" });
+    h.overrides.set(`GET ${path}`, () => json(body));
+    assert.deepEqual(value(await h.host.verifyPocBranchProtection(repo, { defaultBranch: "main" })), {
+      status: "unverifiable",
+      missingReasons: ["workflow"],
+    });
   }
 });
 
@@ -935,7 +1022,7 @@ test("verifyPocBranchProtection requires a visible empty bypass list and refuses
 });
 
 // Why: pull_request_target runs from GitHub's live default branch, so a wrong or moving default branch leaves merges unguarded.
-test("verifyPocBranchProtection refuses a mismatched or changing default branch, a moved ref and a mismatched prefix", async () => {
+test("verifyPocBranchProtection refuses a mismatched or changing default branch and a moved ref", async () => {
   const repoMismatch = open();
   Object.assign(repoMismatch.protection, { requiredCheckOnDefaultBranch: "poc-merge-guard" });
   assert.deepEqual(
@@ -974,13 +1061,18 @@ test("verifyPocBranchProtection refuses a mismatched or changing default branch,
     status: "unverifiable",
     missingReasons: ["default_ref_changed"],
   });
+});
 
-  const wrongPrefix = open();
-  Object.assign(wrongPrefix.protection, { requiredCheckOnDefaultBranch: "poc-merge-guard" });
-  assert.deepEqual(
-    value(await wrongPrefix.host.verifyPocBranchProtection(repo, { defaultBranch: "main", pocBranchPrefix: "exp/" })),
-    { status: "not_enforced", missingReasons: ["guard_workflow"] },
-  );
+// Why: even if the script and policy agree on another prefix, the factory still creates poc/ branches.
+test("verifyPocBranchProtection refuses a matching guard for an unsupported prefix before authentication", async () => {
+  const h = open(login);
+  Object.assign(h.protection, {
+    requiredCheckOnDefaultBranch: "poc-merge-guard",
+    workflow: guard.replaceAll("poc/", "exp/"),
+  });
+  const result = await h.host.verifyPocBranchProtection(repo, { defaultBranch: "main", pocBranchPrefix: "exp/" });
+  assert.ok(!result.ok && result.error.kind === "invalid_spec" && result.error.field === "policy");
+  assert.deepEqual([h.commands, h.calls], [[], []]);
 });
 
 // Why: malformed or mutated policy input must fail before authentication and cannot redirect an in-flight check.
