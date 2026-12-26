@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { QueueTicket } from "@acharapakha/factory-ports/work-source";
-import { readQueue } from "../src/api/index.ts";
+import { evaluateTicketQueue, readQueue } from "../src/api/index.ts";
 
 const ticket = (key: string, more: Partial<QueueTicket> = {}): QueueTicket => ({
   key,
@@ -18,19 +18,21 @@ const read = (...tickets: readonly QueueTicket[]) =>
     listQueue: async () => ({ ok: true, value: { tickets, complete: true, backlog: { count: 0, complete: true } } }),
   });
 
-// Why: a tracker numbers "no priority" as 0, which would otherwise come before what is urgent.
-test("tickets are ordered by priority, those without one last, and then by age", async () => {
+// Why: a tracker numbers "no priority" as 0, which would otherwise come before what is urgent, and equal ages need a stable key tie-breaker.
+test("tickets are ordered by priority, those without one last, then by age and key", async () => {
   const queue = await read(
     ticket("EX-1"),
     ticket("EX-2", { priority: 4 }),
     ticket("EX-3", { priority: 1, createdAtMs: 2 }),
-    ticket("EX-4", { priority: 1 }),
+    ticket("EX-5", { priority: 1, createdAtMs: 1 }),
+    ticket("EX-4", { priority: 1, createdAtMs: 1 }),
   );
   assert(queue.ok);
   assert.deepEqual(
     queue.value.tickets.map(({ key, priority }) => [key, priority]),
     [
       ["EX-4", "urgent"],
+      ["EX-5", "urgent"],
       ["EX-3", "urgent"],
       ["EX-2", "low"],
       ["EX-1", "none"],
@@ -70,4 +72,40 @@ test("a long title is cut, and an answer in another shape is refused as a whole"
     assert.deepEqual(await read(ticket("EX-1"), ticket("EX-2", wrong)), { ok: false, error: "malformed_payload" });
   // Two tickets under one key: nobody could say which of them waits.
   assert.deepEqual(await read(ticket("EX-1"), ticket("EX-1")), { ok: false, error: "malformed_payload" });
+});
+
+// Why: automatic choice and the web board must derive the same ready, working, waiting and circular tickets from one TicketList.
+test("evaluateTicketQueue agrees with the board's ready, in-progress, waiting and cycle partitions", async () => {
+  const after = (...deps: readonly (readonly [number, QueueTicket["dependsOn"][number]["state"]])[]) =>
+    deps.map(([n, state]) => ({ key: `EX-${n}`, state }));
+  const queue = await read(
+    ticket("EX-31", { priority: 1, createdAtMs: 1 }),
+    ticket("EX-32", { priority: 2, createdAtMs: 2 }),
+    ticket("EX-33", { priority: 2, createdAtMs: 3, dependsOn: after([31, "open"], [34, "open"], [40, "closed"]) }),
+    ticket("EX-34", { category: "started", createdAtMs: 4 }),
+    ticket("EX-1", { priority: 3, createdAtMs: 5 }),
+    ticket("EX-35", { createdAtMs: 6, dependsOn: after([33, "open"], [90, "open"]) }),
+    ticket("EX-36", { createdAtMs: 7, dependsOn: after([91, "cancelled"], [92, "unknown"]) }),
+    ticket("EX-37", { createdAtMs: 8, dependsOn: after([38, "open"]) }),
+    ticket("EX-38", { createdAtMs: 9, dependsOn: after([39, "open"]) }),
+    ticket("EX-39", { createdAtMs: 10, dependsOn: after([37, "open"]) }),
+    ticket("EX-41", { createdAtMs: 11, dependsOn: after([37, "open"]) }),
+  );
+  assert(queue.ok);
+  const assessed = evaluateTicketQueue(queue.value, { local: new Map([["EX-1", "working"]]) });
+  assert(assessed.ok);
+  const byState = (wanted: string) =>
+    assessed.value.candidates.filter(({ state }) => state === wanted).map(({ key }) => key);
+  assert.deepEqual(byState("eligible"), ["EX-31", "EX-32"]);
+  assert.deepEqual(byState("working"), ["EX-1", "EX-34"]);
+  assert.deepEqual(byState("blocked"), ["EX-33", "EX-35", "EX-36", "EX-37", "EX-38", "EX-39", "EX-41"]);
+  assert.deepEqual(
+    assessed.value.candidates.filter(({ cycle }) => cycle.length > 0).map(({ key, cycle }) => [key, cycle]),
+    [
+      ["EX-37", ["EX-37", "EX-38", "EX-39"]],
+      ["EX-38", ["EX-37", "EX-38", "EX-39"]],
+      ["EX-39", ["EX-37", "EX-38", "EX-39"]],
+    ],
+  );
+  assert.deepEqual(assessed.value.selection, { variant: "selected", key: "EX-31" });
 });

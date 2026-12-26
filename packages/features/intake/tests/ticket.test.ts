@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { validateProjectId, type WorkTypePackEntry } from "@acharapakha/factory-contracts";
-import type { WorkSourceIssue, WorkSourceIssueRef } from "@acharapakha/factory-ports/work-source";
+import type { WorkSourceIssue, WorkSourceIssueRef, WorkSourceResult } from "@acharapakha/factory-ports/work-source";
 import { buildWorkItemStart, readTicket } from "../src/api/index.ts";
 
 const projectId = "demo";
@@ -309,4 +309,129 @@ test("give each try a stable item ID", async () => {
   assert.deepEqual(buildWorkItemStart(project, entry, ticket.value, 2), next);
   for (const n of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1])
     assert(!buildWorkItemStart(project, entry, ticket.value, n).ok);
+});
+
+const blockerIssue = (
+  id: string,
+  identifier: string,
+  category: WorkSourceIssue["state"]["category"],
+  teamId = "team",
+): WorkSourceIssue => ({
+  ...issue,
+  id,
+  identifier,
+  teamId,
+  state: { id: category, teamId, name: category, category },
+  authorship: { ...authorship, sourceObjectId: id },
+  comments: [],
+  relations: [],
+});
+
+// Why: manual starts keep backlog and triage open for the owner, while still checking every incoming blocker by ID.
+test("manual readTicket accepts backlog and triage when incoming blockers are completed, and ignores harmless or outbound edges", async () => {
+  for (const category of ["backlog", "triage"] as const) {
+    const seen: WorkSourceIssueRef[] = [];
+    const answer = await readTicket(
+      {
+        async getIssue(ref) {
+          seen.push(ref);
+          if (ref.kind === "identifier") {
+            return {
+              ok: true,
+              value: {
+                ...issue,
+                state: { ...state, category },
+                relations: [
+                  { id: "r1", direction: "inverse", type: "blocks", issueId: "blocker-1", relatedIssueId: "issue" },
+                  { id: "r2", direction: "forward", type: "blocks", issueId: "issue", relatedIssueId: "downstream" },
+                  { id: "r3", direction: "inverse", type: "related", issueId: "other-1", relatedIssueId: "issue" },
+                  { id: "r4", direction: "forward", type: "duplicate", issueId: "issue", relatedIssueId: "other-2" },
+                ],
+              },
+            };
+          }
+          assert.equal(ref.id, "blocker-1");
+          return { ok: true, value: blockerIssue("blocker-1", "EX-0", "completed") };
+        },
+      },
+      project,
+      "EX-1",
+    );
+    assert.ok(answer.ok, JSON.stringify(answer));
+    assert.deepEqual(seen, [
+      { kind: "identifier", identifier: "EX-1" },
+      { kind: "id", id: "blocker-1" },
+    ]);
+  }
+});
+
+// Why: an uncompleted, cancelled, inaccessible, locally unsettled or unknown-relation blocker must stop manual starts too,
+// while transient blocker read failures stay retryable.
+test("readTicket refuses uncompleted, cancelled, inaccessible, local-failed and unknown-relation blockers", async () => {
+  const withBlocker = (
+    reply: WorkSourceResult<WorkSourceIssue>,
+    local?: ReadonlyMap<string, "working" | "unconfirmed_done" | "failed" | "completed">,
+  ) =>
+    readTicket(
+      {
+        async getIssue(ref) {
+          if (ref.kind === "identifier") {
+            return {
+              ok: true,
+              value: {
+                ...issue,
+                relations: [
+                  { id: "r1", direction: "inverse", type: "blocks", issueId: "blocker-1", relatedIssueId: "issue" },
+                ],
+              },
+            };
+          }
+          return reply;
+        },
+      },
+      project,
+      "EX-1",
+      local ? { local } : {},
+    );
+
+  for (const category of ["unstarted", "started", "canceled", "duplicate"] as const) {
+    assert.deepEqual(await withBlocker({ ok: true, value: blockerIssue("blocker-1", "EX-0", category) }), {
+      ok: false,
+      error: "blocked_ticket:EX-0",
+    });
+  }
+  assert.deepEqual(
+    await withBlocker(
+      { ok: true, value: blockerIssue("blocker-1", "EX-0", "completed") },
+      new Map([["EX-0", "working"]]),
+    ),
+    { ok: false, error: "blocked_ticket:EX-0" },
+  );
+  assert.deepEqual(
+    await withBlocker(
+      { ok: true, value: blockerIssue("blocker-1", "EX-0", "completed") },
+      new Map([["EX-0", "failed"]]),
+    ),
+    { ok: false, error: "unreconciled_blocker:EX-0" },
+  );
+  assert.deepEqual(await withBlocker({ ok: false, error: { kind: "not_found", resource: "issue", id: "blocker-1" } }), {
+    ok: false,
+    error: "inaccessible_blocker",
+  });
+  assert.deepEqual(await withBlocker({ ok: true, value: blockerIssue("blocker-1", "OPS-1", "completed", "other") }), {
+    ok: false,
+    error: "inaccessible_blocker",
+  });
+  assert.deepEqual(
+    await withBlocker({ ok: false, error: { kind: "timeout", operation: "getIssue", timeoutMs: 1000 } }),
+    { ok: false, error: "timeout" },
+  );
+
+  for (const direction of ["forward", "inverse"] as const) {
+    const relation =
+      direction === "forward"
+        ? { id: "u", direction, type: "unknown" as const, issueId: "issue", relatedIssueId: "other" }
+        : { id: "u", direction, type: "unknown" as const, issueId: "other", relatedIssueId: "issue" };
+    assert.deepEqual(await read({ relations: [relation] }), { ok: false, error: "unknown_relation" });
+  }
 });
