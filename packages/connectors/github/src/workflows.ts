@@ -221,9 +221,11 @@ export function workflowListeners(snapshot: readonly WorkflowFileSnapshot[] | un
   let incomplete = !snapshot;
   for (const { path, content } of snapshot ?? []) {
     if (!WORKFLOW_FILE.test(path)) continue;
-    const root = parseWorkflowYaml(content);
+    const root = path.includes("\\") ? null : parseWorkflowYaml(content);
     if (!root) {
       incomplete = true;
+      // The host may still run it, so a change of it counts.
+      definitions.push([path, content]);
       continue;
     }
     const { on, name } = root;
@@ -249,7 +251,7 @@ function analyzeWorkflowSet(
     if (!root || matching === "unknown") {
       // An undecidable direct filter can still allow a run. Keep looking for starts in the other files too.
       out.unreadable = true;
-      out.started ||= targets.some(({ event }) => starts(event) && declares(root?.on, event));
+      out.started ||= targets.some(({ event }) => starts(event) && (!root || declares(root.on, event)));
       continue;
     }
     const events = matching.filter(starts);

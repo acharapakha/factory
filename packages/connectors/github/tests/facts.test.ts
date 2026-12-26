@@ -436,8 +436,8 @@ describe("connector-github liveFacts", () => {
     [`/repos/acme/widget/git/commits/${SHA_B}`]: json({ sha: SHA_B, tree: { sha: SHA_BLOB } }),
     [`/repos/acme/widget/git/trees/${SHA_BLOB}`]: json({ sha: SHA_BLOB, truncated: false, tree: [] }),
   };
-  function towardRelease(file?: string) {
-    const main = file ? workflowRoutes(file) : { [`/repos/acme/widget/git/commits/${SHA_A}`]: json({}, 404) };
+  function towardRelease(file?: string, status = 404) {
+    const main = file ? workflowRoutes(file) : { [`/repos/acme/widget/git/commits/${SHA_A}`]: json({}, status) };
     const { host, repo, calls } = createFactsHost(fullOrgRoutes({ ...release, ...main }));
     return async (event: string, effectClass: "git_push" | "open_pr" = "git_push", skip = false) => {
       calls.length = 0;
@@ -495,6 +495,25 @@ jobs: { deploy: { runs-on: ${"x".repeat(17_000)} } }`);
     assert.equal(fact.status, "known");
     assert.equal(fact.triggeredJobs.length, 1);
     assert.equal(fact.listeners?.incomplete, true);
+  });
+
+  // Why: a short failure of the host would otherwise look like a changed list and void the approval.
+  test("a default branch that can't be read for a moment leaves the fact unread", async () => {
+    const { fact } = await towardRelease(undefined, 503)("push");
+    assert.deepEqual(fact, { status: "unknown", reason: "upstream_error" });
+  });
+
+  // Why: the host can run a file that this parser refuses, so neither it nor a change of it may go unseen.
+  test("unreadable workflow files count as possible starts and as part of the listeners", async () => {
+    const broken = (runner: string) => `on: workflow_run\non: workflow_run\njobs: { a: { runs-on: ${runner} } }`;
+    const listeners = async (runner: string) => {
+      const { fact } = await towardRelease(broken(runner))("push\non: push");
+      assert.equal(fact.status, "unknown");
+      return fact.listeners;
+    };
+    const before = await listeners("small");
+    assert.equal(before?.incomplete, true);
+    assert.notEqual((await listeners("large"))?.digest, before.digest);
   });
 
   // Why: every workflow on the default branch costs another read, even when it can't run.

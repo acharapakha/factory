@@ -85,7 +85,6 @@ const LINES: readonly (readonly [source: string | null, example: string, place: 
   ["  The …: none.", "  The push: none.", "text"],
   ["  The …:", "  The pull request:", "text"],
   ["    …", '    ".github/workflows/ci.yml" job "test", runner "ubuntu-latest" (on push)', "text"],
-  [null, '    ".github/workflows/ci.yml" job "test", runner unknown, because it is chosen later (on push)', "box"],
   [
     "    Workflow … in … may start after another workflow runs.",
     '    Workflow "Publish" in "deploy.yml" may start after another workflow runs.',

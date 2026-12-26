@@ -668,6 +668,8 @@ async function fetchTriggersExecutor(
   let files = merging ? pushedFiles : baseFiles.get(defaultBranch);
   if (!files) {
     const tree = await filesAt(defaultBranch);
+    // A host that is busy for a moment must not look like a changed list. The caller asks again.
+    if (!tree.ok && (tree.reason === "timeout" || tree.reason === "upstream_error")) return unknownFact(tree.reason);
     if (tree.ok) files = tree.files;
   }
   return { ...fact, listeners: workflowListeners(files) };
