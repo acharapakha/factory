@@ -1,155 +1,167 @@
+import FactoryTheme
 import SwiftUI
 
-/// SwiftUI diff viewer backed by `NSTableView` on macOS and `UICollectionView` on iOS.
+/// A stored change to read before a decision. It scrolls by itself, so it needs a height of its own.
 public struct DiffView: View {
-    @State private var ownedController = DiffController()
-    private let externalController: DiffController?
-    private let inputData: Data?, inputDocument: DiffDocument?
-    private let style: DiffStyle, initialWrapsLines: Bool, showsToolbar: Bool
+  @Environment(\.factoryTheme) private var theme
+  @Environment(\.dynamicTypeSize) private var size
+  @State private var controller: DiffController
+  @State private var isLooking = false
+  @State private var query = ""
+  @FocusState private var isWriting: Bool
+  private let bytes: Data
 
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @FocusState private var isFindFocused: Bool
+  /// The bytes as the factory keeps them. The caller has checked that they are those of the request.
+  public init(bytes: Data) { self.init(bytes: bytes, DiffController()) }
 
-    public init(data: Data, style: DiffStyle = .default, wrapsLines: Bool = false, showsToolbar: Bool = true) {
-        externalController = nil; inputData = data; inputDocument = nil
-        self.style = style; initialWrapsLines = wrapsLines; self.showsToolbar = showsToolbar
-    }
-    public init(text: String, style: DiffStyle = .default, wrapsLines: Bool = false, showsToolbar: Bool = true) {
-        self.init(data: Data(text.utf8), style: style, wrapsLines: wrapsLines, showsToolbar: showsToolbar)
-    }
-    public init(document: DiffDocument, style: DiffStyle = .default, wrapsLines: Bool = false, showsToolbar: Bool = true) {
-        externalController = nil; inputData = nil; inputDocument = document
-        self.style = style; initialWrapsLines = wrapsLines; self.showsToolbar = showsToolbar
-    }
-    public init(controller: DiffController, style: DiffStyle = .default, showsToolbar: Bool = true) {
-        externalController = controller; inputData = nil; inputDocument = nil
-        self.style = style; initialWrapsLines = controller.wrapsLines; self.showsToolbar = showsToolbar
-    }
+  init(bytes: Data, _ controller: DiffController) {
+    self.bytes = bytes
+    _controller = State(initialValue: controller)
+  }
 
-    private var activeController: DiffController { externalController ?? ownedController }
-
-    private var resolvedStyle: DiffStyle {
-        #if canImport(AppKit)
-        style.usesDynamicType ? style.scaled(by: Self.macScale(for: dynamicTypeSize)) : style
-        #else
-        style
-        #endif
-    }
-
-    public var body: some View {
-        let controller = activeController, doc = controller.document
-        VStack(spacing: 0) {
-            if showsToolbar { toolbar(controller, doc); Divider() }
-            if controller.isFindPresented { findBar(controller); Divider() }
-            if doc.isIncomplete { banner("exclamationmark.triangle.fill", incompleteMessage(doc.parseWarnings), warning: true); Divider() }
-            if doc.binaryFileCount > 0 {
-                banner("doc.questionmark", "Not shown: content of \(doc.binaryFileCount) binary \(doc.binaryFileCount == 1 ? "file" : "files").", warning: true); Divider()
+  public var body: some View {
+    VStack(spacing: 0) {
+      if let change = controller.change {
+        let notices = VStack(spacing: FactorySpacing.sm) { notices(change) }.padding(FactorySpacing.sm)
+        if !change.problems.isEmpty || controller.cutLines > 0 || change.files.contains(where: \.isBinary) {
+          // Very large text must leave room for the lines, so the notices scroll when they are higher.
+          AtMost(height: 280) {
+            ViewThatFits(in: .vertical) {
+              notices
+              ScrollView { notices }
             }
-            if doc.writtenOutLineCount > 0 {
-                banner("eye.trianglebadge.exclamationmark", "Hidden characters or non-UTF-8 bytes are written out in \(doc.writtenOutLineCount) \(doc.writtenOutLineCount == 1 ? "line" : "lines"), marked with !.", warning: false); Divider()
-            }
-            if controller.isLoading {
-                ProgressView("Preparing change…").frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if doc.isEmpty {
-                Text("No code changes").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                PlatformDiffRepresentable(controller: controller, style: resolvedStyle, docID: doc.id, folds: controller.foldedFileIDs, wraps: controller.wrapsLines, search: controller.searchResult, match: controller.currentMatchIndex, scroll: controller.scrollRequest)
-            }
+          }
+          .layoutPriority(1)
         }
-        .task(id: inputData) {
-            guard externalController == nil, let inputData else { return }
-            ownedController.wrapsLines = initialWrapsLines
-            await ownedController.loadAndWait(data: inputData)
+        tools(change)
+        if change.files.isEmpty {
+          Text("The change is empty.").factoryFont(.body).frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+          DiffList(controller: controller, look: DiffLook(theme: theme, size: size))
         }
-        .task(id: inputDocument?.id) {
-            guard externalController == nil, let inputDocument else { return }
-            ownedController.wrapsLines = initialWrapsLines
-            ownedController.load(inputDocument)
-        }
+      } else {
+        ProgressView("Reading the change").frame(maxWidth: .infinity, maxHeight: .infinity)
+      }
     }
+    .foregroundStyle(theme.text)
+    .background(theme.surface)
+    .onChange(of: query) { controller.look(for: query) }
+    .task(id: bytes) {
+      (isLooking, query) = (false, "")
+      await controller.load(bytes)
+    }
+  }
 
-    @ViewBuilder
-    private func toolbar(_ controller: DiffController, _ doc: DiffDocument) -> some View {
-        HStack(spacing: 12) {
-            Menu {
-                ForEach(doc.files) { file in
-                    Button { controller.jumpToFile(id: file.id) } label: {
-                        let tail = file.isBinary ? "(Binary)" : "+\(file.additions) −\(file.deletions)"
-                        Text([file.displayPath, file.modeSummary, tail].compactMap { $0 }.joined(separator: "  "))
-                    }
-                }
-            } label: {
-                Label("\(doc.files.count) \(doc.files.count == 1 ? "file" : "files")  +\(doc.totalAdditions) −\(doc.totalDeletions)", systemImage: "doc.text.magnifyingglass").lineLimit(1)
-            }.disabled(doc.files.isEmpty)
-            Spacer(minLength: 8)
-            Toggle("Wrap", isOn: Binding(get: { controller.wrapsLines }, set: { controller.wrapsLines = $0 }))
-                .toggleStyle(.switch).fixedSize()
-            Button {
-                if controller.isFindPresented { controller.dismissFind() } else { controller.presentFind(); isFindFocused = true }
-            } label: { Label("Find", systemImage: "magnifyingglass").labelStyle(.iconOnly) }.accessibilityLabel("Find in change")
-        }.padding(.horizontal, 12).padding(.vertical, 8)
+  @ViewBuilder private func notices(_ change: DiffChange) -> some View {
+    if let first = change.problems.first {
+      FactoryBanner(tone: .danger, title: "This change can't be read completely", message: change.problemText) {
+        Button("Show") { controller.show(.line(first.line)) }.buttonStyle(.bordered).controlSize(.large)
+      }
     }
+    if let text = change.leftOutText(cutLines: controller.cutLines) {
+      FactoryBanner(tone: .attention, title: "Not everything is shown", message: text) {}
+    }
+  }
 
-    @ViewBuilder
-    private func findBar(_ controller: DiffController) -> some View {
-        HStack(spacing: 8) {
-            TextField("Find in change", text: Binding(get: { controller.searchQuery }, set: { controller.updateSearch($0) }))
-                .textFieldStyle(.roundedBorder).focused($isFindFocused).onSubmit { controller.nextMatch() }
-            if !controller.searchQuery.isEmpty {
-                Text(matchLabel(controller)).font(.footnote.monospacedDigit()).foregroundStyle(.secondary).fixedSize()
-            }
-            Button { controller.previousMatch() } label: { Image(systemName: "chevron.up") }.disabled(controller.searchResult.matches.isEmpty).accessibilityLabel("Previous match")
-            Button { controller.nextMatch() } label: { Image(systemName: "chevron.down") }.disabled(controller.searchResult.matches.isEmpty).accessibilityLabel("Next match")
-            Button { controller.dismissFind() } label: { Image(systemName: "xmark") }.accessibilityLabel("Close find")
-        }.padding(.horizontal, 12).padding(.vertical, 6)
+  @ViewBuilder private func tools(_ change: DiffChange) -> some View {
+    VStack(alignment: .leading, spacing: 0) {
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: FactorySpacing.lg) { summary(change).lineLimit(1); Spacer(); buttons }
+        VStack(alignment: .leading) { summary(change); HStack(spacing: FactorySpacing.lg) { buttons } }
+      }
+      if isLooking { search }
     }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .padding(.horizontal, FactorySpacing.md)
+    .buttonStyle(.plain)
+  }
 
-    @ViewBuilder
-    private func banner(_ icon: String, _ text: String, warning: Bool) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: icon).foregroundStyle(warning ? .orange : .secondary).accessibilityHidden(true)
-            Text(text).font(.footnote).foregroundStyle(warning ? .primary : .secondary).lineLimit(2)
-            Spacer(minLength: 0)
-        }.padding(.horizontal, 12).padding(.vertical, 6)
-    }
+  private func summary(_ change: DiffChange) -> some View {
+    Text(change.summary).factoryFont(.detail).foregroundStyle(theme.textSecondary)
+  }
 
-    private func incompleteMessage(_ w: [DiffParseWarning]) -> String {
-        guard let first = w.first else { return "" }
-        return w.count == 1
-            ? "Change could not be read completely (line \(first.lineNumber)): \(first.reason)"
-            : "Change could not be read completely (\(w.count) notices; first at line \(first.lineNumber)): \(first.reason)"
-    }
+  @ViewBuilder private var buttons: some View {
+    Button(controller.hasUnfolded ? "Fold all" : "Unfold all") { controller.foldAll(controller.hasUnfolded) }
+      .toolLook(theme)
+    Button("Find") { (isLooking, isWriting) = (true, true) }
+      .keyboardShortcut("f").toolLook(theme)
+  }
 
-    private func matchLabel(_ c: DiffController) -> String {
-        if c.isSearching { return "Searching…" }
-        let total = c.searchResult.matches.count; guard total > 0 else { return "No matches" }
-        let cur = (c.currentMatchIndex ?? 0) + 1
-        return c.searchResult.isPartial ? "\(cur) of \(total)+ (partial)" : "\(cur) of \(total)"
+  private var search: some View {
+    ViewThatFits(in: .horizontal) {
+      HStack { field.frame(minWidth: 160); steps }
+      VStack(alignment: .leading) { field; HStack { steps } }
     }
+  }
 
-    private static func macScale(for size: DynamicTypeSize) -> CGFloat {
-        switch size {
-        case .xSmall: 0.82; case .small: 0.90; case .medium: 0.95; case .large: 1.00
-        case .xLarge: 1.12; case .xxLarge: 1.24; case .xxxLarge: 1.38
-        case .accessibility1: 1.55; case .accessibility2: 1.75; case .accessibility3: 1.95
-        case .accessibility4: 2.15; case .accessibility5: 2.35
-        @unknown default: 1.0
-        }
+  private var field: some View {
+    TextField("Find in the change", text: $query)
+      .textFieldStyle(.roundedBorder).autocorrectionDisabled().focused($isWriting)
+      .onSubmit { controller.step(1) }.frame(minHeight: FactoryMetrics.controlMin)
+  }
+
+  @ViewBuilder private var steps: some View {
+    Text(controller.searchText).factoryFont(.detail).foregroundStyle(theme.textSecondary).fixedSize()
+    Group {
+      Button("Previous", systemImage: "chevron.up") { controller.step(-1) }.keyboardShortcut("g", modifiers: [.command, .shift])
+      Button("Next", systemImage: "chevron.down") { controller.step(1) }.keyboardShortcut("g")
+      Button("Close", systemImage: "xmark") { (isLooking, query) = (false, "") }.keyboardShortcut(.cancelAction)
     }
+    .labelStyle(.iconOnly).toolLook(theme)
+  }
 }
 
-private struct PlatformDiffRepresentable {
-    let controller: DiffController, style: DiffStyle, docID: UUID, folds: Set<Int>
-    let wraps: Bool, search: DiffSearchResult, match: Int?, scroll: DiffScrollRequest?
+extension View {
+  fileprivate func toolLook(_ theme: FactoryTheme) -> some View {
+    factoryFont(.detailStrong).foregroundStyle(theme.link)
+      .frame(minWidth: FactoryMetrics.controlMin, minHeight: FactoryMetrics.controlMin).contentShape(.rect)
+  }
 }
-#if canImport(AppKit)
-extension PlatformDiffRepresentable: NSViewRepresentable {
-    func makeNSView(context: Context) -> MacDiffView { MacDiffView(controller: controller, style: style) }
-    func updateNSView(_ v: MacDiffView, context: Context) { v.sync(controller: controller, style: style) }
+
+private struct AtMost: Layout {
+  let height: CGFloat
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    subviews[0].sizeThatFits(.init(width: proposal.width, height: min(proposal.height ?? height, height)))
+  }
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    subviews[0].place(at: bounds.origin, proposal: .init(bounds.size))
+  }
 }
-#elseif canImport(UIKit)
-extension PlatformDiffRepresentable: UIViewRepresentable {
-    func makeUIView(context: Context) -> IOSDiffView { IOSDiffView(controller: controller, style: style) }
-    func updateUIView(_ v: IOSDiffView, context: Context) { v.sync(controller: controller, style: style) }
+
+private func count(_ count: Int, _ one: String, _ many: String) -> String { count == 1 ? "1 \(one)" : "\(count) \(many)" }
+
+extension DiffController {
+  var searchText: String {
+    guard let matches else { return "Searching" }
+    if query.isEmpty { return "" }
+    return matches.isEmpty ? "Not found" : "\(match + 1) of \(count(matches.count, "line", "lines"))"
+  }
 }
-#endif
+
+extension DiffChange {
+  var summary: String {
+    let written = writtenOut == 0 ? "" : ". \(count(writtenOut, "line has", "lines have")) characters written out, marked with !"
+    // Git names a file twice when it becomes a symbolic link or the other way round.
+    let number = Set(files.compactMap(\.name)).count + files.count { $0.name == nil }
+    return "\(count(number, "file", "files")), +\(added) -\(removed)\(written)"
+  }
+
+  var problemText: String? {
+    guard let first = problems.first else { return nil }
+    let unread = lines.count { $0.kind == .unread }
+    return "Line \(first.line + 1) of the change: \(first.reason) "
+      + (problems.count > 1 ? "\(problems.count) files have such a place. " : "")
+      + (unread > 0 ? "\(count(unread, "line is", "lines are")) shown as raw text and marked with ?." : "Lines may be missing.")
+  }
+
+  func leftOutText(cutLines: Int) -> String? {
+    let binary = files.filter(\.isBinary)
+    let hidden = binary.reduce(0) { $0 + $1.hidden.count }
+    let facts = [
+      cutLines == 0 ? nil : "\(count(cutLines, "long line is", "long lines are")) cut. Press such a line to open it.",
+      binary.isEmpty
+        ? nil : "\(count(binary.count, "binary file", "binary files")): \(count(hidden, "line", "lines")) of content left out.",
+    ].compactMap(\.self)
+    return facts.isEmpty ? nil : facts.joined(separator: " ")
+  }
+}

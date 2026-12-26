@@ -1,23 +1,26 @@
 # FactoryDiff
 
-Purpose: Native unified diff viewer for macOS and iOS where nothing in a change is hidden, renamed, or altered without a visible mark.
+Purpose: shows a stored change on the Mac and the iPhone, so that a person can decide about it. No line of it is hidden, renamed or cut without a word.
 
 ## Boundary
 
-- **Owns:** Immutable diff values (`DiffDocument`, `DiffFile`, `DiffHunk`, `DiffLine`, `DiffSectionRow`), byte-oriented unified diff parsing (`DiffParser`), unambiguous text escaping (`UntrustedText`), presentation state (`DiffController`, `DiffSearchResult`), style values (`DiffStyle`), the macOS `NSTableView` view (`MacDiffView`), the iOS `UICollectionView` view (`IOSDiffView`), and the SwiftUI entry point (`DiffView`).
-- **Does not own:** App navigation, networking, approval state, theme palettes, or persistence.
-- **Dependencies:** Standard Apple frameworks only (`Foundation`, `Observation`, `SwiftUI`, `AppKit` on macOS, `UIKit` on iOS). Depends on no other `FactoryKit` target and no third-party packages.
+- **Owns:** reading the text of `git diff --binary --full-index --no-renames`, writing out dangerous signs, the rows with their heights and drawing, folding, opening long lines, search and copy.
+- **Does not own:** where the change comes from, whether its bytes are those of the request, the decision, colors and fonts.
+- **Depends on:** `FactoryTheme` and the system's frameworks.
 
 ## Interface
 
-- `DiffDocument`, `DiffFile`, `DiffHunk`, `DiffLine`, `DiffSectionRow`, `DiffFileKind`, `DiffLineKind`, `DiffParseWarning`: immutable `Sendable` values prepared off the main thread.
-- `DiffParser.parse(data:)` and `DiffParser.parse(_:)`: single byte-oriented unified diff parser preserving metadata, modes, binary notices, malformed lines, invalid bytes, and parse warnings.
-- `UntrustedText.escape(_:)`: single escaping for display, search, copy, and VoiceOver matching `apps/cli/src/change-text.ts`.
-- `DiffStyle`: caller-provided fonts and colors with an adaptive `.default` preset and platform font scaling.
-- `DiffController`: `@MainActor @Observable` state for off-main loading, folding, wrapping, async cancellable search, and copy.
-- `DiffView`: SwiftUI wrapper over `MacDiffView` (`NSTableView`) and `IOSDiffView` (`UICollectionView`).
+- `DiffView(bytes:)`: the one public name. It takes the exact stored bytes, scrolls by itself and needs a height. Theme and text size come from the environment.
 
-## Limit
+## Promises
 
-- Lines longer than `UntrustedText.defaultMaxDisplayScalars` are capped for on-screen display with an explicit omission notice; ordinary copy copies only displayed text, while a separate full-line action copies the complete escaped line.
-- Search scans complete escaped content and marks results as partial when capped.
+- The reader is a state machine that knows only what our own call of Git writes (`packages/features/session/src/activities/host/git.ts`). Anything else ends the reading of that file. Its other lines are shown raw with the mark `?`, and a warning stands at the top. A change of that call changes the reader too.
+- Every line of the text has a row, or is counted at the top: binary content as left out, a line of more than 2,000 bytes as cut until it is opened.
+- Dangerous signs are written out as in the terminal (`apps/cli/src/change-text.ts`). The mark `!` stands beside the line, and a copied line is the terminal's line.
+- Lines always wrap, so nothing is out of sight at the side.
+- The bytes are kept once. The rest has a fixed size for each line.
+
+## Limits
+
+- A text that ends exactly where Git could have ended it looks whole: between two files or two parts of a file, after a change of mode, or before the note about a missing line end. Only the digest shows that, and the caller checks it.
+- Letters that are written from right to left stand in their usual order within a line.
