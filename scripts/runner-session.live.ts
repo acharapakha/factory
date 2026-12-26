@@ -196,7 +196,13 @@ test("a finished turn leaves its commit, its summary and its diff where the work
   assert.ok(diff.ok && Buffer.from(diff.value).includes("done.txt"));
   const mirror = join(host, `${result.journalRef}.git`);
   assert.equal(execFileSync("git", ["-C", mirror, "cat-file", "-t", result.wipCommit]).toString().trim(), "commit");
-  assert.deepEqual([list("usage"), list("quarantine")], [[`${result.journalRef}.json`], []]);
+  // The count was sent, so no copy of it waits here.
+  const waiting = readdirSync(join(host, "usage"), { recursive: true, withFileTypes: true });
+  assert.deepEqual(
+    waiting.filter((entry) => entry.isFile()),
+    [],
+  );
+  assert.deepEqual(list("quarantine"), []);
   assert.deepEqual(reports, []);
 });
 
