@@ -718,6 +718,8 @@ export type CodeHostError =
       readonly expected: string;
       readonly actual: string;
       readonly reason?: string;
+      /** The connector refused before sending this write or attempting a remote ref update. */
+      readonly notSent?: true;
       /** What the checks were, if they are the reason. By the next look somebody may have run them again. */
       readonly checks?: ChecksSummary;
     }
