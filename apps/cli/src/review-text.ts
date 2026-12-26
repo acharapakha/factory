@@ -12,7 +12,7 @@ export function reviewLines({ review }: Partial<Review>): string[] {
     case "running":
       return [line("Under way")];
     case "unanswered":
-      return [line("No valid answer")];
+      return [line("No valid answer for the present change")];
     case "answered": {
       const known: Readonly<Record<string, string>> = {
         approve: "No objection",
