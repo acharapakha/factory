@@ -95,7 +95,7 @@ struct PhoneRootView: View {
     case .item(let id):
       ItemDetailScreen(itemID: id, board: board, source: source, appearance: appearance)
     case .approval(let summary):
-      Text(verbatim: summary.title)
+      ApprovalScreen(summary: summary, source: source, appearance: appearance)
     case .ticket(let ticket):
       TicketDetailView(ticket: ticket)
     }
