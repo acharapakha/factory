@@ -38,4 +38,8 @@ for (const [reason, submissionPhase, type, detail] of [
     assert.equal(turns, 1);
     assert.equal(f.transitions.at(-1)?.toState, "failed");
     assert.ok(f.releases.length);
+    const { events } = await lab.handle(f).fetchHistory();
+    assert.ok(
+      !events?.some((e) => e.activityTaskScheduledEventAttributes?.activityType?.name === "context.recordSummary.v1"),
+    );
   });

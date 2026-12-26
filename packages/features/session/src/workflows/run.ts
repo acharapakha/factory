@@ -1102,18 +1102,24 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     // A failed call does not prove the reservation is uncommitted. Control takes back what an ended run still holds.
     await within(CLEAR_MS, () => release(!outcome || outcome.variant === "cancelled" ? "interrupted" : "ended"));
     await within(CLEAR_MS, () => teardown(true));
-    if (outcome) {
-      const separate = patched(ISOLATE_SUMMARY);
-      await within(RECORDS_MS, async () => {
-        await boundaryIO.gates(false);
-        const scan = await io.scanMailbox({ variant: "dead_run", ...base });
-        for (const deliveryId of scan.pendingDeliveryIds)
-          await io.redirect({ projectId, deliveryId, deadRunId: runId });
-        if (!separate) await io.recordSummary({ ...base, outcome });
-      });
-      if (separate) await within(SUMMARY_MS, () => io.recordSummary({ ...base, outcome }));
-    }
-    return { safe, whole };
+    if (!outcome) return { safe };
+
+    const separate = patched(ISOLATE_SUMMARY);
+    const decide = () => {
+      if (told) return withProof(told, safe);
+      if (!safe && (cancelled || outcome.variant !== "completed" || !whole)) return unproven(outcome);
+    };
+    const error = separate ? decide() : undefined;
+    const records = within(RECORDS_MS, async () => {
+      await boundaryIO.gates(false);
+      const scan = await io.scanMailbox({ variant: "dead_run", ...base });
+      for (const deliveryId of scan.pendingDeliveryIds) await io.redirect({ projectId, deliveryId, deadRunId: runId });
+      if (!separate) await io.recordSummary({ ...base, outcome });
+    });
+    if (separate && !error)
+      await Promise.all([records, within(SUMMARY_MS, () => io.recordSummary({ ...base, outcome }))]);
+    else await records;
+    return { safe, error: separate ? error : decide() };
   }
   /** A run that has nothing left to hand in comes to its end in time, whatever it hangs on. */
   async function overdue(): Promise<never> {
@@ -1136,10 +1142,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       if (told) throw withProof(told, safe);
       throw error;
     }
-    const { safe, whole } = await close(outcome);
-    if (told) throw withProof(told, safe);
-    // A cancel can come until here.
-    if (!safe && (cancelled || outcome.variant !== "completed" || !whole)) throw unproven(outcome);
+    const { error } = await close(outcome);
+    if (error) throw error;
     return outcome;
   });
 }

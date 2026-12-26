@@ -18,6 +18,14 @@ async function ownLab(t: TestContext) {
   return own;
 }
 type Fixture = ReturnType<typeof fixture>;
+type History = Awaited<ReturnType<ReturnType<Lab["handle"]>["fetchHistory"]>>;
+const summarySchedules = ({ events }: History) =>
+  (events ?? []).filter(
+    (e) => e.activityTaskScheduledEventAttributes?.activityType?.name === "context.recordSummary.v1",
+  );
+async function assertNoSummary(f: Fixture) {
+  assert.equal(summarySchedules(await lab.handle(f).fetchHistory()).length, 0);
+}
 function command(f: Fixture, kind: RunCommandSignal["kind"]) {
   return lab.handle(f).signal("session.runCommand.v1", { kind, projectId, commandKey: crypto.randomUUID() });
 }
@@ -237,6 +245,10 @@ test("continues only between turns with bounded history growth", async (t) => {
   });
   const { histories } = await lab.run(f);
   assert.equal(histories.length, 2);
+  assert.deepEqual(
+    histories.map((history) => summarySchedules(history).length),
+    [0, 1],
+  );
   const events = histories[0]?.events ?? [];
   assert.equal(
     events.filter((e) => e.activityTaskScheduledEventAttributes?.activityType?.name === "session.commitTurn.v1").length,
@@ -1220,11 +1232,35 @@ for (const told of ["by the turn", "by its journal only"])
       } as const;
     };
     await assert.rejects(lab.run(f), endedWith("protected_value_shown", /protected value/));
+    await assertNoSummary(f);
     assert.equal(f.executions.length, 1);
     assert.equal(states(f).at(-1), "failed");
     assert.equal(f.abandonments.length, 1);
     assert.ok(f.releases.length);
   });
+
+// Why: the final fence rechecks an unread stopped turn, even after a later turn has produced a result.
+test("a protected value first found during close leaves no summary", async () => {
+  const f = fixture();
+  const asked = cutOff(f, "shown", () => command(f, "stop"));
+  const read = f.fakes["session.readJournal.v1"];
+  assert.ok(read);
+  f.fakes["session.readJournal.v1"] = async (input) => {
+    const [cut] = f.executions;
+    assert.ok(cut);
+    const journal = await read({ ...input, fence: cut.fence });
+    return states(f).at(-1) === "completed"
+      ? journal
+      : { variant: "missing", projectId: input.projectId, runId: input.runId, logicalTurn: input.logicalTurn };
+  };
+  f.hooks.transition = async (i) => {
+    if (i.toState === "stopped") await command(f, "resume");
+  };
+  await assert.rejects(lab.run(f), endedWith("protected_value_shown", /protected value/));
+  assert.equal(asked.length, 2);
+  assert.equal(states(f).at(-1), "completed");
+  await assertNoSummary(f);
+});
 
 /** A turn that works until the run asks for its journal, which then says how the turn ended. Gives what was asked. */
 function cutOff(
@@ -1951,6 +1987,7 @@ for (const [kind, fault] of [
     f.fakes["context.recordSummary.v1"] = async ({ projectId: p, runId, outcome }) => {
       assert.deepEqual([p, runId], [f.start.projectId, f.start.runId]);
       summaries.push(outcome);
+      if (fault === "stalled_scan") throw ApplicationFailure.create({ message: "stalled", nextRetryDelay: "1 hour" });
       return { summaryId: "summary" };
     };
     if (kind === "cancelled") {
@@ -2006,13 +2043,64 @@ for (const [kind, fault] of [
           : ApplicationFailure.create({ message: "stalled", nextRetryDelay: "1 hour" });
       };
     }
-    const { result } = await lab.run(f);
+    const { result, histories } = await lab.run(f);
+    const events = histories[0]?.events ?? [];
+    if (fault === "gate") {
+      const signal = events.find(
+        (e) =>
+          e.signalExternalWorkflowExecutionInitiatedEventAttributes?.signalName === "pipeline.checkInAdviceAccepted.v1",
+      );
+      const initiated = signal?.eventId;
+      assert.ok(initiated);
+      assert.ok(
+        events.some((e) => e.signalExternalWorkflowExecutionFailedEventAttributes?.initiatedEventId?.equals(initiated)),
+      );
+    } else {
+      const activity = fault === "stalled_scan" ? "messaging.scanMailbox.v1" : "messaging.redirect.v1";
+      const scheduled = events.findLast((e) => e.activityTaskScheduledEventAttributes?.activityType?.name === activity);
+      assert.ok(scheduled?.eventId, activity);
+      const scheduledId = scheduled.eventId;
+      if (fault === "failed_redirect") {
+        assert.ok(events.some((e) => e.activityTaskFailedEventAttributes?.scheduledEventId?.equals(scheduledId)));
+      } else {
+        assert.ok(
+          events.some((e) => e.activityTaskCancelRequestedEventAttributes?.scheduledEventId?.equals(scheduledId)),
+        );
+      }
+      if (fault === "stalled_scan") {
+        const [summary] = summarySchedules({ events });
+        const summaryId = summary?.eventId;
+        const task = scheduled.activityTaskScheduledEventAttributes?.workflowTaskCompletedEventId;
+        assert.ok(
+          summaryId &&
+            task &&
+            summary?.activityTaskScheduledEventAttributes?.workflowTaskCompletedEventId?.equals(task),
+        );
+        const timer = events.find(
+          (e) =>
+            e.timerStartedEventAttributes?.workflowTaskCompletedEventId?.equals(task) &&
+            e.timerStartedEventAttributes.startToFireTimeout?.seconds?.equals(600),
+        )?.eventId;
+        assert.ok(timer && events.some((e) => e.timerFiredEventAttributes?.startedEventId?.equals(timer)));
+        const teardown = events.findLast(
+          (e) => e.activityTaskScheduledEventAttributes?.activityType?.name === "session.teardown.v1",
+        )?.eventId;
+        assert.ok(
+          teardown &&
+            events.some(
+              (e) =>
+                e.activityTaskCompletedEventAttributes?.scheduledEventId?.equals(teardown) &&
+                e.eventId?.lessThan(summaryId),
+            ),
+        );
+      }
+    }
     assert.equal(result.variant, kind);
     assert.deepEqual(summaries, [result]);
   });
 
 // Why: summary recording is best-effort within one minute; a refusal, slow retry or stall must never alter a run's end.
-for (const mode of ["failed", "slow", "stalled", "stalled_unproven"] as const)
+for (const mode of ["failed", "slow", "stalled"] as const)
   test(`a ${mode} summary leaves the run's end unchanged and finishes within one minute`, async () => {
     const f = fixture();
     let calls = 0;
@@ -2023,22 +2111,24 @@ for (const mode of ["failed", "slow", "stalled", "stalled_unproven"] as const)
       if (mode === "slow") return { summaryId: "summary" };
       throw ApplicationFailure.create({ message: "stalled", nextRetryDelay: "1 hour" });
     };
-    if (mode === "stalled_unproven") {
-      cutOff(f, "missing", () => giveUp(f));
-      assert.deepEqual(await unproven(f), { variant: "cancelled", runId: f.start.runId });
-    } else {
-      const { result, histories } = await lab.run(f);
-      assert.deepEqual(result, { variant: "completed", runId: f.start.runId, resultRef: "result" });
-      const scheduled = histories[0]?.events
-        ?.map((e) => e.activityTaskScheduledEventAttributes)
-        .find((a) => a?.activityType?.name === "context.recordSummary.v1");
-      assert.equal(Number(scheduled?.scheduleToCloseTimeout?.seconds), 60);
-      assert.equal(Number(scheduled?.startToCloseTimeout?.seconds), 30);
-    }
+    const { result, histories } = await lab.run(f);
+    assert.deepEqual(result, { variant: "completed", runId: f.start.runId, resultRef: "result" });
+    const scheduled = histories[0]?.events
+      ?.map((e) => e.activityTaskScheduledEventAttributes)
+      .find((a) => a?.activityType?.name === "context.recordSummary.v1");
+    assert.equal(Number(scheduled?.scheduleToCloseTimeout?.seconds), 60);
+    assert.equal(Number(scheduled?.startToCloseTimeout?.seconds), 30);
     const { startTime, closeTime } = await lab.handle(f).describe();
     assert.ok(closeTime && closeTime.getTime() - startTime.getTime() < 2 * 60_000);
     assert.equal(calls, mode === "slow" ? 2 : 1);
   });
+
+test("an unproven end leaves no summary", async () => {
+  const f = fixture();
+  cutOff(f, "missing", () => giveUp(f));
+  assert.deepEqual(await unproven(f), { variant: "cancelled", runId: f.start.runId });
+  await assertNoSummary(f);
+});
 
 // Why: an exception or overdue exit produced no RunOutcome; close must never fabricate a failed summary for it.
 for (const kind of ["activity_failure", "end_overdue"] as const)
@@ -2071,7 +2161,7 @@ test("replays a recorded history from before summary isolation, both mid-run and
     .split("\n")
     .map((line): Record<string, unknown> => JSON.parse(line));
   const openAt = (activityName: string) => {
-    const scheduled = events.findIndex((e) =>
+    const scheduled = events.findLastIndex((e) =>
       JSON.stringify(e.activityTaskScheduledEventAttributes ?? null).includes(`"${activityName}"`),
     );
     assert.ok(scheduled >= 0, activityName);
@@ -2079,6 +2169,53 @@ test("replays a recorded history from before summary isolation, both mid-run and
     assert.ok(started > scheduled, activityName);
     return events.slice(0, started);
   };
+  // The old worker scheduled the close-time scan. It fails on the next task and the run closes without a summary.
+  const pending = openAt("messaging.scanMailbox.v1");
+  const [started, completed, ...task] = events.slice(pending.length, pending.length + 5);
+  const [timerCancelled, runCompleted] = events.slice(-2);
+  assert.ok(started && completed && task.length === 3 && timerCancelled && runCompleted);
+  const workflowTaskCompletedEventId = task[1]?.eventId;
+  const failed = {
+    eventId: completed.eventId,
+    eventTime: completed.eventTime,
+    eventType: "EVENT_TYPE_ACTIVITY_TASK_FAILED",
+    activityTaskFailedEventAttributes: {
+      scheduledEventId: pending.at(-1)?.eventId,
+      startedEventId: started.eventId,
+      failure: { message: "refused", applicationFailureInfo: { type: "invalid_request", nonRetryable: true } },
+      retryState: "RETRY_STATE_NON_RETRYABLE_FAILURE",
+    },
+  };
+  await Worker.runReplayHistory(
+    { workflowBundle: lab.bundle },
+    {
+      events: [
+        ...pending,
+        started,
+        failed,
+        ...task,
+        {
+          ...timerCancelled,
+          eventId: String(pending.length + 6),
+          timerCanceledEventAttributes: {
+            timerId: "5",
+            startedEventId: pending.at(-2)?.eventId,
+            workflowTaskCompletedEventId,
+          },
+        },
+        {
+          ...runCompleted,
+          eventId: String(pending.length + 7),
+          workflowExecutionCompletedEventAttributes: {
+            ...(runCompleted.workflowExecutionCompletedEventAttributes as object),
+            workflowTaskCompletedEventId,
+          },
+        },
+      ],
+    },
+    "run/recorded",
+  );
+
   for (const slice of [openAt("session.runTurn.v1"), openAt("context.recordSummary.v1"), events])
     await Worker.runReplayHistory({ workflowBundle: lab.bundle }, { events: slice }, "run/recorded");
 });
