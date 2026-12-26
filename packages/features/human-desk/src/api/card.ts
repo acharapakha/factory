@@ -14,7 +14,7 @@ interface Unshown {
   readonly text: string;
 }
 
-/** The limit of the text field on the wire. Only commit messages are shortened. A change that is still longer is refused. */
+/** The limit of the text field on the wire. Commit messages and job lists can be shortened. A change that is still longer is refused. */
 const MAX_TEXT = 65_536;
 /** Longest commit message on a card. The next one counts when the card is too long with the one before. */
 const MESSAGE_LIMITS = [10_000, 1_000, 100];
@@ -51,8 +51,7 @@ interface Operation {
   readonly commits: readonly Commit[];
   /** Where the change names its own ticket. */
   readonly ticketNamed: readonly { readonly place: string; readonly name: string }[];
-  /** What the steps can start, one line each. */
-  readonly jobs: readonly string[];
+  readonly steps: readonly unknown[];
 }
 
 /** Every entry read, or null when one of them can't be. */
@@ -123,7 +122,7 @@ function operationOf(record: unknown, facts: readonly StepScopeFacts[]): Operati
     body,
     commits,
     ticketNamed,
-    jobs: jobLines(steps, quoted),
+    steps,
   };
 }
 
@@ -178,7 +177,7 @@ function describe(
       : []),
   ]);
   // Text from outside comes first. However long it is, it can't push what would really happen out of sight.
-  return [
+  const before = [
     ...(joined ? joinLines(joined, op.baseBranch, quoted) : []),
     ...(mark.state === "critical"
       ? ["MAKE A CRITICAL CHANGE. Nobody but you should approve it:", ...hitLines(mark, quoted), "It would also:"]
@@ -197,8 +196,9 @@ function describe(
     ...commits,
     `Files changed: ${files.length}`,
     ...files,
-    "Workflow jobs that each step can start, as the workflow files say. Jobs that another workflow starts are not looked for:",
-    ...op.jobs,
+    "Jobs each step can start directly and workflows that may start after them:",
+  ].join("\n");
+  const after = [
     "Do these steps, each at most once:",
     `1. Push commit ${op.headRevision} to the branch ${quoted(op.branch)} of ${op.repository}.`,
     openPr === null
@@ -222,6 +222,8 @@ function describe(
     // No work type with a validating agent can reach this gate yet.
     "No second agent checked this change. Only you and the repository's checks stand before the merge.",
   ].join("\n");
+  const room = MAX_TEXT - lengthOf(before) - lengthOf(after) - 1;
+  return [before, ...jobLines(op.steps, quoted, room), after].join("\n");
 }
 
 /** All facts of one card come from the same commit. */
@@ -270,11 +272,10 @@ async function build(read: Reads, { state, waiter, bindingDigest, bundle }: Stor
   const joined = await joinedOf(read, effect.proposal.scope.itemId, operation.headRevision);
   if (joined === "unreadable") return unshown("the join with the target branch cannot be read.");
   const checks = effect.steps[2]?.checks;
-  const text = MESSAGE_LIMITS.map((limit) =>
-    describe(operation, summary, checks, mark, wasSentBack, joined, limit),
-  ).find((each) => lengthOf(each) <= MAX_TEXT);
-  if (text === undefined) return unshown("the change is too large to show in full.");
-  // The title stands at the top of the card and in the inbox.
   const title = operation.ticketNamed.length > 0 ? `[Names its ticket] ${operation.title}` : operation.title;
-  return { shown: true, title, text } as const;
+  for (const limit of MESSAGE_LIMITS) {
+    const text = describe(operation, summary, checks, mark, wasSentBack, joined, limit);
+    if (lengthOf(text) <= MAX_TEXT) return { shown: true, title, text };
+  }
+  return unshown("the change is too large to show in full.");
 }

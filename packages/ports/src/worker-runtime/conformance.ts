@@ -60,9 +60,9 @@ export interface ConformanceRuntime<V extends RuntimeValues> {
   readonly runtime: WorkerRuntime<V>;
   /** A valid spec for `start` and `resume`. */
   readonly spec: SessionSpec<V>;
-  /** False: this runtime continues no session, and says so for every reference. */
+  /** False when the runtime advertises and enforces that it cannot resume. */
   readonly resumes?: false;
-  /** A valid reference to the session `resume` continues; `wrong_session` names another one. */
+  /** A reference for `resume`; for a resumable runtime, `wrong_session` names a different one. */
   readonly ref: V["sessionRef"];
   /** A valid input for one turn. */
   readonly input: TurnInput<V>;
@@ -287,15 +287,20 @@ export function workerRuntimeCases<V extends RuntimeValues>(open: OpenRuntime<V>
       },
     ),
     define(
-      "resuming with another native session ID fails the turn",
-      "a resume must continue exactly the session it was given, never a neighbour",
+      "a resume with another native session ID or without resume support is refused",
+      "a resume may continue only the exact session it was given and only on a runtime that supports it",
       async ({ runtime, spec, input, ref, play, resumes, launches }) => {
-        play("wrong_session");
         if (resumes === false) {
-          await assert.rejects(runtime.resume(ref, spec), RuntimeFault);
+          assert.partialDeepStrictEqual(runtime.capabilities(), { resume: false });
+          await assert.rejects(
+            within(runtime.resume(ref, spec), "resume refusal"),
+            (error) =>
+              error instanceof RuntimeFault && error.errorClass === "fatal" && error.reason === "resume_unsupported",
+          );
           assert.equal(launches(), 0);
           return;
         }
+        play("wrong_session");
         assertFailed(await settle((await runtime.resume(ref, spec)).turn(input)));
       },
     ),

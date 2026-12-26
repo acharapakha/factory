@@ -63,11 +63,10 @@ export type Fault =
   | "ignores_exit_status"
   | "keeps_running_after_break"
   | "ignores_interrupt_while_streaming"
-  | "ignores_cancel_during_launch"
-  | "resumes_anyway";
+  | "ignores_cancel_during_launch";
 
 /** Something a correct runtime may do, which the suite must accept. */
-export type Trait = "limits_before_start" | "starts_slowly" | "never_resumes";
+export type Trait = "limits_before_start" | "starts_slowly";
 
 type Frame =
   | { readonly k: "init"; readonly id: string }
@@ -443,10 +442,7 @@ export function openStandIn(
     health: async () => ({ status: "ready", checkId: "local_ready" }),
     probe: async () => ({ verdict: "pass" }),
     start: async () => prepare(undefined),
-    resume: async (ref) => {
-      if (lacks("never_resumes") && !lacks("resumes_anyway")) throw new RuntimeFault("fatal", "resume_unsupported");
-      return prepare(ref);
-    },
+    resume: async (ref) => prepare(ref),
   };
 
   const labels = { untrusted: false };
@@ -473,7 +469,6 @@ export function openStandIn(
   return {
     runtime,
     spec,
-    ...(lacks("never_resumes") && { resumes: false as const }),
     ref: NATIVE_ID,
     input,
     play: (next) => {
