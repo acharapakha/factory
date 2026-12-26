@@ -19,7 +19,8 @@ let package = Package(
     .target(
       name: "FactoryBoard",
       dependencies: ["FactoryModel", "FactoryTheme"],
-      exclude: ["CHARTER.md"]
+      exclude: ["CHARTER.md"],
+      swiftSettings: [.treatAllWarnings(as: .error)]
     ),
     .testTarget(
       name: "FactoryModelTests",
