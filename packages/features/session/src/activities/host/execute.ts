@@ -35,7 +35,7 @@ export async function execute(
   host: SessionHostOptions,
   runtime: HostRuntime,
   /** The native session behind each session ID. In memory, as the runtime's own list of sessions is. */
-  sessions: Map<string, Resume>,
+  sessions: Map<string, Resume> | undefined,
   p: Prepared,
   request: TurnExecution,
   text: TurnContent,
@@ -72,7 +72,7 @@ export async function execute(
     ].join("\n"),
   };
   interrupted(signal);
-  const known = sessions.get(receipt.sessionId);
+  const known = sessions?.get(receipt.sessionId);
   let possiblySeen = request.possiblySeen;
   const handle = await (known ? runtime.resume(known, spec) : runtime.start(spec))
     .catch((error: unknown) => {
@@ -112,7 +112,7 @@ export async function execute(
       switch (event.type) {
         case "session.started": {
           requireHost(event.cliVersion === p.ready.cliVersion, "version_mismatch");
-          sessions.set(receipt.sessionId, runtime.sessionRef(event.nativeSessionId));
+          sessions?.set(receipt.sessionId, runtime.sessionRef(event.nativeSessionId));
           take(host.view.append(p.view, { sequence: input.sequence, phase: "running" }), "view_failed");
           break;
         }
