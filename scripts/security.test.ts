@@ -144,7 +144,7 @@ test("scanDiff scans merged branches without --first-parent, disables renames, a
 
   assert.deepEqual(runWith(), { ok: true, commits: 3, code: "clean" });
   assert.equal(calls.length, 3);
-  assert.equal(calls[0]?.args[1], `--log-opts=-m --no-renames ${base}..${head}`);
+  assert.equal(calls[0]?.args[1], `--log-opts=--remerge-diff --no-renames ${base}..${head}`);
   assert.equal(calls[0]?.args[1]?.includes("--first-parent"), false);
   assert.ok(calls[0]?.args.includes("--redact=100") && calls[0]?.args.includes("--ignore-gitleaks-allow"));
   assert.match(calls[0]?.config ?? "", /anthropic-oauth-token/);

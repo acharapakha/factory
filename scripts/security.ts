@@ -121,7 +121,10 @@ function inspectChanges(rawOut: string, statOut: string): readonly string[] | Sc
   return [...omitted];
 }
 
-/** Scans every commit in `base..head` using gitleaks git mode and stdin for messages and omitted blobs. */
+/**
+ * Scans every commit in `base..head` using gitleaks git mode and stdin for messages and omitted blobs.
+ * Of a merge, only what it changes itself is read: its parents are in the range, or already in the base.
+ */
 export function scanDiff(options: {
   readonly cwd: string;
   readonly base: string;
@@ -170,8 +173,8 @@ export function scanDiff(options: {
     }
 
     const inspected = inspectChanges(
-      git(["log", "-m", "--no-renames", "--raw", "--no-abbrev", "-z", "--format=", range]),
-      git(["log", "-m", "--no-renames", "--numstat", "-z", "--format=", range]),
+      git(["log", "--remerge-diff", "--no-renames", "--raw", "--no-abbrev", "-z", "--format=", range]),
+      git(["log", "--remerge-diff", "--no-renames", "--numstat", "-z", "--format=", range]),
     );
     if (typeof inspected === "string") return fail(inspected, commits);
 
@@ -191,7 +194,7 @@ export function scanDiff(options: {
       ];
       const bad = (r: ExecResult): boolean => r.spawnError !== undefined || r.status !== 0;
 
-      const diffRun = run(binaryPath, ["git", `--log-opts=-m --no-renames ${range}`, ...common, repo], {
+      const diffRun = run(binaryPath, ["git", `--log-opts=--remerge-diff --no-renames ${range}`, ...common, repo], {
         cwd: repo,
         env,
       });

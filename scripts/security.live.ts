@@ -91,6 +91,22 @@ test("real pinned gitleaks binary enforces diff, message, merge, rename, and -di
     git("merge", "--no-ff", "feat", "-m", "merge feat");
     assert.equal(scan(root, base, git("rev-parse", "HEAD")).code, "diff_scan_failed");
   }
+  // What a merge of main brings in was there before. What the merge itself adds is caught, also in a conflict.
+  for (const [own, code] of [
+    [{ "a.ts": "both\n" }, "clean"],
+    [{ "a.ts": `both ${TEST_SECRET}\n` }, "diff_scan_failed"],
+    [{ "a.ts": "both\n", "new.txt": `${TEST_SECRET}\n` }, "diff_scan_failed"],
+  ] as const) {
+    const { root, commit, git } = makeRepo(t);
+    commit({ "a.ts": "start\n" }, "base");
+    git("checkout", "-b", "feat");
+    commit({ "a.ts": "feat\n" }, "feat");
+    git("checkout", "main");
+    const base = commit({ "a.ts": "main\n", "old.txt": `${TEST_SECRET}\n` }, "main");
+    git("checkout", "feat");
+    assert.throws(() => git("merge", "main"));
+    assert.equal(scan(root, base, commit(own, "merge main")).code, code);
+  }
   // Secret in an unchanged renamed file is caught because rename detection is disabled.
   {
     const { root, commit } = makeRepo(t);
