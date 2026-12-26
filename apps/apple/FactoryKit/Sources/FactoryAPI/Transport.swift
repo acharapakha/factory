@@ -22,8 +22,10 @@ struct Transport: Sendable {
     session = URLSession(configuration: configuration, delegate: NoRedirect(), delegateQueue: nil)
   }
 
-  func ask<Answer>(_ read: Read<Answer>, within seconds: TimeInterval = 10) async throws(SourceProblem) -> Answer {
-    let (data, response) = try await answer(to: request(read), within: seconds)
+  func ask<Answer>(_ read: Read<Answer>, by deadline: ContinuousClock.Instant = .now + .seconds(10))
+    async throws(SourceProblem) -> Answer
+  {
+    let (data, response) = try await answer(to: request(read), by: deadline)
     let media = response.mimeType?.lowercased()
     guard response.statusCode == 200, media == "application/json" else {
       throw media == "application/problem+json" ? problem(data) : .noAnswer
@@ -38,7 +40,7 @@ struct Transport: Sendable {
     if !query.isEmpty { parts?.queryItems = query }
     guard let url = parts?.url else { throw .noAnswer }
     let kept: String?
-    do { kept = try logins.token() } catch { throw .loginUnavailable }
+    do { kept = try logins.token(for: address) } catch { throw .loginUnavailable }
     // Nothing else can be a login, and a line end would begin another header.
     guard let token = kept, !token.isEmpty, token.utf8.allSatisfy({ (0x21...0x7e).contains($0) }) else {
       throw .signedOut
@@ -50,12 +52,21 @@ struct Transport: Sendable {
   }
 
   private func answer(
-    to request: URLRequest, within seconds: TimeInterval
+    to request: URLRequest, by deadline: ContinuousClock.Instant
   ) async throws(SourceProblem) -> (Data, HTTPURLResponse) {
-    var request = request
-    request.timeoutInterval = seconds
+    // The session's own limit begins anew with each part of an answer, so it would not end one that only trickles in.
+    let asking = Task { [session] in try await session.data(for: request) }
+    let ending = Task {
+      try await Task.sleep(until: deadline)
+      asking.cancel()
+    }
+    defer { ending.cancel() }
     do {
-      let (data, response) = try await session.data(for: request)
+      let (data, response) = try await withTaskCancellationHandler {
+        try await asking.value
+      } onCancel: {
+        asking.cancel()
+      }
       if let response = response as? HTTPURLResponse { return (data, response) }
     } catch let error as URLError {
       switch error.code {

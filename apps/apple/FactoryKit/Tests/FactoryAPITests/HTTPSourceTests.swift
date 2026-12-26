@@ -1,5 +1,7 @@
 import FactoryModel
 import Foundation
+import Security
+import Synchronization
 import Testing
 
 @testable import FactoryAPI
@@ -25,9 +27,11 @@ private struct FixedLogin: LoginStore {
   var kept: String? = "made-up-login"
   /// Keeps the server running as long as somebody can ask it.
   var server: LocalServer?
-  func token() throws -> String? { kept }
-  func keep(_: String) throws {}
-  func forget() throws {}
+  /// The only factory that it is for. Nil for any.
+  var factory: URL?
+  func token(for asked: URL) throws -> String? { factory == nil || factory == asked ? kept : nil }
+  func keep(_: String, for _: URL) throws {}
+  func forget(_: URL) throws {}
 }
 
 private let project = "/v1/projects/proj-1"
@@ -37,6 +41,10 @@ private struct World {
   var approval: [String: Any]
   var mark: [String: Any]
   var evidence: [String: Any]
+  /// Paths whose answer is not from this world.
+  var others: [String: LocalServer.Answer] = [:]
+  /// Changes the page of the inbox before it is sent.
+  var turn: @Sendable ([String: Any]) -> [[String: Any]] = { [$0] }
 
   init() throws {
     approval = try Example.value("human-desk/ApprovalView/replacement")
@@ -55,7 +63,7 @@ private struct World {
     body["value"] = ["variant": "inline", "data": ["variant": "approval", "view": approval]]
     entry["body"] = body
     entry["thread"] = ["itemId": "item-2"]
-    page["entries"] = [entry]
+    page["entries"] = turn(entry)
     return [
       "\(project)/work": try Example.data(Example.value("work/WorkList/two-items")),
       "\(project)/inbox": try Example.data(page),
@@ -66,8 +74,8 @@ private struct World {
     ]
   }
   func serve() async throws -> (LocalServer, HTTPSource) {
-    let answers = try answers()
-    let server = try await LocalServer { path in answers[path].map { .init(body: $0) } }
+    let (answers, others) = (try answers(), others)
+    let server = try await LocalServer { path in others[path] ?? answers[path].map { .init(body: $0) } }
     return (server, try connect(server))
   }
 }
@@ -133,6 +141,93 @@ private func problem(_ ask: () async throws -> Void) async -> SourceProblem? {
   #expect(try await both.board().approvals.first?.critical == .notCritical)
 }
 
+/// The same request once more, under another ID.
+@Sendable private func again(_ entry: [String: Any], as id: String) -> [String: Any] {
+  var entry = entry
+  var body = entry["body"] as? [String: Any] ?? [:]
+  var value = body["value"] as? [String: Any] ?? [:]
+  var data = value["data"] as? [String: Any] ?? [:]
+  var view = data["view"] as? [String: Any] ?? [:]
+  var scope = view["scope"] as? [String: Any] ?? [:]
+  scope["approvalId"] = id
+  view["scope"] = scope
+  data["view"] = view
+  value["data"] = data
+  body["value"] = value
+  entry["body"] = body
+  return entry
+}
+
+/// Why: a digest doesn't hold the request's ID, so what is known of one says nothing about its twin.
+@Test func aMarkBelongsToOneRequest() async throws {
+  var world = try World()
+  world.turn = { [$0, again($0, as: "appr-9")] }
+  let (_, source) = try await world.serve()
+  let approvals = try await source.board().approvals
+  guard case .critical = approvals.first(where: { $0.id == "appr-1" })?.critical else {
+    Issue.record("\(approvals)")
+    return
+  }
+  #expect(approvals.first { $0.id == "appr-9" }?.critical == .unknown)
+}
+
+/// Why: an empty list may say that nobody is needed, so what wasn't understood has to count.
+@Test func anInboxIsWholeOnlyWhenAllOfItIsUnderstood() async throws {
+  var world = try World()
+  func isWhole(_ turn: @escaping @Sendable ([String: Any]) -> [[String: Any]]) async throws -> Bool {
+    world.turn = turn
+    let (_, source) = try await world.serve()
+    return try await source.board().knowsAllApprovals
+  }
+  @Sendable func with(_ entry: [String: Any], _ value: [String: Any]) -> [[String: Any]] {
+    var entry = entry
+    var body = entry["body"] as? [String: Any] ?? [:]
+    body["value"] = value
+    entry["body"] = body
+    return [entry]
+  }
+  #expect(try await isWhole { _ in [] })
+  #expect(try await isWhole { [$0] })
+  #expect(try await !isWhole { with($0, ["variant": "inline", "data": ["variant": "something_new"]]) })
+  #expect(try await !isWhole { with($0, ["variant": "elsewhere"]) })
+  #expect(try await !isWhole { [$0.merging(["projectId": "proj-2"]) { $1 }] })
+}
+
+/// Why: whoever is signed out must not go on seeing the owner's work, whichever part said so.
+@Test(arguments: ["inbox", "approvals/appr-1/mark", "inbox/appr-1/evidence/diff-1", "work/item-1/spend"])
+func oneRefusedLoginEndsTheWholeRead(_ part: String) async throws {
+  var world = try World()
+  let refused = Data(#"{"code":"unauthenticated"}"#.utf8)
+  world.others["\(project)/\(part)"] = .init(status: 401, type: "application/problem+json", body: refused)
+  let (_, source) = try await world.serve()
+  let said = await problem {
+    switch part {
+    case "work/item-1/spend": _ = try await source.detail(of: "item-1")
+    case "inbox": _ = try await source.board()
+    default: _ = try await source.approval("appr-1")
+    }
+  }
+  #expect(said == .signedOut)
+}
+
+/// Why: a hundred marks that each take their time would hold up the board for many minutes.
+@Test func theBoardHasOneDeadline() async throws {
+  var world = try World()
+  world.turn = { entry in (0..<20).map { again(entry, as: "appr-\($0)") } }
+  let answers = try world.answers()
+  let server = try await LocalServer { path in
+    if path.hasSuffix("/mark") { Thread.sleep(forTimeInterval: 0.2) }
+    return answers[path].map { .init(body: $0) }
+  }
+  let source = try #require(
+    HTTPSource(
+      address: server.address, project: "proj-1", logins: FixedLogin(server: server), answersWithin: .seconds(1)))
+  var board: Board?
+  let took = try await ContinuousClock().measure { board = try await source.board() }
+  #expect(took < .seconds(2))
+  #expect(board?.approvals.count == 20 && board?.approvals.last?.critical == .unknown)
+}
+
 /// Why: the owner would approve something else than they read.
 @Test func onlyTheChangeOfTheRequestIsShown() async throws {
   var world = try World()
@@ -156,6 +251,12 @@ private func problem(_ ask: () async throws -> Void) async -> SourceProblem? {
   }
   #expect(!answer.summary.isEmpty)
   #expect(detail.usage == nil)
+  var other = try World()
+  var review = try Example.value("work/WorkReview/answered")
+  review["projectId"] = "proj-2"
+  other.others["\(project)/work/item-1/review"] = .init(body: try Example.data(review))
+  let (_, wrong) = try await other.serve()
+  #expect(await problem { _ = try await wrong.detail(of: "item-1") } == .noAnswer)
   // Neither of them is there.
   #expect(await problem { _ = try await source.detail(of: "item-9") } == .noAnswer)
 }
@@ -189,9 +290,52 @@ private func problem(_ ask: () async throws -> Void) async -> SourceProblem? {
   let source = try connect(server)
   #expect(await problem { _ = try await source.board() } == .noAnswer)
   #expect(other.questions.isEmpty)
+  // Nor does the login of one factory go to another that somebody has set.
+  let elsewhere = try #require(URL(string: "https://factory.example.com"))
+  let foreign = FixedLogin(factory: elsewhere)
+  let set = try #require(HTTPSource(address: other.address, project: "proj-1", logins: foreign))
+  #expect(await problem { _ = try await set.board() } == .signedOut)
+  #expect(other.questions.isEmpty)
   for address in ["http://factory.example.com", "https://me:word@factory.example.com", "ftp://127.0.0.1"] {
     #expect(try HTTPSource(address: #require(URL(string: address)), project: "p", logins: FixedLogin()) == nil)
   }
+}
+
+/// Why: a new login that can't be kept must leave the old one, or the device is signed out by a failure.
+@Test func aLoginIsReplacedInOneStep() throws {
+  let kept = Mutex<Data?>(nil)
+  let isFull = Mutex(false)
+  let calls = KeychainLogins.Calls(
+    read: { _, found in
+      guard let data = kept.withLock({ $0 }) else { return errSecItemNotFound }
+      found?.pointee = data as CFData
+      return errSecSuccess
+    },
+    add: { new, _ in
+      if isFull.withLock({ $0 }) { return errSecDiskFull }
+      kept.withLock { $0 = (new as NSDictionary)[kSecValueData] as? Data }
+      return errSecSuccess
+    },
+    update: { _, new in
+      if kept.withLock({ $0 }) == nil { return errSecItemNotFound }
+      if isFull.withLock({ $0 }) { return errSecDiskFull }
+      kept.withLock { $0 = (new as NSDictionary)[kSecValueData] as? Data }
+      return errSecSuccess
+    },
+    delete: { _ in
+      kept.withLock { $0 = nil }
+      return errSecSuccess
+    })
+  let logins = KeychainLogins(service: "test", calls: calls)
+  let factory = try #require(URL(string: "https://factory.example.com"))
+  try logins.keep("made-up-1", for: factory)
+  try logins.keep("made-up-2", for: factory)
+  #expect(try logins.token(for: factory) == "made-up-2")
+  isFull.withLock { $0 = true }
+  #expect(throws: KeychainLogins.Failure.self) { try logins.keep("made-up-3", for: factory) }
+  #expect(try logins.token(for: factory) == "made-up-2")
+  try logins.forget(factory)
+  #expect(try logins.token(for: factory) == nil)
 }
 
 /// Why: an ID with a slash could turn a read into another one.

@@ -1,53 +1,63 @@
 import Foundation
 import Security
 
-/// Keeps the login of this device for one factory. The login never stands in a setting, an address or a log.
+/// Keeps a login of this device for each factory. It is asked with the address that the login is about to be sent to, so
+/// one factory never gets the login of another. A login never stands in a setting, an address or a log.
 public protocol LoginStore: Sendable {
   /// Nil when there is none. It throws when that can't be said now, for example while the device is locked.
-  func token() throws -> String?
-  func keep(_ token: String) throws
-  func forget() throws
+  func token(for factory: URL) throws -> String?
+  func keep(_ token: String, for factory: URL) throws
+  func forget(_ factory: URL) throws
 }
 
-/// The login in the Keychain of this device alone. It is readable only while the device is unlocked and is never copied
-/// to another one. On a Mac this needs an app that is signed with a team.
+/// The logins in the Keychain of this device alone. They are readable only while the device is unlocked and are never
+/// copied to another one. On a Mac this needs an app that is signed with a team.
 public struct KeychainLogins: LoginStore {
   public struct Failure: Error, Sendable {
     public let status: OSStatus
   }
+  /// The calls to the Keychain, so that a test can take its place.
+  struct Calls: Sendable {
+    var read: @Sendable (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus = SecItemCopyMatching
+    var add: @Sendable (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus = SecItemAdd
+    var update: @Sendable (CFDictionary, CFDictionary) -> OSStatus = SecItemUpdate
+    var delete: @Sendable (CFDictionary) -> OSStatus = SecItemDelete
+  }
   private let service: String
-  private let account: String
+  private let calls: Calls
 
-  /// `service` names the app, and `factory` the address that the login belongs to.
-  public init(service: String, factory: URL) {
+  /// `service` names the app.
+  public init(service: String) { self.init(service: service, calls: Calls()) }
+  init(service: String, calls: Calls) {
     self.service = service
-    account = factory.absoluteString
+    self.calls = calls
   }
 
-  private var item: [CFString: Any] {
+  private func item(_ factory: URL) -> [CFString: Any] {
     [
-      kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecAttrAccount: account,
+      kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecAttrAccount: factory.absoluteString,
       kSecUseDataProtectionKeychain: true, kSecAttrSynchronizable: false,
     ]
   }
-  public func token() throws -> String? {
+  public func token(for factory: URL) throws -> String? {
     var found: CFTypeRef?
-    let query = item.merging([kSecReturnData: true, kSecMatchLimit: kSecMatchLimitOne]) { $1 }
-    let status = SecItemCopyMatching(query as CFDictionary, &found)
+    let query = item(factory).merging([kSecReturnData: true, kSecMatchLimit: kSecMatchLimitOne]) { $1 }
+    let status = calls.read(query as CFDictionary, &found)
     if status == errSecItemNotFound { return nil }
     guard status == errSecSuccess, let data = found as? Data else { throw Failure(status: status) }
     return String(decoding: data, as: UTF8.self)
   }
-  public func keep(_ token: String) throws {
-    try forget()
-    let new = item.merging([
+  /// Replaces the old login in one step, so that a failure leaves it as it was.
+  public func keep(_ token: String, for factory: URL) throws {
+    let new: [CFString: Any] = [
       kSecValueData: Data(token.utf8), kSecAttrAccessible: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
-    ]) { $1 }
-    let status = SecItemAdd(new as CFDictionary, nil)
+    ]
+    var status = calls.update(item(factory) as CFDictionary, new as CFDictionary)
+    if status == errSecItemNotFound { status = calls.add(item(factory).merging(new) { $1 } as CFDictionary, nil) }
     if status != errSecSuccess { throw Failure(status: status) }
   }
-  public func forget() throws {
-    let status = SecItemDelete(item as CFDictionary)
+  public func forget(_ factory: URL) throws {
+    let status = calls.delete(item(factory) as CFDictionary)
     if status != errSecSuccess && status != errSecItemNotFound { throw Failure(status: status) }
   }
 }
