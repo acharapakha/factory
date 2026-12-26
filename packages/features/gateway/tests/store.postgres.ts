@@ -190,6 +190,39 @@ test("a repeated record gets the first answer and changed content conflicts", as
   );
 });
 
+const replacing = (entryId: string, statement: string) =>
+  claim(statement, { variant: "correction", reason: "Seen again", follows: { entryId, relation: "replaces" } });
+
+// Why: two corrections that both count would leave the entry replaced twice, with no way to tell which one holds.
+test("of two corrections of one entry at once, one is recorded and the other is stale", async (t) => {
+  const project = await openProject(t);
+  const run = await startRun(project, "corrections");
+  const { record, call, read } = await (await serve(t, project)).connect(run.token);
+  const { evidenceId } = await record(claim("Wrong"));
+  const replies = await Promise.all(
+    ["First", "Second"].map((statement) => call("record_evidence", replacing(evidenceId, statement))),
+  );
+  const outcomes = replies.map(({ isError, structuredContent }) => {
+    if (!isError) return validateEvidenceAcceptance(structuredContent) && structuredContent.variant;
+    return structuredContent && typeof structuredContent === "object" && "code" in structuredContent
+      ? structuredContent.code
+      : "unknown";
+  });
+  assert.deepEqual(outcomes.sort(), ["committed", "stale_revision"]);
+  assert.equal((await read({ kinds: ["correction"] })).entries.length, 1);
+});
+
+// Why: the entry is already replaced when a lost answer is asked for again. That must not turn it into a refusal.
+test("a repeated correction gets the first answer and is recorded once", async (t) => {
+  const project = await openProject(t);
+  const run = await startRun(project, "corrected");
+  const { record, read } = await (await serve(t, project)).connect(run.token);
+  const { evidenceId } = await record(claim("Wrong"));
+  const first = await record(replacing(evidenceId, "Right"));
+  assert.deepEqual(await record(replacing(evidenceId, "Right")), first);
+  assert.equal((await read({ kinds: ["correction"] })).entries.length, 1);
+});
+
 // Why: one record too many would make every later read of the item fail, and with it the next turn.
 test("a full item refuses another record for good and can still be read", async (t) => {
   const project = await openProject(t);
