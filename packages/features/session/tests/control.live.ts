@@ -338,7 +338,9 @@ for (const command of ["stop", "revoke"] as const)
 
 // Why: control answers for a turn's journal only under a live fence. Read after the stop took the fence, the journal
 // would fail every stopped run, and nobody would learn of a protected value in it.
-test("a stop during a turn reads the turn's journal while control still answers for it", async () => {
+// A journal that wasn't there yet is asked for once more when the resumed run ends, and control has to answer for the turn
+// that was given up long before.
+test("a stop during a turn reads the turn's journal while control still answers for it, and once more at the end", async () => {
   const stop = crypto.randomUUID();
   const p = await project(database, {
     interruption: async ({ commandKey }) => ({ type: commandKey === stop ? "stop_authorized" : "resume_explicit" }),
@@ -353,7 +355,14 @@ test("a stop during a turn reads the turn's journal while control still answers 
   p.f.fakes["session.readJournal.v1"] = async (request) => {
     const journal = await read(request).finally(() => ended.resolve());
     answers.push(journal.variant);
-    return journal;
+    const [stopped] = p.f.executions;
+    if (answers.length === 1 || !stopped) return journal;
+    const { logicalTurn, fence, batchId } = stopped;
+    assert.deepEqual([request.logicalTurn, request.originalAttemptId], [logicalTurn, fence.attemptId]);
+    const { projectId, runId } = request;
+    const turn = { projectId, runId, logicalTurn, fence, batchId, journalId: "journal", digest: digest("journal") };
+    const loss = { kind: "runtime_error", errorClass: "fatal", submissionPhase: "unknown", reason: "stopped" } as const;
+    return { variant: "found", ...turn, phase: "lost", loss };
   };
   p.f.fakes["session.runTurn.v1"] = async (execution) => {
     p.f.executions.push(execution);
@@ -364,7 +373,7 @@ test("a stop during a turn reads the turn's journal while control still answers 
     return lost();
   };
   assert.equal((await lab.run(p.f)).result.variant, "completed");
-  assert.deepEqual(answers, ["missing"]);
+  assert.deepEqual(answers, ["missing", "missing"]);
   assert.equal(p.f.executions.length, 2);
 });
 

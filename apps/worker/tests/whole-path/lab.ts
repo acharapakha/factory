@@ -276,7 +276,7 @@ export class Ticket {
   }
 
   /** What the relay does with a stored command of the owner. Gives the code of a refusal, or null. */
-  async command(variant: "stop" | "resume" | "cancel", runId?: RunId): Promise<string | null> {
+  async command(variant: "stop" | "resume" | "cancel" | "pause", runId?: RunId): Promise<string | null> {
     const commandKey = randomUUID();
     const payload = {
       variant,

@@ -404,6 +404,36 @@ test("a sealed journal is read while its turn is still cleared away", async (t) 
   await run;
 });
 
+// Why: a stop asks while the turn still ends, so before its journal is sealed. A run that waited for the clearing would
+// give up, and miss a protected value that stands in the journal by then.
+test("a journal read before the turn ends doesn't wait until the turn is cleared away", async (t) => {
+  const f = fixtureHost(t);
+  const cleared = Promise.withResolvers<void>();
+  const { remove } = f.options.containers;
+  f.options.containers.remove = async (id, ...rest) => {
+    if (id === "sandbox") await Promise.race([cleared.promise, setTimeout(3_000, undefined, { ref: false })]);
+    return remove(id, ...rest);
+  };
+  const a = await f.open();
+  const reading = Promise.withResolvers<Awaited<ReturnType<typeof a.read>>>();
+  f.state.turn = async function* () {
+    yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
+    a.read().then(reading.resolve, reading.reject);
+    await setTimeout(200);
+    yield { type: "error", errorClass: "transient", detail: "output_cut_off" };
+  };
+  await a.ready();
+  let over = false;
+  const run = assert.rejects(a.run(execution)).finally(() => {
+    over = true;
+  });
+  const found = await reading.promise;
+  assert.ok(found.variant === "found");
+  assert.deepEqual([found.phase, over], ["lost", false]);
+  cleared.resolve();
+  await run;
+});
+
 // Why: the cancel of the activity comes with a heartbeat, so many seconds late. Until then the agent would work on. A
 // recovery reads under a new attempt, and may still take over a turn that finishes.
 for (const reader of ["stop", "recovery"] as const)

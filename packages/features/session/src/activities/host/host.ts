@@ -29,6 +29,8 @@ export async function createSessionHost(options: SessionHostOptions) {
   const { root } = host;
   let active: Prepared | undefined;
   let executing: AbortController | undefined;
+  /** Settles once the running turn has its last record, before it is cleared away. */
+  let recorded: Promise<void> | undefined;
   const sessions = new Map<string, Resume>();
   let tail = Promise.resolve();
   function serial<T>(work: () => Promise<T>) {
@@ -92,6 +94,8 @@ export async function createSessionHost(options: SessionHostOptions) {
   async function runTurn(request: TurnExecution) {
     const p = active;
     const record = journal(root, request);
+    const end = Promise.withResolvers<void>();
+    recorded = end.promise;
     /** The program may have got the turn. */
     let started = false;
     let owned = false;
@@ -152,6 +156,7 @@ export async function createSessionHost(options: SessionHostOptions) {
       if (files.summaryDigest) await keepMirror(root, record.journalId);
       await record.write(result.variant, { result, ...resumable(p) }, files);
       started = false;
+      end.resolve();
       // What fails here is reported, and the next provision or teardown tries again.
       if (final) await cleanup(p);
       else p.resources.move("finish");
@@ -169,6 +174,7 @@ export async function createSessionHost(options: SessionHostOptions) {
           await removeMirrors(root, [record.journalId]);
           await record.write("lost", { loss, ...resumable(p) });
         });
+      end.resolve();
       const errors = owned && p ? await cleanup(p) : [];
       if (stopped) {
         const cancelled = new CancelledFailure("stopped");
@@ -179,6 +185,8 @@ export async function createSessionHost(options: SessionHostOptions) {
     } finally {
       clearInterval(heartbeat);
       executing = undefined;
+      end.resolve();
+      recorded = undefined;
     }
   }
   const activities = [
@@ -192,8 +200,13 @@ export async function createSessionHost(options: SessionHostOptions) {
       if (active?.receipt.runId === runId && fence.attemptId === originalAttemptId && isCurrent(active.receipt, fence))
         executing?.abort();
       // A sealed journal never changes again, so nobody has to wait until the turn is cleared away.
-      const sealed = await readJournal(host, request).catch(() => undefined);
-      if (sealed?.variant === "found" && sealed.phase !== "started") return sealed;
+      async function sealed() {
+        const found = await readJournal(host, request).catch(() => undefined);
+        return found?.variant === "found" && found.phase !== "started" ? found : undefined;
+      }
+      const running = recorded;
+      const found = (await sealed()) ?? (running && (await running.then(sealed)));
+      if (found) return found;
       return serial(async () => {
         try {
           return await readJournal(host, request);

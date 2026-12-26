@@ -140,17 +140,10 @@ test("abandons empty disclosure and parks until interrupted", async () => {
 // Why: a fence during execution must interrupt the old attempt before resuming.
 test("fences an open turn, then resumes under a different attempt", async () => {
   const f = fixture();
-  const fenced = Promise.withResolvers<void>();
-  f.fakes["session.runTurn.v1"] = async (i) => {
-    f.executions.push(i);
-    if (f.executions.length === 1) {
-      await lab.handle(f).signal("session.runFenced.v1", { projectId, reason: "revoked", causeRef: "revocation" });
-      await fenced.promise;
-    }
-    return completion(i);
-  };
+  cutOff(f, "lost", () =>
+    lab.handle(f).signal("session.runFenced.v1", { projectId, reason: "revoked", causeRef: "revocation" }),
+  );
   f.hooks.transition = async (i) => {
-    if (i.toState === "stopping") fenced.resolve();
     if (i.toState === "stopped") await command(f, "resume");
   };
   await lab.run(f);
@@ -787,7 +780,8 @@ test("a cancel and a fence win over a resume in every order", async () => {
 });
 
 // Why: a host on which the turn never ends must not keep the owner from a run that is stopped or cancelled. A cancel
-// waits just as long, because an item may go on after it, and then it matters what the agent saw.
+// waits just as long, because an item may go on after it, and then it matters what the agent saw. A resumed run does its
+// work, but nobody may count on it as long as the host doesn't say what the stopped turn showed.
 for (const then of ["resume", "cancel"] as const)
   test(`a stop waits for a host that never answers only up to a limit, then ${then}`, async () => {
     const f = fixture();
@@ -808,7 +802,7 @@ for (const then of ["resume", "cancel"] as const)
       }
       await command(f, then);
     };
-    const outcome = then === "resume" ? (await lab.run(f, during)).result : await unproven(f, during);
+    const outcome = await unproven(f, during);
     assert.partialDeepStrictEqual(outcome, { variant: then === "resume" ? "completed" : "cancelled" });
     if (then === "cancel") {
       const { startTime, closeTime } = await lab.handle(f).describe();
@@ -1420,6 +1414,46 @@ for (const known of [true, false])
     if (known) assert.equal((await lab.run(f)).result.variant, "cancelled");
     else await assert.rejects(lab.run(f), endedWith("run_end_unproven", /isn't shown/));
     assert.equal(f.executions.length, last);
+  });
+
+// Why: the run that completes knows what an earlier history met only from what that one handed on. A turn that was lost
+// with its host is recovered in the same way as ever. One that was stopped may have shown a value that nobody told of.
+for (const first of ["was lost", "was stopped"] as const)
+  test(`a run ${first === "was lost" ? "completes" : "doesn't count"} in a later history when a turn before ${first} without a journal`, async (t) => {
+    const lab = await ownLab(t);
+    const f = fixture();
+    f.snapshot.values["run.turns_per_history"] = 1;
+    const read = f.fakes["session.readTurn.v1"];
+    assert.ok(read);
+    keepWorking(f);
+    nonNative(f);
+    const goesOn = f.fakes["session.readTurn.v1"];
+    assert.ok(goesOn);
+    f.fakes["session.readTurn.v1"] = async (i) => (f.executions.length === 3 ? read(i) : goesOn(i));
+    const send = (kind: "stop" | "resume") =>
+      lab.handle(f).signal("session.runCommand.v1", { kind, projectId, commandKey: crypto.randomUUID() });
+    const asked = Promise.withResolvers<void>();
+    f.fakes["session.runTurn.v1"] = async (i) => {
+      f.executions.push(i);
+      if (f.executions.length > 1) return completion(i, f.executions.length === 3 ? "result" : "continue");
+      if (first === "was stopped") {
+        await send("stop");
+        await Promise.race([asked.promise, setTimeout(5_000, undefined, { ref: false })]);
+        throw new CancelledFailure("cut off");
+      }
+      const lost = { kind: "process_killed", errorClass: "transient", submissionPhase: "submitted", reason: "lost" };
+      throw ApplicationFailure.nonRetryable("lost", "turn_lost", lost);
+    };
+    f.fakes["session.readJournal.v1"] = async ({ projectId, runId, logicalTurn }) => {
+      asked.resolve();
+      return { variant: "missing", projectId, runId, logicalTurn };
+    };
+    f.hooks.transition = async (i) => {
+      if (i.toState === "stopped") await send("resume");
+    };
+    if (first === "was lost") assert.equal((await lab.run(f)).result.variant, "completed");
+    else await assert.rejects(lab.run(f), endedWith("run_end_unproven", /isn't shown/));
+    assert.equal(f.executions.length, 3);
   });
 
 // Why: control owns the deadline decision even when its clock lags behind workflow time.

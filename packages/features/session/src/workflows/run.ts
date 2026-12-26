@@ -23,6 +23,9 @@ import { type Completion, Turn } from "./turn.ts";
 
 type Selected = Extract<wire.ProfileChoice, { variant: "selected" }>;
 type Resolved = Extract<wire.RuntimeResolution, { variant: "resolved" }>;
+type HandedTurn = { logicalTurn: wire.LogicalTurn; attemptId: wire.AttemptId; hostId: string };
+/** `stopped`: a stop, a cancel or a fence ended the turn, so the host told of nothing that it saw, and only its journal can. */
+type UnreadTurn = HandedTurn & { stopped: boolean };
 type Session = { hostId: string; receipt: wire.AssemblyReceipt; native: boolean; fence: wire.Fence; profile: Selected };
 interface Continued {
   effectSeq: number;
@@ -30,8 +33,8 @@ interface Continued {
   settings: wire.SettingsSnapshotResult;
   session: Session;
   fenceState?: runs.RunFenceState;
-  /** Every turn so far is known to have shown no protected value. Without it nobody knows. */
-  allRead?: true;
+  /** The turns so far whose end no journal tells. Without the list nobody knows whether there are any. */
+  unread?: readonly UnreadTurn[];
 }
 type Cause = Pick<wire.RunTransitionRequest, "commandKey" | "causeRef" | "causation">;
 
@@ -138,9 +141,10 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   /** Why the run fails, when its outcome has no word for it. */
   let told: ApplicationFailure | undefined;
   /** The turn that a host was asked to run and that nobody has the end of yet. */
-  let handed: { logicalTurn: wire.LogicalTurn; attemptId: wire.AttemptId; hostId: string } | undefined;
-  /** No journal says how one of the turns ended, so it may have shown a protected value. */
-  let unread = carried !== undefined && carried.allRead !== true;
+  let handed: HandedTurn | undefined;
+  /** No journal says how these turns ended, so each may have shown a protected value. */
+  let unread = carried?.unread ?? [];
+  const unknown = carried !== undefined && carried.unread === undefined;
   /** No attempt of the run can write any more. */
   let fenced = !carried;
   let cancelled = false;
@@ -180,7 +184,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   }
   async function bump(event: runs.RunFenceEvent) {
     // Control answers for a turn's journal only while the run has a live attempt.
-    if (event.type !== "fence_new_attempt") await account();
+    if (event.type !== "fence_new_attempt") await account(true);
     const expected = fenceState && runs.runFenceTransition(fenceState, event);
     if (expected) requireValid(expected.ok);
     fenced = false;
@@ -639,26 +643,38 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     await end;
     return done === true;
   }
-  /** Takes note of how the handed turn ended. Only a journal that says so shows that the turn is no reason to stop. */
-  function judge(journal: wire.JournalRef | undefined) {
-    handed = undefined;
+  /** Takes note of how a turn ended. Only a journal that says so shows that the turn is no reason to stop. */
+  function judge(turn: UnreadTurn, journal: wire.JournalRef | undefined) {
+    const same = (other?: HandedTurn) =>
+      other?.attemptId === turn.attemptId && other.logicalTurn.logicalTurnSeq === turn.logicalTurn.logicalTurnSeq;
+    if (same(handed)) handed = undefined;
+    unread = unread.filter((other) => !same(other));
     if (journal?.variant === "found" && journal.loss?.reason === PROTECTED_VALUE) told = exposure();
     // A file that says only that the turn began was cut off before the host could write down what it saw.
-    else if (journal?.variant !== "found" || journal.phase === "started") unread = true;
+    else if (journal?.variant !== "found" || journal.phase === "started") unread = [...unread, turn];
   }
   /**
    * Finds out how the handed turn ended, before it or its fence is given up. After a stop or a cancel the host reports
-   * only that, and its journal has the rest. It answers once the turn has ended there.
+   * only that, and its journal has the rest. It answers once the turn has ended there. `again`: the journals of earlier
+   * turns that were stopped are asked for once more, because after this fence control answers for none.
    */
-  async function account() {
-    if (!handed || !fenceState) return;
-    const { logicalTurn, attemptId: originalAttemptId, hostId } = handed;
-    const request = { ...base, logicalTurn, originalAttemptId, fence: fenceState.fence };
-    let journal: wire.JournalRef | undefined;
-    await within(JOURNAL_READ_MS, async () => {
-      journal = await io.readJournal(hostId)(request);
-    });
-    judge(journal);
+  async function account(again = false) {
+    if (!fenceState) return;
+    const { fence } = fenceState;
+    const asked = [
+      ...(handed ? [{ ...handed, stopped: true }] : []),
+      ...(again && !fenced ? unread.filter(({ stopped }) => stopped) : []),
+    ];
+    await Promise.all(
+      asked.map(async (turn) => {
+        const { logicalTurn, attemptId: originalAttemptId, hostId } = turn;
+        let journal: wire.JournalRef | undefined;
+        await within(JOURNAL_READ_MS, async () => {
+          journal = await io.readJournal(hostId)({ ...base, logicalTurn, originalAttemptId, fence });
+        });
+        judge(turn, journal);
+      }),
+    );
   }
 
   async function settled({ logicalTurn, checkpointId, turnOutcome }: wire.CommittedTurn) {
@@ -687,7 +703,11 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         if (!(failure(error) instanceof TimeoutFailure)) throw error;
         return { variant: "host_unreachable" } as const;
       });
-    judge(journal.variant === "host_unreachable" ? undefined : journal);
+    handed = undefined;
+    judge(
+      { logicalTurn, attemptId: priorFence.attemptId, hostId, stopped: false },
+      journal.variant === "host_unreachable" ? undefined : journal,
+    );
     if (told && patched(PROTECTED_VALUE)) return exhausted();
     const finished = journal.variant === "found" && journal.phase === "completed";
     if (interrupted() && !(finished && finishFirst)) return;
@@ -1023,7 +1043,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
               pending,
               effectSeq,
               fenceState,
-              ...(unread ? {} : { allRead: true }),
+              ...(unknown ? {} : { unread }),
             } satisfies Continued);
           }
           const runnable = () => (pending.due.length ? !!offer() : pending.mailbox);
@@ -1067,11 +1087,14 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   }
   /**
    * Every end of the run. Work goes on without the run only if it says itself that nothing of it can write any more and
-   * that no turn may have shown a protected value. Clearing up isn't part of that, and has its own limit.
+   * that no turn may have shown a protected value (`safe`). A result that nobody cut short needs less (`whole`).
+   * Clearing up isn't part of that, and has its own limit.
    */
   async function close(outcome?: wire.RunOutcome) {
     if (!fenced) await within(FENCE_MS, () => bump({ type: "fence_stop" }));
-    const safe = fenced && !handed && !unread && told?.type !== PROTECTED_VALUE;
+    const safe = fenced && !handed && !unknown && !unread.length && told?.type !== PROTECTED_VALUE;
+    // Nobody saw a turn to its end that was stopped. One that was lost was recovered, and the result is what followed.
+    const whole = !handed && !unknown && !unread.some(({ stopped }) => stopped);
     // A failed call does not prove the reservation is uncommitted. Control takes back what an ended run still holds.
     await within(CLEAR_MS, () => release(!outcome || outcome.variant === "cancelled" ? "interrupted" : "ended"));
     await within(CLEAR_MS, () => teardown(true));
@@ -1083,7 +1106,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
           await io.redirect({ projectId, deliveryId, deadRunId: runId });
         await io.recordSummary({ ...base, outcome });
       });
-    return safe;
+    return { safe, whole };
   }
   /** A run that has nothing left to hand in comes to its end in time, whatever it hangs on. */
   async function overdue(): Promise<never> {
@@ -1102,14 +1125,14 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       if (!(error instanceof ActivityFailure || error instanceof ApplicationFailure)) throw error;
       work.cancel();
       await ended.catch(() => {});
-      const safe = await close();
+      const { safe } = await close();
       if (told) throw withProof(told, safe);
       throw error;
     }
-    const safe = await close(outcome);
+    const { safe, whole } = await close(outcome);
     if (told) throw withProof(told, safe);
-    // A result that nobody cut short counts by itself.
-    if (!safe && (cancelled || outcome.variant !== "completed")) throw unproven(outcome);
+    // A cancel can come until here.
+    if (!safe && (cancelled || outcome.variant !== "completed" || !whole)) throw unproven(outcome);
     return outcome;
   });
 }

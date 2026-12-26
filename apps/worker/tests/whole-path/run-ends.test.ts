@@ -2,12 +2,14 @@
 
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
-import type { JournalRef, RunId } from "@acharapakha/factory-contracts";
+import type { JournalRef, LogicalTurn, RunId } from "@acharapakha/factory-contracts";
 import { validateAssignmentId, validateItemId } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import type { ActivityName } from "@acharapakha/factory-contracts/temporal";
 import type { WorkItemStart } from "@acharapakha/factory-features/pipeline/workflows";
 import { ApplicationFailure, CancelledFailure } from "@temporalio/workflow";
+import type { StandIn } from "./item-stand-ins.ts";
+import * as item from "./item-stand-ins.ts";
 import { checked, itemStart, Lab, shippedType } from "./lab.ts";
 import * as run from "./run-stand-ins.ts";
 import { type Line, standIn, TABLE } from "./table.ts";
@@ -39,6 +41,20 @@ const atEnd = (input: unknown) => !has(input, "reason", "wait");
 const refusedFence = fails("session.fenceAttempt.v1", "for good", (input) => !has(input, "variant", "new_attempt"));
 const refusedEnd = fails("session.recordTransition.v1", "for good", (input) => has(input, "toState", "cancelled"));
 
+/**
+ * A turn that ends well. In the review it makes no commit, and its answer is an objection, the one that must not get lost.
+ */
+const works: StandIn<"session.runTurn.v1"> = (world) => async (input) => {
+  const done = await run.runTurn(world)(input);
+  if (!reviewing(world) || done.variant !== "completed") return done;
+  const row = world.turn(input.logicalTurn);
+  const { head: _, ...journal } = row.journal ?? assert.fail();
+  row.journal = journal;
+  row.review = "ask_owner";
+  const { wipCommit: __, ...read } = done;
+  return read;
+};
+
 type Journal = "lost" | "exposed" | "started" | "missing" | "unreadable";
 type End = "cut off" | "well" | "lost" | "at once";
 /**
@@ -54,22 +70,26 @@ function turn(
   const plans = [{ journals, end }, ...(second ? [{ journals: [second.journal], end: second.end }] : [])].map(
     (plan) => ({ ...plan, asked: Promise.withResolvers<void>(), reads: 0 }),
   );
-  let turns = 0;
-  const present = () => plans[Math.max(0, Math.min(turns, plans.length) - 1)] ?? assert.fail();
+  /** The plan of each turn, in the order in which they are handed out. A repeat of the last one has its plan, too. */
+  const given = new Map<number, (typeof plans)[number]>();
+  const planOf = ({ logicalTurnSeq }: LogicalTurn) => {
+    const plan = given.get(logicalTurnSeq) ?? plans[Math.min(given.size, plans.length - 1)] ?? assert.fail();
+    given.set(logicalTurnSeq, plan);
+    return plan;
+  };
   return [
     standIn("session.runTurn.v1", (world) => async (input) => {
-      if (!reviewing(world)) return run.runTurn(world)(input);
-      turns += 1;
-      const { end, asked } = present();
+      if (!reviewing(world)) return works(world)(input);
+      const { end, asked } = planOf(input.logicalTurn);
       world.turnStarted.push(input.fence.runId);
-      if (end === "at once") return run.runTurn(world)(input);
+      if (end === "at once") return works(world)(input);
       if (end === "lost") {
         const loss = { kind: "process_killed", errorClass: "transient", submissionPhase: "submitted", reason: "lost" };
         throw ApplicationFailure.nonRetryable("lost", "turn_lost", loss);
       }
       if (end === "well") {
         await new Promise((resolve) => setTimeout(resolve, 2 * LIMIT_MS));
-        return run.runTurn(world)(input);
+        return works(world)(input);
       }
       await Promise.race([asked.promise, new Promise((resolve) => setTimeout(resolve, 4 * LIMIT_MS))]);
       throw new CancelledFailure("stopped");
@@ -77,7 +97,7 @@ function turn(
     standIn("session.readJournal.v1", (world) => async (input): Promise<JournalRef> => {
       const { projectId, runId, logicalTurn, fence } = input;
       world.live(fence);
-      const plan = present();
+      const plan = planOf(logicalTurn);
       const journal = plan.journals[Math.min(plan.reads, plan.journals.length - 1)];
       plan.reads += 1;
       plan.asked.resolve();
@@ -94,7 +114,7 @@ function turn(
   ];
 }
 
-/** The last fence of the review takes until its time is over. */
+/** The last fence of the review takes until its time is over, so the run has completed and the cancel finds it closing. */
 function closesLate(then: "stored" | "refused"): Line {
   return standIn("session.fenceAttempt.v1", (world) => async (input) => {
     if (reviewing(world) && input.variant === "stop") {
@@ -105,14 +125,42 @@ function closesLate(then: "stored" | "refused"): Line {
   });
 }
 
+/**
+ * The owner pauses the item while the review works, and that is stored only once the review has closed and its time is
+ * over. So the item learns of both together, and there is no run any more that a cancel could reach.
+ */
+function pausedPastTheEnd(): Line[] {
+  const paused = Promise.withResolvers<void>();
+  return [
+    standIn("session.runTurn.v1", (world) => async (input) => {
+      if (reviewing(world)) {
+        world.turnStarted.push(input.fence.runId);
+        await paused.promise;
+      }
+      return works(world)(input);
+    }),
+    standIn("pipeline.recordTransition.v1", (world) => async (input) => {
+      if (input.toState === "paused") {
+        const began = Date.now();
+        paused.resolve();
+        // The summary is the last that a run leaves behind.
+        while (world.count("context.recordSummary.v1") < 2 || Date.now() < began + 2 * LIMIT_MS)
+          await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      return item.recordTransition(world)(input);
+    }),
+  ];
+}
+
 const UNPROVEN = "run_end_unproven";
 const SHOWN = "protected_value_shown";
 /** The item goes on to its owner: with what the review said, or without it. */
 const IN_TIME = "review_passed";
 const WITHOUT = "review_failed";
 /** What the owner does with the run alone. The item stays active. `turn` waits for the run's next turn. */
-type Step = "turn" | "stop" | "resume" | "cancel";
+type Step = "turn" | "stop" | "resume" | "cancel" | "pause the item" | "resume the item";
 const CANCELS: readonly Step[] = ["turn", "cancel"];
+const PAUSE: readonly Step[] = ["turn", "pause the item", "resume the item"];
 /** What the review meets, by which way the item goes on, or the reason why it ends, and what the owner does. */
 type Row = readonly [name: string, lines: readonly Line[], end: string, steps?: readonly Step[]];
 const ROWS: readonly Row[] = [
@@ -126,7 +174,14 @@ const ROWS: readonly Row[] = [
   // The review has a good end, and its time is over while the run closes. The cancel then reaches it, or comes too late.
   ["a completed run that the cancel reaches", [closesLate("stored")], IN_TIME],
   ["a completed run that the cancel reaches, and a refused fence", [closesLate("refused")], UNPROVEN],
-  ["a completed run that has closed, and a refused fence", [refusedFence], IN_TIME],
+  ["a completed run that has closed when its time is over", pausedPastTheEnd(), IN_TIME, PAUSE],
+  [
+    "a completed run that has closed when its time is over, and a refused fence",
+    [...pausedPastTheEnd(), refusedFence],
+    IN_TIME,
+    PAUSE,
+  ],
+  ["a completed run in time, and a refused fence", [refusedFence], IN_TIME],
   ["a refused fence", [...turn(["lost"]), refusedFence], UNPROVEN],
 
   // The owner cancels the run alone, and the item stays active.
@@ -204,12 +259,22 @@ const STOPPED: readonly Row[] = [
   ["a stop, then a cancel", turn(["lost"]), WITHOUT, [...STOP, "cancel"]],
   ["a stop without a journal, then a cancel", turn(["missing"]), UNPROVEN, [...STOP, "cancel"]],
   ["a stop that finds a shown value", turn(["exposed"]), SHOWN, ["turn", "stop"]],
-  // A later turn gave the result, so the stopped one is not needed.
-  ...(["lost", "missing"] as const).map(
-    (journal): Row => [
-      `a stop with the journal ${journal}, a resume, and a good end`,
-      turn([journal], "cut off", { journal: "lost", end: "at once" }),
-      IN_TIME,
+  // A later turn gave the result, but the stopped one may have shown a protected value. Its journal is read once more.
+  ...(
+    [
+      [["lost"], IN_TIME],
+      [["missing"], UNPROVEN],
+      [["started"], UNPROVEN],
+      [["unreadable"], UNPROVEN],
+      [["unreadable", "lost"], IN_TIME],
+      [["unreadable", "exposed"], SHOWN],
+      [["started", "exposed"], SHOWN],
+    ] as const
+  ).map(
+    ([journals, end]): Row => [
+      `a stop with the journal ${journals.join(", then ")}, a resume, and a good end`,
+      turn(journals, "cut off", { journal: "lost", end: "at once" }),
+      end,
       [...STOP, "resume"],
     ],
   ),
@@ -264,7 +329,11 @@ for (const [title, rows] of [
     for (const [name, lines, end, steps = []] of rows)
       test(`${name}: ${end}`, async () => {
         const named = new Set(lines.map((line) => line.name));
-        const table = [...TABLE.filter((line) => !named.has(line.name)), ...lines];
+        const usual = [
+          ...TABLE.filter(({ name }) => name !== "session.runTurn.v1"),
+          standIn("session.runTurn.v1", works),
+        ];
+        const table = [...usual.filter((line) => !named.has(line.name)), ...lines];
         await lab.ticket(
           table,
           async (ticket) => {
@@ -274,17 +343,21 @@ for (const [title, rows] of [
             let runId: RunId | undefined;
             for (const step of steps) {
               if (step === "turn") runId = await ticket.turnHeld();
+              else if (step === "pause the item") assert.equal(await ticket.command("pause"), null);
+              else if (step === "resume the item") assert.equal(await ticket.command("resume"), null);
               else assert.equal(await ticket.command(step, runId), null, step);
               // A run that is given up at its stop never comes to that state.
-              if (step === "stop" && end !== SHOWN) await ticket.runIs("stopped");
+              if (step === "stop" && (end !== SHOWN || steps.includes("resume"))) await ticket.runIs("stopped");
             }
             if (end === IN_TIME || end === WITHOUT) {
-              await ticket.resolve(await ticket.askedAfterLimits(4 * LIMIT_MS), "approved");
-              const { item, edgeCounters } = await ticket.end();
-              assert.deepEqual([item.tag, edgeCounters[end]], ["closed", 1]);
+              const approval = await ticket.askedAfterLimits(4 * LIMIT_MS);
+              assert.equal(ticket.world.answered(ticket.itemId), end === IN_TIME ? "ask_owner" : undefined);
+              await ticket.resolve(approval, "approved");
+              const { item: ended, edgeCounters } = await ticket.end();
+              assert.deepEqual([ended.tag, edgeCounters[end]], ["closed", 1]);
             } else {
-              const { item, lastEscalation } = await ticket.end();
-              assert.deepEqual([item.tag, lastEscalation], ["failed", end]);
+              const { item: ended, lastEscalation } = await ticket.end();
+              assert.deepEqual([ended.tag, lastEscalation], ["failed", end]);
               assert.equal(ticket.world.count("gate.planShip.v1"), 0);
             }
           },

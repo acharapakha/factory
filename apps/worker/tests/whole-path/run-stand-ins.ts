@@ -320,7 +320,8 @@ export const runTurn: StandIn<"session.runTurn.v1"> =
         reason: "process_killed",
       });
     }
-    row.journal = { ref: world.id("journal"), digest: digest({ journal: batchId }), head: commit("a") };
+    const head = commit("a");
+    row.journal = { ref: world.id("journal"), digest: digest({ journal: batchId }), head };
     row.outcome = world.checkIns > 0 ? "continue" : "result";
     if (row.outcome === "continue") world.checkIns -= 1;
     return {
@@ -329,7 +330,7 @@ export const runTurn: StandIn<"session.runTurn.v1"> =
       fence,
       journalRef: row.journal.ref,
       journalDigest: row.journal.digest,
-      wipCommit: row.journal.head,
+      wipCommit: head,
       consumedDeliveryIds: [],
       stagedRequests: [],
       failureObservations: [],
@@ -346,6 +347,17 @@ export const readJournal: StandIn<"session.readJournal.v1"> =
     const row = world.turn(logicalTurn);
     world.must(row.fence.attemptId === originalAttemptId, `${originalAttemptId} did not hold the turn`);
     if (row.journal !== undefined) return world.refuse("no turn is lost after its journal was sealed on this path");
+    // The turn that a test holds is ended by a stop, and the host writes down how.
+    if (world.hold) {
+      const loss = {
+        kind: "runtime_error",
+        errorClass: "fatal",
+        submissionPhase: "unknown",
+        reason: "stopped",
+      } as const;
+      const journal = { journalId: "journal-held", digest: digest("journal-held"), batchId: row.batchId };
+      return { variant: "found", projectId, runId, logicalTurn, fence: row.fence, ...journal, phase: "lost", loss };
+    }
     return { variant: "missing", projectId, runId, logicalTurn };
   };
 

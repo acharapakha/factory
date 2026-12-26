@@ -107,7 +107,7 @@ export const planShip: StandIn<"gate.planShip.v1"> =
   (world: World) =>
   async ({ projectId, itemId, traversalId }) => {
     world.traversal({ itemId, traversalId });
-    const head = world.result(itemId)?.journal?.head ?? world.refuse("there is no commit to ship", "stale_revision");
+    const head = world.head(itemId) ?? world.refuse("there is no commit to ship", "stale_revision");
     const base = world.codeHost.main;
     const operationKey = `ship-${digest({ itemId, base, head }).slice("sha256:".length)}`;
     const step = (stepId: string, effectClass: string, dependsOn: string[]): EffectProposal["steps"][number] => ({
@@ -182,7 +182,7 @@ export const assessGate: StandIn<"gate.assess.v1"> =
       world.known(world.approvals.get(previousApprovalId), `approval ${previousApprovalId}`);
     }
     operation.assessmentRef = world.id("gate");
-    const head = world.result(row.itemId)?.journal?.head;
+    const head = world.head(row.itemId);
     if (head === undefined) {
       return { variant: "failed", assessmentRef: operation.assessmentRef, reasonCode: "inputs_unbound" };
     }

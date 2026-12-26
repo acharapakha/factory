@@ -7,6 +7,7 @@ import type {
   EffectProposal,
   Fence,
   LogicalTurn,
+  ReviewAnswer,
   StepDisposition,
 } from "@acharapakha/factory-contracts";
 import type { ProjectId } from "@acharapakha/factory-contracts/kernel";
@@ -65,7 +66,9 @@ export interface TurnRow {
   objectiveRef?: string;
   contentDigest?: Digest;
   /** Sealed by the host when the turn ended. */
-  journal?: { readonly ref: string; readonly digest: Digest; readonly head: string };
+  journal?: { readonly ref: string; readonly digest: Digest; readonly head?: string };
+  /** What the turn of a review answered. */
+  review?: ReviewAnswer["answer"];
   checkpointId?: string;
   outcome?: "continue" | "result";
 }
@@ -230,6 +233,23 @@ export class World {
         (traversalId === undefined || work.traversalId === traversalId)
       );
     });
+  }
+
+  /** The commit of the item's last run that made one. */
+  head(itemId: string): string | undefined {
+    const made = this.turns.findLast(
+      ({ state, fence, journal }) =>
+        state === "committed" && journal?.head && this.runs.get(fence.runId)?.work?.itemId === itemId,
+    );
+    return made?.journal?.head;
+  }
+
+  /** The answer of a review, as the owner is shown it: its run completed, and the item has gone on from there. */
+  answered(itemId: string): ReviewAnswer["answer"] | undefined {
+    const given = this.turns.findLast(({ state, review }) => state === "committed" && review !== undefined);
+    const run = this.runs.get(given?.fence.runId ?? "");
+    const last = [...this.traversals].findLast(([, owner]) => owner === itemId)?.[0];
+    return run?.state === "completed" && run.work?.traversalId !== last ? given?.review : undefined;
   }
 
   operation(operationId: string): OperationRow {
