@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, test } from "node:test";
 
 const P1 = "11111111-aaaa-4111-8111-111111111111";
@@ -63,4 +66,37 @@ describe("apps/worker process startup", () => {
     const allowed = runWorker({ ...own, FACTORY_PASSTHROUGH: P1, FACTORY_APPROVAL_CODE: "false" });
     assert.doesNotMatch(allowed.stderr, /FACTORY_PASSTHROUGH/);
   });
+});
+
+test("log settings are optional, but enabling reads requires exact hosts, an account and the pinned scanner", () => {
+  const root = mkdtempSync(join(realpathSync(tmpdir()), "worker-"));
+  const file = join(root, "account");
+  const env = {
+    FACTORY_PROJECTS: P1,
+    FACTORY_WORKFLOW_BUILD: "build",
+    FACTORY_INSTANCE_ID: "local",
+    FACTORY_HOST_ID: "host",
+    FACTORY_DATA_ROOT: root,
+    FACTORY_SANDBOX_IMAGE: "image",
+    PGHOST: "localhost",
+    PGDATABASE: "test",
+    FACTORY_SECRETS_ROOT: root,
+  };
+  const enabled = { ...env, FACTORY_GITHUB_LOG_HOSTS: " LOGS.example ", FACTORY_SCANNER: file };
+  try {
+    assert.match(runWorker({ ...env, FACTORY_GITHUB_LOG_HOSTS: "  " }).stderr, /database credential/);
+    for (const hosts of [",", "*.example", "https://logs.example"]) {
+      assert.match(runWorker({ ...env, FACTORY_GITHUB_LOG_HOSTS: hosts }).stderr, /FACTORY_GITHUB_LOG_HOSTS/);
+    }
+    assert.match(runWorker(enabled).stderr, /FACTORY_ACCOUNT_FILE/);
+    const settings = { ...enabled, FACTORY_ACCOUNT_FILE: file };
+    assert.match(runWorker(settings).stderr, /FACTORY_ACCOUNT_FILE/);
+    writeFileSync(file, "owner@example.org\n", { mode: 0o600 });
+    const out = runWorker(settings);
+    assert.equal(out.status, 1);
+    assert.match(out.stderr, /FACTORY_SCANNER.*binary-checksum-mismatch/);
+    assert.equal(out.stdout, "");
+  } finally {
+    rmSync(root, { recursive: true });
+  }
 });

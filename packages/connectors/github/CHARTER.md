@@ -4,7 +4,7 @@ name: github
 purpose: Authenticates with a GitHub App or CLI login, checks repository access and verifies webhooks.
 owner: core
 implements_port: code-host
-imports: [contracts, ports/code-host]
+imports: [contracts, platform-scan, ports/code-host]
 external:
   - { name: yaml, verdict: direct, reason: "YAML 1.2 parser for GitHub Actions workflow trigger analysis" }
   - {
@@ -25,7 +25,7 @@ Provides GitHub App and GitHub CLI authentication, branch pushes, pull requests,
 - The application chooses an App installation or an existing `gh` login. Only the login binding may ask GitHub CLI for the configured account's token. The connector never logs secrets or decides what a delivery should trigger.
 - With `gh`, the owner's account makes commits, opens and updates PRs, and merges. GitHub sees that account as the actor. A push preserves the author and committer fields of existing Git objects. An account ID alone cannot distinguish automation from a human edit.
 - The login binding snapshots an explicit repository allowlist at construction. It refuses other repositories before any request and rejects signed events for unlisted repositories. It checks the account at `/user` and the named repository's live permissions. Reads require `pull`, and pushes, PR writes and merges also require `push`.
-- May import contracts, its own port and Node built-ins. Pushes and probes use the host's Git executable in a fresh bare repository. Both bindings pass the token through an isolated Git environment with helpers and user configuration disabled.
+- May import contracts, platform-scan, its own port and Node built-ins. Pushes and probes use the host's Git executable in a fresh bare repository. Both bindings pass the token through an isolated Git environment with helpers and user configuration disabled.
 
 ## Interface
 
@@ -40,6 +40,8 @@ Provides GitHub App and GitHub CLI authentication, branch pushes, pull requests,
 - `openPr` and `updatePr` write only a rendered text whose digest matches the approval. `openPr` adds a hidden marker with a hash of the operation ID, so a lost reply can be found again.
 - `mergeRule(repo, branch)` says whether GitHub itself requires checks and an up-to-date branch before a merge, by its rulesets or a classic protection. Only this connector has it. `requiresUpToDate` is null if only an administrator may see it. It doesn't look at who may bypass the rule.
 - `mergePr` reads the PR, base, ancestry and checks twice before sending the merge with the expected head. The port's `judgeChecks` decides whether the checks allow it, from all check suites, runs and statuses and from the checks that the project, the target branch's rules and its classic protection require, each with the app it is bound to. If something can't be read, nothing is sent and the refusal is `host_unreadable`. A refusal for the checks carries what they were. GitHub's own refusal is `host_refused_merge`. Without a required check in the repository's rules, a check that starts in the last second before the merge can be missed. A base that moves in that second is found only by the proof after the merge. An unclear reply is `ambiguous`, never a success. A queued suite of another app without a run is waited for until five minutes after it was made, since some apps never start theirs. Without that time in GitHub's answer it is waited for.
+- `readCheckEvidence` requires `checkLogs`. `githubLogHosts(hosts)` validates and lowercases the exact download hostnames. The reader checks up to five failed jobs against their runs and attempts, then requires a passing execution on the base commit. One `timeoutMs` covers the read. The step request may redirect once to an allowed HTTPS host, without the login. The download is limited to 8 MiB.
+- The reader checks the original bytes, cleaned text and JSON extract against the login, both forms of the signed address and `checkLogs.protectedValues()` with the platform's exact scanner. Each distinct input must also pass `checkLogs.clean`. A match or scan failure withholds the entire extract. The extract names up to ten other failures and counts the rest in `omitted`.
 - `probePr` and `probeMerge` compare the PR or merged commit with the approval. An absence is `authoritative` only after a read of the pull request itself or of every page of the list, never after a 404. The manifest declares 5 minutes for `git_push`, `open_pr` and `merge` as the time after which that is proof. A pull request or a merge leaves within two minutes of its call or not at all. A push can land later, because Git can outlive its host. Its lease allows no second effect, but the approved commit can then be left on its branch, so only the owner of the branch may rely on the time. An update stays `never`.
 - `getPr`, `getChecks`, `listPrReviews` and `listPrComments` return numeric account IDs. Who made a later edit stays unknown.
 - `verifyPocBranchProtection` reports `enforced` only for a required check without bypass and the exact guard workflow on the default branch.

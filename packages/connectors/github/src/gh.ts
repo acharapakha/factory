@@ -44,13 +44,22 @@ const denied = () =>
 const nameOf = ({ owner, name }: CodeHostRepo) => `${owner}/${name}`.toLowerCase();
 const tokenDigest = (value: string) => createHash("sha256").update(value).digest("hex");
 
+function validHostname(hostname: string) {
+  return (
+    typeof hostname === "string" &&
+    /\.[a-z][a-z0-9-]*$/.test(hostname) &&
+    /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/.test(hostname)
+  );
+}
+
+export function githubLogHosts(hosts: readonly string[]) {
+  const names = hosts.map((host) => host.trim().toLowerCase());
+  if (!names.length || !names.every(validHostname)) throw new Error("Expected exact GitHub log hostnames");
+  return names;
+}
+
 export function ghBase({ hostname, account, allowedRepos }: GhLogin) {
-  if (
-    typeof hostname !== "string" ||
-    !/\.[a-z][a-z0-9-]*$/.test(hostname) ||
-    !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/.test(hostname)
-  )
-    return invalid("gh.hostname");
+  if (!validHostname(hostname)) return invalid("gh.hostname");
   if (typeof account !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(account)) return invalid("gh.account");
   if (
     !Array.isArray(allowedRepos) ||

@@ -1,4 +1,7 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { EXACT_LIMITS } from "@acharapakha/factory-platform/scan";
 import type { CodeHostError, CodeHostResult } from "@acharapakha/factory-ports/code-host";
+import type { Access } from "./access.ts";
 
 export type HttpTransport = (request: Request) => Promise<Response>;
 
@@ -88,13 +91,13 @@ const MAX_ANSWER_BYTES = 16 * 1024 * 1024;
 class TooLarge extends Error {}
 
 /** Count after decompression. No announced length is trusted. */
-async function bounded(response: Response) {
+async function bounded(response: Response, limit = MAX_ANSWER_BYTES) {
   const chunks: Uint8Array[] = [];
   const reader = response.body?.getReader();
   let size = 0;
   for (let part = await reader?.read(); part && !part.done; part = await reader?.read()) {
     size += part.value.byteLength;
-    if (size > MAX_ANSWER_BYTES) {
+    if (size > limit) {
       void reader?.cancel().catch(() => undefined);
       throw new TooLarge();
     }
@@ -114,23 +117,46 @@ export interface Reply {
   readonly oauthScopes: string | null;
 }
 
+// Carry one read deadline through access proofs and pagination without changing concurrent calls.
+const readSignal = new AsyncLocalStorage<AbortSignal>();
+
+export async function withinRead<T>(ms: number, read: (signal: AbortSignal) => Promise<T>) {
+  const controller = new AbortController();
+  const end = performance.now() + ms;
+  const expired = Promise.withResolvers<never>();
+  const timer = setTimeout(() => {
+    controller.abort();
+    expired.reject(controller.signal.reason);
+  }, ms);
+  try {
+    const value = await Promise.race([readSignal.run(controller.signal, read, controller.signal), expired.promise]);
+    if (performance.now() >= end) throw new Error("Read timed out");
+    return value;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export function client(transport: HttpTransport, timeoutMs: number, now: () => number) {
   return async function request(
     url: string,
-    method: "POST" | "GET" | "DELETE" | "PATCH" | "PUT",
+    method: "POST" | "GET" | "GET_LOG" | "DELETE" | "PATCH" | "PUT",
     bearer: string,
     body?: unknown,
   ): Promise<CodeHostResult<Reply>> {
     try {
+      const signal = readSignal.getStore() ?? AbortSignal.timeout(timeoutMs);
+      signal.throwIfAborted();
+      const log = method === "GET_LOG";
       const response = await transport(
         new Request(url, {
-          method,
-          redirect: "error",
+          method: log ? "GET" : method,
+          redirect: log ? "manual" : "error",
           cache: "no-store",
-          signal: AbortSignal.timeout(timeoutMs),
+          signal,
           headers: {
             Accept: "application/vnd.github+json",
-            "X-GitHub-Api-Version": "2022-11-28",
+            "X-GitHub-Api-Version": log ? "2026-03-10" : "2022-11-28",
             "User-Agent": "factory-connector-github/1",
             Authorization: `Bearer ${bearer}`,
             ...(body === undefined ? {} : { "Content-Type": "application/json" }),
@@ -138,6 +164,11 @@ export function client(transport: HttpTransport, timeoutMs: number, now: () => n
           ...(body === undefined ? {} : { body: JSON.stringify(body) }),
         }),
       );
+      if (log) {
+        void response.body?.cancel().catch(() => undefined);
+        if (response.status !== 302 || response.redirected) return rejected(response, now());
+        return ok({ status: 302, body: response.headers.get("location"), link: null, oauthScopes: null });
+      }
       if (response.status === 422 && method === "POST" && url.endsWith("/pulls")) {
         const error: unknown = await json(response);
         const duplicate = (value: unknown) =>
@@ -261,38 +292,43 @@ export async function pages(
 /** One authenticated API read, one anonymous download. Neither URL nor upstream text belongs in an error. */
 export async function stepLog(
   transport: HttpTransport,
-  timeoutMs: number,
+  signal: AbortSignal,
   hosts: ReadonlySet<string>,
-  bearer: string,
+  access: Access,
   repoUrl: string,
   jobId: number,
   step: number,
 ) {
-  const signal = AbortSignal.timeout(timeoutMs);
-  const init = { signal, cache: "no-store", credentials: "omit" } as const;
-  const redirect = await transport(
-    new Request(`${repoUrl}/actions/jobs/${jobId}/steps/${step}/logs`, {
-      ...init,
-      redirect: "manual",
-      headers: {
-        Accept: "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2026-03-10",
-        Authorization: `Bearer ${bearer}`,
-      },
-    }),
-  );
-  void redirect.body?.cancel().catch(() => undefined);
-  const location = redirect.headers.get("location");
-  if (redirect.status !== 302 || !location || location.includes(bearer) || !/^https:\/\/[^/]/i.test(location)) return;
-  const url = URL.parse(location);
-  if (url?.protocol !== "https:" || url.port || url.username || url.password || url.hash || !hosts.has(url.hostname))
+  const redirect = await access.send(`${repoUrl}/actions/jobs/${jobId}/steps/${step}/logs`, "GET_LOG");
+  if (!redirect.ok) return;
+  const location = redirect.value.body;
+  const bearer = access.token.reveal();
+  if (
+    typeof location !== "string" ||
+    /[\\\s\p{Cc}]/u.test(location) ||
+    location.includes(bearer) ||
+    !/^https:\/\/[^/]/i.test(location)
+  )
     return;
+  const url = URL.parse(location);
+  if (
+    url?.protocol !== "https:" ||
+    url.port ||
+    url.username ||
+    url.password ||
+    url.hash ||
+    !hosts.has(url.hostname) ||
+    url.href.includes(bearer) ||
+    decodeURIComponent(url.href).includes(bearer)
+  )
+    return;
+  signal.throwIfAborted();
+  const init = { signal, cache: "no-store", credentials: "omit" } as const;
   const response = await transport(new Request(url, { ...init, redirect: "error" }));
   if (response.status !== 200 || response.redirected || response.headers.has("content-range")) {
     void response.body?.cancel().catch(() => undefined);
     return;
   }
-  const bytes = await bounded(response);
-  if (bytes.includes(bearer) || bytes.includes(location)) return;
-  return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  const raw = await bounded(response, EXACT_LIMITS.maxInputBytes);
+  return { raw, withheld: [bearer, location, url.href] };
 }

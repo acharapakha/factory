@@ -29,6 +29,7 @@
   },
   "dependencies": {
     "@acharapakha/factory-contracts": "workspace:*",
+    "@acharapakha/factory-platform": "workspace:*",
     "@acharapakha/factory-ports": "workspace:*",
     "marked": "18.4.4",
     "yaml": "2.9.1"

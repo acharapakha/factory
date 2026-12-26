@@ -1,4 +1,5 @@
 import { stripVTControlCharacters } from "node:util";
+import { scanExact } from "@acharapakha/factory-platform/scan";
 import {
   type CheckEntry,
   type CheckEvidence,
@@ -8,11 +9,12 @@ import {
   hasFailed,
 } from "@acharapakha/factory-ports/code-host";
 import { isPositiveInt, matchesUrl, type ReadSession } from "./facts.ts";
-import { record } from "./http.ts";
+import { record, type stepLog } from "./http.ts";
 
 export interface CheckLogs {
   /** Exact hostnames for the signed download. No suffixes or wildcards. */
   readonly hosts: readonly string[];
+  protectedValues(): readonly string[];
   clean(bytes: Uint8Array): Promise<boolean>;
 }
 
@@ -65,12 +67,22 @@ function unique<T>(rows: readonly T[] | undefined) {
 }
 
 /** Bind the check to one execution. Job IDs and check-run IDs need not be the same. */
-async function execution(session: ReadSession, run: Row | undefined, entry: CheckEntry, sha: string, head: boolean) {
+async function execution(
+  session: ReadSession,
+  cache: Map<string, Row[]>,
+  run: Row | undefined,
+  entry: CheckEntry,
+  sha: string,
+  head: boolean,
+) {
   if (run?.status !== "completed" || !isPositiveInt(entry.appId)) return;
   const { workflow_id: workflowId, id: runId, run_attempt: attempt, check_suite_id: suiteId } = run;
   if (!isPositiveInt(workflowId) || !isPositiveInt(attempt) || !isPositiveInt(suiteId)) return;
-  const jobs = await list(session, `runs/${runId}/attempts/${attempt}/jobs?`, "jobs", sha);
-  const job = unique(jobs?.filter((j) => j.name === entry.name));
+  const pathToJobs = `runs/${runId}/attempts/${attempt}/jobs?`;
+  const jobs = cache.get(pathToJobs) ?? (await list(session, pathToJobs, "jobs", sha));
+  if (!jobs) return;
+  cache.set(pathToJobs, jobs);
+  const job = unique(jobs.filter((j) => j.name === entry.name));
   if (
     !job ||
     job.run_id !== runId ||
@@ -144,10 +156,12 @@ function cleanText(text: string) {
 const limit = 16 * 1024;
 
 /** Quote names and text together. Count the JSON escapes too. */
-function quote(job: string, step: string, others: string[], text: string) {
+function quote(job: string, step: string, names: string[], text: string) {
+  const others = names.slice(0, 10);
+  const omitted = names.length - others.length;
   if ([job, step, ...others].some((name) => !name.isWellFormed() || cleanText(name) !== name || name.includes("\n")))
     return;
-  const header = { job, step, others };
+  const header = { job, step, others, ...(omitted && { omitted }) };
   let room = limit - Buffer.byteLength(JSON.stringify({ ...header, log: "" }));
   // Actions starts a shell step with a group containing the command, shell and environment.
   const setup = /^(?:[0-9T:.Z-]+ )?##\[group\]Run /.test(text) ? text.indexOf("##[endgroup]") : -1;
@@ -177,8 +191,9 @@ function quote(job: string, step: string, others: string[], text: string) {
 export async function readEvidence(
   session: ReadSession,
   { headSha, baseSha, checks }: Parameters<Read>[0],
-  clean: CheckLogs["clean"],
-  download: (jobId: number, step: number) => Promise<string | undefined>,
+  logs: CheckLogs,
+  signal: AbortSignal,
+  download: (jobId: number, step: number) => ReturnType<typeof stepLog>,
 ): Promise<CheckEvidence> {
   const unknown = { kind: "unavailable", reason: "identity_unknown" } as const;
   if (
@@ -204,9 +219,10 @@ export async function readEvidence(
     return unknown;
   const head = await runs(session, headSha);
   const candidates: { entry: CheckEntry; failed: CheckExecution; step: { name: string; number: number } }[] = [];
-  for (const entry of failures) {
+  const cache = new Map<string, Row[]>();
+  for (const entry of failures.slice(0, 5)) {
     const run = unique(head?.filter((r) => r.check_suite_id === entry.suiteId));
-    const failed = await execution(session, run, entry, headSha, true);
+    const failed = await execution(session, cache, run, entry, headSha, true);
     if (
       !failed ||
       candidates.some((c) => c.failed.workflowId === failed.identity.workflowId && c.entry.name === entry.name)
@@ -226,11 +242,11 @@ export async function readEvidence(
   const { entry, failed, step } = first;
   const base = await runs(session, baseSha);
   const run = unique(base?.filter((r) => r.workflow_id === failed.workflowId));
-  const previous = await execution(session, run, entry, baseSha, false);
+  if (head?.some((r) => r.id === run?.id)) return { kind: "unavailable", reason: "base_unknown" };
+  const previous = await execution(session, cache, run, entry, baseSha, false);
   if (
     previous &&
     (previous.identity.jobId === failed.jobId ||
-      previous.identity.runId === failed.runId ||
       previous.identity.checkRunId === failed.checkRunId ||
       previous.identity.suiteId === failed.suiteId)
   )
@@ -241,22 +257,27 @@ export async function readEvidence(
       reason: previous?.job.conclusion === "failure" ? "base_failed" : "base_unknown",
     };
   if (session.invalidated()) return unknown;
-  const raw = await download(failed.jobId, step.number);
-  if (!raw) return { kind: "unavailable", reason: "log_unavailable" };
-  const text = cleanText(raw);
+  const log = await download(failed.jobId, step.number);
+  if (!log?.raw.length) return { kind: "unavailable", reason: "log_unavailable" };
+  const { raw, withheld } = log;
+  const text = cleanText(new TextDecoder("utf-8", { fatal: true }).decode(raw));
   const others = failures
     .filter((e) => e !== entry)
     .map((e) => e.name)
     .sort();
   const extract = quote(entry.name, step.name, others, text);
-  const safe = async (value: string) => {
-    try {
-      return (await clean(Buffer.from(value))) === true;
-    } catch {
-      return false;
+  const blocked = { kind: "unavailable", reason: "log_withheld" } as const;
+  if (!extract) return blocked;
+  try {
+    const values = [...withheld, ...logs.protectedValues()];
+    const cleaned = Buffer.from(text);
+    for (const bytes of [raw, ...(raw.equals(cleaned) ? [] : [cleaned]), Buffer.from(extract)]) {
+      if (signal.aborted) return blocked;
+      const exact = scanExact(bytes, values);
+      if (!exact.ok || exact.value.length || (await logs.clean(bytes)) !== true) return blocked;
     }
-  };
-  if (!extract || !(await safe(raw)) || (text !== raw && !(await safe(text))) || !(await safe(extract)))
-    return { kind: "unavailable", reason: "log_withheld" };
+  } catch {
+    return blocked;
+  }
   return { kind: "available", failed, passed: previous.identity, stepNumber: step.number, extract };
 }

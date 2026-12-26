@@ -35,7 +35,7 @@ export async function openDatabase(place: DatabasePlace, actor: ActorRef, projec
   };
   try {
     const [main, broker] = stores;
-    return { context: await open(main), brokerContext: await open(broker), close };
+    return { context: await open(main), brokerContext: await open(broker), password: login.password, close };
   } catch (error) {
     await close();
     throw error;

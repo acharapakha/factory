@@ -1,5 +1,6 @@
 import { isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
+import { githubLogHosts } from "@acharapakha/factory-connectors/github";
 import {
   type ImplementedActivity,
   type ProjectId,
@@ -34,7 +35,7 @@ export interface WorkerConfig {
   readonly criticalPaths: readonly string[];
   /** Whether an approval by a program with its own login counts. */
   readonly passthrough: boolean;
-  readonly checkLogs?: { readonly binaryPath: string; readonly hosts: readonly string[] };
+  readonly checkLogs?: { readonly binaryPath: string; readonly accountFile: string; readonly hosts: readonly string[] };
   readonly database: DatabasePlace;
 }
 
@@ -68,6 +69,14 @@ export function parseWorkerConfig(env: Env): WorkerConfig {
     if (!isAbsolute(value)) throw new Error(`${name} must be an absolute path`);
     return value;
   };
+  const logHosts = env.FACTORY_GITHUB_LOG_HOSTS?.trim();
+  const hosts = (text: string) => {
+    try {
+      return githubLogHosts(text.split(","));
+    } catch {
+      throw new Error("FACTORY_GITHUB_LOG_HOSTS must list exact hostnames separated by commas");
+    }
+  };
   const projectId = setting("FACTORY_PROJECTS");
   if (projectId.includes(",")) throw new Error("The worker serves exactly one project. Name one in FACTORY_PROJECTS");
   projectNamespace(projectId);
@@ -84,12 +93,11 @@ export function parseWorkerConfig(env: Env): WorkerConfig {
     dataRoot: folder("FACTORY_DATA_ROOT"),
     image: setting("FACTORY_SANDBOX_IMAGE"),
     criticalPaths: pathList(env.FACTORY_CRITICAL_PATHS),
-    ...(env.FACTORY_GITHUB_LOG_HOSTS && {
+    ...(logHosts && {
       checkLogs: {
+        hosts: hosts(logHosts),
         binaryPath: folder("FACTORY_SCANNER"),
-        hosts: env.FACTORY_GITHUB_LOG_HOSTS.split(",")
-          .map((host) => host.trim().toLowerCase())
-          .filter(Boolean),
+        accountFile: folder("FACTORY_ACCOUNT_FILE"),
       },
     }),
     passthrough: programsMayApprove(env, projectId),

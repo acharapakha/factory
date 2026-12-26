@@ -1,5 +1,6 @@
 import { createPrivateKey, createSign } from "node:crypto";
 import type {
+  CheckEvidence,
   CheckEvidenceReader,
   CodeHost,
   CodeHostGrantedPermissions,
@@ -11,7 +12,7 @@ import type {
 import { type Access, type PermissionSet, renewOnce } from "./access.ts";
 import { type CheckLogs, readEvidence } from "./check-evidence.ts";
 import { fetchMergeRule, fetchRepoVisibility, gatherLiveFacts, type MergeRule, type ReadSession } from "./facts.ts";
-import { type GhLogin, ghBase, ghCredentials } from "./gh.ts";
+import { type GhLogin, ghBase, ghCredentials, githubLogHosts } from "./gh.ts";
 import { gitOperations } from "./git.ts";
 import { type GitExec, gitRunner } from "./git-runner.ts";
 import {
@@ -28,6 +29,7 @@ import {
   stepLog,
   unavailable,
   validRepo,
+  withinRead,
 } from "./http.ts";
 import { MAX_REQUEST_MS } from "./limits.ts";
 import { mirrorRepository, type RepositoryMirror } from "./mirror.ts";
@@ -40,7 +42,7 @@ import type { OpenWriter } from "./write.ts";
 export { judgeChecks } from "@acharapakha/factory-ports/code-host";
 export { type ChangedFile, changedFiles } from "./changed-files.ts";
 export type { MergeRule } from "./facts.ts";
-export type { GhExec, GhLogin } from "./gh.ts";
+export { type GhExec, type GhLogin, githubLogHosts } from "./gh.ts";
 export type { GitExec } from "./git-runner.ts";
 export type { HttpTransport } from "./http.ts";
 export type { RepositoryMirror } from "./mirror.ts";
@@ -372,7 +374,10 @@ function appCredentials(
     const entry = initial.value;
     const invalidated = () => disposed || entry.state === "invalidated";
     const send: Access["send"] = async (url, method, body) => {
-      if (invalidated() || (method !== "GET" && (entry.state !== "active" || entry.expiresAtMs <= now())))
+      if (
+        invalidated() ||
+        (method !== "GET" && method !== "GET_LOG" && (entry.state !== "active" || entry.expiresAtMs <= now()))
+      )
         return authFailed("Installation token invalidated");
       const result = await request(url, method, entry.token.reveal(), body);
       if (!result.ok && result.error.kind === "auth_failed" && !invalidated()) await revoke(entry);
@@ -404,8 +409,8 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
   const base = configuration(options);
   const transport = options.transport ?? fetch;
   const request = client(transport, timeoutMs, now);
-  const hosts = new Set(options.checkLogs?.hosts);
-  const clean = options.checkLogs?.clean;
+  const logs = options.checkLogs;
+  const hosts = new Set(logs && githubLogHosts(logs.hosts));
   const runner = gitRunner(timeoutMs, options.gitExec);
   const mirrorRunner = gitRunner(mirrorTimeoutMs, options.gitExec);
   const gh = "gh" in options ? options.gh : undefined;
@@ -498,21 +503,22 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
     liveFacts: (target) => gatherLiveFacts(openReadSession, now, target, runner),
     checkAccess,
     async readCheckEvidence(input) {
-      if (!clean || !hosts.size) return { kind: "unavailable", reason: "log_withheld" };
+      if (!logs) return { kind: "unavailable", reason: "log_withheld" };
       try {
-        const repo = { ...input.repo };
-        const target = { ...input, checks: structuredClone(input.checks) };
-        const token = await verifiedToken(repo, "read");
-        if (!token.ok) return { kind: "unavailable", reason: "identity_unknown" };
-        const opened = await openReadSession(repo, token.value);
-        if (!opened.ok) return { kind: "unavailable", reason: "identity_unknown" };
-        const session = opened.value;
-        if ((await fetchRepoVisibility(session, repo.owner, repo.name)).status !== "known")
-          return { kind: "unavailable", reason: "identity_unknown" };
-        const bearer = token.value.token.reveal();
-        return await readEvidence(session, target, clean, async (job, step) =>
-          stepLog(transport, timeoutMs, hosts, bearer, session.repoUrl, job, step),
-        );
+        return await withinRead<CheckEvidence>(timeoutMs, async (signal) => {
+          const repo = { ...input.repo };
+          const target = { ...input, checks: structuredClone(input.checks) };
+          const token = await verifiedToken(repo, "read");
+          if (!token.ok) return { kind: "unavailable", reason: "identity_unknown" };
+          const opened = await openReadSession(repo, token.value);
+          if (!opened.ok) return { kind: "unavailable", reason: "identity_unknown" };
+          const session = opened.value;
+          if ((await fetchRepoVisibility(session, repo.owner, repo.name)).status !== "known")
+            return { kind: "unavailable", reason: "identity_unknown" };
+          return readEvidence(session, target, logs, signal, (job, step) =>
+            stepLog(transport, signal, hosts, token.value, session.repoUrl, job, step),
+          );
+        });
       } catch {
         return { kind: "unavailable", reason: "log_unavailable" };
       }
