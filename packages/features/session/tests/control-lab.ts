@@ -33,7 +33,12 @@ export function openStore(max: number, port = connection.port) {
 export async function openDatabase(max = 8) {
   const owner = new Client({ ...connection, user: "factory_migrator", password: password("factory_migrator") });
   await owner.connect();
-  await owner.query("insert into public.principals values (decode($1,'hex'),1,1) on conflict do nothing", [principal]);
+  await owner
+    .query("insert into public.principals values (decode($1,'hex'),1,1) on conflict do nothing", [principal])
+    .catch(async (error: unknown) => {
+      await owner.end();
+      throw error;
+    });
   const store = openStore(max);
   return {
     owner,
