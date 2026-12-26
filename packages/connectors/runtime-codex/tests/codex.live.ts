@@ -1,15 +1,25 @@
-// The real program with the login of this machine: the check, a turn, one with fewer tools, a stop, a wrong token
-// and the reading of the plan. Four short turns of a small model. Run it by hand with `pnpm run live-codex`; it is
+// The real program with the login of this machine: the check, a turn, one with fewer tools, a stop and a wrong
+// token. Four short turns of a small model. Run it by hand with `pnpm run live-codex`; it is
 // never part of `test` or of CI. CODEX_PROGRAM names the program when it isn't the one from Homebrew.
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { after, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { type CodexValues, codexRuntime } from "@acharapakha/factory-connectors/runtime-codex";
@@ -23,6 +33,7 @@ import {
 } from "@acharapakha/factory-contracts";
 import type { RuntimeEvent, SessionSpec } from "@acharapakha/factory-ports/worker-runtime";
 
+const PROGRAM = process.env.CODEX_PROGRAM ?? "/opt/homebrew/bin/codex";
 const TOKEN = randomBytes(32).toString("base64url");
 const profile = { model: "gpt-6-luna", effort: "low" };
 const root = realpathSync(mkdtempSync(join(tmpdir(), "codex-live-")));
@@ -74,7 +85,7 @@ const server = createServer(async (request, response) => {
 /** Tells a change without opening the file. */
 const stamp = (path: string) => (existsSync(path) ? `${statSync(path).size} ${statSync(path).mtimeMs}` : "none");
 
-test("the installed program passes the check, works, stops, refuses a wrong token and tells its limits", async (t) => {
+test("the installed program passes the check, works, stops and refuses a wrong token", async (t) => {
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   t.after(() => server.close());
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -83,7 +94,7 @@ test("the installed program passes the check, works, stops, refuses a wrong toke
   const before = stamp(settings);
   let token = TOKEN;
   const runtime = codexRuntime({
-    program: process.env.CODEX_PROGRAM ?? "/opt/homebrew/bin/codex",
+    program: PROGRAM,
     profile,
     tools: ["mcp__factory__record_evidence", "mcp__sandbox__read_file"],
     checkFolder: join(root, "checks"),
@@ -162,15 +173,48 @@ test("the installed program passes the check, works, stops, refuses a wrong toke
   assert.deepEqual(wrong, [{ type: "error", errorClass: "transient", detail: "tool_server_unavailable" }]);
   assert.ok(refused > 0);
 
-  const quota = await runtime.pollQuota("account-1");
-  assert.ok(quota.variant === "observed");
-  for (const { kind, unit, remaining, limitReached } of quota.windows)
-    t.diagnostic(`${kind}: ${remaining} ${unit} left, limit reached: ${limitReached}`);
-
   assert.equal(stamp(settings), before);
   // Everything of these runs worked in folders below this one.
   assert.deepEqual(
     processes("command").filter((line) => line.includes(root) && !line.includes("codex.live.ts")),
     [],
   );
+});
+
+// Why: this is the reason why limits are refused. When a version stops loading the user's settings here, this fails,
+// and the limits can be read. It uses a home of its own without a login.
+test("the program's local server still loads the settings and skills of its user", async () => {
+  const home = join(root, "home");
+  mkdirSync(join(home, ".codex", "skills", "planted"), { recursive: true });
+  writeFileSync(join(home, ".codex", "config.toml"), 'model = "planted-model"\n');
+  writeFileSync(join(home, ".codex", "skills", "planted", "SKILL.md"), "---\nname: planted\ndescription: x\n---\nx\n");
+  const options = ["app-server", "--stdio", "--strict-config", "-c", "skills.include_instructions=false"];
+  const child = spawn(PROGRAM, options, {
+    cwd: home,
+    env: { HOME: home, PATH: "/usr/bin:/bin", TMPDIR: home },
+    stdio: ["pipe", "pipe", "ignore"],
+  });
+  const ask = (message: object) => child.stdin.write(`${JSON.stringify(message)}\n`);
+  const answers = new Map<number, string>();
+  try {
+    ask({
+      id: 1,
+      method: "initialize",
+      params: { clientInfo: { name: "x", title: null, version: "1" }, capabilities: null },
+    });
+    for await (const line of createInterface({ input: child.stdout, signal: AbortSignal.timeout(20_000) })) {
+      const { id } = JSON.parse(line);
+      answers.set(id, line);
+      if (id === 1) {
+        ask({ method: "initialized" });
+        ask({ id: 2, method: "config/read", params: { includeLayers: false } });
+        ask({ id: 3, method: "skills/list", params: { cwds: [home] } });
+      }
+      if (answers.has(2) && answers.has(3)) break;
+    }
+  } finally {
+    child.kill("SIGKILL");
+  }
+  assert.match(answers.get(2) ?? "", /planted-model/);
+  assert.match(answers.get(3) ?? "", /planted/);
 });

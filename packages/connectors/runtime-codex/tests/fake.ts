@@ -34,14 +34,11 @@ export interface Control {
   scenario: string;
   /** The switches this copy of the program ignores. */
   leaks: string[];
-  /** What it says about the login. */
-  login: string;
   /** Its own list of models. */
   models: unknown;
   text?: string;
   frame?: object;
-  /** Its answer to the question for the limits of the account. */
-  limits?: object;
+  list?: readonly object[];
 }
 
 /** What one start of the fake saw. */
@@ -134,7 +131,6 @@ export function install(): Installed {
     version: "0.179.0",
     scenario: "completed",
     leaks: [],
-    login: "Logged in using ChatGPT",
     models: { models: [MODEL] },
   };
   const fake = join(import.meta.dirname, "fake-codex.ts");

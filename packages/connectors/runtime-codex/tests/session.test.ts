@@ -1,7 +1,7 @@
 // Sessions through the port, on a stand-in for the program that plays cleaned recordings of the real one.
 
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, afterEach, before, describe, test } from "node:test";
 import type { CodexValues } from "@acharapakha/factory-connectors/runtime-codex";
@@ -20,7 +20,7 @@ const refusal = (reason: string) => (error: unknown) => error instanceof Runtime
 
 // Both installations stay for the whole file: each check takes a second, and a session doesn't change it.
 let fake: Installed;
-let shared: Installed;
+let shared: Installed | undefined;
 before(async () => {
   shared = install();
   assert.equal((await shared.probe()).outcome, "isolated");
@@ -28,28 +28,30 @@ before(async () => {
   assert.equal((await fake.probe()).outcome, "isolated");
 });
 after(() => {
-  fake.dispose();
-  shared.dispose();
+  // The last one gives the home back that was there before.
+  fake?.dispose();
+  shared?.dispose();
 });
 
 // Why: the port's own rules for every connector, over real processes and pipes.
 workerRuntimeConformance("codex", async () => {
-  shared.set({ scenario: "completed", text: DECEPTIVE_TEXT });
-  const count = () => shared.launches().length;
+  const installed = shared ?? assert.fail("the check did not pass");
+  installed.set({ scenario: "completed", text: DECEPTIVE_TEXT });
+  const count = () => installed.launches().length;
   const opened = count();
   let armed = opened;
   return {
-    runtime: shared.runtime,
-    spec: shared.spec,
+    runtime: installed.runtime,
+    spec: installed.spec,
     resumes: false,
     ref: undefined,
     input,
     play: (scenario) => {
       armed = count();
-      shared.set({ scenario });
+      installed.set({ scenario });
     },
     launches: () => count() - opened,
-    running: () => shared.launches().filter((launch) => alive(launch.pid)).length,
+    running: () => installed.launches().filter((launch) => alive(launch.pid)).length,
     launchEntered: () => until(() => count() > armed, "the launch"),
     dispose: async () => {},
   };
@@ -127,6 +129,20 @@ describe("the program did something it must not", () => {
   const own = { id: "item_3", type: "mcp_tool_call", tool: "x", status: "in_progress" };
   // Why: a tool of the host may have run, so neither this turn nor the check can be trusted any more.
   for (const [name, control] of [
+    [
+      "a reader's name on a server of ours",
+      {
+        scenario: "unknown_frame",
+        frame: { type: "item.started", item: { ...own, server: "factory", tool: "read_mcp_resource" } },
+      },
+    ],
+    [
+      "a longer name than a reader's",
+      {
+        scenario: "unknown_frame",
+        frame: { type: "item.started", item: { ...own, server: "sandbox", tool: "read_mcp_resource__x" } },
+      },
+    ],
     ["it ran a command", { scenario: "host-tool" }],
     ["a tool that no check has tried", { scenario: "unknown_frame", frame: stray("brand_new") }],
     [
@@ -154,6 +170,20 @@ describe("the program did something it must not", () => {
   ] as const)
     test(`an unknown line ends the turn: ${detail}`, async () => {
       const last = (await play({ scenario: "unknown_frame", frame })).at(-1);
+      assert.deepEqual(last, { type: "error", errorClass: "adapter_incompatible", detail });
+    });
+});
+
+// Why: the host pairs what was asked for with what came of it by name and ID.
+describe("lines about a refused call that don't fit together end the turn", () => {
+  const line = (type: string, tool: string) => ({ type, item: { id: "item_3", type: "tool_call", tool } });
+  const begun = line("item.started", "shell");
+  for (const [name, list, detail] of [
+    ["another name at the end", [begun, line("item.completed", "apply_patch")], "answer_without_call"],
+    ["begun twice", [begun, begun], "call_repeated"],
+  ] as const)
+    test(name, async () => {
+      const last = (await play({ scenario: "frames", list })).at(-1);
       assert.deepEqual(last, { type: "error", errorClass: "adapter_incompatible", detail });
     });
 });
@@ -210,6 +240,7 @@ describe("the start", () => {
         "skills.bundled.enabled=false",
         'default_permissions="factory"',
         'permissions.factory.filesystem={":root"="deny",":minimal"="read"}',
+        'openai_base_url="https://chatgpt.com/backend-api/codex"',
         "analytics.enabled=false",
         "check_for_update_on_startup=false",
         'history.persistence="none"',
@@ -283,12 +314,9 @@ describe("the start", () => {
     assert.throws(() => fake.open({ tools: ["exec_command"] }), refusal("tools_invalid"));
   });
 
-  // Why: the user may log out or write rules of their own long after the check.
-  test("looks at the user's login and rules again before each turn", async () => {
+  // Why: the user may write rules of their own long after the check.
+  test("looks for the user's rules again before each turn", async () => {
     const launched = fake.launches().length;
-    const missing = await play({ login: "Not logged in" });
-    assert.deepEqual(missing, [{ type: "error", errorClass: "auth", detail: "login_missing" }]);
-    fake.set({ login: "Logged in using ChatGPT" });
     const rules = join(fake.home, ".codex", "AGENTS.md");
     writeFileSync(rules, "");
     const ruled = (await play({})).at(-1);
@@ -314,7 +342,82 @@ describe("the start", () => {
   });
 });
 
+describe("the run folder", () => {
+  // Why: what is in a folder that was there before is not ours, and a folder open to others could be swapped.
+  test("must not exist, in a folder closed to others", async () => {
+    const existing = join(fake.root, "existing");
+    const open = join(fake.root, "open");
+    for (const path of [existing, open]) mkdirSync(path);
+    chmodSync(open, 0o777);
+    for (const runDir of [existing, join(open, "run")]) {
+      const events = await play({ scenario: "completed" }, { ...fake.spec, runDir });
+      assert.deepEqual(events, [{ type: "error", errorClass: "fatal", detail: "run_folder_unusable" }]);
+    }
+    assert.ok(existsSync(existing));
+  });
+
+  // Why: the next run must not start on what was left, and an error must not name private paths.
+  test("that can't be removed is told by a code", async () => {
+    const last = (await play({ scenario: "locks" })).at(-1);
+    chmodSync(join(fake.spec.runDir, "a-locked"), 0o700);
+    rmSync(fake.spec.runDir, { recursive: true });
+    assert.deepEqual(last, { type: "error", errorClass: "fatal", detail: "run_folder_left_behind" });
+  });
+});
+
+describe("a turn that can't begin says why", () => {
+  test("for want of a usable token", async () => {
+    const answers: readonly (readonly [() => Promise<string>, string])[] = [
+      [async () => "short", "run_token_invalid"],
+      [() => Promise.reject(new Error("no token for /private/run")), "runtime_failed"],
+    ];
+    for (const [runToken, detail] of answers) {
+      const runtime = fake.open({ runToken });
+      await runtime.probe(await fake.request());
+      const events = await read(await runtime.start(fake.spec));
+      assert.deepEqual(events, [{ type: "error", errorClass: "fatal", detail }]);
+    }
+  });
+
+  for (const [change, detail] of [
+    [{ outputSchema: "schema-1" }, "output_schema_unsupported"],
+    [{ objective: { ref: "o", text: " " } }, "objective_missing"],
+  ] as const)
+    test(`for what was asked: ${detail}`, async () => {
+      const events = await read(await fake.runtime.start(fake.spec), { ...input, ...change });
+      assert.deepEqual(events, [{ type: "error", errorClass: "fatal", detail }]);
+    });
+});
+
 describe("stopping", () => {
+  // Why: an update can leave a program that hangs. A handle that is closed must not leave it running.
+  test("ends the short questions to the program too", async () => {
+    const handle = await fake.runtime.start(fake.spec);
+    const asked = fake.children().length;
+    fake.set({ leaks: ["versionHangs"] });
+    const events = read(handle);
+    await until(() => fake.children().length > asked, "the question");
+    const begun = Date.now();
+    await handle.interrupt("stop");
+    // By itself the question would end after 20 seconds.
+    assert.ok(Date.now() - begun < 12_000);
+    assert.deepEqual(fake.children().filter(alive), []);
+    fake.set({ leaks: [] });
+    assert.deepEqual(await events, [{ type: "error", errorClass: "transient", detail: "interrupted_stop" }]);
+  });
+
+  test("a process outside the group can't keep the turn open", async () => {
+    const last = (await play({ scenario: "escapes" })).at(-1);
+    for (const pid of fake.children().filter(alive)) process.kill(pid, "SIGKILL");
+    await until(() => !fake.children().some(alive), "the end of the stranger");
+    assert.deepEqual(last, { type: "error", errorClass: "fatal", detail: "process_left_behind" });
+  });
+
+  test("a line that is too long ends the turn", async () => {
+    const last = (await play({ scenario: "long_frame" })).at(-1);
+    assert.deepEqual(last, { type: "error", errorClass: "fatal", detail: "frame_too_large" });
+  });
+
   for (const [scenario, reason] of [
     ["hold", "stop"],
     // Ignores the interrupt, and so does its child, which could go on working for a run that is over.

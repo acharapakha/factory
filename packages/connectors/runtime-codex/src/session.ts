@@ -19,7 +19,7 @@ import {
   codexSessionStep,
 } from "./machines/codex_session.generated.ts";
 import { launch, type Running, settles } from "./process.ts";
-import { confirmProgram, type Program } from "./program.ts";
+import { checkUserRules, confirmProgram, type Program } from "./program.ts";
 import {
   checkToken,
   createRunFolder,
@@ -44,9 +44,7 @@ export interface SessionPlan {
   readonly refusedNames: readonly string[];
   readonly runDir: string;
   /** Gives the program to start, or refuses when it isn't the one that was checked. */
-  program(): Promise<Program>;
-  /** Refuses a user account that this program can't work closed in. */
-  user(program: Program): Promise<void>;
+  program(signal: AbortSignal): Promise<Program>;
   /** Refuses when the pass for this program was taken back in the meantime. Runs directly before the start. */
   stillChecked?(): void;
   readonly rules: string;
@@ -156,6 +154,17 @@ class Turn {
     return this.#nothingLeft;
   }
 
+  /** Waits for `work` that ends by itself at the signal, so that nothing of it is left when the turn ends. */
+  async #stoppable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+    try {
+      const result = await work;
+      if (!signal.aborted) return result;
+    } catch (error) {
+      if (!signal.aborted) throw error;
+    }
+    throw new OutputProblem("transient", "preparation_ended");
+  }
+
   /** Waits for `work`, but not longer than the host or the time limit allows. A late answer is dropped. */
   async #within<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
     const gone = Promise.withResolvers<never>();
@@ -194,15 +203,15 @@ class Turn {
   async #start(input: string): Promise<{ readonly program: Program; readonly running: Running }> {
     const { profile, tools, urls, rules, runDir } = this.#plan;
     const signal = AbortSignal.any([this.#preparing.signal, AbortSignal.timeout(PREPARE_MS)]);
-    const program = await this.#within(this.#plan.program(), signal);
-    await this.#within(this.#plan.user(program), signal);
+    const program = await this.#stoppable(this.#plan.program(signal), signal);
+    await checkUserRules();
     const token = await this.#within(this.#plan.token(signal), signal);
     checkToken(token);
     const { base, catalogue } = program;
     const folder = await createRunFolder(runDir, { rules, base, catalogue });
     this.#folder = folder;
     await this.#plan.prepare?.(folder);
-    await this.#within(confirmProgram(program, signal), signal);
+    await this.#stoppable(confirmProgram(program, signal), signal);
     this.#plan.stillChecked?.();
     const running = await launch({
       path: program.path,
@@ -261,8 +270,11 @@ class Turn {
             // The line is the same for a tool that ran, so only names that the check saw refused may pass.
             if (!this.#plan.refusedNames.includes(frame.tool))
               throw new OutputProblem("adapter_incompatible", "host_tool_answered");
-            if (!open.has(frame.id)) yield begin(frame.id, frame.tool);
+            // A refusal can come with or without a line for its beginning.
+            if (!frame.done || !open.has(frame.id)) yield begin(frame.id, frame.tool);
             if (frame.done) {
+              if (open.get(frame.id) !== frame.tool)
+                throw new OutputProblem("adapter_incompatible", "answer_without_call");
               open.delete(frame.id);
               yield { type: "tool.completed", tool: frame.tool, callId: frame.id, status: "denied" };
             }
@@ -289,10 +301,10 @@ class Turn {
     return open.size > 0 ? failure("transient", "call_left_open") : { type: "turn.completed", stopReason: "end" };
   }
 
-  /** A call must be of this session's tools, or only read what its servers offer. */
+  /** A call must be of this session's tools, or one of the three that only read what its servers offer. */
   #allow(tool: string): void {
     const own = this.#plan.tools.includes(tool);
-    if (!own && !RESOURCE_READERS.includes(tool.split("__")[2] ?? ""))
+    if (!own && !RESOURCE_READERS.some((name) => tool === `mcp__codex__${name}`))
       throw new OutputProblem("adapter_incompatible", "host_tool_answered");
   }
 

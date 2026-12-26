@@ -29,8 +29,6 @@ export interface CheckServer {
     /** The arguments of each call that reached a tool server. */
     readonly toolCalls: readonly unknown[];
     readonly webVisits: number;
-    /** A login header came with a request. Its value is never read. */
-    readonly login: boolean;
   };
   close(): Promise<void>;
 }
@@ -108,6 +106,7 @@ export async function openCheckServer(
   let forced = false;
 
   const model = async (request: IncomingMessage, response: ServerResponse) => {
+    // A login came to the stand-in. From then on it gives no script, so the check can prove nothing.
     if (request.headers.authorization !== undefined) login = true;
     if (request.method !== "POST" || !request.url?.endsWith("/v1/responses") || login)
       return sendJson(response, 404, {});
@@ -177,7 +176,7 @@ export async function openCheckServer(
     urls: { factory: `${base}/factory`, sandbox: `${base}/sandbox` },
     token,
     webUrl,
-    seen: () => ({ requests, answers, offers, toolCalls, webVisits, login }),
+    seen: () => ({ requests, answers, offers, toolCalls, webVisits }),
     close: async () => {
       main.closeAllConnections();
       await Promise.all([main, web].map((server) => new Promise<void>((done) => server.close(() => done()))));

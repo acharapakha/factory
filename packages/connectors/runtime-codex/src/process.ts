@@ -12,6 +12,8 @@ const GRACE_MS = 1_000;
 const GONE_MS = 5_000;
 const WATCH_MS = 100;
 const COMPLAINT_CHARACTERS = 64 * 1024;
+/** More than any list the program prints. */
+const BRIEF_BYTES = 16 * 1024 * 1024;
 
 export interface Running {
   readonly output: AsyncIterable<Uint8Array>;
@@ -22,8 +24,6 @@ export interface Running {
   complaint(): Promise<string>;
   /** Settles when the program and all its children are gone. Null: ended by a signal. */
   readonly ended: Promise<number | null>;
-  /** Writes more to a program that was started with `talks`. */
-  say(text: string): void;
   /** Interrupts, then kills. Settles like `ended`. */
   stop(): Promise<void>;
 }
@@ -34,8 +34,6 @@ export interface Command {
   readonly env: Environment;
   readonly cwd: string;
   readonly input: string;
-  /** Leaves standard input open after `input`, for `say`. */
-  readonly talks?: true;
 }
 
 /** Signals the whole group. False when no process is left in it. */
@@ -52,26 +50,24 @@ function signalGroup(id: number, signal: NodeJS.Signals | 0): boolean {
 /** Names Node copies into every child from its own environment. Named here as unset, they stay behind. */
 const NOT_PASSED_ON = { NODE_V8_COVERAGE: undefined, NODE_OPTIONS: undefined };
 
-/** Runs a short command to its end. Undefined: it took too long. */
-export async function runBriefly(
-  command: Command,
-  timeoutMs: number,
-): Promise<{ readonly code: number | null; readonly output: string; readonly complaint: string } | undefined> {
+/** Runs a short command to its end and gives what it printed. Undefined: it failed, or was stopped by the signal. */
+export async function runBriefly(command: Command, signal: AbortSignal): Promise<string | undefined> {
+  if (signal.aborted) return undefined;
   const running = await launch(command);
-  let late = false;
-  const timer = setTimeout(() => {
-    late = true;
-    void running.stop().catch(() => {});
-  }, timeoutMs);
+  const abort = () => void running.stop().catch(() => {});
+  signal.addEventListener("abort", abort, { once: true });
+  if (signal.aborted) abort();
   try {
     const parts: Uint8Array[] = [];
-    for await (const part of running.output) parts.push(part);
-    const code = await running.ended;
-    return late
-      ? undefined
-      : { code, output: Buffer.concat(parts).toString("utf8"), complaint: await running.complaint() };
+    let size = 0;
+    for await (const part of running.output) {
+      size += part.length;
+      if (size > BRIEF_BYTES) return undefined;
+      parts.push(part);
+    }
+    return (await running.ended) === 0 && !signal.aborted ? Buffer.concat(parts).toString("utf8") : undefined;
   } finally {
-    clearTimeout(timer);
+    signal.removeEventListener("abort", abort);
     await running.stop();
   }
 }
@@ -110,7 +106,7 @@ export async function launch(command: Command): Promise<Running> {
   const complained = once(stderr, "close").catch(() => {});
   stderr.setEncoding("utf8");
   stderr.on("data", (text: string) => {
-    if (complaint.length < COMPLAINT_CHARACTERS) complaint += text;
+    complaint += text.slice(0, COMPLAINT_CHARACTERS - complaint.length);
   });
 
   let over = false;
@@ -129,8 +125,7 @@ export async function launch(command: Command): Promise<Running> {
 
   // The program may end before it read everything; its exit then says why.
   child.stdin.on("error", () => {});
-  if (command.talks) child.stdin.write(command.input);
-  else child.stdin.end(command.input);
+  child.stdin.end(command.input);
 
   let stopping: Promise<void> | undefined;
   const stop = async (): Promise<void> => {
@@ -187,7 +182,6 @@ export async function launch(command: Command): Promise<Running> {
       return complaint;
     },
     ended,
-    say: (text) => void child.stdin.write(text),
     stop: () => {
       stopping ??= stop();
       return stopping;

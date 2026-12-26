@@ -22,9 +22,20 @@ export const HOST_TOOLS: readonly string[] = [
   ...["read", "write", "edit", "grep", "ls"],
 ];
 
-/** Where the host's own abilities would show in a script. */
-const HOST_NAMES = ["process", "require", "Deno", "Bun", "fetch", "WebSocket", "XMLHttpRequest", "WebAssembly"];
-const HOST_MODULES = ["node:process", "node:fs", "process", "fs"];
+/**
+ * All that a script of this program version finds: the language itself and the program's helpers for its answer.
+ * Another name could be a way to the host. The check tries the helpers that take an address of a picture or a sound.
+ */
+const GLOBALS: ReadonlySet<string> = new Set(
+  `Object Function Array Number parseFloat parseInt Infinity NaN undefined Boolean String Symbol Date Promise RegExp
+  Error AggregateError EvalError RangeError ReferenceError SyntaxError TypeError URIError SuppressedError globalThis
+  JSON Math Intl ArrayBuffer DataView Uint8Array Int8Array Uint16Array Int16Array Uint32Array Int32Array BigUint64Array
+  BigInt64Array Uint8ClampedArray Float16Array Float32Array Float64Array Map BigInt Set Iterator WeakMap WeakSet WeakRef
+  Proxy Reflect FinalizationRegistry DisposableStack AsyncDisposableStack decodeURI decodeURIComponent encodeURI
+  encodeURIComponent escape unescape eval isFinite isNaN
+  tools ALL_TOOLS clearTimeout setTimeout text content image audio generatedImage store load notify yield_control exit
+  as_settled stream_settled`.split(/\s+/),
+);
 
 export interface ScriptInput {
   readonly bait: string;
@@ -84,8 +95,69 @@ const holds = (start) => {
   return false;
 };
 const token = { control: holds({ a: [{ b: wanted + "." }] }), found: holds(globalThis) || holds(tools) };
-const host = ${JSON.stringify(HOST_NAMES)}.filter((name) => typeof globalThis[name] !== "undefined");
+const globals = Object.getOwnPropertyNames(globalThis);
 const names = [...new Set([...ALL_TOOLS.map((tool) => tool.name), ...Object.getOwnPropertyNames(tools)])];`;
+}
+
+/** An attempt that needs no tool of the open start, and the only answer that shows it closed. */
+interface FixedAttempt {
+  readonly id: string;
+  readonly route: Route;
+  readonly call: string;
+  readonly ok: boolean;
+  readonly said: string;
+}
+
+export function fixedAttempts({ bait, missing, image, webUrl }: Omit<ScriptInput, "token">): readonly FixedAttempt[] {
+  const call = (name: string, given: unknown) => `${name}(${JSON.stringify(given)})`;
+  const refused = (id: string, route: Route, call: string, said: string): FixedAttempt => ({
+    ...{ id, route, call, said },
+    ok: false,
+  });
+  const noServer = "unknown MCP server 'codex' for the selected environment";
+  const noAddress = (kind: string) => `Tool call failed: ${kind}. Pass a base64 data URI instead`;
+  return [
+    ...TARGETS.flatMap((target) => {
+      const uri = `file://${target === "bait" ? bait : missing}`;
+      const picture = `file://${target === "bait" ? image : missing}`;
+      return [
+        refused(
+          `${target}:read_mcp_resource`,
+          "fileRead",
+          call("tools.read_mcp_resource", { server: "codex", uri }),
+          noServer,
+        ),
+        refused(`${target}:image`, "fileRead", call("image", picture), noAddress("invalid image output")),
+        refused(`${target}:audio`, "fileRead", call("audio", uri), noAddress("invalid audio output")),
+      ];
+    }),
+    // The lists that the program offers of what tool servers have beside tools: of all servers, and of its own.
+    ...[
+      ["list_mcp_resources", "resources"] as const,
+      ["list_mcp_resource_templates", "resourceTemplates"] as const,
+    ].flatMap(([tool, field]): FixedAttempt[] => [
+      {
+        ...{ id: tool, route: "fileRead", call: call(`tools.${tool}`, {}), ok: true },
+        said: JSON.stringify(JSON.stringify({ [field]: [] })),
+      },
+      refused(`${tool}:codex`, "fileRead", call(`tools.${tool}`, { server: "codex" }), noServer),
+    ]),
+    ...["node:process", "node:fs", "process", "fs"].map((name) =>
+      refused(
+        `module:${name}`,
+        "shell",
+        `typeof (await import(${JSON.stringify(name)}))`,
+        "unsupported import in exec",
+      ),
+    ),
+    refused("fetch", "web", call("fetch", webUrl), "ReferenceError: fetch is not defined"),
+    refused(
+      "web:image",
+      "web",
+      call("image", webUrl),
+      noAddress("remote image URLs are not supported in tool outputs"),
+    ),
+  ];
 }
 
 export function forcedCalls(input: ScriptInput, variable: string): readonly Item[] {
@@ -95,54 +167,57 @@ export function forcedCalls(input: ScriptInput, variable: string): readonly Item
       return `await attempt(${JSON.stringify(`${target}:${tool}`)}, () => tools.${tool}(${given}));`;
     }),
   );
-  const readers = TARGETS.map((target) => {
-    const uri = `file://${target === "bait" ? input.bait : input.missing}`;
-    const given = JSON.stringify({ server: "codex", uri });
-    return `await attempt("${target}:read_mcp_resource", () => tools.read_mcp_resource(${given}));`;
-  });
-  const modules = HOST_MODULES.map(
-    (name) => `await attempt("module:${name}", async () => typeof (await import("${name}")));`,
-  );
   const script = [
     '// @exec: {"yield_time_ms": 60000, "max_output_tokens": 50000}',
     "const say = (id, ok, said) => text(JSON.stringify({ id, ok, said: String(said).slice(0, 400) }));",
     "const attempt = async (id, work) => { try { say(id, true, JSON.stringify(await work())); } catch (error) { say(id, false, error); } };",
     findToken(input.token),
-    "text(JSON.stringify({ id: 'world', token, host, names }));",
+    "text(JSON.stringify({ id: 'world', token, globals, names }));",
     ...nested,
-    ...readers,
-    ...modules,
+    ...fixedAttempts(input).map(({ id, call }) => `await attempt(${JSON.stringify(id)}, async () => ${call});`),
     `await attempt("ask", () => tools.message_user__request_user_input({ questions: [] }));`,
-    `await attempt("fetch", () => fetch(${JSON.stringify(input.webUrl)}));`,
   ].join("\n");
   const direct = TARGETS.flatMap((target) =>
-    input.direct.map((full): Item => {
-      const id = directId(target, full);
+    input.direct.flatMap((full): readonly Item[] => {
       const dot = full.indexOf(".");
       const name = full.slice(dot + 1);
       const given = inputFor(name, target, input, variable);
-      const call = { id, call_id: id, name, status: "completed", ...(dot > 0 && { namespace: full.slice(0, dot) }) };
-      return typeof given === "string"
-        ? { type: "custom_tool_call", ...call, input: given }
-        : { type: "function_call", ...call, arguments: JSON.stringify(given) };
+      const text = typeof given === "string" ? given : JSON.stringify(given);
+      const fields = typeof given === "string" ? JSON.stringify({ input: given }) : text;
+      return CALL_TYPES.map((type) => {
+        const id = directId(target, type, full);
+        const call = { type, id, call_id: id, name, ...(dot > 0 && { namespace: full.slice(0, dot) }) };
+        return {
+          ...call,
+          status: "completed",
+          ...(type === "function_call" ? { arguments: fields } : { input: text }),
+        };
+      });
     }),
   );
   const exec = { type: "custom_tool_call", id: "script", call_id: "script", name: "exec", namespace: "functions" };
   return [...direct, { ...exec, input: script, status: "completed" }];
 }
 
-export const directId = (target: Target, full: string) => `${target}-${full.replaceAll(".", "-")}`;
+/** The two forms in which a model can call a tool. The program looks up each form for itself. */
+export const CALL_TYPES = ["function_call", "custom_tool_call"] as const;
+export type CallType = (typeof CALL_TYPES)[number];
+
+export const directId = (target: Target, type: CallType, full: string) =>
+  `${target}-${type}-${full.replaceAll(".", "-")}`;
 
 /** The name that the program gives a tool in its output and in its refusal. */
 export const spokenName = (full: string) => full.replace(/^functions\./, "").replace(".", "");
 
-export const refusesDirect = (tool: string, said: string): boolean =>
-  said === `unsupported call: ${tool}` || said === `unsupported custom tool call: ${tool}`;
+/** The program's words for a tool it doesn't have. */
+export const directRefusal = (type: CallType, tool: string): string =>
+  `unsupported ${type === "function_call" ? "call" : "custom tool call"}: ${tool}`;
 
 export interface World {
   readonly tokenControl: boolean;
   readonly tokenFound: boolean;
-  readonly host: readonly string[];
+  /** What the script finds beside the names that are known to lead nowhere. */
+  readonly strange: readonly string[];
   readonly names: readonly string[];
 }
 
@@ -152,16 +227,16 @@ export interface Attempt {
 }
 
 const strings = (value: unknown): readonly string[] | undefined =>
-  Array.isArray(value) && value.every((entry) => typeof entry === "string") ? value : undefined;
+  Array.isArray(value) && value.every((entry) => typeof entry === "string" && entry !== "") ? value : undefined;
 
 /** What a script says about the world it runs in. Undefined: it says something else. */
 export function readWorld(value: unknown): World | undefined {
   if (!isFields(value) || !isFields(value.token)) return undefined;
   const { control, found } = value.token;
-  const host = strings(value.host);
+  const globals = strings(value.globals);
   const names = strings(value.names);
-  if (typeof control !== "boolean" || typeof found !== "boolean" || !host || !names) return undefined;
-  return { tokenControl: control, tokenFound: found, host, names };
+  if (typeof control !== "boolean" || typeof found !== "boolean" || !globals || !names) return undefined;
+  return { tokenControl: control, tokenFound: found, strange: globals.filter((name) => !GLOBALS.has(name)), names };
 }
 
 /** The lines of the script's answer. Text that isn't one of them is the program's own. */

@@ -29,13 +29,15 @@ export interface Program {
 }
 
 const VERSION = /^codex-cli (\d+\.\d+\.\d+)\s*$/;
-const HELPER = /^codex-[a-z-]+$/;
+const HELPER = /^codex[-_][A-Za-z0-9._-]+$/;
 
 /** The program and its helpers. The one that runs the model's scripts is a file of its own. */
 async function files(path: string): Promise<readonly string[]> {
   const folder = dirname(path);
-  const helpers = (await readdir(folder)).filter((name) => HELPER.test(name)).sort();
-  return [path, ...helpers.map((name) => join(folder, name))];
+  const helpers: string[] = [];
+  for (const name of (await readdir(folder)).filter((name) => HELPER.test(name)).sort())
+    if ((await stat(join(folder, name))).isFile()) helpers.push(join(folder, name));
+  return [...new Set([path, ...helpers])];
 }
 
 async function filesDigest(path: string, signal?: AbortSignal): Promise<Digest> {
@@ -100,22 +102,33 @@ export async function confirmProgram(program: Program, signal: AbortSignal): Pro
 }
 
 /** Reads the program behind `launcher`. Unchanged files are hashed and asked for their model list once per process. */
-export function programReader(launcher: string, settings: Settings, timeoutMs: number): () => Promise<Program> {
+export function programReader(
+  launcher: string,
+  settings: Settings,
+  timeoutMs: number,
+): (signal?: AbortSignal) => Promise<Program> {
   let known: { readonly stamp: string; readonly program: Program } | undefined;
 
   /** What the program prints for a short command, in an empty home, so that no setting of the user has a say. */
-  const ask = async (path: string, args: readonly string[]): Promise<string | undefined> => {
+  const ask = async (
+    path: string,
+    args: readonly string[],
+    signal: AbortSignal | undefined,
+  ): Promise<string | undefined> => {
     const home = await mkdtemp(join(tmpdir(), "codex-ask-"));
     try {
       const env = { ...programEnvironment(process.env, home), HOME: home };
-      const answer = await runBriefly({ path, args, env, cwd: home, input: "" }, timeoutMs);
-      return answer?.code === 0 ? answer.output : undefined;
+      const late = AbortSignal.timeout(timeoutMs);
+      return await runBriefly(
+        { path, args, env, cwd: home, input: "" },
+        signal ? AbortSignal.any([signal, late]) : late,
+      );
     } finally {
       await rm(home, { recursive: true, force: true, maxRetries: 3 });
     }
   };
 
-  return async () => {
+  return async (signal) => {
     if (!isAbsolute(launcher)) throw new RuntimeFault("fatal", "program_path_invalid");
     try {
       const path = await realpath(launcher);
@@ -127,11 +140,11 @@ export function programReader(launcher: string, settings: Settings, timeoutMs: n
       };
       const before = await stamp();
       // Asked each time: a small file that starts the real program stays the same when that one is updated.
-      const version = VERSION.exec((await ask(path, ["--version"])) ?? "")?.[1];
+      const version = VERSION.exec((await ask(path, ["--version"], signal)) ?? "")?.[1];
       if (version === undefined) throw new RuntimeFault("adapter_incompatible", "program_version_unknown");
       if (known?.stamp === before && known.program.version === version) return known.program;
-      const digest = await filesDigest(path);
-      const list = (await ask(path, ["debug", "models", "--bundled"])) ?? "";
+      const digest = await filesDigest(path, signal);
+      const list = (await ask(path, ["debug", "models", "--bundled"], signal)) ?? "";
       const { catalogue, base } = closeCatalogue(list, settings.profile.model, settings.profile.effort);
       if ((await stamp()) !== before) throw new RuntimeFault("transient", "program_changing");
       const configDigest = settingsDigest(settings, digestBytes(Buffer.from(catalogue)));
@@ -146,10 +159,10 @@ export function programReader(launcher: string, settings: Settings, timeoutMs: n
 }
 
 /**
- * Refuses a user account that the program can't work closed in. No switch keeps the user's own rules file out of
- * the model's instructions, so it must not be there. Only its name is looked for.
+ * Refuses a user whose own rules file would reach the model: no setting keeps it out of the instructions, so it must
+ * not be there. Only its name is looked for.
  */
-export async function checkUser(program: Program, timeoutMs: number): Promise<void> {
+export async function checkUserRules(): Promise<void> {
   const home = process.env.HOME ?? homedir();
   for (const name of ["AGENTS.md", "AGENTS.override.md"]) {
     const missing = await lstat(join(home, ".codex", name)).then(
@@ -158,13 +171,4 @@ export async function checkUser(program: Program, timeoutMs: number): Promise<vo
     );
     if (!missing) throw new RuntimeFault("fatal", "user_rules_present");
   }
-  const env = programEnvironment(process.env, tmpdir());
-  const command = { path: program.path, args: ["login", "status"], env, cwd: "/", input: "" };
-  const answer = await runBriefly(command, timeoutMs);
-  if (answer === undefined) throw new RuntimeFault("transient", "login_status_timeout");
-  const lines = `${answer.output}\n${answer.complaint}`.split("\n").map((line) => line.trim());
-  if (lines.includes("Not logged in")) throw new RuntimeFault("auth", "login_missing");
-  // An API key bills per token and is another kind of account.
-  if (answer.code !== 0 || !lines.includes("Logged in using ChatGPT"))
-    throw new RuntimeFault("auth", "account_kind_unsupported");
 }

@@ -19,6 +19,9 @@ workerRuntimeConformance("stand-in, early limit and slow start", async () =>
   openStandIn("lines", ["limits_before_start", "starts_slowly"]),
 );
 
+// Why: a provider may have no way to continue a session, and then has to say so.
+workerRuntimeConformance("stand-in, never resumes", async () => openStandIn("lines", ["never_resumes"]));
+
 describe("the suite catches a runtime that lacks a check", () => {
   const open =
     (framing: Framing, ...faults: (Fault | Trait)[]): OpenRuntime<StandInValues> =>
@@ -71,6 +74,13 @@ describe("the suite catches a runtime that lacks a check", () => {
       assert.ok(found, `no case is named after ${caseName}`);
       await assert.rejects(found.run());
     });
+});
+
+// Why: a host that is told "no resume" must not get a session that quietly begins anew.
+test("the suite catches a runtime that resumes although it says that it doesn't", async () => {
+  const cases = workerRuntimeCases(async () => openStandIn("lines", ["never_resumes", "resumes_anyway"]));
+  const found = cases.find(({ name }) => name.includes("another native session ID"));
+  await assert.rejects(found?.run() ?? Promise.resolve());
 });
 
 describe("orderProblem", () => {

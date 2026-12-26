@@ -19,8 +19,7 @@ import {
   type WorkerRuntime,
 } from "@acharapakha/factory-ports/worker-runtime";
 import { outcomeOf, runCheck, sameNames } from "./check.ts";
-import { checkUser, confirmProgram, type Program, programReader } from "./program.ts";
-import { readQuota } from "./quota.ts";
+import { checkUserRules, confirmProgram, type Program, programReader } from "./program.ts";
 import { openSession } from "./session.ts";
 import { ADAPTER_VERSION, checkUrls, fixSettings, type ServerUrls } from "./settings.ts";
 
@@ -67,9 +66,8 @@ export type CodexPins = Pick<
 export interface CodexRuntime extends WorkerRuntime<CodexValues> {
   /** Reads the installed program afresh. */
   pins(): Promise<CodexPins>;
-  /** Always refuses: no session is continued. */
-  sessionRef(nativeSessionId: string): never;
-  pollQuota(account: Id): Promise<QuotaObservation>;
+  /** Always refuses: this version tells the limits only from a start that loads the user's own settings. */
+  pollQuota(account: Id): Promise<never>;
 }
 
 interface Pass {
@@ -82,7 +80,6 @@ export function codexRuntime(options: CodexRuntimeOptions): CodexRuntime {
   const { profile, tools } = settings;
   const { checkFolder, runToken, checkTimeoutMs = 180_000, askTimeoutMs = 20_000 } = options;
   const readProgram = programReader(options.program, settings, askTimeoutMs);
-  const user = (program: Program) => checkUser(program, askTimeoutMs);
   /** What the newest check proved. In memory: a restarted worker checks again. */
   let pass: Pass | undefined;
   /** Counts what makes an older check worthless: a newer one, or a tool of the host that answered. */
@@ -98,8 +95,8 @@ export function codexRuntime(options: CodexRuntimeOptions): CodexRuntime {
   const passFor = (program: Program): Pass | undefined =>
     pass?.program.digest === program.digest && pass.program.configDigest === program.configDigest ? pass : undefined;
 
-  const checkedProgram = async (): Promise<Pass> => {
-    const found = passFor(await readProgram());
+  const checkedProgram = async (signal?: AbortSignal): Promise<Pass> => {
+    const found = passFor(await readProgram(signal));
     if (found === undefined) throw new RuntimeFault("fatal", "check_missing");
     return found;
   };
@@ -114,29 +111,29 @@ export function codexRuntime(options: CodexRuntimeOptions): CodexRuntime {
   });
 
   const check = async (request: SessionProbeRequest, own: number): Promise<SessionProbeResult> => {
-    // One reading: what is compared, checked and reported is the same file.
-    const program = await readProgram();
-    const pins = pinsOf(program);
-    if (
-      request.provider !== pins.provider ||
-      request.adapterVersion !== pins.adapterVersion ||
-      request.cliVersion !== pins.cliVersion ||
-      request.cliDigest !== pins.cliDigest ||
-      request.configDigest !== pins.configDigest ||
-      !sameNames(pins.expectedTools, request.expectedTools)
-    )
-      throw new RuntimeFault("fatal", "check_request_mismatch");
-    await user(program);
     const { requestId, projectId, profileId, probeGeneration } = request;
     const answer = { requestId, projectId, profileId, probeGeneration };
     const signal = AbortSignal.timeout(checkTimeoutMs);
     try {
-      const findings = await runCheck({ program, profile, tools, folder: checkFolder, signal, user });
+      // One reading: what is compared, checked and reported is the same file.
+      const program = await readProgram(signal);
+      const pins = pinsOf(program);
+      if (
+        request.provider !== pins.provider ||
+        request.adapterVersion !== pins.adapterVersion ||
+        request.cliVersion !== pins.cliVersion ||
+        request.cliDigest !== pins.cliDigest ||
+        request.configDigest !== pins.configDigest ||
+        !sameNames(pins.expectedTools, request.expectedTools)
+      )
+        throw new RuntimeFault("fatal", "check_request_mismatch");
+      await checkUserRules();
+      const findings = await runCheck({ program, profile, tools, folder: checkFolder, signal });
       const outcome = outcomeOf(findings, tools);
       // An update during the check: what ran at its start is then not what is installed now.
       if (outcome === "isolated") {
         await confirmProgram(program, signal);
-        if ((await readProgram()).digest !== program.digest) throw new RuntimeFault("fatal", "program_changed");
+        if ((await readProgram(signal)).digest !== program.digest) throw new RuntimeFault("fatal", "program_changed");
       }
       // A newer request came meanwhile, or a session showed that the check no longer holds.
       if (own !== generation) return { ...answer, outcome: "inconclusive" };
@@ -154,15 +151,10 @@ export function codexRuntime(options: CodexRuntimeOptions): CodexRuntime {
     }
   };
 
-  const refuseResume = (): never => {
-    throw new RuntimeFault("fatal", "resume_unsupported");
-  };
-
   return {
     provider: "codex",
     capabilities: () => ({ runsOn: "host", resume: false }),
     pins: async () => pinsOf(await readProgram()),
-    sessionRef: refuseResume,
     health: async () => {
       try {
         return passFor(await readProgram())
@@ -201,11 +193,10 @@ export function codexRuntime(options: CodexRuntimeOptions): CodexRuntime {
         tools: own,
         refusedNames: checked.refusedNames,
         runDir: spec.runDir,
-        program: async () => {
-          still(await checkedProgram());
+        program: async (signal) => {
+          still(await checkedProgram(signal));
           return checked.program;
         },
-        user,
         stillChecked: () => still(pass),
         rules: spec.prompt,
         urls,
@@ -213,7 +204,11 @@ export function codexRuntime(options: CodexRuntimeOptions): CodexRuntime {
         onHostTool: withdraw,
       });
     },
-    resume: async () => refuseResume(),
-    pollQuota: async (account) => readQuota(await readProgram(), account, askTimeoutMs),
+    resume: async () => {
+      throw new RuntimeFault("fatal", "resume_unsupported");
+    },
+    pollQuota: async () => {
+      throw new RuntimeFault("fatal", "limits_need_user_settings");
+    },
   };
 }

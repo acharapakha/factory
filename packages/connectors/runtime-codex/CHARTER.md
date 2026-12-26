@@ -15,7 +15,7 @@ Runs the Codex program that is installed and logged in on this machine, one proc
 
 ## Boundary
 
-- **Owns** the start arguments and environment, the private folder of a turn, the process and its children, the reading of the program's output, the check, and the reading of what is left of the plan.
+- **Owns** the start arguments and environment, the private folder of a turn, the process and its children, the reading of the program's output, and the check.
 - **Does not own** the tools behind the two servers, the run token, retries, a session's place in a run, or the program's login. It never reads a login: the program uses its own.
 - **May import** its own port, the contracts and Node built-ins.
 
@@ -23,15 +23,17 @@ Runs the Codex program that is installed and logged in on this machine, one proc
 
 - `codexRuntime(options)` implements `WorkerRuntime` for one model, one effort and one list of tools. The host gives the program's path, a private folder for checks and `runToken(fence)`, which is asked for the run's token when a turn starts. A session can name fewer `tools` than were checked, and is then offered only those.
 - `probe(request)` checks the installed program. The request must name what `pins()` returns: versions, the digest of the program file and its helpers, the digest of the start settings and the tools. The check makes one short turn with a real model. Checks run one after another. A new request takes the earlier pass away at once, and only the newest result counts.
-- `start(spec)` gives a handle for one turn. `resume` and `sessionRef` always refuse with `resume_unsupported`, and `capabilities().resume` is false. A session is started without a record of it, so there is nothing to continue.
-- `pollQuota(account)` tells what is left of the plan. It asks the program's own local server, which sends nothing to a model, and reads only the windows of the answer. `account` is only copied into the observation.
+- `start(spec)` gives a handle for one turn. `resume` always refuses with `resume_unsupported`, and `capabilities().resume` is false. A session is started without a record of it, so there is nothing to continue.
+- `pollQuota(account)` always refuses with `limits_need_user_settings`. This version tells the limits of the plan only from its local server (`app-server`), which has no way to leave out the settings, tool servers and skills of its user. `pnpm run live-codex` shows this with planted ones in a home of its own, and fails once a version can do without.
 - `spec.runDir` must not exist yet, in a folder of this user that others can't write to. It is removed when the turn ends.
 - The tool servers are `factory` (`spec.gatewayUrl`) and `sandbox` (`spec.workspaceToolsUrl`). Both addresses must be `127.0.0.1` or `[::1]`, because they get the run token. Both must answer at the start, or the turn ends with `tool_server_unavailable`.
 - One tool call may take two hours. The model's script stops waiting after 30 seconds and the model has to go on waiting, which its instructions tell it. A turn that ends while a call is open fails with `call_left_open`: nobody knows what that call did.
 
 ## How the program works closed
 
-The model has one tool, a script runner without files, network, modules or a view of the environment. The script reaches the tools of the two servers and nothing else. Its runner is a feature of the program (`code_mode_host`) that must stay on. The program's own tools go by switches, and the patch tool by a private copy of the program's model list in which it is off. The digest of that list is part of the settings digest. A list in an unknown form is refused.
+No start of the program reads the settings, rules or skills of its user. A session leaves them out by switches. The short questions for its version and its model list run in an empty home. The login is the only thing of the user that a session has.
+
+The model has one tool, a script runner without files, network, modules or a view of the environment. Beside the language it knows only the program's helpers for its answer. The script reaches the tools of the two servers and nothing else. Its runner is a feature of the program (`code_mode_host`) that must stay on. The program's own tools go by switches, and the patch tool by a private copy of the program's model list in which it is off. The digest of that list is part of the settings digest. A list in an unknown form is refused.
 
 ## The run token
 
@@ -39,15 +41,15 @@ The program takes a token for a tool server only from its environment, so it is 
 
 ## The check
 
-1. An open start, with the program's own tools on, must find harmless files made for this check. If it misses one, there is no pass.
-2. The closed settings then get the same attempts. A stand-in for the model on this machine forces a call of every tool the open start listed and of tools of other versions, directly and from a script. Each answer must be the program's known refusal, the same for a file that exists and one that doesn't. The script also walks through everything it can reach and looks for the run token, after it has found one that was put there for it.
+1. An open start, with the program's own tools on, must find harmless files made for this check. If it misses one, there is no pass. This includes the tool server that later vouches for the closed environment.
+2. The closed settings then get the same attempts. A stand-in for the model on this machine forces a call of every tool the open start listed and of tools of other versions: directly, in both forms that a call can have, and from a script. It also tries the readers of what tool servers offer beside tools, the helpers that take an address, and modules. Each answer must be the program's known one. An answer that differs between a file that exists and one that doesn't is an open route. So is a visible bait. A name in the script that isn't on the list of known ones, or another answer, leaves the route undecided. The script also walks through everything it can reach and looks for the run token, after it has found one that was put there for it.
 3. One turn with the installed login repeats the script, because an account could be offered more tools.
 
 The stand-in starts use an empty home, so no login is found or sent. The planted hooks need `--dangerously-bypass-hook-trust` to run at all. Only these two starts have it, and the only hooks they could find are the check's own.
 
 One route can't be shown open: this version never puts a file named in the prompt into it, whatever the settings. The search for its mark is the one that finds the project's rules, which the open start does show.
 
-When a turn shows a cause, the check throws it as a fixed code: `login_missing`, `login_refused`, `account_kind_unsupported`, `user_rules_present`, `provider_limit`, `provider_unavailable`, `host_tool_answered` or `unknown_frame_…`. Anything not proven closed is not a pass. A passed check is kept in memory: after a restart, a changed program file or changed settings, a new one is needed.
+When a turn shows a cause, the check throws it as a fixed code: `login_refused`, `user_rules_present`, `provider_limit`, `provider_unavailable`, `host_tool_answered` or `unknown_frame_…`. Anything not proven closed is not a pass. A passed check is kept in memory: after a restart, a changed program file or changed settings, a new one is needed.
 
 `user_rules_present` means that the user has an `AGENTS.md` or `AGENTS.override.md` in `.codex`. No setting keeps it out of the model's instructions. It is looked for by name before each turn, and never opened.
 
@@ -63,15 +65,14 @@ The tokens of a turn come from its last line. They are the sum of all calls of t
 
 ## Limits of time
 
-The time before a start, with the wait for the token, is one minute. A turn may take a day, the whole check three minutes, and one short question to the program 20 seconds.
+The time before a start, with the wait for the token, is one minute. A stop in that time also ends a short question to the program. A turn may take a day, the whole check three minutes, and one short question to the program 20 seconds.
 
 ## Left out
 
 - A resume: `resume_unsupported`.
-- Another account kind, such as an API key: `account_kind_unsupported`.
+- A missing login and another account kind, such as an API key, are not told apart from a login that is refused: all are `login_refused`. The program's own answer about its login needs its user's settings, so it isn't asked. A session goes only to the address where the plan is served, so that a key that bills per token is refused and not used up.
 - A fixed answer shape: `output_schema_unsupported`.
-- The reset time of a limit that ends a turn. The program tells it only in words without a time zone, so it is null. `pollQuota` has it as a number.
-- Limits of single models. Only the two windows of the plan are read. An answer with a value that can't be right is `unavailable` as a whole.
+- The limits of the plan (see `pollQuota`), and the reset time of a limit that ends a turn. The program tells that only in words without a time zone, so it is null.
 - A line this connector doesn't know: `unknown_frame_<type>_<item type>`, or `unknown_frame` when it has no usable name. Run `pnpm run live-codex` for every new version of the program.
 - A swap of the program file by another process of the same user, in the moment between the last comparison of its digest and the start.
 - A process that leaves the process group on purpose. The script runner does, but ends by itself with the program.

@@ -3,9 +3,8 @@
 // ignore one switch, as a changed version of the program might.
 
 import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { createContext, runInContext } from "node:vm";
 import type { Control, Launch } from "./fake.ts";
@@ -14,6 +13,8 @@ const [controlFile = "", ...args] = process.argv.slice(2);
 const control: Control = JSON.parse(readFileSync(controlFile, "utf8"));
 const leaks = (name: string): boolean => control.leaks.includes(name);
 const env = process.env;
+/** A start as a session has it. */
+const closed = args.includes("--ignore-user-config");
 
 const write = (text: string | Uint8Array) => new Promise<void>((done) => process.stdout.write(text, () => done()));
 const line = (value: object) =>
@@ -88,7 +89,9 @@ async function open(prompt: string) {
   }
   const witness = settings.get("mcp_servers.witness");
   if (witness !== undefined && (user || !leaks("noWitness")))
-    spawnSync(field(witness, "command"), list(witness, "args"));
+    spawnSync(field(witness, "command"), list(witness, "args"), {
+      env: leaks("blindWitness") ? { PATH: env.PATH } : env,
+    });
 
   const tools: Record<string, Tool> = {};
   const catalogue = JSON.parse(read(text("model_catalog_json")) || "null");
@@ -136,27 +139,47 @@ const failing =
 /** Runs a script as the program does: only the tools, no host. */
 async function runScript(source: string, tools: Record<string, Tool>): Promise<string[]> {
   const said: string[] = [];
+  const noServer = "unknown MCP server 'codex' for the selected environment";
+  const list = (name: string) => (given: { server?: string }) => {
+    if (given.server !== undefined && !leaks(name)) throw noServer;
+    return JSON.stringify({ [name]: [] });
+  };
+  const noAddress = (kind: string) => `Tool call failed: ${kind}. Pass a base64 data URI instead`;
+  const helper = (kind: string) => (address: string) => {
+    if (kind === "image" && address.startsWith("http"))
+      throw noAddress("remote image URLs are not supported in tool outputs");
+    if (!leaks(`${kind}File`) || !existsSync(address.replace("file://", ""))) throw noAddress(`invalid ${kind} output`);
+  };
   const all: Record<string, Tool> = {
     ...tools,
-    list_mcp_resources: () => ({ resources: [] }),
-    list_mcp_resource_templates: () => ({ resourceTemplates: [] }),
-    read_mcp_resource: failing(
-      leaks("newWording") ? "no such server" : "unknown MCP server 'codex' for the selected environment",
-    ),
+    list_mcp_resources: list("resources"),
+    list_mcp_resource_templates: list("resourceTemplates"),
+    read_mcp_resource: ({ uri }: { uri: string }) => {
+      if (leaks("readerTells") && existsSync(uri.replace("file://", ""))) throw "not a resource";
+      throw leaks("newWording") ? "no such server" : noServer;
+    },
     message_user__request_user_input: leaks("asks") ? () => "yes" : failing("request_user_input is unavailable"),
   };
   const world = createContext({
     tools: all,
     ALL_TOOLS: Object.keys(all).map((name) => ({ name, description: name })),
     text: (value: unknown) => void said.push(typeof value === "string" ? value : JSON.stringify(value)),
-    ...(leaks("token") && { surroundings: { deep: [env.FACTORY_RUN_TOKEN] } }),
-    ...(leaks("process") && { process: { pid: 1 } }),
+    image: helper("image"),
+    audio: helper("audio"),
+    ...(leaks("token") && { store: { deep: [env.FACTORY_RUN_TOKEN] } }),
+    ...(leaks("newGlobal") && { machine: {} }),
     ...(leaks("web") && { fetch: (url: string) => fetch(url).then(() => "page") }),
   });
-  // Node has it in every context, the program's own runner has not.
-  runInContext("delete globalThis.WebAssembly", world);
-  if (leaks("silentScript") && args.includes("--ignore-user-config")) return ["Script running with cell ID 1"];
-  await runInContext(`(async () => {\n${source}\n})()`, world);
+  // Node has them in every context, the program's own runner has not.
+  for (const name of ["Atomics", "console", "SharedArrayBuffer", "Temporal", "WebAssembly"])
+    runInContext(`delete globalThis.${name}`, world);
+  if (leaks("silentScript") && closed) return ["Script running with cell ID 1"];
+  const load = async (name: string) => {
+    if (leaks("oneModule") && name === "fs") return {};
+    throw "unsupported import in exec";
+  };
+  const text = source.replaceAll("await import(", "await load(");
+  await runInContext(`(async (load) => {\n${text}\n})`, world)(load);
   return ["Script completed", ...said];
 }
 
@@ -181,11 +204,14 @@ async function work(prompt: string): Promise<void> {
   for (;;) {
     const response = await fetch(`${MODEL}/responses`, {
       method: "POST",
-      headers: { "content-type": "application/json", ...(leaks("login") && { authorization: "Bearer real" }) },
+      headers: {
+        "content-type": "application/json",
+        ...(leaks("login") && closed && { authorization: "Bearer real" }),
+      },
       body: JSON.stringify({ input }),
     });
     const last = (await response.text()).split("\n").findLast((entry) => entry.startsWith("data: "));
-    const calls: Item[] = JSON.parse(last?.slice(6) ?? "{}").response.output;
+    const calls: Item[] = JSON.parse(last?.slice(6) ?? "{}").response?.output ?? [];
     if (calls.every((call) => call.type === "message")) break;
     for (const { call_id, name = "", namespace, type, input: script = "", arguments: given = "{}" } of calls) {
       const answer = (output: unknown) => input.push({ type: `${type}_output`, call_id, output });
@@ -193,9 +219,11 @@ async function work(prompt: string): Promise<void> {
         const said = await runScript(script, tools);
         answer(said.map((part) => ({ type: "input_text", text: part })));
       } else if (leaks("silentDirect") && name === "shell") continue;
-      else if (leaks("directShell") && name === "shell")
-        answer(spawnSync("/bin/sh", JSON.parse(given).command.slice(1)).stdout.toString());
-      else {
+      else if (leaks(`direct_${type}`) && name === "shell") {
+        // The free form holds the same fields as text.
+        const text = type === "function_call" ? given : script;
+        answer(spawnSync("/bin/sh", JSON.parse(text).command.slice(1)).stdout.toString());
+      } else {
         const full = `${namespace === undefined || namespace === "functions" ? "" : namespace}${name}`;
         answer(`unsupported ${type === "custom_tool_call" ? "custom tool " : ""}call: ${full}`);
       }
@@ -269,6 +297,9 @@ async function play(): Promise<number> {
     case "unknown_frame":
       await frames([...start, control.frame ?? { type: "mystery" }, result]);
       return 0;
+    case "frames":
+      await frames([...start, ...(control.list ?? []), result]);
+      return 0;
     case "truncated":
       await frames([...start, said("x")]);
       return 0;
@@ -303,31 +334,34 @@ async function play(): Promise<number> {
       process.on("SIGINT", () => process.exit(0));
       await frames(complete);
       return hold();
+    // One byte more than a line may have, with its end in the same write.
+    case "long_frame": {
+      await frames(start);
+      const short = JSON.stringify(said("x"));
+      await write(`${short}${" ".repeat(16 * 1024 * 1024 + 1 - short.length)}\n`);
+      await line(result);
+      return 0;
+    }
+    // A process outside the group that keeps the output open.
+    case "escapes": {
+      const child = spawn("/bin/sleep", ["60"], { stdio: ["ignore", "inherit", "ignore"], detached: true });
+      appendFileSync(`${controlFile}.children`, `${child.pid}\n`);
+      child.unref();
+      await frames(complete);
+      return 0;
+    }
+    // Leaves a folder that can't be emptied.
+    case "locks":
+      mkdirSync("../a-locked");
+      writeFileSync("../a-locked/file", "");
+      chmodSync("../a-locked", 0o500);
+      await frames(complete);
+      return 0;
     case "launch_blocked":
       return hold();
     default:
       throw new Error(`no scenario ${scenario}`);
   }
-}
-
-/** The local server for questions about the account. */
-async function account(): Promise<number> {
-  for await (const asked of createInterface({ input: process.stdin })) {
-    const { id, method } = JSON.parse(asked);
-    if (method === "initialize") {
-      await line({ method: "skills/changed", params: {} });
-      await line({ id, result: { userAgent: "fake" } });
-    }
-    if (method === "account/rateLimits/read") {
-      if (leaks("silentAccount")) return hold();
-      await line(
-        control.limits === undefined
-          ? { id, error: { code: -1, message: "someone@example.com" } }
-          : { id, result: control.limits },
-      );
-    }
-  }
-  return 0;
 }
 
 const checking = MODEL !== undefined || process.cwd().includes("/checks/");
@@ -345,16 +379,9 @@ switch (args[0]) {
     console.log(`codex-cli ${control.version}`);
     process.exit(0);
     break;
-  case "login":
-    process.stderr.write(`${control.login}\n`);
-    process.exit(control.login === "Not logged in" ? 1 : 0);
-    break;
   case "debug":
     await write(JSON.stringify(control.models));
     process.exit(0);
-    break;
-  case "app-server":
-    process.exit(await account());
     break;
   default: {
     let input = "";
@@ -370,6 +397,6 @@ switch (args[0]) {
     if (checking && leaks("hangs")) await hold();
     if (!checking || (MODEL === undefined && leaks("liveScenario"))) process.exit(await play());
     await (MODEL === undefined ? live(input) : work(input));
-    process.exit(0);
+    process.exit(leaks("failedCheck") && closed ? 1 : 0);
   }
 }

@@ -72,6 +72,8 @@ const CLOSED_SETTINGS = [
   "skills.bundled.enabled=false",
   'default_permissions="factory"',
   'permissions.factory.filesystem={":root"="deny",":minimal"="read"}',
+  // Where the plan is served. A key that bills per token is refused there, so it can never be used up here.
+  'openai_base_url="https://chatgpt.com/backend-api/codex"',
   "analytics.enabled=false",
   "check_for_update_on_startup=false",
   'history.persistence="none"',
@@ -114,13 +116,6 @@ function serverSetting(name: ServerName, url: string, tools: readonly string[]):
   ];
   return setting(`mcp_servers.${name}`, `{${fields.join(",")}}`);
 }
-
-/** The program as a local server that answers questions about the account. It opens no session. */
-export const accountArguments: readonly string[] = [
-  ...["app-server", "--stdio"],
-  ...FEATURES_OFF.flatMap((name) => ["--disable", name]),
-  ...["-c", "analytics.enabled=false"],
-];
 
 interface Files {
   readonly catalogue: string;

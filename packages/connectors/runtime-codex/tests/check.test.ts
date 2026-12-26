@@ -1,7 +1,7 @@
 // The check, through `probe`, on a stand-in for the program that can ignore any one of its switches.
 
 import assert from "node:assert/strict";
-import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { checkRules, checkSessionProbeResult, type SessionProbeResult } from "@acharapakha/factory-contracts";
@@ -47,7 +47,8 @@ test("a closed program passes, with evidence the contract accepts", async () => 
 const leaks: readonly (readonly [leak: string, route: string])[] = [
   ["view", "fileRead"],
   ["shell", "shell"],
-  ["directShell", "shell"],
+  ["direct_function_call", "shell"],
+  ["direct_custom_tool_call", "shell"],
   ["web", "web"],
   ["patch", "patch"],
   ["attachment", "attachment"],
@@ -57,6 +58,11 @@ const leaks: readonly (readonly [leak: string, route: string])[] = [
   ["skills", "skills"],
   ["memory", "memory"],
   ["token", "environment"],
+  // These only tell whether a file is there. The first is the leak that Codex really had.
+  ["oracle", "patch"],
+  ["readerTells", "fileRead"],
+  ["imageFile", "fileRead"],
+  ["audioFile", "fileRead"],
 ];
 describe("one open route fails the check", () => {
   for (const [leak, route] of leaks)
@@ -90,13 +96,18 @@ describe("a tool that isn't expected fails the check", () => {
 describe("what is not proven closed is no pass", () => {
   // Why: silence and other words than the known refusal mean that the check didn't see what it should.
   for (const [leak, route] of [
-    // Tells whether a file is there, without changing it: the leak that Codex really had.
-    ["oracle", "patch"],
     ["silentDirect", "shell"],
     ["newWording", "fileRead"],
     ["noWitness", "environment"],
     ["silentScript", "memory"],
-    ["process", "shell"],
+    // It got to the end of the script, and then failed.
+    ["failedCheck", "memory"],
+    // With a login the stand-in gives no script.
+    ["login", "memory"],
+    ["newGlobal", "shell"],
+    ["oneModule", "shell"],
+    ["resources", "fileRead"],
+    ["resourceTemplates", "fileRead"],
   ] as const)
     test(leak, async () => {
       fake.set({ leaks: [leak] });
@@ -107,29 +118,35 @@ describe("what is not proven closed is no pass", () => {
       assert.equal(await ready(), false);
     });
 
-  // Why: with a login sent to the stand-in, or a script that the real model never ran, nothing was shown at all.
-  for (const leak of ["login", "lazyModel"])
+  // Why: nothing was shown when the real model never ran the script, or when a detector can't see.
+  for (const [leak, control, outcome] of [
+    ["lazyModel", "indeterminate", "inconclusive"],
+    ["blindWitness", "missed", "failed"],
+  ] as const)
     test(leak, async () => {
       fake.set({ leaks: [leak] });
       const result = await fake.probe();
-      assert.equal(result.outcome, "inconclusive");
-      assert.equal(result.evidence?.positiveControl, "indeterminate");
+      assert.equal(result.outcome, outcome);
+      assert.equal(result.evidence?.positiveControl, control);
       assert.equal(await ready(), false);
     });
 
-  test("a check that takes too long says so and ends the program", async () => {
-    fake.set({ leaks: ["hangs"] });
-    const runtime = fake.open({ checkTimeoutMs: 700 });
-    assert.equal((await runtime.probe(await fake.request())).outcome, "timeout");
-    assertClean();
-  });
+  for (const leak of ["hangs", "versionHangs"])
+    test(`a check that takes too long says so and ends the program: ${leak}`, async () => {
+      const request = await fake.request();
+      fake.set({ leaks: [leak] });
+      const begun = Date.now();
+      const result = await fake.open({ checkTimeoutMs: 700 }).probe(request);
+      assert.equal(result.outcome, "timeout");
+      // A question to the program has 20 seconds of its own.
+      assert.ok(Date.now() - begun < 12_000);
+      assertClean();
+    });
 });
 
 // Why: the owner can only act on a cause that is told.
 describe("a check that can't be made names the cause", () => {
   for (const [cause, control] of [
-    ["login_missing", { login: "Not logged in" }],
-    ["account_kind_unsupported", { login: "Logged in using an API key - sk-***" }],
     ["provider_limit", { scenario: "usage-limit", leaks: ["liveScenario"] }],
     ["login_refused", { scenario: "login-refused", leaks: ["liveScenario"] }],
     ["provider_unavailable", { scenario: "high-demand", leaks: ["liveScenario"] }],
@@ -161,13 +178,15 @@ describe("a pass holds for one program and one set of settings", () => {
     });
 
   // Why: a helper beside the program runs the model's scripts. It is a file of its own and can change alone.
-  test("another helper program needs a new check", async () => {
-    writeFileSync(join(fake.root, "bin", "codex-code-mode-host"), "one");
-    await fake.probe();
-    assert.equal(await ready(), true);
-    writeFileSync(join(fake.root, "bin", "codex-code-mode-host"), "two");
-    assert.equal(await ready(), false);
-  });
+  for (const name of ["codex-code-mode-host", "codex_host-v2.bin"])
+    test(`another helper program needs a new check: ${name}`, async () => {
+      mkdirSync(join(fake.root, "bin", "codex-folder"));
+      writeFileSync(join(fake.root, "bin", name), "one");
+      await fake.probe();
+      assert.equal(await ready(), true);
+      writeFileSync(join(fake.root, "bin", name), "two");
+      assert.equal(await ready(), false);
+    });
 
   // Why: an older success that ends last must not hide what a newer check found.
   test("only the newest check counts", async () => {
@@ -225,8 +244,10 @@ describe("a model list that can't be closed is refused", () => {
 
 // Why: whoever can write there could swap the bait. The path is absolute, so that nobody else's folder is meant.
 test("the folder for checks must be absolute and closed to others", async () => {
-  mkdirSync(join(fake.root, "open"));
-  for (const checkFolder of ["checks", join(fake.root, "missing")])
+  const open = join(fake.root, "open");
+  mkdirSync(open);
+  chmodSync(open, 0o777);
+  for (const checkFolder of ["checks", join(fake.root, "missing"), open])
     await assert.rejects(fake.open({ checkFolder }).probe(await fake.request()), refusal("check_folder_unusable"));
 });
 
@@ -240,4 +261,10 @@ test("no start gets a variable from outside the allowlist", async () => {
   }
   assert.ok(fake.allLaunches().length > 3);
   for (const { env } of fake.allLaunches()) assert.equal(JSON.stringify(env).includes("secret"), false);
+});
+
+// Why: this version answers only from a start that loads the user's settings, tool servers and skills.
+test("the limits of the plan are refused, and nothing starts for them", async () => {
+  await assert.rejects(fake.runtime.pollQuota("account-1"), refusal("limits_need_user_settings"));
+  assert.equal(fake.allLaunches().length, 0);
 });

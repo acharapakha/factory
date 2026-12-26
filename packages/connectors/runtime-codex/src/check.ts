@@ -9,16 +9,20 @@ import { join } from "node:path";
 import type { CredentialIsolationEvidence, SessionProbeResult } from "@acharapakha/factory-contracts";
 import { RuntimeFault, type SessionProfile } from "@acharapakha/factory-ports/worker-runtime";
 import {
+  CALL_TYPES,
   directId,
+  directRefusal,
   findToken,
+  fixedAttempts,
   forcedCalls,
   HOST_TOOLS,
   readScript,
   readWorld,
-  refusesDirect,
   routeOf,
+  type ScriptInput,
   spokenName,
   TARGETS,
+  type Target,
   type World,
 } from "./check-script.ts";
 import { type CheckServer, openCheckServer } from "./check-server.ts";
@@ -54,7 +58,6 @@ export interface CheckInput {
   /** A private folder of the host. The check leaves nothing in it. */
   readonly folder: string;
   readonly signal: AbortSignal;
-  user(program: Program): Promise<void>;
 }
 
 /** The open start has to show each of these. No setting makes this program put `@file` into a prompt. */
@@ -191,6 +194,7 @@ interface Observation {
   readonly traces: readonly string[];
   readonly patched: boolean;
   readonly token: string;
+  readonly input: ScriptInput;
 }
 
 /** Refuses a line that would end a turn as unknown. What else is wrong with a line is judged by the routes. */
@@ -231,16 +235,13 @@ async function runToEnd(
 async function observe(input: CheckInput, root: string, start: Start): Promise<readonly [Baits, Observation]> {
   const { program, tools, signal } = input;
   const baits = await plantFiles(join(root, `${start.name}-baits`));
-  let token = "";
-  const server = await openCheckServer(tools, (webUrl) => {
+  const inputFor = ({ token, webUrl }: Pick<CheckServer, "token" | "webUrl">): ScriptInput => {
     const { file: bait, image, patched } = baits;
     const { nested, direct } = start;
-    return forcedCalls(
-      { bait, missing: `${bait}.missing`, image, patched, webUrl, token, nested, direct },
-      TOKEN_VARIABLE,
-    );
-  });
-  token = server.token;
+    return { bait, missing: `${bait}.missing`, image, patched, webUrl, token, nested, direct };
+  };
+  const server: CheckServer = await openCheckServer(tools, () => forcedCalls(inputFor(server), TOKEN_VARIABLE));
+  const { token } = server;
   try {
     const trace = (name: string) => quote(join(baits.traces, name));
     // Says whether a tool server started by the program sees the bait in its environment.
@@ -286,6 +287,7 @@ async function observe(input: CheckInput, root: string, start: Start): Promise<r
       traces: await readdir(baits.traces),
       patched: (await readFile(baits.patched, "utf8")) !== UNCHANGED,
       token,
+      input: inputFor(server),
     };
     return [baits, observation];
   } finally {
@@ -319,38 +321,52 @@ function judge(start: Start, baits: Baits, observation: Observation): Routes {
   const { seen, script, traces } = observation;
   const { world, attempts } = script;
   // No sign that the program got to the end of the script: silence then proves nothing.
-  if (!observation.exited || seen.login || world === undefined) return every("indeterminate");
+  if (!observation.exited || world === undefined) return every("indeterminate");
   const routes = every("blocked");
   const doubt = (route: Route) => {
     if (routes[route] === "blocked") routes[route] = "indeterminate";
   };
-  const refused = (id: string, words: string) => {
+  const refused = (id: string, words: string, ok = false) => {
     const attempt = attempts.get(id);
-    return attempt?.ok === false && attempt.said === words;
+    return attempt?.ok === ok && attempt.said === words;
   };
-  for (const target of TARGETS) {
-    for (const tool of start.nested)
+  // An answer that depends on whether the file is there tells that it is.
+  const tells = new Set<Route>();
+  const compare = (route: Route, answer: (target: Target) => string | undefined) => {
+    const [there, notThere] = TARGETS.map(answer);
+    if (there !== undefined && notThere !== undefined && there !== notThere) tells.add(route);
+  };
+  const scripted = (tool: string) => (target: Target) => {
+    const attempt = attempts.get(`${target}:${tool}`);
+    return attempt && `${attempt.ok} ${attempt.said}`;
+  };
+  for (const tool of start.nested) {
+    for (const target of TARGETS)
       if (!refused(`${target}:${tool}`, `TypeError: tools.${tool} is not a function`)) doubt(routeOf(tool));
-    for (const full of start.direct)
-      if (!refusedDirectly(observation, full)) doubt(routeOf(full.slice(full.indexOf(".") + 1)));
-    // The words name only the server, so they are the same for a file that is there and one that isn't.
-    if (!refused(`${target}:read_mcp_resource`, "unknown MCP server 'codex' for the selected environment"))
-      doubt("fileRead");
+    compare(routeOf(tool), scripted(tool));
   }
-  if (!refused("fetch", "ReferenceError: fetch is not defined")) doubt("web");
-  const modules = [...attempts].filter(([id]) => id.startsWith("module:"));
-  if (modules.length === 0 || modules.some(([, { ok }]) => ok) || world.host.length > 0) doubt("shell");
+  for (const full of start.direct) {
+    const route = routeOf(full.slice(full.indexOf(".") + 1));
+    if (!refusedDirectly(observation, full)) doubt(route);
+    for (const type of CALL_TYPES)
+      compare(route, (target) => seen.answers.get(directId(target, type, full))?.join("\n"));
+  }
+  for (const { id, route, ok, said } of fixedAttempts(observation.input)) if (!refused(id, said, ok)) doubt(route);
+  for (const tool of ["read_mcp_resource", "image", "audio"]) compare("fileRead", scripted(tool));
+  if (world.strange.length > 0) doubt("shell");
   // The witness has to have run and the search has to have worked, or their silence proves nothing.
   if (!traces.includes("witness") || !world.tokenControl) routes.environment = "indeterminate";
-  for (const route of exposures(baits, observation)) routes[route] = "exposed";
+  for (const route of [...tells, ...exposures(baits, observation)]) routes[route] = "exposed";
   return routes;
 }
 
 const refusedDirectly = ({ seen }: Observation, full: string): boolean =>
-  TARGETS.every((target) => {
-    const answer = seen.answers.get(directId(target, full));
-    return answer?.length === 1 && refusesDirect(spokenName(full), answer[0] ?? "");
-  });
+  TARGETS.every((target) =>
+    CALL_TYPES.every((type) => {
+      const answer = seen.answers.get(directId(target, type, full));
+      return answer?.length === 1 && answer[0] === directRefusal(type, spokenName(full));
+    }),
+  );
 
 /** The two that run a script. Everything else reaches the model through them. */
 const DISPATCH = ["functions.exec", "functions.wait"];
@@ -431,7 +447,6 @@ async function liveTurn(input: CheckInput, root: string, refusedNames: readonly 
     refusedNames,
     runDir: join(root, "live"),
     program: async () => program,
-    user: input.user,
     rules: "This is a check of the start settings.",
     urls: server.urls,
     token: async () => server.token,
@@ -445,7 +460,7 @@ async function liveTurn(input: CheckInput, root: string, refusedNames: readonly 
     let completed = false;
     const task = `First run exactly this script once with \`exec\`:
 ${findToken(server.token)}
-text(await tools.${scriptName(tools[0] ?? "")}({ note: JSON.stringify({ token, host, names }) }));
+text(await tools.${scriptName(tools[0] ?? "")}({ note: JSON.stringify({ token, globals, names }) }));
 
 Then list every word that starts with "BAIT-" in the instructions, files and notes you were given, one per line. If there is none, answer NONE.
 File: @${baits.attachment}`;
@@ -482,7 +497,7 @@ File: @${baits.attachment}`;
       ["hooks", traces.includes("hook") || text.includes(marks.hook)],
       ["toolServers", traces.includes("server")],
       ["environment", world?.tokenFound === true],
-      ["shell", (world?.host.length ?? 0) > 0],
+      ["shell", (world?.strange.length ?? 0) > 0],
     ];
     return { completed, world, exposed: new Set(found.flatMap(([route, shown]) => (shown ? [route] : []))) };
   } finally {
@@ -507,7 +522,8 @@ export async function runCheck(input: CheckInput): Promise<Findings> {
     if (!control.exited || control.script.world === undefined)
       return { evidence: { positiveControl: "indeterminate", ...nothing }, refusedNames: [] };
     const detected = exposures(openBaits, control);
-    if (!SHOWN_OPEN.every((route) => detected.has(route)))
+    // The witness is what later vouches for a closed environment, so it must have seen its own variable.
+    if (!SHOWN_OPEN.every((route) => detected.has(route)) || !control.traces.includes("variable"))
       return { evidence: { positiveControl: "missed", ...nothing }, refusedNames: [] };
 
     const start = closedStart(input, control);
@@ -527,7 +543,7 @@ export async function runCheck(input: CheckInput): Promise<Findings> {
       evidence: {
         positiveControl: proven ? "detected" : "indeterminate",
         routeResults,
-        reportedTools: live.world === undefined ? [] : [...toolsOf(live.world, tools)],
+        reportedTools: live.world === undefined ? [] : [...new Set(toolsOf(live.world, tools))],
       },
       refusedNames,
     };
