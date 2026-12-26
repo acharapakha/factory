@@ -1,5 +1,5 @@
 import type * as wire from "@acharapakha/factory-contracts";
-import type { AllSignals } from "@acharapakha/factory-contracts/temporal";
+import { type AllSignals, MAX_REPORTED_QUOTA_WAIT_MS } from "@acharapakha/factory-contracts/temporal";
 import * as runs from "@acharapakha/factory-domain/runs";
 import {
   ActivityFailure,
@@ -899,6 +899,11 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     if (polling.reportedReset && quotaRetries >= MAX_QUOTA_RETRIES)
       throw ApplicationFailure.nonRetryable(`The run still hit a plan limit of ${provider}`, "quota_retries_exhausted");
     const delay = runs.profileRetryDelayMs(polling, { now }, misses);
+    if (polling.reportedReset && delay > MAX_REPORTED_QUOTA_WAIT_MS && patched("bound-reported-quota-wait"))
+      throw ApplicationFailure.nonRetryable(
+        `The reported plan limit reset of ${provider} is more than eight days away`,
+        "quota_reset_too_far",
+      );
     if (await condition(() => pending.commands.length > 0, delay)) return;
     if (polling.reportedReset) {
       quotaRetries++;

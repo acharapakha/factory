@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { after, afterEach, before, describe, test } from "node:test";
+import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import type { ClaudeRuntime, ClaudeValues } from "@acharapakha/factory-connectors/runtime-claude";
 import { checkRules, type QuotaObservation, validateQuotaObservation } from "@acharapakha/factory-contracts";
 import {
@@ -335,6 +335,11 @@ describe("a result decides only what it says", () => {
 });
 
 describe("quota observations", () => {
+  beforeEach((t) => {
+    assert.ok("mock" in t);
+    t.mock.timers.enable({ apis: ["Date"], now: new Date("2099-12-31T18:00:00Z") });
+  });
+
   const rateLimit = (rate_limit_info: object) => ({
     type: "rate_limit_event",
     session_id: "{{session}}",
@@ -404,6 +409,28 @@ describe("quota observations", () => {
     assert.deepEqual(observedQuota(events).windows, [{ kind: "five_hour", unit: "unknown", limitReached: true }]);
     assert.deepEqual(events.at(-1), { type: "turn.limit", kind: "quota", resetsAt: null, detail: "provider_limit" });
   });
+
+  for (const window of ["seven_day", undefined])
+    test(`a reset beyond eight days is unknown for ${window ?? "an unnamed rejection"}`, async () => {
+      const lastKnown = Date.now() + 8 * 24 * 60 * 60 * 1000;
+      for (const resetsAt of [lastKnown, lastKnown + 1]) {
+        const events = await play(
+          quotaTurn(
+            [rateLimit({ status: "rejected", rateLimitType: window, resetsAt })],
+            { is_error: true, api_error_status: 429 },
+            1,
+          ),
+        );
+        const known = resetsAt === lastKnown ? new Date(resetsAt).toISOString() : null;
+        if (window) assert.equal(observedQuota(events).windows[0]?.resetsAt, known ?? undefined);
+        assert.deepEqual(events.at(-1), {
+          type: "turn.limit",
+          kind: window ? "quota" : "rate",
+          resetsAt: known,
+          detail: "provider_limit",
+        });
+      }
+    });
 
   test("a new named reset drops old utilization and agrees across seconds, milliseconds and ISO", async () => {
     const events = await play(

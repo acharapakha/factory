@@ -3,6 +3,7 @@
 
 import { randomUUID } from "node:crypto";
 import type { Id, QuotaWindow } from "@acharapakha/factory-contracts";
+import { MAX_REPORTED_QUOTA_WAIT_MS } from "@acharapakha/factory-contracts/temporal";
 import type {
   InterruptReason,
   RuntimeErrorClass,
@@ -361,9 +362,14 @@ class Turn {
       }
     }
     if (result === undefined) return failure("transient", "output_ended_early");
-    const observedAt = new Date().toISOString();
+    const observed = new Date();
+    const hasCurrentReset = (resetsAt: string | undefined): resetsAt is string => {
+      if (resetsAt === undefined) return false;
+      const delay = Date.parse(resetsAt) - observed.getTime();
+      return delay > 0 && delay <= MAX_REPORTED_QUOTA_WAIT_MS;
+    };
     const currentWindows = [...windows.values()].map(
-      ({ resetsAt, ...window }): QuotaWindow => (resetsAt && resetsAt > observedAt ? { ...window, resetsAt } : window),
+      ({ resetsAt, ...window }): QuotaWindow => (hasCurrentReset(resetsAt) ? { ...window, resetsAt } : window),
     );
     if (this.#state !== "stopping" && currentWindows.length > 0) {
       yield {
@@ -372,7 +378,7 @@ class Turn {
           variant: "observed",
           provider: "claude",
           providerAccountRef: this.#plan.account ?? "host-login",
-          observedAt,
+          observedAt: observed.toISOString(),
           origin: "stream",
           windows: currentWindows,
           measurementQuality: "reported",
@@ -387,7 +393,7 @@ class Turn {
       const resetsAt = reset.kind === "present" ? reset.value : undefined;
       rejected.push({
         kind: creditsRequired ? "quota" : "rate",
-        ...(resetsAt && resetsAt > observedAt && { resetsAt }),
+        ...(hasCurrentReset(resetsAt) && { resetsAt }),
       });
     }
     const end = verdict(result, rejected);

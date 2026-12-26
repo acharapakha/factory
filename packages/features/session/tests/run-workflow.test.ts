@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { after, before, type TestContext, test } from "node:test";
 import { setTimeout } from "node:timers/promises";
 import type { ProfileChoiceRequest, RunCommandSignal, TurnExecution } from "@acharapakha/factory-contracts";
+import { Context } from "@temporalio/activity";
 import { ApplicationFailure, CancelledFailure } from "@temporalio/workflow";
 import { at, completion, exhausted, fixture, Lab, projectId, selected, turnContentDigest } from "./harness.ts";
 
@@ -1814,7 +1815,7 @@ async function unproven(f: Fixture, during?: () => Promise<void>): Promise<unkno
   return details[0];
 }
 
-function endedWith(type: string, message: RegExp) {
+function endedWith(type: string, message: RegExp, nonRetryable?: true) {
   return (error: unknown) => {
     assert.ok(error instanceof Error && error.name === "WorkflowFailedError", String(error));
     let cause: unknown = error;
@@ -1822,6 +1823,7 @@ function endedWith(type: string, message: RegExp) {
     assert.ok(cause instanceof ApplicationFailure, String(cause));
     assert.equal(cause.type, type);
     assert.match(cause.message, message);
+    if (nonRetryable) assert.equal(cause.nonRetryable, true);
     return true;
   };
 }
@@ -1973,6 +1975,58 @@ for (const repeat of [false, true])
     assert.equal(polls, 0);
     assert.equal(writes, 0);
   });
+
+test("ends non-retryably when a reported reset would take more than eight days", async () => {
+  const f = fixture();
+  f.fakes["session.runTurn.v1"] = async ({ logicalTurn, fence }) => ({
+    variant: "limit_hit",
+    kind: "quota",
+    logicalTurn,
+    fence,
+    resetsAt: new Date((await lab.env.currentTimeMs()) + 9 * 24 * 60 * 60 * 1000).toISOString(),
+  });
+  await assert.rejects(lab.run(f), endedWith("quota_reset_too_far", /more than eight days away/, true));
+  assert.ok(f.releases.some((release) => release.reason === "limit"));
+});
+
+test("a history cut preserves the retries and the fourth reported limit ends the run", async (t) => {
+  const lab = await ownLab(t);
+  const f = fixture();
+  f.snapshot.values["run.turns_per_history"] = 1;
+  f.snapshot.values["check_in.triggers"].every_turns = 100;
+  f.fakes["session.readTurn.v1"] = async (i) => ({
+    ...i,
+    askIds: [],
+    checkIns: [],
+    failureObservations: [],
+    ...(i.logicalTurn.logicalTurnSeq === 3
+      ? { turnOutcome: "continue" }
+      : { turnOutcome: "result", resultRef: "result" }),
+  });
+  const histories: string[] = [];
+  let turns = 0;
+  f.fakes["session.runTurn.v1"] = async (i) => {
+    if (++turns === 3) return completion(i, "continue");
+    if (turns === 6) return completion(i);
+    const execution = Context.current().info.workflowExecution;
+    assert.ok(execution);
+    histories.push(execution.runId);
+    return {
+      variant: "limit_hit",
+      kind: "quota",
+      logicalTurn: i.logicalTurn,
+      fence: i.fence,
+      resetsAt: new Date((await lab.env.currentTimeMs()) + 1_000).toISOString(),
+    };
+  };
+  await assert.rejects(lab.run(f), endedWith("quota_retries_exhausted", /plan limit/));
+  assert.equal(turns, 5);
+  assert.equal(f.commits.length, 1);
+  const [first, second, third, fourth] = histories;
+  assert.equal(first, second);
+  assert.notEqual(second, third);
+  assert.equal(third, fourth);
+});
 
 // Why: the owner has to see which run to look at when another one waits for its slot.
 test("names the run that holds the slot while it waits", async () => {
