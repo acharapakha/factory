@@ -119,12 +119,6 @@
       try await save(DeskView(desk: desk).environment(session), "real-board", .solarizedDark, .large, size)
       #expect(session.signOut())
     }
-    private struct NoLogins: LoginStore {
-      func token(for _: URL) -> String? { nil }
-      func keep(_: String, for _: URL) {}
-      func forget(_: URL) {}
-    }
-
     private func draw(
       _ scenario: Scenario, _ shown: Shown, theme: FactoryTheme = .solarizedDark, text: DynamicTypeSize = .large,
       size: CGSize = CGSize(width: 1_180, height: 1_000)

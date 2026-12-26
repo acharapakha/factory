@@ -1,6 +1,7 @@
 // The app's target holds this folder too. Only the package next to it defines this.
 #if SCREEN_TESTS
   import AppKit
+  import FactoryEntry
   import FactoryModel
   import FactoryStandIn
   import FactoryTheme
@@ -8,6 +9,7 @@
   import SwiftUI
   import Testing
 
+  @testable import FactoryAPI
   @testable import FactoryMac
 
   /// The made-up factory, a hundred times faster.
@@ -292,14 +294,16 @@
   // MARK: Keys
 
   /// Presses keys in a window that is never on the screen. The keyboard of this Mac is not touched.
+  private let down = "\u{F701}"
   private struct Keys {
     let window: NSWindow
-    init(_ desk: Desk) async throws {
+    init(_ desk: Desk) async throws { try await self.init(DeskView(desk: desk)) }
+    init(_ view: some View) async throws {
       window = NSWindow(
         contentRect: CGRect(x: 0, y: 0, width: 1_180, height: 900), styleMask: [.titled], backing: .buffered,
         defer: false)
       window.isReleasedWhenClosed = false
-      window.contentView = NSHostingView(rootView: DeskView(desk: desk).factoryTheme(.solarizedDark))
+      window.contentView = NSHostingView(rootView: view.factoryTheme(.solarizedDark))
       window.layoutIfNeeded()
       try await Task.sleep(for: .milliseconds(300))
     }
@@ -309,7 +313,7 @@
         NSEvent.keyEvent(
           with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: window.windowNumber,
           context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false,
-          keyCode: key == "\r" ? 36 : key == "\u{1b}" ? 53 : 0))
+          keyCode: key == "\r" ? 36 : key == "\u{1b}" ? 53 : key == down ? 125 : 0))
       let isTaken = window.performKeyEquivalent(with: event)
       try await Task.sleep(for: .milliseconds(200))
       return isTaken
@@ -354,5 +358,56 @@
     try await keys.press("\u{1b}")
     try await keys.press("\u{1b}")
     #expect(desk.place == nil)
+  }
+
+  @Test func aTicketIsReachedAndOpenedWithTheKeysAlone() async throws {
+    let desk = await made(.everyday)
+    await desk.queue.refresh()
+    desk.page = .board
+    let rows = BoardGroup.all(try #require(desk.board.state.value), desk.queue.state.value).flatMap(\.rows)
+    let ticket = try #require(rows.first { if case .ticket = $0.place { true } else { false } })
+    let keys = try await Keys(desk)
+    for _ in 0...(try #require(rows.firstIndex(of: ticket))) { try await keys.press(down, .command) }
+    #expect(desk.place == nil)
+    try await keys.press("\r", .command)
+    #expect(desk.place == ticket.place)
+    #expect(desk.page == .needsYou)
+  }
+
+  // MARK: Sign-in
+
+  /// A device that keeps no login.
+  struct NoLogins: LoginStore {
+    func token(for _: URL) -> String? { nil }
+    func keep(_: String, for _: URL) {}
+    func forget(_: URL) {}
+  }
+
+  @Test func returnSignsInAndAFailedSignInPromisesNoOtherTry() async throws {
+    let settings = try #require(UserDefaults(suiteName: "sign-in-\(UUID().uuidString)"))
+    let session = FactorySession(logins: NoLogins(), settings: settings, folder: .temporaryDirectory)
+    // A window that is not on the screen counts as in the background, where the gate itself starts nothing.
+    let running = Task { await session.run() }
+    defer { running.cancel() }
+    let keys = try await Keys(FactoryGate(session) { _ in Text("In") })
+    func fields(_ view: NSView) -> [NSTextField] {
+      ((view as? NSTextField).map { $0.isEditable ? [$0] : [] } ?? []) + view.subviews.flatMap(fields)
+    }
+    let found = fields(try #require(keys.window.contentView))
+    try #require(found.count == 2)
+    for (field, text) in zip(found, ["http://127.0.0.1:9", "made-up"]) {
+      #expect(keys.window.makeFirstResponder(field))
+      let editor = try #require(field.currentEditor() as? NSTextView)
+      editor.insertText(text, replacementRange: editor.selectedRange())
+      try await Task.sleep(for: .milliseconds(100))
+    }
+    #expect(try await keys.press("\r"))
+    try await Task.sleep(for: .milliseconds(500))
+    guard case .signedOut(let problem?) = session.state else {
+      Issue.record("\(session.state)")
+      return
+    }
+    #expect(problem == .source(.offline))
+    #expect(!problem.text.contains("keeps trying"))
   }
 #endif

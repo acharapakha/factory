@@ -60,6 +60,8 @@ struct BoardPicture: View {
   let queue: TicketQueue?
   let open: (Desk.Place) -> Void
   @State private var groups: [BoardGroup] = []
+  /// The row that the keys have reached.
+  @State private var marked: BoardGroup.Row.ID?
 
   private struct Shown: Equatable {
     let board: Board
@@ -67,31 +69,58 @@ struct BoardPicture: View {
   }
 
   var body: some View {
-    ScrollView {
-      LazyVStack(alignment: .leading, spacing: FactorySpacing.sm) {
-        ForEach(groups) { group in
-          Text("\(group.id)  \(group.rows.count)").factoryFont(.h4).foregroundStyle(theme.textStrong)
-            .padding(.top, FactorySpacing.md)
-            .accessibilityAddTraits(.isHeader)
-          ForEach(group.rows) { row in
-            Button {
-              open(row.place)
-            } label: {
-              BoardLine(row: row)
-            }
-            .buttonStyle(.plain)
-            .focusable()
-            .onKeyPress(.return) {
-              open(row.place)
-              return .handled
+    ScrollViewReader { page in
+      if !groups.isEmpty { Words("⌘↓ and ⌘↑ mark a row, ⌘↩ opens it.", .detail) }
+      ScrollView {
+        LazyVStack(alignment: .leading, spacing: FactorySpacing.sm) {
+          ForEach(groups) { group in
+            Text("\(group.id)  \(group.rows.count)").factoryFont(.h4).foregroundStyle(theme.textStrong)
+              .padding(.top, FactorySpacing.md)
+              .accessibilityAddTraits(.isHeader)
+            ForEach(group.rows) { row in
+              Button {
+                open(row.place)
+              } label: {
+                BoardLine(row: row)
+              }
+              .buttonStyle(.plain)
+              .overlay {
+                if row.id == marked {
+                  RoundedRectangle(cornerRadius: FactoryRadius.container).strokeBorder(theme.accent, lineWidth: 3)
+                }
+              }
+              .accessibilityAddTraits(row.id == marked ? .isSelected : [])
+              .id(row.id)
             }
           }
+          if groups.isEmpty { Words("There is no work and no ticket yet.") }
         }
-        if groups.isEmpty { Words("There is no work and no ticket yet.") }
+        .padding(.bottom, FactorySpacing.xl)
       }
-      .padding(.bottom, FactorySpacing.xl)
+      .background { keys(page) }
     }
     .onChange(of: Shown(board: board, queue: queue), initial: true) { groups = BoardGroup.all(board, queue) }
+  }
+
+  /// Buttons that nobody sees: their keys work wherever the focus is, also where Tab doesn't go to the rows.
+  private func keys(_ page: ScrollViewProxy) -> some View {
+    Group {
+      Button("Next row") { mark(1, page) }.keyboardShortcut(.downArrow)
+      Button("Previous row") { mark(-1, page) }.keyboardShortcut(.upArrow)
+      Button("Open the row") {
+        if let row = groups.flatMap(\.rows).first(where: { $0.id == marked }) { open(row.place) }
+      }
+      .keyboardShortcut(.return)
+    }
+    .opacity(0)
+    .accessibilityHidden(true)
+  }
+  private func mark(_ step: Int, _ page: ScrollViewProxy) {
+    let rows = groups.flatMap(\.rows)
+    guard !rows.isEmpty else { return }
+    let next = rows.firstIndex { $0.id == marked }.map { min(max($0 + step, 0), rows.count - 1) } ?? 0
+    marked = rows[next].id
+    page.scrollTo(marked)
   }
 }
 
