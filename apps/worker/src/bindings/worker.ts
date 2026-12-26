@@ -51,6 +51,8 @@ function pathList(text = "[]"): string[] {
 
 /** Parses and validates the worker's environment. Refuses `shared` mode and anything but one project. */
 export function parseWorkerConfig(env: Env): WorkerConfig {
+  // The worker arms no fault. Going on would look like a crash test that passed.
+  if (env.FACTORY_FAULTS !== undefined) throw new Error("FACTORY_FAULTS is a test switch. Unset it");
   const namespaceMode = assertNamespaceMode(env.FACTORY_NAMESPACE_MODE?.trim() || NAMESPACE_MODE_PER_PROJECT);
   const setting = (name: string) => {
     const value = env[name]?.trim();
