@@ -35,7 +35,7 @@ export const base = "2".repeat(40);
 export const old = "3".repeat(40);
 export const merged = "4".repeat(40);
 const repo = { owner: "org", name: "repo", defaultBranch: "main" };
-const branch = "factory/item";
+const defaultBranch = "factory/item";
 const now = "2026-01-01T00:00:00.000Z";
 const probes = {
   git_push: "ref_equals_sha",
@@ -100,7 +100,7 @@ export class Memory implements BrokerStore {
   source: ShipSource = {
     repo,
     destination: "inside",
-    branch,
+    branch: defaultBranch,
     headRevision: head,
     baseBranch: "main",
     baseRevision: base,
@@ -200,8 +200,9 @@ export class Memory implements BrokerStore {
   }
 }
 
-export function fixture(existing = false) {
+export function fixture(existing = false, branch = defaultBranch) {
   const store = new Memory();
+  store.source.branch = branch;
   if (existing) {
     store.source.openPr = 7;
     store.source.expectedOldRevision = old;
@@ -229,7 +230,7 @@ export function fixture(existing = false) {
     bodyDigest: digest("previous"),
     ci: "green",
     checksHead: head,
-    target: "refs/heads/factory/item",
+    target: `refs/heads/${branch}`,
     facts: {},
   };
   const writes = (input: (typeof sends)[number]) => {
@@ -355,7 +356,7 @@ export function fixture(existing = false) {
       result: {
         variant: "present_matching",
         targetId: remote.target,
-        evidence: { probe: "ref_equals_sha", branch, headSha: remote.ref, observedAtMs: Date.parse(now) },
+        evidence: { probe: "ref_equals_sha", branch, headSha: remote.ref, observedAtMs: time.value },
       },
     }),
     probePr: async (input) => ({

@@ -82,14 +82,18 @@ function matches(entry: ApprovalStepScope, facts: Snapshot["facts"]) {
 }
 
 /**
- * Whether the step starts no other job than the plan says. The owner was shown those. A plan that didn't know them told
- * the owner so, and then only the reach counts. A push that is sent again can start fewer, because its branch exists.
+ * Compare the complete facts even when the card shortened a list. A repeated push may start fewer jobs because
+ * its branch exists. A changed listener matters even when the direct runner was unknown.
  */
 function sameJobs(planned: Snapshot, live: CodeHostLiveFacts): boolean | null {
   const shown = planned.live?.triggers_executor;
-  if (shown?.status !== "known") return true;
   const now = live.triggers_executor;
-  if (now.status === "unknown") return unreadForNow({ ok: true, value: live }, ["triggers_executor"]) ? null : false;
+  if (unreadForNow({ ok: true, value: live }, ["triggers_executor"])) return null;
+  if (now.status === "known" && !now.triggeredJobs.length && !now.listeners) return true;
+  if (!isDeepStrictEqual(now.listeners, shown?.listeners)) return false;
+  if (shown?.status !== "known") return true;
+  if (now.status === "unknown") return false;
+  if (isDeepStrictEqual(now.triggeredJobs, shown.triggeredJobs)) return true;
   return now.triggeredJobs.every((job) => shown.triggeredJobs.some((known) => isDeepStrictEqual(job, known)));
 }
 

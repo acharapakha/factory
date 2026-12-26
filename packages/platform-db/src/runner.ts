@@ -101,6 +101,17 @@ export function inspect(steps: Steps, rows: readonly Row[]) {
   return rows.length === steps.length ? "ready" : "expand";
 }
 
+async function checkInstalled(client: Client, steps: Steps, role: Role, database: string) {
+  // Take the lock before the transaction so the snapshot includes any migration we waited for.
+  await client.query("select pg_advisory_lock_shared(761478833)");
+  await client.query("begin isolation level repeatable read read only");
+  await checkRoles(client, role, database);
+  await checkCatalog(client, steps);
+  if (inspect(steps, (await client.query(history)).rows) !== "ready") throw new Error("Incompatible history");
+  await client.query("commit");
+  await client.query("select pg_advisory_unlock_shared(761478833)");
+}
+
 export function gate(steps: Steps, role: Service) {
   let generation = 0;
   let active: Client | undefined;
@@ -134,13 +145,7 @@ export function gate(steps: Steps, role: Service) {
         };
         client.on("error", lost).on("end", lost);
         await client.connect();
-        await client.query("select pg_advisory_lock_shared(761478833)");
-        await client.query("begin isolation level repeatable read read only");
-        await checkRoles(client, role, login.database);
-        await checkCatalog(client, steps);
-        if (inspect(steps, (await client.query(history)).rows) !== "ready") throw new Error("Incompatible history");
-        await client.query("commit");
-        await client.query("select pg_advisory_unlock_shared(761478833)");
+        await checkInstalled(client, steps, role, login.database);
         if (active !== client) return false;
         open = true;
         return true;
@@ -215,6 +220,27 @@ function notConnected(error: unknown) {
   if (code === "ECONNREFUSED" || code === "ENOTFOUND" || code === "EAI_AGAIN") return "unreachable";
   if (code === "28P01" || code === "28000") return "refused login";
   return "stopped";
+}
+
+export async function verify(steps: Steps, config: Credentials) {
+  const role = "factory_migrator";
+  try {
+    const client = createClient(config, role, await config.password(role));
+    client.on("error", () => {});
+    try {
+      try {
+        await client.connect();
+      } catch (error) {
+        return notConnected(error);
+      }
+      await checkInstalled(client, steps, role, config.database);
+    } finally {
+      await client.end();
+    }
+    return "ready";
+  } catch {
+    return "stopped";
+  }
 }
 
 async function apply(client: Client, database: string, steps: Steps) {

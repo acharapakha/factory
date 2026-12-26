@@ -5,20 +5,21 @@ import {
   validateId,
   validateTicketQueueInput,
 } from "@acharapakha/factory-contracts";
-import { readQueue } from "@acharapakha/factory-features/intake/api";
+import { readQueue, withQueueWork } from "@acharapakha/factory-features/intake/api";
 import { type ProjectContext, readTogether } from "@acharapakha/factory-platform-db";
 import { open, type Repositories } from "./commands.ts";
 import { type Binding, OperationProblem } from "./http.ts";
 
 interface Tracker {
   readonly name: string;
+  readonly working: () => Promise<ReadonlyMap<string, string>>;
   readonly reader: Parameters<typeof readQueue>[0];
 }
 interface Known {
   readonly reader: Tracker["reader"];
   asked?: { readonly wall: number; readonly steady: number };
   running?: Promise<void> | undefined;
-  answer?: { readonly at: number; readonly list: TicketList };
+  answer?: { readonly at: number; readonly list: TicketList; readonly ids: ReadonlyMap<string, string> };
   failure?: { readonly at: number; readonly reason: string } | undefined;
 }
 
@@ -44,7 +45,7 @@ export function ticketQueues({ now = Date.now, steady = () => performance.now(),
     // A reader that throws is broken, and the caller learns no more than that nothing came.
     const result = await readQueue(known.reader).catch(() => ({ ok: false, error: "unavailable" }) as const);
     const at = now();
-    if (result.ok) known.answer = { at, list: result.value };
+    if (result.ok) known.answer = { at, ...result.value };
     known.failure = result.ok ? undefined : { at, reason: result.error };
     known.running = undefined;
   }
@@ -67,12 +68,16 @@ export function ticketQueues({ now = Date.now, steady = () => performance.now(),
       clearTimeout(timer);
     }
     const { answer, failure, running } = known;
+    // The tracker answer is cached, but a local start must show up for the very next caller.
+    const list = answer?.list.tickets.length
+      ? withQueueWork(answer.list, await tracker.working(), answer.ids)
+      : answer?.list;
     return {
       projectId,
       source: tracker.name,
       asking: running !== undefined,
       ...(tooEarly && { refreshFrom: instant(now() + GAP_MS - since) }),
-      ...(answer && { answer: { at: instant(answer.at), list: answer.list } }),
+      ...(answer && list && { answer: { at: instant(answer.at), list } }),
       ...(failure && { failure: { at: instant(failure.at), reason: failure.reason } }),
     };
   };
@@ -84,26 +89,12 @@ type Source = (
   { readonly reader: Tracker["reader"]; readonly project: { readonly connectorInstanceId: string } } | undefined
 >;
 
-async function ownWork(context: ProjectContext, tracker: string): Promise<ReadonlySet<string>> {
+async function ownWork(context: ProjectContext, tracker: string): Promise<ReadonlyMap<string, string>> {
   try {
     return await readTogether(context, (read) => read.ticketsAtWork(tracker));
   } catch {
     throw new OperationProblem("POLICY_STORE_UNAVAILABLE");
   }
-}
-
-/**
- * A ticket that this factory works on is started, whatever the tracker says. The tracker's answer can be ten minutes
- * old, so this is looked up for every caller. Without it nobody could tell what may be started, so a failure is one.
- */
-async function withOwnWork(context: ProjectContext, tracker: string, queue: TicketQueue): Promise<TicketQueue> {
-  const { answer } = queue;
-  if (!answer?.list.tickets.length) return queue;
-  const working = await ownWork(context, tracker);
-  const tickets = answer.list.tickets.map((ticket) =>
-    working.has(ticket.key) ? { ...ticket, state: "started" as const } : ticket,
-  );
-  return { ...queue, answer: { ...answer, list: { ...answer.list, tickets } } };
 }
 
 /** Reads what waits in the project's tracker. Nothing of it is stored or started. */
@@ -118,8 +109,12 @@ export function ticketBindings(db: Repositories, source: Source, queue = ticketQ
         const setup = await source(context);
         // The rest of the instance's name says whose workspace it is, which a reader has no need to know.
         const [name = ""] = setup?.project.connectorInstanceId.split(":") ?? [];
-        const last = await queue(context.projectId, setup && { name, reader: setup.reader }, input.refresh === "now");
-        const answer = setup ? await withOwnWork(context, setup.project.connectorInstanceId, last) : last;
+        const tracker = setup && {
+          name,
+          reader: setup.reader,
+          working: () => ownWork(context, setup.project.connectorInstanceId),
+        };
+        const answer = await queue(context.projectId, tracker, input.refresh === "now");
         // The project file may have changed meanwhile and not allow these tickets any more. The next call asks anew.
         const same = (await source(context))?.reader === setup?.reader;
         return same ? answer : { projectId: context.projectId, source: name, asking: true };

@@ -85,7 +85,7 @@ export async function probe(
     case "blocking_relation": {
       const relatedIssueId = id(query.relatedIssueId, "relatedIssueId");
       if (query.issueId === relatedIssueId) throw invalid("relatedIssueId", "is the same ticket");
-      const [issue] = await reader.readIssues({ kind: "id", id: query.issueId }, { kind: "id", id: relatedIssueId });
+      const issue = (await reader.readFacts([query.issueId, relatedIssueId])).find(({ id }) => id === query.issueId);
       if (issue === undefined) return absent();
       const { wanted, other } = between(issue, relatedIssueId);
       if (other !== undefined) {
