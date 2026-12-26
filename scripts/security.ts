@@ -1,9 +1,9 @@
 // security: scans a Git commit range for secrets with the SHA-256-verified pinned gitleaks
-// binary (git mode without rename hiding, stdin for commit messages and omitted blobs).
+// binary (added lines without rename hiding, commit messages and omitted blobs on stdin).
 //
 //   node scripts/security.ts scan-diff --base <rev> --head <rev> --scanner <binary>
 
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
@@ -122,8 +122,8 @@ function inspectChanges(rawOut: string, statOut: string): readonly string[] | Sc
 }
 
 /**
- * Scans every commit in `base..head` using gitleaks git mode and stdin for messages and omitted blobs.
- * Of a merge, only what it changes itself is read: its parents are in the range, or already in the base.
+ * Scans every commit in `base..head`. Two-parent merges contribute only their own changes.
+ * Git cannot remerge octopus merges, so compare those against each parent.
  */
 export function scanDiff(options: {
   readonly cwd: string;
@@ -141,8 +141,12 @@ export function scanDiff(options: {
   const binaryError = options.verifyBinary === false ? undefined : verifyScannerBinary(binaryPath);
   if (binaryError !== undefined) return fail(binaryError);
 
-  const gitBuf = (args: readonly string[]): Buffer =>
-    execFileSync("git", args, { cwd: repo, maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
+  const gitBuf = (args: readonly string[]): Buffer => {
+    const result = spawnSync("git", args, { cwd: repo, maxBuffer: 64 * 1024 * 1024 });
+    // A failed remerge can omit the patch, write a diagnostic and still exit zero.
+    if (result.error || result.status !== 0 || result.stderr.length > 0) throw new Error("git_failed");
+    return result.stdout;
+  };
   const git = (args: readonly string[]): string => gitBuf(args).toString("utf8");
 
   let commits = 0;
@@ -172,12 +176,6 @@ export function scanDiff(options: {
       return fail("ignore_file_forbidden", commits);
     }
 
-    const inspected = inspectChanges(
-      git(["log", "--remerge-diff", "--no-renames", "--raw", "--no-abbrev", "-z", "--format=", range]),
-      git(["log", "--remerge-diff", "--no-renames", "--numstat", "-z", "--format=", range]),
-    );
-    if (typeof inspected === "string") return fail(inspected, commits);
-
     const workDir = fs.mkdtempSync(join(tmpdir(), "security-gitleaks-"));
     fs.chmodSync(workDir, 0o700);
     try {
@@ -194,18 +192,37 @@ export function scanDiff(options: {
       ];
       const bad = (r: ExecResult): boolean => r.spawnError !== undefined || r.status !== 0;
 
-      const diffRun = run(binaryPath, ["git", `--log-opts=--remerge-diff --no-renames ${range}`, ...common, repo], {
-        cwd: repo,
-        env,
-      });
-      if (bad(diffRun)) return fail("diff_scan_failed", commits, diffRun.status);
+      const omitted = new Set<string>();
+      for (const mode of [
+        ["--max-parents=2", "--remerge-diff"],
+        ["--min-parents=3", "--diff-merges=separate"],
+      ]) {
+        const log = ["log", ...mode, "--root", "--no-renames", "--no-color", "--format="];
+        const inspected = inspectChanges(
+          git([...log, "--raw", "--no-abbrev", "-z", range]),
+          git([...log, "--numstat", "-z", range]),
+        );
+        if (typeof inspected === "string") return fail(inspected, commits);
+        for (const sha of inspected) omitted.add(sha);
+
+        // Keep Git under our stderr check. A distinct marker separates additions from +++ file headers.
+        const patch = git([...log, "-p", "-U0", "--output-indicator-new=>", range]);
+        const input = patch
+          .split("\n")
+          .filter((line) => line.startsWith(">"))
+          .map((line) => line.slice(1))
+          .join("\n");
+        if (input.length === 0) continue;
+        const diffRun = run(binaryPath, ["stdin", ...common], { cwd: workDir, env, input });
+        if (bad(diffRun)) return fail("diff_scan_failed", commits, diffRun.status);
+      }
 
       const messages = git(["log", "--format=%B", range]);
       if (messages.trim().length > 0) {
         const msgRun = run(binaryPath, ["stdin", ...common], { cwd: workDir, env, input: messages });
         if (bad(msgRun)) return fail("message_scan_failed", commits, msgRun.status);
       }
-      for (const sha of inspected) {
+      for (const sha of omitted) {
         const blob = gitBuf(["cat-file", "blob", sha]);
         if (blob.byteLength === 0) continue;
         const blobRun = run(binaryPath, ["stdin", ...common], { cwd: workDir, env, input: blob });

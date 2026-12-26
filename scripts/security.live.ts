@@ -2,7 +2,7 @@
 // pinned gitleaks binary (SECURITY_SCANNER_BIN) and fails immediately if the binary is missing.
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -41,12 +41,37 @@ function makeRepo(t: TestContext) {
   return { root, commit, git: (...args: string[]) => runGit(root, ...args) };
 }
 
+// biome-ignore lint/suspicious/noUndeclaredEnvVars: set by the security CI job to the fetched gitleaks binary.
+const binaryPath = process.env.SECURITY_SCANNER_BIN;
+assert.ok(binaryPath && binaryPath.length > 0, "SECURITY_SCANNER_BIN must be set to the pinned gitleaks binary");
+const scan = (cwd: string, base: string, head: string) => scanDiff({ cwd, base, head, binaryPath });
+
+// Why: the metadata can be intact when only the patch command reports a problem on stderr.
+test("the CLI fails without echoing a diagnostic from an otherwise successful patch command", (t) => {
+  const { root, commit } = makeRepo(t);
+  const base = commit({ "a.txt": "before\n" });
+  commit({ "a.txt": "after\n" });
+  fs.writeFileSync(
+    join(root, "git"),
+    `#!/bin/sh
+case " $* " in *" -p "*) printf 'diagnostic' >&2 ;; esac
+PATH="\${PATH#*:}" exec git "$@"
+`,
+    { mode: 0o755 },
+  );
+  const args = [join(import.meta.dirname, "security.ts"), "scan-diff", "--base", base, "--scanner", binaryPath];
+  const result = spawnSync(process.execPath, args, {
+    cwd: root,
+    env: { ...GIT_ENV, PATH: `${root}:${GIT_ENV.PATH}` },
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, "");
+  assert.equal(result.stderr, "security: failed (git_failed)\n");
+});
+
 // Why: proves the real pinned gitleaks binary passes clean diffs and catches secrets across files, messages, merges, renames, and -diff lockfiles.
 test("real pinned gitleaks binary enforces diff, message, merge, rename, and -diff scanning", (t) => {
-  // biome-ignore lint/suspicious/noUndeclaredEnvVars: set by the security CI job to the fetched gitleaks binary.
-  const binaryPath = process.env.SECURITY_SCANNER_BIN;
-  assert.ok(binaryPath && binaryPath.length > 0, "SECURITY_SCANNER_BIN must be set to the pinned gitleaks binary");
-  const scan = (cwd: string, base: string, head: string) => scanDiff({ cwd, base, head, binaryPath });
   const twoStep = (
     baseFiles: Readonly<Record<string, string>>,
     headFiles: Readonly<Record<string, string>>,
@@ -105,7 +130,18 @@ test("real pinned gitleaks binary enforces diff, message, merge, rename, and -di
     const base = commit({ "a.ts": "main\n", "old.txt": `${TEST_SECRET}\n` }, "main");
     git("checkout", "feat");
     assert.throws(() => git("merge", "main"));
-    assert.equal(scan(root, base, commit(own, "merge main")).code, code);
+    const head = commit(own, "merge main");
+    assert.equal(scan(root, base, head).code, code);
+    if ("new.txt" in own) {
+      // Git can exit successfully with the entire resolution missing from both lists and the patch.
+      const objects = join(root, ".git/objects");
+      fs.chmodSync(objects, 0o555);
+      try {
+        assert.deepEqual(scan(root, base, head), { ok: false, commits: 2, code: "git_failed" });
+      } finally {
+        fs.chmodSync(objects, 0o755);
+      }
+    }
   }
   // Secret in an unchanged renamed file is caught because rename detection is disabled.
   {
@@ -113,5 +149,44 @@ test("real pinned gitleaks binary enforces diff, message, merge, rename, and -di
     const base = commit({ "old.txt": `${TEST_SECRET}\n` }, "base");
     fs.renameSync(join(root, "old.txt"), join(root, "moved.txt"));
     assert.equal(scan(root, base, commit({}, "rename")).code, "diff_scan_failed");
+  }
+});
+
+// Why: only octopus merges need a diff against each parent, including files added by the merge itself.
+test("octopus merges scan both the patch and omitted blobs", (t) => {
+  for (const [main, own, code] of [
+    ["main", {}, "clean"],
+    [TEST_SECRET, {}, "diff_scan_failed"], // Only visible against the other parents.
+    ["main", { "new.txt": TEST_SECRET }, "diff_scan_failed"],
+    ["main", { "new.bin": TEST_SECRET }, "omitted_file_scan_failed"],
+  ] as const) {
+    const { root, commit, git } = makeRepo(t);
+    commit({ ".gitattributes": "*.bin -diff\n" });
+    for (const name of ["left", "right"]) {
+      git("checkout", "-b", name, "main");
+      commit({ [name]: "clean\n" });
+    }
+    git("checkout", "main");
+    const base = commit({ "main.txt": main });
+    git("merge", "-s", "octopus", "--no-commit", "left", "right");
+    const head = commit(own);
+    assert.equal(git("show", "-s", "--format=%P", head).split(" ").length, 3);
+    assert.equal(scan(root, base, head).code, code);
+  }
+});
+
+// Why: a different merge strategy must neither rescan the base nor hide new content.
+test("two-parent merges scan the resolution and unrelated roots", (t) => {
+  for (const strategy of ["ours", "resolve", "unrelated"]) {
+    const { root, commit, git } = makeRepo(t);
+    commit({ "start.txt": "start\n" });
+    git("checkout", strategy === "unrelated" ? "--orphan" : "-b", "side");
+    commit({ "side.txt": strategy === "unrelated" ? TEST_SECRET : "side\n" });
+    git("checkout", "main");
+    const base = commit({ "old.txt": TEST_SECRET });
+    const options = strategy === "unrelated" ? ["--allow-unrelated-histories"] : ["-s", strategy];
+    git("merge", "--no-commit", ...options, "side");
+    const head = commit(strategy === "resolve" ? { "own.txt": TEST_SECRET } : {});
+    assert.equal(scan(root, base, head).code, strategy === "ours" ? "clean" : "diff_scan_failed", strategy);
   }
 });

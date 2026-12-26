@@ -115,7 +115,7 @@ test("scanDiff scans merged branches without --first-parent, disables renames, a
   const { root, commit, git } = makeRepo(t);
   commit({ ".gitattributes": "pnpm-lock.yaml -diff\n", "keep.txt": "hello\n" }, "base");
   git("checkout", "-b", "feat");
-  commit({ "temp.txt": "ephemeral\n", "pnpm-lock.yaml": "lockfileVersion: 9\n" }, "branch commit 1");
+  commit({ "temp.txt": "++ ephemeral\n", "pnpm-lock.yaml": "lockfileVersion: 9\n" }, "branch commit 1");
   fs.renameSync(join(root, "keep.txt"), join(root, "renamed.txt"));
   commit({ "temp.txt": null }, "branch commit 2");
   git("checkout", "main");
@@ -130,22 +130,22 @@ test("scanDiff scans merged branches without --first-parent, disables renames, a
     readonly config: string | undefined;
   }[] = [];
   const recorder =
-    (failAt?: "git" | "msg" | "blob" | "spawn"): RunScanner =>
+    (failAt?: number | "spawn"): RunScanner =>
     (_bin, args, opts) => {
       calls.push({ args, cwd: opts.cwd, input: opts.input, config: opts.env.GITLEAKS_CONFIG_TOML });
       if (failAt === "spawn") return { status: null, spawnError: "ENOENT" };
-      if (failAt === "git" && args[0] === "git") return { status: 1 };
-      if (failAt === "msg" && args[0] === "stdin" && typeof opts.input === "string") return { status: 1 };
-      if (failAt === "blob" && args[0] === "stdin" && Buffer.isBuffer(opts.input)) return { status: 1 };
-      return { status: 0 };
+      return { status: calls.length === failAt ? 1 : 0 };
     };
-  const runWith = (failAt?: "git" | "msg" | "blob" | "spawn") =>
-    scanDiff({ cwd: root, base, head, binaryPath: "/bin/true", verifyBinary: false, run: recorder(failAt) });
+  const runWith = (failAt?: number | "spawn") => {
+    calls.length = 0;
+    return scanDiff({ cwd: root, base, head, binaryPath: "/bin/true", verifyBinary: false, run: recorder(failAt) });
+  };
 
   assert.deepEqual(runWith(), { ok: true, commits: 3, code: "clean" });
   assert.equal(calls.length, 3);
-  assert.equal(calls[0]?.args[1], `--log-opts=--remerge-diff --no-renames ${base}..${head}`);
-  assert.equal(calls[0]?.args[1]?.includes("--first-parent"), false);
+  assert.equal(calls[0]?.args[0], "stdin");
+  assert.notEqual(calls[0]?.cwd, root);
+  assert.deepEqual(String(calls[0]?.input).trim().split("\n").sort(), ["++ ephemeral", "hello"]);
   assert.ok(calls[0]?.args.includes("--redact=100") && calls[0]?.args.includes("--ignore-gitleaks-allow"));
   assert.match(calls[0]?.config ?? "", /anthropic-oauth-token/);
   assert.notEqual(calls[1]?.cwd, root);
@@ -154,9 +154,9 @@ test("scanDiff scans merged branches without --first-parent, disables renames, a
   assert.equal(Buffer.isBuffer(calls[2]?.input) ? calls[2].input.toString("utf8") : "", "lockfileVersion: 9\n");
 
   for (const [mode, code] of [
-    ["git", "diff_scan_failed"],
-    ["msg", "message_scan_failed"],
-    ["blob", "omitted_file_scan_failed"],
+    [1, "diff_scan_failed"],
+    [2, "message_scan_failed"],
+    [3, "omitted_file_scan_failed"],
     ["spawn", "diff_scan_failed"],
   ] as const) {
     assert.equal(runWith(mode).code, code);
