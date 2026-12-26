@@ -695,6 +695,7 @@ function lostItem(t: TestContext) {
     moved: false,
     operation: undefined as string | undefined,
     endReason: null as string | null,
+    route: [] as { stageId: string; traversalId: string }[],
     /** The row that another transaction holds. */
     locked: undefined as "run" | "item" | undefined,
     attempt: true,
@@ -717,6 +718,12 @@ function lostItem(t: TestContext) {
     fence?: readonly unknown[];
     fact?: string;
   } = { ended: [] };
+  const facts: {
+    id: string;
+    inputs: unknown;
+    provenance: { parentRefs: string[] };
+    body: { factType: string; statement: string };
+  }[] = [];
   const busy = () => Object.assign(new DatabaseError("busy"), { code: "55P03" });
   const reads = { runs: 0, item: 0 };
   const wrote = (name: string) => transactions.at(-1)?.push(name);
@@ -774,7 +781,7 @@ function lostItem(t: TestContext) {
             work_type: "task",
             cohort: { variant: "stable" },
             manifest_id: "manifest",
-            route: [],
+            route: state.route,
             revision: ++reads.item > 1 && state.moved ? "4" : "3",
             fact_ref: "fact",
             edges: [],
@@ -827,6 +834,14 @@ function lostItem(t: TestContext) {
       if (sql.includes("append_content")) {
         wrote("fact");
         saved.fact = String(params[0]);
+        facts.push(
+          JSON.parse(String(params[0])) as {
+            id: string;
+            inputs: unknown;
+            provenance: { parentRefs: string[] };
+            body: { factType: string; statement: string };
+          },
+        );
         return [{ outcome: "inserted" }];
       }
       if (sql.includes("aggregate_revisions")) return [{ revision: "4" }];
@@ -849,14 +864,15 @@ function lostItem(t: TestContext) {
         return found;
       },
     });
-  return { state, saved, transactions, relay };
+  return { state, saved, facts, transactions, relay };
 }
 const closed = (...runs: string[]) => ({ state: "closed", runs }) as const;
 
 // Why: without a workflow nobody else can store the end, and one open item keeps every other out of the project.
 test("a cancel ends an item whose workflow is closed, together with its receipt", async (t) => {
-  const { state, saved, transactions, relay } = lostItem(t);
+  const { state, saved, facts, transactions, relay } = lostItem(t);
   state.runs = [{ run_id: "run-1", quiet: false }];
+  state.route = [{ stageId: "implement", traversalId: "trv-1" }];
   const result = await relay({ "item-1": closed("run-1"), "run-1": closed() }, "target_not_found");
   assert.equal(result?.state, "delivered");
   assert.deepEqual([saved.item?.[3], saved.item?.[10], saved.receipt], ["failed", "workflow_gone", "applied"]);
@@ -866,26 +882,38 @@ test("a cancel ends an item whose workflow is closed, together with its receipt"
   assert.deepEqual(saved.fence, ["run-1", 2, null, "stop", false]);
   assert.deepEqual(
     transactions.filter((writes) => writes.includes("item")).map((writes) => writes.toSorted()),
-    [["delivery", "fact", "item", "receipt", "run"]],
+    [["delivery", "fact", "fact", "item", "receipt", "run"]],
   );
-  assert.match(saved.fact ?? "", /workflow_gone/);
+  const [transition, outline] = facts;
+  assert.ok(transition && outline);
+  assert.equal(transition.body.factType, "item.transition");
+  assert.equal(transition.body.statement, '{"endedWithoutWorkflow":true,"cancelledRuns":["run-1"]}');
+  assert.equal(outline.body.factType, "item.outline");
+  assert.equal(outline.body.statement, "Failed. Stage: implement. Reason: workflow_gone.");
+  assert.deepEqual(outline.inputs, [{ kind: "ledger", id: transition.id }]);
+  assert.deepEqual(outline.provenance.parentRefs, [transition.id]);
 });
 
 // Why: a change that may be merged must not look like work that was thrown away.
 test("the end of a lost item names the operation that was sent and never settled", async (t) => {
-  const { state, saved, relay } = lostItem(t);
+  const { state, saved, facts, relay } = lostItem(t);
   state.operation = `sha256:${"cd".repeat(32)}`;
   await relay({ "item-1": closed() }, "target_not_found");
   assert.equal(saved.item?.[10], `workflow_gone_while_shipping:${state.operation}`);
+  assert.equal(facts[1]?.body.statement, "Failed. Reason: workflow_gone_while_shipping.");
 });
 
 // Why: a delivered item was merged, so its lost workflow must not turn it into a failure.
 test("a delivered item whose workflow is gone closes and keeps its reason", async (t) => {
-  const { state, saved, relay } = lostItem(t);
+  const { state, saved, facts, relay } = lostItem(t);
   state.status = "delivered";
   state.endReason = "merged_by_owner";
   await relay({ "item-1": closed() }, "target_not_found");
   assert.deepEqual([saved.item?.[3], saved.item?.[10]], ["closed", "merged_by_owner"]);
+  assert.deepEqual(
+    facts.map((f) => f.body.factType),
+    ["item.transition"],
+  );
 });
 
 // Why: a run without a live attempt has nothing to fence off, and its end must still be stored.

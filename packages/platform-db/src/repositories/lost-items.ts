@@ -20,7 +20,7 @@ import { publishEntries, repository } from "./activity.ts";
 import { saveApproval } from "./approvals.ts";
 import { labelCursor } from "./evidence.ts";
 import { intakeOf } from "./intakes.ts";
-import { itemArea, transitionEntry } from "./items.ts";
+import { itemArea, transitionEntries } from "./items.ts";
 
 export const WORKFLOW_GONE = "workflow_gone";
 /** The operation follows after a colon. */
@@ -155,7 +155,7 @@ export async function endLost(
   };
   const eventId = `lost-${digest([projectId, itemId, commandKey]).slice(7)}`;
   if (!validateTransitionRecordRequest(request) || !validateId(eventId)) throw new Error("Invalid end of a lost item");
-  await itemArea(tx, projectId).projectTransition(request, {}, eventId);
+  const projected = await itemArea(tx, projectId).projectTransition(request, {}, eventId);
   const { actor } = repository(ctx);
   const { commandId, causation, servingBuild } = receipt;
   const fact = {
@@ -174,5 +174,5 @@ export async function endLost(
     causation: { variant: "command" as const, commandId, correlationId: causation.correlationId },
   };
   const statement = JSON.stringify({ endedWithoutWorkflow: true, cancelledRuns: unfinished });
-  await publishEntries(tx, projectId, actor, [transitionEntry(request, fact, statement, cursor)]);
+  await publishEntries(tx, projectId, actor, transitionEntries(request, fact, statement, cursor, projected));
 }

@@ -132,6 +132,7 @@ export function terminalFixture(scenario: string) {
   // What the service offers a program with its own login: no question, and nothing at all for a critical change.
   if (scenario === "program") pending.actions = [action];
   if (scenario === "program-critical") pending.actions = [];
+  if (scenario === "review-rejected") Object.assign(pending, { state: "denied", actions: [] });
   if (scenario === "given") {
     pending.state = "approved";
     pending.withdrawal = { eligible: true, startedSteps: [] };
@@ -241,6 +242,8 @@ export function terminalFixture(scenario: string) {
           "new-reason": "failed",
           cancelled: "cancelled",
           closed: "closed",
+          "review-rejected": "failed",
+          "review-delivered": "closed",
           "no-merge": "closed",
         }[scenario];
         if (end) return { ...value, status: end };
@@ -313,11 +316,14 @@ export function terminalFixture(scenario: string) {
           diffDigest: `sha256:${"6".repeat(64)}`,
           lookedAt: ["a.ts: all of it"],
         };
+        const fine = { ...said, answer: "approve", summary: "Refuses an empty name.", reasons: [] };
         const known: Record<string, object> = {
+          "review-rejected": fine,
+          "review-delivered": fine,
           reviewing: { variant: "running", ...of },
           "no-review-answer": { variant: "unanswered", ...of },
           "review-ends-meanwhile": { variant: "unanswered", ...of },
-          reviewed: { ...said, answer: "approve", summary: "Refuses an empty name.", reasons: [] },
+          reviewed: fine,
           "review-asks": {
             ...said,
             answer: "ask_owner",
@@ -487,7 +493,7 @@ export function terminalFixture(scenario: string) {
     ],
     [
       "GetInbox",
-      () => {
+      (_principal, input) => {
         const page = readFixture("human-desk/DeskPage/basic") as { value: Awaited<ReturnType<Client["getInbox"]>> };
         const [entry] = page.value.entries;
         if (!entry) throw new Error("The inbox fixture has no entry");
@@ -508,7 +514,10 @@ export function terminalFixture(scenario: string) {
             disclosureScopeRef,
           },
         });
-        if (scenario === "more-inbox") return { ...page.value, entries: [waiting("item-2")], next: "more" };
+        if (scenario === "review-rejected" && (input as { state?: string }).state === "open")
+          return { ...page.value, entries: [] };
+        if (scenario === "more-inbox" || scenario === "review-delivered")
+          return { ...page.value, entries: [waiting("item-2")], next: "more" };
         return {
           ...page.value,
           entries: [waiting(NOTHING_OPEN.includes(scenario) ? "item-2" : "item-1")],
