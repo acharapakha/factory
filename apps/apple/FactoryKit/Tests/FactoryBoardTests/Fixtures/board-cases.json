@@ -632,6 +632,190 @@
         ],
         "waiting": []
       }
+    },
+    {
+      "name": "stale-board-degrades-readiness",
+      "source": "linear",
+      "now": "2026-01-04T12:00:00Z",
+      "answerAt": "2026-01-04T11:58:00Z",
+      "boardFresh": false,
+      "queueFailure": null,
+      "complete": true,
+      "backlog": { "count": 12, "complete": true },
+      "boardItems": [],
+      "tickets": [
+        {
+          "key": "TK-80",
+          "title": "Ready when tracker answered, but board is stale",
+          "url": "https://linear.app/example/issue/TK-80",
+          "state": "unstarted",
+          "priority": "urgent",
+          "createdAt": "2026-01-01T08:00:00Z",
+          "ready": true,
+          "dependsOn": []
+        },
+        {
+          "key": "TK-81",
+          "title": "Waits on TK-80 while board is stale",
+          "url": "https://linear.app/example/issue/TK-81",
+          "state": "unstarted",
+          "priority": "high",
+          "createdAt": "2026-01-01T09:00:00Z",
+          "ready": false,
+          "dependsOn": [{ "key": "TK-80", "state": "open" }]
+        }
+      ],
+      "expected": {
+        "current": false,
+        "complete": true,
+        "backlogText": "12",
+        "inProgress": 0,
+        "ready": [
+          {
+            "key": "TK-80",
+            "state": "was_ready",
+            "url": "https://linear.app/example/issue/TK-80",
+            "done": 0,
+            "holdsUp": ["TK-81"]
+          }
+        ],
+        "waiting": [
+          {
+            "key": "TK-81",
+            "state": "waiting",
+            "url": "https://linear.app/example/issue/TK-81",
+            "done": 0,
+            "circle": [],
+            "holdsUp": [],
+            "blockers": [{ "key": "TK-80", "shown": true, "state": "was_ready", "says": "Was ready to pick up" }]
+          }
+        ]
+      }
+    },
+    {
+      "name": "failed-queue-read-retains-historical-answer",
+      "source": "linear",
+      "now": "2026-01-04T12:00:00Z",
+      "answerAt": "2026-01-04T11:58:00Z",
+      "boardFresh": true,
+      "queueFailed": true,
+      "queueFailure": null,
+      "complete": false,
+      "backlog": { "count": 50, "complete": false },
+      "boardItems": [],
+      "tickets": [
+        {
+          "key": "TK-85",
+          "title": "Retained ticket after queue read failure",
+          "url": "https://linear.app/example/issue/TK-85",
+          "state": "unstarted",
+          "priority": "high",
+          "createdAt": "2026-01-01T08:00:00Z",
+          "ready": true,
+          "dependsOn": []
+        }
+      ],
+      "expected": {
+        "current": false,
+        "complete": false,
+        "backlogText": "50 or more",
+        "inProgress": 0,
+        "ready": [
+          {
+            "key": "TK-85",
+            "state": "was_ready",
+            "url": "https://linear.app/example/issue/TK-85",
+            "done": 0,
+            "holdsUp": []
+          }
+        ],
+        "waiting": []
+      }
+    },
+    {
+      "name": "contradictory-readiness-never-ready",
+      "source": "linear",
+      "now": "2026-01-04T12:00:00Z",
+      "answerAt": "2026-01-04T11:58:00Z",
+      "boardFresh": true,
+      "queueFailure": null,
+      "complete": true,
+      "boardItems": [],
+      "tickets": [
+        {
+          "key": "TK-90",
+          "title": "Claims ready despite open blocker",
+          "url": "https://linear.app/example/issue/TK-90",
+          "state": "unstarted",
+          "priority": "urgent",
+          "createdAt": "2026-01-01T08:00:00Z",
+          "ready": true,
+          "dependsOn": [{ "key": "TK-95", "state": "open" }]
+        },
+        {
+          "key": "TK-91",
+          "title": "Claims not ready despite only closed blocker",
+          "url": "https://linear.app/example/issue/TK-91",
+          "state": "unstarted",
+          "priority": "high",
+          "createdAt": "2026-01-01T08:30:00Z",
+          "ready": false,
+          "dependsOn": [{ "key": "TK-96", "state": "closed" }]
+        },
+        {
+          "key": "TK-92",
+          "title": "Depends on contradictory TK-90",
+          "url": "https://linear.app/example/issue/TK-92",
+          "state": "unstarted",
+          "priority": "medium",
+          "createdAt": "2026-01-01T09:00:00Z",
+          "ready": false,
+          "dependsOn": [{ "key": "TK-90", "state": "open" }]
+        }
+      ],
+      "expected": {
+        "current": true,
+        "complete": true,
+        "backlogText": "none",
+        "inProgress": 0,
+        "ready": [],
+        "waiting": [
+          {
+            "key": "TK-90",
+            "state": "look",
+            "url": "https://linear.app/example/issue/TK-90",
+            "done": 0,
+            "circle": [],
+            "holdsUp": ["TK-92"],
+            "blockers": [{ "key": "TK-95", "shown": false, "state": "waiting", "says": "Open" }]
+          },
+          {
+            "key": "TK-91",
+            "state": "look",
+            "url": "https://linear.app/example/issue/TK-91",
+            "done": 1,
+            "circle": [],
+            "holdsUp": [],
+            "blockers": []
+          },
+          {
+            "key": "TK-92",
+            "state": "look",
+            "url": "https://linear.app/example/issue/TK-92",
+            "done": 0,
+            "circle": [],
+            "holdsUp": [],
+            "blockers": [
+              {
+                "key": "TK-90",
+                "shown": true,
+                "state": "look",
+                "says": "Its state is unknown. Somebody should look."
+              }
+            ]
+          }
+        ]
+      }
     }
   ]
 }

@@ -5,6 +5,7 @@ import { itemOf } from "./view.ts";
 export {
   activeTicketKeys,
   type Blocker,
+  evaluateQueue,
   failureText,
   isAnswerOld,
   isQueueCurrent,

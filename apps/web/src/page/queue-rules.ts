@@ -27,6 +27,10 @@ export interface QueueCard extends Pick<Ticket, "key" | "title" | "priority" | "
   readonly holdsUp: readonly string[];
 }
 export interface QueueView {
+  readonly current: boolean;
+  readonly complete: boolean;
+  readonly countSuffix: "" | "+";
+  readonly backlogText: string;
   readonly ready: readonly QueueCard[];
   readonly waiting: readonly QueueCard[];
   /** The others of the list: somebody works on them, or this factory does. */
@@ -79,6 +83,9 @@ function linkOf(source: string, url: string): string | undefined {
   return origin !== undefined && URL.canParse(url) && new URL(url).origin === origin ? url : undefined;
 }
 
+const isContradictory = (ticket: Ticket): boolean =>
+  ticket.ready !== ticket.dependsOn.every(({ state }) => state === "closed");
+
 function blockerOf(
   { key, state }: Ticket["dependsOn"][number],
   known: ReadonlyMap<string, Ticket>,
@@ -92,6 +99,7 @@ function blockerOf(
   if (state !== "open") return { ...about, state: "look", says: "Its state is unknown. Somebody should look." };
   if (working) return { ...about, state: "working", says: "In progress" };
   if (!ticket) return { ...about, state: "waiting", says: "Open" };
+  if (isContradictory(ticket)) return { ...about, state: "look", says: "Its state is unknown. Somebody should look." };
   if (!ticket.ready) return { ...about, state: "waiting", says: "Waits for others itself" };
   return current
     ? { ...about, state: "ready", says: "Ready to pick up" }
@@ -112,7 +120,7 @@ function allBefore(start: string, known: ReadonlyMap<string, Ticket>): ReadonlyS
 }
 
 /** Keeps the order that the factory gave. */
-export function queueOf({ tickets }: List, source: string, now: Known): QueueView {
+export function queueOf({ tickets, complete, backlog }: List, source: string, now: Known): QueueView {
   const known = new Map(tickets.map((ticket) => [ticket.key, ticket]));
   const before = new Map(tickets.map(({ key }) => [key, allBefore(key, known)]));
   const cards = tickets
@@ -125,14 +133,16 @@ export function queueOf({ tickets }: List, source: string, now: Known): QueueVie
             .map((other) => other.key)
             .filter((other) => before.get(key)?.has(other) && before.get(other)?.has(key))
         : [];
-      const look = circle.length > 0 || blockers.some(({ state }) => state === "look");
+      const contradictory = ready !== (blockers.length === 0);
+      const isReady = ready && blockers.length === 0;
+      const look = contradictory || circle.length > 0 || blockers.some(({ state }) => state === "look");
       return {
         key,
         title,
         priority,
         createdAt,
         ...(link !== undefined && { url: link }),
-        state: ready ? (now.current ? "ready" : "was_ready") : look ? "look" : "waiting",
+        state: isReady ? (now.current ? "ready" : "was_ready") : look ? "look" : "waiting",
         blockers,
         circle,
         done: dependsOn.length - blockers.length,
@@ -142,10 +152,43 @@ export function queueOf({ tickets }: List, source: string, now: Known): QueueVie
       };
     });
   return {
-    ready: cards.filter(({ blockers }) => blockers.length === 0),
-    waiting: cards.filter(({ blockers }) => blockers.length > 0),
+    current: now.current,
+    complete,
+    countSuffix: complete ? "" : "+",
+    backlogText: backlog.complete ? String(backlog.count || "none") : `${backlog.count} or more`,
+    ready: cards.filter(({ state }) => state === "ready" || state === "was_ready"),
+    waiting: cards.filter(({ state }) => state !== "ready" && state !== "was_ready"),
     inProgress: tickets.length - cards.length,
   };
+}
+
+/** Full production display evaluation of a queue answer against current board status and clock. */
+export function evaluateQueue(
+  queue: Pick<TicketQueue, "source" | "answer" | "failure">,
+  {
+    boardItems,
+    boardFresh,
+    failed,
+    now,
+  }: {
+    readonly boardItems: readonly {
+      readonly status: { readonly status: string };
+      readonly ticket: { readonly key: string };
+    }[];
+    readonly boardFresh: boolean;
+    readonly failed: boolean;
+    readonly now: number;
+  },
+): QueueView | undefined {
+  if (queue.source === undefined || queue.answer === undefined) return undefined;
+  const current = isQueueCurrent({
+    fresh: boardFresh,
+    failed,
+    answerAt: queue.answer.at,
+    hasFailure: queue.failure !== undefined,
+    now,
+  });
+  return queueOf(queue.answer.list, queue.source, { active: activeTicketKeys(boardItems), current });
 }
 
 const REASONS: Readonly<Record<string, string>> = {
