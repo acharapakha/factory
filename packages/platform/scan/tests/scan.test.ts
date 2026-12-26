@@ -300,6 +300,25 @@ describe("bounds", () => {
   const wrap = (inner: string): string => Buffer.from(`data=${inner}\n`).toString("base64");
   const token = PROVIDER_TOKENS["anthropic-oauth-token"];
 
+  test("UTF-8 text next to an encoded token still counts towards the depth limit", async () => {
+    const input = encodeURIComponent("é".repeat(20) + wrap(token));
+    const result = await (await scanner({ maxDecodeDepth: 1 })).scan(text(input));
+    assert.deepEqual(result, { ok: false, error: { kind: "decode-depth-exceeded", limit: 1 } });
+  });
+
+  test("only printable UTF-8 bytes count towards the 90% threshold", async () => {
+    const engine = await scanner({ maxDecodeDepth: 0 });
+    const nineBytes = encodeURIComponent("é字🌍");
+    assert.deepEqual(await engine.scan(text(`${nineBytes}%FF`)), {
+      ok: false,
+      error: { kind: "decode-depth-exceeded", limit: 0 },
+    });
+    // Each run falls below the threshold with controls, malformed or incomplete sequences.
+    const binary = ["%FF%FF", "%00%00", "%C2%80", "%C0%AF", "%E0%80%80", "%ED%A0%80", "%F4%90%80%80", "%F0%9F"];
+    const input = binary.map((suffix) => nineBytes + suffix).join(" ");
+    assert.deepEqual(await engine.scan(text(input)), { ok: true, value: [] });
+  });
+
   test("a secret one layer past maxDecodeDepth fails the scan instead of passing clean", async () => {
     const atDepth = async (maxDecodeDepth: number, input: string) =>
       (await scanner({ maxDecodeDepth })).scan(text(`blob: ${input}\n`));
