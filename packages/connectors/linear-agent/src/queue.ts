@@ -44,13 +44,26 @@ const DOUBTFUL_FIRST: readonly QueueDependency["state"][] = ["open", "cancelled"
 
 /** What each ticket waits for. All tickets are looked at together, because they can contradict each other. */
 function dependencies(tickets: readonly RawQueueTicket[]): ReadonlyMap<string, readonly QueueDependency[]> {
-  const waits = new Map(tickets.map(({ identifier }) => [identifier, new Map<string, QueueDependency["state"]>()]));
-  const add = (ticket: string, key: string, state: QueueDependency["state"]) => {
-    const known = waits.get(ticket);
-    const before = known?.get(key) ?? "closed";
-    known?.set(key, DOUBTFUL_FIRST.indexOf(state) < DOUBTFUL_FIRST.indexOf(before) ? state : before);
+  const waits = new Map(tickets.map(({ identifier }) => [identifier, new Map<string, QueueDependency>()]));
+  const ids = new Map<string, string>();
+  const keys = new Map<string, string>();
+  const remember = (key: string, id: string) => {
+    if ((ids.has(key) && ids.get(key) !== id) || (keys.has(id) && keys.get(id) !== key))
+      throw malformed("conflicting ticket identity");
+    ids.set(key, id);
+    keys.set(id, key);
   };
-  for (const { identifier, relations } of tickets)
+  for (const { id, identifier } of tickets) remember(identifier, id);
+  const add = (ticket: string, key: string, sourceId: string, state: QueueDependency["state"]) => {
+    const known = waits.get(ticket);
+    const before = known?.get(key)?.state ?? "closed";
+    known?.set(key, {
+      key,
+      sourceId,
+      state: DOUBTFUL_FIRST.indexOf(state) < DOUBTFUL_FIRST.indexOf(before) ? state : before,
+    });
+  };
+  for (const { id, identifier, relations } of tickets)
     for (const { relationType, direction, issue } of relations) {
       // Both fields say who waits for whom. When they disagree, neither can be trusted.
       if (
@@ -61,11 +74,13 @@ function dependencies(tickets: readonly RawQueueTicket[]): ReadonlyMap<string, r
       if (HARMLESS.has(relationType)) continue;
       const other = keyOf(issue.identifier);
       // A ticket of this list is open, whatever a relation says, and the other one may not name the relation itself.
-      if (relationType === "blocks") add(other, identifier, "open");
-      else if (relationType !== "blockedBy") add(identifier, other, "unknown");
-      else add(identifier, other, waits.has(other) ? "open" : (STATES.get(issue.statusType ?? "") ?? "unknown"));
+      remember(other, issue.id);
+      if (relationType === "blocks") add(other, identifier, id, "open");
+      else if (relationType !== "blockedBy") add(identifier, other, issue.id, "unknown");
+      else
+        add(identifier, other, issue.id, waits.has(other) ? "open" : (STATES.get(issue.statusType ?? "") ?? "unknown"));
     }
-  return new Map([...waits].map(([ticket, known]) => [ticket, [...known].map(([key, state]) => ({ key, state }))]));
+  return new Map([...waits].map(([ticket, known]) => [ticket, [...known.values()]]));
 }
 
 function toTicket(raw: RawQueueTicket, dependsOn: readonly QueueDependency[]): QueueTicket {
@@ -73,6 +88,7 @@ function toTicket(raw: RawQueueTicket, dependsOn: readonly QueueDependency[]): Q
   if (category !== "unstarted" && category !== "started") throw malformed("a ticket in another state than asked for");
   return {
     key: keyOf(identifier),
+    sourceId: raw.id,
     title,
     url,
     category,

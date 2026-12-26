@@ -1,4 +1,5 @@
 import type { TicketQueue } from "@acharapakha/factory-contracts";
+import { withQueueWork } from "@acharapakha/factory-features/intake/api";
 
 type List = NonNullable<TicketQueue["answer"]>["list"];
 type Ticket = List["tickets"][number];
@@ -76,9 +77,10 @@ export function queueAnswers(now = Date.now) {
       backlog: { count: 12, complete },
     });
     const tickets = few();
+    const working = new Map(["usual", "one-open", "tracker-failed"].includes(scenario) ? [["id-1", "EX-1"]] : []);
     const answer = {
       at: lastRefreshAt === undefined ? ago(3) : new Date(lastRefreshAt).toISOString(),
-      list: list(tickets),
+      list: withQueueWork(list(tickets), working, new Map()),
     };
     switch (scenario) {
       case "no-tracker":
@@ -92,7 +94,7 @@ export function queueAnswers(now = Date.now) {
       case "tracker-failed":
         return {
           ...queue,
-          answer: { at: ago(75), list: list(tickets) },
+          answer: { ...answer, at: ago(75) },
           failure: { at: ago(4), reason: "timeout" },
         };
       case "one-waits": {

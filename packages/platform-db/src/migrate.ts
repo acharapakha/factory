@@ -1,4 +1,4 @@
-import { gate, inspect, run } from "./runner.ts";
+import { gate, inspect, run, verify } from "./runner.ts";
 import { compile, type Expansion, type Service } from "./schema.ts";
 
 export type { Expansion } from "./schema.ts";
@@ -9,6 +9,8 @@ export function migrationPlan(expansions: readonly Expansion[] = []) {
     checksums: steps.map((s) => s.checksum),
     inspect: (rows: readonly Record<string, unknown>[]) => inspect(steps, rows),
     run: (config: Parameters<typeof run>[1]) => run(steps, config),
+    /** Checks the exact installed schema and history in one read-only migrator session. */
+    verify: (config: Parameters<typeof verify>[1]) => verify(steps, config),
     readiness: (role: Service) => gate(steps, role),
   };
 }
