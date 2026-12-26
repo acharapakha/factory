@@ -5,6 +5,9 @@
   "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
   "description": "Every feature, one folder each, with its workflow, control, host and API parts.",
+  "ci": {
+    "testShards": 2
+  },
   "exports": {
     "./accounting/activities": "./accounting/src/activities/index.ts",
     "./broker/activities": "./broker/src/activities/index.ts",
