@@ -2,21 +2,25 @@
 // pinned binary (fetched and checksum-verified by scripts/fetch-gitleaks.ts).
 
 import assert from "node:assert/strict";
-import type { ChildProcess } from "node:child_process";
+import { type ChildProcess, execFileSync } from "node:child_process";
 import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import {
   chmodSync,
+  closeSync,
+  constants,
   copyFileSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { after, describe, test } from "node:test";
+import { dirname, join } from "node:path";
+import { after, describe, type TestContext, test } from "node:test";
 import { types } from "node:util";
 import { runInNewContext } from "node:vm";
 import { FACTORY_RULE_IDS, type Finding, openScanner, type TrustedScanner } from "../src/index.ts";
@@ -405,8 +409,7 @@ test("aborting a scan kills the running scanner", async (t) => {
   assert.ok(!result.ok && result.error.kind === "aborted");
 });
 
-// Why: a private executable can be reused only while its bytes still match the pin.
-test("scans reuse one program and refuse a changed copy", async (t) => {
+function observeExecutables(t: TestContext): string[] {
   const paths: string[] = [];
   const observe = (event: unknown) => {
     const child = (event as { process: ChildProcess }).process;
@@ -414,6 +417,12 @@ test("scans reuse one program and refuse a changed copy", async (t) => {
   };
   subscribe("child_process", observe);
   t.after(() => unsubscribe("child_process", observe));
+  return paths;
+}
+
+// Why: a private executable can be reused only while its bytes still match the pin.
+test("scans reuse one program and refuse a changed copy", async (t) => {
+  const paths = observeExecutables(t);
   const trusted = await scanner();
   await Promise.all([trusted.scan(text("a")), (await scanner()).scan(text("b"))]);
   const [file] = paths;
@@ -428,5 +437,50 @@ test("scans reuse one program and refuse a changed copy", async (t) => {
   } finally {
     copyFileSync(binaryPath, file);
     chmodSync(file, 0o500);
+  }
+});
+
+test("a scan replaces a missing executable with a verified copy in a read-only folder", async (t) => {
+  const paths = observeExecutables(t);
+  const trusted = await scanner();
+  const input = text(PROVIDER_TOKENS.jwt);
+  const first = await trusted.scan(input);
+  assert.ok(first.ok && first.value.some((f) => f.rule === "jwt"));
+  const [file] = paths;
+  assert.ok(file);
+  chmodSync(dirname(file), 0o700);
+  rmSync(file);
+  assert.deepEqual(await trusted.scan(input), first);
+  const replacement = paths[1];
+  assert.ok(replacement && replacement !== file);
+  assert.equal(statSync(dirname(replacement)).mode & 0o777, 0o500);
+});
+
+test("a scan refuses a pipe in place of its executable without waiting for a writer", async (t) => {
+  const paths = observeExecutables(t);
+  const trusted = await scanner();
+  assert.ok((await trusted.scan(text("plain"))).ok);
+  const [file] = paths;
+  assert.ok(file);
+  const folder = dirname(file);
+  const mode = statSync(folder).mode & 0o777;
+  chmodSync(folder, 0o700);
+  rmSync(file);
+  execFileSync("mkfifo", [file]);
+  // Release a blocking open so a regression fails the assertion and leaves no thread behind.
+  let pipe: number | undefined;
+  const release = setTimeout(() => {
+    pipe = openSync(file, constants.O_RDWR | constants.O_NONBLOCK);
+  }, 1000);
+  try {
+    assert.deepEqual(await trusted.scan(text("plain")), { ok: false, error: { kind: "binary-not-file" } });
+    assert.equal(pipe, undefined);
+  } finally {
+    clearTimeout(release);
+    if (pipe !== undefined) closeSync(pipe);
+    rmSync(file);
+    copyFileSync(binaryPath, file);
+    chmodSync(file, 0o500);
+    chmodSync(folder, mode);
   }
 });

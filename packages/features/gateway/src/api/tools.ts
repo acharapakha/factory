@@ -166,6 +166,7 @@ function sensitive(value: unknown): boolean {
 
 /** Only search text and the free-form fields of a record need the pattern scanner on input. */
 const freeText = new Set([
+  "clientCallId",
   "text",
   "statement",
   "verifyBy",

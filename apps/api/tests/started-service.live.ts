@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { deviceLogins } from "@acharapakha/factory-connectors/client-auth-file";
 import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
-import { validateCommandId, validateItemId } from "@acharapakha/factory-contracts";
+import { validateCommandId, validateItemId, validateRunId } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
 import { submitIntake } from "@acharapakha/factory-platform-db";
@@ -189,6 +189,86 @@ test("commands with protected values or secret patterns leave no receipt without
     );
   }
   assert.equal((await cancel("finished")).disposition, "accepted");
+  assert.deepEqual(await stop(), [0, null]);
+});
+
+// Why: receipts and queued work commands keep these strings before any workflow can check them.
+test("secret patterns in stored command identifiers are quarantined", async (t) => {
+  const { owner, grant, openAsClient, stop } = await setup(t);
+  const itemId = "item-private";
+  await seedItem(await openAsClient(), itemId);
+  await grant(1);
+  const secret = `ya29.${"x".repeat(32)}`;
+  const commandId = "checked";
+  assert.ok(validateCommandId(secret) && validateCommandId(commandId) && validateRunId(secret));
+  const [stopId, resumeId, cancelId] = ["stop", "resume", "cancel"];
+  assert.ok(validateCommandId(stopId) && validateCommandId(resumeId) && validateCommandId(cancelId));
+  const command = { commandId, expectedRevision: "0" };
+  const target = { variant: "run", runId: secret } as const;
+  for (const [field, send] of [
+    [
+      "receipt commandId",
+      () =>
+        owner.submitIntake({
+          commandId: secret,
+          schemaId: "urn:factory:intake:SubmitIntake:1",
+          payload: { ticketRef: "sample-ticket" },
+        }),
+    ],
+    [
+      "stop runId",
+      () =>
+        owner.stopWork(itemId, {
+          commandId: stopId,
+          schemaId: "urn:factory:work:StopWork:1",
+          payload: { runId: secret },
+        }),
+    ],
+    [
+      "resume target.runId",
+      () =>
+        owner.resumeWork(itemId, {
+          ...command,
+          commandId: resumeId,
+          schemaId: "urn:factory:work:ResumeWork:1",
+          payload: { target },
+        }),
+    ],
+    [
+      "cancel target.runId",
+      () =>
+        owner.cancelWork(itemId, {
+          ...command,
+          commandId: cancelId,
+          schemaId: "urn:factory:work:CancelWork:1",
+          payload: { target },
+        }),
+    ],
+    [
+      "work expectedRevision",
+      () =>
+        owner.cancelWork(itemId, {
+          ...command,
+          schemaId: "urn:factory:work:CancelWork:1",
+          expectedRevision: secret,
+          payload: { target: { variant: "item" } },
+        }),
+    ],
+  ] as const) {
+    await t.test(field, async () => {
+      await assert.rejects(send(), (error) => error instanceof ApiError && error.problem.code === "quarantined");
+    });
+  }
+  assert.equal(
+    (
+      await owner.cancelWork(itemId, {
+        ...command,
+        schemaId: "urn:factory:work:CancelWork:1",
+        payload: { target: { variant: "item" } },
+      })
+    ).disposition,
+    "accepted",
+  );
   assert.deepEqual(await stop(), [0, null]);
 });
 

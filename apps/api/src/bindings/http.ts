@@ -18,7 +18,7 @@ import { readInput, readStepUp, type StepUp } from "./http-input.ts";
 import { isLocalCall } from "./local-call.ts";
 
 /** Called only after target authorization, before the first effect. The bearer stays in this binding. */
-export type CheckCommand = (text?: string) => Promise<void>;
+export type CheckCommand = (...text: (string | undefined)[]) => Promise<void>;
 export type Handler = (
   principal: ClientPrincipal,
   input: unknown,
@@ -284,7 +284,7 @@ export async function startHttp(
     const input = await readInput(route, params, query, request, response, bodyTimeout, security.stepUp);
     if (response.destroyed) return;
     if (!input) return problem(request, response, "invalid_request");
-    const check: CheckCommand = async (text) => {
+    const check: CheckCommand = async (...text) => {
       if (!checks) return;
       const controller = new AbortController();
       if (response.destroyed) throw new OperationProblem("scan_timeout");
@@ -294,7 +294,7 @@ export async function startHttp(
       const result = await scanJson({ params, command: input.value }, checks, {
         token,
         signal: controller.signal,
-        text: text ? [text] : [],
+        text: [input.commandId, ...text].filter((part) => part !== undefined),
       });
       if (result !== "clean") throw new OperationProblem(result);
     };

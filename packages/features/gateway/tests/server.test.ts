@@ -117,6 +117,29 @@ test("a claim with a protected value is refused before it is stored", async (t) 
   assert.equal(record.mock.callCount(), 1);
 });
 
+// Why: the call ID is stored with the record and omitted from later tool replies.
+test("a pattern hit in clientCallId prevents an evidence record before dispatch", async (t) => {
+  const opts = options();
+  const record = t.mock.fn(opts.handlers.record_evidence);
+  const clientCallId = `ya29.${"x".repeat(32)}`;
+  const client = await connect(t, {
+    ...opts,
+    handlers: { record_evidence: record },
+    scanner: {
+      scan: async (bytes) =>
+        ok(
+          Buffer.from(bytes).includes(clientCallId)
+            ? [{ kind: "rule", rule: "private", startLine: 1, endLine: 1, startColumn: 1, endColumn: 5 }]
+            : [],
+        ),
+    },
+  });
+  const result = await client.callTool({ name: "record_evidence", arguments: { ...claim, clientCallId } });
+  assert.ok(validateProblem(result.structuredContent));
+  assert.equal(result.structuredContent.code, "quarantined");
+  assert.equal(record.mock.callCount(), 0);
+});
+
 // Why: a scanner refusal after a write is too late. Escaped text must reach the scanner in its original form.
 test("pattern hits and unavailable scans prevent a record before dispatch", async (t) => {
   const opts = options();

@@ -2,7 +2,7 @@
 // pin before each use, with a fresh empty working directory and separate report per invocation.
 
 import { createHash } from "node:crypto";
-import { constants, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, constants, lstatSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { chmod, lstat, mkdir, mkdtemp, open, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
@@ -162,10 +162,11 @@ function resolveLimits(given: Partial<ScanLimits> | undefined): Result<ScanLimit
 
 async function readVerified(path: string, expectedSha256: string): Promise<Result<Buffer, ScanError>> {
   try {
+    const info = await lstat(path);
     // A link anywhere on the path (the file or a folder above it) is refused.
-    if ((await realpath(path)) !== path) return err({ kind: "binary-is-link" });
-    if ((await lstat(path)).isSymbolicLink()) return err({ kind: "binary-is-link" });
-    const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+    if (info.isSymbolicLink() || (await realpath(path)) !== path) return err({ kind: "binary-is-link" });
+    if (!info.isFile()) return err({ kind: "binary-not-file" });
+    const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       const stat = await handle.stat();
       if (!stat.isFile()) return err({ kind: "binary-not-file" });
@@ -225,22 +226,41 @@ async function consumeMatch(secret: Uint8Array<ArrayBuffer>, consume: Consume): 
 
 // Only one binary is pinned on this platform. Create the private copy synchronously so even
 // concurrent first calls share it. No input, report or configuration lives beside it.
-let executablePath: string | undefined;
+let executableCopy: { path: string; cleanup: () => void } | undefined;
 function executableFor(bytes: Buffer) {
-  if (!executablePath) {
+  if (!executableCopy) {
     const dir = mkdtempSync(join(realpathSync(tmpdir()), "platform-engine-"));
     const path = join(dir, "gitleaks");
-    const cleanup = () => rmSync(dir, { recursive: true, force: true });
+    const cleanup = () => {
+      process.off("exit", cleanup);
+      if (lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) chmodSync(dir, 0o700);
+      rmSync(dir, { recursive: true, force: true });
+    };
     try {
       writeFileSync(path, bytes, { flag: "wx", mode: 0o500 });
+      chmodSync(dir, 0o500);
     } catch (error) {
       cleanup();
       throw error;
     }
     process.once("exit", cleanup);
-    executablePath = path;
+    executableCopy = { path, cleanup };
   }
-  return executablePath;
+  return executableCopy;
+}
+
+async function verifiedExecutable({ bytes, pin }: { bytes: Buffer; pin: string }): Promise<Result<string, ScanError>> {
+  let copy = executableFor(bytes);
+  let verified = await readVerified(copy.path, pin);
+  if (!verified.ok && verified.error.kind === "binary-unreadable" && verified.error.code === "ENOENT") {
+    if (executableCopy === copy) {
+      executableCopy = undefined;
+      copy.cleanup();
+    }
+    copy = executableFor(bytes);
+    verified = await readVerified(copy.path, pin);
+  }
+  return verified.ok ? ok(copy.path) : verified;
 }
 
 async function withReport<T>(
@@ -282,12 +302,11 @@ async function withReport<T>(
       if (request !== "scan") {
         await writeFile(template, request.template, { flag: "wx", mode: 0o400 });
       }
-      const executable = executableFor(program.bytes);
-      const verified = await readVerified(executable, program.pin);
-      if (!verified.ok) return verified;
+      const executable = await verifiedExecutable(program);
+      if (!executable.ok) return executable;
       const report = await runEngine({
         ...(signal && { signal }),
-        executable,
+        executable: executable.value,
         args: [
           "stdin",
           "--no-banner",

@@ -161,7 +161,13 @@ const SERVICE = `
     }]);
     const clientAuth = (token) =>
       people[token] ? { authenticate: async () => ({ ok: true, value: people[token] }) } : fileLogins(token);
-    const checks = scan && { protectedValues:["protected-command"],scanner:{scan:async()=>({ok:false,error:{kind:"timeout",limitMs:1}})} };
+    const checks = scan && { protectedValues:["protected-command"],scanner:{
+      async scan(bytes) {
+        return Buffer.from(bytes).toString().includes("Fix")
+          ? {ok:false,error:{kind:"timeout",limitMs:1}}
+          : {ok:true,value:[]};
+      }
+    }};
     const server = await startHttp({ host: "127.0.0.1", port: 0, clientAuth,checks, visibleProjects: () => [{ projectId, name: "one" }] }, bindings);
     process.send("http://127.0.0.1:" + server.address().port);
   });
@@ -804,14 +810,14 @@ test("the card of a joined change says why it is asked again and names both stat
 });
 
 // Why: a program may read a critical card but must learn nothing about protected command IDs or notes.
-test("approval checks follow the right to answer and only scan free text for patterns", async (t) => {
+test("approval checks follow the right to answer and a note can time out", async (t) => {
   const { ask, challenge, decide, sendBack } = await open(t, { approvalCode: false, passthrough: p1, scan: true });
   const asked = await ask("checked", false, ["test"], undefined, { mark: lost, covered: digest(lost) });
   const token = "owner-again";
   const commandId = "protected-command";
   await assert.rejects(decide(asked, { token: "other-program", commandId }), refused("access_denied"));
   await assert.rejects(decide(asked, { token, commandId }), refused("quarantined"));
-  await assert.rejects(sendBack(asked, { token }), refused("scan_timeout"));
+  await assert.rejects(sendBack(asked, { token, note: "Fix this" }), refused("scan_timeout"));
   await assert.rejects(decide(asked, { token, decision: "deny", note: "Fix this" }), refused("scan_timeout"));
   await challenge(asked, token);
 });

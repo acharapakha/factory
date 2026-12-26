@@ -64,8 +64,9 @@ async function setup(t: TestContext, scan = false) {
     const source = itemSource(PROJECT);
     const checks = ${scan} && {protectedValues:["protected-command"], scanner:{
       async scan(bytes) {
-        if (Buffer.from(bytes).toString()!=="pause") throw new Error("unexpected pattern scan");
-        return {ok:false,error:{kind:"timeout",limitMs:10}};
+        return Buffer.from(bytes).toString().split("\\n").includes("pause")
+          ? {ok:false,error:{kind:"timeout",limitMs:10}}
+          : {ok:true,value:[]};
       }
     }};
     const server = await startHttp({ host: "127.0.0.1", port: 0, clientAuth: clientAuth(PROJECT), checks }, [
@@ -108,7 +109,7 @@ async function setup(t: TestContext, scan = false) {
 const problem = (code: string) => (error: unknown) => error instanceof ApiError && error.problem.code === code;
 
 // Why: an identifier still needs the exact check. A timeout on a reason must leave the command retryable.
-test("only free text runs the pattern scanner and a timeout can be retried", async (t) => {
+test("exact checks cover identifiers and a pattern scan timeout can be retried", async (t) => {
   const { start, owner } = await setup(t, true);
   await assert.rejects(start("protected-command"), problem("quarantined"));
   await assert.rejects(start("token-owner"), problem("quarantined"));
