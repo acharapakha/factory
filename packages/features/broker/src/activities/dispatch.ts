@@ -444,9 +444,7 @@ export async function dispatch(deps: BrokerDependencies, request: StepDispatchRe
       }
       settleInvocation(grant, attempt, false);
       const reason = reasonOf(result.error);
-      const sent =
-        !(result.error.kind === "precondition_failed" && result.error.notSent) &&
-        (reason === undefined || !NOT_SENT.has(reason));
+      const sent = reason === undefined || !NOT_SENT.has(reason);
       move(op, stepId, { type: sent ? "call_failed_definitely" : "call_never_left" });
       if (receipt(op, stepId).tag === "proposed") return wait(attempt, awaited);
       // Past the limit of attempts the step is with the owner.
