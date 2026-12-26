@@ -6,7 +6,7 @@ import { after, before, describe, test } from "node:test";
 import { ApplicationFailure } from "@temporalio/workflow";
 import type { WorkItemSnapshot } from "../src/workflows/index.ts";
 import type { Fakes } from "./contract-checks.ts";
-import { AT, type Item, Lab, PROJECT, shippedType, stage, task } from "./harness.ts";
+import { AT, type Item, Lab, PROJECT, RELEASED, shippedType, stage, task } from "./harness.ts";
 
 const approvalPending = (state: WorkItemSnapshot) => state.approval?.state === "pending";
 const reviewRuns = (state: WorkItemSnapshot) =>
@@ -216,6 +216,41 @@ describe("the shipped type with a review", () => {
       await paused;
       await item.command({ variant: "resume" });
       await delivers(item);
+    });
+  });
+
+  // Why: the item may have given the review up already, for another reason, and hang on a job before it tells the run.
+  test("a review that was given up ends once its time is over, also while its leases can't be released", async () => {
+    let pauses = 0;
+    let releases = 0;
+    const away: Fakes = {
+      // A short outage, so that both requests of the run wait behind the pause and are taken up one after the other.
+      "pipeline.recordTransition.v1": async ({ itemId, toState, expectedRevision = 0 }) => {
+        if (toState === "paused" && ++pauses === 1)
+          throw ApplicationFailure.create({ message: "no connection", nextRetryDelay: "5 minutes" });
+        return { itemId, revision: expectedRevision + 1, recordedAt: AT };
+      },
+      "lease.release.v1": async () => {
+        if (pauses > 0 && ++releases === 1)
+          throw ApplicationFailure.create({ message: "no connection", nextRetryDelay: "3 hours" });
+        return RELEASED;
+      },
+    };
+    await lab.item(limited("held"), away, async (item) => {
+      const { runs } = await item.until("the review runs", reviewRuns);
+      const [runId = ""] = Object.keys(runs);
+      const paused = item.command({ variant: "pause" });
+      while (pauses === 0) await new Promise((resolve) => setTimeout(resolve, 10));
+      const of = { projectId: PROJECT, assignmentId: "review-1" };
+      await item.signal("pipeline.successorRequested.v1", { ...of, runId, commandKey: crypto.randomUUID() });
+      await item.signal("pipeline.humanStepRequested.v1", { ...of, stepId: "hs_1" });
+      await item.sleep("29 minutes");
+      await paused;
+      assert.equal(releases, 1);
+      assert.equal(await item.child(`run/${runId}`), "RUNNING");
+      await item.sleep("3 minutes");
+      assert.equal(await item.child(`run/${runId}`), "COMPLETED");
+      assert.equal(releases, 1);
     });
   });
 

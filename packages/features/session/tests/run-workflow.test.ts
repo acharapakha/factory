@@ -203,6 +203,21 @@ for (const sealed of [true, false]) {
   );
 }
 
+// Why: storage can take its time to note a lost turn, and the owner may stop the run meanwhile. The stop didn't end that
+// turn, so the resumed run counts like any other that recovered. Otherwise each crash before a stop would end the ticket.
+for (const journal of ["no journal", "a journal that only began"] as const)
+  test(`a turn lost with its host and ${journal} before a stop doesn't cost the result of the resumed run`, async () => {
+    const f = fixture();
+    loseTurn(f, journal === "no journal" ? undefined : false);
+    f.hooks.transition = async (i) => {
+      if (i.toState === "recovering") await command(f, "stop");
+      if (i.toState === "stopped") await command(f, "resume");
+    };
+    assert.equal((await lab.run(f)).result.variant, "completed");
+    assert.ok(states(f).includes("stopped"));
+    assert.equal(f.executions.length, 2);
+  });
+
 // Why: continuation must keep the same session and monotonically ordered facts.
 test("continues only between turns with bounded history growth", async (t) => {
   const lab = await ownLab(t);

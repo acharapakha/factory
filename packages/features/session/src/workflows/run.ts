@@ -24,7 +24,10 @@ import { type Completion, Turn } from "./turn.ts";
 type Selected = Extract<wire.ProfileChoice, { variant: "selected" }>;
 type Resolved = Extract<wire.RuntimeResolution, { variant: "resolved" }>;
 type HandedTurn = { logicalTurn: wire.LogicalTurn; attemptId: wire.AttemptId; hostId: string };
-/** `stopped`: a stop, a cancel or a fence ended the turn, so the host told of nothing that it saw, and only its journal can. */
+/**
+ * `stopped`: a stop, a cancel or a fence ended the turn, so the host told of nothing that it saw, and only its journal
+ * can. A turn that was lost before any of them came isn't stopped.
+ */
 type UnreadTurn = HandedTurn & { stopped: boolean };
 type Session = { hostId: string; receipt: wire.AssemblyReceipt; native: boolean; fence: wire.Fence; profile: Selected };
 interface Continued {
@@ -141,7 +144,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   /** Why the run fails, when its outcome has no word for it. */
   let told: ApplicationFailure | undefined;
   /** The turn that a host was asked to run and that nobody has the end of yet. */
-  let handed: HandedTurn | undefined;
+  let handed: UnreadTurn | undefined;
   /** No journal says how these turns ended, so each may have shown a protected value. */
   let unread = carried?.unread ?? [];
   const unknown = carried !== undefined && carried.unread === undefined;
@@ -661,10 +664,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   async function account(again = false) {
     if (!fenceState) return;
     const { fence } = fenceState;
-    const asked = [
-      ...(handed ? [{ ...handed, stopped: true }] : []),
-      ...(again && !fenced ? unread.filter(({ stopped }) => stopped) : []),
-    ];
+    const asked = [...(handed ? [handed] : []), ...(again && !fenced ? unread.filter(({ stopped }) => stopped) : [])];
     await Promise.all(
       asked.map(async (turn) => {
         const { logicalTurn, attemptId: originalAttemptId, hostId } = turn;
@@ -822,7 +822,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     try {
       const run = io.runTurn(session.hostId);
       const { turn: logicalTurn, fence } = turn.state;
-      handed = { logicalTurn, attemptId: fence.attemptId, hostId: session.hostId };
+      handed = { logicalTurn, attemptId: fence.attemptId, hostId: session.hostId, stopped: true };
       let done = false;
       const invocationResult = execution
         .run(() => run(invocation))
@@ -844,6 +844,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       handed = undefined;
     } catch (error) {
       if (interrupted() && isCancellation(error)) return;
+      // Noted before anything is stored: a stop that comes while that waits didn't end this turn.
+      if (handed && !interrupted()) handed = { ...handed, stopped: false };
       const loss = turn.lose(error);
       if (loss.reason === PROTECTED_VALUE) {
         // Noted first: whatever fails from here on, this stays the reason.

@@ -189,6 +189,8 @@ async function selectRuntime(
 /** When the stage has to be over. It is set as its first task may start, and a revocation doesn't move it. */
 interface Limit {
   until?: number;
+  /** The stage was given up, and has begun to tell its runs. */
+  told?: true;
 }
 
 /** How long after its limit a stage may still be busy with a job, before its runs are told to end all the same. */
@@ -203,7 +205,8 @@ async function runTasksInTime(run: ItemRun, plan: StagePlan, runtime: StageRunti
   alarm
     .run(async () => {
       await sleep(late);
-      if (run.givenUp === null) await run.tellRuns("stage_time_over");
+      // A stage that was given up for another reason may hang on that job, too, before it tells them.
+      if (!limit.told) await run.tellRuns(run.givenUp ?? "stage_time_over");
     })
     // The stage tells them again once it can.
     .catch(() => {});
@@ -223,6 +226,7 @@ async function runTasks(run: ItemRun, plan: StagePlan, runtime: StageRuntime, li
     await run.waitUntil(() => state.item.tag === "running" || run.givenUp !== null, left());
     if ((left() ?? 1) <= 0) run.givenUp ??= "stage_time_over";
     if (run.givenUp !== null) {
+      limit.told = true;
       await run.endRuns(run.givenUp);
       // A run that had completed before the cancel reached it was in time, and its result counts like any other.
       if (taskMove(plan.tasks, state.tasks) !== "done") {

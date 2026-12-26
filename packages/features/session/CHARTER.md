@@ -150,7 +150,7 @@ What a run can still show after a stop, and so whether work may go on without it
 | Its resume gets no sandbox            | stored again as it closes          | the same. It fails with `provision_failed` or `auth_isolation_unsupported`, and says `safe` if it can                 |
 | Its resume hangs until it is given up | stored again as it closes          | not shown: it ends with `end_overdue` after five minutes                                                              |
 
-A turn that nobody stopped can be lost with its host, for example when that crashes. Its journal then says only that it began. The run recovers and its result counts, because every restart would otherwise end the ticket. **Limit:** if the agent was shown a protected value in the last moment before the crash, nobody wrote that down, and nobody learns of it. A run that is cancelled or stopped after such a loss doesn't count without a journal for every turn.
+A turn that nobody stopped can be lost with its host, for example when that crashes. Its journal then says only that it began. The run recovers and its result counts, because every restart would otherwise end the ticket. That holds also if the owner stops the run while the loss is still being stored. **Limit:** if the agent was shown a protected value in the last moment before the crash, nobody wrote that down, and nobody learns of it. A run that is cancelled or stopped after such a loss doesn't count without a journal for every turn.
 
 ### Control activities
 
