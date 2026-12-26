@@ -69,7 +69,7 @@ describe("apps/worker process startup", () => {
   });
 });
 
-test("log settings are optional, but enabling reads requires exact hosts, an account and the pinned scanner", () => {
+test("log settings are optional, but enabling reads requires an account and the pinned scanner", () => {
   const root = mkdtempSync(join(realpathSync(tmpdir()), "worker-"));
   const file = join(root, "account");
   const env = {
@@ -84,12 +84,11 @@ test("log settings are optional, but enabling reads requires exact hosts, an acc
     FACTORY_SECRETS_ROOT: root,
     FACTORY_SCANNER: file,
   };
-  const enabled = { ...env, FACTORY_GITHUB_LOG_HOSTS: " LOGS.example " };
+  const enabled = { ...env, FACTORY_READ_CHECK_LOGS: " true " };
   try {
-    assert.match(runWorker({ ...env, FACTORY_GITHUB_LOG_HOSTS: "  " }).stderr, /FACTORY_SCANNER is unavailable/);
-    for (const hosts of [",", "*.example", "https://logs.example"]) {
-      assert.match(runWorker({ ...env, FACTORY_GITHUB_LOG_HOSTS: hosts }).stderr, /FACTORY_GITHUB_LOG_HOSTS/);
-    }
+    for (const off of ["  ", "false"])
+      assert.match(runWorker({ ...env, FACTORY_READ_CHECK_LOGS: off }).stderr, /FACTORY_SCANNER is unavailable/);
+    assert.match(runWorker({ ...env, FACTORY_READ_CHECK_LOGS: "yes" }).stderr, /FACTORY_READ_CHECK_LOGS/);
     assert.match(runWorker(enabled).stderr, /FACTORY_ACCOUNT_FILE/);
     const settings = { ...enabled, FACTORY_ACCOUNT_FILE: file };
     assert.match(runWorker(settings).stderr, /FACTORY_ACCOUNT_FILE/);

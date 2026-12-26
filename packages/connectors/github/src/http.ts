@@ -289,13 +289,27 @@ export async function pages(
   return unavailable("Incomplete pagination");
 }
 
-/** One authenticated API read, one anonymous download. Neither URL nor upstream text belongs in an error. */
+/** GitHub keeps logs on a domain where anybody can take a name, so the form of a name alone proves nothing. */
+const LOG_HOST = /^productionresultssa\d{1,3}\.blob\.core\.windows\.net$/;
+
+/** GitHub publishes the exact names that Actions uses. */
+async function isLogHost(hostname: string, access: Access, baseUrl: string) {
+  if (!LOG_HOST.test(hostname)) return false;
+  const meta = await access.send(`${baseUrl}/meta`, "GET");
+  if (!meta.ok || !record(meta.value.body)) return false;
+  const { domains } = meta.value.body;
+  return record(domains) && Array.isArray(domains.actions) && domains.actions.includes(hostname);
+}
+
+/**
+ * One authenticated read of the address, one of the published hosts, one anonymous download. Neither URL nor upstream
+ * text belongs in an error.
+ */
 export async function stepLog(
   transport: HttpTransport,
   signal: AbortSignal,
-  hosts: ReadonlySet<string>,
   access: Access,
-  repoUrl: string,
+  { baseUrl, repoUrl }: { readonly baseUrl: string; readonly repoUrl: string },
   jobId: number,
   step: number,
 ) {
@@ -317,9 +331,9 @@ export async function stepLog(
     url.username ||
     url.password ||
     url.hash ||
-    !hosts.has(url.hostname) ||
     url.href.includes(bearer) ||
-    decodeURIComponent(url.href).includes(bearer)
+    decodeURIComponent(url.href).includes(bearer) ||
+    !(await isLogHost(url.hostname, access, baseUrl))
   )
     return;
   signal.throwIfAborted();

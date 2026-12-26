@@ -8,7 +8,8 @@ const root = "https://api.github.com/repos/octo/widget";
 const headSha = "a".repeat(40);
 const baseSha = "b".repeat(40);
 const token = "synthetic-login";
-const signed = "https://logs.example/file?sig=example";
+const logHost = "productionresultssa6.blob.core.windows.net";
+const signed = `https://${logHost}/actions-results/file?se=2027-01-01T00%3A00%3A00Z&sig=example`;
 const email = "owner@example.org";
 const password = "opaque credential";
 const name = "package (api) / test";
@@ -25,14 +26,19 @@ const step = { number: 4, name: "Run tests", status: "completed", conclusion: "f
 const api = `${root}/actions/jobs/41/steps/4/logs`;
 
 // Reduced Actions responses. The check, suite, run and job have distinct IDs. Page two holds the failed test.
-function fixture(hosts = ["logs.example"], timeoutMs = 15000) {
+function fixture(timeoutMs = 15000, hostname = "github.com") {
   const logins: string[] = [];
   const calls: Request[] = [];
   const scans: string[] = [];
+  const clock = { late: 0 };
   const answers = new Map<string, () => Response | Promise<Response>>();
   const json = (url: string, value: unknown, headers?: Record<string, string>) =>
     answers.set(url, () => Response.json(value, headers ? { headers } : {}));
   json("https://api.github.com/user", { login: "owner" });
+  // As in the real list: names with gaps between them, beside wildcards that must not count.
+  json("https://api.github.com/meta", {
+    domains: { actions: ["github.com", "*.blob.core.windows.net", logHost, logHost.replace("6", "30")] },
+  });
   json(root, {
     id: 8,
     full_name: "octo/widget",
@@ -48,9 +54,14 @@ function fixture(hosts = ["logs.example"], timeoutMs = 15000) {
       workflow_id: 5,
       check_suite_id: id + 10,
       run_attempt: 2,
+      run_number: id,
+      event: "pull_request",
+      head_branch: "topic",
       head_sha: sha,
       status: "completed",
+      conclusion,
       repository: { url: root },
+      head_repository: { url: root },
     };
     const check = {
       id: id + 20,
@@ -101,9 +112,10 @@ function fixture(hosts = ["logs.example"], timeoutMs = 15000) {
   answers.set(signed, () => new Response("failure"));
   const open = () =>
     githubCodeHost({
+      now: () => Date.now() + clock.late,
       timeoutMs,
       gh: {
-        hostname: "github.com",
+        hostname,
         account: "owner",
         allowedRepos: [repo],
         exec: async () => {
@@ -113,7 +125,6 @@ function fixture(hosts = ["logs.example"], timeoutMs = 15000) {
         },
       },
       checkLogs: {
-        hosts,
         protectedValues: () => [email, password],
         async clean(bytes) {
           const text = Buffer.from(bytes).toString();
@@ -141,7 +152,7 @@ function fixture(hosts = ["logs.example"], timeoutMs = 15000) {
       await host.dispose();
     }
   };
-  return { read, calls, scans, answers, head, base, summary, open, input, logins, json };
+  return { read, calls, scans, clock, answers, head, base, summary, open, input, logins, json };
 }
 
 const aggregate = { ...entry, name: "ci-ok", checkRunId: 33 };
@@ -170,7 +181,7 @@ test("uses the attempt's check URL, skips the summary and sends no login on the 
     log: "wrong\n##[error]failed",
   });
   assert.deepEqual(scans, [raw, `${setup}wrong\n##[error]failed\ncleanup`, result.extract]);
-  const first = calls.at(-2);
+  const first = calls.at(-3);
   assert.equal(first?.url, api);
   assert.equal(first?.redirect, "manual");
   assert.equal(first?.headers.get("X-GitHub-Api-Version"), "2026-03-10");
@@ -212,27 +223,31 @@ test("incomplete or conflicting identities never reach a log", async () => {
   assert.deepEqual(await fixture().read([aggregate]), { kind: "unavailable", reason: "no_failed_step" });
 });
 
-test("only one redirect to the exact HTTPS host is allowed", async () => {
+test("only one redirect to a log host that GitHub publishes is allowed", async () => {
   for (const location of [
-    "http://logs.example/path",
-    "https://logs.example.evil/path",
-    "https://user@logs.example/",
-    "https://logs.example:444/",
-    "https://logs.example/?t=syn\tthetic-login",
-    "https://SYNTHETIC-LOGIN.logs.example/",
-    "https://logs.example/abc def",
-    "https://logs.example/a\u007fb",
-    "https://logs.example/a\\b",
-    "https://logs.example/%73ynthetic-login",
-    "https://logs.example/?t=synth%65tic-login",
+    "https://productionresultssa20.blob.core.windows.net/",
+    "https://productionresultssa6x.blob.core.windows.net/",
+    "https://other.blob.core.windows.net/",
+    "https://github.com/",
+    `http://${logHost}/path`,
+    `https://${logHost}.evil/path`,
+    `https://user@${logHost}/`,
+    `https://${logHost}:444/`,
+    `https://${logHost}/?t=syn\tthetic-login`,
+    "https://SYNTHETIC-LOGIN.blob.core.windows.net/",
+    `https://${logHost}/abc def`,
+    `https://${logHost}/a\u007fb`,
+    `https://${logHost}/a\\b`,
+    `https://${logHost}/%73ynthetic-login`,
+    `https://${logHost}/?t=synth%65tic-login`,
   ]) {
-    const f = fixture(["logs.example", "synthetic-login.logs.example"]);
+    const f = fixture();
     f.answers.set(api, () => new Response(null, { status: 302, headers: { location } }));
     assert.deepEqual(await f.read(), { kind: "unavailable", reason: "log_unavailable" });
-    assert.equal(f.calls.at(-1)?.url, api);
+    assert.ok(!f.calls.some((c) => new URL(c.url).hostname !== "api.github.com"), location);
   }
   const f = fixture();
-  f.answers.set(signed, () => Response.redirect("https://logs.example/again"));
+  f.answers.set(signed, () => Response.redirect(`https://${logHost}/again`));
   assert.deepEqual(await f.read(), { kind: "unavailable", reason: "log_unavailable" });
   assert.equal(f.calls.at(-1)?.url, signed);
 });
@@ -275,14 +290,14 @@ test("keeps at most 200 lines and 16 KiB including JSON escaping without splitti
 });
 
 test("matches held values before and after cleanup and in the quoted header", async () => {
-  const location = signed.replace("logs.example", "LOGS.EXAMPLE");
+  const location = signed.replace(logHost, logHost.toUpperCase());
   for (const body of [
     email,
     encodeURIComponent(email),
     Buffer.from(password).toString("base64"),
     `\u001b]0;${token}\u0007failure`,
     `syn\u001b[31mthetic-login\n${"line\n".repeat(201)}`,
-    signed.replace("example/file", "example/\u200bfile"),
+    signed.replace("/file", "/\u200bfile"),
     signed,
     location,
   ]) {
@@ -297,22 +312,124 @@ test("matches held values before and after cleanup and in the quoted header", as
   assert.deepEqual(await f.read(), { kind: "unavailable", reason: "log_withheld" });
 });
 
-test("validates exact hostnames for direct callers and accepts mixed case", async () => {
-  assert.throws(() => fixture(["*.example"]).open(), /host/i);
-  assert.equal((await fixture(["LOGS.example"]).read()).kind, "available");
+test("a host without published log storage is refused at once", () => {
+  assert.throws(() => fixture(15000, "github.example").open(), /only on github\.com/);
 });
 
-test("a 401 on the authenticated step request retires the login", async () => {
+test("a login that is refused or runs out on the way is replaced once", async () => {
+  const refused = fixture();
+  let asked = 0;
+  refused.answers.set(api, () => (asked++ ? Response.redirect(signed) : new Response(null, { status: 401 })));
+  assert.equal((await refused.read()).kind, "available");
+  assert.deepEqual(refused.logins, [token, "replacement_login"]);
+
+  const old = fixture();
+  old.answers.set(`${old.head.path}&page=2`, () => {
+    old.clock.late += old.logins.length === 1 ? 60_000 : 0;
+    return Response.json({ total_count: 2, jobs: [old.head.job] });
+  });
+  assert.equal((await old.read()).kind, "available");
+  assert.deepEqual(old.logins, [token, "replacement_login"]);
+
+  const never = fixture();
+  never.answers.set(api, () => new Response(null, { status: 401 }));
+  assert.equal((await never.read()).kind, "unavailable");
+  assert.equal(never.logins.length, 2);
+});
+
+/** Two events for one commit: the older run is cancelled at once, and its summary fails. Only the newer one counts. */
+function twice() {
   const f = fixture();
-  const host = f.open();
-  try {
-    f.answers.set(api, () => new Response(null, { status: 401 }));
-    assert.equal((await host.readCheckEvidence(f.input())).kind, "unavailable");
-    f.answers.set(api, () => Response.redirect(signed));
-    assert.equal((await host.readCheckEvidence(f.input())).kind, "available");
-    assert.deepEqual(f.logins, [token, "replacement_login"]);
-  } finally {
-    await host.dispose();
+  const older = { ...f.head.run, id: 10, url: `${root}/actions/runs/10`, check_suite_id: 20, run_number: 10 };
+  Object.assign(older, { conclusion: "cancelled" });
+  f.json(`${root}/actions/runs?head_sha=${headSha}&per_page=100`, {
+    total_count: 2,
+    workflow_runs: [f.head.run, older],
+  });
+  const suite = (id: number, conclusion: string, runs: number) => ({
+    id,
+    url: `${root}/check-suites/${id}`,
+    head_sha: headSha,
+    status: "completed",
+    conclusion,
+    app: { id: 7, slug: "github-actions" },
+    latest_check_runs_count: runs,
+    created_at: "2026-01-02T03:04:05Z",
+  });
+  const commit = `${root}/commits/${headSha}`;
+  f.json(`${commit}/check-suites?per_page=100`, {
+    total_count: 2,
+    check_suites: [suite(20, "cancelled", 2), suite(21, "failure", 2)],
+  });
+  const check = (id: number, name: string, suiteId: number, conclusion: string) => ({
+    ...f.head.check,
+    id,
+    url: `${root}/check-runs/${id}`,
+    name,
+    conclusion,
+    check_suite: { id: suiteId },
+  });
+  f.json(`${commit}/check-runs?per_page=100`, {
+    total_count: 4,
+    check_runs: [
+      check(33, "ci-ok", 21, "failure"),
+      check(31, name, 21, "failure"),
+      check(29, name, 20, "cancelled"),
+      check(28, "ci-ok", 20, "failure"),
+    ],
+  });
+  f.json(`${commit}/status?per_page=100`, {
+    sha: headSha,
+    url: `${commit}/status`,
+    state: "pending",
+    statuses: [],
+    total_count: 0,
+    repository: { url: root, full_name: "octo/widget" },
+  });
+  const read = async () => {
+    const host = f.open();
+    try {
+      const checks = await host.getChecks(repo, headSha);
+      assert.ok(checks.ok);
+      return await host.readCheckEvidence({ repo, headSha, baseSha, checks: checks.value });
+    } finally {
+      await host.dispose();
+    }
+  };
+  return { ...f, older, read };
+}
+
+test("a run that a newer one replaced doesn't hide the failure of the newer one", async () => {
+  const result = await twice().read();
+  assert.equal(result.kind, "available");
+  assert.equal(result.failed.runId, 11);
+  assert.deepEqual(JSON.parse(result.extract).others, ["ci-ok"]);
+
+  const base = twice();
+  const older = { ...base.base.run, id: 9, url: `${root}/actions/runs/9`, check_suite_id: 19, run_number: 9 };
+  base.json(`${root}/actions/runs?head_sha=${baseSha}&per_page=100`, {
+    total_count: 2,
+    workflow_runs: [base.base.run, { ...older, conclusion: "cancelled" }],
+  });
+  assert.equal((await base.read()).kind, "available");
+});
+
+test("a cancelled check still refuses when nothing replaced its run", async () => {
+  for (const change of [
+    { run_number: 12 },
+    { workflow_id: 6 },
+    { event: "push" },
+    { head_branch: "other" },
+    { conclusion: "failure" },
+  ]) {
+    const f = twice();
+    Object.assign(f.older, change);
+    f.json(`${root}/actions/runs?head_sha=${headSha}&per_page=100`, {
+      total_count: 2,
+      workflow_runs: [f.head.run, f.older],
+    });
+    assert.deepEqual(await f.read(), { kind: "unavailable", reason: "identity_unknown" }, JSON.stringify(change));
+    assert.ok(!f.calls.some((c) => c.url.endsWith("/logs")));
   }
 });
 
@@ -342,7 +459,7 @@ test("reads five failures from one job list and counts names beyond the first te
 });
 
 test("one deadline covers the first access proof and every subsequent request", async () => {
-  const f = fixture(["logs.example"], 80);
+  const f = fixture(20);
   const user = "https://api.github.com/user";
   const respond = f.answers.get(user);
   assert.ok(respond);
@@ -356,4 +473,13 @@ test("one deadline covers the first access proof and every subsequent request", 
     f.calls.map((c) => c.url),
     [user],
   );
+});
+
+test("the whole read may take longer than one request", async () => {
+  const f = fixture(1000);
+  f.answers.set(signed, async () => {
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    return new Response("failure");
+  });
+  assert.equal((await f.read()).kind, "available");
 });

@@ -43,7 +43,7 @@ async function pinnedScanner(binaryPath: string): Promise<Scanner> {
   return scanner.value;
 }
 
-async function openCheckLogs({ hosts, accountFile }: NonNullable<WorkerConfig["checkLogs"]>) {
+async function openCheckLogs({ accountFile }: NonNullable<WorkerConfig["checkLogs"]>) {
   const account = await fileSecretStore({ root: dirname(accountFile) }).get(basename(accountFile));
   const address = account.ok ? account.value.revealText() : "";
   const email = address.trimEnd();
@@ -53,7 +53,6 @@ async function openCheckLogs({ hosts, accountFile }: NonNullable<WorkerConfig["c
     if (!scanExact(new Uint8Array(), [password.revealText()]).ok)
       throw new Error("The database credential is outside the scanner limits");
     return {
-      hosts,
       protectedValues: () => [email, password.revealText()],
       async clean(bytes: Uint8Array) {
         const result = await scanner.scan(bytes);

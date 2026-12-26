@@ -11,9 +11,8 @@ import {
 import { isPositiveInt, matchesUrl, type ReadSession } from "./facts.ts";
 import { record, type stepLog } from "./http.ts";
 
+/** Its presence turns the reader on. */
 export interface CheckLogs {
-  /** Exact hostnames for the signed download. No suffixes or wildcards. */
-  readonly hosts: readonly string[];
   protectedValues(): readonly string[];
   clean(bytes: Uint8Array): Promise<boolean>;
 }
@@ -61,6 +60,27 @@ async function runs(session: ReadSession, sha: string) {
   )
     return rows;
 }
+
+/**
+ * Two events for one commit start two runs, and the workflow's concurrency rule cancels the older one. Its results say
+ * nothing about the commit once a newer run of the same workflow, event and branch is over.
+ */
+const superseded = (run: Row, rows: readonly Row[]) =>
+  run.status === "completed" &&
+  run.conclusion === "cancelled" &&
+  isPositiveInt(run.run_number) &&
+  typeof run.event === "string" &&
+  typeof run.head_branch === "string" &&
+  rows.some(
+    (r) =>
+      r.workflow_id === run.workflow_id &&
+      r.event === run.event &&
+      r.head_branch === run.head_branch &&
+      isPositiveInt(r.run_number) &&
+      r.run_number > Number(run.run_number) &&
+      r.status === "completed" &&
+      r.conclusion !== "cancelled",
+  );
 
 function unique<T>(rows: readonly T[] | undefined) {
   if (rows?.length === 1) return rows[0];
@@ -204,7 +224,9 @@ export async function readEvidence(
     checks.overall !== "failed"
   )
     return unknown;
-  const failures = checks.entries.filter(hasFailed);
+  const head = await runs(session, headSha);
+  const replaced = new Set(head?.filter((r) => superseded(r, head)).map((r) => r.check_suite_id));
+  const failures = checks.entries.filter((e) => hasFailed(e) && !(e.kind === "check_run" && replaced.has(e.suiteId)));
   if (
     !failures.length ||
     failures.some(
@@ -217,7 +239,6 @@ export async function readEvidence(
     )
   )
     return unknown;
-  const head = await runs(session, headSha);
   const candidates: { entry: CheckEntry; failed: CheckExecution; step: { name: string; number: number } }[] = [];
   const cache = new Map<string, Row[]>();
   for (const entry of failures.slice(0, 5)) {
@@ -241,7 +262,7 @@ export async function readEvidence(
   if (!first) return { kind: "unavailable", reason: "no_failed_step" };
   const { entry, failed, step } = first;
   const base = await runs(session, baseSha);
-  const run = unique(base?.filter((r) => r.workflow_id === failed.workflowId));
+  const run = unique(base?.filter((r) => r.workflow_id === failed.workflowId && !superseded(r, base)));
   if (head?.some((r) => r.id === run?.id)) return { kind: "unavailable", reason: "base_unknown" };
   const previous = await execution(session, cache, run, entry, baseSha, false);
   if (

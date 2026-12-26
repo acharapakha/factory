@@ -1,6 +1,5 @@
 import { isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
-import { githubLogHosts } from "@acharapakha/factory-connectors/github";
 import {
   type ImplementedActivity,
   type ProjectId,
@@ -37,7 +36,8 @@ export interface WorkerConfig {
   readonly criticalPaths: readonly string[];
   /** Whether an approval by a program with its own login counts. */
   readonly passthrough: boolean;
-  readonly checkLogs?: { readonly accountFile: string; readonly hosts: readonly string[] };
+  /** Set if the logs of failed CI steps are read. */
+  readonly checkLogs?: { readonly accountFile: string };
   readonly database: DatabasePlace;
 }
 
@@ -71,14 +71,8 @@ export function parseWorkerConfig(env: Env): WorkerConfig {
     if (!isAbsolute(value)) throw new Error(`${name} must be an absolute path`);
     return value;
   };
-  const logHosts = env.FACTORY_GITHUB_LOG_HOSTS?.trim();
-  const hosts = (text: string) => {
-    try {
-      return githubLogHosts(text.split(","));
-    } catch {
-      throw new Error("FACTORY_GITHUB_LOG_HOSTS must list exact hostnames separated by commas");
-    }
-  };
+  const readLogs = env.FACTORY_READ_CHECK_LOGS?.trim() || "false";
+  if (readLogs !== "true" && readLogs !== "false") throw new Error("FACTORY_READ_CHECK_LOGS must be true or false");
   const projectId = setting("FACTORY_PROJECTS");
   if (projectId.includes(",")) throw new Error("The worker serves exactly one project. Name one in FACTORY_PROJECTS");
   projectNamespace(projectId);
@@ -96,12 +90,7 @@ export function parseWorkerConfig(env: Env): WorkerConfig {
     image: setting("FACTORY_SANDBOX_IMAGE"),
     scanner: folder("FACTORY_SCANNER"),
     criticalPaths: pathList(env.FACTORY_CRITICAL_PATHS),
-    ...(logHosts && {
-      checkLogs: {
-        hosts: hosts(logHosts),
-        accountFile: folder("FACTORY_ACCOUNT_FILE"),
-      },
-    }),
+    ...(readLogs === "true" && { checkLogs: { accountFile: folder("FACTORY_ACCOUNT_FILE") } }),
     passthrough: programsMayApprove(env, projectId),
     database: {
       host: setting("PGHOST"),

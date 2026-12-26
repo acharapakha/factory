@@ -12,7 +12,7 @@ import type {
 import { type Access, type PermissionSet, renewOnce } from "./access.ts";
 import { type CheckLogs, readEvidence } from "./check-evidence.ts";
 import { fetchMergeRule, fetchRepoVisibility, gatherLiveFacts, type MergeRule, type ReadSession } from "./facts.ts";
-import { type GhLogin, ghBase, ghCredentials, githubLogHosts } from "./gh.ts";
+import { type GhLogin, ghBase, ghCredentials } from "./gh.ts";
 import { gitOperations } from "./git.ts";
 import { type GitExec, gitRunner } from "./git-runner.ts";
 import {
@@ -42,7 +42,7 @@ import type { OpenWriter } from "./write.ts";
 export { judgeChecks } from "@acharapakha/factory-ports/code-host";
 export { type ChangedFile, changedFiles } from "./changed-files.ts";
 export type { MergeRule } from "./facts.ts";
-export { type GhExec, type GhLogin, githubLogHosts } from "./gh.ts";
+export type { GhExec, GhLogin } from "./gh.ts";
 export type { GitExec } from "./git-runner.ts";
 export type { HttpTransport } from "./http.ts";
 export type { RepositoryMirror } from "./mirror.ts";
@@ -410,7 +410,8 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
   const transport = options.transport ?? fetch;
   const request = client(transport, timeoutMs, now);
   const logs = options.checkLogs;
-  const hosts = new Set(logs && githubLogHosts(logs.hosts));
+  if (logs && base.ok && base.value !== "https://api.github.com")
+    throw new Error("The logs of failed steps can be read only on github.com");
   const runner = gitRunner(timeoutMs, options.gitExec);
   const mirrorRunner = gitRunner(mirrorTimeoutMs, options.gitExec);
   const gh = "gh" in options ? options.gh : undefined;
@@ -504,21 +505,25 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
     checkAccess,
     async readCheckEvidence(input) {
       if (!logs) return { kind: "unavailable", reason: "log_withheld" };
+      const unknown = { kind: "unavailable", reason: "identity_unknown" } as const;
       try {
-        return await withinRead<CheckEvidence>(timeoutMs, async (signal) => {
-          const repo = { ...input.repo };
-          const target = { ...input, checks: structuredClone(input.checks) };
+        const repo = { ...input.repo };
+        const target = { ...input, checks: structuredClone(input.checks) };
+        const read = async (signal: AbortSignal, again: boolean): Promise<CheckEvidence> => {
           const token = await verifiedToken(repo, "read");
-          if (!token.ok) return { kind: "unavailable", reason: "identity_unknown" };
+          if (!token.ok) return unknown;
           const opened = await openReadSession(repo, token.value);
-          if (!opened.ok) return { kind: "unavailable", reason: "identity_unknown" };
+          if (!opened.ok) return unknown;
           const session = opened.value;
-          if ((await fetchRepoVisibility(session, repo.owner, repo.name)).status !== "known")
-            return { kind: "unavailable", reason: "identity_unknown" };
-          return readEvidence(session, target, logs, signal, (job, step) =>
-            stepLog(transport, signal, hosts, token.value, session.repoUrl, job, step),
+          if ((await fetchRepoVisibility(session, repo.owner, repo.name)).status !== "known") return unknown;
+          const evidence = await readEvidence(session, target, logs, signal, (job, step) =>
+            stepLog(transport, signal, token.value, session, job, step),
           );
-        });
+          // A login can run out between two requests. Then a new one has to prove everything again, once.
+          return evidence.kind === "unavailable" && again && session.invalidated() ? read(signal, false) : evidence;
+        };
+        // About a dozen requests, one after the other, and three scans.
+        return await withinRead(4 * timeoutMs, (signal) => read(signal, true));
       } catch {
         return { kind: "unavailable", reason: "log_unavailable" };
       }

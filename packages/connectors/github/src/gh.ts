@@ -52,12 +52,6 @@ function validHostname(hostname: string) {
   );
 }
 
-export function githubLogHosts(hosts: readonly string[]) {
-  const names = hosts.map((host) => host.trim().toLowerCase());
-  if (!names.length || !names.every(validHostname)) throw new Error("Expected exact GitHub log hostnames");
-  return names;
-}
-
 export function ghBase({ hostname, account, allowedRepos }: GhLogin) {
   if (!validHostname(hostname)) return invalid("gh.hostname");
   if (typeof account !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(account)) return invalid("gh.account");
