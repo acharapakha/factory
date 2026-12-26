@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { implementActivity, type ProjectId, validateProjectId } from "@acharapakha/factory-contracts";
 import { hostQueue } from "@acharapakha/factory-contracts/temporal";
 import { Context } from "@temporalio/activity";
-import { Connection, WorkflowExecutionAlreadyStartedError } from "@temporalio/client";
+import { Client, Connection, WorkflowExecutionAlreadyStartedError, WorkflowNotFoundError } from "@temporalio/client";
 import { NativeConnection } from "@temporalio/worker";
 import {
   buildRoute,
@@ -47,13 +47,21 @@ const unused = implementActivity("pipeline.recordTransition.v1", async () => {
 });
 
 /** Runs the workers until the test ends, then stops them before it closes what they use. */
-async function run(t: TestContext, registrations: readonly WorkerRegistration[]): Promise<Connection> {
+async function run(
+  t: TestContext,
+  registrations: readonly WorkerRegistration[],
+  cleanup?: (connection: Connection) => Promise<void>,
+): Promise<Connection> {
   const client = await within("connect", Connection.connect({ address }));
   let worker: NativeConnection | undefined;
   let stopWorkers = async () => {};
   t.after(async () => {
     try {
-      await within("stop workers", stopWorkers());
+      try {
+        if (cleanup) await within("clean up workflows", cleanup(client));
+      } finally {
+        await within("stop workers", stopWorkers());
+      }
     } finally {
       if (worker !== undefined) await within("close worker connection", worker.close());
       await within("close client", client.close());
@@ -260,9 +268,6 @@ test("inspectTemporal paginates live running workflows, reads running and closed
 }, async (t) => {
   const projectId = randomUUID() as ProjectId;
   const missingProjectId = randomUUID() as ProjectId;
-  const connection = await run(t, [{ role: "control", projectId, workflowBundle, activities: [unused] }]);
-  const client = clientFor(connection, projectId);
-
   const openParentRoute = buildRoute({ kind: "work_item", projectId, itemId: "open-parent" });
   const openChildRoute = buildRoute({ kind: "run", projectId, runId: "child-open" });
   const openExtraRoute = buildRoute({ kind: "work_item", projectId, itemId: "open-extra" });
@@ -270,6 +275,24 @@ test("inspectTemporal paginates live running workflows, reads running and closed
   const closedChildRoute = buildRoute({ kind: "run", projectId, runId: "child-closed" });
   const absentRoute = buildRoute({ kind: "work_item", projectId, itemId: "never-started" });
   const missingNsRoute = buildRoute({ kind: "work_item", projectId: missingProjectId, itemId: "never-started" });
+
+  const connection = await run(
+    t,
+    [{ role: "control", projectId, workflowBundle, activities: [unused] }],
+    async (connection) => {
+      const { workflow } = new Client({ connection, namespace: openParentRoute.namespace });
+      for (const { workflowId } of [openParentRoute, openChildRoute, openExtraRoute]) {
+        const handle = workflow.getHandle(workflowId);
+        try {
+          await handle.terminate();
+          assert.equal((await handle.describe()).status.name, "TERMINATED");
+        } catch (error) {
+          if (!(error instanceof WorkflowNotFoundError)) throw error;
+        }
+      }
+    },
+  );
+  const client = clientFor(connection, projectId);
 
   await within(
     "start closed parent",
@@ -306,31 +329,24 @@ test("inspectTemporal paginates live running workflows, reads running and closed
   );
 
   // Wait for open-parent to finish continuing as new and for visibility to index all three running workflows.
-  let lastSeen = "";
-  await within(
-    "visibility indexing and continue-as-new",
-    (async () => {
-      for (;;) {
-        const [visible, openParent, openChild] = await Promise.all([
-          client.listRunning(),
-          client.inspect(openParentRoute),
-          client.inspect(openChildRoute),
-        ]);
-        lastSeen = JSON.stringify({ visible: visible.map((v) => v.workflowId), openParent, openChild });
-        if (
-          visible.length === 3 &&
-          openParent.state === "open" &&
-          openParent.runId !== startedOpenParent.firstExecutionRunId &&
-          openParent.started.includes(openChildRoute.workflowId)
-        ) {
-          return;
-        }
-        await new Promise((resolve) => setTimeout(resolve, 200));
-      }
-    })(),
-  ).catch((error: unknown) => {
-    throw new Error(`${error instanceof Error ? error.message : String(error)}: ${lastSeen}`);
-  });
+  const deadline = Date.now() + WAIT_MS;
+  for (;;) {
+    const { executions } = await connection.workflowService.listWorkflowExecutions({
+      namespace: client.namespace,
+      query: 'ExecutionStatus = "Running"',
+    });
+    if (
+      executions?.length === 3 &&
+      executions.some(
+        ({ execution }) =>
+          execution?.workflowId === openParentRoute.workflowId &&
+          execution.runId !== startedOpenParent.firstExecutionRunId,
+      )
+    )
+      break;
+    assert.ok(Date.now() < deadline, "running workflows were not indexed");
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
 
   const [registered, missing] = await within(
     "paginated read-only inspection",
@@ -389,19 +405,6 @@ test("inspectTemporal paginates live running workflows, reads running and closed
 
   assert.deepEqual(byId.get("wi/never-started")?.presence, { state: "missing" });
   assert.deepEqual(missing, {
-    projectId: missingProjectId,
-    namespace: `proj-${missingProjectId}`,
-    state: "missing_namespace",
-  });
-
-  // A second read proves inspection neither created the missing namespace nor started the missing workflow.
-  const [againProject, againMissing] = await within(
-    "second read-only inspection",
-    inspectTemporal(address, [{ projectId, routes: [absentRoute] }, { projectId: missingProjectId }]),
-  );
-  assert.equal(againProject?.state, "registered");
-  assert.deepEqual(againProject.workflows[0]?.presence, { state: "missing" });
-  assert.deepEqual(againMissing, {
     projectId: missingProjectId,
     namespace: `proj-${missingProjectId}`,
     state: "missing_namespace",

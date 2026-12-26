@@ -3,14 +3,12 @@ export {
   type ClosedWorkflowStatus,
   clientFor,
   type DeliveryLimit,
-  type ListRunningOptions,
-  type NamespacePresence,
   type OpenWorkflowStatus,
   type ProjectTemporalClient,
   type RunningWorkflow,
   type StartedWorkflow,
   type UpdateOutcome,
-  type WorkflowPresence,
+  type WorkflowDetails,
 } from "./client.ts";
 export { connectProject } from "./connect.ts";
 export { DEPLOYMENT_NAME } from "./deployment.ts";
@@ -23,7 +21,6 @@ export {
 } from "./dispatch.ts";
 export {
   type InspectedWorkflow,
-  inspectProject,
   inspectTemporal,
   type ProjectInspectionRequest,
   type ProjectTemporalInspection,

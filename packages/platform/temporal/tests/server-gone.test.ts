@@ -195,7 +195,7 @@ test("inspectTemporal inspects multiple projects over one read-only connection a
   const detailType = "type.googleapis.com/temporal.api.errordetails.v1.NamespaceNotFoundFailure";
   const namespaceGoneDetails = Buffer.concat([
     Buffer.from([0x08, 0x05]),
-    field(3, Buffer.concat([field(1, detailType), field(2, field(1, "gone"))])),
+    field(3, Buffer.concat([field(1, detailType), field(2, field(1, `proj-${otherProjectId}`))])),
   ]).toString("base64");
 
   const sessions = new Set<ServerHttp2Session>();

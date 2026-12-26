@@ -1,13 +1,6 @@
 import type { ProjectId } from "@acharapakha/factory-contracts";
 import { Connection } from "@temporalio/client";
-import {
-  clientFor,
-  type DeliveryLimit,
-  isMissingNamespace,
-  type ProjectTemporalClient,
-  type RunningWorkflow,
-  type WorkflowPresence,
-} from "./client.ts";
+import { type DeliveryLimit, type RunningWorkflow, scopedClient, type WorkflowDetails } from "./client.ts";
 import {
   projectNamespace,
   RouteMismatchError,
@@ -34,24 +27,26 @@ export interface TemporalInspectionOptions {
 export interface InspectedWorkflow {
   readonly route: WorkflowRoute;
   readonly target: WorkflowTarget;
-  readonly presence: WorkflowPresence;
+  readonly presence: WorkflowDetails;
 }
 
-export type ProjectTemporalInspection =
-  | {
-      readonly projectId: ProjectId;
-      readonly namespace: string;
-      readonly state: "missing_namespace";
-    }
-  | {
-      readonly projectId: ProjectId;
-      readonly namespace: string;
-      readonly state: "registered";
-      readonly running: readonly RunningWorkflow[];
-      readonly workflows: readonly InspectedWorkflow[];
-    };
+interface Observations {
+  readonly running: readonly RunningWorkflow[];
+  readonly workflows: readonly InspectedWorkflow[];
+}
 
-type ReadOnlyProjectClient = Pick<ProjectTemporalClient, "namespace" | "namespaceState" | "listRunning" | "inspect">;
+export type ProjectTemporalInspection = {
+  readonly projectId: ProjectId;
+  readonly namespace: string;
+} & (
+  | { readonly state: "missing_namespace" }
+  | (Observations & { readonly state: "registered" })
+  | (Observations & {
+      readonly state: "incomplete";
+      readonly failed: "namespace" | "running" | WorkflowRoute;
+      readonly error: unknown;
+    })
+);
 
 interface CheckedProjectRequest {
   readonly projectId: ProjectId;
@@ -79,7 +74,8 @@ function checkProjectRequest(request: ProjectInspectionRequest): CheckedProjectR
   const namespace = projectNamespace(request.projectId);
   const seen = new Set<string>();
   const routes: { readonly route: WorkflowRoute; readonly target: WorkflowTarget }[] = [];
-  for (const route of request.routes ?? []) {
+  for (const stored of request.routes ?? []) {
+    const route = Object.freeze({ ...stored });
     const target = verifyRoute(route);
     if (route.projectId !== request.projectId) {
       throw new RouteMismatchError(`route projectId "${route.projectId}" does not match "${request.projectId}"`);
@@ -92,45 +88,29 @@ function checkProjectRequest(request: ProjectInspectionRequest): CheckedProjectR
   return { projectId: request.projectId, namespace, routes };
 }
 
-async function runProjectInspection(
-  client: ReadOnlyProjectClient,
-  checked: CheckedProjectRequest,
-  options: TemporalInspectionOptions,
+async function inspectProject(
+  connection: Connection,
+  { projectId, namespace, routes }: CheckedProjectRequest,
+  { limit, pageSize, timeoutMs }: TemporalInspectionOptions,
 ): Promise<ProjectTemporalInspection> {
-  const { projectId, namespace, routes } = checked;
-  const missing = { projectId, namespace, state: "missing_namespace" } as const;
+  const client = scopedClient(connection, projectId, timeoutMs === undefined ? {} : { updateTimeoutMs: timeoutMs });
+  const running: RunningWorkflow[] = [];
+  const workflows: InspectedWorkflow[] = [];
+  let failed: "namespace" | "running" | WorkflowRoute = "namespace";
   try {
-    if ((await client.namespaceState(options.limit)) === "missing") return missing;
-    const running = await client.listRunning(
-      options.pageSize === undefined ? {} : { pageSize: options.pageSize },
-      options.limit,
-    );
-    const workflows: InspectedWorkflow[] = [];
+    if ((await client.namespaceState(limit)) === "missing") return { projectId, namespace, state: "missing_namespace" };
+    failed = "running";
+    await client.listRunning(running, pageSize, limit);
     for (const { route, target } of routes) {
-      const presence = await client.inspect(route, options.limit);
+      failed = route;
+      const presence = await client.inspectDetailed(route, limit);
       workflows.push({ route, target, presence });
+      if (presence.state !== "missing" && presence.missingPredecessor) throw new Error("Incomplete workflow history");
     }
     return { projectId, namespace, state: "registered", running, workflows };
   } catch (error) {
-    if (isMissingNamespace(error)) return missing;
-    throw error;
+    return { projectId, namespace, state: "incomplete", running, workflows, failed, error };
   }
-}
-
-/** Read-only inspection of one project's Temporal namespace, running workflows and exact routes. */
-export async function inspectProject(
-  connection: Connection,
-  request: ProjectInspectionRequest,
-  options: TemporalInspectionOptions = {},
-): Promise<ProjectTemporalInspection> {
-  checkInspectionOptions(options);
-  const checked = checkProjectRequest(request);
-  const client: ReadOnlyProjectClient = clientFor(
-    connection,
-    checked.projectId,
-    options.timeoutMs === undefined ? {} : { updateTimeoutMs: options.timeoutMs },
-  );
-  return runProjectInspection(client, checked, options);
 }
 
 const DEFAULT_CONNECT_TIMEOUT_MS = 10_000;
@@ -185,14 +165,7 @@ export async function inspectTemporal(
   const connection = await connectReadOnly(address, options);
   try {
     const results: ProjectTemporalInspection[] = [];
-    for (const project of checked) {
-      const client: ReadOnlyProjectClient = clientFor(
-        connection,
-        project.projectId,
-        options.timeoutMs === undefined ? {} : { updateTimeoutMs: options.timeoutMs },
-      );
-      results.push(await runProjectInspection(client, project, options));
-    }
+    for (const project of checked) results.push(await inspectProject(connection, project, options));
     return results;
   } finally {
     await connection.close();
