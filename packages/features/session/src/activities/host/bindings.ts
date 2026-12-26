@@ -113,8 +113,6 @@ export interface SessionHostOptions {
   binding(request: BindRunTokenRequest): Promise<"bound" | "unbound" | "attempt_superseded">;
   output(receipt: AssemblyReceipt): Omit<OutputHost, "activeValues" | "projectId" | "contain" | "quarantine"> &
     Pick<PushHost, "scanner"> & {
-      /** Older runners supply this sink. The host never forwards withheld bytes to it. */
-      quarantine?: OutputHost["quarantine"];
       rotated(): readonly Uint8Array[];
       contain(reason: Parameters<OutputHost["contain"]>[0] | "secret_detected"): Promise<void>;
     };

@@ -942,11 +942,9 @@ test("a private value that JSON escapes withholds the result", async (t) => {
   const secret = 'first "part"\nsecond part';
   const { logicalTurn } = execution;
   const { output } = f.options;
-  const quarantined: string[] = [];
   f.options.output = (receipt) => ({
     ...output(receipt),
     rotated: () => [Buffer.from(secret)],
-    quarantine: async (bytes) => void quarantined.push(Buffer.from(bytes).toString()),
   });
   f.options.facts = async () => ({
     stagedRequests: [],
@@ -958,7 +956,6 @@ test("a private value that JSON escapes withholds the result", async (t) => {
   await a.ready();
   await assert.rejects(a.run(execution), lost("protected_value_shown"));
   assert.deepEqual(f.errors, ["protected_value_shown", "exact_match"]);
-  assert.deepEqual(quarantined, []);
 });
 
 // A run folder holds the token. It goes at the start of the worker, even when no other trace of the run is left.

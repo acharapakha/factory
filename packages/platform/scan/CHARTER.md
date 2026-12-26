@@ -21,8 +21,8 @@ One deterministic answer to "does this contain a secret", used wherever content 
 
 - `openScanner({ binaryPath, limits? }): Promise<Result<TrustedScanner, ScanError>>`
   - `binaryPath` is absolute, with no link anywhere on it, and names a regular file whose SHA-256 is `GITLEAKS.targets[<platform>-<arch>].binarySha256`. Anything else is refused (`binary-is-link`, `binary-checksum-mismatch`, …). Only darwin and linux on arm64 and x64 are pinned.
-  - The binary is read once, through a descriptor that refuses a link, and hashed in memory. Each scan writes those bytes into a fresh private folder (0700, from `mkdtemp`) and runs that copy, so what runs is what was hashed: changing or replacing the file at `binaryPath` later has no effect.
-  - `Scanner.scan(bytes): Promise<Result<readonly Finding[], ScanError>>`. Same bytes, same findings, in the same order (line, column, rule).
+  - Every open reads the binary through a descriptor that refuses a link and checks its hash. The first scan writes a private executable (0500 in a 0700 folder). Every scan and extraction verifies that copy against the pin again before running it in a fresh working directory. Replacing the original has no effect.
+  - `Scanner.scan(bytes, signal?): Promise<Result<readonly Finding[], ScanError>>`. Same bytes, same findings, in the same order (line, column, rule). Aborting the signal stops the child and returns `aborted`.
   - `Finding` carries the rule id and location from the redacted report. The trusted scanner adds `scanDigest`, a SHA-256 digest of the engine version, rules, decode depth and complete input. Keep it with the audited finding. Scan-only callers can still use findings without it.
   - `TrustedScanner` extends `Scanner` with `extractSecret(bytes, finding, consume): Promise<Result<void, ScanError>>` for containment only. It checks the digest and runs the same engine on the audited bytes. Only matches with the requested rule and all four coordinates count. Identical captures count once. A missing or mismatched digest, no matching capture, an empty capture or conflicting captures give `extraction-refused`.
   - Before calling the trusted consumer, the scanner clears its input copy and report and removes the temporary folder. Only the captured bytes remain in a fresh `Uint8Array`. The consumer owns its deadline and must not transfer the buffer. The scanner waits for the write to settle before clearing the array. A transfer prevents clearing and gives `consume-failed`, as does a throw, rejection or unsuccessful store result. Neither the consumer's result nor its error leaves the scanner. The caller owns the audited read and storage. For an exact finding the caller already holds the value.
@@ -64,4 +64,4 @@ Every scan is bounded; a bound that is hit fails the scan, it never truncates it
 
 ## State
 
-none (each `Scanner` holds the verified binary's bytes in memory)
+The process shares one private copy of the pinned program and removes it on normal exit. Each scan removes its separate workspace before returning.

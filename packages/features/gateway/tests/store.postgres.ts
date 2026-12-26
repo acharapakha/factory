@@ -9,7 +9,7 @@ import {
 } from "@acharapakha/factory-contracts";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { ok } from "@acharapakha/factory-contracts/kernel";
-import { recordCitation, recordItemText, recordSettingsLayer } from "@acharapakha/factory-platform-db";
+import { recordActivity, recordCitation, recordItemText, recordSettingsLayer } from "@acharapakha/factory-platform-db";
 import {
   citeOwner,
   type LiveProject,
@@ -176,16 +176,58 @@ test("a run lists its tools, records evidence and reads it back with its standin
   assert.equal(await code("pipeline_read", {}), "answered");
 });
 
-// Why: a clean entry can reveal a sensitive follow-up even when a filter leaves that follow-up off the page.
-test("sensitive evidence, its citations and the standing it changes are withheld together", async (t) => {
+const sensitive = { ...untrusted("source"), sensitive: true, sSources: ["source"] };
+
+// Why: even a search miss, an empty decision list or a page cursor can disclose a hidden replacement.
+async function replacement(t: TestContext) {
+  const project = await openProject(t);
+  const { itemId, token } = await startRun(project, "replacement");
+  const { record, code } = await (await serve(t, project)).connect(token);
+  const first = await record(claim("Original", { variant: "decision", rationale: "Simple" }));
+  const follows = { entryId: first.evidenceId, relation: "replaces" };
+  const second = await record(claim("Secret replacement", { follows }));
+  // Seed a pre-existing sensitive entry without asking the agent to create one.
+  await project.asOwner("update public.content_nodes set labels=$1 where project_id=$2 and id=$3", [
+    JSON.stringify(sensitive),
+    project.projectId,
+    second.evidenceId,
+  ]);
+  return { code, itemId, follows, ref: { kind: "ledger", id: second.evidenceId } };
+}
+
+test("search, direct lookup and pagination give the same refusal for sensitive evidence", async (t) => {
+  const { code, ref, itemId } = await replacement(t);
+  for (const input of [
+    { text: "Secret x" },
+    { text: "Secret r" },
+    { ref },
+    { kinds: ["decision"] },
+    { standing: "reported" },
+    { itemId, limit: 1 },
+  ])
+    assert.equal(await code("evidence_read", input), "access_denied");
+});
+
+test("a sensitive replacement cannot disclose finality to a recording", async (t) => {
+  const { code, follows } = await replacement(t);
+  assert.equal(await code("record_evidence", claim("Another", { follows })), "access_denied");
+});
+
+test("a sensitive replacement omitted at decisions depth still blocks the briefing", async (t) => {
+  const { code, itemId } = await replacement(t);
+  assert.equal(await code("get_work_context", { itemId, depth: "decisions" }), "access_denied");
+});
+
+// Why: neither quote validation nor replay may reveal a citation, even before an entry cites it.
+test("a sensitive citation blocks matching and missing quotes and replays", async (t) => {
   const project = await openProject(t);
   const { itemId, token, runId } = await startRun(project, "private");
   const { seen, connect } = await serve(t, project);
-  const { record, code, read } = await connect(token);
-  const first = await record(claim("Original"));
-  await record(claim("Unrelated"));
+  const { record, code } = await connect(token);
+  const original = claim("Original", { clientCallId: "before" });
+  await record(original);
   const text = "Private quotation";
-  const labels = { ...untrusted("source"), sensitive: true, sSources: ["source"] };
+  const labels = sensitive;
   await recordCitation(
     project.context,
     { workflowId: "quote", effectSeq: 0 },
@@ -204,27 +246,45 @@ test("sensitive evidence, its citations and the standing it changes are withheld
     },
     project.provenance("quote", labels),
   );
-  const second = await record(
-    claim("Private correction", {
-      variant: "correction",
-      reason: "New information",
-      follows: { entryId: first.evidenceId, relation: "refutes" },
-      evidence: [{ variant: "citation", citationId: "quote" }],
-    }),
-  );
-  const direct = (id: string) => code("evidence_read", { ref: { kind: "ledger", id } });
-  const answers = [
-    await direct(second.evidenceId),
-    await direct(first.evidenceId),
-    await code("evidence_read", { kinds: ["claim"] }),
-    await code("evidence_read", { text: "correction" }),
-    await code("get_work_context", { itemId, depth: "full" }),
-    await code("get_work_context", { itemId, depth: "summary" }),
-  ];
-  assert.deepEqual(answers, Array(answers.length).fill("access_denied"));
-  assert.doesNotMatch(seen.join(""), /Private quotation|Private correction/);
+  for (const quote of ["Private", "Absent"]) {
+    const input = claim("Reading", {
+      variant: "interpretation",
+      citationId: "quote",
+      quote,
+      evidence: [{ variant: "citation", citationId: "quote", quote }],
+    });
+    assert.equal(await code("record_evidence", input), "access_denied");
+  }
+  assert.equal(await code("record_evidence", original), "access_denied");
+  assert.doesNotMatch(seen.join(""), /Private quotation/);
   assert.deepEqual(await project.received(runId), []);
-  assert.equal((await read({ text: "Unrelated" })).entries.length, 1);
+});
+
+// Why: a ticket can carry a sensitive label before the first entry exists.
+test("a sensitive artifact blocks even a mail count and an unrelated claim", async (t) => {
+  const project = await openProject(t);
+  const { itemId, token } = await startRun(project, "artifact");
+  await ticket(project, itemId, sensitive);
+  const { code } = await (await serve(t, project)).connect(token);
+  assert.equal(await code("pipeline_read", {}), "access_denied");
+  assert.equal(await code("record_evidence", claim("Unrelated")), "access_denied");
+});
+
+// Why: the run can carry a sensitive label before a single entry is written.
+test("a sensitive run cannot create an entry or read an empty page", async (t) => {
+  const project = await openProject(t);
+  const { runId, token, itemId } = await startRun(project, "labelled");
+  await recordActivity(
+    project.context,
+    { workflowId: "label", effectSeq: 0, operation: "label", input: {} },
+    async (ops) => {
+      await ops.raiseContextLabels({ kind: "run", id: runId }, sensitive, "source");
+      return { result: null };
+    },
+  );
+  const { code } = await (await serve(t, project)).connect(token);
+  assert.equal(await code("evidence_read", { itemId }), "access_denied");
+  assert.equal(await code("record_evidence", claim("Unrelated")), "access_denied");
 });
 
 // Why: a change that the owner sent back is worked on by a second run of the same task. It has to be able to use its
@@ -299,6 +359,13 @@ test("a full item refuses another record for good and can still be read", async 
     (await read({ kinds: ["claim"] })).entries.map((e) => e.body.statement),
     ["Last"],
   );
+  // A snapshot too large to inspect must not reveal that fact about a sensitive item.
+  await fill(5001, 5001);
+  await project.asOwner(
+    "update public.content_nodes set labels=$1 where project_id=$2 and aggregate_id=$3 and kind='ledger'",
+    [JSON.stringify(sensitive), project.projectId, run.itemId],
+  );
+  assert.equal(await code("evidence_read", { itemId: run.itemId }), "access_denied");
 });
 
 // Why: as an outage it would be tried again forever, and an empty page would hide the message.

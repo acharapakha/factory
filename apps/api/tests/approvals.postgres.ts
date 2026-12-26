@@ -136,7 +136,7 @@ const SERVICE = `
   import { programReach } from "./src/bindings/program-reach.ts";
   import { workBindings } from "./src/bindings/work.ts";
   import { clientAuth as fileLogins } from "./src/bindings/logins.ts";
-  process.once("message", async ({ address, password, people, owner, approvalCode, passthrough, seed, recoveryHashes, projectId, fileRoot }) => {
+  process.once("message", async ({ address, password, people, owner, approvalCode, passthrough, scan, seed, recoveryHashes, projectId, fileRoot }) => {
     const repositories = openRepositories({
       ...address, password: { revealText: () => password }, max: 8, ready: { open: true },
     });
@@ -160,14 +160,19 @@ const SERVICE = `
     }]);
     const clientAuth = (token) =>
       people[token] ? { authenticate: async () => ({ ok: true, value: people[token] }) } : fileLogins(token);
-    const server = await startHttp({ host: "127.0.0.1", port: 0, clientAuth, visibleProjects: () => [{ projectId, name: "one" }] }, bindings);
+    const checks = scan && { protectedValues:["protected-command"],scanner:{scan:async()=>({ok:false,error:{kind:"timeout",limitMs:1}})} };
+    const server = await startHttp({ host: "127.0.0.1", port: 0, clientAuth,checks, visibleProjects: () => [{ projectId, name: "one" }] }, bindings);
     process.send("http://127.0.0.1:" + server.address().port);
   });
 `;
 
 async function open(
   t: TestContext,
-  { approvalCode = true, passthrough }: { approvalCode?: boolean; passthrough?: string | undefined } = {},
+  {
+    approvalCode = true,
+    passthrough,
+    scan = false,
+  }: { scan?: boolean; approvalCode?: boolean; passthrough?: string | undefined } = {},
 ) {
   const address = { host: "127.0.0.1", port: Number(env("POSTGRES_PORT")), database: "factory" };
   const admin = new Client({ ...address, user: "factory", password: env("POSTGRES_PASSWORD") });
@@ -220,6 +225,7 @@ async function open(
     address,
     password: env("FACTORY_APP_PASSWORD"),
     people,
+    scan,
     owner: owner.actor,
     approvalCode,
     passthrough,
@@ -794,6 +800,19 @@ test("the card of a joined change says why it is asked again and names both stat
   const other = await cardOf("other-join", { ...result, headRevision: previousBase }, { previousBase });
   assert.ok(!other.some((line) => line.includes("has moved")));
   assert.match((await cardOf("damaged-join", result)).join("\n"), /the join with the target branch cannot be read/);
+});
+
+// Why: a program may read a critical card but must learn nothing about protected command IDs or notes.
+test("approval checks follow the right to answer and only scan free text for patterns", async (t) => {
+  const { ask, challenge, decide, sendBack } = await open(t, { approvalCode: false, passthrough: p1, scan: true });
+  const asked = await ask("checked", false, ["test"], undefined, { mark: lost, covered: digest(lost) });
+  const token = "owner-again";
+  const commandId = "protected-command";
+  await assert.rejects(decide(asked, { token: "other-program", commandId }), refused("access_denied"));
+  await assert.rejects(decide(asked, { token, commandId }), refused("quarantined"));
+  await assert.rejects(sendBack(asked, { token }), refused("scan_timeout"));
+  await assert.rejects(decide(asked, { token, decision: "deny", note: "Fix this" }), refused("scan_timeout"));
+  await challenge(asked, token);
 });
 
 // Why: this login answers in the owner's place. It may do that only for what no rule calls critical, it must reach nothing

@@ -42,12 +42,13 @@ test("the MCP client lists and calls every tool with validated, scanned results"
     const reply = await client.callTool({ name, arguments: args });
     assert.ok(!reply.isError, JSON.stringify(reply));
     assert.ok(validateToolOutput(name, reply.structuredContent).ok);
-    assert.equal(scans.at(-2)?.split("\n")[0], JSON.stringify(args));
+    if (name === "record_evidence") assert.equal(scans.at(-2), "Ready\nRun the tests");
+    if (name === "evidence_read") assert.equal(scans.at(-2), "test");
     assert.equal(scans.at(-1)?.split("\n")[0], JSON.stringify(reply.structuredContent));
     assert.deepEqual(reply.content, [{ type: "text", text: JSON.stringify(reply.structuredContent) }]);
     if (name === "get_work_context") assert.deepEqual(reply.structuredContent, briefing);
   }
-  assert.equal(scans.length, 8);
+  assert.equal(scans.length, 6);
 });
 
 // Why: discovery never grants permission to call after a live deny, or to invoke a tool from another assembly.
@@ -137,6 +138,7 @@ test("pattern hits and unavailable scans prevent a record before dispatch", asyn
     const result = await client.callTool({ name: "record_evidence", arguments: { ...claim, statement } });
     assert.ok(validateProblem(result.structuredContent));
     assert.equal(result.structuredContent.code, "quarantined");
+    assert.match(result.structuredContent.title, /Remove credentials.*encoding/);
     assert.ok(!JSON.stringify(result).includes("private"));
     assert.equal(record.mock.callCount(), 0);
   }
@@ -207,7 +209,7 @@ test("contract, labels, size and token checks block output before the scanner", 
     assert.equal(result.structuredContent.code, "quarantined");
     assert.ok(!JSON.stringify(result).includes("private"));
   }
-  assert.equal(scan.mock.callCount(), outputs.length);
+  assert.equal(scan.mock.callCount(), 0);
 });
 
 // Why: no partial result, scanner finding or exception detail may escape on a failed scan.

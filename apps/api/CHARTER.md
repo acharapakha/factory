@@ -48,7 +48,7 @@ The HTTP binding accepts an injected request-bound client authenticator. Without
 
 Set `PGHOST` to serve items. Then `PGHOST`, `PGPORT`, `PGDATABASE` and `FACTORY_SECRETS_ROOT` must name a working database, as for the factory tools, or the process does not start. Without `PGHOST` these operations are refused.
 
-Serving items also requires the scanner, runner key and account address listed under Factory tools, even when the tool server is off. Before a command reaches its handler, the service checks the serialized command and its decoded text against those values and the scanner's rules. A match or failed scan gives `invalid_request` without storing a receipt.
+Serving items also requires the scanner, runner key and account address listed under Factory tools, even when the tool server is off. After authorizing the target and before writing, the handler calls the request's check with the free text, if present. The whole command and path parameters are checked against the protected values, the caller's bearer and its digest. Only reasons and notes run the pattern scanner. A refusal gives `quarantined` with advice on rewriting the text. A timeout gives retryable `scan_timeout`. Neither stores a receipt. A closed connection cancels the scan.
 
 - `SubmitIntake` reads the ticket and stores its start with the receipt. A repeat of the command answers from storage. While the tracker gives no answer (a limit, a timeout, an outage), nothing is stored and the caller can repeat the command. Until something supplies a project's setup, each start is declined with `project_not_set_up`.
 - `GetWorkStatus` answers what is stored and says `unknown` for the rest. `lastTransitionAt` is the time of the last transition, or of the start while there is none. `GetWorkReason` has why the item ended and until when it waits for CI. `GetWorkProgress` has the pull request, its merge commit and whether the item waits for a run slot, the checks or the code host, or (`resume`) for a person who lets its stopped run go on. It reads what the broker and the slots recorded, and asks the code host nothing. `GetWorkReview` has what the last review of the change answered, or that it runs or is over without a valid answer. A review is over once the item has left its stage, also when its run broke.
@@ -68,7 +68,7 @@ Set `FACTORY_MCP_PORT` to serve the factory tools of running agents at `http://1
 - `PGHOST`, `PGPORT` and `PGDATABASE` name the migrated database.
 - `FACTORY_SECRETS_ROOT` holds `postgres/factory_app`.
 - `FACTORY_SCANNER` is the absolute path of the pinned scanner binary.
-- `runner/key` in `FACTORY_SECRETS_ROOT` and the address in `FACTORY_ACCOUNT_FILE` (mode 0600) can be read. No tool call may contain one of them.
+- `runner/key` in `FACTORY_SECRETS_ROOT` and the address in `FACTORY_ACCOUNT_FILE` (mode 0600) can be read. Each must hold at least 8 bytes. No tool call may contain one of them.
 - `FACTORY_INSTANCE_ID` names the instance. The service identity `gateway` of that instance needs a grant on each project.
 
 While the database is down every tool call is refused. The service connects again by itself.

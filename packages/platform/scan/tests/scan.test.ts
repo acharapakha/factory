@@ -2,7 +2,18 @@
 // pinned binary (fetched and checksum-verified by scripts/fetch-gitleaks.ts).
 
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import type { ChildProcess } from "node:child_process";
+import { subscribe, unsubscribe } from "node:diagnostics_channel";
+import {
+  chmodSync,
+  copyFileSync,
+  mkdtempSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
@@ -379,4 +390,43 @@ describe("the binary", () => {
       ["jwt"],
     );
   });
+});
+
+// Why: cancellation has to stop the real engine, even after it started.
+test("aborting a scan kills the running scanner", async (t) => {
+  const controller = new AbortController();
+  const observe = (event: unknown) => {
+    const child = (event as { process: ChildProcess }).process;
+    child.once("spawn", () => controller.abort());
+  };
+  subscribe("child_process", observe);
+  t.after(() => unsubscribe("child_process", observe));
+  const result = await (await scanner()).scan(text("plain"), controller.signal);
+  assert.ok(!result.ok && result.error.kind === "aborted");
+});
+
+// Why: a private executable can be reused only while its bytes still match the pin.
+test("scans reuse one program and refuse a changed copy", async (t) => {
+  const paths: string[] = [];
+  const observe = (event: unknown) => {
+    const child = (event as { process: ChildProcess }).process;
+    child.once("spawn", () => paths.push(child.spawnfile));
+  };
+  subscribe("child_process", observe);
+  t.after(() => unsubscribe("child_process", observe));
+  const trusted = await scanner();
+  await Promise.all([trusted.scan(text("a")), (await scanner()).scan(text("b"))]);
+  const [file] = paths;
+  assert.ok(file);
+  assert.deepEqual(paths, [file, file]);
+  assert.notEqual(file, binaryPath);
+  chmodSync(file, 0o700);
+  writeFileSync(file, "changed");
+  try {
+    assert.deepEqual(await trusted.scan(text("c")), { ok: false, error: { kind: "binary-checksum-mismatch" } });
+    assert.equal(paths.length, 2);
+  } finally {
+    copyFileSync(binaryPath, file);
+    chmodSync(file, 0o500);
+  }
 });

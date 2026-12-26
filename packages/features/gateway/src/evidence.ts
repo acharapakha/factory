@@ -126,9 +126,16 @@ function resolved(evidence: RunEvidence, projectId: ProjectId) {
 const join = (first: Labels, others: readonly Labels[]) => others.reduce(joinLabels, first);
 const none: Labels = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
 
-/** The gateway cannot verify that the run has no open tunnel. Refuse before committing a presentation. */
+/** Check the whole snapshot before a lookup, a replay, or even an omission can reveal anything. */
+export function checkEvidence(snapshot: RunEvidence | null) {
+  if (!snapshot) throw new Refused("access_denied");
+  const { labels, entries, citations, artifacts } = snapshot;
+  const sensitive = (row: { labels: Labels }) => row.labels.sensitive;
+  if (labels.sensitive || entries.some(sensitive) || citations.some(sensitive) || artifacts.some(sensitive))
+    throw new Refused("access_denied");
+}
+
 function received(context: Labels, content: Labels): Labels {
-  if (content.sensitive) throw new Refused("access_denied");
   return presentationCheck({ labels: context, discretionaryEgress: [] }, content, undefined, { sensitive: [] }).after
     .labels;
 }
@@ -214,12 +221,7 @@ export function selectContext(evidence: RunEvidence, projectId: ProjectId, input
     linkedItems: evidence.item.links.map(({ sourceItemId, kind }) => ({ itemId: sourceItemId, kind })),
   });
   if (!selected.ok) throw new Error(`Briefing failed: ${selected.error.rule}`);
-  // A briefing can show the standing of an entry without including the follow-up that changed it.
-  const shown = new Set(selected.value.context.entries.map(({ ref }) => ref.id));
-  const followUps = entries.filter(
-    ({ evidence: body }) => body.variant !== "fact" && body.follows && shown.has(body.follows.entryId),
-  );
-  const content = join(none, [...selected.value.selectedLabels, ...followUps.map((e) => e.labels)]);
+  const content = join(none, selected.value.selectedLabels);
   const context = assembleBriefing(selected.value, content);
   if (!context.ok) throw new Error(`Briefing failed: ${context.error.rule}`);
   const value: WorkContext = context.value;

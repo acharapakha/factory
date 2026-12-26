@@ -90,18 +90,19 @@ for (const stage of ["input", "tool", "scan"] as const) {
       timeouts: { [timeout]: 10 },
       scanner: { scan },
       handlers: {
-        async pipeline_read(_run, _input, cancellation) {
+        async evidence_read(_run, _input, cancellation) {
           dispatched = true;
           signal = cancellation;
           if (stage === "tool") await pending.promise;
-          return ok({ items: [], nextCursor: "private" });
+          return ok({ entries: [], citations: [], nextCursor: "private" });
         },
       },
     });
-    const result = await client.callTool({ name: "pipeline_read", arguments: {} });
+    const result = await client.callTool({ name: "evidence_read", arguments: { text: "find" } });
     assert.equal(result.isError, true);
     assert.equal(decodeProblemCore(result.structuredContent)?.code, `${timeout}_timeout`);
     assert.ok(!JSON.stringify(result).includes("private"));
+    if (stage !== "tool") assert.equal(decodeProblemCore(result.structuredContent)?.retryable, true);
     assert.equal(signal?.aborted, true);
     pending.resolve();
     await new Promise<void>((resolve) => setImmediate(resolve));
@@ -109,3 +110,43 @@ for (const stage of ["input", "tool", "scan"] as const) {
     assert.equal(scan.mock.callCount(), stage === "scan" ? 2 : 1);
   });
 }
+
+// Why: a client that leaves during an input scan must not leave the scanner or a write running.
+test("disconnect cancels the input scan before dispatch", { timeout: 3000 }, async (t) => {
+  const started = Promise.withResolvers<AbortSignal>();
+  const read = t.mock.fn(options().handlers.evidence_read);
+  const url = await listen(t, {
+    ...options(),
+    handlers: { evidence_read: read },
+    scanner: {
+      async scan(_bytes, signal) {
+        started.resolve(signal);
+        await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+        return ok([]);
+      },
+    },
+  });
+  const controller = new AbortController();
+  const reply = fetch(url, {
+    method: "POST",
+    signal: controller.signal,
+    headers: {
+      authorization: `Bearer ${token}`,
+      accept: "application/json, text/event-stream",
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "evidence_read", arguments: { text: "test" } },
+    }),
+  });
+  const signal = await started.promise;
+  const aborted = new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+  controller.abort();
+  await assert.rejects(reply, { name: "AbortError" });
+  await aborted;
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(read.mock.callCount(), 0);
+});

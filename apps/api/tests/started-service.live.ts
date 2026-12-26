@@ -157,8 +157,7 @@ test("the owner starts, sees and cancels work through the terminal program", asy
 
 // Why: the API stores the owner's reason even when there is no tool server.
 test("commands with protected values or secret patterns leave no receipt without MCP", async (t) => {
-  const { owner, grant, openAsClient, stop } = await setup(t);
-  await grant(1);
+  const { owner, grant, openAsClient, stop, factory } = await setup(t);
   const itemId = "item-private";
   await seedItem(await openAsClient(), itemId);
   const commandId = "retry";
@@ -170,10 +169,23 @@ test("commands with protected values or secret patterns leave no receipt without
       expectedRevision: "0",
       payload: { target: { variant: "item" }, reason },
     });
+  for (const reason of ["owner@example.invalid", "synthetic-runner-key", "ordinary"]) {
+    await assert.rejects(
+      cancel(reason),
+      (error) => error instanceof ApiError && error.problem.code === "access_denied",
+    );
+  }
+  await grant(1);
+  const refusal = await factory("cancel", itemId, "Fix double encoding like %252520 in query string");
+  assert.match(refusal.output, /Remove credentials.*encoding/);
+  assert.doesNotMatch(refusal.output, /252520/);
   for (const reason of ["owner@example.invalid", "synthetic-runner-key", `ya29.${"x".repeat(32)}`]) {
     await assert.rejects(
       cancel(reason),
-      (error) => error instanceof ApiError && error.problem.code === "invalid_request",
+      (error) =>
+        error instanceof ApiError &&
+        error.problem.code === "quarantined" &&
+        /Remove credentials/.test(error.problem.title),
     );
   }
   assert.equal((await cancel("finished")).disposition, "accepted");
