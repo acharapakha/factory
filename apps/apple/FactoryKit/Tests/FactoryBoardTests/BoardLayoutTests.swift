@@ -84,7 +84,7 @@ struct BoardLayoutTests {
     #expect(projection.columns[BoardColumn.ready.rawValue].map(\.id) == ["TK-3"])
     #expect(projection.columns[BoardColumn.waiting.rawValue].map(\.id) == ["TK-4"])
     #expect(projection.columns[BoardColumn.later.rawValue].map(\.id) == ["TK-5", "TK-6", "TK-7"])
-    #expect(projection.endedWork.map(\.ticket) == ["TK-3"])
+    #expect(board.ended.map(\.ticket) == ["TK-3"])
     #expect(projection.cardsByID["TK-3"]?.holdsUp == ["TK-4"])
     #expect(projection.cardsByID["TK-4"]?.holdsUp == ["TK-5"])
 

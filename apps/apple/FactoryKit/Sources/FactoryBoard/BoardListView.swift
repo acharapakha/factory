@@ -32,13 +32,18 @@ public struct BoardListView: View {
         emptyState(title: "No answer", message: message, tone: .danger)
       case .noTracker:
         emptyState(
-          title: "No ticket list yet",
-          message: "No ticket queue answer has arrived from \(projection.trackerName).", tone: .neutral
+          title: "No ticket tracker",
+          message: "This project has no ticket tracker that the factory can read.", tone: .neutral
+        )
+      case .noTicketsToDo:
+        emptyState(
+          title: "No tickets marked to do",
+          message: "Not marked as to do (backlog and triage): \(projection.backlogText).", tone: .neutral
         )
       case .allDone:
         emptyState(
-          title: "No tickets left to do",
-          message: "Everything in \(projection.trackerName) is done or under way.", tone: .success
+          title: "No tickets marked to do",
+          message: "Nothing is waiting in \(projection.trackerName), and nobody is needed.", tone: .success
         )
       case .content:
         listContent
