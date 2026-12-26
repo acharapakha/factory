@@ -1,3 +1,5 @@
+// No release has a made-up factory in it.
+#if DEBUG
 import Foundation
 
 /// The made-up situations that a screen has to look right in. Start an app in one with `-scenario <name>`.
@@ -40,8 +42,10 @@ public enum Scenario: String, CaseIterable, Identifiable, Sendable {
 
   public var id: String { rawValue }
 
-  /// What `-scenario <name>` says, or `everyday`.
-  public static var fromLaunch: Scenario {
-    UserDefaults.standard.string(forKey: "scenario").flatMap(Scenario.init) ?? .everyday
+  /// What `-scenario <name>` says, `everyday` for a name that there is not, and nil without it: then the app shows the
+  /// real factory.
+  public static var fromLaunch: Scenario? {
+    UserDefaults.standard.string(forKey: "scenario").map { Scenario(rawValue: $0) ?? .everyday }
   }
 }
+#endif

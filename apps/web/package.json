@@ -10,7 +10,8 @@
   },
   "exports": {
     ".": "./src/main.ts",
-    "./view": "./src/page/view.ts"
+    "./view": "./src/page/view.ts",
+    "./client": "./src/page/client.ts"
   },
   "dependencies": {
     "@acharapakha/factory-contracts": "workspace:*",
