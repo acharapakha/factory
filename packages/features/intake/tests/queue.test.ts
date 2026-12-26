@@ -18,20 +18,26 @@ const read = (...tickets: readonly QueueTicket[]) =>
     listQueue: async () => ({ ok: true, value: { tickets, complete: true, backlog: { count: 0, complete: true } } }),
   });
 
-// Why: a tracker numbers "no priority" as 0, which would otherwise come before what is urgent.
-test("tickets are ordered by priority, those without one last, and then by age", async () => {
+// Why: a tracker numbers "no priority" as 0, which would otherwise come before what is urgent, and equal ages need a stable key tie-breaker.
+test("tickets are ordered by priority, those without one last, then by age and key", async () => {
   const queue = await read(
     ticket("EX-1"),
     ticket("EX-2", { priority: 4 }),
+    ticket("EX-6", { priority: 3 }),
+    ticket("EX-7", { priority: 2 }),
     ticket("EX-3", { priority: 1, createdAtMs: 2 }),
-    ticket("EX-4", { priority: 1 }),
+    ticket("EX-5", { priority: 1, createdAtMs: 1 }),
+    ticket("EX-4", { priority: 1, createdAtMs: 1 }),
   );
   assert(queue.ok);
   assert.deepEqual(
-    queue.value.tickets.map(({ key, priority }) => [key, priority]),
+    queue.value.list.tickets.map(({ key, priority }) => [key, priority]),
     [
       ["EX-4", "urgent"],
+      ["EX-5", "urgent"],
       ["EX-3", "urgent"],
+      ["EX-7", "high"],
+      ["EX-6", "medium"],
       ["EX-2", "low"],
       ["EX-1", "none"],
     ],
@@ -51,7 +57,7 @@ test("a ticket is ready only when everything it waits for is known to be closed"
   );
   assert(queue.ok);
   assert.deepEqual(
-    queue.value.tickets.map(({ ready }) => ready),
+    queue.value.list.tickets.map(({ ready }) => ready),
     [true, true, false, false, false],
   );
 });
@@ -60,7 +66,7 @@ test("a ticket is ready only when everything it waits for is known to be closed"
 test("a long title is cut, and an answer in another shape is refused as a whole", async () => {
   const long = await read(ticket("EX-1", { title: "x".repeat(5000) }));
   assert(long.ok);
-  assert.equal(long.value.tickets[0]?.title, `${"x".repeat(499)}…`);
+  assert.equal(long.value.list.tickets[0]?.title, `${"x".repeat(499)}…`);
   for (const wrong of [
     { url: "http://tracker.example/EX-2" },
     { key: "EX 2\n" },

@@ -170,8 +170,14 @@ test("a ticket is started as long as its item can do something, whatever the tra
     await become(status);
     await expect(shown, status);
   }
-  // Another tracker can have a ticket with the same key.
+  // A tracker rename leaves the original key on the intake.
   await become("running");
+  await asOwner(
+    `update public.intakes set ticket=jsonb_set(ticket,'{identifier}','"OLD-1"') where project_id=$1 and item_id=$2`,
+    [projectId, itemId],
+  );
+  await expect("started", "a renamed ticket stays in progress");
+  // Another tracker can have a ticket with the same source ID.
   await asOwner(
     `update public.intakes set connector_id='tracker:other',
      record=replace(record::text,'"tracker:workspace-1"','"tracker:other"')::jsonb
