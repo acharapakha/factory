@@ -1,4 +1,5 @@
 import { isIPv4 } from "node:net";
+import { resolve } from "node:path";
 import type { NetworkHandle } from "@acharapakha/factory-ports/container-runtime";
 import type { SessionHostOptions } from "./bindings.ts";
 import { hash, read, replace, requireHost, take } from "./private.ts";
@@ -20,26 +21,44 @@ function entry(value: unknown): value is Entry {
     value.hosts.every((h) => typeof h === "string")
   );
 }
-// One worker writes this file. Keep the entries for its other networks.
+
+const queues = new Map<string, Promise<unknown>>();
+
+/** Serializes read-modify-replace operations on one settings file across every host in this process. */
+function inTurn<T>(file: string, work: () => Promise<T>): Promise<T> {
+  const path = resolve(file);
+  const previous = queues.get(path) ?? Promise.resolve();
+  const next = previous.then(work, work);
+  const release = () => {
+    if (queues.get(path) === settled) queues.delete(path);
+  };
+  const settled = next.then(release, release);
+  queues.set(path, settled);
+  return next;
+}
+
+// Several hosts in this process may share one proxy settings file. Serialize writes and keep other runs' entries.
 export async function publish(host: SessionHostOptions, key: string, add?: Entry) {
   const file = host.proxy?.settingsFile;
   requireHost(file, "proxy_missing");
-  const raw = await read(file);
-  const data: unknown = raw === undefined ? { version: 1, runs: [] } : JSON.parse(raw);
-  requireHost(
-    data &&
-      typeof data === "object" &&
-      Object.keys(data).length === 2 &&
-      "version" in data &&
-      data.version === 1 &&
-      "runs" in data &&
-      Array.isArray(data.runs) &&
-      data.runs.every(entry),
-    "proxy_settings_invalid",
-  );
-  const runs = data.runs.filter((run) => run.tokenSha256 !== key);
-  if (add) runs.push(add);
-  await replace(file, JSON.stringify({ version: 1, runs }), 0o644);
+  return inTurn(file, async () => {
+    const raw = await read(file);
+    const data: unknown = raw === undefined ? { version: 1, runs: [] } : JSON.parse(raw);
+    requireHost(
+      data &&
+        typeof data === "object" &&
+        Object.keys(data).length === 2 &&
+        "version" in data &&
+        data.version === 1 &&
+        "runs" in data &&
+        Array.isArray(data.runs) &&
+        data.runs.every(entry),
+      "proxy_settings_invalid",
+    );
+    const runs = data.runs.filter((run) => run.tokenSha256 !== key);
+    if (add) runs.push(add);
+    await replace(file, JSON.stringify({ version: 1, runs }), 0o644);
+  });
 }
 export async function attach(
   host: SessionHostOptions,

@@ -9,8 +9,9 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
-import { test } from "node:test";
+import fs from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { type TestContext, test } from "node:test";
 import { setTimeout } from "node:timers/promises";
 import { validateAssemblyReceipt, validateJournalRequest } from "@acharapakha/factory-contracts";
 import { canonicalJson } from "@acharapakha/factory-contracts/digest";
@@ -1141,3 +1142,198 @@ for (const point of ["clone", "container", "token"])
     assert.deepEqual(live, { network: "", container: "" });
     assert.ok(!existsSync(folder));
   });
+
+function proxyHost(
+  t: TestContext,
+  settingsFile: string,
+  proxyAddress: string,
+  hosts: readonly string[],
+  onInspect?: () => void,
+) {
+  const f = fixtureHost(t);
+  f.options.proxy = { containerId: "proxy", settingsFile };
+  f.options.repository = async () => ({ path: f.workspace, hosts });
+  f.launch.workspace = { repository: "repo", baseRevision: "1".repeat(40) };
+  f.options.containers.inspectNetwork = async () => {
+    onInspect?.();
+    return ok({
+      id: "network",
+      name: "network",
+      internal: true,
+      isolatedGateway: true,
+      endpoints: [{ containerId: "proxy", ipv4: proxyAddress }],
+      labels: {},
+    });
+  };
+  return f;
+}
+
+function proxyEntry(f: ReturnType<typeof fixtureHost>, index = 0) {
+  const proxy = f.sandboxes[index]?.env?.HTTPS_PROXY;
+  assert.ok(proxy);
+  const url = new URL(proxy);
+  return { tokenSha256: hash(url.username).slice(7), proxyAddress: url.hostname };
+}
+
+// Why: several project hosts in one runner share the proxy settings file. Without serialization, two concurrent
+// attaches read the same version and the second rename drops the first run's token, address and host list.
+test("concurrent proxy attaches serialize and preserve separate tokens, addresses and host lists", async (t) => {
+  const first = proxyHost(t, "", "172.19.0.2", ["registry.npmjs.org"]);
+  const file = join(first.root, "settings.json");
+  first.options.proxy = { containerId: "proxy", settingsFile: file };
+  const secondAtAttach = Promise.withResolvers<void>();
+  const second = proxyHost(t, join(first.root, ".", "settings.json"), "172.19.0.3", ["api.github.com"], () =>
+    secondAtAttach.resolve(),
+  );
+  const [a, b] = await Promise.all([first.open(), second.open()]);
+
+  const { rename } = fs;
+  let paused = false;
+  const entered = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  t.mock.method(fs, "rename", async (...args: Parameters<typeof rename>) => {
+    if (!paused && resolve(String(args[1])) === resolve(file)) {
+      paused = true;
+      entered.resolve();
+      await gate.promise;
+    }
+    return rename(...args);
+  });
+
+  const one = a.calls["session.provision.v1"](first.receipt);
+  await entered.promise;
+  const two = b.calls["session.provision.v1"](second.receipt);
+  await secondAtAttach.promise;
+  await setTimeout(40);
+  gate.resolve();
+  const [r1, r2] = await Promise.all([one, two]);
+  assert.equal(r1.variant, "ready");
+  assert.equal(r2.variant, "ready");
+
+  const stored = JSON.parse(readFileSync(file, "utf8")) as {
+    version: number;
+    runs: { tokenSha256: string; proxyAddress: string; hosts: string[] }[];
+  };
+  const e1 = proxyEntry(first);
+  const e2 = proxyEntry(second);
+  assert.notEqual(e1.tokenSha256, e2.tokenSha256);
+  assert.deepEqual(stored, {
+    version: 1,
+    runs: [
+      { ...e1, hosts: ["registry.npmjs.org"] },
+      { ...e2, hosts: ["api.github.com"] },
+    ],
+  });
+  await Promise.all([a.end(), b.end()]);
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { version: 1, runs: [] });
+});
+
+// Why: teardown and crash recovery revoke from the same settings file as live attaches. Interleaving them either
+// resurrects a revoked token or drops the new run's entry.
+test("proxy revoke during teardown and crash recovery serializes with concurrent attach", async (t) => {
+  const first = proxyHost(t, "", "172.19.0.2", ["registry.npmjs.org"]);
+  const file = join(first.root, "settings.json");
+  first.options.proxy = { containerId: "proxy", settingsFile: file };
+  const secondAtAttach = Promise.withResolvers<void>();
+  const thirdAtAttach = Promise.withResolvers<void>();
+  const second = proxyHost(t, file, "172.19.0.3", ["api.github.com"], () => secondAtAttach.resolve());
+  const third = proxyHost(t, file, "172.19.0.4", ["pypi.org"], () => thirdAtAttach.resolve());
+  const [a, b, c] = await Promise.all([first.open(), second.open(), third.open()]);
+  await a.ready();
+
+  const { rename } = fs;
+  let holdNext = false;
+  let entered = Promise.withResolvers<void>();
+  let gate = Promise.withResolvers<void>();
+  t.mock.method(fs, "rename", async (...args: Parameters<typeof rename>) => {
+    if (holdNext && resolve(String(args[1])) === resolve(file)) {
+      holdNext = false;
+      entered.resolve();
+      await gate.promise;
+    }
+    return rename(...args);
+  });
+
+  // Teardown revoke racing with a second project's attach.
+  holdNext = true;
+  const revoking = a.end();
+  await entered.promise;
+  const attaching = b.calls["session.provision.v1"](second.receipt);
+  await secondAtAttach.promise;
+  await setTimeout(40);
+  gate.resolve();
+  const [, r2] = await Promise.all([revoking, attaching]);
+  assert.equal(r2.variant, "ready");
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), {
+    version: 1,
+    runs: [{ ...proxyEntry(second), hosts: ["api.github.com"] }],
+  });
+
+  // Crash recovery revoke racing with a third project's attach.
+  entered = Promise.withResolvers<void>();
+  gate = Promise.withResolvers<void>();
+  holdNext = true;
+  const recovering = second.open();
+  await entered.promise;
+  const attachingThird = c.calls["session.provision.v1"](third.receipt);
+  await thirdAtAttach.promise;
+  await setTimeout(40);
+  gate.resolve();
+  const [, r3] = await Promise.all([recovering, attachingThird]);
+  assert.equal(r3.variant, "ready");
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), {
+    version: 1,
+    runs: [{ ...proxyEntry(third), hosts: ["pypi.org"] }],
+  });
+  await c.end();
+});
+
+// Why: a failed replacement must release the per-file queue, or cleanup, other projects and retries hang or keep failing.
+test("a failed proxy settings replace releases the queue for cleanup, concurrent hosts and retry", async (t) => {
+  const first = proxyHost(t, "", "172.19.0.2", ["registry.npmjs.org"]);
+  const file = join(first.root, "settings.json");
+  first.options.proxy = { containerId: "proxy", settingsFile: file };
+  const kept = { tokenSha256: "1".repeat(64), proxyAddress: "172.20.0.2", hosts: ["example.org"] };
+  writeFileSync(file, JSON.stringify({ version: 1, runs: [kept] }));
+  const secondAtAttach = Promise.withResolvers<void>();
+  const second = proxyHost(t, file, "172.19.0.3", ["api.github.com"], () => secondAtAttach.resolve());
+  const [a, b] = await Promise.all([first.open(), second.open()]);
+
+  const { rename } = fs;
+  let failOnce = true;
+  const entered = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  t.mock.method(fs, "rename", async (...args: Parameters<typeof rename>) => {
+    if (failOnce && resolve(String(args[1])) === resolve(file)) {
+      failOnce = false;
+      entered.resolve();
+      await gate.promise;
+      throw new Error("disk");
+    }
+    return rename(...args);
+  });
+
+  const failed = a.calls["session.provision.v1"](first.receipt);
+  await entered.promise;
+  const other = b.calls["session.provision.v1"](second.receipt);
+  await secondAtAttach.promise;
+  await setTimeout(40);
+  gate.resolve();
+  const [r1, r2] = await Promise.all([failed, other]);
+  assert.equal(r1.variant, "provision_failed");
+  assert.equal(r2.variant, "ready");
+  assert.ok(!first.errors.includes("proxy_revoke_failed"));
+
+  const retried = await a.calls["session.provision.v1"](first.receipt);
+  assert.equal(retried.variant, "ready");
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), {
+    version: 1,
+    runs: [
+      kept,
+      { ...proxyEntry(second), hosts: ["api.github.com"] },
+      { ...proxyEntry(first), hosts: ["registry.npmjs.org"] },
+    ],
+  });
+  await Promise.all([a.end(), b.end()]);
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { version: 1, runs: [kept] });
+});
