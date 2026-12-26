@@ -18,7 +18,19 @@ import { activityInfo } from "@temporalio/activity";
 import { ApplicationFailure } from "@temporalio/workflow";
 import { WORK_ITEM_CURSOR_QUERY, type WorkflowCursor, type WorkItemSnapshot } from "../src/workflows/index.ts";
 import type { Fakes } from "./contract-checks.ts";
-import { AT, DIGEST, type Item, intakeSignal, Lab, PROJECT, RELEASED, resolved, stage, task } from "./harness.ts";
+import {
+  ANOTHER_RUNTIME,
+  AT,
+  DIGEST,
+  type Item,
+  intakeSignal,
+  Lab,
+  PROJECT,
+  RELEASED,
+  resolved,
+  stage,
+  task,
+} from "./harness.ts";
 
 const SETUP = { variant: "agent_request", preparationRef: "0b8f6a52-6a0b-4c1c-9d3e-2f1a7c5b9e10" } as const;
 const releases = (item: Item) =>
@@ -627,7 +639,7 @@ describe("WorkItemWorkflow", () => {
 
   // Why: a pause must not let a revoked run's result count: it is fenced and ended at once, not after the resume.
   test("a revocation while paused rejects the result of the revoked run", async () => {
-    await lab.item({ stagePlans: { build: stage(task("t1", "held")) } }, {}, async (item) => {
+    await lab.item({ stagePlans: { build: stage(task("t1", "held")) } }, ANOTHER_RUNTIME, async (item) => {
       await item.until("running", running(1));
       await item.command({ variant: "pause" });
       await item.signal("pipeline.runtimeRevoked.v1", revocation);
@@ -649,38 +661,46 @@ describe("WorkItemWorkflow", () => {
       return { stepId: `hs-setup-${asked}`, state: "with_human" } as const;
     };
     const plan = stage({ ...task("t1"), humanSetup: SETUP });
-    await lab.item({ stagePlans: { build: plan } }, { "humanDesk.requestStep.v1": desk }, async (item) => {
-      const waitsFor = (stepId: string) => (s: WorkItemSnapshot) => JSON.stringify(s.tasks).includes(stepId);
-      await item.until("waiting", waitsFor("hs-setup-1"));
-      await item.signal("pipeline.runtimeRevoked.v1", revocation);
-      await item.until("waiting again", (s) => s.item.tag === "closed" || waitsFor("hs-setup-2")(s));
-      assert.equal((await item.state()).item.tag, "running");
-      await item.closeStep("hs-setup-2", "t1");
-      await item.endStep("hs-setup-2");
-      assert.equal((await item.result()).item.tag, "closed");
-      assert.equal(asked, 2);
-    });
+    await lab.item(
+      { stagePlans: { build: plan } },
+      { ...ANOTHER_RUNTIME, "humanDesk.requestStep.v1": desk },
+      async (item) => {
+        const waitsFor = (stepId: string) => (s: WorkItemSnapshot) => JSON.stringify(s.tasks).includes(stepId);
+        await item.until("waiting", waitsFor("hs-setup-1"));
+        await item.signal("pipeline.runtimeRevoked.v1", revocation);
+        await item.until("waiting again", (s) => s.item.tag === "closed" || waitsFor("hs-setup-2")(s));
+        assert.equal((await item.state()).item.tag, "running");
+        await item.closeStep("hs-setup-2", "t1");
+        await item.endStep("hs-setup-2");
+        assert.equal((await item.result()).item.tag, "closed");
+        assert.equal(asked, 2);
+      },
+    );
   });
 
   // Why: a person can finish the step just as a revocation withdraws it. They must not be asked to do it twice.
   test("a setup step done while its waiter was withdrawn is not asked for again", async () => {
     const desk = async () => ({ stepId: "hs-done", state: "with_human" }) as const;
     const plan = stage({ ...task("t1"), humanSetup: SETUP });
-    await lab.item({ stagePlans: { build: plan } }, { "humanDesk.requestStep.v1": desk }, async (item) => {
-      await item.until("waiting", ({ tasks }) => JSON.stringify(tasks).includes("hs-done"));
-      await item.command({ variant: "pause" });
-      await item.signal("pipeline.runtimeRevoked.v1", revocation);
-      await item.withdrawn("hs-done");
-      await item.closeStep("hs-done", "t1");
-      await item.command({ variant: "resume" });
-      await item.until("closed", (s) => s.item.tag === "closed");
-      assert.equal(item.inputs("humanDesk.requestStep.v1").length, 1);
-    });
+    await lab.item(
+      { stagePlans: { build: plan } },
+      { ...ANOTHER_RUNTIME, "humanDesk.requestStep.v1": desk },
+      async (item) => {
+        await item.until("waiting", ({ tasks }) => JSON.stringify(tasks).includes("hs-done"));
+        await item.command({ variant: "pause" });
+        await item.signal("pipeline.runtimeRevoked.v1", revocation);
+        await item.withdrawn("hs-done");
+        await item.closeStep("hs-done", "t1");
+        await item.command({ variant: "resume" });
+        await item.until("closed", (s) => s.item.tag === "closed");
+        assert.equal(item.inputs("humanDesk.requestStep.v1").length, 1);
+      },
+    );
   });
 
   // Why: the desk owes a withdrawn waiter no closure, so a wait started by its late request would never end.
   test("a late request for a step withdrawn by a revocation starts no wait", async () => {
-    await lab.item({ stagePlans: { build: stage(task("t1", "held")) } }, {}, async (item) => {
+    await lab.item({ stagePlans: { build: stage(task("t1", "held")) } }, ANOTHER_RUNTIME, async (item) => {
       const { runs } = await item.until("running", running(1));
       const request = { projectId: PROJECT, stepId: "hs-withdrawn", assignmentId: "t1" };
       await item.signal("pipeline.humanStepRequested.v1", request);
@@ -710,20 +730,24 @@ describe("WorkItemWorkflow", () => {
         return asked === 1 ? first.promise : Promise.resolve({ refused: true, reason: "declined_by_owner" } as const);
       };
       const plan = stage({ ...task("t1", "held"), humanSetup: SETUP });
-      await own.item({ stagePlans: { build: plan } }, { "humanDesk.requestStep.v1": desk }, async (item) => {
-        await item.until("asked", () => asked === 1);
-        if (end === "cancel") await item.command({ variant: "cancel" });
-        else await item.signal("pipeline.runtimeRevoked.v1", revocation);
-        await item.until("let go", ({ tasks }) => JSON.stringify(tasks).includes("cancelled"));
-        const stepId = `hs-late-${end}`;
-        first.resolve({ stepId, state: "with_human" });
-        if (end === "revocation") {
-          await item.until("restarted", (s) => asked === 2 && s.lastRefusal !== null && running(1)(s));
-          await item.finishRun("t1");
-        }
-        assert.equal((await item.result()).item.tag, end === "cancel" ? "cancelled" : "closed");
-        await item.withdrawn(stepId);
-      });
+      await own.item(
+        { stagePlans: { build: plan } },
+        { ...ANOTHER_RUNTIME, "humanDesk.requestStep.v1": desk },
+        async (item) => {
+          await item.until("asked", () => asked === 1);
+          if (end === "cancel") await item.command({ variant: "cancel" });
+          else await item.signal("pipeline.runtimeRevoked.v1", revocation);
+          await item.until("let go", ({ tasks }) => JSON.stringify(tasks).includes("cancelled"));
+          const stepId = `hs-late-${end}`;
+          first.resolve({ stepId, state: "with_human" });
+          if (end === "revocation") {
+            await item.until("restarted", (s) => asked === 2 && s.lastRefusal !== null && running(1)(s));
+            await item.finishRun("t1");
+          }
+          assert.equal((await item.result()).item.tag, end === "cancel" ? "cancelled" : "closed");
+          await item.withdrawn(stepId);
+        },
+      );
     });
   }
 

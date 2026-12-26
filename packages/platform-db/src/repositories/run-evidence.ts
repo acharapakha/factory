@@ -12,6 +12,7 @@ import { binding, labelSources } from "../statements/channel.ts";
 import { byItem } from "../statements/citations.ts";
 import * as items from "../statements/items.ts";
 import * as sql from "../statements/run-evidence.ts";
+import { sentBack } from "../statements/ship.ts";
 import type { Tx } from "../transaction.ts";
 import { recordActivityWith, repository } from "./activity.ts";
 import { raise } from "./evidence.ts";
@@ -203,7 +204,7 @@ function batchRequest(input: C.BatchRequest) {
 }
 
 /** The turn's existing binding, or the item's evidence to compose its objective from and how often its
- * assignment ran in an earlier pass. */
+ * assignment ran in an earlier pass and its change was sent back. */
 export async function readTurnSources(ctx: ProjectContext, input: C.BatchRequest) {
   const { logicalTurn, fence } = batchRequest(input);
   return repository(ctx).run(async (tx) => {
@@ -213,7 +214,7 @@ export async function readTurnSources(ctx: ProjectContext, input: C.BatchRequest
     const stored = await evidence(ctx, tx, fence.runId);
     const [earlierPasses] = await tx.query(sql.earlierPasses, fence.runId);
     if (earlierPasses === undefined) throw new Error("Missing pass count");
-    return { evidence: stored, earlierPasses };
+    return { evidence: stored, earlierPasses, sentBack: await tx.query(sentBack, stored.run.itemId) };
   });
 }
 
