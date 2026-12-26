@@ -1,23 +1,14 @@
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
-import { type ReactNode, useEffect, useRef } from "react";
+import { type ReactNode, useEffect, useRef, useSyncExternalStore } from "react";
 import type { Board } from "../reads.ts";
 import { commandFor, isId } from "./commands.ts";
-import { type Problem, useBoard, useNow } from "./connection.ts";
+import type { Asked, BoardController, QueueState, Used } from "./controller.ts";
 import { ItemPage } from "./ItemPage.tsx";
-import {
-  CriticalWord,
-  focusLinkTo,
-  Heading,
-  Line,
-  PROBLEMS,
-  PullRequest,
-  Since,
-  StateWord,
-  useItemId,
-} from "./parts.tsx";
+import { CriticalWord, focusLinkTo, Heading, Line, PROBLEMS, PullRequest, Since, StateWord } from "./parts.tsx";
 import { Queue } from "./Queue.tsx";
 import { SignIn } from "./SignIn.tsx";
+import type { Problem } from "./source.ts";
 import { type ApprovalCard, age, type Card, clock, sameDay, viewOf, waiting } from "./view.ts";
 
 /** An answer older than this no longer says how it is now. */
@@ -27,7 +18,6 @@ const STOPPED: Partial<Record<Problem, string>> = {
   offline: "The board stopped answering. ",
   no_answer: "The factory stopped answering. ",
 };
-const TICK_MS = 5_000;
 
 /** How old the work is. That an agent is alive can't be seen here, only when the item went a step on. */
 function Lasts({ card: { startedAt, at }, now }: { readonly card: Card; readonly now: number }) {
@@ -186,7 +176,19 @@ function Approvals({
   );
 }
 
-function BoardPage({ board, fresh, now }: { board: Board; fresh: boolean; now: number }) {
+function BoardPage({
+  board,
+  queue,
+  onRefreshQueue,
+  fresh,
+  now,
+}: {
+  readonly board: Board;
+  readonly queue: QueueState;
+  readonly onRefreshQueue: () => void;
+  readonly fresh: boolean;
+  readonly now: number;
+}) {
   const { approvals, look, underWay, unknown, ended } = viewOf(board, now);
   const need = approvals.length + look.length;
   // As long as the inbox isn't read to its end, there can be more.
@@ -212,7 +214,7 @@ function BoardPage({ board, fresh, now }: { board: Board; fresh: boolean; now: n
         </>
       )}
       {unknown.length > 0 && <Group title="State unknown" none="" cards={unknown} now={now} />}
-      <Queue board={board} fresh={fresh} now={now} />
+      <Queue board={board} queue={queue} onRefresh={onRefreshQueue} fresh={fresh} now={now} />
       <Ended cards={ended} among={board.older ? board.items.length : undefined} now={now} />
       {board.older && (
         <section>
@@ -227,8 +229,17 @@ function BoardPage({ board, fresh, now }: { board: Board; fresh: boolean; now: n
   );
 }
 
-function Shown({ board, problem, now }: { board: Board; problem: Problem | undefined; now: number }) {
-  const itemId = useItemId();
+interface ShownProps {
+  readonly board: Board;
+  readonly problem: Problem | undefined;
+  readonly itemId: string | undefined;
+  readonly approvals: Readonly<Record<string, Asked>>;
+  readonly usage: Used;
+  readonly queue: QueueState;
+  readonly onRefreshQueue: () => void;
+  readonly now: number;
+}
+function Shown({ board, problem, itemId, approvals, usage, queue, onRefreshQueue, now }: ShownProps) {
   const fresh = problem === undefined && now - Date.parse(board.asOf) < FRESH_MS;
   const open = waiting(board).length;
   // Whoever comes back to the board goes on where they left it.
@@ -265,14 +276,22 @@ function Shown({ board, problem, now }: { board: Board; problem: Problem | undef
           />
         )}
         {itemId === undefined ? (
-          <BoardPage board={board} fresh={fresh} now={now} />
+          <BoardPage board={board} queue={queue} onRefreshQueue={onRefreshQueue} fresh={fresh} now={now} />
         ) : !isId(itemId) ? (
           <>
             <a href="#/">Back to the board</a>
             <h1>This address names no item</h1>
           </>
         ) : (
-          <ItemPage key={itemId} itemId={itemId} board={board} fresh={fresh} now={now} />
+          <ItemPage
+            key={itemId}
+            itemId={itemId}
+            board={board}
+            approvals={approvals}
+            usage={usage}
+            fresh={fresh}
+            now={now}
+          />
         )}
       </main>
     </>
@@ -286,9 +305,11 @@ const Alone = ({ children }: { readonly children: ReactNode }) => (
   </main>
 );
 
-export function App() {
-  const [connection, signedIn] = useBoard();
-  const now = useNow(TICK_MS);
+export function App({ controller }: { readonly controller: BoardController }) {
+  const { connection, now, itemId, approvals, usage, queue } = useSyncExternalStore(
+    controller.subscribe,
+    controller.getSnapshot,
+  );
   switch (connection.state) {
     case "loading":
       return (
@@ -297,7 +318,7 @@ export function App() {
         </Alone>
       );
     case "signed_out":
-      return <SignIn done={signedIn} />;
+      return <SignIn signIn={controller.signIn} />;
     case "failed":
       return (
         <Alone>
@@ -306,10 +327,21 @@ export function App() {
             title="The state of the factory is unknown"
             description={PROBLEMS[connection.problem]}
           />
-          <Button label="Load the page again" onClick={() => location.reload()} />
+          <Button label="Load the page again" onClick={controller.retry} />
         </Alone>
       );
     case "shown":
-      return <Shown board={connection.board} problem={connection.problem} now={now} />;
+      return (
+        <Shown
+          board={connection.board}
+          problem={connection.problem}
+          itemId={itemId}
+          approvals={approvals}
+          usage={usage}
+          queue={queue}
+          onRefreshQueue={controller.refreshQueue}
+          now={now}
+        />
+      );
   }
 }
