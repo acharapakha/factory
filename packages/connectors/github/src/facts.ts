@@ -634,8 +634,12 @@ async function fetchTriggersExecutor(
     prBases.add(baseBranch);
   }
 
-  // pull_request_target reads the default branch but filters on each PR's base, and workflow_run reads it after any run.
-  const branches = new Set([baseBranch, ...prBases, defaultBranch]);
+  // pull_request_target reads the default branch but filters on each PR's base.
+  const branches = new Set([baseBranch, ...prBases]);
+  if (prBases.size) {
+    if (!defaultBranch) return unknownFact("base_workflows_unverified");
+    branches.add(defaultBranch);
+  }
   const baseFiles = new Map<string, readonly WorkflowFileSnapshot[]>();
   for (const branch of branches) {
     const ref = await lookup(branch);

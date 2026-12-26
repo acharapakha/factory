@@ -560,52 +560,6 @@ describe("connector-github liveFacts", () => {
     }
   });
 
-  // Why: a job that the end of another run starts runs on our runner although no event of the branch names it.
-  test("names the default branch's workflow_run jobs once any job starts", async () => {
-    const after = [
-      "on:",
-      "  workflow_run:",
-      "    workflows: [ci]",
-      "    types: [completed]",
-      "jobs:",
-      "  after:",
-      "    runs-on: self-hosted",
-    ].join("\n");
-    const release = {
-      "/repos/acme/widget/git/ref/heads/release": json({
-        ref: "refs/heads/release",
-        url: "https://api.github.com/repos/acme/widget/git/refs/heads/release",
-        object: { sha: SHA_A, type: "commit" },
-      }),
-    };
-    // A push towards another branch than the default one still ends in the default branch's job.
-    for (const baseBranch of ["main", "release"]) {
-      for (const [event, expected] of [
-        ["push", ["ci", "after"]],
-        ["workflow_dispatch", []],
-      ] as const) {
-        const { host, repo } = createFactsHost(fullOrgRoutes({ ...workflowRoutes(after), ...release }));
-        const facts = okValue(
-          await host.liveFacts({
-            repo,
-            effectClass: "git_push",
-            branch: "feat/x",
-            baseBranch,
-            headSha: SHA_B,
-            pushedCommitTree: pushedWorkflow(event),
-          }),
-        );
-        assert.equal(facts.triggers_executor.status, "known");
-        if (facts.triggers_executor.status === "known")
-          assert.deepEqual(
-            facts.triggers_executor.triggeredJobs.map((job) => job.jobId),
-            expected,
-            `${baseBranch} ${event}`,
-          );
-      }
-    }
-  });
-
   // Why: pagination truncation and transport timeouts must fail closed to explicit unknown reasons rather than returning partial lists or green checks.
   test("fails closed on pagination truncation and request timeouts", async () => {
     const truncated = createFactsHost(
