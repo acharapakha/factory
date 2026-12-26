@@ -259,7 +259,10 @@ test("submission and disposition timeouts preserve the ID and use the same conte
   f.setMode("pending");
   const pending = await f.send("cmd-timeout", REVISION, []);
   assert.equal(pending.status, 3, pending.stderr);
-  assert.equal(pending.stdout, "Pending: cmd-timeout\n");
+  assert.equal(
+    pending.stdout,
+    "Pending: cmd-timeout. The factory has the command and is not done with it yet. See what came of it with: node apps/cli/src/main.ts command cmd-timeout\n",
+  );
   assert.deepEqual(f.posted[0], f.posted[1]);
   assert.ok(f.paths.includes(`${PROJECT}/commands/cmd-timeout`));
   const found = await f.lookup("cmd-timeout");
