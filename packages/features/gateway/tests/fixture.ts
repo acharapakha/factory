@@ -26,7 +26,6 @@ export const token = randomBytes(32).toString("base64url");
 const hash = digestBytes(Buffer.from(token));
 /** Stands for the runner's key and the address of the account. */
 export const held = "owner@example.invalid";
-export const superseded = randomBytes(32).toString("base64url");
 
 const schemas = new Map<string, [RegisteredSchemaId, RegisteredSchemaId]>([
   ["get_work_context", ["urn:factory:tools:GetWorkContextInput:1", "urn:factory:evidence:WorkContext:1"]],
@@ -125,7 +124,6 @@ export const claim = {
 export function options(current = run()) {
   return {
     async admit(digest) {
-      if (digest === digestBytes(Buffer.from(superseded))) return err("attempt_superseded");
       return digest === hash ? ok(current) : err("invalid_token");
     },
     catalogue: [...names, "pipeline_send"].map(entry),

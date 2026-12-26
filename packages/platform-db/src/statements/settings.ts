@@ -1,8 +1,9 @@
 import { type SettingsSnapshot, validateSettingsSnapshot } from "@acharapakha/factory-contracts";
+import { lookupToken, type RunToken } from "./assemblies.ts";
 import { counter } from "./core.ts";
 import { declare } from "./declare.ts";
 
-interface StoredLayer {
+export interface StoredLayer {
   revision: number;
   values: unknown;
   hash: string;
@@ -15,6 +16,17 @@ export const latestLayer = declare<[string, string], StoredLayer>(
   "callback",
   "select revision,layer_values,encode(layer_hash,'hex') as hash from public.settings_layers where layer=$1 and subject_id=$2 order by revision desc limit 1",
   layer,
+);
+export const tokenAndPolicy = declare<
+  [Buffer, string],
+  { token: RunToken | undefined; policy: StoredLayer | undefined }
+>(
+  "callback",
+  `select result,revision,layer_values,encode(layer_hash,'hex') as hash
+ from (select auth.lookup_run_token($1) as result) token
+ left join public.settings_layers on layer='project' and subject_id=$2
+ order by revision desc limit 1`,
+  (row) => ({ token: lookupToken.decode(row), policy: row.revision === null ? undefined : layer(row) }),
 );
 export const latestMachine = declare<[string], StoredLayer>(
   "callback",
