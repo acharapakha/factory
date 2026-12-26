@@ -14,26 +14,38 @@ struct ItemDetailScreen: View {
   @State private var command: CommandController
   @State private var pendingAction: ItemSheetAction?
   @State private var cancelReason = ""
+  #if DEBUG
+    @State private var didRunAutoAction = false
+  #endif
   private enum ItemSheetAction: Identifiable { case resume, cancel; var id: Self { self } }
 
   init(itemID: ItemID, board: ScreenController<Board>, source: any FactorySource, appearance: FactoryAppearance) {
     self.itemID = itemID; self.board = board; self.source = source; self.appearance = appearance
     _detail = State(initialValue: .detail(of: itemID, source))
-    _command = State(initialValue: CommandController(source))
+    _command = State(initialValue: CommandController(source, about: .item(itemID)))
   }
 
   var body: some View {
-    PhoneScroll {
-      StaleBanner(state: board.state, isAsking: board.isAsking) { await board.refresh() }
-      if board.state.isFresh { StaleBanner(state: detail.state, isAsking: detail.isAsking) { await detail.refresh() } }
-      CommandStatusBanner(controller: command)
-      if let item = board.state.value?.item(itemID) { itemBody(item) }
-      else if case .failed(let problem) = board.state {
-        FactoryEmptyState(title: "Could not load item", message: problem.text, tone: .danger) {
-          Button("Try again") { Task { await board.refresh() } }.buttonStyle(PhoneButtonStyle(.primary))
+    ScrollViewReader { proxy in
+      PhoneScroll {
+        StaleBanner(state: board.state, isAsking: board.isAsking) { await board.refresh() }
+        if board.state.isFresh { StaleBanner(state: detail.state, isAsking: detail.isAsking) { await detail.refresh() } }
+        CommandStatusBanner(controller: command)
+        if let item = board.state.value?.item(itemID) { itemBody(item) }
+        else if case .failed(let problem) = board.state {
+          FactoryEmptyState(title: "Could not load item", message: problem.text, tone: .danger) {
+            Button("Try again") { Task { await board.refresh() } }.buttonStyle(PhoneButtonStyle(.primary))
+          }
+        } else if case .loading = board.state { LoadingCard("Loading item…") }
+        else { FactoryEmptyState(title: "Item not found", message: "This item is no longer on the board.", tone: .neutral) }
+      }
+      #if DEBUG
+        .onChange(of: detail.state.value != nil) {
+          if PhoneLaunchOptions.scrollTarget == "actions" {
+            Task { try? await Task.sleep(for: .milliseconds(150)); proxy.scrollTo("actions", anchor: .bottom) }
+          }
         }
-      } else if case .loading = board.state { LoadingCard("Loading item…") }
-      else { FactoryEmptyState(title: "Item not found", message: "This item is no longer on the board.", tone: .neutral) }
+      #endif
     }
     .refreshable { async let b: Void = board.refresh(); async let d: Void = detail.refresh(); _ = await (b, d) }
     .navigationTitle(board.state.value?.item(itemID)?.ticket.rawValue ?? itemID.rawValue)
@@ -43,18 +55,29 @@ struct ItemDetailScreen: View {
       async let d: Void = detail.run(); async let c: Void = command.run(); _ = await (d, c)
     }
     .onChange(of: board.state.isFresh) { if !board.state.isFresh { pendingAction = nil } }
+    #if DEBUG
+      .onAppear { runAutoActionIfNeeded() }
+      .onChange(of: board.state.value) { runAutoActionIfNeeded() }
+    #endif
     .sheet(item: $pendingAction) { action in
-      let ticket = board.state.value?.item(itemID)?.ticket.rawValue ?? itemID.rawValue
+      let item = board.state.value?.item(itemID)
+      let ticket = item?.ticket.rawValue ?? itemID.rawValue
       FactoryThemeRoot(appearance: appearance) {
-        PhoneSheet(onClose: { pendingAction = nil }) {
-          Text(action == .cancel ? "Cancel \(ticket)?" : "Resume \(ticket)?").factoryFont(.h2).foregroundStyle(theme.heading)
-          if action == .cancel {
-            FactoryBanner(tone: .danger, title: "Cannot be undone", message: "Cancelling ends this work item and stops its runs. Nothing will ship.")
-            PhoneField(label: "Reason (optional)", prompt: "Why cancel?", text: $cancelReason, multiline: true)
-          } else {
-            FactoryCard { Text("Resuming lets the stopped run go on. If this step had not finished, it restarts and work so far is lost.").factoryFont(.body).foregroundStyle(theme.text) }
+        PhoneSheet(title: action == .cancel ? "End item" : "Resume run", onClose: { pendingAction = nil }) {
+          Text(action == .cancel ? "End \(ticket)?" : "Let \(ticket) go on?").factoryFont(.h2).foregroundStyle(theme.heading)
+          if let title = item?.title {
+            FactoryCard { Text(verbatim: title).factoryFont(.bodyStrong).foregroundStyle(theme.heading) }
           }
-          Button(action == .cancel ? "Cancel \(ticket)" : "Resume \(ticket)") {
+          if action == .cancel {
+            FactoryBanner(tone: .danger, title: "Cannot be undone", message: "Ending this work item stops its runs for good. Nothing will ship from it.")
+            PhoneField(label: "Reason (optional)", prompt: "Why end this item?", text: $cancelReason, multiline: true)
+          } else {
+            FactoryCard {
+              Text("Lets the stopped run go on. If the agent had not finished this step, it starts again from the beginning and its work so far is lost.")
+                .factoryFont(.body).foregroundStyle(theme.text)
+            }
+          }
+          Button(action == .cancel ? "End \(ticket)" : "Let \(ticket) go on") {
             let reason = cancelReason.trimmingCharacters(in: .whitespacesAndNewlines)
             pendingAction = nil
             Task {
@@ -70,6 +93,7 @@ struct ItemDetailScreen: View {
   @ViewBuilder
   private func itemBody(_ item: WorkItem) -> some View {
     let status = item.status(in: board.state)
+    let isEnded = [.delivered, .failed, .cancelled].contains(status.attention)
     FactoryStateChip(status.attention.word, tone: status.attention.tone)
     Text(verbatim: item.title ?? "No title").factoryFont(.h2).foregroundStyle(theme.heading).fixedSize(horizontal: false, vertical: true)
 
@@ -81,7 +105,7 @@ struct ItemDetailScreen: View {
           FactoryCard(tone: tone, padding: FactorySpacing.lg) {
             FactoryStateChip(approval.critical.chipTitle ?? "Approval waiting", tone: tone, showsIndicator: false)
             Text(verbatim: approval.title).factoryFont(.bodyStrong).foregroundStyle(theme.heading)
-            Text("Waiting since \(Clock.short(approval.askedAt)) · Tap to read before deciding").factoryFont(.detail).foregroundStyle(theme.link)
+            Text("Asked at \(Clock.short(approval.askedAt)) · Tap to read before deciding").factoryFont(.detail).foregroundStyle(theme.link)
           }
         }.buttonStyle(.plain)
       }
@@ -92,17 +116,16 @@ struct ItemDetailScreen: View {
       Text("Next: \(status.next)").factoryFont(.detail).foregroundStyle(theme.text).fixedSize(horizontal: false, vertical: true)
     }
 
-    SectionHeading(title: "History and activity")
+    SectionHeading(title: "History")
     FactoryCard {
       FactoryKeyValueRow("Started", value: Clock.short(item.startedAt))
-      if let stage = item.record.facts.stage { FactoryKeyValueRow("Stage", value: stage) }
-      if let changed = item.record.facts.lastChange { FactoryKeyValueRow("Last change", value: Clock.short(changed)) }
-      if let until = item.record.facts.waitUntil { FactoryKeyValueRow("Waits until", value: Clock.short(until), tone: .attention) }
-      if let end = item.record.facts.endReason { FactoryKeyValueRow("Ended", value: reasonText(end), tone: status.attention == .failed ? .danger : .neutral) }
-      if let tasks = item.record.facts.tasks {
-        if tasks.isEmpty { FactoryKeyValueRow("Tasks", value: "None recorded") }
-        else { ForEach(Array(tasks.enumerated()), id: \.offset) { i, t in FactoryKeyValueRow("Task \(i + 1)", value: "\(t.state) · \(t.phase?.word ?? "no run")", monospacedValue: true) } }
-      } else { FactoryKeyValueRow("Tasks", value: "Unknown") }
+      if let changed = item.record.facts.lastChange {
+        FactoryKeyValueRow(isEnded ? "Ended" : "Last step", value: Clock.short(changed))
+      }
+      forEachApprovalTime(item.approvals)
+      if let until = item.record.facts.waitUntil {
+        FactoryKeyValueRow("Waits until", value: Clock.short(until), tone: .attention)
+      }
     }
 
     SectionHeading(title: "Pull request")
@@ -111,8 +134,8 @@ struct ItemDetailScreen: View {
       case .none: Text("No pull request yet.").factoryFont(.body).foregroundStyle(theme.textSecondary)
       case .unknown: Text("The factory cannot tell whether a pull request was opened.").factoryFont(.body).foregroundStyle(theme.text(.attention))
       case .known(let repo, let number, let url, let mergedAs):
-        FactoryKeyValueRow("Pull request", value: "\(repo)#\(number)", monospacedValue: true)
-        if let mergedAs { FactoryKeyValueRow("Merged commit", value: String(mergedAs.prefix(12)), tone: .success, monospacedValue: true) }
+        FactoryKeyValueRow("Pull request", value: "\(repo) #\(number)", monospacedValue: true)
+        if let mergedAs { FactoryKeyValueRow("Merged as", value: String(mergedAs.prefix(12)), tone: .success, monospacedValue: true) }
         if let url { Link(destination: url) { Label("Open pull request #\(number)", systemImage: "arrow.up.right.square") }.buttonStyle(PhoneButtonStyle(.secondary)) }
       }
     }
@@ -120,28 +143,64 @@ struct ItemDetailScreen: View {
     switch detail.state {
     case .loading: LoadingCard("Reading review and usage…")
     case .failed(let problem):
-      FactoryBanner(tone: .danger, title: "Could not read review and usage", message: problem.text) {
-        Button("Try again") { Task { await detail.refresh() } }.buttonStyle(PhoneButtonStyle(.secondary, fullWidth: false))
+      VStack(alignment: .leading, spacing: FactorySpacing.sm) {
+        FactoryBanner(tone: .danger, title: "Could not read review and usage", message: problem.text)
+        Button("Try again") { Task { await detail.refresh() } }.buttonStyle(PhoneButtonStyle(.secondary))
       }
     case .fresh(let value, _), .stale(let value, _, _):
       ReviewSection(review: value.review, expectedChange: nil)
       usageSection(value.usage)
     }
 
-    if !item.status.offers.isEmpty {
-      SectionHeading(title: "Actions")
-      if !command.isAvailable {
-        Text("This app cannot send commands to this factory yet. Use the terminal.").factoryFont(.detail).foregroundStyle(theme.textSecondary)
-      } else if status.offers.isEmpty {
-        Text("Data is stale. Refresh before taking action.").factoryFont(.detail).foregroundStyle(theme.text(.attention))
-      } else if command.state != .ready {
-        Text("Wait for the current command to settle.").factoryFont(.detail).foregroundStyle(theme.textSecondary)
-      } else {
-        if status.offers.contains(.resume) { Button("Resume stopped run…") { pendingAction = .resume }.buttonStyle(PhoneButtonStyle(.secondary)) }
-        if status.offers.contains(.cancel) { Button("Cancel item…") { pendingAction = .cancel }.buttonStyle(PhoneButtonStyle(.danger)) }
-      }
+    itemActions(item, status: status)
+  }
+
+  @ViewBuilder
+  private func forEachApprovalTime(_ approvals: [ApprovalSummary]) -> some View {
+    ForEach(approvals) { approval in
+      FactoryKeyValueRow("Approval asked", value: Clock.short(approval.askedAt))
     }
   }
+
+  @ViewBuilder
+  private func itemActions(_ item: WorkItem, status: ItemStatus) -> some View {
+    let canResume = status.offers.contains(.resume) && command.offers(.resume)
+    let canCancel = status.offers.contains(.cancel) && command.offers(.cancel)
+    if !item.status.offers.isEmpty {
+      SectionHeading(title: "Actions")
+      if !command.isAvailable || (!command.offers(.resume) && !command.offers(.cancel)) {
+        Text("This action is not offered from here. Use the terminal.").factoryFont(.detail).foregroundStyle(theme.textSecondary)
+      } else if status.offers.isEmpty {
+        Text("Refresh first before taking action on old data.").factoryFont(.detail).foregroundStyle(theme.text(.attention))
+      } else if command.problem != nil || command.state.isUnsettled {
+        Text("Wait for the current request above to be resolved first.").factoryFont(.detail).foregroundStyle(theme.textSecondary)
+      } else if command.state != .ready {
+        Text("Dismiss the notice above with OK before taking another action.").factoryFont(.detail).foregroundStyle(theme.textSecondary)
+      } else {
+        if canResume {
+          Button("Let stopped run go on…") { pendingAction = .resume }.buttonStyle(PhoneButtonStyle(.secondary))
+        }
+        if canCancel {
+          Button("End item…") { pendingAction = .cancel }.buttonStyle(PhoneButtonStyle(.danger))
+        }
+      }
+      Color.clear.frame(height: 1).id("actions")
+    }
+  }
+
+  #if DEBUG
+    private func runAutoActionIfNeeded() {
+      guard !didRunAutoAction, let action = PhoneLaunchOptions.autoAction,
+        let item = board.state.value?.item(itemID)
+      else { return }
+      let offers = item.status(in: board.state).offers
+      if action == "confirmResume", offers.contains(.resume), command.offers(.resume) {
+        didRunAutoAction = true; pendingAction = .resume
+      } else if action == "confirmCancel", offers.contains(.cancel), command.offers(.cancel) {
+        didRunAutoAction = true; pendingAction = .cancel
+      }
+    }
+  #endif
 
   @ViewBuilder
   private func usageSection(_ usage: Usage?) -> some View {
@@ -167,32 +226,32 @@ struct ReviewSection: View {
   let expectedChange: Change?
 
   var body: some View {
-    SectionHeading(title: "Review", detail: "From a second agent. It decides nothing.")
+    SectionHeading(title: "Review by a second agent", detail: "It decides nothing.")
     if let review {
       switch review {
-      case .none: Text("No second-agent review recorded.").factoryFont(.detail).foregroundStyle(theme.textSecondary)
+      case .none: Text("No review by a second agent is recorded.").factoryFont(.detail).foregroundStyle(theme.textSecondary)
       case .underWay(let s):
         FactoryCard(tone: .info) {
-          FactoryStateChip("Review under way", tone: .info)
-          FactoryKeyValueRow("Run", value: s.run, monospacedValue: true)
+          FactoryStateChip("Under way", tone: .info, showsIndicator: false)
           FactoryKeyValueRow("Commit", value: s.commit, monospacedValue: true)
         }
       case .unanswered(let s):
-        FactoryBanner(tone: .attention, title: "Review ended without a valid answer", message: "Run \(s.run) on commit \(s.commit) gave no usable verdict.")
+        FactoryBanner(tone: .attention, title: "No valid answer", message: "The review of commit \(s.commit) ended without a usable answer.")
       case .answered(let s, let answer):
-        let (vText, vTone): (String, FactoryTone) = switch answer.verdict { case .known(.approve): ("Agent suggests approve", .success); case .known(.askOwner): ("Agent asks owner", .attention); case .other(let w): (w, .neutral) }
-        if let expectedChange, !review.isAbout(expectedChange) {
-          FactoryBanner(tone: .attention, title: "Review is for an earlier change", message: "Reviewed change \(answer.change.rawValue.prefix(19)); this request is for \(expectedChange.digest.rawValue.prefix(19)).")
+        let (vText, vTone): (String, FactoryTone) = switch answer.verdict {
+        case .known(.approve): ("No objection", .success)
+        case .known(.askOwner): ("It asks you to look at the change", .attention)
+        case .other(let w): (w, .neutral)
         }
-        FactoryCard(tone: vTone == .attention ? .attention : nil) {
-          FactoryStateChip(vText, tone: vTone)
-          QuoteBlock(text: answer.summary, source: "Run \(s.run) · commit \(s.commit)")
+        if let expectedChange, !review.isAbout(expectedChange) {
+          FactoryBanner(tone: .attention, title: "Review is of an earlier change", message: "The review read an earlier change, not the one in this request.")
+        }
+        let cardTone: FactoryTone? = vTone == .attention ? .attention : nil
+        FactoryCard(tone: cardTone) {
+          FactoryStateChip(vText, tone: vTone, showsIndicator: cardTone == nil)
+          QuoteBlock(text: answer.summary, source: "In its own words · commit \(s.commit)")
           ForEach(Array(answer.reasons.enumerated()), id: \.offset) { _, r in
-            VStack(alignment: .leading, spacing: FactorySpacing.xs) {
-              Text(verbatim: r.code).factoryFont(.codeSmall).foregroundStyle(theme.text(.attention))
-              Text(verbatim: r.text).factoryFont(.detail).foregroundStyle(theme.textStrong).fixedSize(horizontal: false, vertical: true)
-              if !r.paths.isEmpty { Text(verbatim: r.paths.joined(separator: ", ")).factoryFont(.codeSmall).foregroundStyle(theme.textSecondary) }
-            }
+            QuoteBlock(text: r.text, source: r.paths.isEmpty ? nil : "In \(r.paths.joined(separator: ", "))")
           }
           if !answer.lookedAt.isEmpty { FactoryKeyValueRow("Looked at", value: answer.lookedAt.joined(separator: "; ")) }
         }

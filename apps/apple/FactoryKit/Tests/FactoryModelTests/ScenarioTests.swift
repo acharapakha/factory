@@ -1,3 +1,5 @@
+// The made-up factory is in no release build.
+#if DEBUG
 import Foundation
 import Testing
 
@@ -124,6 +126,34 @@ func aRequestThatMovesOnCanNotBeDecided(_ scenario: Scenario, _ standing: Approv
   #expect(await until { beaten.standing == .closedElsewhere })
 }
 
+@MainActor @Test func anApprovalCanBeTakenBack() async throws {
+  let screen = try await opened(.everyday)
+  await screen.card.refresh()
+  #expect(!screen.canWithdraw)
+  await screen.prepare()
+  await screen.approve()
+  #expect(screen.standing == .decided && screen.canWithdraw)
+  await screen.withdraw()
+  if case .done(let last) = screen.command.state { #expect(last.action.kind == .withdraw) } else { Issue.record("Not done") }
+  #expect(!screen.canWithdraw)
+}
+
+/// Why: a ticket that is started twice would have two agents at work on it.
+@MainActor @Test func aTicketIsStartedOnce() async throws {
+  let source = StandInSource(.everyday, pace: quick)
+  func startable() async throws -> [TicketKey] {
+    let board = try await source.board()
+    return try await source.queue(.whenOld).answer?.tickets.filter(board.canStart).map(\.key) ?? []
+  }
+  #expect(try await startable() == ["LIB-51", "LIB-52", "LIB-44"])
+  // An item that is at work counts, also when the tracker doesn't know it yet.
+  let ticket = try #require(try await source.queue(.whenOld).answer?.tickets.first { $0.key == "LIB-51" })
+  let commands = CommandController(source, about: .ticket("LIB-51"))
+  await commands.send(.start("LIB-51"))
+  #expect(try await startable() == ["LIB-52", "LIB-44"])
+  #expect(try await !source.board().canStart(ticket))
+}
+
 /// Why: a decision needs the board, the card and the clock to agree. Each of them alone can be wrong or old.
 @MainActor @Test func aDecisionIsOfferedOnlyWhenAllAgree() async throws {
   let source = StandInSource(.everyday, pace: quick)
@@ -225,3 +255,4 @@ func aRequestThatMovesOnCanNotBeDecided(_ scenario: Scenario, _ standing: Approv
   #expect(took < .seconds(5))
   print("20,000 lines: \(took)")
 }
+#endif

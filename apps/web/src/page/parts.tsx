@@ -1,8 +1,8 @@
 // What the board and the page of an item both show.
 import { Button } from "@astryxdesign/core/Button";
-import { type ReactNode, useState, useSyncExternalStore } from "react";
+import { type ReactNode, useState } from "react";
 import type { Critical } from "../reads.ts";
-import type { Problem } from "./connection.ts";
+import type { Problem } from "./source.ts";
 import { age, type Card, clock, looks, type State } from "./view.ts";
 
 export const PROBLEMS: Readonly<Record<Problem, string>> = {
@@ -136,9 +136,6 @@ const itemLink = (itemId: string) => `${ITEM}${itemId}`;
 /** A place on the page of an item: an address of numbers only, whatever the files are called. */
 export const placeOn = (itemId: string, request: number, file?: number) =>
   `/items/${itemId}/${request}/${file ?? "decide"}`;
-/** The item that the page's address names. */
-const itemIn = (hash: string) =>
-  hash.startsWith(ITEM) ? hash.slice(ITEM.length).replace(/\/\d+\/(\d+|decide)$/, "") : undefined;
 /** Puts the focus on the link to an item, also when the part of the board that holds it is folded. */
 export function focusLinkTo(itemId: string) {
   const link = document.querySelector<HTMLElement>(`a[href="${itemLink(CSS.escape(itemId))}"]`);
@@ -146,9 +143,3 @@ export function focusLinkTo(itemId: string) {
   if (folded) folded.open = true;
   link?.focus();
 }
-
-const onHash = (changed: () => void) => {
-  addEventListener("hashchange", changed);
-  return () => removeEventListener("hashchange", changed);
-};
-export const useItemId = () => useSyncExternalStore(onHash, () => itemIn(location.hash));

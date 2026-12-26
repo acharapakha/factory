@@ -27,6 +27,13 @@ public struct Board: Hashable, Sendable {
   }
   public func item(_ id: ItemID?) -> WorkItem? { items.first { $0.id == id } }
 
+  /// Whether work on this ticket can begin: nothing holds it up, and no item that is shown is at work on it. An older
+  /// item can still be. The factory then says so and starts nothing.
+  public func canStart(_ ticket: TicketQueue.Ticket) -> Bool {
+    ticket.isReady && !ticket.isStarted && !ticket.dependsOn.contains(where: \.holdsUp)
+      && !items.contains { $0.ticket == ticket.key && !ended.contains($0) }
+  }
+
   /// `approvals` is nil when the inbox could not be read, and `knowsAllApprovals` false when only a part was.
   public init(
     project: String, asOf: Date, records: [ItemRecord], hasOlder: Bool, approvals: [ApprovalSummary]?,

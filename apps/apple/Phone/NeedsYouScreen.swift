@@ -42,7 +42,7 @@ struct NeedsYouScreen: View {
     }
     .refreshable { await board.refresh() }
     .navigationTitle("Needs you")
-    .toolbar { ToolbarItem(placement: .topBarTrailing) { ThemeToggleButton(appearance: appearance) } }
+    .toolbar { PhoneToolbarControls(appearance: appearance) }
   }
 
   @ViewBuilder

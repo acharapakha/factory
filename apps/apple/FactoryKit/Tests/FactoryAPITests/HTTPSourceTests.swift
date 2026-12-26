@@ -210,21 +210,22 @@ func oneRefusedLoginEndsTheWholeRead(_ part: String) async throws {
   #expect(said == .signedOut)
 }
 
-/// Why: a hundred marks that each take their time would hold up the board for many minutes.
+/// Why: a hundred marks that each take their time would hold up the board for many minutes. The time is long enough for a phone
+/// that has just started.
 @Test func theBoardHasOneDeadline() async throws {
   var world = try World()
   world.turn = { entry in (0..<20).map { again(entry, as: "appr-\($0)") } }
   let answers = try world.answers()
   let server = try await LocalServer { path in
-    if path.hasSuffix("/mark") { Thread.sleep(forTimeInterval: 0.2) }
+    if path.hasSuffix("/mark") { Thread.sleep(forTimeInterval: 0.5) }
     return answers[path].map { .init(body: $0) }
   }
   let source = try #require(
     HTTPSource(
-      address: server.address, project: "proj-1", logins: FixedLogin(server: server), answersWithin: .seconds(1)))
+      address: server.address, project: "proj-1", logins: FixedLogin(server: server), answersWithin: .seconds(3)))
   var board: Board?
   let took = try await ContinuousClock().measure { board = try await source.board() }
-  #expect(took < .seconds(2))
+  #expect(took < .seconds(7))
   #expect(board?.approvals.count == 20 && board?.approvals.last?.critical == .unknown)
 }
 

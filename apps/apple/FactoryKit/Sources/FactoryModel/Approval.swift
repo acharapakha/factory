@@ -83,6 +83,8 @@ public struct ApprovalCard: Identifiable, Hashable, Sendable {
   public let title: String
   public let isPending: Bool
   public let isDecidable: Bool
+  /// It is approved, and that can still be taken back.
+  public let isWithdrawable: Bool
   public let critical: Critical
   /// What the factory says of it and, last, a warning of this app when the number of files doesn't fit the change.
   public let lines: [Line]
@@ -97,13 +99,15 @@ public struct ApprovalCard: Identifiable, Hashable, Sendable {
   /// `would` is the factory's own text, one fact per line.
   public init(
     id: ApprovalID, digest: Digest, title: String, isPending: Bool, isDecidable: Bool, critical: Critical,
-    would: String, isUntrusted: Bool, steps: [Step], evidence: [Evidence], change: ChangeAnswer
+    would: String, isUntrusted: Bool, steps: [Step], evidence: [Evidence], change: ChangeAnswer,
+    isWithdrawable: Bool = false
   ) {
     self.id = id
     self.digest = digest
     self.title = title
     self.isPending = isPending
     self.isDecidable = isDecidable
+    self.isWithdrawable = isWithdrawable
     self.critical = critical
     let said = if case .critical = critical { true } else { false }
     let texts = would.split(separator: "\n", omittingEmptySubsequences: false).map { written(String($0)) }

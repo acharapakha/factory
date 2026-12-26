@@ -1,0 +1,112 @@
+import FactoryModel
+import Foundation
+
+/// The commands to one project whose end is not known, in a file for each. They survive the end of the app, but no
+/// sign-out. They can't be read while the device is locked, and no backup takes them along.
+struct SavedCommands: Sendable {
+  /// What has to be known to ask for a receipt and to say what it is about. No code, no reason.
+  private struct Note: Codable {
+    let id: UUID
+    let operation: String
+    let subject: String
+    let digest: String?
+    let login: String
+    let at: Date
+
+    init(_ command: FactoryCommand, login: String) {
+      (id, operation, at) = (command.id, command.action.kind.rawValue, .now)
+      self.login = login
+      switch command.action {
+      case .approve(let approval, let digest, _), .reject(let approval, let digest, _), .withdraw(let approval, let digest):
+        (subject, self.digest) = (approval.rawValue, digest.rawValue)
+      case .start(let ticket): (subject, digest) = (ticket.rawValue, nil)
+      case .resume(let item), .cancel(let item, _): (subject, digest) = (item.rawValue, nil)
+      }
+    }
+    var command: FactoryCommand? {
+      let action: FactoryCommand.Action
+      switch (FactoryCommand.Kind(rawValue: operation), digest.map { Digest($0) }) {
+      case (.approve, let digest?): action = .approve(ApprovalID(subject), digest: digest, code: nil)
+      case (.reject, let digest?): action = .reject(ApprovalID(subject), digest: digest, reason: "")
+      case (.withdraw, let digest?): action = .withdraw(ApprovalID(subject), digest: digest)
+      case (.start, nil): action = .start(TicketKey(subject))
+      case (.resume, nil): action = .resume(ItemID(subject))
+      case (.cancel, nil): action = .cancel(ItemID(subject), reason: nil)
+      default: return nil
+      }
+      return FactoryCommand(action, id: id)
+    }
+  }
+  /// The oldest first.
+  struct Found: Sendable {
+    /// Sent with the present login.
+    var own: [FactoryCommand] = []
+    /// Sent with another one, so perhaps by somebody else.
+    var others: [FactoryCommand] = []
+    /// Files that say nothing to this app. They stay, for each may stand for a command that was carried out.
+    var unreadable = 0
+  }
+  static let folder = URL.applicationSupportDirectory.appending(path: "Commands", directoryHint: .isDirectory)
+  private let root: URL
+  private let own: URL
+  private let login: String
+
+  /// A login is a long random text, so its digest tells nothing about it.
+  init(in root: URL, factory: URL, project: String, login: String) {
+    self.root = root
+    own = root.appending(
+      path: Self.mark("\(factory.absoluteString) \(project)"), directoryHint: .isDirectory)
+    self.login = Self.mark("\(factory.absoluteString) \(login)")
+  }
+  private static func mark(_ text: String) -> String { String(HTTPSource.digest(Data(text.utf8)).dropFirst(7)) }
+
+  /// It throws when the files can't be read now, because then a command may wait unseen.
+  func all() throws -> Found {
+    guard try root.exists(), try own.exists() else { return Found() }
+    var found = Found()
+    let files = try FileManager.default.contentsOfDirectory(at: own, includingPropertiesForKeys: nil)
+    var notes: [Note] = []
+    for file in files where file.pathExtension == "json" {
+      let data = try Data(contentsOf: file)
+      if let note = try? JSONDecoder().decode(Note.self, from: data), note.command != nil, self.file(note.id) == file.lastPathComponent {
+        notes.append(note)
+      } else {
+        found.unreadable += 1
+      }
+    }
+    for note in notes.sorted(by: { $0.at < $1.at }) {
+      guard let command = note.command else { continue }
+      if note.login == login { found.own.append(command) } else { found.others.append(command) }
+    }
+    return found
+  }
+
+  func keep(_ command: FactoryCommand) throws {
+    let attributes: [FileAttributeKey: Any] = [.posixPermissions: 0o700, .protectionKey: FileProtectionType.complete]
+    try FileManager.default.createDirectory(at: own, withIntermediateDirectories: true, attributes: attributes)
+    var (values, root) = (URLResourceValues(), root)
+    values.isExcludedFromBackup = true
+    try root.setResourceValues(values)
+    let file = own.appending(path: file(command.id))
+    try JSONEncoder().encode(Note(command, login: login)).write(to: file, options: [.atomic, .completeFileProtection])
+    // The command leaves only when its note would survive a power cut.
+    let handle = try FileHandle(forUpdating: file)
+    defer { try? handle.close() }
+    try handle.synchronize()
+  }
+  func remove(_ command: FactoryCommand) throws { try Self.remove(own.appending(path: file(command.id))) }
+  /// Everything of every factory, project and login.
+  static func removeAll(in root: URL) throws { try remove(root) }
+
+  private static func remove(_ url: URL) throws {
+    do { try FileManager.default.removeItem(at: url) } catch CocoaError.fileNoSuchFile {}
+  }
+  private func file(_ id: UUID) -> String { "\(id.wire).json" }
+}
+
+extension URL {
+  /// Unlike `fileExists`, it doesn't take a folder that can't be looked at for one that isn't there.
+  fileprivate func exists() throws -> Bool {
+    do { return try checkResourceIsReachable() } catch CocoaError.fileReadNoSuchFile { return false }
+  }
+}

@@ -1,3 +1,4 @@
+import FactoryEntry
 import FactoryModel
 import FactoryTheme
 import SwiftUI
@@ -25,35 +26,26 @@ extension Critical {
   }
 }
 
-extension FactoryCommand.Action {
-  var noun: String {
-    switch self { case .approve: "approval"; case .reject: "rejection"; case .resume: "resume"; case .cancel: "cancellation" }
-  }
-}
-
 struct StaleNotice: Equatable {
-  let title, message: String
+  let message: String
   let tone: FactoryTone
-  static func forState<Value>(_ state: ScreenState<Value>, now: Date = Date()) -> StaleNotice? {
-    guard let note = state.staleNote, case .stale(_, let readAt, let problem) = state else { return nil }
-    let age = Clock.age(of: readAt, at: now)
-    return StaleNotice(
-      title: "Data is \(age)",
-      message: "\(note) Decisions are locked until fresh.",
-      tone: problem == nil ? .attention : .danger
-    )
+  static func forState<Value>(_ state: ScreenState<Value>) -> StaleNotice? {
+    guard let note = state.staleNote, case .stale(_, _, let problem) = state else { return nil }
+    return StaleNotice(message: note, tone: problem == nil ? .attention : .danger)
   }
 }
 
+/// Full-width stale notice using the core's `staleNote`, with the refresh button standing below the text.
 struct StaleBanner<Value: Sendable>: View {
   let state: ScreenState<Value>
   let isAsking: Bool
   let onRefresh: () async -> Void
   var body: some View {
     if let notice = StaleNotice.forState(state) {
-      FactoryBanner(tone: notice.tone, title: notice.title, message: notice.message) {
+      VStack(alignment: .leading, spacing: FactorySpacing.sm) {
+        FactoryBanner(tone: notice.tone, title: "Old answer", message: notice.message)
         Button(isAsking ? "Checking…" : "Check now") { Task { await onRefresh() } }
-          .buttonStyle(PhoneButtonStyle(.secondary, fullWidth: false)).disabled(isAsking)
+          .buttonStyle(PhoneButtonStyle(.secondary)).disabled(isAsking)
       }
     }
   }
@@ -62,42 +54,84 @@ struct StaleBanner<Value: Sendable>: View {
 struct CommandBannerModel: Equatable {
   let tone: FactoryTone
   let title, message: String
-  let isBusy, canAsk, canGiveUp, canDismiss: Bool
-  static func from(_ state: CommandState) -> CommandBannerModel? {
+  let isBusy, canAsk, canStopAsking, canAcknowledge: Bool
+
+  static func from(_ state: CommandState, problem: SourceProblem? = nil) -> CommandBannerModel? {
+    if state == .ready, let problem {
+      return .init(
+        tone: .attention, title: "Saved requests could not be read",
+        message: "\(problem.text) Nothing can be sent until this is read.",
+        isBusy: false, canAsk: true, canStopAsking: false, canAcknowledge: false)
+    }
     switch state {
-    case .ready: nil
+    case .ready:
+      return nil
     case .sending(let c):
-      .init(tone: .info, title: "Sending \(c.action.noun)…", message: "Waiting for the factory.", isBusy: true, canAsk: false, canGiveUp: false, canDismiss: false)
+      return .init(
+        tone: .info, title: "Sending…", message: "\(c.action.text). Waiting for the factory.",
+        isBusy: true, canAsk: false, canStopAsking: false, canAcknowledge: false)
     case .accepted(let c):
-      .init(tone: .active, title: "\(c.action.noun.capitalized) accepted", message: "The factory has it and is applying it. Checking for confirmation.", isBusy: true, canAsk: true, canGiveUp: true, canDismiss: false)
+      return .init(
+        tone: .active, title: "Accepted by the factory",
+        message: "\(c.action.text). \(CommandAnswer.accepted.text)",
+        isBusy: true, canAsk: false, canStopAsking: state.canGiveUp, canAcknowledge: false)
     case .answerUnknown(let c):
-      .init(tone: .attention, title: "Outcome unknown", message: "Your \(c.action.noun) was sent and the answer was lost. Asking the factory what became of it. ID: \(c.id.uuidString.prefix(8)).", isBusy: true, canAsk: true, canGiveUp: false, canDismiss: false)
+      return .init(
+        tone: .attention, title: "No answer yet",
+        message: "\(c.action.text). The connection dropped before an answer came. Asking what became of it.",
+        isBusy: true, canAsk: false, canStopAsking: state.canGiveUp, canAcknowledge: false)
     case .unresolved(let c, let why):
-      .init(tone: .attention, title: "Outcome unknown", message: "\(why.text) ID: \(c.id.uuidString.prefix(8)).", isBusy: false, canAsk: true, canGiveUp: true, canDismiss: false)
+      return .init(
+        tone: .attention, title: "Outcome unknown",
+        message: "\(c.action.text). \(why.text)",
+        isBusy: false, canAsk: true, canStopAsking: state.canGiveUp, canAcknowledge: false)
     case .done(let c):
-      .init(tone: .success, title: "\(c.action.noun.capitalized) recorded", message: "The factory confirmed your \(c.action.noun).", isBusy: false, canAsk: false, canGiveUp: false, canDismiss: true)
-    case .refused(_, let r):
-      .init(tone: .danger, title: "Not done", message: r.text, isBusy: false, canAsk: false, canGiveUp: false, canDismiss: true)
+      return .init(
+        tone: .success, title: "Done",
+        message: "\(c.action.text). \(CommandAnswer.done.text)",
+        isBusy: false, canAsk: false, canStopAsking: false, canAcknowledge: true)
+    case .refused(let c, let r):
+      return .init(
+        tone: .danger, title: "Not done",
+        message: "\(c.action.text). \(r.text)",
+        isBusy: false, canAsk: false, canStopAsking: false, canAcknowledge: true)
     }
   }
 }
 
+/// Full-width command notice with action buttons standing below it. Ended commands stay until OK.
 struct CommandStatusBanner: View {
-  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
   let controller: CommandController
+  @State private var forgetFailed = false
+
   var body: some View {
-    if let m = CommandBannerModel.from(controller.state) {
-      FactoryBanner(tone: m.tone, title: m.title, message: m.message) {
+    if let m = CommandBannerModel.from(controller.state, problem: controller.problem) {
+      VStack(alignment: .leading, spacing: FactorySpacing.sm) {
+        FactoryBanner(tone: m.tone, title: m.title, message: m.message)
         if m.isBusy {
-          ProgressView().accessibilityLabel(m.title)
-        } else if m.canAsk || m.canGiveUp {
-          VStack(alignment: dynamicTypeSize.isAccessibilitySize ? .leading : .trailing, spacing: FactorySpacing.sm) {
-            if m.canAsk { Button("Ask again") { Task { await controller.ask() } }.buttonStyle(PhoneButtonStyle(.secondary, fullWidth: dynamicTypeSize.isAccessibilitySize)) }
-            if m.canGiveUp { Button("Give up") { Task { await controller.giveUp() } }.buttonStyle(PhoneButtonStyle(.secondary, fullWidth: dynamicTypeSize.isAccessibilitySize)) }
+          HStack(spacing: FactorySpacing.sm) {
+            ProgressView()
+            Text("Checking with the factory…").factoryFont(.detail)
           }
-        } else if m.canDismiss {
-          Button("Dismiss") { controller.dismiss() }.buttonStyle(PhoneButtonStyle(.secondary, fullWidth: false))
         }
+        if m.canAsk {
+          Button("Ask again") { Task { await controller.ask() } }
+            .buttonStyle(PhoneButtonStyle(.secondary))
+        }
+        if m.canStopAsking {
+          Button("Stop asking") {
+            Task { forgetFailed = await !controller.giveUp() }
+          }
+          .buttonStyle(PhoneButtonStyle(.secondary))
+        }
+        if m.canAcknowledge {
+          Button("OK") { controller.dismiss() }
+            .buttonStyle(PhoneButtonStyle(.secondary))
+        }
+      }
+      .alert("Not everything could be removed", isPresented: $forgetFailed) {
+      } message: {
+        Text("Unlock the device and try again.")
       }
     }
   }
@@ -135,11 +169,16 @@ struct PhoneScroll<Content: View>: View {
 }
 
 struct PhoneSheet<Content: View>: View {
+  let title: String
   let onClose: () -> Void
   @ViewBuilder let content: Content
   var body: some View {
-    NavigationStack { PhoneScroll { content }.toolbar { ToolbarItem(placement: .cancellationAction) { Button("Go back", action: onClose) } } }
-      .presentationDetents([.large])
+    NavigationStack {
+      PhoneScroll { content }
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Go back", action: onClose) } }
+    }.presentationDetents([.large])
   }
 }
 
@@ -219,8 +258,7 @@ struct PhoneButtonStyle: ButtonStyle {
   @Environment(\.factoryTheme) private var theme
   @Environment(\.isEnabled) private var isEnabled
   let kind: Kind
-  let fullWidth: Bool
-  init(_ kind: Kind, fullWidth: Bool = true) { self.kind = kind; self.fullWidth = fullWidth }
+  init(_ kind: Kind) { self.kind = kind }
   func makeBody(configuration: Configuration) -> some View {
     let shape = RoundedRectangle(cornerRadius: FactoryRadius.container, style: .continuous)
     let fg = !isEnabled ? theme.textMuted : kind == .primary ? theme.onAccent : kind == .danger ? theme.text(.danger) : theme.textStrong
@@ -228,15 +266,18 @@ struct PhoneButtonStyle: ButtonStyle {
     let border = !isEnabled ? theme.border : kind == .primary ? .clear : kind == .danger ? theme.mark(.danger) : theme.borderControl
     configuration.label.factoryFont(.bodyStrong).multilineTextAlignment(.center).foregroundStyle(fg)
       .padding(.horizontal, FactorySpacing.lg).padding(.vertical, FactorySpacing.md)
-      .frame(maxWidth: fullWidth ? .infinity : nil, minHeight: fullWidth ? FactoryMetrics.controlLg : FactoryMetrics.controlMin)
+      .frame(maxWidth: .infinity, minHeight: FactoryMetrics.controlLg)
       .background(shape.fill(bg)).overlay(shape.strokeBorder(border, lineWidth: FactoryMetrics.borderWidth)).contentShape(Rectangle())
   }
 }
 
-struct ThemeToggleButton: View {
+struct PhoneToolbarControls: ToolbarContent {
   let appearance: FactoryAppearance
-  var body: some View {
-    Button { appearance.toggleTheme() } label: { Image(systemName: appearance.themeID == .solarizedDark ? "sun.max" : "moon") }
-      .accessibilityLabel(appearance.themeID == .solarizedDark ? "Switch to Paper light theme" : "Switch to Solarized Dark theme")
+  var body: some ToolbarContent {
+    ToolbarItemGroup(placement: .topBarTrailing) {
+      Button { appearance.toggleTheme() } label: { Image(systemName: appearance.themeID == .solarizedDark ? "sun.max" : "moon") }
+        .accessibilityLabel(appearance.themeID == .solarizedDark ? "Switch to Paper light theme" : "Switch to Solarized Dark theme")
+      SignOutButton()
+    }
   }
 }

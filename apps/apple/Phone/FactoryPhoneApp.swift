@@ -1,17 +1,27 @@
+import FactoryAPI
+import FactoryEntry
 import FactoryModel
-import FactoryStandIn
 import FactoryTheme
 import SwiftUI
 
+#if DEBUG
+  import FactoryStandIn
+#endif
+
 @main
 struct FactoryPhoneApp: App {
-  private let source: any FactorySource = StandInSource(.fromLaunch)
+  /// One for the whole app: windows with sessions of their own could send the same thing twice.
+  @State private var session = FactorySession(service: "com.example.factory.phone")
   @State private var appearance = PhoneLaunchOptions.initialAppearance()
+  #if DEBUG
+    /// The made-up factory, only in debug builds when started with `-scenario <name>`.
+    private let standIn = Scenario.fromLaunch.map { StandInSource($0) }
+  #endif
 
   var body: some Scene {
     WindowGroup {
       FactoryThemeRoot(appearance: appearance) {
-        PhoneRootView(source: source, appearance: appearance)
+        screens
       }
       #if DEBUG
         .task {
@@ -20,6 +30,21 @@ struct FactoryPhoneApp: App {
           }
         }
       #endif
+    }
+  }
+
+  @ViewBuilder private var screens: some View {
+    #if DEBUG
+      if let standIn { PhoneRootView(source: standIn, appearance: appearance) }
+      else { real }
+    #else
+      real
+    #endif
+  }
+
+  private var real: some View {
+    FactoryGate(session) { source in
+      PhoneRootView(source: source, appearance: appearance)
     }
   }
 }
@@ -38,7 +63,8 @@ enum PhoneLaunchOptions {
 
   #if DEBUG
     static var initialOpen: String? { UserDefaults.standard.string(forKey: "open") }
-    static var autoRejectReason: String? { UserDefaults.standard.string(forKey: "autoReject") }
+    static var autoAction: String? { UserDefaults.standard.string(forKey: "autoAction") }
+    static var scrollTarget: String? { UserDefaults.standard.string(forKey: "scroll") }
     private static func parseDynamicType(_ raw: String) -> DynamicTypeSize? {
       switch raw.lowercased() {
       case "accessibility5", "ax5": .accessibility5
@@ -92,6 +118,7 @@ struct PhoneRootView: View {
     }
     #if DEBUG
       .onChange(of: board.state.value) { applyLaunchRouteIfNeeded() }
+      .onChange(of: queue.state.value) { applyLaunchRouteIfNeeded() }
       .onAppear { if PhoneLaunchOptions.initialOpen == "board" { selectedTab = .board; didOpenLaunchRoute = true } }
     #endif
   }
@@ -99,21 +126,33 @@ struct PhoneRootView: View {
   @ViewBuilder
   private func destination(_ route: PhoneRoute) -> some View {
     switch route {
-    case .item(let id): ItemDetailScreen(itemID: id, board: board, source: source, appearance: appearance)
-    case .approval(let summary): ApprovalScreen(summary: summary, board: board, source: source, appearance: appearance)
-    case .ticket(let ticket): TicketDetailView(ticket: ticket)
+    case .item(let id):
+      ItemDetailScreen(itemID: id, board: board, source: source, appearance: appearance)
+    case .approval(let summary):
+      ApprovalScreen(summary: summary, board: board, source: source, appearance: appearance)
+    case .ticket(let ticket):
+      TicketDetailView(ticket: ticket, board: board, queue: queue, source: source, appearance: appearance)
     }
   }
 
   #if DEBUG
     private func applyLaunchRouteIfNeeded() {
-      guard !didOpenLaunchRoute, let open = PhoneLaunchOptions.initialOpen, let shown = board.state.value else { return }
-      if open == "board" { selectedTab = .board; didOpenLaunchRoute = true }
-      else if open.hasPrefix("item:") { needsYouPath = [.item(ItemID(String(open.dropFirst(5))))]; didOpenLaunchRoute = true }
-      else if open.hasPrefix("approval:") {
-        let id = ApprovalID(String(open.dropFirst(9)))
-        if let summary = shown.approvals.first(where: { $0.id == id }) {
-          needsYouPath = [.approval(summary)]; didOpenLaunchRoute = true
+      guard !didOpenLaunchRoute, let open = PhoneLaunchOptions.initialOpen else { return }
+      if open == "board" {
+        selectedTab = .board; didOpenLaunchRoute = true
+      } else if open.hasPrefix("ticket:"), let tickets = queue.state.value?.answer?.tickets {
+        let key = TicketKey(String(open.dropFirst(7)))
+        if let ticket = tickets.first(where: { $0.key == key }) {
+          selectedTab = .board; boardPath = [.ticket(ticket)]; didOpenLaunchRoute = true
+        }
+      } else if let shown = board.state.value {
+        if open.hasPrefix("item:") {
+          needsYouPath = [.item(ItemID(String(open.dropFirst(5))))]; didOpenLaunchRoute = true
+        } else if open.hasPrefix("approval:") {
+          let id = ApprovalID(String(open.dropFirst(9)))
+          if let summary = shown.approvals.first(where: { $0.id == id }) {
+            needsYouPath = [.approval(summary)]; didOpenLaunchRoute = true
+          }
         }
       }
     }

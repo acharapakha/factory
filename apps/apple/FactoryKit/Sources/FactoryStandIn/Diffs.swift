@@ -1,3 +1,5 @@
+// No release has a made-up factory in it.
+#if DEBUG
 import struct CryptoKit.SHA256
 import FactoryModel
 import Foundation
@@ -108,3 +110,4 @@ enum Diffs {
     return Data(text.utf8)
   }()
 }
+#endif

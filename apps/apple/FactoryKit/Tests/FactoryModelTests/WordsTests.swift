@@ -132,6 +132,12 @@ private struct Cases: Decodable {
   #expect(warnings("Files changed: 1", twice + "diff --git a/m b/m\n") == 1)
 }
 
+@Test func aStepIsSaidInWordsAndAnUnknownOneAsItIs() {
+  #expect(ApprovalCard.Step.words("merge") == "merging the pull request")
+  #expect(ApprovalCard.Step.words("ci_green") == "all required checks have passed")
+  #expect(ApprovalCard.Step.words("something_new") == "something_new")
+}
+
 @Test func whatAnItemWantsOfTheOwner() {
   func attention(_ facts: ItemFacts, open: Int? = 0) -> Attention {
     ItemStatus(facts, openApprovals: open, at: Cases.all.now).attention
