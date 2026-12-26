@@ -5,6 +5,7 @@ import { itemOf } from "./view.ts";
 export {
   type Blocker,
   evaluateQueue,
+  FAILURES,
   failureText,
   isAnswerOld,
   type QueueCard,

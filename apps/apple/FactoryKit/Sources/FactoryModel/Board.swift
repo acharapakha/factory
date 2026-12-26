@@ -27,6 +27,26 @@ public struct Board: Hashable, Sendable {
   }
   public func item(_ id: ItemID?) -> WorkItem? { items.first { $0.id == id } }
 
+  /// The items after whose end the factory lets another ticket start. It has at most one of a project open at a time.
+  public var openWork: [WorkItem] {
+    items.filter { item in
+      switch item.record.facts.state {
+      case .known(.closed), .known(.failed), .known(.cancelled): false
+      default: true
+      }
+    }
+  }
+  /// Why work on this ticket can't begin, or nil. It takes both answers as they are: whether a start is offered now is
+  /// what `CommandController.startHold` says.
+  public func hold(on ticket: TicketQueue.Ticket) -> StartHold? {
+    let before = ticket.dependsOn.filter(\.holdsUp).map(\.key)
+    let open = openWork
+    if ticket.isStarted { return .started }
+    if !ticket.isReady || !before.isEmpty { return .waitsFor(before) }
+    return open.isEmpty ? nil : .openWork(open)
+  }
+  public func canStart(_ ticket: TicketQueue.Ticket) -> Bool { hold(on: ticket) == nil }
+
   /// `approvals` is nil when the inbox could not be read, and `knowsAllApprovals` false when only a part was.
   public init(
     project: String, asOf: Date, records: [ItemRecord], hasOlder: Bool, approvals: [ApprovalSummary]?,
@@ -69,6 +89,31 @@ public struct Board: Hashable, Sendable {
   private static func isMoreUrgent(_ a: ApprovalSummary, _ b: ApprovalSummary) -> Bool {
     let (harmlessA, harmlessB) = (a.critical == .notCritical, b.critical == .notCritical)
     return harmlessA == harmlessB ? a.askedAt < b.askedAt : harmlessB
+  }
+}
+
+/// Why the start of a ticket is not offered.
+public enum StartHold: Hashable, Sendable {
+  /// The board or the queue is not read yet, or is old.
+  case notCurrent
+  /// The tracker gave no answer at the last question, or its last answer is old.
+  case trackerSilent(TicketQueue.Failure?)
+  /// The newest answer doesn't hold the ticket.
+  case notListed
+  case started
+  /// Empty when the tracker doesn't name what the ticket waits for.
+  case waitsFor([TicketKey])
+  case openWork([WorkItem])
+
+  static func now(
+    _ key: TicketKey, _ board: ScreenState<Board>, _ queue: ScreenState<TicketQueue>, at now: Date
+  ) -> StartHold? {
+    guard board.isFresh(at: now), queue.isFresh(at: now), let board = board.value, let queue = queue.value else {
+      return .notCurrent
+    }
+    guard queue.failure == nil, let answer = queue.answer, now.timeIntervalSince(answer.at) <= TicketQueue.freshFor
+    else { return .trackerSilent(queue.failure) }
+    return answer.tickets.first { $0.key == key }.map(board.hold) ?? .notListed
   }
 }
 

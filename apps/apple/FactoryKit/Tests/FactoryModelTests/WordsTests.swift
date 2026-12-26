@@ -123,13 +123,45 @@ private struct Cases: Decodable {
   let twice = "diff --git a/l b/l\ndeleted file mode 120000\ndiff --git a/l b/l\nnew file mode 100644\n"
   func warnings(_ would: String, _ change: String) -> Int {
     ApprovalCard(
-      id: "a", digest: "d", title: "", isPending: true, isDecidable: true, critical: .notCritical, would: would,
+      id: "a", digest: "d", title: "", end: nil, isDecidable: true, critical: .notCritical, would: would,
       isUntrusted: false, steps: [], evidence: [],
       change: .shown(Change(commit: "c", digest: "d", bytes: Data(change.utf8)))
     ).warnings.count
   }
   #expect(warnings("Files changed: 1", twice) == 0)
   #expect(warnings("Files changed: 1", twice + "diff --git a/m b/m\n") == 1)
+}
+
+/// Why: the factory answers the same for a command that never came and for one that it may not show.
+@Test func aMissingReceiptPromisesNothing() {
+  #expect(CommandState.Unresolved.notKnown.text.contains("Nobody knows whether it was done"))
+  #expect(CommandState.Unresolved.notAsked(.offline).text.contains("Nobody knows yet whether it was done"))
+}
+
+@Test func aStepIsSaidInWordsAndAnUnknownOneAsItIs() {
+  #expect(ApprovalCard.Step.words("merge") == "merging the pull request")
+  #expect(ApprovalCard.Step.words("ci_green") == "all required checks have passed")
+  #expect(ApprovalCard.Step.words("something_new") == "something_new")
+}
+
+/// Why: the owner would wait for something that nobody does.
+@Test func onlyWhatIsTriedAgainSaysSo() {
+  for problem in [SourceProblem.offline, .noAnswer] {
+    #expect(problem.text.contains("keeps trying"))
+    #expect(!problem.textOnce.isEmpty && !problem.textOnce.contains("keeps trying"))
+    #expect(!Refusal.notSent(problem).text.contains("keeps trying"))
+  }
+}
+
+/// Why: a bare code tells the owner nothing.
+@Test func aReasonIsAlwaysASentence() {
+  let known = Refusal.other(code: "open_item").text
+  #expect(known.contains("Another ticket of this project is still at work"))
+  #expect(!Refusal.other(code: "no_stopped_run").text.contains("_"))
+  #expect(TicketQueue.Failure(at: .now, reason: "rate_limited").text.contains("limit"))
+  for text in [reasonText("new_code"), TicketQueue.Failure(at: .now, reason: "new_code").text] {
+    #expect(text.hasPrefix("The reason given is not one that this app knows"))
+  }
 }
 
 @Test func whatAnItemWantsOfTheOwner() {

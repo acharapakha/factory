@@ -98,7 +98,7 @@ jobs:
           job live-path 'apps/(ap[^p]|a[^p]|[^a])|deploy/local/|images/|packages/|scripts/(factory-up|first-ticket|runner-session)'
           # What the apps take from the TypeScript code is held up to date by a test in the lint job.
           # The fixtures are those that the Swift tests read. scripts/apple-generate.test.ts holds the two together.
-          job apple 'apps/apple/|packages/contracts/(published/http|fixtures/valid/(human-desk/(ApprovalMark|ApprovalView|DeskBody|DeskEvidence|DeskPage)|intake/TicketQueue|usage/SpendRollup|work/(WorkList|WorkReview)))/' '\.github/workflows/ci\.yml$'
+          job apple 'apps/apple/|packages/contracts/(published/http|fixtures/valid/(commands/CommandReceipt|human-desk/(ApprovalMark|ApprovalView|DeskBody|DeskEvidence|DeskPage)|intake/TicketQueue|usage/SpendRollup|work/(WorkList|WorkReview|WorkStatus)))/' '\.github/workflows/ci\.yml$'
 
   audit:
     runs-on: ubuntu-latest
@@ -311,6 +311,8 @@ jobs:
           persist-credentials: false
       - run: xcodebuild -version
       - run: swift test --package-path FactoryKit
+      # A release has no made-up factory. Its code and the tests have to build without it.
+      - run: swift build --package-path FactoryKit -c release --build-tests -Xswiftc -enable-testing
       - run: swift test -c release --package-path FactoryKit --filter stress500Tickets1500DependenciesMeetsBudget
       - run: xcodebuild build -quiet -project Factory.xcodeproj -scheme FactoryMac -destination platform=macOS
       # Builds the app for iPhone and runs the same tests there.

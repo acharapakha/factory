@@ -1,3 +1,5 @@
+// No release has a made-up factory in it.
+#if DEBUG
 import FactoryModel
 import Foundation
 
@@ -116,16 +118,17 @@ struct Fixtures {
       rule: "sign_in", reason: "It changes how somebody signs in.", subjects: ["src/account/second-factor.ts"],
       subjectCount: 1)
     return ApprovalCard(
-      id: id, digest: Self.digest(id, revision: revision), title: title, isPending: true, isDecidable: true,
+      id: id, digest: Self.digest(id, revision: revision), title: title, end: nil, isDecidable: true,
       critical: isCritical ? .critical([hit]) : .notCritical, would: would.joined(separator: "\n"), isUntrusted: true,
       steps: [
-        .init(id: "push", action: "git.push", target: "git work/\(number)", revision: nil, commit: commit, conditions: []),
+        .init(id: "push", action: ApprovalCard.Step.words("git_push"), target: "git work/\(number)",
+          revision: nil, commit: commit, conditions: []),
         .init(
-          id: "open", action: "pull_request.open", target: "code host example/library-map", revision: nil,
+          id: "open", action: ApprovalCard.Step.words("open_pr"), target: "code host example/library-map", revision: nil,
           commit: commit, conditions: []),
         .init(
-          id: "merge", action: "pull_request.merge", target: "code host example/library-map", revision: "main",
-          commit: commit, conditions: ["checks_green"]),
+          id: "merge", action: ApprovalCard.Step.words("merge"), target: "code host example/library-map", revision: "main",
+          commit: commit, conditions: [ApprovalCard.Step.words("ci_green")]),
       ],
       evidence: [
         .init(name: "diff: change", digest: digest),
@@ -238,3 +241,4 @@ struct Fixtures {
       canRefreshFrom: nil)
   }
 }
+#endif

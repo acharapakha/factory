@@ -200,6 +200,15 @@ enum Words {
     ("plan_rejected_", "The plan for the work was not usable."),
     ("route_to_", "The plan leads to something that is not supported yet."),
   ]
+  static let trackerFailures: [String: String] = [
+    "timeout": "It took too long.",
+    "unavailable": "It could not be reached.",
+    "rate_limited": "The limit of the plan or of the tracker is reached for now.",
+    "unauthenticated": "The login to it no longer works. Sign in to it again.",
+    "forbidden": "The login may not read these tickets.",
+    "malformed_payload": "Its answer contradicted itself or had an unknown form, so nothing of it was used.",
+    "unsupported": "The factory can't list the tickets of this tracker.",
+  ]
   static let attention: [String: (word: String, mark: String)] = [
     "stuck": (word: "Stuck", mark: "\u{25b2}"),
     "needs_you": (word: "Needs you", mark: "\u{25c6}"),

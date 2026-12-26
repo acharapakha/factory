@@ -152,7 +152,7 @@ export function evaluateQueue(
   return queueOf(queue.answer.list, queue.source, current);
 }
 
-const REASONS: Readonly<Record<string, string>> = {
+export const FAILURES: Readonly<Record<string, string>> = {
   timeout: "It took too long.",
   unavailable: "It could not be reached.",
   rate_limited: "The limit of the plan or of the tracker is reached for now.",
@@ -161,4 +161,4 @@ const REASONS: Readonly<Record<string, string>> = {
   malformed_payload: "Its answer contradicted itself or had an unknown form, so nothing of it was used.",
   unsupported: "The factory can't list the tickets of this tracker.",
 };
-export const failureText = (reason: string) => REASONS[reason] ?? `Reason: ${reason}.`;
+export const failureText = (reason: string) => FAILURES[reason] ?? `Reason: ${reason}.`;

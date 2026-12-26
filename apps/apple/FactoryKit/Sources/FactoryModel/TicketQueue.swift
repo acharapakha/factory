@@ -68,6 +68,10 @@ public struct TicketQueue: Hashable, Sendable {
       self.reason = reason
     }
   }
+  /// The factory asks the tracker anew after ten minutes. An answer that is clearly older is of no use for a start. The
+  /// board has the same limit.
+  static var freshFor: TimeInterval { 12 * 60 }
+
   /// Which tracker the project uses, or nil when it has none that the factory can read.
   public let source: String?
   /// Nil when the tracker never answered.

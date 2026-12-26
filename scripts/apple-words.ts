@@ -5,6 +5,7 @@ import { FAMILIES, REASONS, reasonText } from "../apps/cli/src/reason-text.ts";
 import { workText } from "../apps/cli/src/status-text.ts";
 import { span } from "../apps/cli/src/usage-text.ts";
 import { CRITICAL, FILES, fileCountPoint, HARMLESS, warningsIn } from "../apps/web/src/page/card-lines.ts";
+import { FAILURES } from "../apps/web/src/page/queue-view.ts";
 import { looks } from "../apps/web/src/page/view.ts";
 
 type Facts = Parameters<typeof workText>[0];
@@ -180,6 +181,8 @@ function statusCases(): readonly Case[] {
         JSON.stringify(known)
           .replaceAll("{names}", "unit:linux")
           .replaceAll("{stage}", "measure")
+          // Swift has a sentence of its own for a reason without words.
+          .replaceAll('"endReason":"{reason}"', '"endReason":"no_route"')
           .replaceAll(/\{(value|reason)\}/g, "something_new"),
       ),
   );
@@ -244,7 +247,7 @@ export function wordCases(): string {
   const cases = {
     now: new Date(NOW).toISOString(),
     status: statusCases().map((known) => ({ facts: known, ...said(known) })),
-    reasons: [...REASONS.keys(), "plan_rejected_x", "not_known", "ci_failed:unit"].map((code) => ({
+    reasons: [...REASONS.keys(), "plan_rejected_x", "ci_failed:unit"].map((code) => ({
       code,
       text: reasonText(code),
     })),
@@ -283,6 +286,7 @@ export function wordsSwift(): string {
   });
   const reasons = [...REASONS].map(([code, text]) => `    ${literal(code)}: ${literal(text)},`);
   const families = FAMILIES.map(([start, text]) => `    (${literal(start)}, ${literal(text)}),`);
+  const failures = Object.entries(FAILURES).map(([code, text]) => `    ${literal(code)}: ${literal(text)},`);
   const attention = Object.entries(looks).map(
     ([state, { word, mark }]) => `    ${literal(state)}: (word: ${literal(word)}, mark: ${literal(mark)}),`,
   );
@@ -305,6 +309,9 @@ ${reasons.join("\n")}
   ]
   static let reasonFamilies: [(start: String, text: String)] = [
 ${families.join("\n")}
+  ]
+  static let trackerFailures: [String: String] = [
+${failures.join("\n")}
   ]
   static let attention: [String: (word: String, mark: String)] = [
 ${attention.join("\n")}

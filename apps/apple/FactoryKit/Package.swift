@@ -8,13 +8,14 @@ let package = Package(
     // Both apps link this one product. A new target is added to this list, and no Xcode project changes.
     .library(
       name: "FactoryKit",
-      targets: ["FactoryModel", "FactoryStandIn", "FactoryAPI", "FactoryTheme", "FactoryBoard"]
+      targets: ["FactoryModel", "FactoryStandIn", "FactoryAPI", "FactoryEntry", "FactoryTheme", "FactoryBoard"]
     )
   ],
   targets: [
     .target(name: "FactoryModel"),
     .target(name: "FactoryStandIn", dependencies: ["FactoryModel"]),
     .target(name: "FactoryAPI", dependencies: ["FactoryModel"]),
+    .target(name: "FactoryEntry", dependencies: ["FactoryAPI", "FactoryModel", "FactoryTheme"]),
     .target(name: "FactoryTheme", swiftSettings: [.treatAllWarnings(as: .error)]),
     .target(
       name: "FactoryBoard",
