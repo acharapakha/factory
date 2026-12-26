@@ -628,7 +628,13 @@ test("the project file says whether programs may approve, for the API and the wo
   ] as const) {
     const project = read(false, line);
     assert.ok(!Array.isArray(project), line);
-    const programs = plan(places(user), readStack(config), { ...machine, project }, {}, { stackRuns: true, token: "" });
+    const programs = plan(
+      places(user),
+      readStack(config),
+      { ...machine, project },
+      {},
+      { stackRuns: true, token: "", boardToken: "" },
+    );
     const told = programs.flatMap(({ name, env }) =>
       env.FACTORY_PASSTHROUGH === undefined ? [] : [[name, env.FACTORY_PASSTHROUGH]],
     );
