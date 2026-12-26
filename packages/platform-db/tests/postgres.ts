@@ -17,6 +17,7 @@ import {
   type ActorRef,
   type Citation,
   type ItemLink,
+  OWNER_CHANNELS,
   type SettingsSnapshotResult,
   type TransitionRecordRequest,
   validateItemId,
@@ -244,6 +245,18 @@ async function login(user: string) {
   await client.connect();
   return client;
 }
+
+// A new owner channel needs a database change before its commands can be recorded.
+test("command channels admit exactly the verified owner channels", async (t) => {
+  const owner = await login("factory_migrator");
+  t.after(() => owner.end());
+  const { rows } = await owner.query(
+    `select pg_get_expr(conbin, conrelid) as guard from pg_constraint
+     where conrelid='public.command_channels'::regclass and contype='c'`,
+  );
+  const channels = OWNER_CHANNELS.map((channel) => `'${channel}'::text`).join(", ");
+  assert.deepEqual(rows, [{ guard: `((channel)::text = ANY (ARRAY[${channels}]))` }]);
+});
 
 // The owner is subject to FORCE too. Only a scoped transaction can seed a tenant.
 test("raw service SQL enforces visibility, write checks and complete references", async (t) => {

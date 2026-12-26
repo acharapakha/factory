@@ -48,11 +48,12 @@ const callerHeaders = new Set([
   "clientid",
   "sessionid",
   "onbehalfof",
+  "channel",
   "verifiedownerchannel",
   "user",
   "userid",
 ]);
-const callerContextHeaders = new Set(["account", "client", "session", "via", "origin", "channel"]);
+const callerContextHeaders = new Set(["account", "client", "session", "via", "origin"]);
 const headerPrefix = /^(?:(?:x|factory|forwarded|remote)[-_])+/;
 
 function claimsCaller(headers: IncomingMessage["headers"]): boolean {

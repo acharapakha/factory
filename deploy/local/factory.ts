@@ -721,15 +721,28 @@ function onlyStart({ home }: Places): DatabaseSync {
   return lock;
 }
 
-/** A new login for this start, made as the owner makes one. It is never shown or stored. */
-async function newLogin({ logins }: Places, env: NodeJS.ProcessEnv, device: string): Promise<string> {
-  const args = [join(REPOSITORY, "apps/api/src/main.ts"), "login", "create", device];
-  const token = await ask(process.execPath, args, { ...pick(env, PLAIN), FACTORY_LOGIN_ROOT: logins });
-  if (!token)
-    throw new Error(
-      `No login can be made in ${logins}. Run this to see why: FACTORY_LOGIN_ROOT='${logins}' node apps/api/src/main.ts login list`,
-    );
-  return token;
+/** Issue this start's logins one at a time. Only one command may write to the store. */
+export async function startLogins({ logins }: Places, env: NodeJS.ProcessEnv, say: (line: string) => void) {
+  const settings = { ...pick(env, PLAIN), FACTORY_LOGIN_ROOT: logins };
+  async function login(...args: string[]) {
+    const command = [join(REPOSITORY, "apps/api/src/main.ts"), "login", ...args];
+    const output = await ask(process.execPath, command, settings);
+    if (output === undefined || (!output && args[0] !== "revoke"))
+      throw new Error(
+        `No login can be made in ${logins}. Run this to see why: FACTORY_LOGIN_ROOT='${logins}' node apps/api/src/main.ts login list`,
+      );
+    return output;
+  }
+
+  const token = await login("create", "factory-up");
+  // Older starts used the default API channel. Renewal cannot change a device's channel.
+  const devices = JSON.parse(await login("list")) as { device: string; channel?: string; revoked: boolean }[];
+  if (devices.some(({ device, channel, revoked }) => device === "web" && channel === "api" && !revoked)) {
+    await login("revoke", "web");
+    say("Revoked the old board login web on channel api.");
+  }
+  const boardToken = await login("create", "factory-board", "--channel", "web");
+  return { token, boardToken };
 }
 
 /** Starts everything and stops it on a signal. A rehearsal changes how a program reaches the outside world. */
@@ -759,9 +772,7 @@ export async function up(
     throw new Error("The local stack runs only in part, or Docker doesn't say. Run: pnpm stack:up or pnpm stack:down");
   const stack = readStack(config);
   prepare(at, stack);
-  // One after the other: only one command at a time may write to the store.
-  const token = await newLogin(at, env, "factory-up");
-  const boardToken = await newLogin(at, env, "web");
+  const { token, boardToken } = await startLogins(at, env, say);
 
   const stop = new AbortController();
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => stop.abort());

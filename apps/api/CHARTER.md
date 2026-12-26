@@ -84,14 +84,16 @@ The address stores one thing, what a turn used, as numbers with the run's ID. Ev
 Set `FACTORY_LOGIN_ROOT` for both the service and the operator to the absolute canonical path of a dedicated directory owned by the service user, mode 0700. Use a private local filesystem with no links or access grants to other users. Run these commands as that user from the repository root. They exit without starting a listener.
 
 ```sh
-node apps/api/src/main.ts login create phone
+node apps/api/src/main.ts login create phone --channel ios
 node apps/api/src/main.ts login list
 node apps/api/src/main.ts login revoke phone
 ```
 
 Use a case-sensitive device name of 1–40 ASCII letters, digits, dots, underscores or hyphens, starting with a letter or digit. Creation prints the credential once to standard output. Keep that output private and supply it to the client through `FACTORY_TOKEN`. Use a protected connection for bearer requests. Creating the same device again replaces its credential and starts a fresh 30-day session. The old credential stops working on the next request.
 
-For a delegated client, use `login create bot --via bridge` with the intermediary's identifier in the same format as a device name. Renewal preserves the delegation. The list is JSON with device names, expiry in epoch milliseconds, revocation status and the intermediary where present.
+For an owner login, `--channel` accepts `api` (the default), `web`, `macos` or `ios`. For a delegated client, use `login create bot --via bridge` with the intermediary's identifier in the same format as a device name. Use only one of these options. Renewal preserves the original channel or delegation.
+
+`login list` returns JSON with device names, expiry in epoch milliseconds, revocation status and either the owner's `channel` or the intermediary's name in `via`.
 
 The first creation initializes the store. A presented credential gets `login_unavailable` when the service cannot check the store within one second, including when the root or file is missing or unsafe. If the file goes missing after setup, restore it before issuing more logins.
 
