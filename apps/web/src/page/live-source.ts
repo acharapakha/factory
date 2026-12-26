@@ -18,43 +18,59 @@ function pathFor(query: ReadQuery) {
   }
 }
 
-async function read<Q extends ReadQuery>(query: Q, signal: AbortSignal): Promise<ReadResult<Q["kind"]>> {
-  const path = pathFor(query);
-  if (!path) return { ok: false, problem: "no_answer" };
-  const response = await fetch(path, { headers: { "X-Board-Key": localStorage.getItem(KEY) ?? "" }, signal });
-  if (response.status === 401) return { ok: false, problem: "signed_out" };
-  if (response.ok) return { ok: true, value: await response.json(), at: new Date().toISOString() };
-  if (query.kind === "board" && (await response.json()).problem === "login_refused") {
-    return { ok: false, problem: "login_refused" };
-  }
-  return { ok: false, problem: "no_answer" };
-}
-
-async function signIn(code: string, signal: AbortSignal): Promise<SignInResult> {
-  try {
-    const response = await fetch("/login", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ code }),
-      signal,
-    });
-    const { key, problem } = await response.json();
-    if (response.ok) {
-      signal.throwIfAborted();
-      localStorage.setItem(KEY, key);
-      return { ok: true };
-    }
-    return { ok: false, problem: typeof problem === "string" ? problem : "refused" };
-  } catch {
-    return { ok: false, problem: "offline" };
-  }
-}
-
-/** Reads from the board's own server. No live change stream exists yet, so `changes` is a no-op seam. */
+/** Reads from the board's own server. */
 export function liveSource(): FactorySource {
-  return {
-    read,
-    signIn,
-    changes: () => () => {},
-  };
+  let lastKey = "";
+  let temporary = false;
+  function sessionKey() {
+    if (!temporary) {
+      try {
+        lastKey = localStorage.getItem(KEY) ?? "";
+      } catch {
+        // Storage can become unavailable between two reads.
+      }
+    }
+    return lastKey;
+  }
+
+  async function read<Q extends ReadQuery>(query: Q, signal: AbortSignal): Promise<ReadResult<Q["kind"]>> {
+    const path = pathFor(query);
+    if (!path) return { ok: false, problem: "no_answer" };
+    const response = await fetch(path, { headers: { "X-Board-Key": sessionKey() }, signal });
+    if (response.status === 401) return { ok: false, problem: "signed_out" };
+    if (response.ok) return { ok: true, value: await response.json(), at: new Date().toISOString() };
+    if (query.kind === "board" && (await response.json()).problem === "login_refused") {
+      return { ok: false, problem: "login_refused" };
+    }
+    return { ok: false, problem: "no_answer" };
+  }
+
+  async function signIn(code: string, signal: AbortSignal): Promise<SignInResult> {
+    try {
+      const response = await fetch("/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code }),
+        signal,
+      });
+      const { key, problem } = await response.json();
+      if (response.ok) {
+        signal.throwIfAborted();
+        lastKey = key;
+        try {
+          localStorage.setItem(KEY, key);
+          temporary = localStorage.getItem(KEY) !== key;
+        } catch {
+          // The code was already consumed. A previous key may still be readable.
+          temporary = true;
+        }
+        return { ok: true };
+      }
+      return { ok: false, problem: typeof problem === "string" ? problem : "refused" };
+    } catch {
+      return { ok: false, problem: "offline" };
+    }
+  }
+
+  return { read, signIn, changes: () => () => {} };
 }

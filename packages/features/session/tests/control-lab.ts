@@ -13,7 +13,7 @@ import { completion, fixture, turnContentDigest } from "./harness.ts";
 const at = "2026-01-01T00:00:00.000Z";
 const clear = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
 export const untrusted = { ...clear, untrusted: true, uSources: ["ticket"] };
-const service = { instanceId: "local", actorId: "control-proof", kind: "service" } as const;
+export const service = { instanceId: "local", actorId: "control-proof", kind: "service" } as const;
 const connection = { host: "127.0.0.1", port: Number(process.env.POSTGRES_PORT), database: "factory" };
 function password(role: string) {
   const value = process.env[`${role.toUpperCase()}_PASSWORD`];
@@ -24,13 +24,22 @@ const principal = digest({ ...service }).slice(7);
 const json = (value: object): JsonValue => JSON.parse(JSON.stringify(value));
 export const head = "b".repeat(40);
 
+/** Repositories with the login of this proof, on the database or on a proxy in front of it. */
+export function openStore(max: number, port = connection.port) {
+  const reveal = { revealText: () => password("factory_app") };
+  return db.openRepositories({ ...connection, port, password: reveal, max, ready: { open: true } });
+}
 /** A migrated database with the login of this proof. */
-export async function openDatabase() {
+export async function openDatabase(max = 8) {
   const owner = new Client({ ...connection, user: "factory_migrator", password: password("factory_migrator") });
   await owner.connect();
-  await owner.query("insert into public.principals values (decode($1,'hex'),1,1) on conflict do nothing", [principal]);
-  const reveal = { revealText: () => password("factory_app") };
-  const store = db.openRepositories({ ...connection, password: reveal, max: 8, ready: { open: true } });
+  await owner
+    .query("insert into public.principals values (decode($1,'hex'),1,1) on conflict do nothing", [principal])
+    .catch(async (error: unknown) => {
+      await owner.end();
+      throw error;
+    });
+  const store = openStore(max);
   return {
     owner,
     store,
@@ -263,4 +272,53 @@ export function lost(): never {
     reason: "process_killed",
   } satisfies wire.TurnLoss;
   throw ApplicationFailure.nonRetryable("turn_lost", "turn_lost", loss);
+}
+
+/** The steps of the workflow up to the sealed turn, without Temporal. */
+export function steps(p: Project, ids: Pick<wire.RunStart, "runId" | "assignmentId"> = p.f.start) {
+  const { control, f, host } = p;
+  const { projectId, itemId, traversalId, provider, profileId } = f.start;
+  const { runId, assignmentId } = ids;
+  const fence = () =>
+    control["session.fenceAttempt.v1"]({
+      variant: "new_attempt",
+      requestId: crypto.randomUUID(),
+      attemptId: crypto.randomUUID() as wire.Fence["attemptId"],
+      projectId,
+      runId,
+    });
+  async function assemble(current: wire.Fence) {
+    const record = f.fakes["session.recordAssembly.v1"];
+    assert.ok(record);
+    await record({
+      ...{ projectId, itemId, traversalId, assignmentId, provider, profileId, fence: current },
+      ...{ runtimeManifestRef: "resolved", selectionRevision: 2, sessionId: crypto.randomUUID() },
+      ...{ roleMode: "default", purpose: "standard" },
+    });
+  }
+  async function sealed(
+    current: wire.Fence,
+    { publicationSlot, ...fields }: Parameters<typeof host.seal>[1] & { publicationSlot?: number } = {
+      wipCommit: head,
+    },
+  ) {
+    const reservation = { requestId: crypto.randomUUID(), projectId, assignmentId, fence: current };
+    const logicalTurn = await control["session.reserveTurn.v1"](reservation);
+    const bind = f.fakes["messaging.bindBatch.v1"];
+    const batch = await bind?.({ logicalTurn, fence: current });
+    assert.ok(batch && batch.variant !== "empty");
+    const { batchId, objectiveRef } = batch;
+    const execution = { logicalTurn, fence: current, batchId, objectiveRef, deliveryIds: [], possiblySeen: false };
+    const { result } = host.seal(
+      { ...execution, turnContentDigest: `sha256:${"b".repeat(64)}` },
+      {
+        ...fields,
+        ...(publicationSlot !== undefined && { stagedRequests: [{ logicalTurn, publicationSlot }] }),
+      },
+    );
+    assert.ok(result.variant === "completed");
+    const { journalRef, journalDigest } = result;
+    return { logicalTurn, fence: current, batchId, journalRef, journalDigest };
+  }
+  return { fence, assemble, sealed };
 }
