@@ -96,6 +96,8 @@ export class ItemRun {
   readonly #closed: Promise<unknown>[] = [];
   /** Why the open stage is given up: its runs are ended, its steps withdrawn, and the stage that follows a failure begins. */
   givenUp: "stage_time_over" | "unfinishable" | null = null;
+  /** How often the item was stopped or left a stop. Compared only within one run of the workflow. */
+  pauses = 0;
   /** The setup requests the desk has not answered yet. */
   #setupRequests = 0;
 
@@ -195,11 +197,13 @@ export class ItemRun {
     return this.waitUntil(() => this.state.item.tag === "running");
   }
 
-  /** Waits while the owner has the item stopped, and tells whether it had to. A parked item needs no resume. */
-  async resumed(): Promise<boolean> {
-    if (this.state.item.tag !== "paused") return false;
-    await this.waitUntil(() => this.state.item.tag !== "paused");
-    return true;
+  /**
+   * Waits while the owner has the item stopped, and tells whether it was stopped or resumed after `since`. A parked item
+   * needs no resume.
+   */
+  async resumed(since = this.pauses): Promise<boolean> {
+    if (this.state.item.tag === "paused") await this.waitUntil(() => this.state.item.tag !== "paused");
+    return this.pauses !== since;
   }
 
   /** `running` for what follows a merge: a cancel can't take that back, so it is carried on to its end. */
@@ -227,6 +231,7 @@ export class ItemRun {
       ...(stageEvidence === undefined ? {} : { stageEvidence }),
       ...(reasonRef === undefined ? {} : { reasonRef }),
     });
+    if ((next.tag === "paused") !== (state.item.tag === "paused")) this.pauses += 1;
     state.item = next;
     await this.#perform(effects, cause);
   }

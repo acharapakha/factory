@@ -286,6 +286,58 @@ describe("the stored answer of the owner", () => {
       });
     });
 
+  // Why: the owner can be done with all of that before the read ends. Its answer is then as old as if they were still at it.
+  test("an answer given during a stop counts, also when the read ends after the resume", async () => {
+    const { fakes } = codeHost(["green"]);
+    const { held, fakes: reads } = heldRead();
+    await lab.item(given, { ...fakes, ...reads }, async (item) => {
+      await item.until("asked", approvalPending);
+      held.armed = true;
+      await item.signal("pipeline.runtimeRevoked.v1", revocation);
+      await held.reading;
+      await item.command({ variant: "pause" });
+      held.answers.push({ variant: "resolved", resolved: item.storeAnswer("denied", { sentBack: true }) });
+      await item.command({ variant: "resume" });
+      held.go();
+      await endsWith(item, "runtime_revoked:sent_back");
+    });
+  });
+
+  // Why: the signal says the same as storage would. What it told is known, however the question to storage ends.
+  for (const [name, state, change, end] of [
+    ["a withdrawal", "voided", { voidCause: "revoked" }, "asked again"],
+    ["an approval", "approved", {}, "shipped"],
+  ] as const)
+    test(`${name} whose signal comes while storage can't be read counts`, async () => {
+      const { host, fakes } = codeHost(["green"]);
+      const reading = Promise.withResolvers<void>();
+      const told = Promise.withResolvers<void>();
+      let reads = 0;
+      const blind: Fakes = {
+        ...fakes,
+        "approval.readAnswer.v1": async () => {
+          reads += 1;
+          if (reads > 1) return { variant: "none" };
+          reading.resolve();
+          await told.promise;
+          throw ApplicationFailure.nonRetryable("no", "access_denied");
+        },
+      };
+      await lab.item(given, blind, async (item) => {
+        await item.until("asked", approvalPending);
+        // The server skips time only until the read begins.
+        const slept = item.sleep("2 days");
+        await reading.promise;
+        await item.resolveApproval(state, change);
+        await item.until("the signal was taken in", (s) => s.approval?.state === state);
+        told.resolve();
+        await slept;
+        if (end === "asked again") await approve(item, "appr-1-next");
+        assert.equal((await item.result()).item.tag, "closed");
+        assert.equal(host.sent.length, 3);
+      });
+    });
+
   // Why: storage plans nothing for a stopped item, so a plan asked for then would end the ticket.
   test("a stop while storage is asked holds the next plan back", async () => {
     const { host, fakes } = restless(1, "broker");

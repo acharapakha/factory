@@ -228,7 +228,7 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
       const review = { variant: "answered", answer: "ask_owner", summary: "It changes the greeting." };
       assert.partialDeepStrictEqual(waiting.review, review);
       assert.match(told, /unsure: "Is this the wanted greeting\?" in "greeting\.txt"/);
-      assert.doesNotMatch(told, /of an earlier commit/);
+      assert.ok(told.includes(`\n  For commit: ${waiting.review.headRevision}\n`), told);
       reviews.push(waiting.review.runId);
     } else assert.doesNotMatch(told, /Review/);
     return approvalIn(JSON.stringify(waiting)) ?? "";
@@ -284,9 +284,12 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
     assert.match(card, /no second agent has read it/);
     // The join began no other review, and the owner must not take the one there was for one of this commit.
     const { text: joined } = await factory(["status", itemId]);
-    assert.match(joined, /^Review by a second agent, of an earlier commit: It asks you to look at the change/m);
-    assert.match(joined, /^ {2}The approval is for commit [0-9a-f]{40}\. No second agent has read that one\.$/m);
-    assert.equal(JSON.parse((await factory(["status", itemId, "--json"])).text).review.runId, reviews.at(-1));
+    const { review } = JSON.parse((await factory(["status", itemId, "--json"])).text);
+    assert.equal(review.runId, reviews.at(-1));
+    assert.ok(joined.includes(`commit ${review.headRevision}). It read this commit`), joined);
+    assert.match(joined, /Later work, if any, was not reviewed\./);
+    const asked = /^ {2}For commit: ([0-9a-f]{40})$/m.exec(joined)?.[1];
+    assert.ok(asked !== undefined && asked !== review.headRevision, joined);
     assert.ok(card.includes(`now:    ${newMain}`), card);
     // The agent's own commits aren't published: one commit with their messages is. The correction is in it, too.
     assert.match(

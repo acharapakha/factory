@@ -13,6 +13,7 @@ export type Usage = Awaited<ReturnType<Client["getSpend"]>>;
 export interface OpenApproval {
   readonly approvalId: string;
   readonly createdAt: string;
+  /** Unset for an approval that is about no commit. */
   readonly commit: string | undefined;
   /** Unset when the server can't say it or nobody asked. */
   readonly returns?: Returns | undefined;
@@ -26,8 +27,6 @@ interface Facts {
   readonly review: Partial<Review>;
   /** Null when it can't be said for sure whether one is open. */
   readonly approvals: readonly OpenApproval[] | null;
-  /** The commit of the approval that was given last. Unset in a list, or when that can't be read. */
-  readonly approvedCommit?: string | undefined;
   /** Null when the server can't say it or this login may not see it. */
   readonly usage: Usage | null;
   /** Whether the server also gives the exact change of an approval. */
@@ -306,8 +305,9 @@ function returnLines(approvalId: string, returns: Returns | undefined, project: 
 /** The approvals with the commands that decide them. */
 function approvalLines({ approvals, readable, project }: Facts): string[] {
   if (approvals === null) return ["Approval: Unknown. The inbox can't be read in full, so one may be waiting."];
-  return approvals.flatMap(({ approvalId, createdAt, returns }) => [
+  return approvals.flatMap(({ approvalId, createdAt, commit, returns }) => [
     `Approval: ${approvalId}`,
+    ...(commit === undefined ? [] : [`  For commit: ${commit}`]),
     `  Asked for: ${minute(createdAt)}, ${age(createdAt)} ago`,
     ...(readable ? [`  Read the exact change: ${commandLine(project, "diff", approvalId)}`] : []),
     `  See and approve: ${commandLine(project, "approve", approvalId)}`,
@@ -342,10 +342,7 @@ export function workText(facts: Facts): string {
     now,
     `Next: ${next}`,
     ...(end ? [] : approvalLines(facts)),
-    ...reviewLines(review, {
-      stageId: work.stage?.stageId,
-      asked: facts.approvals?.find(({ commit }) => commit !== undefined)?.commit ?? facts.approvedCommit,
-    }),
+    ...reviewLines(review),
     ...(at === undefined ? [] : [`${end ? "Ended" : "Last change"}: ${minute(at)}, ${age(at)} ago`]),
     ...(facts.usage ? usageLines(facts.usage) : []),
     ...pullRequestLines(progress, end !== undefined),

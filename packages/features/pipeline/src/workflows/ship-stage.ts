@@ -229,13 +229,17 @@ export async function recordedNo(run: ItemRun, scope: StageScope): Promise<Appro
         traversalId === scope.traversalId && (answer?.state === "pending" || answer?.state === "approved"),
     );
   for (let open = unanswered(); open.length > 0 && !denialIn(run, scope); open = unanswered()) {
+    const since = run.pauses;
     let unread = false;
-    for (const { approvalId } of open) {
+    for (const used of open) {
+      const { approvalId } = used;
+      const before = used.answer?.state;
       const stored = await run.during(orNull(run.call.readAnswer({ projectId, itemId, approvalId })));
-      if (stored === null) unread = true;
+      // A signal can have told the answer meanwhile.
+      if (stored === null) unread ||= used.answer?.state === before;
       else if (stored.variant === "resolved") noteAnswer(state, stored.resolved);
     }
-    if (await run.resumed()) continue;
+    if (await run.resumed(since)) continue;
     if (unread && !denialIn(run, scope)) return run.stop("answer_unreadable");
     break;
   }

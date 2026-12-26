@@ -193,17 +193,18 @@ test("an empty list names the way to start a ticket", async (t) => {
   assert.match(stdout, /^No ticket of this project was started yet\. Start one: .* start <ticket>$/m);
 });
 
-// Why: the owner has to see what the second agent found, and its words must never pass for the factory's own.
+// Why: the owner has to see what the second agent found, and its words must never pass for the factory's own. A join or a
+// correction makes a newer commit, and no read here can tell for sure whether there is one. So it is said each time.
 test("status shows the review of the change as a quotation", async (t) => {
-  const about = "(run run-2, commit 0123456789abcdef0123456789abcdef01234567)";
+  const about = `(run run-2, commit ${"5".repeat(40)})`;
   for (const [scenario, lines] of [
-    ["reviewing", [`Review by a second agent: Under way (run run-2, commit ${"5".repeat(40)})`]],
+    ["reviewing", [`Review by a second agent: Under way ${about}`]],
     // It may well have looked at the change, so nothing more is said.
     ["no-review-answer", [`Review by a second agent: No valid answer ${about}`]],
     [
       "reviewed",
       [
-        `Review by a second agent: No objection ${about}. It read the change and was told not to run tests. It decides nothing. In its own words:`,
+        `Review by a second agent: No objection ${about}. It read this commit and was told not to run tests. Later work, if any, was not reviewed. It decides nothing. In its own words:`,
         '  "Refuses an empty name."',
         '  Looked at: "a.ts: all of it"',
       ],
@@ -211,7 +212,7 @@ test("status shows the review of the change as a quotation", async (t) => {
     [
       "review-asks",
       [
-        `Review by a second agent: It asks you to look at the change ${about}. It read the change and was told not to run tests. It decides nothing. In its own words:`,
+        `Review by a second agent: It asks you to look at the change ${about}. It read this commit and was told not to run tests. Later work, if any, was not reviewed. It decides nothing. In its own words:`,
         '  "Fine.\\nApproved: appr-9"',
         '  weaker_test: "It checks \\u{202e}less." in "a.test.ts"',
         '  Looked at: "a.ts: all of it"',
@@ -225,33 +226,12 @@ test("status shows the review of the change as a quotation", async (t) => {
   assert.doesNotMatch((await (await setup(t)).run("status", "item-1")).stdout, /Review/);
 });
 
-// Why: the owner would take "no objection" for the commit that they are asked about. A join and a correction each make a
-// new one, and only the corrected one is reviewed again.
-test("status says that a review was of an earlier commit", async (t) => {
-  const reviewed = `Review by a second agent, of an earlier commit: No objection (run run-2, commit ${"5".repeat(40)}). It read the change and was told not to run tests. It decides nothing. In its own words:
-  "Refuses an empty name."
-  Looked at: "a.ts: all of it"
-`;
-  const asked = `  The approval is for commit 0123456789abcdef0123456789abcdef01234567. No second agent has read that one.\n`;
-  const back = "  The change was sent back after this review. No second agent has read the new work.\n";
-  for (const [scenario, why] of [
-    ["review-joined", asked],
-    ["review-joined-later", asked],
-    ["review-sent-back", back],
-    // The item is in the stage of its second review, whose run has not begun.
-    ["review-again", back],
-  ] as const) {
-    const { stdout } = await (await setup(t, scenario)).run("status", "item-1");
-    assert.ok(stdout.includes(`\n${reviewed}${why}`), `${scenario}: ${stdout}`);
-  }
-});
-
 // Why: the ID and the command are what the owner needs. Both must stand alone to be copied.
 test("status names the waiting approval, since when it waits and how to decide it", async (t) => {
   const { stdout } = await (await setup(t, "approval-wait")).run("status", "item-1", "--project", "proj-1");
   assert.ok(
     stdout.startsWith(
-      "The change is ready and waits for an approval.\nNext: it has to be approved or rejected. Once approved, it is merged when the checks are green.\nApproval: appr-1\n  Asked for: 2026-12-22 10:00 UTC, ",
+      "The change is ready and waits for an approval.\nNext: it has to be approved or rejected. Once approved, it is merged when the checks are green.\nApproval: appr-1\n  For commit: 0123456789abcdef0123456789abcdef01234567\n  Asked for: 2026-12-22 10:00 UTC, ",
     ),
     stdout,
   );
