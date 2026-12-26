@@ -44,7 +44,7 @@ export async function inboxPages(client: Client) {
       const { entries: rows, ...rest } = await client.getInbox(input);
       return { rows, ...rest };
     },
-    (await client.getInbox()).entries,
+    (await client.getInbox({ limit: 100 })).entries,
   );
 }
 
