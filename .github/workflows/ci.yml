@@ -311,6 +311,7 @@ jobs:
           persist-credentials: false
       - run: xcodebuild -version
       - run: swift test --package-path FactoryKit
+      - run: swift test -c release --package-path FactoryKit --filter stress500Tickets1500DependenciesMeetsBudget
       - run: xcodebuild build -quiet -project Factory.xcodeproj -scheme FactoryMac -destination platform=macOS
       # Builds the app for iPhone and runs the same tests there.
       - run: |

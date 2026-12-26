@@ -59,9 +59,7 @@ public struct BoardCard: Identifiable, Hashable, Sendable {
     self.blockers = blockers; self.circle = circle; self.doneDependencies = doneDependencies; self.holdsUp = holdsUp
   }
 
-  public var priorityText: String? {
-    priority.map { $0 == .known(.none) ? "No priority" : "Priority: \($0.word)" }
-  }
+  public var priorityText: String? { priority.map { $0 == .known(.none) ? "No priority" : "Priority: \($0.word)" } }
   public var circleSentence: String? {
     circle.isEmpty ? nil : "These tickets wait for each other: \(circle.map(\.rawValue).joined(separator: ", ")). Somebody has to remove one link."
   }
@@ -120,9 +118,7 @@ public struct BoardProjection: Equatable, Sendable {
   public let inProgressCount: Int
 
   public var isEmpty: Bool { cardsByID.isEmpty }
-  public var backlogText: String {
-    isBacklogComplete ? (backlogCount == 0 ? "none" : "\(backlogCount)") : "\(backlogCount) or more"
-  }
+  public var backlogText: String { isBacklogComplete ? (backlogCount == 0 ? "none" : "\(backlogCount)") : "\(backlogCount) or more" }
   public var waitingCount: Int { columns[BoardColumn.waiting.rawValue].count + columns[BoardColumn.later.rawValue].count }
   public var readyCount: Int { isCurrent ? columns[BoardColumn.ready.rawValue].count : 0 }
   public var wasReadyCount: Int { isCurrent ? 0 : columns[BoardColumn.ready.rawValue].count }
@@ -349,21 +345,19 @@ public struct BoardProjection: Equatable, Sendable {
     func add(_ id: String, _ tone: FactoryTone, _ title: String, _ message: String) {
       notices.append(.init(id: id, tone: tone, title: title, message: message))
     }
-    switch boardState {
-    case .failed(let p): add("board-failed", .danger, "Work status unavailable", p.text)
-    case .stale: if let note = boardState.staleNote { add("board-stale", .attention, "Work status is old", note) }
-    case .loading: add("board-loading", .info, "Loading factory work", "Asking the factory for open work.")
-    case .fresh: break
+    func addScreen<T>(_ prefix: String, _ label: String, _ loadingTitle: String, _ loadingBody: String, _ state: ScreenState<T>) {
+      switch state {
+      case .failed(let p): add("\(prefix)-failed", .danger, "\(label) unavailable", p.text)
+      case .stale: if let note = state.staleNote { add("\(prefix)-stale", .attention, "\(label) is old", note) }
+      case .loading: add("\(prefix)-loading", .info, loadingTitle, loadingBody)
+      case .fresh: break
+      }
     }
+    addScreen("board", "Work status", "Loading factory work", "Asking the factory for open work.", boardState)
     if let b = boardState.value, !b.knowsAllApprovals {
       add("approvals-incomplete", .attention, "Approvals list is incomplete", "Some open approvals could not be read.")
     }
-    switch queueState {
-    case .failed(let p): add("queue-failed", .danger, "Ticket queue unavailable", p.text)
-    case .stale: if let note = queueState.staleNote { add("queue-stale", .attention, "Ticket queue is old", note) }
-    case .loading: add("queue-loading", .info, "Loading tickets", "Asking the factory for the tickets.")
-    case .fresh: break
-    }
+    addScreen("queue", "Ticket queue", "Loading tickets", "Asking the factory for the tickets.", queueState)
     if let queue = queueState.value {
       if let f = queue.failure {
         let tail = queue.answer != nil ? "The tickets below are from before that." : "Which tickets are ready is unknown."

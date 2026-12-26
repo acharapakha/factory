@@ -32,7 +32,8 @@ let package = Package(
     .testTarget(
       name: "FactoryBoardTests",
       dependencies: ["FactoryBoard", "FactoryModel", "FactoryTheme"],
-      resources: [.copy("Fixtures")]
+      resources: [.copy("Fixtures")],
+      swiftSettings: [.define("RELEASE_BUILD", .when(configuration: .release))]
     ),
   ],
   swiftLanguageModes: [.v6]
