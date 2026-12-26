@@ -40,6 +40,7 @@ if [[ $1 == compose ]]; then shift; fi
 case "$1" in
   -f) ! grep -qx 'COMPOSE_PROJECT_NAME=' "\${COMPOSE_ENV_FILES:-.env}" ;;
   config) cat config.json ;;
+  info) echo "29.0.0" ;;
   port) echo "127.0.0.1:12345" ;;
   inspect) exit 42 ;;
   up)
@@ -194,6 +195,21 @@ test("unreadable settings end in one line before anything starts or is removed",
     assert.equal(result.stderr, "FAIL  stack: Docker Compose can't read the stack's settings. Its message is above.\n");
     assert.equal(has("running"), command === "reset", `${command} ${fault}`);
     assert.ok(has("blue_db") && has(".runtime/blue"), `${command} ${fault}`);
+  }
+});
+
+// Compose reads the settings without the running service, so only asking the service shows that it is down.
+test("a Docker that does not answer ends in one line before anything starts or is removed", (t) => {
+  for (const command of ["up", "down", "reset"]) {
+    const { run, has, put } = stack(t);
+    if (command === "up") assert.equal(run("down").status, 0);
+    put("fail-info");
+    const result = run(command);
+    assert.equal(result.status, 1, command);
+    assert.equal(result.stdout, "", command);
+    assert.equal(result.stderr, "FAIL  stack: Docker does not answer. Start it (on a Mac: OrbStack) and try again.\n");
+    assert.equal(has("running"), command !== "up", command);
+    assert.ok(has("blue_db") && has(".runtime/blue"), command);
   }
 });
 
