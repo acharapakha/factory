@@ -1,10 +1,18 @@
-import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import type { ClientPrincipal } from "@acharapakha/factory-contracts";
-import { approvalScopeDigest, digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
+import type { Server } from "node:http";
+import type { ClientPrincipal, ProjectId } from "@acharapakha/factory-contracts";
+import {
+  approvalScopeDigest,
+  digest,
+  digestBytes,
+  type JsonValue,
+  stepScopeDigest,
+} from "@acharapakha/factory-contracts/digest";
 import type { createClient } from "@acharapakha/factory-contracts/sdk";
 import type { ClientAuth } from "@acharapakha/factory-ports/client-auth";
-import { principal } from "./client-sessions.ts";
+import { principal } from "../fixtures/client-sessions.ts";
+import { queueAnswers } from "../fixtures/queue-answers.ts";
+import { approvalCommands, type Binding, type Problem } from "./approvals.ts";
 
 type Client = ReturnType<typeof createClient>;
 type Row = Awaited<ReturnType<Client["listWork"]>>["items"][number];
@@ -15,7 +23,8 @@ const valid = <T>(path: string): T =>
     readFileSync(new URL(`../../../../packages/contracts/fixtures/valid/${path}.json`, import.meta.url), "utf8"),
   ).value;
 
-const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000 - 5_000).toISOString();
+const PROJECT = "proj-1" as ProjectId;
+const LATER_HEAD = "fedcba9876543210fedcba9876543210fedcba98";
 const PULL = "https://github.com/example-org/example-repo/pull/";
 interface Told {
   readonly title?: string;
@@ -31,11 +40,10 @@ interface Told {
   readonly waitsOn?: number;
 }
 
-function row(number: number, told: Told): Row {
+function row(number: number, told: Told, ago: (minutes: number) => string): Row {
   const { title, revision = "1", minutes, status = "running", stage, phase, endReason, pull, waitsFor, waitsOn } = told;
-  const { projectId, spend, openSteers } = valid<Row["status"]>("work/WorkStatus/waiting");
   const itemId = `item-${number}` as Row["status"]["itemId"];
-  const common = { projectId, itemId };
+  const common = { projectId: PROJECT, itemId };
   const run = phase && { assignmentId: "task-1", state: "unknown", run: { runId: `run-${number}`, phase } };
   return {
     ticket: {
@@ -51,8 +59,8 @@ function row(number: number, told: Told): Row {
       ...(minutes !== undefined && { lastTransitionAt: ago(minutes) }),
       ...(stage !== undefined && { stage: { stageId: stage, traversalSeq: 1, state: "unknown" } }),
       tasks: run ? { variant: "known", items: [run], omitted: 0 } : { variant: "unknown" },
-      openSteers,
-      spend,
+      openSteers: { variant: "unknown" },
+      spend: { variant: "unknown" },
     } as Row["status"],
     reason: {
       ...common,
@@ -118,7 +126,7 @@ function spendOf(itemId: string) {
     measurementQuality: "reported",
   }));
   return {
-    projectId: "proj-1",
+    projectId: PROJECT,
     rootItemId: itemId,
     asOfCursor: "9",
     scope: "own",
@@ -134,7 +142,6 @@ function spendOf(itemId: string) {
   };
 }
 
-const digestOf = (bytes: Uint8Array) => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
 interface Asked {
   readonly number: number;
   readonly hits: readonly JsonValue[];
@@ -176,7 +183,7 @@ const REPLACED = Buffer.from("diff --git a/db/2.sql b/db/2.sql\n@@ -1 +1 @@\n-se
 const changeOf = (number: number, scenario: string) =>
   number !== 2 ? LONG : scenario === "changed" ? REPLACED : TRICKY;
 /** The words of a real card, at a real card's length. The two changes differ only in what they are about. */
-function wouldOf(number: number, change: Uint8Array, critical: boolean): string {
+function wouldOf(number: number, change: Uint8Array, critical: boolean, head: string): string {
   const title = ITEMS[number - 1]?.title ?? "";
   const files = [
     ...Buffer.from(change)
@@ -201,7 +208,7 @@ function wouldOf(number: number, change: Uint8Array, critical: boolean): string 
     `Pull request title: ${JSON.stringify(title)}`,
     `Pull request text: ${JSON.stringify(body)}`,
     "Commits: 1, published with these messages:",
-    `  0123456789ab ${JSON.stringify(`${title}\n\nThe reader gives back the place instead of throwing.\n`)}`,
+    `  ${head.slice(0, 12)} ${JSON.stringify(`${title}\n\nThe reader gives back the place instead of throwing.\n`)}`,
     `Files changed: ${files.length}`,
     ...files.map((file) => `  modified "${file}"${file?.endsWith(".png") ? " (binary)" : " +6 -2"}`),
     "Workflow jobs that each step can start, as the workflow files say. Jobs that another workflow starts are not looked for:",
@@ -210,9 +217,9 @@ function wouldOf(number: number, change: Uint8Array, critical: boolean): string 
     '    "unit_test" of ".github/workflows/ci.yml"',
     "  The merge: none.",
     "Do these steps, each at most once:",
-    `1. Push commit ${"0123456789abcdef".repeat(4)} to the branch "factory/ex-${number}" of example-org/example-repo.`,
+    `1. Push commit ${head} to the branch "factory/ex-${number}" of example-org/example-repo.`,
     '2. Open a pull request into "main".',
-    `3. Merge it into "main" at ${"0".repeat(63)}1 (method: squash).`,
+    `3. Merge it into "main" at ${"0".repeat(39)}1 (method: squash).`,
     'Checks before the merge: these must pass: "unit_test". Every check that the target branch requires must be there. No check may fail or still be running. Others may be skipped or neutral.',
     "Checks now: not started for this commit.",
     "The ticket's code and address were searched for in all of this and in every added line, and not found.",
@@ -227,116 +234,180 @@ function wouldOf(number: number, change: Uint8Array, critical: boolean): string 
   ].join("\n");
 }
 
-function viewOf({ number, hits }: Asked, scenario: string): Approval {
-  const { voidCause: _, successorApprovalId: _next, ...view } = valid<Approval>("human-desk/ApprovalView/replacement");
+function viewOf({ number, hits }: Asked, scenario: string, decision?: "approved" | "denied"): Approval {
+  const {
+    voidCause: _,
+    previousApprovalId: _previous,
+    successorApprovalId: _next,
+    ...view
+  } = valid<Approval>("human-desk/ApprovalView/replacement");
   const [diff] = view.bundle.items;
   if (!diff) throw new Error("The approval fixture names no evidence");
-  const { scopeDigest: _digest, ...scope } = {
-    ...view.scope,
-    policyRevision: `pol-${number}${["changed", "other-rules"].includes(scenario) ? `-${scenario}` : ""}`,
-  };
-  const scopeDigest = approvalScopeDigest(scope);
-  const change = { ...diff, digest: digestOf(changeOf(number, scenario)) };
+  const bytes = changeOf(number, scenario);
   const mark = {
     variant: "other",
     digest: digest({ hits }),
     ref: { ...diff.ref, kind: "critical_mark", id: "mark-1" },
+  } as const;
+  const bundle = {
+    ...view.bundle,
+    items: [{ ...diff, digest: digestBytes(bytes) }, ...view.bundle.items.slice(1), mark],
   };
+  const replaced = number === 2 && scenario === "changed";
+  const steps = replaced
+    ? view.scope.steps.map(({ stepScopeDigest: _, ...step }) => {
+        const updated = {
+          ...step,
+          artifactRevision: LATER_HEAD,
+          conditions: step.conditions.map((condition) =>
+            condition.variant === "ci_green" ? { ...condition, parameters: { head: LATER_HEAD } } : condition,
+          ),
+        };
+        return { ...updated, stepScopeDigest: stepScopeDigest(updated) };
+      })
+    : view.scope.steps;
+  const { scopeDigest: _digest, ...scope } = {
+    ...view.scope,
+    approvalId: `appr-${number}` as Approval["scope"]["approvalId"],
+    evidenceDigest: digest(JSON.parse(JSON.stringify(bundle))),
+    policyRevision: `pol-${number}${scenario === "other-rules" ? "-other" : ""}`,
+    steps,
+  };
+  const scopeDigest = approvalScopeDigest(scope);
+  const state = decision ?? "pending";
   return {
     ...view,
-    entryId: `entry-${number}`,
-    state: "pending",
+    entryId: scope.approvalId,
+    revision: decision || replaced || scenario === "other-rules" ? "rev-3" : view.revision,
+    state,
     title: `Merge the change for EX-${number} into main`,
-    consequences: { ...view.consequences, approve: wouldOf(number, changeOf(number, scenario), hits.length > 0) },
+    consequences: {
+      ...view.consequences,
+      approve: wouldOf(number, bytes, hits.length > 0, steps[0]?.artifactRevision ?? ""),
+    },
     actions:
-      scenario === "undecidable"
+      scenario === "undecidable" || state !== "pending"
         ? []
-        : [
-            {
-              operationId: "SubmitApprovalDecision",
-              targetId: `appr-${number}`,
-              expectedDigest: scopeDigest,
-              stepUpRequired: true,
-            },
-          ],
-    scope: { ...scope, approvalId: `appr-${number}`, scopeDigest },
-    bundle: { ...view.bundle, items: [change, ...view.bundle.items.slice(1), mark] },
+        : (["SubmitApprovalDecision", "IssueApprovalChallenge"] as const).map((operationId) => ({
+            operationId,
+            targetId: scope.approvalId,
+            expectedDigest: scopeDigest,
+            stepUpRequired: true,
+          })),
+    scope: { ...scope, scopeDigest },
+    bundle,
   } as Approval;
 }
 
 type Answer = (scenario: string, input: { readonly refresh?: string }) => unknown;
-/** A project without a tracker. */
-const noQueue: Answer = () => ({ projectId: "proj-1", asking: false });
 
 /** The scenarios with one open item, and which it is. */
 const ONE_OPEN: Readonly<Record<string, number>> = { "one-open": 0, "one-stopped": 1, "one-stopping": 1 };
 /** The scenarios in which every item has ended. */
 const NONE_OPEN = ["all-ended", "all-read", "one-waits", "old", "just-failed", "queue-away"];
 
-/** The factory as the board sees it. A message with a scenario's name changes what it answers from then on. */
-export function boardFixture(queue = noQueue) {
-  let scenario = "usual";
-  process.on("message", (message) => {
-    scenario = String(message);
-    process.send?.("changed");
-  });
+export interface Router {
+  OperationProblem: Problem;
+  startHttp(
+    options: {
+      host: string;
+      port: number;
+      clientAuth: (credential: string) => ClientAuth<ClientPrincipal>;
+      visibleProjects: () => readonly { projectId: ProjectId; name: string }[];
+    },
+    bindings: readonly Binding[],
+  ): Promise<Server>;
+}
+
+/** Starts an independent world. The subprocess supplies the real HTTP router. */
+export async function startStandIn(
+  { startHttp, OperationProblem }: Router,
+  {
+    now = Date.now,
+    queue = queueAnswers(now),
+    scenario: initial = "usual",
+  }: {
+    now?: () => number;
+    queue?: Answer;
+    scenario?: string;
+  } = {},
+) {
+  let scenario = initial;
+  const started = now();
+  const ago = (minutes: number) => new Date(started - minutes * 60_000 - 5_000).toISOString();
   const options = {
     host: "127.0.0.1",
     port: 0,
     clientAuth: (credential: string): ClientAuth<ClientPrincipal> => ({
       async authenticate() {
-        return credential === "synthetic-alice" && scenario !== "revoked"
-          ? { ok: true, value: principal("alice") }
-          : { ok: false, error: "unauthenticated" };
+        if (scenario !== "revoked") {
+          const owner = principal("alice");
+          if (credential === "synthetic-alice") return { ok: true, value: owner };
+          if (credential === "synthetic-phone" && owner.verifiedOwnerChannel)
+            return {
+              ok: true,
+              value: { ...owner, sessionId: "session-phone", clientId: "client-phone", channel: "ios" },
+            };
+        }
+        return { ok: false, error: "unauthenticated" };
       },
     }),
-    visibleProjects: () => [{ projectId: "proj-1", name: "one" }],
+    visibleProjects: () => [{ projectId: PROJECT, name: "one" }],
   };
-  // After "decided" the first one no longer waits. Its item goes on.
-  const waiting = () =>
-    ["empty", "all-ended", "stopped", "one-stopped"].includes(scenario)
+  const approvals = approvalCommands(
+    now,
+    (id, decision) => {
+      const found = ASKED.find(({ number }) => `appr-${number}` === id);
+      if (!found || ["empty", "all-ended", "stopped", "one-stopped"].includes(scenario)) return;
+      const decided = found.number === 2 && scenario.startsWith("decided");
+      return viewOf(found, scenario, decision ?? (decided ? "approved" : undefined));
+    },
+    OperationProblem,
+  );
+  const rows = () =>
+    scenario === "empty"
       ? []
-      : scenario.startsWith("decided")
-        ? ASKED.slice(1)
-        : ASKED;
-  const asked = (id: string | undefined) => ASKED.find(({ number }) => `appr-${number}` === id);
-  type Binding = readonly [
-    string,
-    (caller: ClientPrincipal, input: unknown, params: Readonly<Record<string, string>>) => unknown,
-  ];
+      : ITEMS.map((told, index) =>
+          row(index + 1, { ...told, ...(index === 1 ? OF_THE_SECOND[scenario] : undefined) }, ago),
+        ).filter(
+          (_, index) =>
+            index >= 9 || index === ONE_OPEN[scenario] || !(scenario in ONE_OPEN || NONE_OPEN.includes(scenario)),
+        );
+  const item = (id?: string) => rows().find(({ status }) => status.itemId === id);
   const bindings: Binding[] = [
     ["GetTicketQueue", (_caller, input) => queue(scenario, input as { refresh?: string })],
+    ["GetWorkStatus", (_caller, _input, { id }) => item(id)?.status],
+    ["GetWorkReason", (_caller, _input, { id }) => item(id)?.reason],
+    ["GetWorkProgress", (_caller, _input, { id }) => item(id)?.progress],
+    [
+      "GetWorkReview",
+      (_caller, _input, { id }) => {
+        const work = item(id)?.status;
+        if (work) return { projectId: work.projectId, itemId: work.itemId, review: { variant: "none" } };
+      },
+    ],
     [
       "ListWork",
       () => {
         if (scenario === "no-work-list") throw new Error("The list of work is away");
-        const rows = ITEMS.map((told, index) =>
-          row(index + 1, { ...told, ...(index === 1 ? OF_THE_SECOND[scenario] : undefined) }),
-        );
         return {
-          projectId: "proj-1",
-          items:
-            scenario === "empty"
-              ? []
-              : rows.filter(
-                  (_, index) =>
-                    index >= 9 ||
-                    index === ONE_OPEN[scenario] ||
-                    !(scenario in ONE_OPEN || NONE_OPEN.includes(scenario)),
-                ),
+          projectId: PROJECT,
+          items: rows(),
           ...(["usual", "all-ended"].includes(scenario) && { next: "aXRlbS0x" }),
         };
       },
     ],
     [
       "GetInbox",
-      () => {
+      (_caller, input) => {
         if (scenario === "no-inbox") throw new Error("The inbox is away");
         const page = valid<Page>("human-desk/DeskPage/basic");
         const [entry] = page.entries;
         if (!entry) throw new Error("The inbox fixture has no entry");
-        const entries = waiting().map((each) => {
-          const shown = viewOf(each, scenario);
+        const { state = "open", limit = 25 } = input as { state?: string; limit?: number };
+        const entries = ASKED.flatMap(({ number }) => {
+          const shown = approvals.card(`appr-${number}`);
+          if (!shown || (state === "open" && shown.state !== "pending")) return [];
           const { projectId, entryId, revision, labels, provenanceRef, disclosureScopeRef } = shown;
           const value = { variant: "inline", data: { variant: "approval", view: shown } };
           return {
@@ -344,50 +415,52 @@ export function boardFixture(queue = noQueue) {
             projectId,
             entryId,
             revision,
-            createdAt: ago(each.number === 2 ? 20 : 45),
-            thread: { itemId: `item-${each.number}` },
+            createdAt: ago(number === 2 ? 20 : 45),
+            updatedAt: ago(number === 2 ? 20 : 45),
+            thread: { itemId: `item-${number}` },
             links: [],
-            actions: [],
+            actions: shown.actions,
             body: { schemaId: entry.body.schemaId, value, labels, provenanceRef, disclosureScopeRef },
           };
         });
         const { next: _, ...rest } = page;
-        return { ...rest, entries, ...(scenario === "decided-unread" && { next: "more" }) };
+        return {
+          ...rest,
+          snapshot: { ...rest.snapshot, takenAt: new Date(now()).toISOString() },
+          entries: entries.slice(0, limit),
+          ...(scenario === "decided-unread" && state === "open" && { next: "more" }),
+        };
       },
     ],
     [
       "GetApprovalMark",
       (_caller, _input, { id }) => {
-        const found = asked(id);
-        if (!found) return undefined;
+        const found = ASKED.find(({ number }) => `appr-${number}` === id);
+        const card = approvals.card(id);
+        if (!found || !card) return;
         const { hits } = found;
-        const { scopeDigest } = viewOf(found, scenario).scope;
+        const { scopeDigest } = card.scope;
         const state = hits.length ? "critical" : "not_critical";
-        return { projectId: "proj-1", approvalId: id, scopeDigest, state, mark: { hits } };
+        return { projectId: PROJECT, approvalId: id, scopeDigest, state, mark: { hits } };
       },
     ],
-  ];
-  bindings.push(
     [
       "GetSpend",
       (_caller, _input, { id = "" }) => {
         if (scenario === "next-step") throw new Error("The usage is away");
-        return spendOf(id);
+        if (item(id)) return spendOf(id);
       },
     ],
-    [
-      "GetApproval",
-      (_caller, _input, { id }) => {
-        const found = asked(id);
-        return found && viewOf(found, scenario);
-      },
-    ],
+    ["GetApproval", (_caller, _input, { id }) => approvals.card(id)],
     [
       "GetEntryEvidence",
       (_caller, _input, { entryId, id }) => {
-        const found = asked(entryId);
-        if (!found || scenario === "no-change") throw new Error("The change is away");
-        const { projectId, labels, provenanceRef, disclosureScopeRef } = viewOf(found, scenario);
+        const found = ASKED.find(({ number }) => `appr-${number}` === entryId);
+        const card = approvals.card(entryId);
+        const member = card?.bundle.items.find(({ variant, ref }) => variant === "diff" && ref.id === id);
+        if (!found || !card || !member) return;
+        if (scenario === "no-change") throw new Error("The change is away");
+        const { labels, provenanceRef, projectId } = member.ref;
         const bytes = scenario === "other-change" ? Buffer.from("+something else\n") : changeOf(found.number, scenario);
         return {
           projectId,
@@ -395,14 +468,36 @@ export function boardFixture(queue = noQueue) {
           memberId: id,
           mediaType: "text/x-diff",
           byteCount: bytes.length,
-          digest: digestOf(changeOf(found.number, scenario)),
+          digest: member.digest,
           bytes: bytes.toString("base64"),
           labels,
           provenanceRef,
-          disclosureScopeRef,
+          disclosureScopeRef: projectId,
         };
       },
     ],
+    ...approvals.bindings,
+  ];
+  const server = await startHttp(
+    options,
+    bindings.map(
+      ([name, answer]): Binding => [
+        name,
+        (caller, input, params, stepUp) => {
+          if (params.projectId !== PROJECT) throw new OperationProblem("access_denied");
+          return answer(caller, input, params, stepUp);
+        },
+      ],
+    ),
   );
-  return { options, bindings };
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Expected a loopback listener");
+  return {
+    server,
+    baseUrl: `http://127.0.0.1:${address.port}`,
+    setScenario(next: string) {
+      scenario = next;
+    },
+    dropReplyFor: approvals.dropReplyFor,
+  };
 }

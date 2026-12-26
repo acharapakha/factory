@@ -28,20 +28,21 @@ async function boardQueue(t: TestContext, work: string, tickets: readonly object
       "--input-type=module",
       "--eval",
       `
-    import { startHttp } from "./src/bindings/http.ts";
-    import { boardFixture } from "./tests/fixtures/board-service.ts";
+    import { OperationProblem, startHttp } from "./src/bindings/http.ts";
+    import { startStandIn } from "./tests/stand-in/server.ts";
     const list = { tickets: JSON.parse(process.env.TICKETS), complete: process.env.COMPLETE === "true",
       backlog: { count: 0, complete: true } };
-    const { options, bindings } = boardFixture(() => ({ projectId: "proj-1", source: "tracker", asking: false,
-      answer: { at: new Date().toISOString(), list } }));
-    const server = await startHttp(options, bindings);
-    process.once("message", () => process.send("http://127.0.0.1:" + server.address().port));
-    process.send("listening");
+    const { baseUrl } = await startStandIn({ startHttp, OperationProblem }, {
+      scenario: process.env.WORK,
+      queue: () => ({ projectId: "proj-1", source: "tracker", asking: false,
+        answer: { at: new Date().toISOString(), list } }),
+    });
+    process.send(baseUrl);
   `,
     ],
     {
       cwd: new URL("../../api/", import.meta.url),
-      env: { TICKETS: JSON.stringify(tickets), COMPLETE: String(complete) },
+      env: { WORK: work, TICKETS: JSON.stringify(tickets), COMPLETE: String(complete) },
       stdio: ["ignore", "ignore", "inherit", "ipc"],
     },
   );
@@ -50,13 +51,7 @@ async function boardQueue(t: TestContext, work: string, tickets: readonly object
     child.kill();
     await closed;
   });
-  await Promise.race([once(child, "message"), closed]);
-  // The stand-in takes the message as its scenario. The answer to it is "changed", then comes the address.
-  const replies: unknown[] = [];
-  child.on("message", (reply) => replies.push(reply));
-  child.send(work);
-  while (replies.length < 2 && child.exitCode === null) await Promise.race([once(child, "message"), closed]);
-  const baseUrl = replies.find((reply) => reply !== "changed");
+  const [baseUrl]: unknown[] = await Promise.race([once(child, "message"), closed]);
   assert.ok(typeof baseUrl === "string");
   return queueAt(t, baseUrl);
 }

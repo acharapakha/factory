@@ -47,24 +47,16 @@ async function setup(t: TestContext) {
     });
     return child;
   };
-  const code = `
-    import { startHttp } from "./src/bindings/http.ts";
-    import { boardFixture } from "./tests/fixtures/board-service.ts";
-    const { options, bindings } = boardFixture();
-    const server = await startHttp(options, bindings);
-    console.log("API " + server.address().port);
-  `;
   const api = lives(
-    spawn(process.execPath, ["--input-type=module", "--eval", code], {
-      cwd: join(import.meta.dirname, "../../api"),
+    spawn("bash", [join(import.meta.dirname, "../../api/tests/stand-in/start.sh"), "usual", "--no-tracker"], {
       stdio: ["ignore", "pipe", "inherit", "ipc"],
     }),
   );
-  const apiPort = (await firstLine(api, "API ")).slice(4);
+  const apiUrl = (await firstLine(api, "API ")).slice(4);
   const port = await freePort();
   const env = {
     PATH: process.env.PATH,
-    FACTORY_API_URL: `http://127.0.0.1:${apiPort}`,
+    FACTORY_API_URL: apiUrl,
     FACTORY_TOKEN: LOGIN,
     FACTORY_PROJECT: "proj-1",
     FACTORY_BOARD_PORT: String(port),
