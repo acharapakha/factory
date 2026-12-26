@@ -82,8 +82,8 @@ adopted all the same, whatever the time or the checks say, and whatever became o
 for it, and a probe proves it.
 A fact that can't be read says nothing about the target. The step is then `proposed` with `host_unreadable`, whatever
 its action, and the approval stays. A known change of the target voids it at once, whatever else can't be read.
-The approval also falls when a step could start a workflow job that the plan doesn't name. If the plan said that the jobs
-are unknown, only the reach counts.
+The approval also falls when a step could start a direct job missing from a known list or when a workflow listening
+for those runs changes. The broker compares the full lists even if the card only had room for part of them.
 The change was made for one commit of the target branch. Once that branch is read to be elsewhere, or gone, the approval
 falls at once, before any step, and the denied step says `base_moved`. Only a target branch that can't be read waits.
 A first step whose approval was taken back before is denied with `approval_withdrawn`. Nothing was reserved, so the operation can be approved again.

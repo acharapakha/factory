@@ -43,7 +43,7 @@ export interface Values {
   requestIdentity: RequestIdentity;
   account: string;
   quota: QuotaObservation;
-  capabilities: { runsOn: "host"; resume: true };
+  capabilities: { runsOn: "host"; resume: boolean };
   probeInput: SessionProbeRequest;
   probeResult: SessionProbeResult;
   sessionRef: Resume;

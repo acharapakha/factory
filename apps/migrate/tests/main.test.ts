@@ -9,8 +9,8 @@ import { text } from "node:stream/consumers";
 import { type TestContext, test } from "node:test";
 
 // Not spawnSync: the server that the program talks to runs in this process.
-async function migrate(env: Record<string, string>) {
-  const child = spawn(process.execPath, ["src/main.ts"], {
+async function migrate(env: Record<string, string>, ...args: string[]) {
+  const child = spawn(process.execPath, ["src/main.ts", ...args], {
     cwd: new URL("../", import.meta.url),
     env: { PGPASSWORD: "private-canary", ...env },
   });
@@ -114,4 +114,9 @@ test("says that the database refused the password", async (t) => {
 test("gives no reason for any other failure", async (t) => {
   const root = secretsRoot(t, "password-canary");
   assert.deepEqual(await migrate(database(root, await refusing(t, "53300"))), stopped());
+});
+
+test("refuses an unrecognized command before binding migration credentials", async () => {
+  for (const args of [["verfiy"], ["verify", "extra"]])
+    assert.deepEqual(await migrate({}, ...args), stopped("Expected no arguments or the verify command."));
 });

@@ -291,7 +291,8 @@ async function open(
       item: of = name,
       head = revision,
       after,
-    }: { mayReturn?: boolean; item?: string; head?: string; after?: string } = {},
+      workflows,
+    }: { workflows?: Record<string, object>; mayReturn?: boolean; item?: string; head?: string; after?: string } = {},
   ) {
     const id = `${name}-${run}`;
     const itemId: string = `item-${of}-${run}`;
@@ -388,7 +389,7 @@ async function open(
     };
     assert.ok(validateEffectProposal(proposal));
     const bindingDigest = digest(["binding", id]);
-    const triggers: Record<string, object> = {
+    const triggers: Record<string, object> = workflows ?? {
       push: {
         status: "known",
         triggeredJobs: [
@@ -662,6 +663,52 @@ const refused = (expected: string) => (error: unknown) => {
   return true;
 };
 
+// Why: unknown workflow reads must stay visible alongside the jobs the host could name.
+test("the card separates possible listeners and says when more starts are unknown", async (t) => {
+  const { as, ask } = await open(t);
+  const files = [{ path: ".github/workflows/deploy.yml", name: "Deploy\nnow" }];
+  const job = { source: "pushed", workflowPath: "ci.yml", jobId: "ci", event: "push", runsOn: ["linux"] };
+  const push = { status: "known", triggeredJobs: [job], listeners: { files, digest: digest(files), incomplete: true } };
+  const pr = { status: "unknown", reason: "base_workflows_unverified" };
+  const merge = { status: "known", triggeredJobs: [] };
+  const asked = await ask("listeners", false, [], undefined, undefined, undefined, { workflows: { push, pr, merge } });
+  const { consequences } = await as("owner").getApproval(asked.approvalId);
+  assert.deepEqual(consequences.approve.split("\n").slice(9, 15), [
+    "  The push:",
+    '    "ci.yml" job "ci", runner "linux" (on push)',
+    '    Workflow "Deploy\\nnow" in ".github/workflows/deploy.yml" may start after another workflow runs.',
+    "    Whether more workflows may start is unknown because some workflow files could not be read.",
+    "  The pull request: unknown, because the workflow files of a branch needed for this step can't be read.",
+    "  The merge: none.",
+  ]);
+});
+
+// Why: even when every step has a long list, the owner must still be able to decide.
+test("the card counts omitted jobs and workflows and still offers approval", async (t) => {
+  const { as, ask } = await open(t);
+  const step = (event: string) => {
+    const triggeredJobs = Array.from({ length: 205 }, (_, i) => ({
+      source: "base",
+      workflowPath: ".github/workflows/ci.yml",
+      jobId: event + i,
+      event,
+      runsOn: ["linux"],
+    }));
+    const files = Array.from({ length: 100 }, (_, i) => ({ path: `${i}.yml`, name: "Release" }));
+    return { status: "known", triggeredJobs, listeners: { files, digest: digest(files), incomplete: false } };
+  };
+  const workflows = { push: step("push"), pr: step("pull_request"), merge: step("merge") };
+  const asked = await ask("long-jobs", false, [], undefined, undefined, undefined, { workflows });
+  const view = await as("owner").getApproval(asked.approvalId);
+  assert.ok(view.actions.some(({ operationId }) => operationId === "SubmitApprovalDecision"));
+  const text = view.consequences.approve;
+  const section = text.slice(text.indexOf("  The push:"), text.indexOf("Do these steps"));
+  const shown = section.match(/^ {4}("|Workflow )/gm)?.length ?? 0;
+  const omitted = Array.from(section.matchAll(/^ {4}(\d+) more jobs or workflows omitted\.$/gm), (m) => Number(m[1]));
+  assert.ok(section.length <= 12_000 && shown > 0);
+  assert.equal(shown + omitted.reduce((a, b) => a + b, 0), 3 * 305);
+});
+
 // The owner must read exactly what would happen, and text from outside must never pass for a line of the card.
 test("the inbox and the card show what an approval would push and merge", async (t) => {
   const { as, ask, admin, activity, challenge, decide } = await open(t);
@@ -687,7 +734,7 @@ test("the inbox and the card show what an approval would push and merge", async 
     "Files changed: 2",
     '  modified "src/retry.ts" +12 -3',
     '  added "a\\nChecks now: passed\\u{202e}.ts" +1 -0',
-    "Workflow jobs that each step can start, as the workflow files say. Jobs that another workflow starts are not looked for:",
+    "Jobs each step can start directly and workflows that may start after them:",
     "  The push:",
     '    ".github/workflows/ci.yml" job "test\\nChecks now: passed", runner "ubuntu-latest" (on push)',
     "  The pull request: unknown, because a job names its runner only when it runs.",
