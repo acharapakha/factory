@@ -30,6 +30,8 @@ export const OPEN_ITEM = "open_item";
 export const PROJECT_CHANGED = "project_changed";
 /** The start could not be handed to the item's workflow. */
 export const START_NOT_DELIVERED = "start_not_delivered";
+/** The ticket's open item runs under another work type. The item's ID follows after a colon. */
+export const WORK_TYPE_MISMATCH = "work_type_mismatch";
 
 interface Source {
   readonly connectorInstanceId: string;
@@ -80,7 +82,8 @@ export async function ticketsAtWork(tx: Tx, connectorInstanceId: string): Promis
 
 /**
  * A project has at most one item at work. The first start stores the ticket, its intake and the start for the relay,
- * in one transaction. A second start of its ticket is stored as a duplicate, and its receipt names the item.
+ * in one transaction. A second start of its ticket with the same work type is stored as a duplicate, and its receipt
+ * names the item; one with another work type is refused with the name of the open item.
  * A start of another ticket is refused with the name of the open item, and one made from an earlier setup, too.
  * After the end of an item the next start is a new try with an item ID of its own.
  * `build` makes the start of one try. What it refuses becomes the receipt's refusal.
@@ -105,6 +108,8 @@ export async function submitIntake(
       return { variant: "declined", decline: refuse(PROJECT_CHANGED) };
     const [last] = await tx.query(sql.latestTry, connectorInstanceId, sourceObjectId);
     const running = last !== undefined && !over(last);
+    if (running && last.workType !== workType)
+      return { variant: "declined", decline: refuse(`${WORK_TYPE_MISMATCH}:${last.itemId}`) };
     const open = running ? undefined : await openTicket(tx.query);
     if (open) return { variant: "declined", decline: refuse(`${OPEN_ITEM}:${open.itemId}`) };
     const tryNumber = (last?.tryNumber ?? 0) + 1;

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { reasonText } from "../apps/cli/src/reason-text.ts";
 import { END_REASONS } from "../packages/features/pipeline/src/workflows/index.ts";
+import { WORK_TYPE_MISMATCH } from "../packages/platform-db/src/repositories/intakes.ts";
 import {
   GONE_WHILE_SHIPPING,
   WORKFLOW_GONE,
@@ -32,4 +33,11 @@ test("a program that doesn't fit gets the advice for what was seen", () => {
     ["host_tool_answered", /Start the factory again/],
   ] as const)
     assert.match(reasonText(`program_mismatch:${detail}`), advice);
+});
+
+// Why: a refused work-type selection must explain why the start was declined and name any open item under another type.
+test("every work-type refusal has words for the owner", () => {
+  for (const code of ["unknown_work_type", "review_weakened", "unsupported_work_type"])
+    assert.notEqual(reasonText(code), code);
+  assert.match(reasonText(`${WORK_TYPE_MISMATCH}:item-1`), /another work type.*item-1/);
 });

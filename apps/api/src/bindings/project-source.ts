@@ -73,6 +73,7 @@ export async function projectSource(tracker: OpenTracker) {
     return {
       reader,
       workType,
+      workTypes,
       setupDigest: digest,
       project: {
         projectId: context.projectId,
@@ -80,9 +81,9 @@ export async function projectSource(tracker: OpenTracker) {
         allowedTeamIds,
         provider,
         profileId,
-        workType: typeId,
+        workType,
         values: { "item.history_soft_limit": stored.snapshot.values["item.history_soft_limit"] },
-        // The project has one work type and its owner starts each ticket, so there is nothing to guess or to wait for.
+        // The owner chooses the work type at the start, so there is nothing to guess or to wait for.
         riskRef: "not-assessed",
         observeWindowMs: 0,
         confidenceThreshold: 1,

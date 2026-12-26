@@ -687,9 +687,19 @@ test("a start is refused when the project gets another file while its ticket is 
       },
     }));
     const [[, submit]] = intakeBindings({ db, servingBuild: "test", source });
-    const start = (commandId) =>
-      submit(caller, { commandId, schemaId: "urn:factory:intake:SubmitIntake:1", payload: { ticketRef: "EX-1" } }, { projectId });
-    console.log(JSON.stringify([await start("early"), await start("again")]));
+    const start = (commandId, workType) =>
+      submit(
+        caller,
+        { commandId, schemaId: "urn:factory:intake:SubmitIntake:1", payload: { ticketRef: "EX-1", ...(workType && { workType }) } },
+        { projectId },
+      );
+    console.log(
+      JSON.stringify([
+        await start("early"),
+        await start("downgrade", "ticket_without_validation"),
+        await start("again"),
+      ]),
+    );
     await db.close();
   `;
   const input = JSON.stringify({ caller: login.value, projectId });
@@ -706,13 +716,14 @@ test("a start is refused when the project gets another file while its ticket is 
   });
   await Promise.race([once(child.stdout, "data"), closed]);
   assert.equal(output, "reading\n");
-  write("project.parallelism.max_sessions: 2");
+  write("project.parallelism.max_sessions: 2", "ticket_with_review");
   withTracker(file, reference);
   await run();
   child.stdin.end();
   await closed;
-  const [early, again] = JSON.parse(output.slice("reading\n".length));
+  const [early, downgrade, again] = JSON.parse(output.slice("reading\n".length));
   assert.deepEqual(early.decline?.recovery, { variant: "ref", recoveryRef: "project_changed" });
+  assert.deepEqual(downgrade.decline?.recovery, { variant: "ref", recoveryRef: "review_weakened" });
   assert.equal(again.disposition, "applied", output);
 });
 

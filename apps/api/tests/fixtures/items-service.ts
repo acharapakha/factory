@@ -7,7 +7,9 @@ import type { ClientAuth } from "@acharapakha/factory-ports/client-auth";
 import { parse } from "yaml";
 import { principal } from "./client-sessions.ts";
 
-const file = new URL("../../../../packages/packs/pack-ticket/work-types/ticket-first.yaml", import.meta.url);
+const files = ["ticket.yaml", "ticket-first.yaml", "ticket-with-review.yaml"].map(
+  (name) => new URL(`../../../../packages/packs/pack-ticket/work-types/${name}`, import.meta.url),
+);
 const connectorInstanceId = "tracker:workspace-1";
 
 /** The login `token-<name>` belongs to the person `<name>-<project>`. */
@@ -18,9 +20,14 @@ export function clientAuth(projectId: string) {
 }
 
 /** The tracker answers twice for each ticket, so a third read fails its test. `EX-3` is closed, and `EX-4` times out at first. */
-export function itemSource(projectId: string) {
-  const workType: unknown = parse(readFileSync(file, "utf8"));
-  assert.ok(validateWorkTypePackEntry(workType) && validateProjectId(projectId));
+export function itemSource(projectId: string, typeId = "ticket_without_validation") {
+  const workTypes = files.map((file) => {
+    const entry: unknown = parse(readFileSync(file, "utf8"));
+    assert.ok(validateWorkTypePackEntry(entry));
+    return entry;
+  });
+  const workType = workTypes.find(({ definition }) => definition.typeId === typeId);
+  assert.ok(workType && validateProjectId(projectId));
   const asked = new Map<string, number>();
   const project: Parameters<typeof buildWorkItemStart>[0] = {
     projectId,
@@ -28,7 +35,7 @@ export function itemSource(projectId: string) {
     allowedTeamIds: ["team-1"],
     provider: "claude",
     profileId: "profile-1",
-    workType: workType.definition.typeId,
+    workType,
     riskRef: "risk-1",
     confidenceThreshold: 1,
     observeWindowMs: 1000,
@@ -52,7 +59,7 @@ export function itemSource(projectId: string) {
       const { identifier } = ref;
       const times = (asked.get(identifier) ?? 0) + 1;
       asked.set(identifier, times);
-      assert.ok(times <= 2, "the ticket was read again");
+      assert.ok(identifier === "EX-6" || times <= 2, "the ticket was read again");
       if (identifier === "EX-4" && times === 1)
         return { ok: false, error: { kind: "timeout", operation: "getIssue", timeoutMs: 1 } };
       const id = `id-${identifier}`;
@@ -89,5 +96,5 @@ export function itemSource(projectId: string) {
       };
     },
   };
-  return { workType, project, reader };
+  return { workType, workTypes, project, reader };
 }

@@ -17,6 +17,7 @@ import {
   admitCapacitySlot,
   fenceAttempt,
   type RelayTargets,
+  readItemIntake,
   readRunState,
   recordCapacityPool,
   recordItemManifest,
@@ -33,7 +34,7 @@ import { aFence, aLogicalTurn, aRelease, testRunRules } from "@acharapakha/facto
 import { principal } from "./fixtures/client-sessions.ts";
 import { ownSpendOnly, workPages } from "./fixtures/read-pages.ts";
 
-async function setup(t: TestContext) {
+async function setup(t: TestContext, defaultWorkType = "ticket_without_validation") {
   const project = await openProject(t);
   const { projectId, asOwner } = project;
   for (const [who, right] of [
@@ -56,12 +57,12 @@ async function setup(t: TestContext) {
     import { ticketBindings } from "./src/bindings/tickets.ts";
     import { workBindings } from "./src/bindings/work.ts";
     import { clientAuth, itemSource } from "./tests/fixtures/items-service.ts";
-    const { FACTORY_APP_PASSWORD, POSTGRES_PORT, PROJECT } = process.env;
+    const { FACTORY_APP_PASSWORD, POSTGRES_PORT, PROJECT, WORK_TYPE } = process.env;
     const db = openRepositories({
       host: "127.0.0.1", port: Number(POSTGRES_PORT), database: "factory", max: 4,
       password: { revealText: () => FACTORY_APP_PASSWORD }, ready: { open: true },
     });
-    const source = itemSource(PROJECT);
+    const source = itemSource(PROJECT, WORK_TYPE);
     const server = await startHttp({ host: "127.0.0.1", port: 0, clientAuth: clientAuth(PROJECT) }, [
       ...intakeBindings({ db, servingBuild: "test", source: async () => source }),
       ...workBindings(db, "test"),
@@ -73,7 +74,7 @@ async function setup(t: TestContext) {
   `;
   const child = spawn(process.execPath, ["--input-type=module", "--eval", code], {
     cwd: new URL("../", import.meta.url),
-    env: { ...process.env, PROJECT: projectId },
+    env: { ...process.env, PROJECT: projectId, WORK_TYPE: defaultWorkType },
     stdio: ["ignore", "pipe", "inherit"],
   });
   const closed = once(child, "close");
@@ -89,12 +90,12 @@ async function setup(t: TestContext) {
       projectId,
       onDeprecation: () => {},
     });
-  const start = (id: string, ticketRef = "EX-1", as = "owner") => {
+  const start = (id: string, ticketRef = "EX-1", as = "owner", workType?: string) => {
     assert.ok(validateCommandId(id));
     return client(as).submitIntake({
       commandId: id,
       schemaId: "urn:factory:intake:SubmitIntake:1",
-      payload: { ticketRef },
+      payload: { ticketRef, ...(workType !== undefined && { workType }) },
     });
   };
   return { ...project, owner: client("owner"), member: client("member"), stranger: client("stranger"), start };
@@ -898,4 +899,70 @@ test("a member reads items and can't start, stop, resume or cancel one", async (
       }),
   ])
     await assert.rejects(command, problem("access_denied"));
+});
+
+// Why: a start may pick another released work type, as long as it never weakens the project's review or changes an open item's type.
+test("a start picks a released work type without weakening review or changing an open item's type", async (t) => {
+  const { start, context, projectId, asOwner } = await setup(t);
+  const storedCount = async (project = projectId) =>
+    Number((await asOwner("select count(*)::int as n from public.intakes where project_id=$1", [project]))[0]?.n ?? 0);
+
+  // Unknown and unsupported types are declined before reading the ticket (EX-1 keeps its two-read allowance) or storing an intake.
+  assert.deepEqual((await start("unknown", "EX-1", "owner", "missing")).decline?.recovery, {
+    variant: "ref",
+    recoveryRef: "unknown_work_type",
+  });
+  assert.deepEqual((await start("unreleased", "EX-1", "owner", "ticket")).decline?.recovery, {
+    variant: "ref",
+    recoveryRef: "unsupported_work_type",
+  });
+  assert.equal(await storedCount(), 0);
+
+  // An explicit released type with stronger review starts and pins that definition.
+  const reviewed = await start("reviewed", "EX-6", "owner", "ticket_with_review");
+  const firstId = reviewed.resultingRef?.id;
+  assert.ok(reviewed.resultingRef?.kind === "item" && validateItemId(firstId));
+  assert.equal((await readItemIntake(context, firstId))?.workType, "ticket_with_review");
+  const [dispatched] = await asOwner(
+    "select preconditions->'start'->'workDefinition'->>'typeId' as type, preconditions->'start'->'stagePlans' ? 'review' as has_review from public.outbox where project_id=$1 and target_ref=$2",
+    [projectId, firstId],
+  );
+  assert.deepEqual(dispatched, { type: "ticket_with_review", has_review: true });
+
+  // A duplicate start with the same type names the running item; another type (explicit or default) is refused naming the open item.
+  const same = await start("same", "EX-6", "owner", "ticket_with_review");
+  assert.deepEqual(same.resultingRef && [same.resultingRef.kind, same.resultingRef.id], ["running_item", firstId]);
+  const intakesBeforeMismatch = await storedCount();
+  for (const [cmd, chosen] of [
+    ["mismatch-explicit", "ticket_without_validation"],
+    ["mismatch-default", undefined],
+  ] as const) {
+    const mismatch = await start(cmd, "EX-6", "owner", chosen);
+    assert.equal(mismatch.disposition, "declined");
+    assert.deepEqual(mismatch.decline?.recovery, { variant: "ref", recoveryRef: `work_type_mismatch:${firstId}` });
+  }
+  assert.equal(await storedCount(), intakesBeforeMismatch);
+  assert.equal((await readItemIntake(context, firstId))?.workType, "ticket_with_review");
+
+  // Once the item ends, the next start is a new try that may take the project's default work type.
+  await asOwner(
+    `insert into public.items_projection values ($1,$2,'ticket_with_review','closed',0,'{"variant":"stable"}','manifest','[]',1,'origin')`,
+    [projectId, firstId],
+  );
+  const next = await start("default-next", "EX-6");
+  const secondId = next.resultingRef?.id;
+  assert.ok(next.resultingRef?.kind === "item" && validateItemId(secondId) && secondId !== firstId);
+  assert.equal((await readItemIntake(context, secondId))?.workType, "ticket_without_validation");
+
+  // On a project that requires review, choosing an unreviewed change type is refused before reading the ticket.
+  const strict = await setup(t, "ticket_with_review");
+  assert.deepEqual((await strict.start("downgrade", "EX-1", "owner", "ticket_without_validation")).decline?.recovery, {
+    variant: "ref",
+    recoveryRef: "review_weakened",
+  });
+  assert.equal(await storedCount(strict.projectId), 0);
+  const strictDefault = await strict.start("strict-default", "EX-1");
+  const strictId = strictDefault.resultingRef?.id;
+  assert.ok(strictDefault.resultingRef?.kind === "item" && validateItemId(strictId));
+  assert.equal((await readItemIntake(strict.context, strictId))?.workType, "ticket_with_review");
 });
