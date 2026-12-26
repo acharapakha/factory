@@ -121,13 +121,14 @@ struct Fixtures {
       id: id, digest: Self.digest(id, revision: revision), title: title, isPending: true, isDecidable: true,
       critical: isCritical ? .critical([hit]) : .notCritical, would: would.joined(separator: "\n"), isUntrusted: true,
       steps: [
-        .init(id: "push", action: "git.push", target: "git work/\(number)", revision: nil, commit: commit, conditions: []),
+        .init(id: "push", action: ApprovalCard.Step.words("git_push"), target: "git work/\(number)",
+          revision: nil, commit: commit, conditions: []),
         .init(
-          id: "open", action: "pull_request.open", target: "code host example/library-map", revision: nil,
+          id: "open", action: ApprovalCard.Step.words("open_pr"), target: "code host example/library-map", revision: nil,
           commit: commit, conditions: []),
         .init(
-          id: "merge", action: "pull_request.merge", target: "code host example/library-map", revision: "main",
-          commit: commit, conditions: ["checks_green"]),
+          id: "merge", action: ApprovalCard.Step.words("merge"), target: "code host example/library-map", revision: "main",
+          commit: commit, conditions: [ApprovalCard.Step.words("ci_green")]),
       ],
       evidence: [
         .init(name: "diff: change", digest: digest),

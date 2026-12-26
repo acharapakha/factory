@@ -63,7 +63,8 @@ public final class ApprovalController {
   /// It is worked out anew for each question, with the time of that moment. So what a button showed is checked again
   /// right before anything is sent.
   public var standing: Standing {
-    Self.standing(
+    if command.state == .ready, let problem = command.problem { return .failed(problem) }
+    return Self.standing(
       of: id, digest: digest, command: command.state, board: board.state, card: card.state, takes: source.takes(.approve) || source.takes(.reject),
       at: card.now())
   }
@@ -94,7 +95,7 @@ public final class ApprovalController {
 
   /// Whether the approval of exactly this digest can still be taken back, also right after it was given here.
   public var canWithdraw: Bool {
-    guard card.state.isFresh(at: card.now()), let shown = card.state.value, shown.digest == digest else { return false }
+    guard command.problem == nil, card.state.isFresh(at: card.now()), let shown = card.state.value, shown.digest == digest else { return false }
     return switch command.state {
     case .ready, .done: shown.isWithdrawable && source.takes(.withdraw)
     case .sending, .accepted, .answerUnknown, .unresolved, .refused: false

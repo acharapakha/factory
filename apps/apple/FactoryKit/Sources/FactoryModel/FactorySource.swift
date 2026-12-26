@@ -8,7 +8,7 @@ public enum SourceProblem: Error, Hashable, Sendable {
   case noAnswer
   /// What was asked for is not there, or not for this login.
   case gone
-  /// The login on this device can't be read now, for example while the device is locked.
+  /// What this device keeps, the login or a command, can't be read now, for example while the device is locked.
   case loginUnavailable
   /// This app is too old for the factory, or the factory for this app.
   case versionsDiffer
@@ -44,10 +44,12 @@ public protocol FactorySource: Sendable {
   func question(for approval: ApprovalID, digest: Digest) async throws(SourceProblem) -> ApprovalQuestion
   /// Notes the command on this device and sends it, once. What surely never left is refused with `notSent`.
   func send(_ command: FactoryCommand) async throws(AnswerLost) -> CommandAnswer
-  /// What became of a command, or nil when the factory doesn't know it. This never sends it.
+  /// What became of a command, or nil when the factory gives no receipt for it. This never sends it, and the command
+  /// stays noted: whoever has shown its end calls `forget`.
   func outcome(of command: FactoryCommand) async throws(SourceProblem) -> CommandAnswer?
-  /// Commands that were sent, also before this start of the app, and of which no end is known.
-  func unsettled() async -> [FactoryCommand]
+  /// Commands that were sent, also before this start of the app, and of which no end is known. They hold no code and no
+  /// reason. It throws when this device can't say.
+  func unsettled() async throws(SourceProblem) -> [FactoryCommand]
   /// No longer keeps it as unsettled. False when this device can't do that now.
   func forget(_ command: FactoryCommand) async -> Bool
 }

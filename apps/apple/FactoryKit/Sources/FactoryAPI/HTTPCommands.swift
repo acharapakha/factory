@@ -53,7 +53,7 @@ extension HTTPSource {
       projectId: project, id: id.rawValue, command: command, payload: .init(expectedDigest: digest.rawValue))
     switch await transport.send(begin) {
     case .receipt(let receipt):
-      guard fits(receipt, command, begin.operation), receipt.disposition == .known(.applied) else { throw .noAnswer }
+      guard isSound(receipt, command, begin.operation), receipt.disposition == .known(.applied) else { throw .noAnswer }
     case .refused(let code): throw ["access_denied", "stale_revision"].contains(code) ? .gone : .noAnswer
     case .notSent(let problem): throw problem
     case .lost: throw .noAnswer
@@ -76,7 +76,7 @@ extension HTTPSource {
     }
     // From here to the note nothing waits, so no other command can come in between.
     do {
-      if let earlier = try saved.all().first(where: { $0.action.subject == command.action.subject }) {
+      if let earlier = try saved.all().own.first(where: { $0.action.subject == command.action.subject }) {
         // The same one was sent already. Only its receipt can tell more.
         if earlier.id == command.id { throw AnswerLost() }
         return .refused(.earlierUnsettled)
@@ -98,11 +98,13 @@ extension HTTPSource {
     case .notSent(let problem): answer = .refused(.notSent(problem))
     case .lost: throw AnswerLost()
     }
-    settle(command, answer)
+    // When the note can't be removed now, the next start asks for the receipt once more.
+    if answer != .accepted { _ = forget(command) }
     return answer
   }
 
   public func outcome(of command: FactoryCommand) async throws(SourceProblem) -> CommandAnswer? {
+    asked[command.id] = .now
     let receipt: Wire.CommandReceipt
     do throws(SourceProblem) {
       receipt = try await transport.ask(Wire.getCommand(projectId: project, commandId: command.id.wire))
@@ -111,19 +113,29 @@ extension HTTPSource {
       throw error
     }
     guard let answer = await answer(receipt, to: command) else { throw .noAnswer }
-    settle(command, answer)
     return answer
   }
 
   /// One that is on its way is not among them: whoever sent it waits for the answer.
-  public func unsettled() -> [FactoryCommand] {
-    ((try? saved?.all()) ?? []).filter { !underWay.contains($0.id) }
+  public func unsettled() throws(SourceProblem) -> [FactoryCommand] {
+    try noted().own.filter { !underWay.contains($0.id) }
   }
   public func forget(_ command: FactoryCommand) -> Bool { (try? saved?.remove(command)) != nil }
 
-  /// When the note can't be removed now, the next start asks for the receipt once more.
-  private func settle(_ command: FactoryCommand, _ answer: CommandAnswer) {
-    if answer != .accepted { _ = forget(command) }
+  /// Those that no screen has asked about for a while.
+  func unattended() throws(SourceProblem) -> [FactoryCommand] {
+    try unsettled().filter { command in asked[command.id].map { .now - $0 > every * 4 } ?? true }
+  }
+  /// What was noted with an earlier login belongs to this one, too, when the factory shows it the receipt: it does so
+  /// only for whoever sent the command.
+  func claimed() async throws(SourceProblem) -> SavedCommands.Found {
+    for command in try noted().others where (try? await outcome(of: command)) != nil {
+      do { try saved?.keep(command) } catch { throw .loginUnavailable }
+    }
+    return try noted()
+  }
+  private func noted() throws(SourceProblem) -> SavedCommands.Found {
+    do { return try saved?.all() ?? .init() } catch { throw .loginUnavailable }
   }
 
   // MARK: What is sent
@@ -193,12 +205,22 @@ extension HTTPSource {
 
   // MARK: What comes back
 
-  private func fits(_ receipt: Wire.CommandReceipt, _ command: UUID, _ operation: String) -> Bool {
-    receipt.projectId == project && receipt.commandId == command.wire && receipt.operationName == operation
+  /// Whether a receipt is about this command and keeps the contract's rule: it holds a decline exactly when it is
+  /// declined, names no result then, and names one when it is applied.
+  private func isSound(_ receipt: Wire.CommandReceipt, _ command: UUID, _ operation: String) -> Bool {
+    guard receipt.projectId == project, receipt.commandId == command.wire, receipt.operationName == operation else {
+      return false
+    }
+    return switch receipt.disposition {
+    case .known(.accepted): receipt.decline == nil
+    case .known(.applied): receipt.decline == nil && receipt.resultingRef != nil
+    case .known(.declined): receipt.decline != nil && receipt.resultingRef == nil
+    case .other: false
+    }
   }
-  /// Nil for a receipt that is not about this command.
+  /// Nil for a receipt that settles nothing.
   private func answer(_ receipt: Wire.CommandReceipt, to command: FactoryCommand) async -> CommandAnswer? {
-    guard fits(receipt, command.id, command.action.kind.operations[0]) else { return nil }
+    guard isSound(receipt, command.id, command.action.kind.operations[0]) else { return nil }
     switch receipt.disposition {
     case .known(.accepted): return .accepted
     case .known(.applied): return .done

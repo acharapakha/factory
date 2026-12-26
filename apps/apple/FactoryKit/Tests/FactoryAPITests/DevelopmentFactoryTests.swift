@@ -62,7 +62,7 @@
     let project = try #require(try await HTTPSource.discover(transport).first)
     #expect(project.id == "proj-1")
     let own = URL.temporaryDirectory.appending(path: "commands-\(UUID().uuidString)", directoryHint: .isDirectory)
-    return HTTPSource(transport, project, commandsIn: folder ?? own)
+    return HTTPSource(transport, project, login: login, commandsIn: folder ?? own)
   }
   @MainActor private func opened(_ source: HTTPSource) async throws -> ApprovalController {
     let board = ScreenController<Board>.board(source)
@@ -98,7 +98,7 @@
       await #expect(throws: AnswerLost.self) { try await source.send(command) }
 
       let again = try await device("synthetic-alice", at: factory, folder)
-      #expect(await again.unsettled().map(\.id) == [command.id])
+      #expect(try await again.unsettled().map(\.id) == [command.id])
       let screen = CommandController(again)
       await screen.ask()
       guard case .done(let settled) = screen.state else {
@@ -106,7 +106,7 @@
         return
       }
       #expect(settled.id == command.id)
-      #expect(await again.unsettled().isEmpty)
+      #expect(try await again.unsettled().isEmpty)
     }
 
     @Test func aConfirmationThatIsOverIsAskedForAgain() async throws {

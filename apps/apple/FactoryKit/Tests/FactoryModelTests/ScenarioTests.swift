@@ -1,3 +1,5 @@
+// The made-up factory is in no release build.
+#if DEBUG
 import Foundation
 import Testing
 
@@ -253,3 +255,4 @@ func aRequestThatMovesOnCanNotBeDecided(_ scenario: Scenario, _ standing: Approv
   #expect(took < .seconds(5))
   print("20,000 lines: \(took)")
 }
+#endif

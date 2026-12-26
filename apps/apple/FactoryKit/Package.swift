@@ -12,7 +12,7 @@ let package = Package(
     .target(name: "FactoryModel"),
     .target(name: "FactoryStandIn", dependencies: ["FactoryModel"]),
     .target(name: "FactoryAPI", dependencies: ["FactoryModel"]),
-    .target(name: "FactoryEntry", dependencies: ["FactoryAPI", "FactoryModel"]),
+    .target(name: "FactoryEntry", dependencies: ["FactoryAPI", "FactoryModel", "FactoryTheme"]),
     .target(name: "FactoryTheme", swiftSettings: [.treatAllWarnings(as: .error)]),
     .testTarget(
       name: "FactoryModelTests",

@@ -23,9 +23,10 @@ private func connect(_ address: URL, _ folder: URL, _ operations: Set<String> = 
   throws -> HTTPSource
 {
   let transport = try #require(Transport(address: address, logins: TestLogin(token: login)))
-  return HTTPSource(transport, FactoryProject(id: "proj-1", name: "one", operations: operations), commandsIn: folder)
+  return HTTPSource(
+    transport, FactoryProject(id: "proj-1", name: "one", operations: operations), login: login, commandsIn: folder)
 }
-private func example(_ path: String, _ change: [String: Any] = [:]) throws -> Data {
+func example(_ path: String, _ change: [String: Any] = [:]) throws -> Data {
   let file = URL(filePath: #filePath).deletingLastPathComponent()
     .appending(path: "../../../../../packages/contracts/fixtures/valid/\(path).json").standardized
   let read = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any]
@@ -140,7 +141,11 @@ extension LocalServer {
   await other.ask()
   #expect(other.state == .ready)
   await screen.ask()
-  #expect(screen.state == .done(command))
+  guard case .done(let settled) = screen.state else {
+    Issue.record("\(screen.state)")
+    return
+  }
+  #expect(settled.id == command.id)
   #expect(server.commands.count == 1 && desk.folder.files.isEmpty)
 }
 
@@ -200,12 +205,97 @@ extension LocalServer {
   #expect(try await said(.init(status: 202, body: other)) == (nil, 1))
 }
 
-/// Why: a one-time code or a note in clear text would outlive its use.
-@Test func aNoteHoldsNoCode() throws {
-  let saved = SavedCommands(in: folder(), factory: URL(filePath: "/"), project: "p")
-  let command = FactoryCommand(.approve("appr-1", digest: digest, code: "918273"))
-  try saved.keep(command)
-  #expect(try saved.all() == [FactoryCommand(.approve("appr-1", digest: digest, code: nil), id: command.id)])
+/// Why: a one-time code or the owner's own words in clear text would outlive their use.
+@Test func aNoteHoldsNoSecretAndNoWords() throws {
+  let folder = CommandTestsFolder()
+  let saved = SavedCommands(in: folder.url, factory: URL(filePath: "/"), project: "p", login: "made-up-login")
+  let sent: [FactoryCommand.Action] = [
+    .approve("appr-1", digest: digest, code: "secret-code"), .reject("appr-2", digest: digest, reason: "Private words"),
+    .withdraw("appr-3", digest: digest), .start("LIB-7"), .resume("item-1"), .cancel("item-2", reason: "Private words"),
+  ]
+  for action in sent { try saved.keep(FactoryCommand(action)) }
+  let bytes = try folder.files.map { String(decoding: try Data(contentsOf: $0), as: UTF8.self) }
+  #expect(bytes.count == 6)
+  for text in bytes { #expect(!["secret-code", "Private words", "made-up-login"].contains(where: text.contains)) }
+  // The rest is what the next start asks for.
+  let found = try saved.all()
+  #expect(
+    found.own.map(\.action) == [
+      .approve("appr-1", digest: digest, code: nil), .reject("appr-2", digest: digest, reason: ""),
+      .withdraw("appr-3", digest: digest), .start("LIB-7"), .resume("item-1"), .cancel("item-2", reason: nil),
+    ])
+}
+
+/// Why: whoever takes a note that can't be read for none does the same thing twice.
+@MainActor @Test func aNoteThatCanNotBeReadIsNeverForgotten() async throws {
+  let desk = Desk()
+  let server = try await desk.serve()
+  desk.world.withLock { $0.losesReplies = true }
+  let source = try connect(server.address, desk.folder.url)
+  _ = try? await source.send(FactoryCommand(.start("LIB-7")))
+  let file = try #require(desk.folder.files.first)
+  let folder = file.deletingLastPathComponent().path()
+  try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: folder)
+  await #expect(throws: SourceProblem.loginUnavailable) { try await source.unsettled() }
+  let screen = CommandController(source)
+  await screen.ask()
+  #expect(screen.problem == .loginUnavailable)
+  try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder)
+  await screen.ask()
+  if case .done = screen.state {} else { Issue.record("\(screen.state)") }
+  #expect(screen.problem == nil)
+
+  _ = try? await source.send(FactoryCommand(.start("LIB-8")))
+  let next = try #require(desk.folder.files.first)
+  try Data("{}".utf8).write(to: next)
+  #expect(try await source.claimed().unreadable == 1)
+  #expect(desk.folder.files == [next])
+}
+
+/// Why: without its note, nobody could ask what became of a command whose answer is still to come.
+@MainActor @Test func aCommandOnItsWayCanNotBeGivenUp() async throws {
+  let folder = CommandTestsFolder()
+  let mayAnswer = Mutex(false)
+  let slow = try await LocalServer(whole: true) { question in
+    while question.head.hasPrefix("POST"), !mayAnswer.withLock({ $0 }) { Thread.sleep(forTimeInterval: 0.01) }
+    return LocalServer.Answer.none
+  }
+  let screen = CommandController(try connect(slow.address, folder.url))
+  async let sending: Void = screen.send(.start("LIB-7"))
+  while folder.files.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+  #expect(await !screen.giveUp())
+  #expect(folder.files.count == 1)
+  mayAnswer.withLock { $0 = true }
+  await sending
+  #expect(await screen.giveUp())
+  #expect(folder.files.isEmpty)
+}
+
+/// Why: a receipt that contradicts itself says nothing for sure, and its note is all that is left of the command.
+@Test func aReceiptThatBreaksTheRulesSettlesNothing() async throws {
+  func settles(_ change: [String: any Sendable], without gone: String? = nil) async throws -> Bool {
+    let folder = CommandTestsFolder()
+    let server = try await LocalServer(whole: true) { question in
+      guard let id = question.json?["commandId"] as? String,
+        let whole = try? example(
+          "commands/CommandReceipt/applied",
+          ["projectId": "proj-1", "commandId": id, "operationName": "SubmitIntake"].merging(change) { $1 }),
+        var receipt = try? JSONSerialization.jsonObject(with: whole) as? [String: Any]
+      else { return nil }
+      if let gone { receipt[gone] = nil }
+      return (try? JSONSerialization.data(withJSONObject: receipt)).map { .init(status: 202, body: $0) }
+    }
+    let said = try? await connect(server.address, folder.url).send(FactoryCommand(.start("LIB-7")))
+    #expect((said == nil) == (folder.files.count == 1))
+    return said != nil
+  }
+  let decline: [String: any Sendable] = ["code": "access_denied", "recovery": ["variant": "none"] as [String: String]]
+  #expect(try await settles([:]))
+  #expect(try await !settles([:], without: "resultingRef"))
+  #expect(try await !settles(["decline": decline]))
+  #expect(try await settles(["disposition": "declined", "decline": decline], without: "resultingRef"))
+  #expect(try await !settles(["disposition": "declined", "decline": decline]))
+  #expect(try await !settles(["disposition": "declined"], without: "resultingRef"))
 }
 
 extension String {

@@ -5,6 +5,8 @@ import Observation
 @MainActor @Observable
 public final class CommandController {
   public private(set) var state = CommandState.ready
+  /// Why this device can't say whether a command from before is waiting. Nothing may be decided then.
+  public private(set) var problem: SourceProblem?
   @ObservationIgnored private let source: any FactorySource
   @ObservationIgnored private let subject: FactoryCommand.Subject?
 
@@ -31,23 +33,29 @@ public final class CommandController {
   }
   /// The owner has seen how it ended.
   public func dismiss() { state.apply(.dismiss) }
-  /// The owner no longer waits for the answer and can decide anew. When this device can't forget it now, it stays.
-  public func giveUp() async {
-    guard let command = state.command, state.isUnsettled else { return }
-    if await source.forget(command), state.command == command { state.apply(.giveUp) }
+  /// The owner no longer waits for the answer and can decide anew. False when this device can't forget it now.
+  @discardableResult
+  public func giveUp() async -> Bool {
+    guard let command = state.command, state.canGiveUp, await source.forget(command) else { return false }
+    return state.command == command && state.apply(.giveUp)
   }
 
   /// Takes up a command from before, and asks what became of one that is not settled. It never sends.
   public func ask() async {
     if state == .ready {
-      let command = await source.unsettled().first { subject == nil || $0.action.subject == subject }
-      if let command { state.apply(.found(command)) }
+      do throws(SourceProblem) {
+        let command = try await source.unsettled().first { subject == nil || $0.action.subject == subject }
+        problem = nil
+        if let command { state.apply(.found(command)) }
+      } catch { problem = error }
     }
     switch state {
     case .accepted(let command), .answerUnknown(let command), .unresolved(let command, _):
       do throws(SourceProblem) {
         let answer = try await source.outcome(of: command)
         state.apply(answer.map { .answered(command.id, $0) } ?? .unresolved(command.id, .notKnown))
+        // Its end is on the screen now, so its note can go.
+        if state.command == command, !state.isUnsettled { _ = await source.forget(command) }
       } catch {
         state.apply(.unresolved(command.id, .notAsked(error)))
       }

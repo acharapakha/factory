@@ -1,3 +1,4 @@
+import FactoryAPI
 import FactoryEntry
 import FactoryModel
 import SwiftUI
@@ -8,6 +9,8 @@ import SwiftUI
 
 @main
 struct FactoryPhoneApp: App {
+  /// One for the whole app: windows with sessions of their own could send the same thing twice.
+  @State private var session = FactorySession(service: "com.example.factory.phone")
   #if DEBUG
     /// The made-up factory, when the app is started with `-scenario <name>`.
     private let standIn = Scenario.fromLaunch.map { StandInSource($0) }
@@ -26,7 +29,7 @@ struct FactoryPhoneApp: App {
     #endif
   }
   private var real: some View {
-    FactoryGate(service: "com.example.factory.phone") { BoardScreen(source: $0) }
+    FactoryGate(session) { BoardScreen(source: $0) }
   }
 }
 

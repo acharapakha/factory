@@ -7,12 +7,12 @@ import struct CryptoKit.SHA256
 /// `HTTPCommands.swift`.
 public actor HTTPSource: FactorySource {
   let transport: Transport
-  let project: String
+  nonisolated let project: String
   /// What the factory offers in this project.
   nonisolated let operations: Set<String>
   /// Nil for a source that only reads.
   nonisolated let saved: SavedCommands?
-  private let every: Duration
+  let every: Duration
   private let within: Duration
   struct Confirmation {
     let digest: Digest
@@ -21,6 +21,8 @@ public actor HTTPSource: FactorySource {
   var confirmations: [ApprovalID: Confirmation] = [:]
   /// Commands that were sent and are not answered yet.
   var underWay: Set<FactoryCommand.ID> = []
+  /// When a receipt was last asked for, by a screen or by the session.
+  var asked: [FactoryCommand.ID: ContinuousClock.Instant] = [:]
   /// The mark of a request belongs to its exact content, so an answer stays true. Two requests can have the same digest,
   /// for it doesn't hold their ID.
   private var marks: [Asked: Critical] = [:]
@@ -39,11 +41,15 @@ public actor HTTPSource: FactorySource {
     guard let transport = Transport(address: address, logins: logins) else { return nil }
     self.init(transport, project: project, operations: [], saved: nil, askEvery: every, answersWithin: within)
   }
-  /// `project` is what `discover` gave, so that only what the factory offers is ever sent.
-  init(_ transport: Transport, _ project: FactoryProject, commandsIn folder: URL) {
+  /// `project` is what `discover` gave, so that only what the factory offers is ever sent. `login` is the one that
+  /// `transport` sends.
+  init(
+    _ transport: Transport, _ project: FactoryProject, login: String, commandsIn folder: URL,
+    askEvery every: Duration = .seconds(5)
+  ) {
     self.init(
       transport, project: project.id, operations: project.operations,
-      saved: SavedCommands(in: folder, factory: transport.address, project: project.id))
+      saved: SavedCommands(in: folder, factory: transport.address, project: project.id, login: login), askEvery: every)
   }
   private init(
     _ transport: Transport, project: String, operations: Set<String>, saved: SavedCommands?,
@@ -148,11 +154,12 @@ public actor HTTPSource: FactorySource {
       isUntrusted: view.labels.untrusted || view.bundle.labels.untrusted,
       steps: view.scope.steps.map { step in
         .init(
-          id: step.stepId, action: step.action, target: written("\(step.targetRef.system) \(step.targetRef.object)"),
+          id: step.stepId, action: ApprovalCard.Step.words(step.action), target: written("\(step.targetRef.system) \(step.targetRef.object)"),
           revision: step.targetRef.revision.map(written), commit: step.artifactRevision.map(written),
           conditions: step.conditions.map { condition in
             let parameters = (condition.parameters ?? [:]).sorted { $0.key < $1.key }
-            return written(([condition.variant] + parameters.map { "\($0.key): \($0.value)" }).joined(separator: ", "))
+            return ([ApprovalCard.Step.words(condition.variant)] + parameters.map { written("\($0.key): \($0.value)") })
+              .joined(separator: ", ")
           })
       },
       evidence: view.bundle.items.map { .init(name: "\($0.variant.word): \($0.ref.id)", digest: Digest($0.digest)) },

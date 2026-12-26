@@ -1,8 +1,8 @@
 import Foundation
 
 /// Something the owner wants done. The factory knows it by its ID, so what became of it can be asked for later.
-public struct FactoryCommand: Identifiable, Hashable, Sendable, Codable {
-  public enum Action: Hashable, Sendable, Codable {
+public struct FactoryCommand: Identifiable, Hashable, Sendable {
+  public enum Action: Hashable, Sendable {
     /// `code` is the one-time code where the factory asks for one.
     case approve(ApprovalID, digest: Digest, code: String?)
     case reject(ApprovalID, digest: Digest, reason: String)
@@ -12,7 +12,7 @@ public struct FactoryCommand: Identifiable, Hashable, Sendable, Codable {
     case resume(ItemID)
     case cancel(ItemID, reason: String?)
   }
-  public enum Kind: CaseIterable, Sendable { case approve, reject, withdraw, start, resume, cancel }
+  public enum Kind: String, CaseIterable, Sendable { case approve, reject, withdraw, start, resume, cancel }
   /// What a command is about. Only one at a time is under way for each.
   public enum Subject: Hashable, Sendable {
     case approval(ApprovalID)
@@ -78,7 +78,7 @@ public enum Refusal: Hashable, Sendable {
 /// asked what became of it. What comes back names the command, so a late answer to one never settles another.
 public enum CommandState: Hashable, Sendable {
   public enum Unresolved: Hashable, Sendable {
-    /// The factory answered that it has no such command.
+    /// The factory gives this login no receipt. It says the same when there is none and when it may not be seen.
     case notKnown
     /// Nobody could be asked.
     case notAsked(SourceProblem)
@@ -153,6 +153,13 @@ public enum CommandState: Hashable, Sendable {
     switch self {
     case .sending, .accepted, .answerUnknown, .unresolved: true
     case .ready, .done, .refused: false
+    }
+  }
+  /// The owner may stop waiting. Before the factory was asked, the note on this device is all that knows of the command.
+  public var canGiveUp: Bool {
+    switch self {
+    case .accepted, .unresolved: true
+    case .ready, .sending, .answerUnknown, .done, .refused: false
     }
   }
 }
