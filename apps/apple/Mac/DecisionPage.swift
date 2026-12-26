@@ -9,22 +9,16 @@ struct DecisionPage: View {
   let decision: Desk.Decision
 
   var body: some View {
-    GeometryReader { window in
-      VStack(spacing: 0) {
-        Document {
-          heading
-          if let card = decision.controller.card.state.value {
-            if case .stale(_, let readAt, _) = decision.controller.card.state {
-              StaleNotice(readAt: readAt, note: decision.controller.card.state.staleNote) {
-                Task { await decision.controller.card.refresh() }
-              }
-            }
-            // What was opened stays on the page only as long as it is what the request asks for.
-            if card.digest == decision.summary.digest { parts(card) }
+    AnsweredPage(desk: desk, place: .approval(decision.summary.id)) {
+      heading
+      if let card = decision.controller.card.state.value {
+        if case .stale(_, let readAt, _) = decision.controller.card.state {
+          StaleNotice(readAt: readAt, note: decision.controller.card.state.staleNote) {
+            Task { await decision.controller.card.refresh() }
           }
         }
-        .frame(minHeight: window.size.height * 0.4)
-        AnswerBar(desk: desk, decision: decision).layoutPriority(1)
+        // What was opened stays on the page only as long as it is what the request asks for.
+        if card.digest == decision.summary.digest { parts(card) }
       }
     }
     .task { await decision.controller.run() }

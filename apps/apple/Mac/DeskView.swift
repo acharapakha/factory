@@ -40,6 +40,8 @@ struct DeskView: View {
     .onChange(of: desk.place, arrange)
     .onChange(of: isNarrow && textSize.isAccessibilitySize, arrange)
     .task { await desk.board.run() }
+    .task { await desk.follow() }
+    .focusedSceneValue(desk)
   }
 
   /// The board has the whole window, and so has an entry in large words, whose answer bar needs the room. The queue is
@@ -59,12 +61,32 @@ struct DeskView: View {
           DecisionPage(desk: desk, decision: decision).id(ObjectIdentifier(decision))
         }
       case .item(let id): ItemPage(desk: desk, id: id).id(id)
+      case .ticket(let key): TicketPage(desk: desk, key: key).id(key)
       case nil:
         ContentUnavailableView {
           Text("Choose an entry").factoryFont(.h3).foregroundStyle(theme.textStrong)
         } description: {
           Text("What needs you stands at the side. The board shows all work.").factoryFont(.body)
             .foregroundStyle(theme.text)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+      }
+    }
+  }
+}
+
+/// A page with the bar for what can be sent from it. The bar keeps its place while the page scrolls.
+struct AnsweredPage<Content: View>: View {
+  let desk: Desk
+  let place: Desk.Place
+  @ViewBuilder let content: Content
+
+  var body: some View {
+    GeometryReader { window in
+      VStack(spacing: 0) {
+        Document { content }.frame(minHeight: window.size.height * 0.4)
+        if let answer = desk.answer(place), let command = desk.command(place) {
+          AnswerBar(desk: desk, place: place, answer: answer, command: command).layoutPriority(1)
         }
       }
     }

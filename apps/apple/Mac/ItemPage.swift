@@ -16,7 +16,7 @@ struct ItemPage: View {
   }
 
   var body: some View {
-    Document {
+    AnsweredPage(desk: desk, place: .item(id)) {
       Answered(controller: desk.board) { board in
         if let item = board.item(id) {
           facts(item, at: board.asOf)
@@ -30,6 +30,7 @@ struct ItemPage: View {
       }
     }
     .task { await detail.run() }
+    .task { await desk.command(.item(id))?.run() }
   }
 
   @ViewBuilder private func facts(_ item: WorkItem, at now: Date) -> some View {
@@ -51,7 +52,6 @@ struct ItemPage: View {
       ForEach(item.approvals) { request in
         Button("Read the request") { desk.open(.approval(request.id)) }.buttonStyle(DeskButton(isMain: true))
       }
-      if !status.offers.isEmpty { Words("This app can't do that yet. Use the terminal.", .detail) }
     }
     TitledCard(title: "History") {
       FactoryKeyValueRow("Started", value: Clock.short(item.startedAt), detail: Clock.age(of: item.startedAt, at: now))

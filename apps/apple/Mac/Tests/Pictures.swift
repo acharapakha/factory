@@ -1,18 +1,22 @@
 #if SCREEN_TESTS
   import AppKit
+  import FactoryEntry
+  import FactoryModel
   import FactoryStandIn
   import FactoryTheme
   import SwiftUI
   import Testing
 
+  @testable import FactoryAPI
   @testable import FactoryMac
 
   nonisolated private let folder = ProcessInfo.processInfo.environment["FACTORY_PICTURES"]
+  nonisolated private let root = ProcessInfo.processInfo.environment["FACTORY_TEST_ROOT"]
 
   /// Draws screens into the folder that FACTORY_PICTURES names, to be looked at. The window is never put on the screen
   /// and takes no focus.
   @MainActor @Suite(.serialized, .enabled(if: folder != nil)) struct Pictures {
-    enum Shown: String, CaseIterable { case start, critical, harmless, item, board }
+    enum Shown: String, CaseIterable { case start, critical, harmless, item, ticket, board }
 
     @Test(arguments: Scenario.allCases) func everyScenario(_ scenario: Scenario) async throws {
       try await draw(scenario, .critical)
@@ -28,16 +32,97 @@
       try await draw(.everyday, shown, text: .accessibility5)
       try await draw(.everyday, shown, theme: .paper, text: .accessibility5, size: CGSize(width: 760, height: 520))
     }
-    @Test(arguments: [AnswerBar.Step.approving, .rejecting], [DynamicTypeSize.large, .accessibility5])
-    func confirming(_ step: AnswerBar.Step, _ text: DynamicTypeSize) async throws {
-      let desk = Desk(StandInSource(.code, pace: 0.2))
+    /// Each page in the middle of a command: chosen, sent and at its end.
+    @Test(arguments: FactoryCommand.Kind.allCases, [FactoryTheme.solarizedDark, .paper])
+    func confirming(_ kind: FactoryCommand.Kind, _ theme: FactoryTheme) async throws {
+      for text in [DynamicTypeSize.large, .accessibility5] {
+        let desk = Desk(StandInSource(kind == .approve ? .code : .everyday, pace: 0.2))
+        await desk.board.refresh()
+        await desk.queue.refresh()
+        let board = try #require(desk.board.state.value)
+        let place: Desk.Place =
+          switch kind {
+          case .approve, .reject, .withdraw: .approval("approval-41")
+          case .resume, .cancel: .item(try #require(board.items.first { $0.status.offers.contains(.resume) }).id)
+          case .start: .ticket(try #require(desk.queue.state.value?.answer?.tickets.first(where: board.canStart)).key)
+          }
+        desk.open(place)
+        let approval = desk.decision("approval-41")?.controller
+        await approval?.card.refresh()
+        await approval?.prepare()
+        if kind == .withdraw { await desk.send(.approve, about: place) }
+        let name = "\(kind)-\(theme.id)-\(text)"
+        let bar = AnswerBar(
+          desk: desk, place: place, answer: try #require(desk.answer(place)),
+          command: try #require(desk.command(place)),
+          asking: kind)
+        try await save(bar, "confirm-\(name)", theme, text, CGSize(width: 800, height: 420))
+        guard text == .large else { continue }
+        try await save(DeskView(desk: desk), "before-\(name)", theme, text, CGSize(width: 1_180, height: 900))
+        await desk.send(kind, about: place, kind == .approve ? "123456" : "No longer needed")
+        try await save(DeskView(desk: desk), "after-\(name)", theme, text, CGSize(width: 1_180, height: 900))
+      }
+    }
+
+    /// The pages before the screens, with a login store and settings that end with the test.
+    @Test(arguments: [FactoryTheme.solarizedDark, .paper]) func theGate(_ theme: FactoryTheme) async throws {
+      let settings = try #require(UserDefaults(suiteName: "pictures-\(UUID().uuidString)"))
+      let session = FactorySession(logins: NoLogins(), settings: settings, folder: .temporaryDirectory)
+      let gate = FactoryGate(session) { DeskWindow(source: $0) }
+      let size = CGSize(width: 1_180, height: 780)
+      try await save(gate, "gate-start-\(theme.id)", theme, .large, size)
+      await session.signIn(address: "http://127.0.0.1:9", login: "made-up")
+      try await save(gate, "gate-problem-\(theme.id)", theme, .large, size)
+      try await save(gate, "gate-problem-\(theme.id)-large", theme, .accessibility5, size)
+    }
+    /// The repository's own development API, which `FACTORY_TEST_ROOT` names the checkout of: from the sign-in to the end
+    /// of a decision, over HTTP. Its login is fixed and made up.
+    @Test(.enabled(if: root != nil)) func theAppDecidesAtADevelopmentFactory() async throws {
+      let (process, output) = (Process(), Pipe())
+      process.executableURL = URL(filePath: "/bin/bash")
+      process.arguments = ["apps/api/tests/stand-in/start.sh"]
+      process.currentDirectoryURL = URL(filePath: try #require(root))
+      process.standardOutput = output
+      try process.run()
+      defer { process.terminate() }
+      var line: String?
+      for try await first in output.fileHandleForReading.bytes.lines {
+        line = first
+        break
+      }
+      let address = String(try #require(line).dropFirst("API ".count))
+
+      let settings = try #require(UserDefaults(suiteName: "pictures-\(UUID().uuidString)"))
+      let folder = URL.temporaryDirectory.appending(path: "commands-\(UUID().uuidString)", directoryHint: .isDirectory)
+      let session = FactorySession(logins: NoLogins(), settings: settings, folder: folder)
+      await session.signIn(address: address, login: "synthetic-alice")
+      guard case .open(let source) = session.state else {
+        Issue.record("\(session.state)")
+        return
+      }
+      let size = CGSize(width: 1_180, height: 900)
+      try await save(FactoryGate(session) { DeskWindow(source: $0) }, "gate-open", .solarizedDark, .large, size)
+
+      let desk = Desk(source)
       await desk.board.refresh()
-      desk.open(.approval("approval-41"))
-      let decision = try #require(desk.decision("approval-41"))
+      let place = Desk.Place.approval("appr-2")
+      desk.open(place)
+      let decision = try #require(desk.decision("appr-2"))
       await decision.controller.card.refresh()
+      try await save(DeskView(desk: desk).environment(session), "real-before", .solarizedDark, .large, size)
       await decision.controller.prepare()
-      let bar = AnswerBar(desk: desk, decision: decision, step: step)
-      try await save(bar, "confirm-\(step)-\(text)", .solarizedDark, text, CGSize(width: 800, height: 420))
+      await desk.send(.approve, about: place)
+      #expect(desk.answer(place)?.title == "You approved this")
+      #expect(desk.board.state.value?.approvals.contains { $0.id == "appr-2" } == false)
+      try await save(DeskView(desk: desk).environment(session), "real-after", .solarizedDark, .large, size)
+      desk.page = .board
+      try await save(DeskView(desk: desk).environment(session), "real-board", .solarizedDark, .large, size)
+      #expect(session.signOut())
+    }
+    private struct NoLogins: LoginStore {
+      func token(for _: URL) -> String? { nil }
+      func keep(_: String, for _: URL) {}
+      func forget(_: URL) {}
     }
 
     private func draw(
@@ -53,6 +138,9 @@
       case .critical: desk.open(.approval("approval-41"))
       case .harmless: desk.open(.approval("approval-42"))
       case .item: desk.open(.item("item-38"))
+      case .ticket:
+        await desk.queue.refresh()
+        desk.open(.ticket("LIB-45"))
       case .board: desk.page = .board
       }
       if let decision = desk.decision("approval-41"), [.answerLost, .accepted, .refused].contains(scenario) {

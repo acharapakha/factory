@@ -74,17 +74,16 @@ struct BoardPicture: View {
             .padding(.top, FactorySpacing.md)
             .accessibilityAddTraits(.isHeader)
           ForEach(group.rows) { row in
-            if let place = row.place {
-              Button {
-                open(place)
-              } label: {
-                BoardLine(row: row)
-              }.buttonStyle(.plain)
-            } else if let url = row.url {
-              Link(destination: url) { BoardLine(row: row) }
-                .help("Opens the ticket in the browser")
-            } else {
+            Button {
+              open(row.place)
+            } label: {
               BoardLine(row: row)
+            }
+            .buttonStyle(.plain)
+            .focusable()
+            .onKeyPress(.return) {
+              open(row.place)
+              return .handled
             }
           }
         }
@@ -134,8 +133,7 @@ struct BoardGroup: Identifiable, Equatable {
     let state: String
     let tone: FactoryTone
     let detail: String
-    var place: Desk.Place?
-    var url: URL?
+    let place: Desk.Place
   }
   let id: String
   let rows: [Row]
@@ -170,19 +168,14 @@ struct BoardGroup: Identifiable, Equatable {
       place: .approval(request.id))
   }
   private static func row(_ ticket: TicketQueue.Ticket) -> Row {
-    let holding = ticket.dependsOn.filter(\.holdsUp).map { on in
-      switch on.state {
-      case .known(.cancelled): "\(on.key), which was cancelled"
-      case .known(.open): on.key.rawValue
-      default: "\(on.key), whose state is unknown"
-      }
-    }
+    let holding = ticket.holding
     let priority = ticket.priority == .known(.none) ? "No priority" : "Priority \(ticket.priority.word)"
     return Row(
       id: "ticket \(ticket.key)", key: ticket.key.rawValue, title: ticket.title,
-      state: ticket.isStarted ? "Started" : ticket.isReady ? "Ready" : "Held up",
+      state: ticket.word,
       tone: ticket.isReady ? .success : .neutral,
-      detail: holding.isEmpty ? priority : "\(priority). Waits for \(holding.joined(separator: "; ")).", url: ticket.url
+      detail: holding.isEmpty ? priority : "\(priority). Waits for \(holding.joined(separator: "; ")).",
+      place: .ticket(ticket.key)
     )
   }
 }

@@ -1,3 +1,4 @@
+import FactoryEntry
 import FactoryModel
 import FactoryTheme
 import SwiftUI
@@ -43,20 +44,22 @@ struct QueueList: View {
           if let next = $0 { desk.open(next) }
         }
       ) {
-        let unsettled = desk.unsettled
-        if !unsettled.isEmpty {
-          section("Your answer is not settled") {
-            ForEach(unsettled, id: \.summary.id) { row($0.summary, at: .now) }
-          }
+        let sent = desk.sent
+        if !sent.isEmpty {
+          section("What you have sent") { ForEach(sent) { row($0) } }
         }
-        if let board = state.value { entries(board) }
+        if let board = state.value { entries(board, without: Set(sent.map(\.place))) }
       }
       .listStyle(.sidebar)
       .scrollContentBackground(.hidden)
-      if let board = state.value {
-        Divider().overlay(theme.border)
-        Words("\(board.underWay.count) under way, \(board.ended.count) ended", .detail).padding(FactorySpacing.lg)
+      Divider().overlay(theme.border)
+      VStack(alignment: .leading, spacing: FactorySpacing.md) {
+        if let board = state.value {
+          Words("\(board.underWay.count) under way, \(board.ended.count) ended", .detail)
+        }
+        SignOutButton()
       }
+      .padding(FactorySpacing.lg)
     }
     .frame(minHeight: 0, maxHeight: .infinity)
     .background(theme.surface)
@@ -74,16 +77,14 @@ struct QueueList: View {
     }
   }
 
-  @ViewBuilder private func entries(_ board: Board) -> some View {
-    if !board.approvals.isEmpty {
-      section("Your decision") { ForEach(board.approvals) { row($0, at: board.asOf) } }
-    }
-    if !board.needsYou.isEmpty {
-      section("Needs a look") { ForEach(board.needsYou) { row($0, at: board.asOf) } }
-    }
-    if !board.unknown.isEmpty {
-      section("State unknown") { ForEach(board.unknown) { row($0, at: board.asOf) } }
-    }
+  /// What was sent stands above already.
+  @ViewBuilder private func entries(_ board: Board, without sent: Set<Desk.Place>) -> some View {
+    let approvals = board.approvals.filter { !sent.contains(.approval($0.id)) }
+    let needsYou = board.needsYou.filter { !sent.contains(.item($0.id)) }
+    let unknown = board.unknown.filter { !sent.contains(.item($0.id)) }
+    if !approvals.isEmpty { section("Your decision") { ForEach(approvals) { row($0, at: board.asOf) } } }
+    if !needsYou.isEmpty { section("Needs a look") { ForEach(needsYou) { row($0, at: board.asOf) } } }
+    if !unknown.isEmpty { section("State unknown") { ForEach(unknown) { row($0, at: board.asOf) } } }
   }
   private func section(_ title: String, @ViewBuilder rows: () -> some View) -> some View {
     Section {
@@ -93,6 +94,10 @@ struct QueueList: View {
     }
   }
 
+  private func row(_ sent: Desk.Sent) -> some View {
+    QueueRow(tone: sent.answer.tone, title: sent.title, state: sent.answer.title, detail: nil)
+      .selectable(sent.place, in: desk)
+  }
   private func row(_ request: ApprovalSummary, at now: Date) -> some View {
     let isHarmless = request.critical == .notCritical
     return QueueRow(
@@ -116,7 +121,7 @@ private struct QueueRow: View {
   let tone: FactoryTone
   let title: String
   let state: String
-  let detail: String
+  let detail: String?
 
   var body: some View {
     HStack(alignment: .firstTextBaseline, spacing: FactorySpacing.sm) {
@@ -124,7 +129,7 @@ private struct QueueRow: View {
       VStack(alignment: .leading, spacing: 2) {
         Text(verbatim: title).factoryFont(.detailStrong).foregroundStyle(theme.textStrong).lineLimit(2)
         Text(verbatim: state).factoryFont(.caption).foregroundStyle(theme.text(tone)).lineLimit(2)
-        Text(verbatim: detail).factoryFont(.caption).foregroundStyle(theme.textSecondary)
+        if let detail { Text(verbatim: detail).factoryFont(.caption).foregroundStyle(theme.textSecondary) }
       }
     }
     .padding(FactorySpacing.sm)
