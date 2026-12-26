@@ -1,7 +1,9 @@
 import CoreGraphics
 import FactoryBoard
 import FactoryModel
+import FactoryTheme
 import Foundation
+import SwiftUI
 import Testing
 
 @Suite("Board Layout, Walking, Accessibility, and Speed")
@@ -92,17 +94,107 @@ struct BoardLayoutTests {
     #expect(spoken.contains("Priority: low") && spoken.contains("TK-6, TK-7") && spoken.contains("TK-99") && spoken.contains("Its state is unknown"))
   }
 
-  /// Why: newly arriving tickets must take free rows without moving existing cards under the owner's pointer.
-  @Test func newTicketsKeepExistingCellsFixed() {
-    let before = BoardLayout.place(columns: [["T-1"], ["T-2"], ["T-3", "T-4"], ["T-5"], ["T-6"]])
-    let after = BoardLayout.place(
-      columns: [["T-0", "T-1"], ["T-2"], ["T-3", "T-3B", "T-4"], ["T-5", "T-5B"], ["T-6", "T-6B"]], kept: before
+  /// Why: each card must stand at its current index in tracker order without retained obsolete rows.
+  @MainActor @Test func cardsStandAtCurrentIndicesWithoutRetainedRows() async throws {
+    let now = Self.referenceNow
+    let board = Board(project: "order", asOf: now, records: [], hasOlder: false, approvals: [], knowsAllApprovals: true)
+    let firstQueue = TicketQueue(
+      answer: .init(at: now, tickets: [
+        Self.makeTicket("T-1", priority: .high),
+        Self.makeTicket("T-2", priority: .medium),
+        Self.makeTicket("T-3", priority: .low),
+      ], isComplete: true),
+      failure: nil, isAsking: false, canRefreshFrom: nil, source: "linear"
     )
-    for (id, cell) in before { #expect(after[id] == cell, "Card \(id) moved") }
-    #expect(Set(after.values).count == after.count)
+    let model = BoardModel()
+    await model.update(board: .fresh(board, readAt: now), queue: .fresh(firstQueue, readAt: now), now: now, pictureWidth: 1280)
+    #expect(model.scene?.cells["T-3"] == BoardCell(column: BoardColumn.ready.rawValue, row: 2))
+
+    // A newly urgent T-0 arrives ahead of T-3 while T-1 and T-2 finish: T-0 takes row 0, T-3 moves to row 1.
+    let secondQueue = TicketQueue(
+      answer: .init(at: now.addingTimeInterval(5), tickets: [
+        Self.makeTicket("T-0", priority: .urgent),
+        Self.makeTicket("T-3", priority: .low),
+      ], isComplete: true),
+      failure: nil, isAsking: false, canRefreshFrom: nil, source: "linear"
+    )
+    await model.update(board: .fresh(board, readAt: now), queue: .fresh(secondQueue, readAt: now), now: now, pictureWidth: 1280)
+    let scene = try #require(model.scene)
+    #expect(scene.cells["T-0"] == BoardCell(column: BoardColumn.ready.rawValue, row: 0))
+    #expect(scene.cells["T-3"] == BoardCell(column: BoardColumn.ready.rawValue, row: 1))
+    #expect(scene.rowCount == 2)
   }
 
-  /// Why: dependency lines crossing cards hide titles; every routed segment must stay inside gutters and gaps.
+  /// Why: shared BoardModel must recompute when the clock passes 60s, reset trail on graph change, and wipe selection on sign-out.
+  @MainActor @Test func boardModelClockFreshnessTrailResetAndRefusalWipe() async throws {
+    let t0 = Self.referenceNow
+    let board = Board(project: "demo", asOf: t0, records: [], hasOlder: false, approvals: [], knowsAllApprovals: true)
+    let linkedQueue = TicketQueue(
+      answer: .init(at: t0, tickets: [
+        Self.makeTicket("A-1", priority: .urgent),
+        Self.makeTicket("A-2", priority: .high, deps: [("A-1", .open)]),
+      ], isComplete: true),
+      failure: nil, isAsking: false, canRefreshFrom: nil, source: "linear"
+    )
+    let model = BoardModel()
+    await model.update(board: .fresh(board, readAt: t0), queue: .fresh(linkedQueue, readAt: t0), now: t0, pictureWidth: 1280)
+    #expect(model.projection.isCurrent)
+
+    model.choose("A-2")
+    #expect(model.walk(.back) == "A-1" && model.walkTrail == ["A-2"])
+
+    // Advance clock past 60s with unchanged .fresh inputs: projection must become historical with stale notices.
+    await model.update(board: .fresh(board, readAt: t0), queue: .fresh(linkedQueue, readAt: t0), now: t0.addingTimeInterval(61), pictureWidth: 1280)
+    #expect(!model.projection.isCurrent)
+    #expect(model.projection.notices.contains { $0.id == "board-stale" })
+
+    // Refreshing the graph so A-2 no longer depends on A-1 must reset walkTrail.
+    let unlinkedQueue = TicketQueue(
+      answer: .init(at: t0.addingTimeInterval(65), tickets: [
+        Self.makeTicket("A-1", priority: .urgent),
+        Self.makeTicket("A-2", priority: .high),
+      ], isComplete: true),
+      failure: nil, isAsking: false, canRefreshFrom: nil, source: "linear"
+    )
+    await model.update(
+      board: .fresh(board, readAt: t0.addingTimeInterval(65)),
+      queue: .fresh(unlinkedQueue, readAt: t0.addingTimeInterval(65)),
+      now: t0.addingTimeInterval(65), pictureWidth: 1280
+    )
+    #expect(model.walkTrail.isEmpty)
+
+    // Signing out on either source clears projection, scene, trail, and selection immediately.
+    model.choose("A-1")
+    await model.update(
+      board: .failed(.signedOut),
+      queue: .fresh(unlinkedQueue, readAt: t0.addingTimeInterval(65)),
+      now: t0.addingTimeInterval(66), pictureWidth: 1280
+    )
+    #expect(model.selection == nil && model.scene == nil && model.projection.isEmpty)
+  }
+
+  /// Why: enlarged text up to .xxxLarge scales picture card height, accessibility sizes switch to list, and initial list selection reveals & focuses.
+  @Test func largeTextCardScalingListCutoffAndInitialFocus() {
+    let base = BoardGeometry.forWidth(1280, scale: DynamicTypeSize.large.factoryScaleFactor)
+    let xxxLarge = BoardGeometry.forWidth(1280, scale: DynamicTypeSize.xxxLarge.factoryScaleFactor)
+    #expect(xxxLarge.cardHeight > base.cardHeight && xxxLarge.rowGap > base.rowGap)
+    #expect(!MacBoardView.shouldUseList(voiceOverEnabled: false, dynamicTypeSize: .xxxLarge, availableWidth: 1280))
+    #expect(MacBoardView.shouldUseList(voiceOverEnabled: false, dynamicTypeSize: .accessibility1, availableWidth: 1280))
+    #expect(MacBoardView.shouldUseList(voiceOverEnabled: true, dynamicTypeSize: .large, availableWidth: 1280))
+    #expect(MacBoardView.shouldUseList(voiceOverEnabled: false, dynamicTypeSize: .large, availableWidth: 900))
+
+    let now = Self.referenceNow
+    let board = Board(project: "focus", asOf: now, records: [], hasOlder: false, approvals: [], knowsAllApprovals: true)
+    let queue = TicketQueue(
+      answer: .init(at: now, tickets: [Self.makeTicket("TK-1")], isComplete: true),
+      failure: nil, isAsking: false, canRefreshFrom: nil, source: "linear"
+    )
+    let proj = BoardProjection.make(board: .fresh(board, readAt: now), queue: .fresh(queue, readAt: now), now: now)
+    #expect(BoardListView.initialFocusTarget(selection: "TK-1", projection: proj) == "TK-1")
+    #expect(BoardListView.initialFocusTarget(selection: "MISSING", projection: proj) == nil)
+  }
+
+  /// Why: dependency lines must stay inside gutters/gaps and never merge unrelated dependencies onto one segment.
   @Test func routedLinesNeverCrossAnyCard() {
     let (board, queue) = Self.stressInputs(ticketCount: 120, dependencyCount: 360)
     let projection = BoardProjection.make(
@@ -127,9 +219,51 @@ struct BoardLayoutTests {
         #expect(crossed == nil, "Route \(route.edge.from.rawValue)->\(route.edge.to.rawValue) crossed \(crossed?.key.rawValue ?? "")")
       }
     }
+
+    // Six crossing edges between columns 2 and 3 plus overlapping multi-column bridges from row 0.
+    var denseCells: [TicketKey: BoardCell] = [:]
+    var denseEdges: [BoardEdge] = []
+    for r in 0..<6 {
+      denseCells[TicketKey("L-\(r)")] = BoardCell(column: 2, row: r)
+      denseCells[TicketKey("R-\(r)")] = BoardCell(column: 3, row: r)
+      denseEdges.append(BoardEdge(from: TicketKey("L-\(r)"), to: TicketKey("R-\(5 - r)"), isTrouble: false))
+    }
+    denseCells["M-1"] = BoardCell(column: 1, row: 0)
+    denseCells["M-4A"] = BoardCell(column: 4, row: 1)
+    denseCells["M-4B"] = BoardCell(column: 4, row: 2)
+    denseEdges.append(BoardEdge(from: "M-1", to: "M-4A", isTrouble: false))
+    denseEdges.append(BoardEdge(from: "L-0", to: "M-4B", isTrouble: false))
+
+    let denseRoutes = BoardLayout.route(edges: denseEdges, cells: denseCells, in: geometry)
+    for group in [denseRoutes, allRoutes] {
+      for i in 0..<group.count {
+        for j in (i + 1)..<group.count {
+          let (r1, r2) = (group[i], group[j])
+          guard r1.edge.from != r2.edge.from && r1.edge.to != r2.edge.to else { continue }
+          #expect(!Self.routesShareSegment(r1.points, r2.points),
+                  "Unrelated routes \(r1.edge.from)->\(r1.edge.to) and \(r2.edge.from)->\(r2.edge.to) shared a segment")
+        }
+      }
+    }
   }
 
-  /// Why: keyboard walking must follow the displayed order and return via trail on left-then-right.
+  private static func routesShareSegment(_ p1: [CGPoint], _ p2: [CGPoint]) -> Bool {
+    for (a1, b1) in zip(p1, p1.dropFirst()) {
+      for (a2, b2) in zip(p2, p2.dropFirst()) {
+        let h1 = abs(a1.y - b1.y) < 0.05, h2 = abs(a2.y - b2.y) < 0.05
+        if h1 && h2 && abs(a1.y - a2.y) < 0.05 {
+          if min(max(a1.x, b1.x), max(a2.x, b2.x)) - max(min(a1.x, b1.x), min(a2.x, b2.x)) > 0.05 { return true }
+        }
+        let v1 = abs(a1.x - b1.x) < 0.05, v2 = abs(a2.x - b2.x) < 0.05
+        if v1 && v2 && abs(a1.x - a2.x) < 0.05 {
+          if min(max(a1.y, b1.y), max(a2.y, b2.y)) - max(min(a1.y, b1.y), min(a2.y, b2.y)) > 0.05 { return true }
+        }
+      }
+    }
+    return false
+  }
+
+  /// Why: keyboard walking must follow displayed order, bound cycle trails without duplicates, and drop removed links.
   @Test func keyboardWalkingFollowsDisplayedOrderAndTrail() throws {
     let now = Self.referenceNow
     let board = Board(project: "walk", asOf: now, records: [], hasOlder: false, approvals: [], knowsAllApprovals: true)
@@ -138,6 +272,9 @@ struct BoardLayoutTests {
         Self.makeTicket("A-1", priority: .urgent),
         Self.makeTicket("A-2", priority: .high, deps: [("A-1", .open)]),
         Self.makeTicket("A-3", priority: .medium, deps: [("A-2", .open)]),
+        Self.makeTicket("C-1", priority: .low, deps: [("C-2", .open)]),
+        Self.makeTicket("C-2", priority: .low, deps: [("C-3", .open)]),
+        Self.makeTicket("C-3", priority: .low, deps: [("C-1", .open)]),
       ], isComplete: true),
       failure: nil, isAsking: false, canRefreshFrom: nil
     )
@@ -154,6 +291,28 @@ struct BoardLayoutTests {
     let returned = try #require(BoardWalker.step(.ahead, from: back.target, in: scene, trail: back.trail))
     #expect(returned.target == "A-3" && returned.trail.isEmpty)
     #expect(BoardWalker.step(.ahead, from: "A-1", in: scene, trail: [])?.target == "A-2")
+
+    // Cycle walking must never repeat keys or grow unboundedly.
+    var current: TicketKey = "C-1"
+    var trail: [TicketKey] = []
+    for _ in 0..<10 {
+      let step = try #require(BoardWalker.step(.back, from: current, in: scene, trail: trail))
+      current = step.target
+      trail = step.trail
+      #expect(Set(trail).count == trail.count && trail.count <= 2)
+    }
+
+    // After A-2 no longer depends on A-1, an old trail entry must not jump from A-1 back to A-2.
+    let unlinkedQueue = TicketQueue(
+      answer: .init(at: now, tickets: [
+        Self.makeTicket("A-1", priority: .urgent),
+        Self.makeTicket("A-2", priority: .high),
+      ], isComplete: true),
+      failure: nil, isAsking: false, canRefreshFrom: nil
+    )
+    let unlinkedProj = BoardProjection.make(board: .fresh(board, readAt: now), queue: .fresh(unlinkedQueue, readAt: now), source: "linear", now: now)
+    let unlinkedScene = BoardLayout.buildScene(for: unlinkedProj, geometry: BoardGeometry.forWidth(1280))
+    #expect(BoardWalker.step(.ahead, from: "A-1", in: unlinkedScene, trail: ["A-2"]) == nil)
   }
 
   /// Why: 500 tickets with 1,500 dependencies must compute the full projection and scene in under 50 ms.

@@ -47,33 +47,10 @@ export interface Known {
 export const QUEUE_OLD_MS = 12 * 60_000;
 const ENDED = ["delivered", "closed", "failed", "cancelled"];
 
-/** Ticket keys that the factory currently works on. Ended work does not suppress a ready ticket. */
-export function activeTicketKeys(
-  items: readonly { readonly status: { readonly status: string }; readonly ticket: { readonly key: string } }[],
-): ReadonlySet<string> {
-  return new Set(items.filter(({ status }) => !ENDED.includes(status.status)).map(({ ticket }) => ticket.key));
-}
-
 /** Whether a tracker answer is too old to say what is ready now. */
 export const isAnswerOld = (answerAt: string | undefined, now: number): boolean =>
   answerAt !== undefined && now - Date.parse(answerAt) > QUEUE_OLD_MS;
 
-/** Whether the queue answer says how it is now. */
-export const isQueueCurrent = ({
-  fresh,
-  failed,
-  answerAt,
-  hasFailure,
-  now,
-}: {
-  readonly fresh: boolean;
-  readonly failed: boolean;
-  readonly answerAt: string | undefined;
-  readonly hasFailure: boolean;
-  readonly now: number;
-}): boolean => fresh && !isAnswerOld(answerAt, now) && !failed && !hasFailure;
-
-/** Trackers by the name that the factory gives. A link leads to a tracker's own address or is not made. */
 const TRACKERS: Readonly<Record<string, { readonly name: string; readonly origin: string }>> = {
   linear: { name: "Linear", origin: "https://linear.app" },
 };
@@ -133,9 +110,9 @@ export function queueOf({ tickets, complete, backlog }: List, source: string, no
             .map((other) => other.key)
             .filter((other) => before.get(key)?.has(other) && before.get(other)?.has(key))
         : [];
-      const contradictory = ready !== (blockers.length === 0);
       const isReady = ready && blockers.length === 0;
-      const look = contradictory || circle.length > 0 || blockers.some(({ state }) => state === "look");
+      const look =
+        ready !== (blockers.length === 0) || circle.length > 0 || blockers.some(({ state }) => state === "look");
       return {
         key,
         title,
@@ -181,14 +158,11 @@ export function evaluateQueue(
   },
 ): QueueView | undefined {
   if (queue.source === undefined || queue.answer === undefined) return undefined;
-  const current = isQueueCurrent({
-    fresh: boardFresh,
-    failed,
-    answerAt: queue.answer.at,
-    hasFailure: queue.failure !== undefined,
-    now,
-  });
-  return queueOf(queue.answer.list, queue.source, { active: activeTicketKeys(boardItems), current });
+  const current = boardFresh && !failed && queue.failure === undefined && !isAnswerOld(queue.answer.at, now);
+  const active = new Set(
+    boardItems.filter(({ status }) => !ENDED.includes(status.status)).map(({ ticket }) => ticket.key),
+  );
+  return queueOf(queue.answer.list, queue.source, { active, current });
 }
 
 const REASONS: Readonly<Record<string, string>> = {
@@ -200,5 +174,4 @@ const REASONS: Readonly<Record<string, string>> = {
   malformed_payload: "Its answer contradicted itself or had an unknown form, so nothing of it was used.",
   unsupported: "The factory can't list the tickets of this tracker.",
 };
-/** What a failure means. An unknown code is shown as it is. */
 export const failureText = (reason: string) => REASONS[reason] ?? `Reason: ${reason}.`;

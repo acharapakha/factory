@@ -205,6 +205,10 @@ struct BoardAgreementTests {
       BoardEdge(from: "TK-1", to: "TK-2", isTrouble: false),
       BoardEdge(from: "TK-1", to: "TK-3", isTrouble: false),
     ])
+    let scene = BoardLayout.buildScene(for: projection, geometry: .forWidth(1280))
+    #expect(scene.routes.count == 2)
+    #expect(BoardWalker.step(.back, from: "TK-2", in: scene, trail: [])?.target == "TK-1")
+    #expect(BoardWalker.step(.ahead, from: "TK-1", in: scene, trail: [])?.target == "TK-2")
   }
 
   /// Why: advancing the clock past 60s on unchanged .fresh states must degrade readiness, item promises, and notices.

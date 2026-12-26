@@ -16,26 +16,19 @@ public struct BoardCanvas: View {
   public var body: some View {
     Canvas { context, _ in
       var (quiet, trouble, emphasized, emphasizedTrouble, arrows) = (Path(), Path(), Path(), Path(), Path())
-      for route in scene.routes {
-        guard let first = route.points.first else { continue }
+      for route in scene.routes where !route.points.isEmpty {
         let isSelected = selected.map { route.edge.from == $0 || route.edge.to == $0 } ?? false
         if isSelected {
-          if route.edge.isTrouble {
-            append(route.points, from: first, to: &emphasizedTrouble)
-          } else {
-            append(route.points, from: first, to: &emphasized)
-          }
+          if route.edge.isTrouble { emphasizedTrouble.addLines(route.points) } else { emphasized.addLines(route.points) }
           if let last = route.points.last {
             let dx: CGFloat = route.pointsLeftAtEnd ? 6 : -6
-            arrows.move(to: last)
-            arrows.addLine(to: CGPoint(x: last.x + dx, y: last.y - 3.5))
-            arrows.addLine(to: CGPoint(x: last.x + dx, y: last.y + 3.5))
+            arrows.addLines([last, CGPoint(x: last.x + dx, y: last.y - 3.5), CGPoint(x: last.x + dx, y: last.y + 3.5)])
             arrows.closeSubpath()
           }
         } else if route.edge.isTrouble {
-          append(route.points, from: first, to: &trouble)
+          trouble.addLines(route.points)
         } else {
-          append(route.points, from: first, to: &quiet)
+          quiet.addLines(route.points)
         }
       }
       let hasSel = selected != nil
@@ -52,10 +45,5 @@ public struct BoardCanvas: View {
     .frame(width: scene.contentSize.width, height: scene.contentSize.height)
     .allowsHitTesting(false)
     .accessibilityHidden(true)
-  }
-
-  private func append(_ points: [CGPoint], from first: CGPoint, to path: inout Path) {
-    path.move(to: first)
-    for point in points.dropFirst() { path.addLine(to: point) }
   }
 }
