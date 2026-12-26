@@ -5,8 +5,8 @@ Native apps in Swift 6 and SwiftUI, for macOS 26 and iOS 26 and later. They use 
 - `Mac/`, `Phone/`: the screens of each app. Xcode finds new files there by itself, so the project file rarely changes.
 - `FactoryKit/Sources/FactoryModel`: what the screens show, the states of a screen and of a command, the controllers, and `FactorySource`, the only way to the factory.
 - `FactoryKit/Sources/FactoryStandIn`: a made-up factory with a scenario for each state that is hard to reach. A release build has nothing of it.
-- `FactoryKit/Sources/FactoryAPI`: the real factory over HTTP. Each command is noted on the device before it is sent, once, and the note goes when its end was shown. A note holds the ID, the operation, the subject and the digest, never a code or a reason. `FactorySession` leads from the start of an app to a source: sign-in, project, and a command from before. An app has one, shared by all its windows. The login is behind `LoginStore`.
-- `FactoryKit/Sources/FactoryEntry`: `FactoryGate`, the page that stands before the screens while there is no source, and `SignOutButton`. On the iPhone it also covers everything while the app is not active.
+- `FactoryKit/Sources/FactoryAPI`: the real factory over HTTP. Each command is noted on the device before it is sent, once, and the note goes when the owner has seen its end. A note holds the ID, the operation, the subject and digests, never a code or a reason. `FactorySession` leads from the start of an app to a source: sign-in, project, and a command from before. An app has one, shared by all its windows. The login is behind `LoginStore`.
+- `FactoryKit/Sources/FactoryEntry`: `FactoryGate`, the page that stands before the screens while there is no source, and `SignOutButton`. On the iPhone it also covers everything while the app is not active. That was checked by hand: with a sheet open, the picture that the system keeps of the app showed only the cover.
 - `generated/`: words and types that `node scripts/apple-generate.ts` takes from the terminal, the board and the HTTP contract. `scripts/apple-generate.test.ts` fails when they are out of date.
 
 Both apps link the one product `FactoryKit`. A new target is added to its list in `Package.swift`.
@@ -26,13 +26,13 @@ Text from outside (`title`, a review, a line of a change) is shown as plain text
 Open `Factory.xcodeproj` and run `FactoryMac` or `FactoryPhone`. The scheme's launch argument `-scenario <name>` chooses a scenario from `Scenario.swift`. Without the argument the app asks for the address of a real factory and for a login. Make one for each device on the machine of the factory, with its `FACTORY_LOGIN_ROOT` set:
 
 ```bash
-node apps/api/src/main.ts login create mac --channel macos
-node apps/api/src/main.ts login create phone --channel ios
+node apps/api/src/main.ts login create mac
+node apps/api/src/main.ts login create phone
 ```
 
 Each prints its login once. The same command renews it after 30 days, and `login revoke phone` ends it. A Mac app without a signing team can't keep the login, so it asks at each start.
 
-The factory doesn't say whose login it is. So a command that was noted with an earlier login is shown again only when the factory gives the present login its receipt. Without that the app says how many there are, and not what they are about.
+The factory doesn't say whose login it is. So a command that was noted with an earlier login is taken over only when the factory gives the present login a receipt with the same digest of all that was sent. Without that the app says how many there are, and not what they are about, and refuses to send the same thing again. A sign-out removes only the notes of the login that leaves.
 
 Without Xcode:
 

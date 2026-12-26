@@ -106,7 +106,11 @@
         return
       }
       #expect(settled.id == command.id)
-      #expect(try await again.unsettled().isEmpty)
+      // Another login of the same person: the digest of the real receipt has to be the noted one.
+      let phone = try await device("synthetic-phone", at: factory, folder)
+      let noted = try #require(try await phone.noted().others.first)
+      #expect(try await phone.claim(noted.command, input: noted.input) == .done)
+      #expect(try await phone.unsettled().map(\.id) == [command.id])
     }
 
     @Test func aConfirmationThatIsOverIsAskedForAgain() async throws {

@@ -23,7 +23,7 @@ public struct FactoryGate<Screens: View>: View {
           tone: end.answer == .done ? .success : .attention, title: "A request from before has ended",
           message: "\(end.command.action.text). \(end.answer.text)"
         ) {
-          Button("OK") { Task { await session.seen() } }.controlSize(.large)
+          Button("OK") { Task { await session.seen(end.command.id) } }.controlSize(.large)
         }
         .padding(FactorySpacing.sm)
         .background(theme.background)
@@ -70,7 +70,7 @@ public struct FactoryGate<Screens: View>: View {
         message: [
           ofOthers > 0 ? "Sent with an earlier login: \(ofOthers). The factory shows this login no receipt." : nil,
           unreadable > 0 ? "Notes that this app can't read: \(unreadable)." : nil,
-          "They may have been carried out. Look at the present state before you decide anew. They stay noted on this device until you sign out.",
+          "They may have been carried out. Look at the present state before you decide anew. They stay noted on this device.",
         ].compactMap(\.self).joined(separator: " ")
       ) {
         GoOnButton(title: "Go on", session: session)
@@ -176,7 +176,7 @@ public struct SignOutButton: View {
         } message: {
           Text(
             session.keepsLogin
-              ? "The login and the notes of requests without an answer are removed from this device."
+              ? "The login and the notes of its requests are removed from this device."
               : "This app can't keep the login, so it asks for it again at each start.")
         }
         .notRemoved($failed)
