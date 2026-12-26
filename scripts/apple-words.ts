@@ -74,7 +74,11 @@ function facts(known: Case): Facts {
     approvals:
       known.openApprovals === null
         ? null
-        : Array.from({ length: known.openApprovals }, () => ({ approvalId: "approval", createdAt: at(-10) })),
+        : Array.from({ length: known.openApprovals }, () => ({
+            approvalId: "approval",
+            createdAt: at(-10),
+            commit: undefined,
+          })),
     usage: null,
     readable: false,
     project: undefined,
