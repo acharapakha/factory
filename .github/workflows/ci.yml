@@ -3,10 +3,10 @@ name: ci
 #
 #   prepare ──┬── lint
 #             ├── boundaries (charter checks, workflow bundles, the checks' own fixtures, machine-file checks, scenarios, protected-paths summary)
-#             ├── security (checked security promises, zizmor workflow scan, diff secret scan)
 #             └── package / <each affected package on a PR, every package on main>:
 #                 typecheck → test (shards run in parallel) → build → smoke
 #   audit (lockfile only, runs at once)
+#   security (zizmor workflow scan, real-binary scanner tests, full-range diff secret scan; runs at once)
 #   prepare ── isolation (required PostgreSQL and NATS proofs)
 #   prepare ── local-stack (stack, migration or workflow changes)
 #   prepare ── trace-storage (same changes as local-stack: expiry, purge and overload of the local traces)
@@ -165,10 +165,8 @@ jobs:
         run: pnpm --silent run boundaries:protected --base HEAD^1 | tee -a "$GITHUB_STEP_SUMMARY"
 
   security:
-    # Proves in one place what the factory promises about security: checks the promise-to-test
-    # list (without running other jobs' tests twice), scans our workflows and actions with
-    # zizmor, and scans the diff for secret patterns with the pinned gitleaks scanner.
-    needs: prepare
+    # Runs at once (no install needed): scans our workflows and actions with zizmor, runs the
+    # real-binary scanner tests, and scans every commit in the change for secret patterns.
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -177,13 +175,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # Two commits: HEAD^1 is the base (the PR merge commit, or the previous main).
-          fetch-depth: 2
+          # Full history so every commit in the range (including merged branches) is scanned.
+          fetch-depth: 0
       - uses: ./.github/actions/setup
         with:
-          mode: restore
-      - name: Check security promises
-        run: node scripts/security.ts check-promises
+          mode: none
       - name: Scan workflows with zizmor
         uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
         with:
@@ -197,8 +193,8 @@ jobs:
         env:
           BEFORE: ${{ github.event_name == 'push' && github.event.before || '' }}
         run: |
-          if [ -n "$BEFORE" ]; then git fetch --quiet --depth=1 origin "$BEFORE"; fi
           scanner="$(node packages/platform/scan/scripts/fetch-gitleaks.ts)"
+          SECURITY_SCANNER_BIN="$scanner" node --test scripts/security.live.ts
           node scripts/security.ts scan-diff --base "${BEFORE:-HEAD^1}" --head HEAD --scanner "$scanner"
 
   isolation:

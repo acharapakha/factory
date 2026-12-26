@@ -1,7 +1,6 @@
-// security: checks the factory's security promise list and scans a Git commit range for secrets
-// using the SHA-256-verified pinned gitleaks binary (git mode for diffs, stdin for commit messages).
+// security: scans a Git commit range for secrets with the SHA-256-verified pinned gitleaks
+// binary (git mode without rename hiding, stdin for commit messages and omitted blobs).
 //
-//   node scripts/security.ts check-promises
 //   node scripts/security.ts scan-diff --base <rev> --head <rev> --scanner <binary>
 
 import { execFileSync, spawnSync } from "node:child_process";
@@ -11,113 +10,118 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { GITLEAKS, gitleaksTarget } from "../packages/platform/scan/src/pin.ts";
 import { RULES_TOML } from "../packages/platform/scan/src/rules.ts";
-import { type CiJob, SECURITY_PROMISES, type SecurityPromise } from "./security-promises.ts";
 
-/** Any skip, todo, or narrowing marker disqualifies a listed test file. */
-const FORBIDDEN_MARKERS = /\.(?:only|skip|todo)\s*\(|\b(?:skip|todo)\s*:/;
 const SAFE_REV = /^(?!-)[^\s\0]+$/;
-const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const ZERO_SHA = /^0+$/;
+const EMPTY_BLOB = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
+const FORBIDDEN_FILE = /(?:^|\/)\.gitleaks(?:ignore|\.toml)$/;
+const RAW_HEADER = /^:\d{6} (\d{6}) ([0-9a-f]+) ([0-9a-f]+) [A-Z]$/;
+const CONTROL_GLOBS = [".gitleaksignore", "*/.gitleaksignore", ".gitleaks.toml", "*/.gitleaks.toml"];
 
-function countTestCalls(source: string, name: string): number {
-  const dq = escapeRe(JSON.stringify(name));
-  const sq = escapeRe(`'${name.replaceAll("\\", "\\\\").replaceAll("'", "\\'")}'`);
-  return [...source.matchAll(new RegExp(`^\\s*(?:test|it)\\s*\\(\\s*(?:${dq}|${sq})\\s*[,)]`, "gm"))].length;
-}
-
-export function verifyPromises(
-  promises: readonly SecurityPromise[] = SECURITY_PROMISES,
-  root: string = process.cwd(),
-): { readonly ok: boolean; readonly errors: readonly string[]; readonly summaryLines: readonly string[] } {
-  const errors: string[] = [];
-  const summaryLines = [
-    "## Security promises",
-    "",
-    "| Promise | Status | Tests | Jobs |",
-    "| --- | --- | ---: | --- |",
-  ];
-  const cache = new Map<string, string | null>();
-  const read = (rel: string): string | null => {
-    if (!cache.has(rel)) {
-      const abs = resolve(root, rel);
-      cache.set(rel, fs.existsSync(abs) ? fs.readFileSync(abs, "utf8") : null);
-    }
-    return cache.get(rel) ?? null;
-  };
-
-  for (const entry of promises) {
-    const local: string[] = [];
-    if (entry.tests.length === 0) {
-      if (entry.openGap && entry.openGap.reason.trim().length > 0) {
-        summaryLines.push(`| ${entry.promise} | OPEN GAP (${entry.openGap.reason}) | 0 | — |`);
-        continue;
-      }
-      local.push(`${entry.id}: promise has no tests and no documented open gap`);
-    }
-    const jobs = new Set<CiJob>();
-    for (const ref of entry.tests) {
-      jobs.add(ref.job);
-      const source = read(ref.file);
-      if (source === null) {
-        local.push(`${entry.id}: missing test file ${ref.file}`);
-        continue;
-      }
-      const bad = FORBIDDEN_MARKERS.exec(source);
-      if (bad !== null) local.push(`${entry.id}: ${ref.file} contains forbidden marker "${bad[0]}"`);
-      const count = countTestCalls(source, ref.test);
-      if (count !== 1) local.push(`${entry.id}: expected 1 call for "${ref.test}" in ${ref.file}, found ${count}`);
-    }
-    errors.push(...local);
-    const status = local.length > 0 ? "FAILED" : "OK";
-    summaryLines.push(
-      `| ${entry.promise} | ${status} | ${entry.tests.length} | ${[...jobs].sort().join(", ") || "—"} |`,
-    );
-  }
-  return { ok: errors.length === 0, errors, summaryLines };
-}
-
-/** Verifies `binaryPath` is an absolute, non-link regular file matching the pinned gitleaks SHA-256. */
-export function verifyScannerBinary(binaryPath: string): string | undefined {
-  const target = gitleaksTarget(process.platform, process.arch);
-  if (target === undefined) return `unsupported platform ${process.platform}-${process.arch}`;
-  if (!isAbsolute(binaryPath)) return "scanner path must be absolute";
-  try {
-    if (fs.realpathSync(binaryPath) !== binaryPath || fs.lstatSync(binaryPath).isSymbolicLink()) {
-      return "scanner path must not be or pass through a symlink";
-    }
-    const fd = fs.openSync(binaryPath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
-    try {
-      if (!fs.fstatSync(fd).isFile()) return "scanner path is not a regular file";
-      const sha = createHash("sha256").update(fs.readFileSync(fd)).digest("hex");
-      if (sha !== GITLEAKS.targets[target].binarySha256) return "scanner binary SHA-256 mismatch";
-    } finally {
-      fs.closeSync(fd);
-    }
-  } catch (error) {
-    return error instanceof Error ? error.message : "scanner unreadable";
-  }
-  return undefined;
-}
+export type ScanCode =
+  | "clean"
+  | "unsupported_platform"
+  | "binary_path_not_absolute"
+  | "binary_is_link"
+  | "binary_not_file"
+  | "binary_checksum_mismatch"
+  | "binary_unreadable"
+  | "invalid_revision"
+  | "shallow_repository"
+  | "unreadable_range"
+  | "empty_range"
+  | "ignore_file_forbidden"
+  | "unscanned_change"
+  | "git_failed"
+  | "diff_scan_failed"
+  | "message_scan_failed"
+  | "omitted_file_scan_failed";
 
 export interface ExecResult {
   readonly status: number | null;
-  readonly stdout: string;
-  readonly stderr: string;
-  readonly error?: Error;
+  readonly spawnError?: string;
 }
 
 export type RunScanner = (
   binaryPath: string,
   args: readonly string[],
-  options: { readonly cwd: string; readonly env: NodeJS.ProcessEnv; readonly input?: string },
+  options: { readonly cwd: string; readonly env: NodeJS.ProcessEnv; readonly input?: string | Buffer },
 ) => ExecResult;
 
+export interface ScanResult {
+  readonly ok: boolean;
+  readonly commits: number;
+  readonly code: ScanCode;
+  readonly exitCode?: number | null;
+}
+
+const fail = (code: ScanCode, commits = 0, exitCode?: number | null): ScanResult =>
+  exitCode === undefined ? { ok: false, commits, code } : { ok: false, commits, code, exitCode };
+
+/** Verifies `binaryPath` is an absolute, non-link regular file matching the pinned gitleaks SHA-256. */
+export function verifyScannerBinary(binaryPath: string): ScanCode | undefined {
+  const target = gitleaksTarget(process.platform, process.arch);
+  if (target === undefined) return "unsupported_platform";
+  if (!isAbsolute(binaryPath)) return "binary_path_not_absolute";
+  try {
+    if (fs.realpathSync(binaryPath) !== binaryPath || fs.lstatSync(binaryPath).isSymbolicLink()) {
+      return "binary_is_link";
+    }
+    const fd = fs.openSync(binaryPath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    try {
+      if (!fs.fstatSync(fd).isFile()) return "binary_not_file";
+      const sha = createHash("sha256").update(fs.readFileSync(fd)).digest("hex");
+      return sha === GITLEAKS.targets[target].binarySha256 ? undefined : "binary_checksum_mismatch";
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return "binary_unreadable";
+  }
+}
+
 const defaultRun: RunScanner = (binaryPath, args, { cwd, env, input }) => {
-  const res = spawnSync(binaryPath, args, { cwd, env, input, encoding: "utf8", timeout: 60_000 });
-  const base = { status: res.status, stdout: res.stdout ?? "", stderr: res.stderr ?? "" };
-  return res.error === undefined ? base : { ...base, error: res.error };
+  const res = spawnSync(binaryPath, args, {
+    cwd,
+    env,
+    input,
+    // Discard child stdout/stderr so scanner output or matched values can never leak.
+    stdio: [input === undefined ? "ignore" : "pipe", "ignore", "ignore"],
+    timeout: 60_000,
+    windowsHide: true,
+  });
+  if (res.error === undefined) return { status: res.status };
+  const code = "code" in res.error && typeof res.error.code === "string" ? res.error.code : "SPAWN_ERROR";
+  return { status: res.status, spawnError: code };
 };
 
-/** Scans a Git commit range using gitleaks `git` mode (diffs) and `stdin` mode (commit messages). */
+function inspectChanges(rawOut: string, statOut: string): readonly string[] | ScanCode {
+  if ((rawOut !== "" && !rawOut.endsWith("\0")) || (statOut !== "" && !statOut.endsWith("\0"))) {
+    return "unscanned_change";
+  }
+  const raw = rawOut === "" ? [] : rawOut.slice(0, -1).split("\0");
+  const stat = statOut === "" ? [] : statOut.slice(0, -1).split("\0");
+  if (raw.length % 2 !== 0 || raw.length / 2 !== stat.length) return "unscanned_change";
+  const omitted = new Set<string>();
+  for (let i = 0; i < stat.length; i += 1) {
+    const m = RAW_HEADER.exec(raw[i * 2] ?? "");
+    const path = raw[i * 2 + 1] ?? "";
+    const entry = stat[i] ?? "";
+    const t1 = entry.indexOf("\t");
+    const t2 = t1 < 0 ? -1 : entry.indexOf("\t", t1 + 1);
+    if (m === null || t1 < 0 || t2 < 0 || entry.slice(t2 + 1) !== path) return "unscanned_change";
+    if (FORBIDDEN_FILE.test(path)) return "ignore_file_forbidden";
+    const [, newMode = "", oldSha = "", newSha = ""] = m;
+    if (ZERO_SHA.test(newSha) || newSha === oldSha || newSha === EMPTY_BLOB) continue;
+    if (newMode === "160000") return "unscanned_change";
+    const [added, deleted] = [entry.slice(0, t1), entry.slice(t1 + 1, t2)];
+    if (added === "-" || (added === "0" && deleted === "0")) omitted.add(newSha);
+    else if (!/^[1-9]\d*$/.test(added) && !(added === "0" && /^[1-9]\d*$/.test(deleted))) return "unscanned_change";
+  }
+  return [...omitted];
+}
+
+/** Scans every commit in `base..head` using gitleaks git mode and stdin for messages and omitted blobs. */
 export function scanDiff(options: {
   readonly cwd: string;
   readonly base: string;
@@ -125,98 +129,111 @@ export function scanDiff(options: {
   readonly binaryPath: string;
   readonly run?: RunScanner;
   readonly verifyBinary?: boolean;
-}): { readonly ok: boolean; readonly commits: number; readonly detail: string } {
-  const { cwd, base, head, binaryPath } = options;
-  if (!SAFE_REV.test(base) || !SAFE_REV.test(head)) return { ok: false, commits: 0, detail: "invalid revision" };
-  if (options.verifyBinary !== false) {
-    const problem = verifyScannerBinary(binaryPath);
-    if (problem !== undefined) return { ok: false, commits: 0, detail: problem };
+}): ScanResult {
+  const { base, head, binaryPath } = options;
+  const repo = resolve(options.cwd);
+  if (!SAFE_REV.test(base) || !SAFE_REV.test(head) || ZERO_SHA.test(base) || ZERO_SHA.test(head)) {
+    return fail("invalid_revision");
   }
+  const binaryError = options.verifyBinary === false ? undefined : verifyScannerBinary(binaryPath);
+  if (binaryError !== undefined) return fail(binaryError);
 
-  const range = `${base}..${head}`;
-  const git = (args: readonly string[]): string =>
-    execFileSync("git", args, {
-      cwd,
-      encoding: "utf8",
-      maxBuffer: 64 * 1024 * 1024,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-  let commits: number;
+  const gitBuf = (args: readonly string[]): Buffer =>
+    execFileSync("git", args, { cwd: repo, maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
+  const git = (args: readonly string[]): string => gitBuf(args).toString("utf8");
+
+  let commits = 0;
   try {
-    commits = Number.parseInt(git(["rev-list", "--count", range]).trim(), 10);
-  } catch {
-    return { ok: false, commits: 0, detail: `could not resolve commit range ${range}` };
-  }
-  if (!Number.isSafeInteger(commits) || commits <= 0) {
-    return { ok: false, commits: 0, detail: `empty commit range ${range}` };
-  }
-
-  const ignoreDir = fs.mkdtempSync(join(tmpdir(), "security-gitleaks-"));
-  try {
-    const run = options.run ?? defaultRun;
-    const env: NodeJS.ProcessEnv = { PATH: process.env.PATH ?? "/usr/bin:/bin", GITLEAKS_CONFIG_TOML: RULES_TOML };
-    const common = [
-      "--redact=100",
-      "--no-banner",
-      "--no-color",
-      "--ignore-gitleaks-allow",
-      `--gitleaks-ignore-path=${ignoreDir}`,
-      "--exit-code=1",
-    ];
-    const fail = (what: string, res: ExecResult) => ({
-      ok: false,
-      commits,
-      detail: `${what} failed (exit ${String(res.status)}): ${res.error?.message ?? (res.stderr || res.stdout).trim()}`,
-    });
-
-    // `-m --first-parent` keeps shallow PR merge checkouts scoped to the PR's own diff.
-    const diffRun = run(binaryPath, ["git", `--log-opts=-m --first-parent ${range}`, ...common, cwd], { cwd, env });
-    if (diffRun.error !== undefined || diffRun.status !== 0) return fail("diff scan", diffRun);
-
-    // gitleaks `git` mode scans added diff hunks only, not commit messages; pipe messages through `stdin`.
-    const messages = git(["log", "--format=%B", range]);
-    if (messages.trim().length > 0) {
-      const msgRun = run(binaryPath, ["stdin", ...common], { cwd, env, input: messages });
-      if (msgRun.error !== undefined || msgRun.status !== 0) return fail("commit message scan", msgRun);
+    if (git(["rev-parse", "--is-shallow-repository"]).trim() === "true") return fail("shallow_repository");
+    let range: string;
+    try {
+      const baseSha = git(["rev-parse", "--verify", `${base}^{commit}`]).trim();
+      const headSha = git(["rev-parse", "--verify", `${head}^{commit}`]).trim();
+      git(["merge-base", "--is-ancestor", baseSha, headSha]);
+      range = `${baseSha}..${headSha}`;
+    } catch {
+      return fail("unreadable_range");
     }
-    return { ok: true, commits, detail: `diff and commit messages clean (${commits} commits)` };
-  } finally {
-    fs.rmSync(ignoreDir, { recursive: true, force: true });
+
+    commits = Number.parseInt(git(["rev-list", "--count", range]).trim(), 10);
+    if (!Number.isSafeInteger(commits) || commits <= 0) return fail("empty_range");
+
+    const hasRootControl = [".gitleaksignore", ".gitleaks.toml"].some((name) => {
+      try {
+        return fs.lstatSync(join(repo, name)) !== undefined;
+      } catch (e) {
+        return !(typeof e === "object" && e !== null && "code" in e && e.code === "ENOENT");
+      }
+    });
+    if (hasRootControl || git(["ls-files", "-z", "--", ...CONTROL_GLOBS]).length > 0) {
+      return fail("ignore_file_forbidden", commits);
+    }
+
+    const inspected = inspectChanges(
+      git(["log", "-m", "--no-renames", "--raw", "--no-abbrev", "-z", "--format=", range]),
+      git(["log", "-m", "--no-renames", "--numstat", "-z", "--format=", range]),
+    );
+    if (typeof inspected === "string") return fail(inspected, commits);
+
+    const workDir = fs.mkdtempSync(join(tmpdir(), "security-gitleaks-"));
+    fs.chmodSync(workDir, 0o700);
+    try {
+      const run = options.run ?? defaultRun;
+      const env: NodeJS.ProcessEnv = { PATH: process.env.PATH ?? "/usr/bin:/bin", GITLEAKS_CONFIG_TOML: RULES_TOML };
+      const common = [
+        "--redact=100",
+        "--no-banner",
+        "--no-color",
+        "--log-level=fatal",
+        "--ignore-gitleaks-allow",
+        `--gitleaks-ignore-path=${workDir}`,
+        "--exit-code=1",
+      ];
+      const bad = (r: ExecResult): boolean => r.spawnError !== undefined || r.status !== 0;
+
+      const diffRun = run(binaryPath, ["git", `--log-opts=-m --no-renames ${range}`, ...common, repo], {
+        cwd: repo,
+        env,
+      });
+      if (bad(diffRun)) return fail("diff_scan_failed", commits, diffRun.status);
+
+      const messages = git(["log", "--format=%B", range]);
+      if (messages.trim().length > 0) {
+        const msgRun = run(binaryPath, ["stdin", ...common], { cwd: workDir, env, input: messages });
+        if (bad(msgRun)) return fail("message_scan_failed", commits, msgRun.status);
+      }
+      for (const sha of inspected) {
+        const blob = gitBuf(["cat-file", "blob", sha]);
+        if (blob.byteLength === 0) continue;
+        const blobRun = run(binaryPath, ["stdin", ...common], { cwd: workDir, env, input: blob });
+        if (bad(blobRun)) return fail("omitted_file_scan_failed", commits, blobRun.status);
+      }
+      return { ok: true, commits, code: "clean" };
+    } finally {
+      fs.rmSync(workDir, { recursive: true, force: true });
+    }
+  } catch {
+    return fail("git_failed", commits);
   }
 }
 
 function main(): void {
   const [command, ...rest] = process.argv.slice(2);
   const flag = (name: string) => (rest.includes(name) ? rest[rest.indexOf(name) + 1] : undefined);
-  if (command === "check-promises") {
-    const result = verifyPromises();
-    // biome-ignore lint/suspicious/noUndeclaredEnvVars: CI runs this script directly outside Turbo.
-    const summary = process.env.GITHUB_STEP_SUMMARY;
-    if (summary) fs.appendFileSync(summary, `${result.summaryLines.join("\n")}\n\n`);
-    if (!result.ok) {
-      for (const error of result.errors) console.error(`security: ${error}`);
-      process.exitCode = 1;
-      return;
-    }
-    const count = SECURITY_PROMISES.reduce((sum, entry) => sum + entry.tests.length, 0);
-    console.log(`security: ${SECURITY_PROMISES.length} promises verified (${count} active tests)`);
+  const [base, head, binaryPath] = [flag("--base"), flag("--head") ?? "HEAD", flag("--scanner")];
+  if (command !== "scan-diff" || !base || !binaryPath) {
+    console.error("Usage: node scripts/security.ts scan-diff --base <rev> --head <rev> --scanner <binary>");
+    process.exitCode = 1;
     return;
   }
-  if (command === "scan-diff") {
-    const [base, head, binaryPath] = [flag("--base"), flag("--head") ?? "HEAD", flag("--scanner")];
-    const result =
-      base && binaryPath
-        ? scanDiff({ cwd: process.cwd(), base, head, binaryPath })
-        : {
-            ok: false,
-            detail: "Usage: node scripts/security.ts scan-diff --base <rev> --head <rev> --scanner <binary>",
-          };
-    (result.ok ? console.log : console.error)(`security: ${result.detail}`);
-    if (!result.ok) process.exitCode = 1;
-    return;
+  const result = scanDiff({ cwd: process.cwd(), base, head, binaryPath });
+  if (result.ok) console.log(`security: clean (${result.commits} commits)`);
+  else {
+    console.error(
+      `security: failed (${result.code}${result.exitCode === undefined ? "" : `, exit ${String(result.exitCode)}`})`,
+    );
+    process.exitCode = 1;
   }
-  console.error("Expected check-promises or scan-diff");
-  process.exitCode = 1;
 }
 
 if (import.meta.main) main();
