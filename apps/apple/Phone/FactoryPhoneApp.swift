@@ -93,7 +93,7 @@ struct PhoneRootView: View {
   private func destination(_ route: PhoneRoute) -> some View {
     switch route {
     case .item(let id):
-      Text(verbatim: id.rawValue)
+      ItemDetailScreen(itemID: id, board: board, source: source, appearance: appearance)
     case .approval(let summary):
       Text(verbatim: summary.title)
     case .ticket(let ticket):
