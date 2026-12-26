@@ -3,8 +3,9 @@
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { after, afterEach, before, describe, test } from "node:test";
+import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import type { ClaudeRuntime, ClaudeValues } from "@acharapakha/factory-connectors/runtime-claude";
+import { checkRules, type QuotaObservation, validateQuotaObservation } from "@acharapakha/factory-contracts";
 import {
   type InterruptReason,
   type RuntimeEvent,
@@ -15,6 +16,8 @@ import {
 } from "@acharapakha/factory-ports/worker-runtime";
 import { DECEPTIVE_TEXT, workerRuntimeConformance } from "@acharapakha/factory-ports/worker-runtime/conformance";
 import { alive, type Control, type Installed, input, install, TOKEN, TOOLS, until } from "./fake.ts";
+
+import { checkStreamQuota } from "./stream-quota.ts";
 
 type Events = RuntimeEvent<ClaudeValues>[];
 const refusal = (reason: string) => (error: unknown) => error instanceof RuntimeFault && error.reason === reason;
@@ -83,11 +86,21 @@ async function play(control: Partial<Control>, spec: SessionSpec<ClaudeValues> =
 const lastLaunch = () => fake.launches().at(-1) ?? assert.fail("nothing was launched");
 
 describe("recordings of the real program", () => {
-  test("a new session and its resume each call a tool and complete", async () => {
-    const first = await play({ scenario: "start" });
+  // Why: real recordings include partial stream quota events; both start and resume must fold them into distinct,
+  // contract-valid observations while preserving tool calls and usage.
+  test("a new session and its resume each call a tool and complete", async (t) => {
+    const first = await checkStreamQuota(t, () => play({ scenario: "start" }));
     assert.deepEqual(
       first.map((event) => event.type),
-      ["session.started", "tool.requested", "tool.completed", "assistant.text", "usage", "turn.completed"],
+      [
+        "session.started",
+        "tool.requested",
+        "tool.completed",
+        "assistant.text",
+        "usage",
+        "rate_limit_observed",
+        "turn.completed",
+      ],
     );
     // Cached input counts as input, and is also named apart.
     assert.deepEqual(first[4], {
@@ -97,6 +110,16 @@ describe("recordings of the real program", () => {
       cachedTokens: 4346,
       quality: "exact",
     });
+    const firstQuota = first[5];
+    assert.ok(firstQuota?.type === "rate_limit_observed");
+    assert.ok(validateQuotaObservation(firstQuota.observation));
+    assert.deepEqual(checkRules(firstQuota.observation), []);
+    assert.equal(firstQuota.observation.variant, "observed");
+    assert.equal(firstQuota.observation.provider, "claude");
+    assert.equal(firstQuota.observation.providerAccountRef, "host-login");
+    assert.equal(firstQuota.observation.origin, "stream");
+    assert.equal(firstQuota.observation.measurementQuality, "reported");
+    assert.deepEqual(firstQuota.observation.windows, [{ kind: "seven_day", unit: "unknown", limitReached: false }]);
     const started = first[0];
     assert.ok(started?.type === "session.started");
     assert.equal(started.cliVersion, "2.1.356");
@@ -108,6 +131,12 @@ describe("recordings of the real program", () => {
     const second = await read(await fake.runtime.resume(ref, spec));
     assert.deepEqual(second[0], started);
     assert.equal(second.at(-1)?.type, "turn.completed");
+    const secondQuota = second.find((event) => event.type === "rate_limit_observed");
+    assert.ok(secondQuota?.type === "rate_limit_observed");
+    assert.ok(validateQuotaObservation(secondQuota.observation));
+    assert.deepEqual(checkRules(secondQuota.observation), []);
+    assert.equal(secondQuota.observation.variant, "observed");
+    assert.notEqual(secondQuota.observation.evidenceRef, firstQuota.observation.evidenceRef);
     const { args } = lastLaunch();
     assert.equal(args[args.indexOf("--resume") + 1], started.nativeSessionId);
     assert.equal(args.includes("--session-id"), false);
@@ -305,6 +334,400 @@ describe("a result decides only what it says", () => {
   });
 });
 
+describe("quota observations", () => {
+  beforeEach((t) => {
+    assert.ok("mock" in t);
+    t.mock.timers.enable({ apis: ["Date"], now: new Date("2099-12-31T18:00:00Z") });
+  });
+
+  const rateLimit = (rate_limit_info: object) => ({
+    type: "rate_limit_event",
+    session_id: "{{session}}",
+    rate_limit_info,
+  });
+
+  const quotaTurn = (frames: readonly object[], result: object = {}, exit = 0): Partial<Control> => ({
+    scenario: "result_override",
+    frames,
+    result,
+    afterResult: [],
+    exit,
+  });
+
+  function observedQuota(events: Events): Extract<QuotaObservation, { variant: "observed" }> {
+    const found = events.filter((event) => event.type === "rate_limit_observed");
+    assert.equal(found.length, 1);
+    const observation = found[0]?.observation;
+    assert.ok(validateQuotaObservation(observation));
+    assert.deepEqual(checkRules(observation), []);
+    assert.equal(observation.variant, "observed");
+    return observation;
+  }
+
+  test("ignores unsupported quota before and after the result, with one fixed diagnostic", async (t) => {
+    const warn = t.mock.method(console, "warn", () => {});
+    const events = await play({
+      ...quotaTurn([
+        { type: "rate_limit_event" },
+        { ...rateLimit({ status: "allowed" }), session_id: "another-session" },
+        { ...rateLimit({ status: "mystery" }), subtype: "private_identifier" },
+        rateLimit({ status: "allowed", rateLimitType: "private_identifier" }),
+      ]),
+      afterResult: [rateLimit({ status: "allowed", rateLimitType: "seven_day" }), rateLimit({ status: "mystery" })],
+    });
+    assert.equal(events.at(-1)?.type, "turn.completed");
+    assert.deepEqual(observedQuota(events).windows, [{ kind: "seven_day", unit: "unknown", limitReached: false }]);
+    assert.deepEqual(
+      warn.mock.calls.map((call) => call.arguments),
+      [["claude_quota_ignored"]],
+    );
+  });
+
+  for (const result of [{ subtype: "error_max_turns" }, { api_error_status: 400, api_error_type: "rate_limit_error" }])
+    test(`a rejection preserves the unrelated failure ${result.subtype ?? result.api_error_status}`, async () => {
+      const events = await play(
+        quotaTurn(
+          [rateLimit({ status: "rejected", rateLimitType: "five_hour" })],
+          {
+            ...result,
+            is_error: true,
+          },
+          1,
+        ),
+      );
+      assert.deepEqual(events.at(-1), { type: "error", errorClass: "transient", detail: "turn_failed" });
+    });
+
+  test("a past reset is absent from both the window and the terminal limit", async () => {
+    const events = await play(
+      quotaTurn(
+        [rateLimit({ status: "rejected", rateLimitType: "five_hour", resetsAt: "2000-01-01T00:00:00Z" })],
+        { is_error: true, api_error_status: 429 },
+        1,
+      ),
+    );
+    assert.deepEqual(observedQuota(events).windows, [{ kind: "five_hour", unit: "unknown", limitReached: true }]);
+    assert.deepEqual(events.at(-1), { type: "turn.limit", kind: "quota", resetsAt: null, detail: "provider_limit" });
+  });
+
+  for (const window of ["seven_day", undefined])
+    test(`a reset beyond eight days is unknown for ${window ?? "an unnamed rejection"}`, async () => {
+      const lastKnown = Date.now() + 8 * 24 * 60 * 60 * 1000;
+      for (const resetsAt of [lastKnown, lastKnown + 1]) {
+        const events = await play(
+          quotaTurn(
+            [rateLimit({ status: "rejected", rateLimitType: window, resetsAt })],
+            { is_error: true, api_error_status: 429 },
+            1,
+          ),
+        );
+        const known = resetsAt === lastKnown ? new Date(resetsAt).toISOString() : null;
+        if (window) assert.equal(observedQuota(events).windows[0]?.resetsAt, known ?? undefined);
+        assert.deepEqual(events.at(-1), {
+          type: "turn.limit",
+          kind: window ? "quota" : "rate",
+          resetsAt: known,
+          detail: "provider_limit",
+        });
+      }
+    });
+
+  test("a new named reset drops old utilization and agrees across seconds, milliseconds and ISO", async () => {
+    const events = await play(
+      quotaTurn([
+        rateLimit({ status: "allowed", rateLimitType: "five_hour", utilization: 0, resetsAt: 4_102_430_400 }),
+        rateLimit({
+          status: "allowed",
+          rateLimitType: "five_hour",
+          resetsAt: 4_102_434_000_000,
+          resets_at: "2099-12-31T21:00:00Z",
+        }),
+        rateLimit({
+          status: "allowed",
+          rateLimitType: "seven_day",
+          resetsAt: 4_102_430_400,
+          resets_at: "2099-12-31T20:00:00Z",
+        }),
+      ]),
+    );
+    assert.deepEqual(observedQuota(events).windows, [
+      { kind: "five_hour", unit: "unknown", resetsAt: "2099-12-31T21:00:00.000Z", limitReached: false },
+      { kind: "seven_day", unit: "unknown", resetsAt: "2099-12-31T20:00:00.000Z", limitReached: false },
+    ]);
+  });
+
+  test("an unnamed rejection cannot borrow an unnamed warning's reset", async () => {
+    const events = await play(
+      quotaTurn(
+        [rateLimit({ status: "allowed_warning", resetsAt: 4_102_430_400 }), rateLimit({ status: "rejected" })],
+        { is_error: true, api_error_status: 429 },
+        1,
+      ),
+    );
+    assert.deepEqual(events.at(-1), { type: "turn.limit", kind: "rate", resetsAt: null, detail: "provider_limit" });
+  });
+
+  test("several unnamed rejections wait for the latest reported reset", async () => {
+    const events = await play(
+      quotaTurn(
+        [
+          rateLimit({ status: "rejected", resetsAt: 4_102_430_400 }),
+          rateLimit({ status: "rejected", resetsAt: 4_102_426_800 }),
+        ],
+        { is_error: true, api_error_status: 429 },
+        1,
+      ),
+    );
+    assert.deepEqual(events.at(-1), {
+      type: "turn.limit",
+      kind: "rate",
+      resetsAt: "2099-12-31T20:00:00.000Z",
+      detail: "provider_limit",
+    });
+  });
+
+  // Why: a warning informs scheduling of remaining allowance and reset time without interrupting an allowed turn.
+  test("a warning records remaining percentage, UTC reset and configured account, and completes", async () => {
+    const runtime = fake.open({ providerAccountRef: "claude-acct-1" });
+    assert.equal((await runtime.probe(await fake.request())).outcome, "isolated");
+    fake.set(
+      quotaTurn([
+        rateLimit({
+          status: "allowed_warning",
+          rateLimitType: "five_hour",
+          utilization: 0.85,
+          resetsAt: 4_102_430_400,
+        }),
+      ]),
+    );
+    const events = await read(await runtime.start(fake.spec));
+    assert.deepEqual(events.at(-1), { type: "turn.completed", stopReason: "end" });
+    const quota = observedQuota(events);
+    assert.equal(quota.providerAccountRef, "claude-acct-1");
+    assert.deepEqual(quota.windows, [
+      {
+        kind: "five_hour",
+        remaining: 15,
+        unit: "percent",
+        resetsAt: "2099-12-31T20:00:00.000Z",
+        limitReached: false,
+      },
+    ]);
+  });
+
+  // Why: the host keeps only the turn's folded quota reading, and accounting rejects duplicate windows or
+  // contradictory remaining counts.
+  test("multiple quota events fold by window and leave unestablished or contradictory numbers unknown", async () => {
+    const events = await play(
+      quotaTurn([
+        rateLimit({
+          status: "allowed_warning",
+          rateLimitType: "five_hour",
+          utilization: 0.8,
+          resetsAt: "2099-12-31T21:30:00+01:30",
+        }),
+        rateLimit({ status: "allowed", rate_limit_type: "seven_day", utilization: 0.25 }),
+        rateLimit({ status: "allowed_warning", rateLimitType: "five_hour", utilization: 0.9 }),
+        rateLimit({ status: "allowed_warning", rateLimitType: "seven_day_opus", utilization: 80 }),
+        rateLimit({ status: "allowed", rateLimitType: "seven_day_sonnet", utilization: 1 }),
+      ]),
+    );
+    assert.equal(events.at(-1)?.type, "turn.completed");
+    assert.deepEqual(observedQuota(events).windows, [
+      {
+        kind: "five_hour",
+        remaining: 10,
+        unit: "percent",
+        resetsAt: "2099-12-31T20:00:00.000Z",
+        limitReached: false,
+      },
+      { kind: "seven_day", remaining: 75, unit: "percent", limitReached: false },
+      { kind: "seven_day_opus", unit: "unknown", limitReached: false },
+      { kind: "seven_day_sonnet", unit: "unknown", limitReached: false },
+    ]);
+
+    const exhausted = await play(
+      quotaTurn(
+        [
+          rateLimit({
+            status: "allowed_warning",
+            rateLimitType: "five_hour",
+            utilization: 0.8,
+            resetsAt: 4_102_430_400,
+          }),
+          rateLimit({ status: "rejected", rateLimitType: "five_hour" }),
+        ],
+        { is_error: true, api_error_status: 429 },
+        1,
+      ),
+    );
+    assert.deepEqual(observedQuota(exhausted).windows, [
+      { kind: "five_hour", unit: "unknown", resetsAt: "2099-12-31T20:00:00.000Z", limitReached: true },
+    ]);
+  });
+
+  // Why: a bad timestamp from the provider must neither fail the turn as an unknown frame nor put an invalid or
+  // stale rolled-over date on the wire.
+  test("malformed reset dates are omitted and clear an earlier reset on the same window", async () => {
+    const events = await play(
+      quotaTurn([
+        rateLimit({ status: "allowed", rateLimitType: "five_hour", resetsAt: 4_102_430_400 }),
+        rateLimit({ status: "allowed_warning", rateLimitType: "five_hour", resetsAt: "2026-02-30T10:00:00Z" }),
+        rateLimit({ status: "allowed", rateLimitType: "seven_day", resetsAt: "2026-02-29T10:00:00Z" }),
+        rateLimit({ status: "allowed", rateLimitType: "seven_day_opus", resetsAt: "2026-12-26T16:00:00" }),
+        rateLimit({ status: "allowed", rateLimitType: "seven_day_sonnet", resetsAt: "2026-12-26T16:00:00+25:00" }),
+        rateLimit({ status: "allowed", rateLimitType: "overage", resetsAt: -60 }),
+      ]),
+    );
+    assert.equal(events.at(-1)?.type, "turn.completed");
+    for (const window of observedQuota(events).windows) assert.equal(window.resetsAt, undefined, window.kind);
+  });
+
+  // Why: a rejected subscription window or credit cap must end the turn as a quota limit with its parsed UTC reset,
+  // whether or not the result frame also carries HTTP 429.
+  test("a rejected quota or rate event supplies the limit kind and UTC reset on refusal", async () => {
+    const with429 = await play(
+      quotaTurn(
+        [
+          rateLimit({
+            status: "rejected",
+            rateLimitType: "five_hour",
+            utilization: 1,
+            resetsAt: 4_102_430_400,
+          }),
+        ],
+        { is_error: true, api_error_status: 429 },
+        1,
+      ),
+    );
+    assert.deepEqual(observedQuota(with429).windows, [
+      {
+        kind: "five_hour",
+        remaining: 0,
+        unit: "percent",
+        resetsAt: "2099-12-31T20:00:00.000Z",
+        limitReached: true,
+      },
+    ]);
+    assert.deepEqual(with429.at(-1), {
+      type: "turn.limit",
+      kind: "quota",
+      resetsAt: "2099-12-31T20:00:00.000Z",
+      detail: "provider_limit",
+    });
+
+    const without429 = await play(
+      quotaTurn(
+        [rateLimit({ status: "rejected", rateLimitType: "seven_day", resetsAt: "2100-01-02T07:00:00-05:00" })],
+        { is_error: true, api_error_type: "rate_limit_error" },
+        1,
+      ),
+    );
+    assert.deepEqual(without429.at(-1), {
+      type: "turn.limit",
+      kind: "quota",
+      resetsAt: "2100-01-02T12:00:00.000Z",
+      detail: "provider_limit",
+    });
+
+    const credits = await play(
+      quotaTurn(
+        [rateLimit({ status: "rejected", errorCode: "credits_required", resetsAt: "2099-12-31T20:00:00Z" })],
+        { is_error: true, api_error_type: "rate_limit_error" },
+        1,
+      ),
+    );
+    assert.equal(
+      credits.some((event) => event.type === "rate_limit_observed"),
+      false,
+    );
+    assert.deepEqual(credits.at(-1), {
+      type: "turn.limit",
+      kind: "quota",
+      resetsAt: "2099-12-31T20:00:00.000Z",
+      detail: "provider_limit",
+    });
+
+    const unnamedRate = await play(
+      quotaTurn(
+        [rateLimit({ status: "rejected", resetsAt: 4_102_430_400 })],
+        { is_error: true, api_error_status: 429 },
+        1,
+      ),
+    );
+    assert.equal(
+      unnamedRate.some((event) => event.type === "rate_limit_observed"),
+      false,
+    );
+    assert.deepEqual(unnamedRate.at(-1), {
+      type: "turn.limit",
+      kind: "rate",
+      resetsAt: "2099-12-31T20:00:00.000Z",
+      detail: "provider_limit",
+    });
+  });
+
+  // Why: scheduling sleeps until resetsAt, so turn.limit must report only a reset that clears every active block and
+  // must never borrow an unexhausted warning window's reset on a burst 429.
+  test("limit resets use the latest known block, fall back to null on unknown resets, and ignore warnings", async () => {
+    const bothKnown = await play(
+      quotaTurn(
+        [
+          rateLimit({ status: "rejected", rateLimitType: "five_hour", resetsAt: 4_102_430_400 }),
+          rateLimit({ status: "rejected", rateLimitType: "seven_day", resetsAt: "2100-01-02T12:00:00Z" }),
+        ],
+        { is_error: true, api_error_status: 429 },
+        1,
+      ),
+    );
+    assert.deepEqual(bothKnown.at(-1), {
+      type: "turn.limit",
+      kind: "quota",
+      resetsAt: "2100-01-02T12:00:00.000Z",
+      detail: "provider_limit",
+    });
+
+    const oneMalformed = await play(
+      quotaTurn(
+        [
+          rateLimit({ status: "rejected", rateLimitType: "five_hour", resetsAt: 4_102_430_400 }),
+          rateLimit({ status: "rejected", rateLimitType: "seven_day", resetsAt: "2026-02-30T10:00:00Z" }),
+        ],
+        { is_error: true, api_error_status: 429 },
+        1,
+      ),
+    );
+    assert.deepEqual(oneMalformed.at(-1), {
+      type: "turn.limit",
+      kind: "quota",
+      resetsAt: null,
+      detail: "provider_limit",
+    });
+
+    const warningThen429 = await play(
+      quotaTurn(
+        [
+          rateLimit({
+            status: "allowed_warning",
+            rateLimitType: "five_hour",
+            utilization: 0.8,
+            resetsAt: 4_102_430_400,
+          }),
+        ],
+        { is_error: true, api_error_status: 429 },
+        1,
+      ),
+    );
+    assert.equal(observedQuota(warningThen429).windows[0]?.resetsAt, "2099-12-31T20:00:00.000Z");
+    assert.deepEqual(warningThen429.at(-1), {
+      type: "turn.limit",
+      kind: "rate",
+      resetsAt: null,
+      detail: "provider_limit",
+    });
+  });
+});
+
 describe("the start", () => {
   // Why: this is the whole list. An argument or a variable more could open a route that no check has seen.
   test("has exactly the closed arguments and the allowed variables, and the token in one private file", async () => {
@@ -403,6 +826,7 @@ describe("the start", () => {
     assert.throws(() => fake.open({ profile: { model: "haiku", effort: "--bare" } }), refusal("effort_invalid"));
     assert.throws(() => fake.open({ tools: ["Bash"] }), refusal("tools_invalid"));
     assert.throws(() => fake.open({ tools: [] }), refusal("tools_invalid"));
+    assert.throws(() => fake.open({ providerAccountRef: "bad account" }), refusal("account_invalid"));
   });
 
   const turns: readonly (readonly [string, Partial<TurnInput<ClaudeValues>>, string])[] = [

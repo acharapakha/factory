@@ -21,6 +21,7 @@ import {
   type RunId,
 } from "@acharapakha/factory-contracts";
 import type { RuntimeEvent, SessionHandle, SessionSpec, TurnInput } from "@acharapakha/factory-ports/worker-runtime";
+import { checkStreamQuota } from "./stream-quota.ts";
 
 const TOKEN = randomBytes(32).toString("base64url");
 const profile = { model: "claude-haiku-5-5", effort: "low" };
@@ -105,19 +106,20 @@ test("the installed program passes the check, works through a tool server, resum
     profile,
     ceiling: "ceiling-1",
   };
-  const run = async (handle: SessionHandle<ClaudeValues>, text: string) => {
-    const events: RuntimeEvent<ClaudeValues>[] = [];
-    const given: TurnInput<ClaudeValues> = {
-      sequence: 1,
-      batch: "batch-1",
-      objective: { ref: "objective-1", text },
-      messages: [],
-      possiblySeen: false,
-    };
-    for await (const event of handle.turn(given)) events.push(event);
-    assert.equal(existsSync(spec.runDir), false);
-    return events;
-  };
+  const run = (handle: SessionHandle<ClaudeValues>, text: string) =>
+    checkStreamQuota(t, async () => {
+      const events: RuntimeEvent<ClaudeValues>[] = [];
+      const given: TurnInput<ClaudeValues> = {
+        sequence: 1,
+        batch: "batch-1",
+        objective: { ref: "objective-1", text },
+        messages: [],
+        possiblySeen: false,
+      };
+      for await (const event of handle.turn(given)) events.push(event);
+      assert.equal(existsSync(spec.runDir), false);
+      return events;
+    });
   const said = (events: readonly RuntimeEvent<ClaudeValues>[]) =>
     events.flatMap((event) => (event.type === "assistant.text" ? [event.text] : [])).join(" ");
 

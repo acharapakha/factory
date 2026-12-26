@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { after, before, type TestContext, test } from "node:test";
 import { setTimeout } from "node:timers/promises";
 import type { ProfileChoiceRequest, RunCommandSignal, TurnExecution } from "@acharapakha/factory-contracts";
+import { Context } from "@temporalio/activity";
 import { ApplicationFailure, CancelledFailure } from "@temporalio/workflow";
 import { at, completion, exhausted, fixture, Lab, projectId, selected, turnContentDigest } from "./harness.ts";
 
@@ -103,16 +104,18 @@ test("waits without a slot and checks the ask again on mailbox wake", async () =
   assert.equal(f.commits.length, 2);
 });
 
-// Why: an exhausted binding still needs a way to publish a fresh reading.
-test("polls and records quota while suspended before provisioning", async () => {
+// Why: a binding can become available independently while the run waits for capacity.
+test("polls and reads quota while suspended before provisioning", async () => {
   const f = fixture();
-  let observed = false;
+  let polled = false;
+  const poll = f.fakes["session.pollQuota.v1"];
+  assert.ok(poll);
   f.fakes["scheduling.chooseProfile.v1"] = async () =>
-    observed ? { ...selected, skipped: [] } : { ...exhausted, skipped: [] };
-  f.fakes["usage.observe.v1"] = async () => {
+    polled ? { ...selected, skipped: [] } : { ...exhausted, skipped: [] };
+  f.fakes["session.pollQuota.v1"] = async (input) => {
     assert.equal(f.releases.length, 0);
-    observed = true;
-    return { variant: "accepted", revision: 1 };
+    polled = true;
+    return poll(input);
   };
   await lab.run(f);
   assert.deepEqual(states(f).slice(0, 3), ["suspended", "requested", "provisioning"]);
@@ -445,6 +448,7 @@ for (const journal of [false, true])
     };
     limitTurn(f);
     if (journal) {
+      f.fakes["session.pollQuota.v1"] = async () => assert.fail("a journal with a reset must not poll");
       loseTurn(f, false);
       const read = f.fakes["session.readJournal.v1"];
       assert.ok(read);
@@ -452,7 +456,12 @@ for (const journal of [false, true])
         const found = await read(i);
         assert.ok(found.variant === "found");
         const { logicalTurn, fence } = found;
-        return { ...found, phase: "limit_hit", result: { variant: "limit_hit", kind: "rate", logicalTurn, fence } };
+        const resetsAt = new Date((await lab.env.currentTimeMs()) + 90_000).toISOString();
+        return {
+          ...found,
+          phase: "limit_hit",
+          result: { variant: "limit_hit", kind: "rate", logicalTurn, fence, resetsAt },
+        };
       };
     }
     assert.equal((await lab.run(f)).result.variant, "completed");
@@ -1029,7 +1038,12 @@ test("backs off after polling a stale reset", async () => {
   const quota = f.fakes["usage.quotaState.v1"];
   assert.ok(quota);
   let polls = 0;
-  f.fakes["usage.observe.v1"] = async () => ({ variant: "accepted", revision: ++polls });
+  const poll = f.fakes["session.pollQuota.v1"];
+  assert.ok(poll);
+  f.fakes["session.pollQuota.v1"] = async (input) => {
+    polls++;
+    return poll(input);
+  };
   f.fakes["scheduling.chooseProfile.v1"] = async () =>
     polls > 1 ? { ...selected, skipped: [] } : { ...exhausted, skipped: [], resetsAt: at };
   f.fakes["usage.quotaState.v1"] = async (i) => ({ ...(await quota(i)), freshness: polls === 1 ? "stale" : "fresh" });
@@ -1801,7 +1815,7 @@ async function unproven(f: Fixture, during?: () => Promise<void>): Promise<unkno
   return details[0];
 }
 
-function endedWith(type: string, message: RegExp) {
+function endedWith(type: string, message: RegExp, nonRetryable?: true) {
   return (error: unknown) => {
     assert.ok(error instanceof Error && error.name === "WorkflowFailedError", String(error));
     let cause: unknown = error;
@@ -1809,6 +1823,7 @@ function endedWith(type: string, message: RegExp) {
     assert.ok(cause instanceof ApplicationFailure, String(cause));
     assert.equal(cause.type, type);
     assert.match(cause.message, message);
+    if (nonRetryable) assert.equal(cause.nonRetryable, true);
     return true;
   };
 }
@@ -1901,6 +1916,116 @@ test("ends when no reading can end a plan limit", async () => {
   });
   await assert.rejects(lab.run(f), endedWith("quota_unreadable", /plan limit/));
   assert.equal(polls, 1);
+});
+
+for (const repeat of [false, true])
+  test(`retries a reported reset without polling${repeat ? " up to the retry limit" : ""}`, async () => {
+    const f = fixture();
+    let reset = 0;
+    f.fakes["session.runTurn.v1"] = async (i) => {
+      const now = await lab.env.currentTimeMs();
+      assert.ok(now >= reset, "a retry started before reset");
+      f.executions.push(i);
+      if (!repeat && f.executions.length === 2) return completion(i);
+      reset = now + 90_000;
+      return {
+        variant: "limit_hit",
+        kind: "quota",
+        logicalTurn: i.logicalTurn,
+        fence: i.fence,
+        resetsAt: new Date(reset).toISOString(),
+        quotaObservation: {
+          variant: "observed",
+          provider: f.start.provider,
+          providerAccountRef: "account",
+          origin: "stream",
+          observedAt: new Date(now).toISOString(),
+          measurementQuality: "reported",
+          evidenceRef: "limit",
+          windows: [
+            { kind: "seven_day", unit: "unknown", limitReached: true, resetsAt: new Date(reset).toISOString() },
+          ],
+        },
+      };
+    };
+    let polls = 0,
+      writes = 0;
+    f.fakes["session.pollQuota.v1"] = async ({ provider, providerAccountRef }) => {
+      polls++;
+      return { variant: "unavailable", provider, providerAccountRef, observedAt: at };
+    };
+    f.fakes["usage.observe.v1"] = async () => ({ variant: "accepted", revision: ++writes });
+    const quota = f.fakes["usage.quotaState.v1"];
+    assert.ok(quota);
+    f.fakes["usage.quotaState.v1"] = async (i) => ({
+      ...(await quota(i)),
+      freshness: "unknown",
+      availability: "unknown",
+    });
+    if (repeat) {
+      await assert.rejects(lab.run(f), endedWith("quota_retries_exhausted", /plan limit/));
+      assert.equal(f.executions.length, 4);
+    } else {
+      assert.equal((await lab.run(f)).result.variant, "completed");
+      assert.deepEqual(
+        f.executions.map((i) => i.logicalTurn.logicalTurnSeq),
+        [1, 2],
+      );
+    }
+    assert.equal(polls, 0);
+    assert.equal(writes, 0);
+  });
+
+test("ends non-retryably when a reported reset would take more than eight days", async () => {
+  const f = fixture();
+  f.fakes["session.runTurn.v1"] = async ({ logicalTurn, fence }) => ({
+    variant: "limit_hit",
+    kind: "quota",
+    logicalTurn,
+    fence,
+    resetsAt: new Date((await lab.env.currentTimeMs()) + 9 * 24 * 60 * 60 * 1000).toISOString(),
+  });
+  await assert.rejects(lab.run(f), endedWith("quota_reset_too_far", /more than eight days away/, true));
+  assert.ok(f.releases.some((release) => release.reason === "limit"));
+});
+
+test("a history cut preserves the retries and the fourth reported limit ends the run", async (t) => {
+  const lab = await ownLab(t);
+  const f = fixture();
+  f.snapshot.values["run.turns_per_history"] = 1;
+  f.snapshot.values["check_in.triggers"].every_turns = 100;
+  f.fakes["session.readTurn.v1"] = async (i) => ({
+    ...i,
+    askIds: [],
+    checkIns: [],
+    failureObservations: [],
+    ...(i.logicalTurn.logicalTurnSeq === 3
+      ? { turnOutcome: "continue" }
+      : { turnOutcome: "result", resultRef: "result" }),
+  });
+  const histories: string[] = [];
+  let turns = 0;
+  f.fakes["session.runTurn.v1"] = async (i) => {
+    if (++turns === 3) return completion(i, "continue");
+    if (turns === 6) return completion(i);
+    const execution = Context.current().info.workflowExecution;
+    assert.ok(execution);
+    histories.push(execution.runId);
+    return {
+      variant: "limit_hit",
+      kind: "quota",
+      logicalTurn: i.logicalTurn,
+      fence: i.fence,
+      resetsAt: new Date((await lab.env.currentTimeMs()) + 1_000).toISOString(),
+    };
+  };
+  await assert.rejects(lab.run(f), endedWith("quota_retries_exhausted", /plan limit/));
+  assert.equal(turns, 5);
+  assert.equal(f.commits.length, 1);
+  const [first, second, third, fourth] = histories;
+  assert.equal(first, second);
+  assert.notEqual(second, third);
+  assert.equal(third, fourth);
 });
 
 // Why: the owner has to see which run to look at when another one waits for its slot.

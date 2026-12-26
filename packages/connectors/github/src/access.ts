@@ -8,7 +8,11 @@ export interface Access {
   readonly grantedPermissions: CodeHostGrantedPermissions;
   recheck?(): Promise<CodeHostResult<CodeHostGrantedPermissions>>;
   invalidated(): boolean;
-  send(url: string, method: "GET" | "POST" | "PATCH" | "PUT", body?: unknown): Promise<CodeHostResult<Reply>>;
+  send(
+    url: string,
+    method: "GET" | "GET_LOG" | "POST" | "PATCH" | "PUT",
+    body?: unknown,
+  ): Promise<CodeHostResult<Reply>>;
 }
 
 // Only a definitive rejection can restart the entire operation, including its access proofs.
