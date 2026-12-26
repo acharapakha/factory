@@ -5,6 +5,8 @@ import { boardReads } from "./reads.ts";
 import { addressOf, type PageFile, serveBoard } from "./server.ts";
 import { sessions } from "./sessions.ts";
 
+export { pageFiles };
+
 /** A little less than the page's own pause, so that each of its questions gets a new answer. */
 const KEEP_MS = 4_000;
 
@@ -49,9 +51,11 @@ async function main([command, ...rest]: string[]): Promise<void> {
   console.log(`Board ready: ${addressOf(port)}`);
 }
 
-try {
-  await main(process.argv.slice(2));
-} catch (error) {
-  console.error(error instanceof Error ? error.message : String(error));
-  process.exitCode = 1;
+if (import.meta.main) {
+  try {
+    await main(process.argv.slice(2));
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
+  }
 }

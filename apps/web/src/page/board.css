@@ -1,12 +1,11 @@
 :root {
-  /* 17px, as a share of the browser's own text size, so that a larger setting works. */
-  font-size: 106.25%;
+  font-size: var(--body-size);
 }
 
 body {
   background: var(--color-background-body);
   color: var(--color-text-primary);
-  line-height: 1.65;
+  line-height: var(--text-body-leading);
   overflow-wrap: anywhere;
 }
 
@@ -37,20 +36,20 @@ body {
   --word: var(--state-working-word);
 }
 [data-state="unknown"] {
-  --edge: var(--state-unknown-edge);
-  --word: var(--state-unknown-word);
+  --edge: var(--color-border-control);
+  --word: var(--color-text-primary);
 }
 
 header,
 main {
-  width: min(1200px, 100% - 40px);
+  width: min(1200px, 100% - var(--spacing-10));
   margin-inline: auto;
 }
 header {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: 8px 28px;
+  gap: var(--spacing-2) 28px;
   padding-top: 28px;
 }
 .themeSwitch {
@@ -66,14 +65,14 @@ main {
 }
 .alone {
   max-width: 560px;
-  gap: 20px;
+  gap: var(--spacing-card);
   padding-top: 72px;
 }
 form {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 12px;
+  gap: var(--spacing-3);
 }
 
 h1,
@@ -84,16 +83,16 @@ h4,
 strong {
   color: var(--strong);
   font-weight: 700;
-  line-height: 1.35;
+  line-height: var(--heading-leading);
 }
 h1,
 .name {
-  font-size: 1.7rem;
+  font-size: var(--text-heading-1-size);
 }
 h2,
 .endedWord {
   color: var(--strong);
-  font-size: 1.25rem;
+  font-size: var(--text-heading-2-size);
   font-weight: 700;
 }
 /* The notice about old data stays at the top and must not cover the place that a link leads to. */
@@ -101,21 +100,21 @@ h2[id] {
   scroll-margin-top: 110px;
 }
 h3 {
-  font-size: 1.05rem;
+  font-size: var(--text-heading-3-size);
 }
 p {
-  max-width: 70ch;
+  max-width: var(--line-length);
 }
 code,
 pre {
   font-family: var(--font-family-code);
-  font-size: 0.88em;
+  font-size: var(--text-code-size);
 }
 pre {
   padding: 10px 14px;
   background: var(--color-background-body);
-  border: 1px solid var(--color-border);
-  border-radius: 8px;
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-element);
   color: var(--strong);
   white-space: pre-wrap;
 }
@@ -123,7 +122,7 @@ a {
   display: inline-flex;
   align-items: center;
   align-self: flex-start;
-  min-height: 44px;
+  min-height: var(--size-element-md);
   color: var(--link);
   font-weight: 600;
   text-decoration: underline;
@@ -143,7 +142,7 @@ h3 a {
   color: var(--color-text-secondary);
 }
 .problem {
-  color: var(--color-text-warning);
+  color: var(--state-needs-you-word);
 }
 .spoken {
   position: absolute;
@@ -164,7 +163,7 @@ section {
 .cards {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 21rem), 1fr));
-  gap: 16px;
+  gap: var(--spacing-4);
 }
 .cards.wide {
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 32rem), 1fr));
@@ -173,23 +172,23 @@ section {
   --focus-outline-color: var(--card-focus);
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 20px;
+  gap: var(--spacing-2);
+  padding: var(--spacing-card);
   background: var(--fill);
-  border: 1px solid var(--edge);
-  border-radius: 10px;
+  border: var(--border-width) solid var(--edge);
+  border-radius: var(--radius-container);
 }
 .card .since {
   color: var(--color-text-primary);
-  font-size: 0.94rem;
+  font-size: var(--text-supporting-size);
 }
 /* It stays in view: everything below it may have changed. */
 .old {
   position: sticky;
-  top: 8px;
+  top: var(--spacing-2);
   z-index: 1;
-  border: 1px solid var(--color-border-warning);
-  border-radius: 10px;
+  border: var(--border-width) solid var(--color-border-warning);
+  border-radius: var(--radius-container);
 }
 .card a {
   color: var(--card-link);
@@ -211,10 +210,10 @@ section {
 }
 
 .warn {
-  padding: 12px 16px;
+  padding: var(--spacing-3) var(--spacing-4);
   background: var(--state-needs-you-fill);
-  border: 1px solid var(--color-border-warning);
-  border-radius: 10px;
+  border: var(--border-width) solid var(--color-border-warning);
+  border-radius: var(--radius-container);
 }
 /* An empty notice takes no room, and stays, so that a screen reader says what appears in it. */
 main > [role="status"]:empty {
@@ -230,7 +229,7 @@ main > [role="status"]:empty {
   display: grid;
   gap: 6px;
   max-width: 80ch;
-  padding-left: 17px;
+  padding-left: 1rem;
 }
 /* Two names can differ in white space alone. */
 .files code,
@@ -238,7 +237,7 @@ main > [role="status"]:empty {
   white-space: pre-wrap;
 }
 .subjects {
-  padding-left: 17px;
+  padding-left: 1rem;
 }
 .times {
   display: flex;
@@ -249,16 +248,17 @@ main > [role="status"]:empty {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: var(--spacing-3);
 }
 /* Text that others wrote: in the order of its signs, whatever script they are from, and without joined signs. */
 .lines {
-  padding: 14px 16px;
+  padding: 14px var(--spacing-4);
   background: var(--state-quiet-fill);
-  border: 1px solid var(--color-border);
-  border-radius: 10px;
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-container);
   font-family: var(--font-family-code);
-  font-size: 0.85rem;
+  font-size: var(--text-code-size);
+  line-height: var(--text-code-leading);
   font-variant-ligatures: none;
   white-space: pre-wrap;
 }
@@ -281,7 +281,7 @@ main > [role="status"]:empty {
 }
 .lines > [data-file] {
   scroll-margin-top: 110px;
-  padding-block: 8px 2px;
+  padding-block: var(--spacing-2) 2px;
   color: var(--strong);
   font-weight: 700;
 }
@@ -308,7 +308,7 @@ summary {
   flex-wrap: wrap;
   align-items: center;
   gap: 2px 22px;
-  min-height: 44px;
+  min-height: var(--size-element-md);
   cursor: pointer;
 }
 summary::before {
@@ -327,8 +327,8 @@ h1:focus-visible,
 .notice:focus-visible,
 .field:focus-within,
 summary:focus-visible {
-  outline: 3px solid var(--focus-outline-color);
-  outline-offset: 3px;
+  outline: var(--focus-outline-width) solid var(--focus-outline-color);
+  outline-offset: var(--focus-outline-offset);
   border-radius: 6px;
 }
 
@@ -339,11 +339,11 @@ summary:focus-visible {
 
 @media (max-width: 700px) {
   :root {
-    font-size: 103.125%;
+    font-size: var(--compact-size);
   }
   header,
   main {
-    width: calc(100% - 32px);
+    width: calc(100% - var(--spacing-8));
   }
   .themeSwitch {
     margin-left: 0;

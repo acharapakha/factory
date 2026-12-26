@@ -13,6 +13,7 @@ import { setTimeout } from "node:timers/promises";
 import { promisify } from "node:util";
 import { AxeBuilder } from "@axe-core/playwright";
 import { type Browser, chromium, type Locator, type Page, type Route } from "playwright-core";
+import tokens from "../tokens.json" with { type: "json" };
 import { sampleBoard } from "./examples.ts";
 
 const MAIN = join(import.meta.dirname, "../src/main.ts");
@@ -444,6 +445,7 @@ test("an item shows the exact change its approval is about, and no command once 
   const heading = page.getByRole("heading", { level: 1 });
   await heading.getByText("Drop the old audit columns").waitFor();
   assert.equal(await heading.evaluate((element) => element === document.activeElement), true);
+  assert.equal(await heading.evaluate((el) => getComputedStyle(el).outlineWidth), `${tokens.sizePx.focusWidth}px`);
 
   const copy = page.getByRole("button", { name: "Copy the command", exact: true });
   await copy.waitFor();
@@ -842,88 +844,110 @@ test("the page has the terminal's own words for a change, a reason and what was 
   }
 });
 
-interface MeasuredContrast {
-  readonly count: number;
-  readonly minRatio: number;
-  readonly belowFloor: readonly string[];
-}
-
-/** Measures WCAG 2.x contrast in the live page for every visible text-bearing element. */
-function measurePageContrast(page: Page, floor = 4.5): Promise<MeasuredContrast> {
-  return page.evaluate((minAllowed) => {
-    type Rgba = readonly [number, number, number, number];
-    const parseColor = (raw: string): Rgba | null => {
-      const match = /^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[,/\s]+([\d.]+))?\s*\)$/.exec(raw);
-      if (!match) return null;
-      return [Number(match[1]), Number(match[2]), Number(match[3]), match[4] === undefined ? 1 : Number(match[4])];
-    };
-    const composite = (top: Rgba, bottom: readonly [number, number, number]): readonly [number, number, number] => {
-      const a = top[3];
-      return [top[0] * a + bottom[0] * (1 - a), top[1] * a + bottom[1] * (1 - a), top[2] * a + bottom[2] * (1 - a)];
-    };
-    const luminance = (rgb: readonly [number, number, number]): number => {
-      const channel = (value: number) => {
-        const s = value / 255;
-        return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
-      };
-      return 0.2126 * channel(rgb[0]) + 0.7152 * channel(rgb[1]) + 0.0722 * channel(rgb[2]);
-    };
-    const backgroundUnder = (el: Element): readonly [number, number, number] => {
-      const rect = el.getBoundingClientRect();
-      const cx = rect.left + rect.width / 2;
-      const cy = rect.top + rect.height / 2;
-      const layers: Rgba[] = [];
-      for (let node: Element | null = el; node; node = node.parentElement) {
-        if (node !== el && node !== document.body && node !== document.documentElement) {
-          const box = node.getBoundingClientRect();
-          if (cx < box.left || cx > box.right || cy < box.top || cy > box.bottom) continue;
-        }
-        const parsed = parseColor(getComputedStyle(node).backgroundColor);
-        if (parsed && parsed[3] > 0) {
-          layers.push(parsed);
-          if (parsed[3] >= 1) break;
-        }
-      }
-      let base: readonly [number, number, number] = [255, 255, 255];
-      for (let index = layers.length - 1; index >= 0; index -= 1) {
-        const layer = layers[index];
-        if (layer) base = composite(layer, base);
-      }
-      return base;
-    };
-
-    const belowFloor: string[] = [];
-    let count = 0;
-    let minRatio = Number.POSITIVE_INFINITY;
-
-    for (const el of document.querySelectorAll("body *")) {
-      if (!(el instanceof HTMLElement)) continue;
-      const hasDirectText = [...el.childNodes].some(
-        (child) => child.nodeType === Node.TEXT_NODE && (child.textContent?.trim().length ?? 0) > 0,
-      );
-      if (!hasDirectText) continue;
-      if (!el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) continue;
-      if (el.closest(":disabled, [aria-disabled='true']")) continue;
-      const style = getComputedStyle(el);
-      const rect = el.getBoundingClientRect();
-      if ((rect.width <= 1 && rect.height <= 1) || style.clipPath === "inset(50%)") continue;
-
-      const fgRaw = parseColor(style.color);
-      if (!fgRaw) continue;
-      const bg = backgroundUnder(el);
-      const fg = composite(fgRaw, bg);
-      const [l1, l2] = [luminance(fg), luminance(bg)];
-      const ratio = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
-      count += 1;
-      if (ratio < minRatio) minRatio = ratio;
-      if (ratio < minAllowed) {
-        const text = el.textContent?.trim().slice(0, 32) ?? "";
-        belowFloor.push(`${el.tagName.toLowerCase()}.${[...el.classList].join(".")} "${text}" ${ratio.toFixed(2)}:1`);
-      }
+/** Paint the text and its background side by side, including Astryx's solid overlays and group opacity. */
+async function checkContrast(root: Locator, label: string) {
+  const result = await root.evaluate((root) => {
+    const ctx = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+    if (!ctx) throw new Error("Cannot measure colors");
+    function luminance(r: number, g: number, b: number) {
+      const linear = (c: number) => (c <= 10 ? c / 3294.6 : ((c / 255 + 0.055) / 1.055) ** 2.4);
+      return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
     }
-    return { count, minRatio, belowFloor };
-  }, floor);
+    const failures: string[] = [];
+    let count = 0;
+    for (const el of [root, ...root.querySelectorAll("*")]) {
+      if (!(el instanceof HTMLElement) || !el.checkVisibility({ opacityProperty: true, visibilityProperty: true }))
+        continue;
+      if (
+        !(el instanceof HTMLInputElement && el.value) &&
+        ![...el.childNodes].some((child) => child.nodeType === Node.TEXT_NODE && child.textContent?.trim())
+      )
+        continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 1 && rect.height <= 1) continue;
+      ctx.clearRect(0, 0, 2, 1);
+      ctx.globalCompositeOperation = "destination-over";
+      ctx.fillStyle = getComputedStyle(el).color;
+      ctx.fillRect(0, 0, 1, 1);
+      for (let node: Element | null = el; node; node = node.parentElement) {
+        const style = getComputedStyle(node);
+        const box = node.getBoundingClientRect();
+        // Queue arrows sit outside their card.
+        const x = rect.left + rect.width / 2;
+        if (x >= box.left && x <= box.right) {
+          if (style.backgroundImage !== "none") {
+            const overlay = /^linear-gradient\((rgba?\([^)]+\)), \1\)$/.exec(style.backgroundImage)?.[1];
+            if (!overlay) throw new Error(style.backgroundImage);
+            ctx.fillStyle = overlay;
+            ctx.fillRect(0, 0, 2, 1);
+          }
+          ctx.fillStyle = style.backgroundColor;
+          ctx.fillRect(0, 0, 2, 1);
+        }
+        if (style.opacity !== "1") {
+          ctx.globalCompositeOperation = "destination-in";
+          ctx.fillStyle = `rgba(0,0,0,${style.opacity})`;
+          ctx.fillRect(0, 0, 2, 1);
+          ctx.globalCompositeOperation = "destination-over";
+        }
+      }
+      const pixels = ctx.getImageData(0, 0, 2, 1).data;
+      const lum = (i: number) => luminance(pixels[i] ?? 0, pixels[i + 1] ?? 0, pixels[i + 2] ?? 0) + 0.05;
+      const ratio = Math.max(lum(0), lum(4)) / Math.min(lum(0), lum(4));
+      count++;
+      if (ratio < 4.5) failures.push(`${el.textContent?.trim().slice(0, 32)} ${ratio.toFixed(2)}:1`);
+    }
+    return { count, failures };
+  });
+  assert.ok(result.count > 0, `${label}: no text measured`);
+  assert.deepEqual(result.failures, [], label);
 }
+
+async function checkPress(page: Page, control: Locator) {
+  await control.hover();
+  await checkContrast(control, "hovered");
+  await page.mouse.down();
+  await checkContrast(control, "pressed");
+  await page.mouse.move(0, 0);
+  await page.mouse.up();
+}
+
+test("blocked storage still allows sign-in, queue refresh and a temporary theme", async (t) => {
+  const board = await setup(t, true);
+  await board.start();
+  const browser = await chromium.launch({ channel: "chrome" });
+  t.after(() => browser.close());
+  for (const blocked of ["all", "reads", "writes"]) {
+    const page = await browser.newPage();
+    await page.addInitScript((blocked) => {
+      const deny = () => {
+        throw new DOMException("Blocked", "SecurityError");
+      };
+      if (blocked === "writes") {
+        localStorage.setItem("board-key", "expired");
+        localStorage.setItem("board-theme", "paper");
+        Storage.prototype.setItem = deny;
+      } else if (blocked === "reads") Storage.prototype.getItem = deny;
+      else Object.defineProperty(window, "localStorage", { get: deny });
+    }, blocked);
+    await page.goto(board.address);
+    await page.getByLabel("One-time code").fill(board.newCode());
+    const signIn = page.getByRole("button", { name: "Sign in" });
+    await checkPress(page, signIn);
+    await signIn.click();
+    const refresh = page.getByRole("button", { name: "Ask Linear now" });
+    await checkPress(page, refresh);
+    const refreshed = page.waitForResponse(`${board.address}/data/queue/now`);
+    await refresh.click();
+    assert.ok((await refreshed).ok());
+    await page.getByText(/^As of .* just now\./).waitFor();
+    const choice = page.getByRole("radio", { name: blocked === "writes" ? "Solarized Dark" : "Paper" });
+    await choice.click();
+    await page.getByText("This browser couldn't save the theme.").waitFor();
+    assert.equal(await choice.getAttribute("aria-checked"), "true");
+    await page.close();
+  }
+});
 
 // Why: the reader switches between Solarized dark and Paper in the header, keeps that choice across reloads without a
 // dark flash or an automatic flip to the OS colour scheme, and reads every pair at 4.5:1 or better at 1280 and 400 px.
@@ -934,10 +958,6 @@ test("the theme switch changes between Solarized dark and Paper, survives a relo
     const css = readFileSync(join(import.meta.dirname, sheet), "utf8");
     assert.doesNotMatch(css, /#[0-9a-fA-F]{3,8}\b|\brgba?\(|\bhsla?\(/, `${sheet} holds a literal colour`);
   }
-  const tokensCss = readFileSync(join(import.meta.dirname, "../src/page/tokens.css"), "utf8");
-  assert.match(tokensCss, /@scope \(\[data-astryx-theme="solarized-dark"\]\)/);
-  assert.match(tokensCss, /@scope \(\[data-astryx-theme="paper"\]\)/);
-
   const board = await setup(t, true);
   await board.start();
   const hostHeader = { Host: `factory.localhost:${board.port}` };
@@ -977,9 +997,7 @@ test("the theme switch changes between Solarized dark and Paper, survives a relo
       [],
       label,
     );
-    const measured = await measurePageContrast(page, 4.5);
-    assert.ok(measured.count > 0, `${label}: measured no text elements`);
-    assert.deepEqual(measured.belowFloor, [], `${label}: contrast below 4.5:1`);
+    await checkContrast(page.locator("body"), label);
   };
   const readDocumentTheme = () =>
     page.evaluate(() => ({
@@ -1016,9 +1034,20 @@ test("the theme switch changes between Solarized dark and Paper, survives a relo
   assert.equal(await darkOption.getAttribute("aria-checked"), "true");
   assert.equal(await paperOption.getAttribute("aria-checked"), "false");
 
+  const card = page.locator(".card").first();
+  assert.equal(await card.evaluate((el) => getComputedStyle(el).paddingTop), `${tokens.spacingPx.card}px`);
+  assert.equal(
+    await page.locator("body").evaluate((el) => getComputedStyle(el).fontSize),
+    `${tokens.typography.sizePx.body}px`,
+  );
+  await checkPress(page, paperOption);
   await checkA11yAndContrast("board solarized-dark 1280");
   await page.setViewportSize({ width: 400, height: 800 });
   assert.equal(await sidewaysScroll(page), 0);
+  assert.equal(
+    await page.locator("body").evaluate((el) => getComputedStyle(el).fontSize),
+    `${tokens.typography.sizePx.bodyCompact}px`,
+  );
   await checkA11yAndContrast("board solarized-dark 400");
 
   await page.setViewportSize({ width: 1280, height: 900 });
@@ -1049,6 +1078,17 @@ test("the theme switch changes between Solarized dark and Paper, survives a relo
   await page.getByRole("link", { name: "Back to the board" }).click();
   await page.getByRole("heading", { level: 1, name: "Factory board" }).waitFor();
   await page.locator("details:not([open]) > summary").first().click();
+  await checkPress(page, darkOption);
+  const refresh = page.getByRole("button", { name: "Ask Linear now" });
+  await refresh.click();
+  await page.getByText(/^As of .* just now\./).waitFor();
+  await refresh.click();
+  await page.getByText("Linear was asked less than a minute ago.").waitFor();
+  assert.ok(await refresh.isDisabled());
+  await checkContrast(refresh, "disabled Paper");
+  await darkOption.click();
+  await checkContrast(refresh, "disabled Solarized Dark");
+  await paperOption.click();
   await checkA11yAndContrast("board paper 1280");
   await page.setViewportSize({ width: 400, height: 800 });
   assert.equal(await sidewaysScroll(page), 0);
