@@ -40,7 +40,7 @@ import { invalid, isNoCommit, isTimeout, ok, type Reply, record, validRepo } fro
 import { mirrorWorkflows } from "./mirror-workflows.ts";
 import { splitOperation } from "./operation.ts";
 import { normalizePrText, prRepresentationDigest } from "./render.ts";
-import { analyzeWorkflowTriggers } from "./workflows.ts";
+import { analyzeWorkflowTriggers, workflowListeners } from "./workflows.ts";
 
 export interface ReadSession {
   readonly hostname: string;
@@ -229,6 +229,7 @@ function validateTarget(target: unknown): CodeHostResult<CodeHostLiveFactsTarget
     repo: { owner, name, ...(defaultBranch === undefined ? {} : { defaultBranch }) },
     effectClass: target.effectClass,
     branch: target.branch,
+    ...(target.skipWorkflows === true && { skipWorkflows: true }),
     ...(baseBranch === undefined ? {} : { baseBranch }),
     ...(headSha === undefined ? {} : { headSha }),
     ...(prNumber === undefined ? {} : { prNumber }),
@@ -579,6 +580,7 @@ async function fetchTriggersExecutor(
   lookup: (branch: string) => Promise<RefLookupResult>,
   runner: ReturnType<typeof gitRunner>,
 ): Promise<TriggersExecutorFact> {
+  if (target.skipWorkflows) return unknownFact("not_requested");
   if (!session.canQuery("contents")) return unknownFact("missing_permission");
   const { owner, name } = target.repo;
   // Without the default branch nobody can say which files count. That can be over a moment later.
@@ -634,24 +636,24 @@ async function fetchTriggersExecutor(
     prBases.add(baseBranch);
   }
 
+  const filesAt = async (branch: string): Promise<TreeWorkflowsOutcome> => {
+    const ref = await lookup(branch);
+    return ref.state === "present" && ref.sha
+      ? fetchWorkflowFilesAtCommit(session, ref.sha, "base_workflows_unverified")
+      : { ok: false, reason: unverified(ref.error, "base_workflows_unverified") };
+  };
   // pull_request_target reads the default branch but filters on each PR's base.
   const branches = new Set([baseBranch, ...prBases]);
-  if (prBases.size) {
-    if (!defaultBranch) return unknownFact("base_workflows_unverified");
+  if (prBases.size && (target.effectClass === "git_push" || target.effectClass === "open_pr"))
     branches.add(defaultBranch);
-  }
   const baseFiles = new Map<string, readonly WorkflowFileSnapshot[]>();
   for (const branch of branches) {
-    const ref = await lookup(branch);
-    if (ref.state !== "present" || !ref.sha) {
-      return unknownFact(unverified(ref.error, "base_workflows_unverified"));
-    }
-    const tree = await fetchWorkflowFilesAtCommit(session, ref.sha, "base_workflows_unverified");
+    const tree = await filesAt(branch);
     if (!tree.ok) return unknownFact(tree.reason);
     baseFiles.set(branch, tree.files);
   }
 
-  return analyzeWorkflowTriggers({
+  const { fact, started } = analyzeWorkflowTriggers({
     effectClass: target.effectClass,
     branch: target.branch,
     creating: refState.status === "known" && refState.state === "absent",
@@ -661,6 +663,16 @@ async function fetchTriggersExecutor(
     pushedFiles,
     baseFiles,
   });
+  if (!started) return fact;
+  const merging = target.effectClass === "merge" && baseBranch === defaultBranch;
+  let files = merging ? pushedFiles : baseFiles.get(defaultBranch);
+  if (!files) {
+    const tree = await filesAt(defaultBranch);
+    // A host that is busy for a moment must not look like a changed list. The caller asks again.
+    if (!tree.ok && (tree.reason === "timeout" || tree.reason === "upstream_error")) return unknownFact(tree.reason);
+    if (tree.ok) files = tree.files;
+  }
+  return { ...fact, listeners: workflowListeners(files) };
 }
 
 function collectClassicBypassActors(classic: Record<string, unknown>, out: Set<string>): boolean {

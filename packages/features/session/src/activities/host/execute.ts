@@ -13,6 +13,7 @@ import type { HostRuntime, Resume, SessionHostOptions, Values } from "./bindings
 import { handleOutput } from "./output.ts";
 import type { Prepared } from "./prepare.ts";
 import { Refusal, requireHost, take } from "./private.ts";
+import { attemptUsage } from "./used.ts";
 import { WORKSPACE_TOOL_NAMES } from "./workspace-tools/index.ts";
 
 type Event = RuntimeEvent<Values>;
@@ -34,11 +35,12 @@ export async function execute(
   host: SessionHostOptions,
   runtime: HostRuntime,
   /** The native session behind each session ID. In memory, as the runtime's own list of sessions is. */
-  sessions: Map<string, Resume>,
+  sessions: Map<string, Resume> | undefined,
   p: Prepared,
   request: TurnExecution,
   text: TurnContent,
   signal: AbortSignal,
+  journalId: string,
 ) {
   const { receipt, content, tools, resources, output } = p;
   const writes = resources.plan.workspace === "isolated_clone";
@@ -70,7 +72,7 @@ export async function execute(
     ].join("\n"),
   };
   interrupted(signal);
-  const known = sessions.get(receipt.sessionId);
+  const known = sessions?.get(receipt.sessionId);
   let possiblySeen = request.possiblySeen;
   const handle = await (known ? runtime.resume(known, spec) : runtime.start(spec))
     .catch((error: unknown) => {
@@ -98,7 +100,7 @@ export async function execute(
     );
   };
   signal.addEventListener("abort", stop, { once: true });
-  const usage: Extract<Event, { type: "usage" }>[] = [];
+  const usage = attemptUsage(host, request, journalId);
   /** What the agent said since its last tool call. */
   let said: string[] = [];
   const observed: {
@@ -110,7 +112,7 @@ export async function execute(
       switch (event.type) {
         case "session.started": {
           requireHost(event.cliVersion === p.ready.cliVersion, "version_mismatch");
-          sessions.set(receipt.sessionId, runtime.sessionRef(event.nativeSessionId));
+          sessions?.set(receipt.sessionId, runtime.sessionRef(event.nativeSessionId));
           take(host.view.append(p.view, { sequence: input.sequence, phase: "running" }), "view_failed");
           break;
         }
@@ -121,7 +123,7 @@ export async function execute(
           said = [];
           break;
         case "usage":
-          usage.push(event);
+          await usage.observe(event);
           break;
         case "rate_limit_observed":
           requireHost(
@@ -153,8 +155,9 @@ export async function execute(
       }),
       "view_failed",
     );
-    return { end, usage, quota, lastMessage: said.join("") };
+    return { end, quota, lastMessage: said.join("") };
   } finally {
+    usage.publish();
     signal.removeEventListener("abort", stop);
     await stopping;
     await resources.step("handle_close_failed", () => handle.close());

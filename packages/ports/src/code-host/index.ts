@@ -188,6 +188,8 @@ export interface PushedCommitTree {
 }
 
 export interface CodeHostLiveFactsTarget {
+  /** An observation of refs and checks alone needs no workflow reads. */
+  readonly skipWorkflows?: true;
   readonly repo: CodeHostRepo;
   readonly effectClass: CodeHostEffectClass;
   readonly branch: string;
@@ -208,6 +210,7 @@ export type CodeHostUnknownFactReason =
   | "reusable_workflow_unresolved"
   | "workflow_parse_error"
   | "too_many_jobs"
+  | "not_requested"
   | "truncated_audience"
   | "truncated_integrations"
   | "truncated_tree"
@@ -321,12 +324,20 @@ export interface TriggeredWorkflowJob {
   readonly runnerGroup?: string;
 }
 
-export type TriggersExecutorFact =
+export interface WorkflowListeners {
+  readonly files: readonly { readonly path: string; readonly name: string }[];
+  /** Covers the contents too, including jobs whose runners are chosen at run time. */
+  readonly digest: Sha256Digest;
+  readonly incomplete: boolean;
+}
+
+export type TriggersExecutorFact = (
   | {
       readonly status: "known";
       readonly triggeredJobs: readonly TriggeredWorkflowJob[];
     }
-  | CodeHostUnknownFact;
+  | CodeHostUnknownFact
+) & { readonly listeners?: WorkflowListeners };
 
 export type RefStateFact =
   | { readonly status: "known"; readonly state: "present"; readonly sha: GitObjectId }
@@ -707,6 +718,8 @@ export type CodeHostError =
       readonly expected: string;
       readonly actual: string;
       readonly reason?: string;
+      /** The connector refused before sending this write or attempting a remote ref update. */
+      readonly notSent?: true;
       /** What the checks were, if they are the reason. By the next look somebody may have run them again. */
       readonly checks?: ChecksSummary;
     }
