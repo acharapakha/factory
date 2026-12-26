@@ -40,8 +40,11 @@ const settings = [
   ["set-option", "-g", "mouse", "off"],
   ["set-option", "-s", "set-clipboard", "off"],
   ["set-option", "-g", "remain-on-exit", "off"],
+  ["set-option", "-g", "prefix", "C-b"],
+  ["set-option", "-g", "prefix2", "None"],
   ["unbind-key", "-a"],
   ["unbind-key", "-an"],
+  ["bind-key", "-T", "prefix", "d", "detach-client"],
 ].flatMap((command) => [";", ...command]);
 const uid = process.geteuid?.();
 
@@ -73,18 +76,19 @@ interface Storage {
   exposed?: boolean;
 }
 
+function intactDir({ dir, folder }: Storage) {
+  try {
+    return safeRoot(dirname(dir)) && safeRoot(dir) && same(lstatSync(dir), folder);
+  } catch {
+    return false;
+  }
+}
+
 function safe(storage: Storage, hasClients = false) {
   try {
-    const { dir, path, folder, socket } = storage;
+    const { path, socket } = storage;
     const current = lstatSync(path);
-    if (
-      !safeRoot(dirname(dir)) ||
-      !safeRoot(dir) ||
-      !same(lstatSync(dir), folder) ||
-      !current.isSocket() ||
-      !same(current, socket)
-    )
-      return false;
+    if (!intactDir(storage) || !current.isSocket() || !same(current, socket)) return false;
     const mode = current.mode & 0o7777;
     // Remove shared access, but never trust a socket again once it has been exposed.
     if (mode & 0o077) {
@@ -414,7 +418,7 @@ export function tmuxAttachView<T, G>({
     if (!safe(storage, watchers.size > 0)) return unsafe();
     let client: ChildProcess;
     try {
-      client = spawn("tmux", ["-S", storage.path, "attach-session", "-r", "-t", "view"], {
+      client = spawn("tmux", ["-N", "-S", storage.path, "attach-session", "-r", "-t", "view"], {
         cwd: storage.dir,
         env: { ...env, TERM: term },
         stdio: [fd, fd, "ignore"],
@@ -445,26 +449,37 @@ export function tmuxAttachView<T, G>({
     watchers.add(viewer);
     clients.set(viewer, end);
     client.on("error", () => end("lost"));
+    const vanished = () =>
+      !storage.exposed && intactDir(storage) && !lstatSync(storage.path, { throwIfNoEntry: false });
+    const revokeAll = () => {
+      ending = "revoked";
+      for (const other of session.watchers) clients.get(other)?.("revoked");
+    };
     client.once("close", async () => {
       clearTimeout(timer);
       const privateSocket = safe(storage, true);
-      watchers.delete(viewer);
       clients.delete(viewer);
       stopWaiting();
       // tmux can close the client before the renderer connection ends.
       if (!ending && !session.lost) {
-        try {
-          if (!privateSocket) session.lost = true;
-          else
-            await run("tmux", ["-S", storage.path, "has-session", "-t", "view"], {
+        if (!privateSocket) {
+          if (vanished()) session.lost = true;
+          else revokeAll();
+        } else {
+          try {
+            await run("tmux", ["-N", "-S", storage.path, "has-session", "-t", "view"], {
               env,
               timeout,
               killSignal: "SIGKILL",
             });
-        } catch {
-          session.lost = true;
+            if (!session.lost && !safe(storage, true)) revokeAll();
+          } catch {
+            if (session.lost || safe(storage, true) || vanished()) session.lost = true;
+            else revokeAll();
+          }
         }
       }
+      watchers.delete(viewer);
       resolve(ending ?? (session.lost ? "lost" : "detached"));
     });
     async function renew() {
@@ -482,7 +497,7 @@ export function tmuxAttachView<T, G>({
     }, timeout);
     try {
       while (!signal.aborted && safe(storage, true)) {
-        const looking = run("tmux", ["-S", storage.path, "list-clients", "-F", "#{client_pid}"], { env });
+        const looking = run("tmux", ["-N", "-S", storage.path, "list-clients", "-F", "#{client_pid}"], { env });
         look = looking.child;
         const { stdout } = await looking;
         if (stdout.split("\n").includes(String(client.pid))) {
