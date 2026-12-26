@@ -311,200 +311,67 @@ test("give each try a stable item ID", async () => {
     assert(!buildWorkItemStart(project, entry, ticket.value, n).ok);
 });
 
-const baseStage: WorkTypePackEntry["stageBindings"][number] = {
-  stageId: "implement",
-  primaryRole: "lead",
-  allowedDetourRoles: [],
-  parallelism: "single",
-  gates: [],
-  hostedCiPolicy: "none",
-  skills: [],
-  tools: [],
-  permittedEffectClasses: [],
-};
-const unreviewedType: WorkTypePackEntry = {
+const reviewed: WorkTypePackEntry = {
   ...entry,
   humanInteraction: "gated",
   mergePolicy: "human_only",
   definition: {
     ...entry.definition,
-    typeId: "ticket_without_validation",
-    stages: [{ stageId: "implement" }, { stageId: "ship" }],
-    permittedEffectClasses: ["git_push", "open_pr", "update_pr", "merge"],
-    terminationOutcomes: [
-      { outcomeId: "delivered", successful: true },
-      { outcomeId: "rejected", successful: false },
-    ],
-    limits: { maxTransitions: 5 },
-    edges: [
-      { edgeId: "impl_passed", from: "implement", onOutcome: "passed", to: { variant: "stage", stageId: "ship" } },
-      {
-        edgeId: "ship_sent_back",
-        from: "ship",
-        onOutcome: "sent_back",
-        to: { variant: "stage", stageId: "implement" },
-        cap: 2,
-        onCap: "ship_rejected",
-      },
-      {
-        edgeId: "ship_passed",
-        from: "ship",
-        onOutcome: "passed",
-        to: { variant: "terminate", outcomeId: "delivered" },
-      },
-      {
-        edgeId: "ship_rejected",
-        from: "ship",
-        onOutcome: "rejected",
-        to: { variant: "terminate", outcomeId: "rejected" },
-      },
-    ],
-  },
-  stageBindings: [
-    baseStage,
-    {
-      ...baseStage,
-      stageId: "ship",
-      gates: ["ship_gate"],
-      hostedCiPolicy: "after_ship_approval",
-      permittedEffectClasses: ["git_push", "open_pr", "update_pr", "merge"],
-    },
-  ],
-};
-const reviewedType: WorkTypePackEntry = {
-  ...unreviewedType,
-  definition: {
-    ...unreviewedType.definition,
     typeId: "ticket_with_review",
     stages: [{ stageId: "implement" }, { stageId: "review" }, { stageId: "ship" }],
-    limits: { maxTransitions: 8 },
     edges: [
-      { edgeId: "impl_passed", from: "implement", onOutcome: "passed", to: { variant: "stage", stageId: "review" } },
-      { edgeId: "review_passed", from: "review", onOutcome: "passed", to: { variant: "stage", stageId: "ship" } },
-      { edgeId: "review_failed", from: "review", onOutcome: "escalated", to: { variant: "stage", stageId: "ship" } },
-      ...unreviewedType.definition.edges.filter(({ from }) => from === "ship"),
+      { edgeId: "review", from: "implement", onOutcome: "passed", to: { variant: "stage", stageId: "review" } },
+      { edgeId: "ship", from: "review", onOutcome: "passed", to: { variant: "stage", stageId: "ship" } },
+      { edgeId: "done", from: "ship", onOutcome: "passed", to: { variant: "terminate", outcomeId: "done" } },
     ],
   },
   stageBindings: [
-    baseStage,
-    { ...baseStage, stageId: "review", primaryRole: "validator" },
-    ...unreviewedType.stageBindings.filter(({ stageId }) => stageId === "ship"),
+    ...entry.stageBindings,
+    ...entry.stageBindings.map((binding) => ({ ...binding, stageId: "review", primaryRole: "validator" as const })),
+    ...entry.stageBindings.map((binding) => ({ ...binding, stageId: "ship", gates: ["ship_gate" as const] })),
   ],
 };
-const nonShippingType: WorkTypePackEntry = {
-  ...entry,
-  definition: { ...entry.definition, typeId: "research" },
-};
-const unsupportedType: WorkTypePackEntry = {
-  ...reviewedType,
-  verificationLevel: "full",
-  definition: {
-    ...reviewedType.definition,
-    typeId: "ticket",
-    requiredOutputs: [{ outputId: "validation_report", stageId: "review" }],
-    completionPredicates: [{ variant: "output_committed", outputId: "validation_report" }],
-  },
-};
 
-// Why: the owner may start a ticket under the project's default type or another shipped type that can run, never an unknown, duplicate-ID or unsupported one.
-test("choose the project's default work type or an explicit runnable one", async () => {
-  const available = [unreviewedType, reviewedType, nonShippingType, unsupportedType];
-  assert.deepEqual(chooseWorkType(unreviewedType, available), { ok: true, value: unreviewedType });
-  assert.deepEqual(chooseWorkType(unreviewedType, available, "ticket_with_review"), { ok: true, value: reviewedType });
-  assert.deepEqual(chooseWorkType(reviewedType, available, "research"), { ok: true, value: nonShippingType });
-  assert.deepEqual(chooseWorkType(unreviewedType, available, "missing"), { ok: false, error: "unknown_work_type" });
-  assert.deepEqual(chooseWorkType(unreviewedType, [unreviewedType, unreviewedType]), {
+test("refuse a new work type that can finish successfully without review or shipping", () => {
+  const skippingShip: WorkTypePackEntry = {
+    ...reviewed,
+    definition: {
+      ...reviewed.definition,
+      typeId: "skips_shipping",
+      edges: [
+        { edgeId: "fast", from: "implement", onOutcome: "passed", to: { variant: "terminate", outcomeId: "done" } },
+        { edgeId: "review", from: "implement", onOutcome: "local_fix", to: { variant: "stage", stageId: "review" } },
+        ...reviewed.definition.edges.filter(({ from }) => from !== "implement"),
+      ],
+    },
+  };
+  assert.deepEqual(chooseWorkType("ticket_with_review", [reviewed, skippingShip], "skips_shipping"), {
     ok: false,
-    error: "invalid_work_type",
+    error: "unsupported_work_type",
   });
-  const unrunnable = chooseWorkType(unreviewedType, available, "ticket");
-  assert.ok(!unrunnable.ok && unrunnable.error.startsWith("unsupported_work_type:"));
-
-  const ticket = await read();
-  assert(ticket.ok);
-  const start = buildWorkItemStart({ ...project, workType: unreviewedType }, reviewedType, ticket.value);
-  assert(start.ok, JSON.stringify(start));
-  assert.equal(start.value.workDefinition.typeId, "ticket_with_review");
-  assert.equal(start.value.stagePlans.review?.timeLimitMs, 30 * 60_000);
 });
 
-// Why: selecting a work type must never drop or weaken the review that the project requires before a change ships.
-test("refuse any work type that weakens the project's review of a change", async () => {
-  const bypassInitial: WorkTypePackEntry = {
-    ...reviewedType,
-    definition: {
-      ...reviewedType.definition,
-      typeId: "bypass_initial",
-      edges: [
-        ...reviewedType.definition.edges,
-        { edgeId: "skip", from: "implement", onOutcome: "local_fix", to: { variant: "stage", stageId: "ship" } },
-      ],
-    },
-  };
-  const bypassAfterReview: WorkTypePackEntry = {
-    ...reviewedType,
-    definition: {
-      ...reviewedType.definition,
-      typeId: "bypass_after_review",
-      stages: [...reviewedType.definition.stages, { stageId: "touch_up" }],
-      edges: [
-        { edgeId: "impl_passed", from: "implement", onOutcome: "passed", to: { variant: "stage", stageId: "review" } },
-        { edgeId: "review_passed", from: "review", onOutcome: "passed", to: { variant: "stage", stageId: "touch_up" } },
-        { edgeId: "touch_done", from: "touch_up", onOutcome: "passed", to: { variant: "stage", stageId: "ship" } },
-        ...unreviewedType.definition.edges.filter(({ from }) => from === "ship"),
-      ],
-    },
-    stageBindings: [...reviewedType.stageBindings, { ...baseStage, stageId: "touch_up" }],
-  };
-  const pushWithoutGate: WorkTypePackEntry = {
+test("refuse a new work type whose escalation returns to the same stage", () => {
+  const loopsOnEscalation: WorkTypePackEntry = {
     ...entry,
     definition: {
       ...entry.definition,
-      typeId: "push_only",
-      permittedEffectClasses: ["git_push"],
+      typeId: "escalation_loop",
+      edges: [
+        ...entry.definition.edges,
+        {
+          edgeId: "retry",
+          from: "implement",
+          onOutcome: "escalated",
+          to: { variant: "stage", stageId: "implement" },
+          cap: 1,
+          onCap: "done",
+        },
+      ],
     },
-    stageBindings: [{ ...baseStage, permittedEffectClasses: ["git_push"] }],
   };
-  const blockingReview: WorkTypePackEntry = {
-    ...reviewedType,
-    definition: {
-      ...reviewedType.definition,
-      typeId: "blocking_review",
-      edges: reviewedType.definition.edges.filter(({ edgeId }) => edgeId !== "review_failed"),
-    },
-  };
-  const fullReview: WorkTypePackEntry = {
-    ...blockingReview,
-    verificationLevel: "full",
-    definition: { ...blockingReview.definition, typeId: "full_review" },
-  };
-  const available = [
-    unreviewedType,
-    reviewedType,
-    bypassInitial,
-    bypassAfterReview,
-    pushWithoutGate,
-    blockingReview,
-    fullReview,
-  ];
-  const ticket = await read();
-  assert(ticket.ok);
-
-  for (const [projectType, chosen] of [
-    [reviewedType, unreviewedType],
-    [reviewedType, bypassInitial],
-    [reviewedType, bypassAfterReview],
-    [reviewedType, pushWithoutGate],
-    [blockingReview, reviewedType],
-    [fullReview, blockingReview],
-  ] as const) {
-    assert.deepEqual(chooseWorkType(projectType, available, chosen.definition.typeId), {
-      ok: false,
-      error: "review_weakened",
-    });
-    assert.deepEqual(buildWorkItemStart({ ...project, workType: projectType }, chosen, ticket.value), {
-      ok: false,
-      error: "review_weakened",
-    });
-  }
+  assert.deepEqual(chooseWorkType("ticket_with_review", [reviewed, loopsOnEscalation], "escalation_loop"), {
+    ok: false,
+    error: "unsupported_work_type",
+  });
 });

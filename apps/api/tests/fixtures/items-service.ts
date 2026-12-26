@@ -1,15 +1,11 @@
 // What the item operations get from outside: logins, the project's setup and a tracker.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { type ClientPrincipal, validateProjectId, validateWorkTypePackEntry } from "@acharapakha/factory-contracts";
+import { type ClientPrincipal, validateProjectId } from "@acharapakha/factory-contracts";
 import type { buildWorkItemStart, readQueue, readTicket } from "@acharapakha/factory-features/intake/api";
+import { loadPacks } from "@acharapakha/factory-platform/packs";
 import type { ClientAuth } from "@acharapakha/factory-ports/client-auth";
-import { parse } from "yaml";
 import { principal } from "./client-sessions.ts";
 
-const files = ["ticket.yaml", "ticket-first.yaml", "ticket-with-review.yaml"].map(
-  (name) => new URL(`../../../../packages/packs/pack-ticket/work-types/${name}`, import.meta.url),
-);
 const connectorInstanceId = "tracker:workspace-1";
 
 /** The login `token-<name>` belongs to the person `<name>-<project>`. */
@@ -20,14 +16,9 @@ export function clientAuth(projectId: string) {
 }
 
 /** The tracker answers twice for each ticket, so a third read fails its test. `EX-3` is closed, and `EX-4` times out at first. */
-export function itemSource(projectId: string, typeId = "ticket_without_validation") {
-  const workTypes = files.map((file) => {
-    const entry: unknown = parse(readFileSync(file, "utf8"));
-    assert.ok(validateWorkTypePackEntry(entry));
-    return entry;
-  });
-  const workType = workTypes.find(({ definition }) => definition.typeId === typeId);
-  assert.ok(workType && validateProjectId(projectId));
+export async function itemSource(projectId: string, workType = "ticket_without_validation") {
+  const { workTypes, shippedPacks } = await loadPacks();
+  assert.ok(validateProjectId(projectId));
   const asked = new Map<string, number>();
   const project: Parameters<typeof buildWorkItemStart>[0] = {
     projectId,
@@ -62,7 +53,7 @@ export function itemSource(projectId: string, typeId = "ticket_without_validatio
       assert.ok(identifier === "EX-6" || times <= 2, "the ticket was read again");
       if (identifier === "EX-4" && times === 1)
         return { ok: false, error: { kind: "timeout", operation: "getIssue", timeoutMs: 1 } };
-      const id = `id-${identifier}`;
+      const id = `id-${identifier === "EX-7" ? "EX-1" : identifier}`;
       return {
         ok: true,
         value: {
@@ -96,5 +87,5 @@ export function itemSource(projectId: string, typeId = "ticket_without_validatio
       };
     },
   };
-  return { workType, workTypes, project, reader };
+  return { workTypes, shippedPacks, project, reader, asked };
 }

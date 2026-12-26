@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
 import { type TestContext, test } from "node:test";
+import { setTimeout } from "node:timers/promises";
 import {
   type ItemId,
   type TransitionRecordRequest,
@@ -13,6 +14,7 @@ import {
 } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
+import { loadPacks } from "@acharapakha/factory-platform/packs";
 import {
   admitCapacitySlot,
   fenceAttempt,
@@ -31,12 +33,20 @@ import {
 } from "@acharapakha/factory-platform-db";
 import { clean, now, openProject, startRun } from "@acharapakha/factory-platform-db/live-run";
 import { aFence, aLogicalTurn, aRelease, testRunRules } from "@acharapakha/factory-testkit";
+import { operatorClient } from "@acharapakha/factory-testkit/postgres";
 import { principal } from "./fixtures/client-sessions.ts";
 import { ownSpendOnly, workPages } from "./fixtures/read-pages.ts";
 
 async function setup(t: TestContext, defaultWorkType = "ticket_without_validation") {
   const project = await openProject(t);
-  const { projectId, asOwner } = project;
+  const { projectId, asOwner, context } = project;
+  const { shippedPacks } = await loadPacks();
+  const release = aRelease({ profiles: ["profile"] });
+  release.manifest.components = release.manifest.components.map((component) => {
+    const pack = shippedPacks.find(({ packId }) => component.kind === "work_type_pack" && packId === component.family);
+    return pack ? { ...component, digest: pack.digest, version: pack.version } : component;
+  });
+  await recordRuntimeRelease(context, { workflowId: "setup", effectSeq: 0 }, release);
   for (const [who, right] of [
     ["owner", 1],
     ["member", 2],
@@ -62,7 +72,8 @@ async function setup(t: TestContext, defaultWorkType = "ticket_without_validatio
       host: "127.0.0.1", port: Number(POSTGRES_PORT), database: "factory", max: 4,
       password: { revealText: () => FACTORY_APP_PASSWORD }, ready: { open: true },
     });
-    const source = itemSource(PROJECT, WORK_TYPE);
+    const source = await itemSource(PROJECT, WORK_TYPE);
+    process.on("message", () => process.send([...source.asked.values()].reduce((total, count) => total + count, 0)));
     const server = await startHttp({ host: "127.0.0.1", port: 0, clientAuth: clientAuth(PROJECT) }, [
       ...intakeBindings({ db, servingBuild: "test", source: async () => source }),
       ...workBindings(db, "test"),
@@ -75,14 +86,16 @@ async function setup(t: TestContext, defaultWorkType = "ticket_without_validatio
   const child = spawn(process.execPath, ["--input-type=module", "--eval", code], {
     cwd: new URL("../", import.meta.url),
     env: { ...process.env, PROJECT: projectId, WORK_TYPE: defaultWorkType },
-    stdio: ["ignore", "pipe", "inherit"],
+    stdio: ["ignore", "pipe", "inherit", "ipc"],
   });
   const closed = once(child, "close");
   t.after(async () => {
     child.kill("SIGKILL");
     await closed;
   });
-  const [port]: unknown[] = await Promise.race([once(createInterface({ input: child.stdout }), "line"), closed]);
+  const { stdout } = child;
+  assert.ok(stdout);
+  const [port]: unknown[] = await Promise.race([once(createInterface({ input: stdout }), "line"), closed]);
   const client = (who: string) =>
     createClient({
       baseUrl: `http://127.0.0.1:${port}`,
@@ -98,7 +111,22 @@ async function setup(t: TestContext, defaultWorkType = "ticket_without_validatio
       payload: { ticketRef, ...(workType !== undefined && { workType }) },
     });
   };
-  return { ...project, owner: client("owner"), member: client("member"), stranger: client("stranger"), start };
+  const trackerReads = async () => {
+    const answer = once(child, "message");
+    child.send("tracker-reads");
+    const [reads]: unknown[] = await answer;
+    assert.ok(typeof reads === "number");
+    return reads;
+  };
+  return {
+    ...project,
+    release,
+    owner: client("owner"),
+    member: client("member"),
+    stranger: client("stranger"),
+    start,
+    trackerReads,
+  };
 }
 const problem = (code: string) => (error: unknown) => error instanceof ApiError && error.problem.code === code;
 
@@ -348,9 +376,7 @@ function manifestOf(
 
 async function slotProject(t: TestContext) {
   const project = await setup(t);
-  const { context, projectId, asOwner, start } = project;
-  const release = aRelease({ profiles: ["profile"] });
-  await recordRuntimeRelease(context, { workflowId: "setup", effectSeq: 0 }, release);
+  const { context, projectId, asOwner, start, release } = project;
   /** Asks for a slot as an attempt of a run, which may have no item. */
   const slotOf = async (name: string, generation: number) => {
     const { runId, attemptId } = aFence({ runId: `run-${name}`, attemptId: `${name}-${generation}` });
@@ -843,8 +869,7 @@ test("the owner sees agent time and tokens of an item, and how many turns have n
     projectId,
     silent.runId,
   ]);
-  const release = aRelease({ profiles: ["profile"] });
-  await recordRuntimeRelease(context, { workflowId: "setup", effectSeq: 0 }, release);
+  const { release } = project;
   await manifestOf(project, release, one.itemId, "used");
   const { assignmentId: task, runId: silentId } = silent;
   await recordStageRuntime(
@@ -915,20 +940,21 @@ test("a member reads items and can't start, stop, resume or cancel one", async (
 
 // Why: a start may pick another released work type, as long as it never weakens the project's review or changes an open item's type.
 test("a start picks a released work type without weakening review or changing an open item's type", async (t) => {
-  const { start, context, projectId, asOwner } = await setup(t);
-  const storedCount = async (project = projectId) =>
-    Number((await asOwner("select count(*)::int as n from public.intakes where project_id=$1", [project]))[0]?.n ?? 0);
+  const { start, context, projectId, asOwner, trackerReads } = await setup(t);
+  const storedCount = async (query: typeof asOwner) =>
+    Number((await query("select count(*)::int as n from public.intakes"))[0]?.n ?? 0);
 
-  // Unknown and unsupported types are declined before reading the ticket (EX-1 keeps its two-read allowance) or storing an intake.
+  // Neither rejected selection reads the tracker or stores an intake.
   assert.deepEqual((await start("unknown", "EX-1", "owner", "missing")).decline?.recovery, {
     variant: "ref",
-    recoveryRef: "unknown_work_type",
+    recoveryRef: "unsupported_work_type",
   });
   assert.deepEqual((await start("unreleased", "EX-1", "owner", "ticket")).decline?.recovery, {
     variant: "ref",
     recoveryRef: "unsupported_work_type",
   });
-  assert.equal(await storedCount(), 0);
+  assert.equal(await trackerReads(), 0);
+  assert.equal(await storedCount(asOwner), 0);
 
   // An explicit released type with stronger review starts and pins that definition.
   const reviewed = await start("reviewed", "EX-6", "owner", "ticket_with_review");
@@ -944,7 +970,7 @@ test("a start picks a released work type without weakening review or changing an
   // A duplicate start with the same type names the running item; another type (explicit or default) is refused naming the open item.
   const same = await start("same", "EX-6", "owner", "ticket_with_review");
   assert.deepEqual(same.resultingRef && [same.resultingRef.kind, same.resultingRef.id], ["running_item", firstId]);
-  const intakesBeforeMismatch = await storedCount();
+  const intakesBeforeMismatch = await storedCount(asOwner);
   for (const [cmd, chosen] of [
     ["mismatch-explicit", "ticket_without_validation"],
     ["mismatch-default", undefined],
@@ -953,7 +979,7 @@ test("a start picks a released work type without weakening review or changing an
     assert.equal(mismatch.disposition, "declined");
     assert.deepEqual(mismatch.decline?.recovery, { variant: "ref", recoveryRef: `work_type_mismatch:${firstId}` });
   }
-  assert.equal(await storedCount(), intakesBeforeMismatch);
+  assert.equal(await storedCount(asOwner), intakesBeforeMismatch);
   assert.equal((await readItemIntake(context, firstId))?.workType, "ticket_with_review");
 
   // Once the item ends, the next start is a new try that may take the project's default work type.
@@ -972,9 +998,54 @@ test("a start picks a released work type without weakening review or changing an
     variant: "ref",
     recoveryRef: "review_weakened",
   });
-  assert.equal(await storedCount(strict.projectId), 0);
+  assert.equal(await strict.trackerReads(), 0);
+  assert.equal(await storedCount(strict.asOwner), 0);
   const strictDefault = await strict.start("strict-default", "EX-1");
   const strictId = strictDefault.resultingRef?.id;
   assert.ok(strictDefault.resultingRef?.kind === "item" && validateItemId(strictId));
   assert.equal((await readItemIntake(strict.context, strictId))?.workType, "ticket_with_review");
+  assert.deepEqual((await strict.start("downgrade", "EX-1", "owner", "ticket_without_validation")).decline?.recovery, {
+    variant: "ref",
+    recoveryRef: "review_weakened",
+  });
+  for (const ticketRef of ["EX-1", "EX-7"])
+    assert.deepEqual(
+      (await strict.start(`duplicate-downgrade-${ticketRef}`, ticketRef, "owner", "ticket_without_validation")).decline
+        ?.recovery,
+      { variant: "ref", recoveryRef: `work_type_mismatch:${strictId}` },
+    );
+  assert.equal(await storedCount(strict.asOwner), 1);
+});
+
+// Why: activation must wait for a start that already checked its release and is still storing the intake.
+test("release activation cannot overtake a start that checked its release", async (t) => {
+  const { context, start } = await setup(t);
+  const operator = await operatorClient();
+  const waiting = async (count: number) => {
+    const text = `with recursive behind(pid) as (select pg_backend_pid() union
+      select l.pid from pg_locks l join behind b on b.pid=any(pg_blocking_pids(l.pid)) where not l.granted)
+      select count(*)::int-1 as n from behind`;
+    for (let i = 0; (await operator.query(text)).rows[0]?.n !== count; i++) {
+      assert.ok(i < 400, "The sessions did not wait for each other");
+      await setTimeout(10);
+    }
+  };
+  try {
+    await operator.query("begin");
+    await operator.query("lock table public.intakes in share mode");
+    const started = start("first");
+    await waiting(1);
+    const refused = assert.rejects(
+      recordRuntimeRelease(context, { workflowId: "next-release", effectSeq: 0 }, aRelease({ releaseId: "second" })),
+      /Changing the active release while items are open/,
+    );
+    // Keep both promise rejections observable after releasing the test's table lock.
+    const outcomes = Promise.all([started, refused]);
+    void outcomes.catch(() => {});
+    await waiting(2);
+    await operator.query("commit");
+    assert.equal((await outcomes)[0].disposition, "applied");
+  } finally {
+    await operator.end();
+  }
 });

@@ -178,10 +178,10 @@ const REASONS = new Map<string, string>([
   ["outside_project", "The ticket belongs to a team outside this project."],
   ["not_found", "The tracker has no such ticket."],
   ["ticket_too_large", "The ticket and its comments are too long."],
-  ["unknown_work_type", "No shipped pack has this work type."],
+  ["work_type_release_mismatch", "The service does not have the selected work type from the project's active release."],
   ["review_weakened", "This work type weakens the review that the project requires for a change."],
   ["work_type_mismatch", "This ticket is already at work under another work type. Wait for its end or cancel it."],
-  ["unsupported_work_type", "This work type needs steps that are not supported yet."],
+  ["unsupported_work_type", "Choose a ticket type with or without a validator."],
 ]);
 
 /** What is said when only the beginning of a code is known. */

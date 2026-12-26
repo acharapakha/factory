@@ -101,8 +101,7 @@ export async function readTicket(reader: Pick<WorkSource, "getIssue">, scope: Sc
 interface Project extends Scope {
   provider: "claude";
   profileId: string;
-  /** The project's own work type: its full entry when a start may pick another type, or its ID when they must match. */
-  workType: string | WorkTypePackEntry;
+  workType: string;
   values: Pick<SettingsValues, "item.history_soft_limit">;
   riskRef: string;
   observeWindowMs: number;
@@ -111,83 +110,8 @@ interface Project extends Scope {
 
 /** A run waits for its provider's limit to reset, which can take days. A review isn't worth that wait. */
 const REVIEW_LIMIT_MS = 30 * 60_000;
-const SHIP_EFFECTS = ["git_push", "open_pr", "update_pr", "merge", "deploy", "release"];
-const VERIFICATION = { minimal: 0, standard: 1, full: 2 } as const;
-
 const validWorkTypeEntry = (workType: unknown): workType is WorkTypePackEntry =>
   validateWorkTypePackEntry(workType) && checkRules(workType).length === 0 && validateWorkType(workType.definition).ok;
-
-function shipsChange({ mergePolicy, definition, stageBindings }: WorkTypePackEntry): boolean {
-  return (
-    mergePolicy !== "forbidden" ||
-    definition.permittedEffectClasses.some((effect) => SHIP_EFFECTS.includes(effect)) ||
-    stageBindings.some(
-      ({ gates, permittedEffectClasses }) =>
-        gates.includes("ship_gate") || permittedEffectClasses.some((effect) => SHIP_EFFECTS.includes(effect)),
-    )
-  );
-}
-
-/**
- * How strongly a shipping work type reviews a change: 0 when a change can reach shipping without a validator stage,
- * 1 when every path (also after a return) passes through one, 2 when only a passing review reaches shipping, and 3
- * when every such review stage also carries the validator gate.
- */
-function reviewRank({ definition, stageBindings }: WorkTypePackEntry): 0 | 1 | 2 | 3 {
-  const shipStages = new Set(
-    stageBindings.filter(({ gates }) => gates.includes("ship_gate")).map(({ stageId }) => stageId),
-  );
-  if (shipStages.size === 0) return 0;
-  const reviewStages = new Map(
-    stageBindings
-      .filter(
-        ({ primaryRole, allowedDetourRoles, gates, permittedEffectClasses }) =>
-          primaryRole === "validator" &&
-          allowedDetourRoles.length === 0 &&
-          !gates.includes("ship_gate") &&
-          !permittedEffectClasses.some((effect) => SHIP_EFFECTS.includes(effect)),
-      )
-      .map(({ stageId, gates }) => [stageId, gates.includes("validator")]),
-  );
-  const keyOf = (stageId: string, reviewed: boolean) => `${stageId}:${reviewed}`;
-  const startReviewed = reviewStages.has(definition.initialStage);
-  const seen = new Set([keyOf(definition.initialStage, startReviewed)]);
-  const queue: [string, boolean][] = [[definition.initialStage, startReviewed]];
-  let reachedShip = false;
-  let onlyPassed = true;
-  let allGated = true;
-  for (const [stageId, reviewed] of queue) {
-    if (shipStages.has(stageId)) {
-      if (!reviewed) return 0;
-      reachedShip = true;
-    }
-    for (const { from, onOutcome, to } of definition.edges) {
-      if (from !== stageId || to.variant !== "stage") continue;
-      if (shipStages.has(to.stageId) && !shipStages.has(stageId)) {
-        if (onOutcome !== "passed") onlyPassed = false;
-        if (!reviewStages.get(stageId)) allGated = false;
-      }
-      const nextReviewed = reviewStages.has(to.stageId) || (shipStages.has(to.stageId) && reviewed);
-      const key = keyOf(to.stageId, nextReviewed);
-      if (!seen.has(key)) {
-        seen.add(key);
-        queue.push([to.stageId, nextReviewed]);
-      }
-    }
-  }
-  if (!reachedShip) return 0;
-  if (!onlyPassed) return 1;
-  return allGated ? 3 : 2;
-}
-
-function weakensReview(projectWorkType: WorkTypePackEntry, selected: WorkTypePackEntry): boolean {
-  if (selected.definition.typeId === projectWorkType.definition.typeId || !shipsChange(selected)) return false;
-  if (!shipsChange(projectWorkType)) return false;
-  return (
-    reviewRank(selected) < reviewRank(projectWorkType) ||
-    VERIFICATION[selected.verificationLevel] < VERIFICATION[projectWorkType.verificationLevel]
-  );
-}
 
 function checkRunnableWorkType({ definition, stageBindings }: WorkTypePackEntry) {
   const cannotRun = (why: string) =>
@@ -209,21 +133,15 @@ function checkRunnableWorkType({ definition, stageBindings }: WorkTypePackEntry)
   return ok(bindings);
 }
 
-/** Picks the project's default work type or an explicit shipped one that can run without weakening review. */
-export function chooseWorkType(
-  projectWorkType: WorkTypePackEntry,
-  workTypes: readonly WorkTypePackEntry[],
-  requested?: string,
-) {
-  if (!validWorkTypeEntry(projectWorkType)) return err("invalid_work_type");
-  const typeId = requested ?? projectWorkType.definition.typeId;
-  if (!validateId(typeId)) return err("unknown_work_type");
+/** The project file sets the minimum. Each supported ticket type has its own selection rule. */
+export function chooseWorkType(projectWorkType: string, workTypes: readonly WorkTypePackEntry[], requested?: string) {
+  const typeId = requested ?? projectWorkType;
+  const supported = ["ticket_without_validation", "ticket_with_review"];
+  if (!supported.includes(projectWorkType) || !supported.includes(typeId)) return err("unsupported_work_type");
   const [chosen, ...others] = workTypes.filter(({ definition }) => definition.typeId === typeId);
-  if (!chosen) return err("unknown_work_type");
-  if (others.length > 0 || !validWorkTypeEntry(chosen)) return err("invalid_work_type");
-  if (weakensReview(projectWorkType, chosen)) return err("review_weakened");
-  const runnable = checkRunnableWorkType(chosen);
-  return runnable.ok ? ok(chosen) : runnable;
+  if (!chosen || others.length > 0 || !validWorkTypeEntry(chosen)) return err("invalid_work_type");
+  if (projectWorkType === "ticket_with_review" && typeId === "ticket_without_validation") return err("review_weakened");
+  return ok(chosen);
 }
 
 export function buildWorkItemStart(project: Project, workType: WorkTypePackEntry, ticket: Ticket, tryNumber = 1) {
@@ -261,12 +179,7 @@ export function buildWorkItemStart(project: Project, workType: WorkTypePackEntry
     return err("invalid_project");
   if (!validWorkTypeEntry(workType)) return err("invalid_work_type");
   const { definition } = workType;
-  if (typeof project.workType === "string") {
-    if (project.workType !== definition.typeId) return err("work_type_mismatch");
-  } else {
-    if (!validWorkTypeEntry(project.workType)) return err("invalid_work_type");
-    if (weakensReview(project.workType, workType)) return err("review_weakened");
-  }
+  if (project.workType !== definition.typeId) return err("work_type_mismatch");
   const runnable = checkRunnableWorkType(workType);
   if (!runnable.ok) return runnable;
   const digest = createHash("sha256")
