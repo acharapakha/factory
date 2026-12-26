@@ -3,8 +3,9 @@
 
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
+import { codeHost } from "./code-host.ts";
 import type { Fakes } from "./contract-checks.ts";
-import { approvalScope, Lab, shipPlan, shippedType } from "./harness.ts";
+import { approvalScope, Lab, scopeDigest, shippedType } from "./harness.ts";
 
 describe("the owner's answer to a finished change", () => {
   let lab: Lab;
@@ -27,9 +28,9 @@ describe("the owner's answer to a finished change", () => {
     [["sent back", "sent back", "sent back"], "sent_back"],
   ] as const) {
     test(`${answers.join(", then ")}: ${end} after ${answers.length} of the agent's runs`, async () => {
-      let head = 1;
+      const { host, fakes: hosted } = codeHost(["green"]);
       const fakes: Fakes = {
-        "gate.planShip.v1": async (request) => shipPlan(request, `${head}`),
+        ...hosted,
         "gate.assess.v1": async ({ operationKey }) => ({
           variant: "owner_required",
           assessmentRef: `assess-${operationKey}`,
@@ -40,13 +41,17 @@ describe("the owner's answer to a finished change", () => {
       await lab.item({ stagePlans, workDefinition: entry.definition }, fakes, async (item) => {
         for (const [index, answer] of answers.entries()) {
           const approvalId = `appr-${index + 1}`;
+          const digest = scopeDigest(`op-key-${index + 1}`);
           await item.until(`${approvalId} pending`, ({ approval }) => approval?.approvalId === approvalId);
-          if (index > 0) await item.resolveApproval("approved", { approvalId: `appr-${index}` });
+          if (index > 0) {
+            const late = { approvalId: `appr-${index}`, scopeDigest: scopeDigest(`op-key-${index}`) };
+            await item.resolveApproval("approved", late);
+          }
           // The next run commits something else.
-          head += answer === "sent back" ? 1 : 0;
+          host.head += answer === "sent back" ? 1 : 0;
           await (answer === "sent back"
-            ? item.resolveApproval("denied", { approvalId, sentBack: true })
-            : item.resolveApproval(answer, { approvalId }));
+            ? item.resolveApproval("denied", { approvalId, scopeDigest: digest, sentBack: true })
+            : item.resolveApproval(answer, { approvalId, scopeDigest: digest }));
         }
         const { item: over } = await item.result();
         if (end === "closed") assert.equal(over.tag, end);

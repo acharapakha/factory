@@ -52,7 +52,35 @@ export class ScanOverflow extends Error {
   }
 }
 
-// Only the first pack operation sees the frozen clone's objects. Git always runs in a new bare repository.
+/** Git ends a merge that has clashes with 1, and names them. */
+class Clash extends Error {
+  readonly output: Buffer;
+
+  constructor(output: Buffer) {
+    super("The merge has clashes");
+    this.output = output;
+  }
+}
+
+/** The repositories are too large for one more copy of them. */
+export class TooLarge extends Error {}
+
+/** The folder with a repository's objects and their size. It borrows none from elsewhere and holds `maxBytes` at most. */
+async function ownObjects(repository: string, maxBytes = Number.POSITIVE_INFINITY) {
+  const objects = join(repository, "objects");
+  for (const path of [repository, objects]) requireValid((await lstat(path)).isDirectory());
+  let size = 0;
+  for await (const entry of await opendir(objects, { recursive: true })) {
+    requireValid((entry.isFile() || entry.isDirectory()) && !/^(http-)?alternates$/i.test(entry.name));
+    if (maxBytes !== Number.POSITIVE_INFINITY && entry.isFile())
+      size += (await lstat(join(entry.parentPath, entry.name))).size;
+    if (size > maxBytes) throw new TooLarge("The repository is too large");
+  }
+  return { objects, size };
+}
+
+// Only the pack operations see another repository's objects. Git always runs in a new bare repository, so no setting,
+// hook, filter or merge driver of the others can apply.
 export function mirror(cwd: string, length: number) {
   function git(args: string[], input?: Buffer, env: NodeJS.ProcessEnv = environment): Promise<Buffer> {
     return new Promise((resolve, reject) => {
@@ -72,6 +100,7 @@ export function mirror(cwd: string, length: number) {
         (error, stdout) => {
           if (error?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" && stdout.length === EXACT_LIMITS.maxInputBytes)
             reject(new ScanOverflow(stdout));
+          else if (error?.code === 1 && args[0] === "merge-tree" && stdout.length) reject(new Clash(stdout));
           else if (error || writeFailed) reject(new Error("Git failed"));
           else resolve(stdout);
         },
@@ -85,20 +114,22 @@ export function mirror(cwd: string, length: number) {
     });
   }
 
-  async function fetch(runPath: string, base: string, head: string) {
-    const dir = join(runPath, ".git");
-    const objects = join(dir, "objects");
-    for (const path of [runPath, dir, objects]) requireValid((await lstat(path)).isDirectory());
-    for await (const entry of await opendir(objects, { recursive: true })) {
-      requireValid((entry.isFile() || entry.isDirectory()) && !/^(http-)?alternates$/i.test(entry.name));
-    }
-    const format = length === 64 ? "sha256" : "sha1";
-    await git(["init", "--bare", "--template=", `--object-format=${format}`]);
+  const init = () => git(["init", "--bare", "--template=", `--object-format=${length === 64 ? "sha256" : "sha1"}`]);
+  /** Takes a commit and all it needs from another repository, and gives the size of all objects there. */
+  async function take(repository: string, head: string, maxBytes?: number) {
+    const { objects, size } = await ownObjects(repository, maxBytes);
     await git(
       ["pack-objects", "--revs", "--no-reuse-object", "--no-reuse-delta", "objects/pack/pack"],
       Buffer.from(`${head}\n`),
       { ...environment, GIT_OBJECT_DIRECTORY: objects },
     );
+    return size;
+  }
+
+  async function fetch(runPath: string, base: string, head: string) {
+    requireValid((await lstat(runPath)).isDirectory());
+    await init();
+    await take(join(runPath, ".git"), head);
     await git(["fsck", "--strict", "--full", "--no-dangling", head]);
     for (const revision of [base, head]) requireValid(text(await git(["cat-file", "-t", revision])) === "commit\n");
     await git(["merge-base", "--is-ancestor", base, head]);
@@ -184,7 +215,57 @@ export function mirror(cwd: string, length: number) {
     return new Set(ids);
   }
 
+  /** Whether `main` still holds the commit that a change began with. */
+  async function descends(base: string, main: string) {
+    return !(await git(["rev-list", "--max-count=1", base, `^${main}`, "--"])).length;
+  }
+
+  /** Merges by content alone: Git has no work tree here, so it writes and runs no file of either side. */
+  async function merge(main: string, change: string): Promise<{ tree: string } | { clashes: string[] }> {
+    try {
+      const args = ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", main, change];
+      const [tree, ...rest] = text(await git(args)).split("\0");
+      requireValid(objectId(tree, length) && rest.join() === "");
+      return { tree };
+    } catch (error) {
+      if (!(error instanceof Clash)) throw error;
+      const [, ...files] = error.output.toString("utf8").split("\0");
+      return { clashes: [...new Set(files.filter(Boolean))] };
+    }
+  }
+
+  /** The messages of a change's commits, first one first. */
+  async function messages(base: string, head: string) {
+    const log = ["log", "-z", "--reverse", "--topo-order", "--no-show-signature", "--format=%B"];
+    const all = text(await git([...log, `${base}..${head}`, "--"])).split("\0");
+    return all.map((message) => message.trim()).filter(Boolean);
+  }
+
+  const treeOf = async (commit: string) => text(await git(["rev-parse", "--verify", `${commit}^{tree}`])).trim();
+
+  /** One commit on top of `main`. The same content always gives the same one: its time is that of `main`. */
+  async function commitOn(main: string, tree: string, message: string) {
+    const time = text(await git(["log", "-1", "--no-show-signature", "--format=%ct", main, "--"])).trim();
+    requireValid(/^\d+$/.test(time));
+    const by = { NAME: "Factory", EMAIL: "factory@example.invalid", DATE: `@${time} +0000` };
+    const who = Object.entries(by).flatMap(([key, value]) => [
+      [`GIT_AUTHOR_${key}`, value],
+      [`GIT_COMMITTER_${key}`, value],
+    ]);
+    const args = ["commit-tree", tree, "-p", main, "-F", "-"];
+    const id = text(await git(args, Buffer.from(message), { ...environment, ...Object.fromEntries(who) })).trim();
+    requireValid(objectId(id, length));
+    return id;
+  }
+
   return {
+    init,
+    take,
+    descends,
+    merge,
+    messages,
+    treeOf,
+    commitOn,
     fetch,
     treeNames,
     changes,

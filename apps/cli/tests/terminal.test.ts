@@ -520,6 +520,11 @@ test("withdraw takes an approval back while nothing was sent, and says so otherw
     assert.match(stderr, new RegExp(code), scenario);
     assert.deepEqual((await observed()).writes, []);
   }
+  // The answer to a named command got lost. The server knows the command, so it is asked and not this program.
+  const lost = await setup(t, "no-code");
+  const again = await lost.run("withdraw", "appr-1", "--command-id", "withdraw-1");
+  assert.equal(again.status, 0, again.stderr);
+  assert.equal((await lost.observed()).writes.length, 1);
 });
 
 // Why: "send back" stops this change for good and pays for another run. The owner must know which of the two remain, and

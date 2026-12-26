@@ -10,6 +10,7 @@ import {
   serviceIdentities,
 } from "@acharapakha/factory-features/projects/api";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
+import { openScanner } from "@acharapakha/factory-platform/scan";
 import { connectProject, runWorkers } from "@acharapakha/factory-platform/temporal";
 import {
   type ProjectContext,
@@ -75,6 +76,8 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
     closing.push(async () => host.dispose?.());
     const files = fsArtifactStore({ root: join(dataRoot, "artifacts") });
     if ((await files.health()).status !== "ok") throw new Error("The file store in FACTORY_DATA_ROOT can't be used");
+    const scanner = await openScanner({ binaryPath: config.scanner });
+    if (!scanner.ok) throw new Error(`The scanner is not available: ${scanner.error.kind}`);
     const packs = await loadPacks();
     const activities = controlActivities({
       context,
@@ -90,6 +93,8 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
       packs,
       defaults: machineDefaults({ image, dataRoot }, packs),
       files,
+      scanner: scanner.value,
+      report,
       host,
       async updateSource() {
         const path = repositoryPath(dataRoot, projectId, repoId);

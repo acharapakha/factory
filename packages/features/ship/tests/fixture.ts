@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {
   type AcceptedRevision,
+  type BaseJoin,
   type GateAssessmentInput,
   type ShipPlan,
   type StageRequest,
@@ -92,6 +93,9 @@ export class Store implements ShipStore {
     const plan = this.plans.get(input.requestId) ?? build(this.source);
     this.plans.set(input.requestId, plan);
     return plan;
+  }
+  async join(): Promise<BaseJoin> {
+    return { variant: "unmoved" };
   }
   async readGate() {
     return this.snapshot;

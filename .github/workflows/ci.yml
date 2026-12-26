@@ -273,6 +273,7 @@ jobs:
           - { test: first-ticket, worker-dies: after the push }
           - { test: first-ticket, worker-dies: before the push }
           - { test: first-ticket, worker-dies: before the opening }
+          - { test: first-ticket, worker-dies: during the join }
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:

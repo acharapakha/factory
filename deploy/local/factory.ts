@@ -267,6 +267,7 @@ export function plan(
         ...same,
         ...mode,
         FACTORY_CRITICAL_PATHS: JSON.stringify(criticalPaths),
+        FACTORY_SCANNER: machine.scanner,
       },
       ready: /^Worker ready /,
       // Open tickets of another build wait for that build. The owner can still see and cancel them.

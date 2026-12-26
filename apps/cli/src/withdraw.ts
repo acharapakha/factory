@@ -26,11 +26,14 @@ export function withdrawVerb(commands: ReturnType<typeof createCommands>): Verb 
           throw error;
         });
         show(approvalCard(view, project, { full: false, readable: false }));
-        if (view.withdrawal?.reason === "already_started")
-          return { status: "refused", code: "approval_already_started" };
-        if (view.state !== "approved") return { status: "refused", code: "approval_not_given" };
-        if (!view.actions.some(({ operationId }) => operationId === OPERATION))
-          return { status: "refused", code: "access_denied" };
+        // A named command can be one whose answer got lost. The server knows it and gives that answer again.
+        if (options["command-id"] === undefined) {
+          if (view.withdrawal?.reason === "already_started")
+            return { status: "refused", code: "approval_already_started" };
+          if (view.state !== "approved") return { status: "refused", code: "approval_not_given" };
+          if (!view.actions.some(({ operationId }) => operationId === OPERATION))
+            return { status: "refused", code: "access_denied" };
+        }
         const outcome = await commands.submit({
           project: scope.project,
           commandId,

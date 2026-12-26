@@ -3,7 +3,7 @@ import * as C from "@acharapakha/factory-contracts";
 import { digest, verifyApprovalScopeDigest } from "@acharapakha/factory-contracts/digest";
 import type { Instant, Result } from "@acharapakha/factory-contracts/kernel";
 import type { ProjectContext } from "../bindings.ts";
-import { type RefusalCode, StorageRefusal } from "../errors.ts";
+import { type RefusalCode, StorageRefusal, TransactionError } from "../errors.ts";
 import * as sql from "../statements/approvals.ts";
 import { type SentBack, save } from "../statements/ship.ts";
 import { clock } from "../statements/step-up.ts";
@@ -116,6 +116,25 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
         refuse("challenge_closed");
     }
     return {
+      /**
+       * Makes room for the item's next approval, so that it never has two that could be answered or used. The newest
+       * one is closed. It has to be one of `earlier`, which are all that the caller knows to come before the next one:
+       * otherwise a later request came first. Gives the newest one as it is now.
+       */
+      async replace(itemId: string, earlier: readonly string[]) {
+        const newest = async () => (await tx.query(sql.newestOfItem, itemId))[0];
+        const found = await newest();
+        const before = found === undefined ? null : await lockApproval(found);
+        await tx.query(sql.itemEndedAlone, itemId);
+        // Another request was faster. The next try sees its approval.
+        if ((await newest()) !== found) throw new TransactionError("conflict");
+        if (before === null || found === undefined) return null;
+        if (!earlier.includes(found)) refuse("approval_conflict", "the item has a newer approval");
+        const closed = policy.approval(before, { type: "digest_changed" });
+        if (!closed.ok) return before;
+        await saveApproval(tx, project, closed.value.state);
+        return closed.value.state;
+      },
       async open(input: Opening) {
         const { scope, bindingDigest, waiter: w, previousApprovalId, bundle } = structuredClone(input);
         const run = w.kind === "run" ? w : null;
@@ -328,8 +347,15 @@ export async function saveApproval(
     },
   });
 }
+/**
+ * How often a write that lost to another one is made. An approval and an item's move take the item and the labels in a
+ * different order, so two of them can stop each other. PostgreSQL then ends one. A workflow repeats its own, but nobody
+ * repeats what the owner typed.
+ */
+const ATTEMPTS = 3;
 type RecordApproval = ReturnType<typeof recordActivityWith<ReturnType<ReturnType<typeof bind>>>>;
-export function recordApproval(
+/** `write` can run more than once, each time in a new transaction. */
+export async function recordApproval(
   ctx: ProjectContext,
   request: Parameters<RecordApproval>[1],
   policy: Policy,
@@ -338,19 +364,23 @@ export function recordApproval(
 ) {
   const client = structuredClone(principal);
   const { actor } = repository(ctx);
-  return recordActivityWith(bind(ctx, policy, client), "area_first")(
-    ctx,
-    {
-      ...request,
-      input: {
-        input: request.input,
-        owner: principalKey(actor) ?? null,
-        principal: client?.principalScopeId ?? null,
-        session: client?.sessionId ?? null,
-      },
+  const record = recordActivityWith(bind(ctx, policy, client), "area_first");
+  const identity = {
+    ...request,
+    input: {
+      input: request.input,
+      owner: principalKey(actor) ?? null,
+      principal: client?.principalScopeId ?? null,
+      session: client?.sessionId ?? null,
     },
-    write,
-  );
+  };
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await record(ctx, identity, write);
+    } catch (error) {
+      if (attempt >= ATTEMPTS || !(error instanceof TransactionError && error.code === "conflict")) throw error;
+    }
+  }
 }
 /** Approvals an item waits or waited for, newest change first. `after` is the last one of the page before. */
 export function listApprovals(

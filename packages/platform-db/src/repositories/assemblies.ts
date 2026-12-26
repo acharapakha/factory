@@ -231,12 +231,21 @@ async function newest(tx: Tx, lineage: C.Fence[]) {
   }
   return invalid("the turn has no assembly");
 }
-const summaryFields = ({ itemId }: C.AssemblyRequest, summary: C.ChangeSummary) =>
+const summaryFields = ({ itemId }: { itemId: string }, summary: C.ChangeSummary) =>
   [itemId, summary.headRevision, bytes(digest(json(summary)))] as const;
 /** A repeated commit must bring the summary that was stored with it. */
 export async function assertSameSummary(tx: Tx, lineage: C.Fence[], summary: C.ChangeSummary) {
   const { request } = await newest(tx, lineage);
   if (!(await tx.query(sql.sameSummary, ...summaryFields(request, summary)))[0]) conflict();
+}
+/** A commit of an item has one summary for ever. */
+export async function insertChangeSummary(tx: Tx, project: string, itemId: string, summary: C.ChangeSummary) {
+  const fields = summaryFields({ itemId }, summary);
+  if (
+    !(await tx.query(sql.insertSummary, project, ...fields, JSON.stringify(summary)))[0] &&
+    !(await tx.query(sql.sameSummary, ...fields))[0]
+  )
+    conflict();
 }
 /**
  * Part of the turn's commit, so work that was given up leaves no summary behind. It locks the item, so the caller
@@ -251,12 +260,7 @@ export async function saveChangeSummary(tx: Tx, project: string, lineage: C.Fenc
     (await tx.query(sql.activeItem, request.itemId, request.traversalId))[0] === undefined
   )
     stale("STALE_BASE");
-  const fields = summaryFields(request, summary);
-  if (
-    !(await tx.query(sql.insertSummary, project, ...fields, JSON.stringify(summary)))[0] &&
-    !(await tx.query(sql.sameSummary, ...fields))[0]
-  )
-    conflict();
+  await insertChangeSummary(tx, project, request.itemId, summary);
   const [first] = lineage;
   if (!first) invalid("the turn has no assembly");
   // The stage check finds the work of a run by its head. It counts only from the commit on.

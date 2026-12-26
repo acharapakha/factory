@@ -79,6 +79,7 @@ export interface WorkItemStart extends ItemConfig {
 export type ShipPhase =
   | "planning"
   | "assessing"
+  | "joining"
   | "awaiting_approval"
   | "dispatching"
   | "awaiting_ci"
@@ -95,6 +96,16 @@ export interface Approval {
   readonly state: "pending" | PipelineApprovalResolved["state"];
   readonly voidCause?: PipelineApprovalResolved["voidCause"];
   readonly sentBack?: PipelineApprovalResolved["sentBack"];
+}
+
+/** An approval that was asked for. A state carried on by an earlier version lacks the last two. */
+export interface AskedApproval {
+  readonly operationKey: Id;
+  readonly approvalId: Id;
+  /** The pass through the ship stage that asked. */
+  readonly traversalId?: Id;
+  /** What is known of its answer. It is kept here also when a revoked runtime ended the wait for it. */
+  answer?: Approval;
 }
 
 export type MigrationTarget = Pick<MigrationRequest, "checkKey" | "target">;
@@ -129,12 +140,14 @@ export interface WorkItemState extends ItemConfig {
   approval: Approval | null;
   /** Where the ship stage is; null before the item's first one. */
   shipPhase: ShipPhase | null;
+  /** How often the change was joined with a target branch that moved, over all passes through the ship stage. */
+  joins: number;
   /** While the merge waits for CI: when that wait ends for good. */
   ciWaitUntil: Instant | null;
   /** The effect operation of the current ship stage. */
   operation: OperationPlan | null;
   /** Every approval ever asked for. None is asked for or accepted a second time, whatever became of it. */
-  usedApprovals: { readonly operationKey: Id; readonly approvalId: Id }[];
+  usedApprovals: AskedApproval[];
   /** The migrations asked for since the last stage boundary; null is one without a target, which parks the item. */
   migrations: (MigrationTarget | null)[];
   lastMigration: MigrationDisposition | null;

@@ -363,7 +363,7 @@ async function open(
       return { facts, plan };
     };
     const steps = [step("push", "git_push", []), step("pr", "open_pr", ["push"]), step("merge", "merge", ["pr"])];
-    const scope = { projectId: p1, itemId, traversalId: "pass" };
+    const scope = { projectId: p1, itemId, traversalId: `pass-${id}` };
     const proposal: unknown = {
       commandId: `propose-${id}`,
       scope,
@@ -768,6 +768,32 @@ const none = { hits: [] };
 const harmless = { mark: none, covered: digest(none) };
 const lost = { hits: [{ rule: "stored_data", reason: "Data is lost.", subjects: ["db/1.sql"], subjectCount: 1 }] };
 
+// Why: the owner said yes to nearly the same change a moment ago. Without a word they would take the question for a repeat.
+test("the card of a joined change says why it is asked again and names both states of the target branch", async (t) => {
+  const { as, ask, ctx } = await open(t);
+  const previousBase = "7".repeat(40);
+  const cardOf = async (name: string, result: object, joined?: object) => {
+    const { id, itemId, approvalId } = await ask(name);
+    await keepShipRecord(ctx, "joined", `join.1.${id}`, async () => ({
+      body: { result, ...(joined && { joined }) },
+      subjectId: itemId,
+    }));
+    return (await as("owner").getApproval(approvalId)).consequences.approve.split("\n");
+  };
+  const result = { variant: "joined", headRevision: revision, baseRevision: base };
+  const card = await cardOf("joined", result, { previousBase, baseRevision: base });
+  assert.deepEqual(card.slice(0, 3), [
+    'The target branch "main" has moved. This is the same work on the new "main", so you are asked again:',
+    `  before: ${previousBase}`,
+    `  now:    ${base}`,
+  ]);
+  assert.ok(card.some((line) => line.startsWith("Nothing that the agent tried or tested was run again")));
+  // A join of another commit says nothing about this one. A damaged record hides what the owner must know.
+  const other = await cardOf("other-join", { ...result, headRevision: previousBase }, { previousBase });
+  assert.ok(!other.some((line) => line.includes("has moved")));
+  assert.match((await cardOf("damaged-join", result)).join("\n"), /the join with the target branch cannot be read/);
+});
+
 // Why: this login answers in the owner's place. It may do that only for what no rule calls critical, it must reach nothing
 // else, and nobody may later take its answer for one of the owner.
 test("a program with its own login approves what is not critical, and nothing else", async (t) => {
@@ -897,6 +923,13 @@ test("a program's yes is judged again in the moment it is stored", async (t) => 
     [
       "marked",
       "update public.ship_records set body=jsonb_set(body,'{mark}','null') where kind='assessment' and subject_id=$1",
+      "access_denied",
+    ],
+    // Assessed before the owner sent the ticket's last version back, so its mark knows nothing of it.
+    [
+      "returned",
+      `insert into public.ship_records select project_id,'sent_back',item_id,item_id,
+       '{"approvalId":"earlier","citationRef":"words","number":1}' from public.approvals where approval_id=$1`,
       "access_denied",
     ],
   ] as const) {
@@ -1352,11 +1385,12 @@ test("a denial and a withdrawn approval reach the waiting item", async (t) => {
   assert.equal(await state(denied), "denied");
   assert.match(JSON.stringify(await signals(denied)), /"denied"/);
   const cited = await admin.query(
-    `select c.body->>'text' as text from public.citations c join public.approvals a
+    `select c.body->>'text' as text, c.xmin::text as tx from public.citations c join public.approvals a
      on a.project_id=c.project_id and a.decision->>'citationRef'=c.citation_id where a.approval_id=$1`,
     [denied.approvalId],
   );
-  assert.deepEqual(cited.rows, [{ text: "Keep the old name" }]);
+  // The words and the answer are one transaction, so no crash keeps only one of them.
+  assert.deepEqual(cited.rows, [{ text: "Keep the old name", tx: (await signals(denied))[0]?.tx }]);
 
   const cancelled = await ask("cancelled");
   const stepUp = { challengeId: await challenge(cancelled), proof: recoveryCode() };
@@ -1384,11 +1418,14 @@ test("the owner sends a change back with their words, twice a ticket and never t
   const { admin, as, ask, challenge, decide, withdraw, sendBack, state, signals } = await open(t, {
     approvalCode: false,
   });
-  const attempt = (number: number) =>
-    ask(`return-${number}`, false, undefined, undefined, undefined, undefined, {
+  // The gate's assessment names the approval before, and its mark carries the owner's no on.
+  const no = { hits: [{ rule: "taken_back", reason: "You said no.", subjects: [], subjectCount: 0 }] };
+  const attempt = (number: number, after?: { approvalId: string }) =>
+    ask(`return-${number}`, false, undefined, undefined, after && { mark: no, covered: digest(no) }, undefined, {
       mayReturn: true,
       item: "return",
       head: `${number}`.repeat(40),
+      ...(after && { after: after.approvalId }),
     });
   const returns = async ({ approvalId }: { approvalId: string }) => {
     const { state, used, limit } = await as("owner").getApprovalReturns(approvalId);
@@ -1441,23 +1478,31 @@ test("the owner sends a change back with their words, twice a ticket and never t
   assert.equal((await signals(first)).length, 1);
 
   // Two at once are one return. Otherwise a second click would use up the ticket's last one.
-  const second = await attempt(2);
+  let second = await attempt(2, first);
   assert.deepEqual(await returns(second), ["possible", 1, 2]);
-  const both = await Promise.allSettled([sendBack(second), sendBack(second), decide(second, { decision: "deny" })]);
+  const plainNo = decide(second, { decision: "deny", note: "Plain no" });
+  const both = await Promise.allSettled([sendBack(second), sendBack(second), plainNo]);
   assert.equal(both.filter(({ status }) => status === "fulfilled").length, 1);
   assert.equal((await signals(second)).length, 2);
-  if ((await returns(second))[0] === "closed") {
+  const rejected = (await returns(second))[0] === "closed";
+  if (rejected) {
     // The plain no came first. Count the second return with another request.
-    await sendBack(await attempt(4));
+    second = await attempt(4, second);
+    await sendBack(second);
   }
 
-  // A note belongs to a return. One that lost the race must not wait in storage for a run that never comes.
-  const notes = await admin.query("select body->>'text' as said from public.citations where body->>'itemId'=$1", [
-    first.itemId,
+  // A note belongs to an answer that stands. One that lost the race must not stay, as if the owner had said it.
+  const notes = await admin.query(
+    "select body->>'text' as said from public.citations where body->>'itemId'=$1 order by 1",
+    [first.itemId],
+  );
+  assert.deepEqual(notes.rows, [
+    { said: "Keep the old name" },
+    { said: "Keep the old name" },
+    ...(rejected ? [{ said: "Plain no" }] : []),
   ]);
-  assert.deepEqual(notes.rows, [{ said: "Keep the old name" }, { said: "Keep the old name" }]);
 
-  const third = await attempt(3);
+  const third = await attempt(3, second);
   const { consequences } = await as("owner").getApproval(third.approvalId);
   assert.match(consequences.approve, /^Not searched for: what you wrote when you sent this work back\./m);
   assert.deepEqual(await returns(third), ["used_up", 2, 2]);

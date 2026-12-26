@@ -37,7 +37,6 @@ import {
   readApprovalChallenge,
   readTogether,
   recordApproval,
-  recordCitation,
   replayCommand,
   StorageError,
 } from "@acharapakha/factory-platform-db";
@@ -343,8 +342,8 @@ export function approvalApi(deps: ApprovalApiDeps) {
   }
 
   /**
-   * The owner's reason word for word, checked. `quote` goes into the write that names it, and `store` keeps it before one.
-   * Null when it can't be kept.
+   * The owner's reason word for word, checked. It goes into the write that names it, so words of an answer that did not
+   * count are never stored. Null when it can't be kept.
    */
   function reason(ctx: ProjectContext, principal: ClientPrincipal, itemId: ItemId, text: string) {
     if (!principal.verifiedOwnerChannel) throw new Error("Not an owner channel");
@@ -366,7 +365,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
       provenanceRef: citationId,
     });
     if (!citation.ok) return null;
-    const quote = {
+    return {
       citation: citation.value,
       provenance: {
         provenanceId: citationId,
@@ -377,14 +376,6 @@ export function approvalApi(deps: ApprovalApiDeps) {
         labels: PLAIN,
       },
     };
-    const store = () =>
-      recordCitation(
-        ctx,
-        { workflowId: `approval-note/${citationId}`, effectSeq: 0 },
-        quote.citation,
-        quote.provenance,
-      );
-    return { quote, store };
   }
 
   return {
@@ -560,7 +551,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
           }
         } else if (code) return err("invalid_request");
 
-        const citationRef = await said?.store();
+        const citationRef = said?.citation.citationId;
         const proof = evidence?.ok ? evidence.value : undefined;
         let receipt: CommandReceipt | undefined;
         await recordApproval(
@@ -593,7 +584,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
               causation: request.causation,
               labelCursor: await labelCursor(),
             });
-            return { result: approvalId, entries: [fact] };
+            return { result: approvalId, entries: [fact], ...(said && { quotes: [said] }) };
           },
           principal,
         );
@@ -629,7 +620,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
         const earlier = await replayCommand(ctx, request);
         if (earlier) return ok(earlier);
         if (stale(stored, command)) return err("stale_revision");
-        const citationRef = said.quote.citation.citationId;
+        const citationRef = said.citation.citationId;
         let receipt: CommandReceipt | undefined;
         await recordApproval(
           ctx,
@@ -650,7 +641,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
               causation: request.causation,
               labelCursor: await labelCursor(),
             });
-            return { result: approvalId, entries: [fact], quotes: [said.quote] };
+            return { result: approvalId, entries: [fact], quotes: [said] };
           },
           principal,
         );

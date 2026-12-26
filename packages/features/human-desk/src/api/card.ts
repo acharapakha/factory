@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { ChangeSummary, StepScopeFacts } from "@acharapakha/factory-contracts";
 import { type ProjectContext, type Reads, readTogether } from "@acharapakha/factory-platform-db";
 import { jobLines } from "./jobs.ts";
+import { type Joined, joinedOf, joinLines } from "./joined.ts";
 import { hitLines, type Mark, markOf } from "./mark.ts";
 
 export type StoredApproval = NonNullable<Awaited<ReturnType<Reads["approval"]>>>;
@@ -159,6 +160,7 @@ function describe(
   checks: StepScopeFacts["checks"],
   mark: Mark,
   wasSentBack: boolean,
+  joined: Joined | null,
   messageLimit: number,
 ): string {
   const { requiredChecks: names, openPr } = op;
@@ -177,6 +179,7 @@ function describe(
   ]);
   // Text from outside comes first. However long it is, it can't push what would really happen out of sight.
   return [
+    ...(joined ? joinLines(joined, op.baseBranch, quoted) : []),
     ...(mark.state === "critical"
       ? ["MAKE A CRITICAL CHANGE. Nobody but you should approve it:", ...hitLines(mark, quoted), "It would also:"]
       : []),
@@ -264,10 +267,12 @@ async function build(read: Reads, { state, waiter, bindingDigest, bundle }: Stor
   // A long message must not keep the owner from deciding. It is shortened, and the card says how long it is.
   const mark = await markOf(read, { state, bundle });
   const wasSentBack = (await read.sentBack(waiter.itemId)).length > 0;
-  const { checks } = effect.steps[2] ?? {};
-  const text = MESSAGE_LIMITS.map((limit) => describe(operation, summary, checks, mark, wasSentBack, limit)).find(
-    (each) => lengthOf(each) <= MAX_TEXT,
-  );
+  const joined = await joinedOf(read, effect.proposal.scope.itemId, operation.headRevision);
+  if (joined === "unreadable") return unshown("the join with the target branch cannot be read.");
+  const checks = effect.steps[2]?.checks;
+  const text = MESSAGE_LIMITS.map((limit) =>
+    describe(operation, summary, checks, mark, wasSentBack, joined, limit),
+  ).find((each) => lengthOf(each) <= MAX_TEXT);
   if (text === undefined) return unshown("the change is too large to show in full.");
   // The title stands at the top of the card and in the inbox.
   const title = operation.ticketNamed.length > 0 ? `[Names its ticket] ${operation.title}` : operation.title;

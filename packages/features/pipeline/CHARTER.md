@@ -51,6 +51,7 @@ workflow:
       - effect.propose.v1
       - effect.reconcile.v1
       - gate.assess.v1
+      - gate.joinBase.v1
       - gate.planShip.v1
       - gate.recordAccepted.v1
       - humanDesk.requestStep.v1
@@ -101,7 +102,7 @@ workflow:
 | `work-item.ts`  | handlers, intake, the stage loop, continue-as-new, the end                     |
 | `item-run.ts`   | the state and the only code that changes it; runs, human steps, owner commands |
 | `traversal.ts`  | one pass of a stage: runtime, tasks, revocation, assess, route                 |
-| `ship-stage.ts` | plan, propose, gate, approval, dispatch, wait for CI, probe, acceptance        |
+| `ship-stage.ts` | plan, propose, gate, join, approval, dispatch, wait for CI, probe, acceptance  |
 | `decisions.ts`  | every choice that is not a domain machine's, pure and tested without Temporal  |
 | `io.ts`         | the declared activities with their contract types and retry policy             |
 
@@ -127,7 +128,8 @@ workflow:
 - **What ships is planned when it ships.** `gate.planShip.v1` is asked at every pass, so a new head has a new operation key and needs a new approval. Without a head no approval is asked for.
 - **An admission has 30 minutes**, because it updates the copy of the repository first. Its heartbeat tells of a killed worker within a minute.
 - **A step waits under its approval.** While the broker answers `proposed`, the step is asked for again every minute with a new attempt ID, for at most two hours. A merge waits for CI this way, also for a while after a failed check, because the broker says so, and any step for a host that cannot be read. The proposal and the gate are asked again in the same way. That limit is checked before every dispatch, also after a pause and after a call that never left. The broker reads the same end from the stored item, because an ask can lie in the queue; past it the item ends with what the broker said it waited for, such as `ci_never_started`, `ci_check_missing:<name>`, `ci_failed:<names>` or `host_unreadable`, or else with `ci_wait_exhausted`. A void or a cancel ends the wait at once, a void also while the item is paused.
-- **A target branch that moved ends every step** with `base_moved`, as the broker says. Nobody is asked again, because only new work can fit the branch.
+- **A target branch that moved before anything was sent is joined with the change.** The gate or the broker finds it, `gate.joinBase.v1` makes the joined commit, and the next pass plans, assesses and asks the owner as for any new change. No approval carries over, but the gate is always told the newest one, so an earlier no still counts, also after a revoked runtime started the stage again or the branch went back. An item is joined at most five times, over all its passes through the stage. The count goes with each request as the join's number. A stop during a join holds the item until the resume. A revoked runtime waits for the end of a join, so that the next pass ships what the join made. A join that failed ends the item with `join_failed`, also after a revocation, because its worker could still be at it. Storage refuses the join of an ended item. Then, and when the branch hasn't moved after all, the item ends with `base_moved` or `head_moved`. A clash ends it with `base_clash:<files>`. A move while the owner decides is found only after the answer.
+- **A target branch that moved after the push ends every step** with `base_moved`, as the broker says. Nobody is asked again, because only new work can fit the branch.
 - **A merge refused for a failed check** ends with the broker's reason, `ci_failed:<names>`. The check may already run again, so nobody else is asked.
 - **An approval taken back before the first step** is asked for again, also when the broker saw it before the signal came (`approval_withdrawn`).
 - **A no of the owner ends the item, unless it says `sentBack`.** Then the work type decides, by its edge for `sent_back`, whether the work is done again. The closed approval never counts again.
@@ -136,6 +138,8 @@ workflow:
 - **One attempt, one answer.** A dispatch without an answer is repeated as the same request with the same attempt ID, up to 125 times in about two hours, and then stops the item. So a merge that is done isn't given up while the database is away. Only a step the broker says it sent, or may have sent, is probed.
 - **A call that never left is made again.** The broker alone says when an absence is proof. The step then goes the way of a first dispatch, with a new attempt ID and under the same approval, so a void, a cancel or a pause stops it.
 - **What was sent is proved.** A cancel sends nothing more. The item is `stopping` until its runs have closed and the last sent step is proved or its time for that is over. If the change was merged, the item is assessed and delivered, or fails with the reason why that could not be recorded. Otherwise it ends as `cancelled`. While it is `stopping` no other item of the project starts.
+- **An answer counts also when a revoked runtime ended the wait for it.** The item keeps what it hears of each approval. A no to one of this pass ends the pass, so work that was sent back goes to the agent and is not asked about again unchanged. When storage refuses the next request because of an answer, the stage waits a minute for the signal: after a no it leaves, and after a withdrawal it asks again.
+- **Work that is sent back goes on from the agent's own last commit**, also when a joined one was shown. The joined commit holds other people's work, which the next diff would show as the agent's. The next pass joins it again before the owner is asked. That is one more of the five joins. Joins and returns have a limit each, and both count over the whole item.
 - **An item asks for at most 20 approvals**, so approvals that are revoked again and again cannot grow its history without end.
 - **A run gets an answer to what it waits for.** No accepted stage has a check-in gate, so a due check-in is released and recorded in `releasedCheckIns`: nobody looked. This workflow starts no successor on another provider, so a run that needs one ends the item with `run_needs_another_provider`. A run that failed with `protected_value_shown` ends the item with that reason. One that failed with `unknown_frame` ends it with `unknown_frame:<line>`, which names the line of the agent's program that the factory doesn't know. Any other mismatch with that program ends it with `program_mismatch:<detail>`.
 - **An item ends with the exact reason**, such as `ci_failed`, not with the name of the outcome. Every reason is listed in `reasons.ts`, and the command line has words for each. It is stored with the end, and it is in the state query and in the result. A workflow that fails before its item has an outcome stores `workflow_failed` once its runs have closed, also when it never ran, because an open item keeps the next one from starting. If storage refuses that end, too, the failure of the workflow says so and the item stays open until the owner cancels it.
