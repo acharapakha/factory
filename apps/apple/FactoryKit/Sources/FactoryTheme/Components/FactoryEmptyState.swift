@@ -23,8 +23,11 @@ public struct FactoryEmptyState<Action: View>: View {
 
     public var body: some View {
         let shape = RoundedRectangle(cornerRadius: FactoryRadius.container, style: .continuous)
+        let markLabel: String? = (tone == .neutral || title.localizedCaseInsensitiveContains(tone.accessibilityLabel))
+            ? nil
+            : tone.accessibilityLabel
         VStack(alignment: .leading, spacing: FactorySpacing.md) {
-            FactoryToneMark(tone: tone, size: 16)
+            FactoryToneMark(tone: tone, size: 16, accessibilityLabel: markLabel)
                 .padding(FactorySpacing.sm)
                 .frame(minWidth: FactoryMetrics.controlMin, minHeight: FactoryMetrics.controlMin)
                 .background(
@@ -38,7 +41,6 @@ public struct FactoryEmptyState<Action: View>: View {
                             lineWidth: FactoryMetrics.borderWidth
                         )
                 )
-                .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: FactorySpacing.xs) {
                 Text(title)

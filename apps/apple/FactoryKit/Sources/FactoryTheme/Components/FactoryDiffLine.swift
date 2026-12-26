@@ -2,6 +2,8 @@ import SwiftUI
 
 /// Single monospaced diff line with high-contrast tonal tinting, optional line numbers,
 /// explicit left-to-right code direction, and Dynamic Type support up to `.accessibility5`.
+/// For whole changes with file headers and hunks, classify lines first with `FactoryDiff.read(_:)`
+/// and construct each view with `init(kind:content:oldLineNumber:newLineNumber:)`.
 public struct FactoryDiffLine: View {
     public enum Kind: String, CaseIterable, Identifiable, Sendable, Codable {
         case context
@@ -34,17 +36,19 @@ public struct FactoryDiffLine: View {
     }
 
     @Environment(\.factoryTheme) private var theme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     public let kind: Kind
     public let content: String
     public let oldLineNumber: Int?
     public let newLineNumber: Int?
+    public let accessibilityLabelText: String
 
     private let oldNumberText: String
     private let newNumberText: String
+    private let stackedNumberText: String
     private let showsNumbers: Bool
     private let displayText: String
-    private let accessibilityText: String
 
     public init(
         kind: Kind,
@@ -60,25 +64,46 @@ public struct FactoryDiffLine: View {
         self.newNumberText = newLineNumber.map(String.init) ?? ""
         self.showsNumbers = oldLineNumber != nil || newLineNumber != nil
         self.displayText = content.isEmpty ? " " : content
-        self.accessibilityText = "\(kind.spokenPrefix): \(content)"
+
+        switch (oldLineNumber, newLineNumber) {
+        case let (old?, new?) where old == new:
+            self.stackedNumberText = "L\(new)"
+            self.accessibilityLabelText = "Line \(new), \(kind.spokenPrefix): \(content)"
+        case let (old?, new?):
+            self.stackedNumberText = "\(old) → \(new)"
+            self.accessibilityLabelText = "Old line \(old), new line \(new), \(kind.spokenPrefix): \(content)"
+        case let (old?, nil):
+            self.stackedNumberText = "−\(old)"
+            self.accessibilityLabelText = "Old line \(old), \(kind.spokenPrefix): \(content)"
+        case let (nil, new?):
+            self.stackedNumberText = "+\(new)"
+            self.accessibilityLabelText = "New line \(new), \(kind.spokenPrefix): \(content)"
+        case (nil, nil):
+            self.stackedNumberText = ""
+            self.accessibilityLabelText = "\(kind.spokenPrefix): \(content)"
+        }
     }
 
+    /// Convenience initializer for an already-isolated hunk line (`+`, `-`, ` `, `@@`, `!`, `BINARY FILE: `).
+    /// Prefer `FactoryDiff.read(_:)` + `init(kind:content:oldLineNumber:newLineNumber:)` for full diffs.
     public init(
         rawLine: String,
         oldLineNumber: Int? = nil,
         newLineNumber: Int? = nil
     ) {
-        let parsed = Self.parse(rawLine: rawLine)
+        let classified = Self.classifyHunkLine(rawLine)
         self.init(
-            kind: parsed.kind,
-            content: parsed.content,
+            kind: classified.kind,
+            content: classified.content,
             oldLineNumber: oldLineNumber,
             newLineNumber: newLineNumber
         )
     }
 
-    /// Parses a single unified-diff line prefix into its kind and body text.
-    public nonisolated static func parse(rawLine: String) -> (kind: Kind, content: String) {
+    private nonisolated static func classifyHunkLine(_ rawLine: String) -> (kind: Kind, content: String) {
+        if rawLine.hasPrefix("BINARY FILE: ") {
+            return (.notice, rawLine)
+        }
         guard let first = rawLine.first else {
             return (.context, "")
         }
@@ -99,88 +124,81 @@ public struct FactoryDiffLine: View {
     }
 
     public var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: FactorySpacing.sm) {
-            if showsNumbers {
-                HStack(alignment: .firstTextBaseline, spacing: FactorySpacing.xs) {
-                    Text(oldNumberText)
-                        .frame(minWidth: 28, alignment: .trailing)
-                    Text(newNumberText)
-                        .frame(minWidth: 28, alignment: .trailing)
-                }
-                .monospacedDigit()
-                .foregroundStyle(gutterColor)
-                .accessibilityHidden(true)
-            }
+        let colors = theme.diffLineColors(for: kind)
+        let stackNumbersAbove = showsNumbers && dynamicTypeSize.isAccessibilitySize
 
-            if kind != .hunk {
-                Text(kind.signText)
-                    .fontWeight(.bold)
-                    .foregroundStyle(signColor)
+        VStack(alignment: .leading, spacing: FactorySpacing.xs) {
+            if stackNumbersAbove {
+                Text(stackedNumberText)
+                    .monospacedDigit()
+                    .foregroundStyle(colors.gutter)
+                    .fixedSize(horizontal: true, vertical: false)
                     .accessibilityHidden(true)
             }
 
-            Text(displayText)
-                .foregroundStyle(contentColor)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(alignment: .firstTextBaseline, spacing: FactorySpacing.sm) {
+                if showsNumbers && !stackNumbersAbove {
+                    HStack(alignment: .firstTextBaseline, spacing: FactorySpacing.xs) {
+                        Text(oldNumberText)
+                            .frame(minWidth: 28, alignment: .trailing)
+                        Text(newNumberText)
+                            .frame(minWidth: 28, alignment: .trailing)
+                    }
+                    .monospacedDigit()
+                    .foregroundStyle(colors.gutter)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .accessibilityHidden(true)
+                }
+
+                if kind != .hunk {
+                    Text(kind.signText)
+                        .fontWeight(.bold)
+                        .foregroundStyle(colors.sign)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .accessibilityHidden(true)
+                }
+
+                Text(displayText)
+                    .foregroundStyle(colors.content)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
         .factoryFont(.codeSmall)
         .environment(\.layoutDirection, .leftToRight)
         .padding(.horizontal, FactorySpacing.md)
         .padding(.vertical, FactorySpacing.xs)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(backgroundColor)
+        .background(colors.background)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibilityText)
+        .accessibilityLabel(accessibilityLabelText)
         .accessibilityAddTraits(.isStaticText)
-    }
-
-    private var backgroundColor: Color {
-        switch kind {
-        case .context: .clear
-        case .added: theme.fill(.success)
-        case .removed: theme.fill(.danger)
-        case .hunk: theme.surfaceAlt
-        case .notice: theme.fill(.attention)
-        }
-    }
-
-    private var signColor: Color {
-        switch kind {
-        case .context: theme.textSecondary
-        case .added: theme.text(.success)
-        case .removed: theme.text(.danger)
-        case .hunk: theme.text(.info)
-        case .notice: theme.text(.attention)
-        }
-    }
-
-    private var gutterColor: Color {
-        switch kind {
-        case .context, .hunk: theme.textSecondary
-        case .added, .removed, .notice: theme.text
-        }
-    }
-
-    private var contentColor: Color {
-        switch kind {
-        case .context: theme.text
-        case .added, .removed, .notice: theme.textStrong
-        case .hunk: theme.text(.info)
-        }
     }
 }
 
 #Preview("Diff Lines — Solarized Dark") {
+    let parsed = FactoryDiff.read([
+        "diff --git a/Theme.swift b/Theme.swift",
+        "--- a/Theme.swift",
+        "+++ b/Theme.swift",
+        "@@ -12,4 +12,5 @@ func applyTheme()",
+        " let theme = FactoryTheme.default",
+        "-return theme.surface",
+        "+return theme.background",
+        "+// Default stays Solarized Dark.",
+        "BINARY FILE: assets/icon.png",
+    ])
     ScrollView {
         VStack(alignment: .leading, spacing: 0) {
-            FactoryDiffLine(rawLine: "@@ -12,4 +12,5 @@ func applyTheme()")
-            FactoryDiffLine(rawLine: " let theme = FactoryTheme.default", oldLineNumber: 12, newLineNumber: 12)
-            FactoryDiffLine(rawLine: "-return theme.surface", oldLineNumber: 13)
-            FactoryDiffLine(rawLine: "+return theme.background", newLineNumber: 13)
-            FactoryDiffLine(rawLine: "+// Default stays Solarized Dark.", newLineNumber: 14)
-            FactoryDiffLine(rawLine: "!BINARY FILE: assets/icon.png")
+            ForEach(Array(parsed.rows.enumerated()), id: \.offset) { index, row in
+                FactoryDiffLine(
+                    kind: row.kind,
+                    content: row.content,
+                    oldLineNumber: row.kind == .removed || (row.kind == .context && index > 3) ? index + 8 : nil,
+                    newLineNumber: row.kind == .added || (row.kind == .context && index > 3) ? index + 8 : nil
+                )
+            }
         }
         .background(FactoryTheme.solarizedDark.surface)
         .clipShape(RoundedRectangle(cornerRadius: FactoryRadius.container, style: .continuous))
@@ -195,13 +213,20 @@ public struct FactoryDiffLine: View {
 }
 
 #Preview("Diff Lines — Paper (AX5)") {
+    let parsed = FactoryDiff.read([
+        "@@ -4,3 +4,3 @@ struct Card",
+        " let radius = FactoryRadius.container",
+        "-let padding: CGFloat = 12",
+        "+let padding = FactorySpacing.card",
+        "!Truncated after 5,000 lines",
+    ])
     ScrollView {
         VStack(alignment: .leading, spacing: 0) {
-            FactoryDiffLine(rawLine: "@@ -4,3 +4,3 @@ struct Card")
-            FactoryDiffLine(rawLine: " let radius = FactoryRadius.container", oldLineNumber: 4, newLineNumber: 4)
-            FactoryDiffLine(rawLine: "-let padding: CGFloat = 12", oldLineNumber: 5)
-            FactoryDiffLine(rawLine: "+let padding = FactorySpacing.card", newLineNumber: 5)
-            FactoryDiffLine(rawLine: "!Truncated after 5,000 lines")
+            FactoryDiffLine(kind: parsed.rows[0].kind, content: parsed.rows[0].content)
+            FactoryDiffLine(kind: parsed.rows[1].kind, content: parsed.rows[1].content, oldLineNumber: 1204, newLineNumber: 1204)
+            FactoryDiffLine(kind: parsed.rows[2].kind, content: parsed.rows[2].content, oldLineNumber: 1205)
+            FactoryDiffLine(kind: parsed.rows[3].kind, content: parsed.rows[3].content, newLineNumber: 1205)
+            FactoryDiffLine(kind: parsed.rows[4].kind, content: parsed.rows[4].content)
         }
         .background(FactoryTheme.paper.surface)
         .clipShape(RoundedRectangle(cornerRadius: FactoryRadius.container, style: .continuous))

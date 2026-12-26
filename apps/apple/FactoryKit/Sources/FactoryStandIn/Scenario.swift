@@ -28,6 +28,8 @@ public enum Scenario: String, CaseIterable, Identifiable, Sendable {
   case commandNotSent
   /// The factory keeps a command, and does it five seconds later.
   case accepted
+  /// Two devices decide at once. The factory keeps the command of this one, and five seconds later the other has won.
+  case otherDeviceWins
   case refused
   /// An approval needs a one-time code. `123456` is right.
   case code

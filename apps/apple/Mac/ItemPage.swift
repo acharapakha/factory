@@ -33,7 +33,9 @@ struct ItemPage: View {
   }
 
   @ViewBuilder private func facts(_ item: WorkItem, at now: Date) -> some View {
-    let status = item.status
+    // An old answer promises and offers nothing.
+    let isFresh = desk.board.state.isFresh
+    let status = item.status(in: desk.board.state)
     VStack(alignment: .leading, spacing: FactorySpacing.sm) {
       HStack(spacing: FactorySpacing.md) {
         FactoryStateChip(status.attention.word, tone: status.attention.tone)
@@ -45,7 +47,7 @@ struct ItemPage: View {
     }
     TitledCard(title: "Now", tone: status.attention.tone) {
       Words(status.now)
-      Words("Next: \(status.next)")
+      if isFresh { Words("Next: \(status.next)") }
       ForEach(item.approvals) { request in
         Button("Read the request") { desk.open(.approval(request.id)) }.buttonStyle(DeskButton(isMain: true))
       }
@@ -79,8 +81,8 @@ struct ItemPage: View {
 /// What the second agent said. It decides nothing, and its words are a quote.
 struct ReviewCard: View {
   let review: Review?
-  /// The commit that a decision would be about. A review of another one says nothing about it.
-  var decides: String?
+  /// The change that a decision would be about, or nil on the page of an item. A review of another one is not shown.
+  var decides: ChangeAnswer?
 
   var body: some View {
     TitledCard(title: "Review by a second agent", tone: tone) {
@@ -91,12 +93,13 @@ struct ReviewCard: View {
       case .unanswered(let subject):
         Words("The review of commit \(subject.commit.prefix(12)) ended without a valid answer.", tone: .attention)
       case .answered(let subject, let answer):
-        if !isAbout(subject) {
+        if isAboutThis {
+          said(answer)
+        } else {
           Words(
-            "This review is about another commit, \(subject.commit.prefix(12)). It says nothing about the change below.",
+            "This review is not about the change of this request, or nobody can say so. The item's page shows it.",
             .bodyStrong, tone: .attention)
         }
-        said(answer)
         Words("About commit \(subject.commit.prefix(12)). A review decides nothing.", .detail)
       }
     }
@@ -122,20 +125,19 @@ struct ReviewCard: View {
   }
   private var tone: FactoryTone? {
     switch review {
-    case .answered(let subject, let answer):
-      answer.verdict == .known(.approve) && isAbout(subject) ? nil : .attention
+    case .answered(_, let answer):
+      answer.verdict == .known(.approve) && isAboutThis ? nil : .attention
     case .unanswered, nil: .attention
     case .some(.none), .underWay: nil
     }
   }
-  private func isAbout(_ subject: Review.Subject) -> Bool {
-    decides.map { isSameCommit($0, subject.commit) } ?? true
+  private var isAboutThis: Bool {
+    switch decides {
+    case nil: true
+    case .shown(let change): review?.isAbout(change) ?? false
+    case .some: false
+    }
   }
-}
-
-/// One of the two can be shortened.
-func isSameCommit(_ a: String, _ b: String) -> Bool {
-  min(a.count, b.count) >= 7 && (a.hasPrefix(b) || b.hasPrefix(a))
 }
 
 private struct UsageCard: View {

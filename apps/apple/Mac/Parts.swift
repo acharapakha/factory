@@ -23,8 +23,8 @@ struct Answered<Value: Sendable, Content: View>: View {
   var body: some View {
     if let value = controller.state.value {
       VStack(alignment: .leading, spacing: FactorySpacing.lg) {
-        if case .stale(_, let readAt, let problem) = controller.state {
-          StaleNotice(readAt: readAt, problem: problem) { Task { await controller.refresh() } }
+        if case .stale(_, let readAt, _) = controller.state {
+          StaleNotice(readAt: readAt, note: controller.state.staleNote) { Task { await controller.refresh() } }
         }
         content(value)
       }
@@ -43,14 +43,14 @@ struct Answered<Value: Sendable, Content: View>: View {
 /// Says how old the shown answer is, and keeps counting.
 struct StaleNotice: View {
   let readAt: Date
-  let problem: SourceProblem?
+  let note: String?
   let ask: () -> Void
 
   var body: some View {
     TimelineView(.periodic(from: .now, by: 20)) { time in
       FactoryBanner(
         tone: .attention, title: "This is from \(Clock.age(of: readAt, at: time.date))",
-        message: problem?.text ?? "It may have changed since."
+        message: note
       ) {
         Button("Ask again", action: ask).buttonStyle(DeskButton())
       }

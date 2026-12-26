@@ -10,7 +10,10 @@
 
   /// The made-up factory, a hundred times faster.
   private func desk(_ scenario: Scenario, pace: Double = 0.01) async -> Desk {
-    let desk = Desk(StandInSource(scenario, pace: pace))
+    await desk(StandInSource(scenario, pace: pace))
+  }
+  private func desk(_ source: any FactorySource) async -> Desk {
+    let desk = Desk(source)
     await desk.board.refresh()
     return desk
   }
@@ -23,21 +26,53 @@
     return decision
   }
 
-  @Test func aLostAnswerIsNoSuccessAndCanOnlyBeSentAgain() async throws {
+  /// A request that changes while a command about it is lost for good.
+  private struct DeafSource: FactorySource {
+    let inner = StandInSource(.changedWhileOpen, pace: 0.01)
+    let takesCommands = true
+    func board() async throws(SourceProblem) -> Board { try await inner.board() }
+    func approval(_ id: ApprovalID) async throws(SourceProblem) -> ApprovalCard { try await inner.approval(id) }
+    func detail(of item: ItemID) async throws(SourceProblem) -> ItemDetail { try await inner.detail(of: item) }
+    func queue(_ refresh: QueueRefresh) async throws(SourceProblem) -> TicketQueue { try await inner.queue(refresh) }
+    func changes() -> AsyncStream<Void> { inner.changes() }
+    func question(for approval: ApprovalID, digest: Digest) async throws(SourceProblem) -> ApprovalQuestion { .yes }
+    func send(_ command: FactoryCommand) async throws(AnswerLost) -> CommandAnswer { throw AnswerLost() }
+    func outcome(of command: FactoryCommand) async throws(SourceProblem) -> CommandAnswer? { nil }
+  }
+
+  @Test func aLostAnswerIsNoSuccessAndBringsNoSecondOne() async throws {
     let desk = await desk(.answerLost)
     let decision = try await opened(desk)
     await decision.controller.prepare()
     await decision.controller.approve()
     let answer = Answer(decision.controller)
     #expect(answer.tone == .attention)
-    #expect(answer.offers == [.sendAgain])
+    #expect(answer.offers == [.ask, .giveUp])
 
-    // Whoever leaves and comes back finds the same answer, not a way to give a second one.
+    // Whoever leaves and comes back finds the same answer, though the request is gone from the list.
     desk.leave()
     await desk.board.refresh()
     #expect(desk.unsettled.map(\.summary.id) == [decision.summary.id])
     desk.open(.approval(decision.summary.id))
     #expect(desk.decision(decision.summary.id) === decision)
+  }
+
+  @Test func anUnsettledAnswerSurvivesAChangedRequest() async throws {
+    let desk = await desk(DeafSource())
+    let decision = try await opened(desk)
+    let id = decision.summary.id
+    await decision.controller.prepare()
+    await decision.controller.approve()
+    try await Task.sleep(for: .milliseconds(300))
+    await desk.board.refresh()
+    #expect(desk.board.state.value?.approvals.first { $0.id == id }?.digest != decision.summary.digest)
+    desk.open(.approval(id))
+    #expect(desk.decision(id) === decision)
+    #expect(Answer(decision.controller).offers == [.ask, .giveUp])
+
+    // Only the owner ends the waiting, and then has to read what is asked now.
+    await decision.controller.command.giveUp()
+    #expect(Answer(decision.controller).offers == [.openAnew])
   }
 
   @Test func anOldRequestOffersNoAnswer() async throws {

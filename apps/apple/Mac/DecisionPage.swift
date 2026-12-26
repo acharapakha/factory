@@ -14,8 +14,10 @@ struct DecisionPage: View {
         Document {
           heading
           if let card = decision.controller.card.state.value {
-            if case .stale(_, let readAt, let problem) = decision.controller.card.state {
-              StaleNotice(readAt: readAt, problem: problem) { Task { await decision.controller.card.refresh() } }
+            if case .stale(_, let readAt, _) = decision.controller.card.state {
+              StaleNotice(readAt: readAt, note: decision.controller.card.state.staleNote) {
+                Task { await decision.controller.card.refresh() }
+              }
             }
             // What was opened stays on the page only as long as it is what the request asks for.
             if card.digest == decision.summary.digest { parts(card) }
@@ -71,7 +73,7 @@ struct DecisionPage: View {
     }
     ChecksCard(card: card)
     if let detail = decision.detail {
-      Answered(controller: detail) { ReviewCard(review: $0.review, decides: card.commit) }
+      Answered(controller: detail) { ReviewCard(review: $0.review, decides: card.change) }
     }
     ChangeCard(change: card.change)
   }

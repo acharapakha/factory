@@ -4,7 +4,7 @@ import SwiftUI
 
 /// What the bar says about a request and what it lets the owner do.
 struct Answer: Equatable {
-  enum Offer: Hashable { case approve, reject, sendAgain, openAnew, goOn }
+  enum Offer: Hashable { case approve, reject, ask, giveUp, openAnew, goOn }
   let tone: FactoryTone
   let title: String
   let text: String
@@ -18,12 +18,13 @@ struct Answer: Equatable {
     case .accepted:
       self.init(
         tone: .info, title: "The factory has your answer",
-        text: "It has not carried it out yet. This page says so when it has.")
+        text: "It has not carried it out yet. This page says so when it has.", offers: [.ask, .giveUp])
     case .answerUnknown:
       self.init(
-        tone: .attention, title: "Unknown whether your answer arrived",
-        text: "The factory is asked again by itself. You can also send the same answer again. It counts only once.",
-        offers: [.sendAgain])
+        tone: .attention, title: "Unknown whether your answer arrived", text: "The factory is being asked about it.")
+    case .unresolved(_, let why):
+      self.init(
+        tone: .attention, title: "Unknown whether your answer arrived", text: why.text, offers: [.ask, .giveUp])
     case .done(let command):
       if case .approve = command.action {
         self.init(
@@ -57,6 +58,9 @@ struct Answer: Equatable {
       self.init(
         tone: .attention, title: "No answer is possible now",
         text: "The factory takes no decision on this at the moment.")
+    case .notNow(.notFromHere):
+      self.init(
+        tone: .attention, title: "Decide this in the terminal", text: "This app can't send a decision yet.")
     case .changed:
       self.init(
         tone: .attention, title: "The request has changed",
@@ -64,9 +68,9 @@ struct Answer: Equatable {
     case .closedElsewhere:
       self.init(
         tone: .info, title: "This request is closed",
-        text: "It was closed at another place. It needs no answer from you.")
-    // Only a command that is done decides, and that is said above.
-    case .decided: self.init(tone: .success, title: "Decided", text: "")
+        text: "It needs no answer from you now. The item shows how it went on.")
+    // The command says these two, and that is shown above.
+    case .unsettled, .decided: self.init(tone: .success, title: "Decided", text: "")
     }
   }
   private init(tone: FactoryTone, title: String, text: String, offers: Set<Offer> = []) {
@@ -170,8 +174,11 @@ struct AnswerBar: View {
       if answer.offers.contains(.reject) {
         Button("Reject…") { step = .rejecting }.buttonStyle(DeskButton(tone: .danger))
       }
-      if answer.offers.contains(.sendAgain) {
-        Button("Send the same answer again") { Task { await controller.command.sendAgain() } }.buttonStyle(DeskButton())
+      if answer.offers.contains(.ask) {
+        Button("Ask again") { Task { await controller.command.ask() } }.buttonStyle(DeskButton())
+      }
+      if answer.offers.contains(.giveUp) {
+        Button("Stop asking") { Task { await controller.command.giveUp() } }.buttonStyle(DeskButton())
       }
       if answer.offers.contains(.openAnew) {
         Button("Open what it asks now") { Task { await desk.openAnew(decision.summary.id) } }

@@ -1,5 +1,7 @@
 // Writes the Swift types of the answers that the apps for Mac and iPhone read, from the published HTTP contract.
 // It knows only the forms that this contract uses and stops at any other, so no part of an answer is lost unseen.
+// Swift OpenAPI Generator (1.14.4) refuses this document, because a property schema that is just `false` is no mapping to
+// it. It would also bring packages into the apps that they don't need for a few reads.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 

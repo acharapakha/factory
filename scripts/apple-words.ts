@@ -4,7 +4,7 @@ import { changeText } from "../apps/cli/src/change-text.ts";
 import { FAMILIES, REASONS, reasonText } from "../apps/cli/src/reason-text.ts";
 import { workText } from "../apps/cli/src/status-text.ts";
 import { span } from "../apps/cli/src/usage-text.ts";
-import { CRITICAL, HARMLESS, warningsIn } from "../apps/web/src/page/card-lines.ts";
+import { CRITICAL, FILES, fileCountPoint, HARMLESS, warningsIn } from "../apps/web/src/page/card-lines.ts";
 import { looks } from "../apps/web/src/page/view.ts";
 
 type Facts = Parameters<typeof workText>[0];
@@ -74,7 +74,11 @@ function facts(known: Case): Facts {
     approvals:
       known.openApprovals === null
         ? null
-        : Array.from({ length: known.openApprovals }, () => ({ approvalId: "approval", createdAt: at(-10) })),
+        : Array.from({ length: known.openApprovals }, () => ({
+            approvalId: "approval",
+            createdAt: at(-10),
+            commit: undefined,
+          })),
     usage: null,
     readable: false,
     project: undefined,
@@ -245,6 +249,9 @@ export function wordCases(): string {
       text: reasonText(code),
     })),
     changes: bytes.map((change) => ({ bytes: Buffer.from(change).toString("base64"), ...changeText(change) })),
+    fileCounts: CARDS.flatMap((lines) =>
+      [1, 2].map((files) => ({ lines, files, point: fileCountPoint(lines, files) })),
+    ),
     cards: CARDS.flatMap((lines) =>
       [true, false].map((critical) => ({ lines, critical, warns: warningsIn(lines, critical) })),
     ),
@@ -307,6 +314,7 @@ ${attention.join("\n")}
 ${harmless.join("\n")}
   ]
   static let criticalLine = ${pattern(CRITICAL)}
+  static let filesLine = ${pattern(FILES)}
 }
 `;
 }

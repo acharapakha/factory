@@ -10,9 +10,12 @@ public actor StandInSource: FactorySource {
   private let pace: Double
   private let fixtures: Fixtures
 
-  private var records: [ItemRecord]
-  private var cards: [ApprovalID: ApprovalCard]
-  private var tickets: TicketQueue
+  private var records: [ItemRecord] = []
+  private var cards: [ApprovalID: ApprovalCard] = [:]
+  private var tickets = TicketQueue(answer: nil, failure: nil, isAsking: false, canRefreshFrom: nil)
+  private var isFilled = false
+  /// Requests with a decision that is accepted and not done yet. Another one comes too late.
+  private var taken: Set<ApprovalID> = []
   private var receipts: [UUID: CommandAnswer] = [:]
   /// Commands whose answer was lost and that nobody can be told about yet.
   private var hidden: Set<UUID> = []
@@ -28,10 +31,15 @@ public actor StandInSource: FactorySource {
     let fixtures = Fixtures(start: now())
     self.fixtures = fixtures
     isReachable = scenario != .offline
+  }
+
+  /// Makes the world at the first question, off the main actor. A long change takes a while.
+  private func fill() {
+    isFilled = true
     records = fixtures.open + fixtures.ended
     tickets = fixtures.queue
-    var critical = fixtures.card(Fixtures.critical)
-    var harmless = fixtures.card(Fixtures.harmless)
+    var critical: ChangeAnswer?
+    var harmless: ChangeAnswer?
     switch scenario {
     case .empty:
       records = []
@@ -41,17 +49,13 @@ public actor StandInSource: FactorySource {
     case .many:
       records = fixtures.open.prefix(2) + fixtures.many
       tickets = fixtures.manyTickets
-    case .hugeChange:
-      critical = fixtures.card(
-        Fixtures.critical, change: .shown(Diffs.change(Diffs.huge, commit: "7be24a5a3f60c8d2e1b7a4968035fce8129d1f0c")))
-    case .changeUnreadable:
-      critical = fixtures.card(Fixtures.critical, change: .unreadable)
-      harmless = fixtures.card(Fixtures.harmless, change: .differs)
+    case .hugeChange: critical = .shown(Diffs.change(Diffs.huge, commit: Fixtures.criticalCommit))
+    case .changeUnreadable: (critical, harmless) = (.unreadable, .differs)
     default: break
     }
     let ids = Set(records.map(\.id))
-    cards = [critical, harmless].filter { ids.contains(fixtures.summary($0).item ?? "") }
-      .reduce(into: [:]) { $0[$1.id] = $1 }
+    cards = [fixtures.card(Fixtures.critical, change: critical), fixtures.card(Fixtures.harmless, change: harmless)]
+      .filter { ids.contains(fixtures.summary($0).item ?? "") }.reduce(into: [:]) { $0[$1.id] = $1 }
   }
 
   // MARK: Reads
@@ -106,6 +110,8 @@ public actor StandInSource: FactorySource {
 
   // MARK: Commands
 
+  public nonisolated var takesCommands: Bool { true }
+
   public func question(for approval: ApprovalID, digest: Digest) async throws(SourceProblem) -> ApprovalQuestion {
     try await answer()
     guard cards[approval]?.digest == digest else { throw .gone }
@@ -136,6 +142,7 @@ public actor StandInSource: FactorySource {
 
   /// The time a real answer takes, and the ways in which there is none.
   private func answer() async throws(SourceProblem) {
+    if !isFilled { fill() }
     try? await Task.sleep(for: .seconds((scenario == .slow ? 4 : 0.15) * pace))
     if !isReachable { throw .offline }
     if scenario == .signedOut { throw .signedOut }
@@ -159,7 +166,16 @@ public actor StandInSource: FactorySource {
   private func take(_ command: FactoryCommand) -> CommandAnswer {
     if scenario == .refused { return .refused(.notAllowed) }
     if let refusal = refusal(command.action) { return .refused(refusal) }
+    if scenario == .otherDeviceWins, let id = Self.decided(command.action) {
+      taken.insert(id)
+      later(5) {
+        $0.close(id, approved: true)
+        $0.receipts[command.id] = .refused(.decidedElsewhere)
+      }
+      return .accepted
+    }
     if scenario == .accepted {
+      if let id = Self.decided(command.action) { taken.insert(id) }
       later(5) {
         $0.apply(command.action)
         $0.receipts[command.id] = .done
@@ -182,8 +198,14 @@ public actor StandInSource: FactorySource {
       return item == nil || item?.facts.endReason != nil ? .other(code: "no_change") : nil
     }
   }
+  private static func decided(_ action: FactoryCommand.Action) -> ApprovalID? {
+    switch action {
+    case .approve(let id, _, _), .reject(let id, _, _): id
+    case .resume, .cancel: nil
+    }
+  }
   private func refusal(_ id: ApprovalID, _ digest: Digest) -> Refusal? {
-    guard let card = cards[id], card.isPending else { return .decidedElsewhere }
+    guard let card = cards[id], card.isPending, !taken.contains(id) else { return .decidedElsewhere }
     return card.digest == digest ? nil : .changed
   }
 

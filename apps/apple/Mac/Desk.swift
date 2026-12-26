@@ -15,18 +15,13 @@ final class Desk {
     let controller: ApprovalController
     /// The review stands with the item, not with the request.
     let detail: ScreenController<ItemDetail>?
-    init(_ summary: ApprovalSummary, _ source: any FactorySource) {
+    init(_ summary: ApprovalSummary, board: ScreenController<Board>, _ source: any FactorySource) {
       self.summary = summary
-      controller = ApprovalController(summary, source)
+      controller = ApprovalController(summary, board: board, source)
       detail = summary.item.map { .detail(of: $0, source) }
     }
     /// An answer has left, and how it ended is not known yet.
-    var isUnsettled: Bool {
-      switch controller.command.state {
-      case .sending, .accepted, .answerUnknown: true
-      case .ready, .done, .refused: false
-      }
-    }
+    var isUnsettled: Bool { controller.command.state.isUnsettled }
   }
 
   let source: any FactorySource
@@ -57,7 +52,7 @@ final class Desk {
       if let summary = board.state.value?.approvals.first(where: { $0.id == id }), known?.isUnsettled != true,
         known?.summary.digest != summary.digest
       {
-        decisions[id] = Decision(summary, source)
+        decisions[id] = Decision(summary, board: board, source)
       }
       if decisions[id] == nil { return }
     }

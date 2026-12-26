@@ -1,10 +1,11 @@
 import SwiftUI
 
-/// Geometric shape mark for a semantic tone. Uses native vector shapes instead of images,
+/// Geometric shape mark for a semantic tone. Uses six distinct native vector shapes instead of images,
 /// so status is never conveyed by color alone and scales cleanly with Dynamic Type.
 public struct FactoryToneMark: View {
     @Environment(\.factoryTheme) private var theme
     public let tone: FactoryTone
+    public let accessibilityLabel: String?
     private let baseSize: CGFloat
 
     #if os(iOS)
@@ -13,8 +14,13 @@ public struct FactoryToneMark: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     #endif
 
-    public init(tone: FactoryTone, size: CGFloat = 10) {
+    public init(
+        tone: FactoryTone,
+        size: CGFloat = 10,
+        accessibilityLabel: String? = nil
+    ) {
         self.tone = tone
+        self.accessibilityLabel = accessibilityLabel
         self.baseSize = size
         #if os(iOS)
         self._scaledSize = ScaledMetric(wrappedValue: size, relativeTo: .footnote)
@@ -49,15 +55,30 @@ public struct FactoryToneMark: View {
                 CheckmarkShape()
                     .stroke(color, style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round, lineJoin: .round))
             case .info:
-                Circle()
-                    .strokeBorder(color, lineWidth: strokeWidth)
+                InfoMarkShape()
+                    .fill(color)
             case .neutral:
                 Circle()
                     .strokeBorder(color, lineWidth: strokeWidth)
             }
         }
         .frame(width: size, height: size)
-        .accessibilityHidden(true)
+        .modifier(ToneMarkAccessibility(label: accessibilityLabel))
+    }
+}
+
+private struct ToneMarkAccessibility: ViewModifier {
+    let label: String?
+
+    func body(content: Content) -> some View {
+        if let label {
+            content
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(label)
+                .accessibilityAddTraits(.isStaticText)
+        } else {
+            content.accessibilityHidden(true)
+        }
     }
 }
 
@@ -97,6 +118,32 @@ private struct CheckmarkShape: Shape {
         path.move(to: CGPoint(x: rect.minX + rect.width * 0.14, y: rect.minY + rect.height * 0.54))
         path.addLine(to: CGPoint(x: rect.minX + rect.width * 0.42, y: rect.minY + rect.height * 0.82))
         path.addLine(to: CGPoint(x: rect.minX + rect.width * 0.88, y: rect.minY + rect.height * 0.22))
+        return path
+    }
+}
+
+/// Geometric "i" shape so `.info` is visually distinct from `.neutral`'s hollow ring.
+private struct InfoMarkShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let dotDiameter = rect.width * 0.28
+        let dotRect = CGRect(
+            x: rect.midX - dotDiameter / 2,
+            y: rect.minY + rect.height * 0.08,
+            width: dotDiameter,
+            height: dotDiameter
+        )
+        path.addEllipse(in: dotRect)
+
+        let stemWidth = rect.width * 0.24
+        let stemTop = dotRect.maxY + rect.height * 0.14
+        let stemRect = CGRect(
+            x: rect.midX - stemWidth / 2,
+            y: stemTop,
+            width: stemWidth,
+            height: max(1, rect.maxY - stemTop - rect.height * 0.08)
+        )
+        path.addRoundedRect(in: stemRect, cornerSize: CGSize(width: stemWidth / 2, height: stemWidth / 2))
         return path
     }
 }

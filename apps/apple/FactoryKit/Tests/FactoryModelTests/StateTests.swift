@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 
 @testable import FactoryModel
@@ -24,21 +25,39 @@ private let start = Date(timeIntervalSince1970: 1_900_000_000)
 }
 
 /// Why: two sends of one decision, or a new one while nobody knows about the first, could do something twice.
-@Test func aCommandIsNeverSentTwiceByMistake() {
+@Test func aCommandIsSentOnceAndSettledByItsOwnAnswer() {
   let (first, second) = (FactoryCommand(.resume("item-1")), FactoryCommand(.resume("item-1")))
   var state = CommandState.ready
   func took(_ event: CommandState.Event) -> Bool { state.apply(event) }
   #expect(took(.send(first)))
   #expect(!took(.send(second)))
-  #expect(took(.noAnswer))
+  #expect(took(.noAnswer(first.id)))
+  #expect(!took(.send(second)) && !took(.dismiss) && !took(.giveUp))
+  #expect(took(.unresolved(first.id, .notKnown)))
   #expect(!took(.send(second)))
-  #expect(!took(.dismiss))
-  #expect(took(.sendAgain))
-  #expect(state == .sending(first))
-  #expect(took(.answered(.accepted)))
-  #expect(!took(.sendAgain))
-  #expect(took(.answered(.done)))
-  #expect(state == .done(first))
+  #expect(took(.giveUp))
+  // What still comes for the first says nothing about the second.
+  #expect(took(.send(second)))
+  #expect(!took(.answered(first.id, .done)) && !took(.noAnswer(first.id)))
+  #expect(state == .sending(second))
+  #expect(took(.answered(second.id, .accepted)))
+  #expect(!took(.unresolved(second.id, .notKnown)))
+  #expect(took(.answered(second.id, .done)))
+  #expect(state == .done(second))
+}
+
+/// Why: an answer that took long to come, or a clock that ticks seldom, must not make an old answer decidable.
+@MainActor @Test func aLateAnswerIsOldWhenItComes() async {
+  let time = Mutex(start)
+  let screen = ScreenController(changes: { AsyncStream { $0.finish() } }, now: { time.withLock { $0 } }) {
+    () throws(SourceProblem) in
+    time.withLock { $0 += 70 }
+    return 1
+  }
+  await screen.refresh()
+  #expect(screen.state == .stale(1, readAt: start, problem: nil))
+  #expect(ScreenState.fresh(1, readAt: start).isFresh(at: start + 60))
+  #expect(!ScreenState.fresh(1, readAt: start).isFresh(at: start + 61))
 }
 
 @Test func aChangeIsReadIntoFiles() {

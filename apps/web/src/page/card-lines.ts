@@ -42,8 +42,19 @@ export function warningsIn(lines: readonly string[], saidCritical: boolean): rea
   });
 }
 
+/** The line in which the request says how many files it changes. */
+export const FILES = /^Files changed: (\d+)$/;
+
 /** How many files the request says that it changes. Undefined when it doesn't say. */
 export function filesNamed(lines: readonly string[]): number | undefined {
-  const count = lines.flatMap((line) => /^Files changed: (\d+)$/.exec(line)?.[1] ?? [])[0];
+  const count = lines.flatMap((line) => FILES.exec(line)?.[1] ?? [])[0];
   return count === undefined ? undefined : Number(count);
+}
+
+/** A warning when the request doesn't say how many files its change has, or says another number. */
+export function fileCountPoint(lines: readonly string[], fileCount: number): string | undefined {
+  const named = filesNamed(lines);
+  if (named === fileCount) return;
+  const says = named === undefined ? "doesn't say how many files it changes" : `speaks of ${named} changed files`;
+  return `The request ${says}, and the change has ${fileCount}. Don't approve it before you know why.`;
 }

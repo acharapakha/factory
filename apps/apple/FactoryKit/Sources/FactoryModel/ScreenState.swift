@@ -27,7 +27,7 @@ public enum ScreenState<Value: Sendable>: Sendable {
     case (.fresh(let value, let readAt), .problem(let problem)), (.stale(let value, let readAt, _), .problem(let problem)):
       self = .stale(value, readAt: readAt, problem: problem)
     case (.loading, .problem(let problem)), (.failed, .problem(let problem)): self = .failed(problem)
-    case (.fresh(let value, let readAt), .clock(let now)) where now.timeIntervalSince(readAt) > Self.freshFor:
+    case (.fresh(let value, let readAt), .clock(let now)) where !isFresh(at: now):
       self = .stale(value, readAt: readAt, problem: nil)
     case (.failed, .retry): self = .loading
     case (_, .clock), (_, .retry): break
@@ -41,5 +41,9 @@ public enum ScreenState<Value: Sendable>: Sendable {
     }
   }
   public var isFresh: Bool { if case .fresh = self { true } else { false } }
+  /// Whether the answer is still young enough at this moment. What is decided asks this, and not when a clock last ticked.
+  public func isFresh(at now: Date) -> Bool {
+    if case .fresh(_, let readAt) = self { now.timeIntervalSince(readAt) <= Self.freshFor } else { false }
+  }
 }
 extension ScreenState: Equatable where Value: Equatable {}
