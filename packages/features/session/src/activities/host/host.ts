@@ -45,6 +45,7 @@ export async function createSessionHost(options: SessionHostOptions) {
   const tools = [...host.factoryTools.map((name) => `mcp__factory__${name}`), ...WORKSPACE_TOOLS];
   const checkFolder = join(tmpdir(), `factory-check-${hash(root).slice(7)}`);
   try {
+    requireHost(/^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$/.test(host.hostId), "invalid_host_id");
     await privateParent(root);
     await rm(join(root, "turns"), { force: true, recursive: true });
     await recover(host);
@@ -54,7 +55,7 @@ export async function createSessionHost(options: SessionHostOptions) {
   } catch {
     throw failure("host_recovery_failed");
   }
-  await recoverUsage(host);
+  const retryUsage = await recoverUsage(host);
   function createRuntime() {
     try {
       return host.createRuntime({
@@ -251,6 +252,7 @@ export async function createSessionHost(options: SessionHostOptions) {
   ] as const;
   return {
     activities,
+    retryUsage,
     pins: async () => {
       try {
         return await runtime.pins();

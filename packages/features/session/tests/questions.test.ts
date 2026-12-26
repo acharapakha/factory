@@ -6,7 +6,7 @@ import { connect } from "node:net";
 import { type TestContext, test } from "node:test";
 import { StorageRefusal } from "@acharapakha/factory-platform-db";
 import { aFence } from "@acharapakha/factory-testkit";
-import { liveAnswers } from "../src/activities/host/index.ts";
+import { liveAnswers, Refusal } from "../src/activities/host/index.ts";
 import { type HostQuestions, serveHostQuestions } from "../src/api/index.ts";
 import { execution, hash, scope } from "./host-fixture.ts";
 
@@ -106,6 +106,25 @@ test("the host sends what a turn used as numbers alone", async (t) => {
   });
   assert.equal(await live.used(used), true);
   assert.deepEqual(got, [used]);
+});
+
+test("usage rejects counts past the storage limit and distinguishes permanent refusals from outages", async (t) => {
+  const { live, asked } = await open(t, {
+    used: async ({ turn }) => {
+      if (turn === 2) throw new StorageRefusal("attempt_superseded");
+      if (turn === 3) throw new StorageRefusal("invalid_request");
+      if (turn === 4) throw new Error("unavailable");
+      return true;
+    },
+  });
+  assert.equal(await live.used({ ...used, outputTokens: 1e10 }), true);
+  await assert.rejects(live.used({ ...used, outputTokens: 1e10 + 1 }), Refusal);
+  assert.deepEqual(asked, ["used"]);
+  for (const turn of [2, 3]) await assert.rejects(live.used({ ...used, turn }), Refusal);
+  await assert.rejects(
+    live.used({ ...used, turn: 4 }),
+    (error) => error instanceof Error && !(error instanceof Refusal) && error.message === "no_live_answer",
+  );
 });
 
 // Why: every program of this machine can reach the port, also one that an agent started.

@@ -2,6 +2,7 @@ import {
   type BindRunTokenRequest,
   type JournalRequest,
   type Labels,
+  MAX_TURN_USAGE_COUNT,
   type ProjectId,
   type RequestIdentity,
   type RunId,
@@ -110,7 +111,10 @@ export const isUsage = (value: unknown): value is TurnUsed => {
   return (
     validateRunId(runId) &&
     Object.keys(counts).length === COUNTS.length &&
-    COUNTS.every((name) => Number.isSafeInteger(counts[name]) && Number(counts[name]) >= 0)
+    COUNTS.every(
+      (name) =>
+        Number.isSafeInteger(counts[name]) && Number(counts[name]) >= 0 && Number(counts[name]) <= MAX_TURN_USAGE_COUNT,
+    )
   );
 };
 

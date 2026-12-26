@@ -63,8 +63,10 @@ export interface TurnFacts {
   waiting?: boolean;
 }
 export interface SessionHostOptions {
-  /** Dedicated to this worker slot. Never mounted in a sandbox. */
+  /** Private local storage. Never mounted in a sandbox. */
   root: string;
+  /** Stable runner ID, unique among hosts using this root. */
+  hostId: string;
   projectId: string;
   profileId: string;
   profile: SessionProfile;

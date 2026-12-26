@@ -109,6 +109,7 @@ export async function openSessionHost(
   const advice: string[] = [];
   const host = await createSessionHost({
     root,
+    hostId,
     projectId,
     profileId: settings.profileId,
     profile: { model: claude.model, effort: claude.effort },
@@ -229,6 +230,9 @@ export async function openSessionHost(
       () => report("The Git mirrors of ended items could not be removed. The runner tries again in an hour"),
     );
   await tidy();
-  setInterval(tidy, 3_600_000).unref();
+  setInterval(() => {
+    void tidy();
+    void host.retryUsage();
+  }, 3_600_000).unref();
   return host.activities;
 }
