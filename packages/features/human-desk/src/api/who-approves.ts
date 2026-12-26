@@ -19,9 +19,13 @@ export function roleOf(principal: ClientPrincipal, owner: ActorRef, passthrough:
 const programMayApprove = ({ kind }: Pick<ApprovalScope, "kind">, { state }: Mark): boolean =>
   kind === "gate" && state === "not_critical";
 
-/** The same for the approval as `read` finds it. The decision asks this again inside its own transaction. */
+/**
+ * The same for the approval as `read` finds it. The decision asks this again inside its own transaction. A change that
+ * was sent back can be newer than the mark, so it is looked up each time.
+ */
 export const programMay = async (read: Reads, stored: StoredApproval): Promise<boolean> =>
-  programMayApprove(stored.state.scope, await markOf(read, stored));
+  programMayApprove(stored.state.scope, await markOf(read, stored)) &&
+  (await read.sentBack(stored.waiter.itemId)).length === 0;
 
 /** A program takes back only what it approved itself. */
 export const programMayWithdraw = ({ actor }: ClientPrincipal, approver: ActorRef | null): boolean =>

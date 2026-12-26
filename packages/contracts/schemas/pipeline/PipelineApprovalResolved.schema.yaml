@@ -17,6 +17,9 @@ properties:
   approvalId: { $ref: "urn:factory:common:Id:1" }
   scopeDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }
   state: { type: string, enum: [approved, denied, expired, voided] }
+  sentBack:
+    description: The owner wants the work changed and tried again. Present only with state denied.
+    const: true
   voidCause:
     type: string
     enum: [digest_changed, policy_tightened, revoked, item_cancelled, target_changed]
