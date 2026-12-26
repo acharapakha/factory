@@ -18,6 +18,7 @@ import {
   startRun,
   untrusted,
 } from "@acharapakha/factory-platform-db/live-run";
+import { operatorClient } from "@acharapakha/factory-testkit/postgres";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { gatewayStore, serveGateway } from "../src/api/index.ts";
 
@@ -89,6 +90,32 @@ async function serve(t: TestContext, { db, actor }: Pick<LiveProject, "db" | "ac
     };
   };
   return { seen, refused, connect };
+}
+
+/** Holds a lock as the schema's owner while `during` runs. `waiter` waits until somebody waits for that one, or for `of`. */
+async function holding<T>(lock: string, during: (waiter: (of?: number) => Promise<number>) => Promise<T>) {
+  const owner = await operatorClient();
+  const waiter = async (of?: number) => {
+    const deadline = Date.now() + 3500;
+    while (Date.now() < deadline) {
+      const { rows } = await owner.query(
+        "select pid from pg_locks where not granted and coalesce($1::int,pg_backend_pid())=any(pg_blocking_pids(pid))",
+        [of ?? null],
+      );
+      const pid: unknown = rows[0]?.pid;
+      if (typeof pid === "number") return pid;
+    }
+    return assert.fail("Nobody waits for the lock");
+  };
+  try {
+    await owner.query("begin");
+    await owner.query(lock);
+    const result = await during(waiter);
+    await owner.query("commit");
+    return result;
+  } finally {
+    await owner.end();
+  }
 }
 
 const claim = (statement: string, more: Record<string, unknown> = {}) => ({
@@ -199,9 +226,16 @@ test("of two corrections of one entry at once, one is recorded and the other is 
   const run = await startRun(project, "corrections");
   const { record, call, read } = await (await serve(t, project)).connect(run.token);
   const { evidenceId } = await record(claim("Wrong"));
-  const replies = await Promise.all(
-    ["First", "Second"].map((statement) => call("record_evidence", replacing(evidenceId, statement))),
-  );
+  const correct = (statement: string) => call("record_evidence", replacing(evidenceId, statement));
+  // The first stops at its insert, and only then does the second start, so the two are sure to overlap.
+  const { pending } = await holding("lock table public.content_nodes in share mode", async (waiter) => {
+    const first = correct("First");
+    const pid = await waiter();
+    const second = correct("Second");
+    await waiter(pid);
+    return { pending: [first, second] };
+  });
+  const replies = await Promise.all(pending);
   const outcomes = replies.map(({ isError, structuredContent }) => {
     if (!isError) return validateEvidenceAcceptance(structuredContent) && structuredContent.variant;
     return structuredContent && typeof structuredContent === "object" && "code" in structuredContent
@@ -336,6 +370,20 @@ test("a token replaced while it is being admitted is answered like any replaced 
   };
   const { refused } = await serve(t, { db, actor: project.actor });
   assert.equal(await refused(run.token), "401 invalid_token");
+});
+
+// Why: what the project denies is read after the fence was last seen, and a run can be replaced in between.
+test("a token replaced while the project's policy is read is refused", async (t) => {
+  const project = await openProject(t);
+  const run = await startRun(project, "policy");
+  const { refused } = await serve(t, project);
+  const { pending } = await holding("lock table public.settings_layers in access exclusive mode", async (waiter) => {
+    const answer = refused(run.token);
+    await waiter();
+    await run.replace();
+    return { pending: answer };
+  });
+  assert.equal(await pending, "401 invalid_token");
 });
 
 // Why: the raised labels are what later stops a leak. Content that left first could never be called back.

@@ -56,13 +56,13 @@ export function gatewayStore({
         const { projectId, fence, assemblyDigest } = token;
         const scope = await db.resolveScope(principal, projectId);
         if (!scope.ok) return err("access_denied");
-        const bound = await checkRunTokenBinding(scope.value, { projectId, fence, assemblyDigest, tokenHash });
-        // A replaced token is an invalid one, also when the fence moved just after the lookup.
-        if (bound !== "bound") return err("invalid_token");
         const { assembly, receipt } = await readLaunchBinding(scope.value, fence);
         if (receipt.assemblyDigest !== assemblyDigest) return err("access_denied");
         // The assembly already left out what was denied when it was made. This adds what was denied since.
         const layer = await readSettingsLayer(scope.value, { layer: "project", subjectId: projectId });
+        // Last, so that nothing of a run that was replaced meanwhile is served. Its token is then an invalid one.
+        const bound = await checkRunTokenBinding(scope.value, { projectId, fence, assemblyDigest, tokenHash });
+        if (bound !== "bound") return err("invalid_token");
         return ok({ assembly, fence, hardDeny: layer?.values["policy.hard_deny"] ?? [] });
       } catch (error) {
         if (error instanceof StorageRefusal)
