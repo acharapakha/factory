@@ -1,6 +1,7 @@
 // Reads the program's output: one JSON object per line. A frame this file doesn't know stops the turn, because
-// it means the program changed.
+// it means the program changed. Quota is advisory, so an unsupported quota frame is ignored.
 
+import { formats } from "@acharapakha/factory-contracts";
 import type { RuntimeErrorClass } from "@acharapakha/factory-ports/worker-runtime";
 
 const FRAME_BYTES = 16 * 1024 * 1024;
@@ -23,6 +24,9 @@ export interface Usage {
   readonly outputTokens?: number;
   readonly cachedTokens?: number;
 }
+
+export type RateLimitStatus = "allowed" | "allowed_warning" | "rejected";
+export type FieldReading<T> = { readonly kind: "present"; readonly value: T } | { readonly kind: "absent" | "invalid" };
 
 export type Frame =
   | {
@@ -56,8 +60,18 @@ export type Frame =
       readonly terminalReason: string | undefined;
       /** The status of the provider's answer when that is what failed. */
       readonly status: number | undefined;
+      readonly rateLimited: boolean;
       readonly loggedOut: boolean;
       readonly usage: Usage;
+    }
+  | { readonly kind: "quota_ignored" }
+  | {
+      readonly kind: "rate_limit";
+      readonly status: RateLimitStatus;
+      readonly window: string | undefined;
+      readonly reset: FieldReading<string>;
+      readonly remaining: FieldReading<number>;
+      readonly creditsRequired: boolean;
     };
 
 type Fields = Readonly<Record<string, unknown>>;
@@ -191,6 +205,7 @@ function result(fields: Fields): Frame {
     stopReason: typeof fields.stop_reason === "string" ? fields.stop_reason : undefined,
     terminalReason: typeof fields.terminal_reason === "string" ? fields.terminal_reason : undefined,
     status: count(fields, "api_error_status"),
+    rateLimited: fields.api_error_type === "rate_limit_error",
     loggedOut: fields.api_error === "no_credential",
     usage: {
       // With a part missing the sum would look whole and be too small.
@@ -228,6 +243,89 @@ function reportsProgress(fields: Fields): boolean {
   }
 }
 
+const WINDOW_KINDS = ["five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet", "overage"] as const;
+const MAX_INSTANT_MS = 253_402_300_799_999;
+const RFC_3339 = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|([+-])(\d{2}):(\d{2}))$/;
+
+/** Converts Unix seconds, 13-digit Unix milliseconds or an RFC 3339 timestamp with an explicit offset to the canonical UTC wire instant. */
+function parseReset(value: unknown): string | undefined {
+  if (typeof value === "number") {
+    if (!Number.isFinite(value) || value <= 0) return undefined;
+    const ms = Math.round(value >= 1e12 ? value : value * 1_000);
+    if (ms <= 0 || ms > MAX_INSTANT_MS) return undefined;
+    const iso = new Date(ms).toISOString();
+    return formats["date-time"](iso) ? iso : undefined;
+  }
+  if (typeof value !== "string") return undefined;
+  const match = RFC_3339.exec(value);
+  if (match === null) return undefined;
+  const [, date = "", time = "", fraction = "", zone = "", sign = "", hours = "0", minutes = "0"] = match;
+  if (!formats["date-time"](`${date}T${time}.000Z`)) return undefined;
+  const offsetHours = Number(hours);
+  const offsetMinutes = Number(minutes);
+  if (zone !== "Z" && (offsetHours > 23 || offsetMinutes > 59)) return undefined;
+  const localMs = Date.parse(`${date}T${time}.000Z`) + Math.round(Number(`0.${fraction}`) * 1_000);
+  const offsetMs = zone === "Z" ? 0 : (sign === "+" ? 1 : -1) * (offsetHours * 3_600_000 + offsetMinutes * 60_000);
+  const utcMs = localMs - offsetMs;
+  if (utcMs < 0 || utcMs > MAX_INSTANT_MS) return undefined;
+  const iso = new Date(utcMs).toISOString();
+  return formats["date-time"](iso) ? iso : undefined;
+}
+
+function rateLimit(fields: Fields): Frame {
+  const ignored = { kind: "quota_ignored" } as const;
+  if (!isFields(fields.rate_limit_info)) return ignored;
+  const info = fields.rate_limit_info;
+  const { status } = info;
+  if (status !== "allowed" && status !== "allowed_warning" && status !== "rejected") return ignored;
+
+  const camelWindow = info.rateLimitType ?? undefined;
+  const snakeWindow = info.rate_limit_type ?? undefined;
+  const name = camelWindow ?? snakeWindow;
+  const window = WINDOW_KINDS.find((kind) => kind === name);
+  if ((name !== undefined && window === undefined) || (snakeWindow !== undefined && snakeWindow !== window))
+    return ignored;
+
+  const camelReset = info.resetsAt ?? undefined;
+  const snakeReset = info.resets_at ?? undefined;
+  const parsed = parseReset(camelReset ?? snakeReset);
+  const reset: FieldReading<string> =
+    camelReset === undefined && snakeReset === undefined
+      ? { kind: "absent" }
+      : parsed === undefined || (snakeReset !== undefined && parseReset(snakeReset) !== parsed)
+        ? { kind: "invalid" }
+        : { kind: "present", value: parsed };
+
+  const limitReached = status === "rejected";
+  const rawUtilization = info.utilization ?? undefined;
+  let remaining: FieldReading<number>;
+  if (rawUtilization === undefined) {
+    remaining = { kind: "absent" };
+  } else if (
+    typeof rawUtilization !== "number" ||
+    !Number.isFinite(rawUtilization) ||
+    rawUtilization < 0 ||
+    rawUtilization > 1
+  ) {
+    remaining = { kind: "invalid" };
+  } else {
+    const percent = Number(((1 - rawUtilization) * 100).toPrecision(12));
+    remaining =
+      (limitReached && percent > 0) || (!limitReached && percent === 0)
+        ? { kind: "invalid" }
+        : { kind: "present", value: percent };
+  }
+
+  const errorCode = info.errorCode ?? info.error_code;
+  return {
+    kind: "rate_limit",
+    status,
+    window,
+    reset,
+    remaining,
+    creditsRequired: errorCode === "credits_required",
+  };
+}
 /** Whether a line names its session. Another session's was refused before. */
 const ownLine = (fields: Fields): boolean => typeof fields.session_id === "string";
 
@@ -240,6 +338,8 @@ export function readFrames(line: string, sessionId: string): readonly Frame[] {
     throw unknown();
   }
   if (!isFields(fields)) throw unknown();
+  if (fields.type === "rate_limit_event")
+    return [fields.session_id === sessionId ? rateLimit(fields) : { kind: "quota_ignored" }];
   const own = fields.session_id ?? (fields.type === "assistant" || fields.type === "user" ? null : sessionId);
   if (own !== sessionId) throw new OutputProblem("fatal", "session_mismatch");
   try {
@@ -263,8 +363,6 @@ function known(fields: Fields): readonly Frame[] {
       return user(fields);
     case "result":
       return [result(fields)];
-    case "rate_limit_event":
-      return [];
     // Every 30 seconds while one tool call runs. Its parent is that call, not a subagent.
     case "tool_progress":
       if (!ownLine(fields)) throw unknown();
