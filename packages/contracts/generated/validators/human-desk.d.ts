@@ -1,9 +1,12 @@
 import type { ErrorObject } from "ajv";
 import type { AnswerAsk } from "../types/human-desk/AnswerAsk.ts";
+import type { ApprovalAnswer } from "../types/human-desk/ApprovalAnswer.ts";
+import type { ApprovalAnswerRequest } from "../types/human-desk/ApprovalAnswerRequest.ts";
 import type { ApprovalChallenge } from "../types/human-desk/ApprovalChallenge.ts";
 import type { ApprovalMark } from "../types/human-desk/ApprovalMark.ts";
 import type { ApprovalQuestion } from "../types/human-desk/ApprovalQuestion.ts";
 import type { ApprovalRef } from "../types/human-desk/ApprovalRef.ts";
+import type { ApprovalReturns } from "../types/human-desk/ApprovalReturns.ts";
 import type { ApprovalView } from "../types/human-desk/ApprovalView.ts";
 import type { AskDesk } from "../types/human-desk/AskDesk.ts";
 import type { BindingFacts } from "../types/human-desk/BindingFacts.ts";
@@ -55,6 +58,7 @@ import type { RecordReportRequest } from "../types/human-desk/RecordReportReques
 import type { RecordStepReceipt } from "../types/human-desk/RecordStepReceipt.ts";
 import type { RecordStepRequest } from "../types/human-desk/RecordStepRequest.ts";
 import type { RemindSchedule } from "../types/human-desk/RemindSchedule.ts";
+import type { SendBackApproval } from "../types/human-desk/SendBackApproval.ts";
 import type { StepNotificationReceipt } from "../types/human-desk/StepNotificationReceipt.ts";
 import type { StepNotificationRequest } from "../types/human-desk/StepNotificationRequest.ts";
 import type { StepObservation } from "../types/human-desk/StepObservation.ts";
@@ -71,10 +75,13 @@ interface Validator<T> {
 }
 
 export declare const validateAnswerAsk: Validator<AnswerAsk>;
+export declare const validateApprovalAnswer: Validator<ApprovalAnswer>;
+export declare const validateApprovalAnswerRequest: Validator<ApprovalAnswerRequest>;
 export declare const validateApprovalChallenge: Validator<ApprovalChallenge>;
 export declare const validateApprovalMark: Validator<ApprovalMark>;
 export declare const validateApprovalQuestion: Validator<ApprovalQuestion>;
 export declare const validateApprovalRef: Validator<ApprovalRef>;
+export declare const validateApprovalReturns: Validator<ApprovalReturns>;
 export declare const validateApprovalView: Validator<ApprovalView>;
 export declare const validateAskDesk: Validator<AskDesk>;
 export declare const validateBindingFacts: Validator<BindingFacts>;
@@ -126,6 +133,7 @@ export declare const validateRecordReportRequest: Validator<RecordReportRequest>
 export declare const validateRecordStepReceipt: Validator<RecordStepReceipt>;
 export declare const validateRecordStepRequest: Validator<RecordStepRequest>;
 export declare const validateRemindSchedule: Validator<RemindSchedule>;
+export declare const validateSendBackApproval: Validator<SendBackApproval>;
 export declare const validateStepNotificationReceipt: Validator<StepNotificationReceipt>;
 export declare const validateStepNotificationRequest: Validator<StepNotificationRequest>;
 export declare const validateStepObservation: Validator<StepObservation>;

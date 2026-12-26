@@ -155,7 +155,14 @@ async function collect(input: PushInput, add: (bytes: Buffer) => void) {
 
 type Collected = Awaited<ReturnType<typeof collect>>;
 
-async function scanPush(host: PushHost, parts: Buffer[], bytes: Buffer): Promise<PushReason | undefined> {
+/** What a check does with the content, whoever made it. */
+interface Inspector extends Pick<PushHost, "scanner" | "stage"> {
+  /** Compares the content with the values in use, such as the agent's login. */
+  exact(bytes: Buffer): Promise<PushReason | undefined>;
+  refuse(bytes: Buffer, reason: PushReason): Promise<Result<never, PushError>>;
+}
+
+async function scanPush(host: Inspector, parts: Buffer[], bytes: Buffer): Promise<PushReason | undefined> {
   try {
     for (const part of parts) {
       const result = await host.scanner.scan(part);
@@ -165,7 +172,7 @@ async function scanPush(host: PushHost, parts: Buffer[], bytes: Buffer): Promise
   } catch {
     return "scan_failed";
   }
-  return scan(host, bytes);
+  return host.exact(bytes);
 }
 
 function checkPaths(
@@ -231,7 +238,7 @@ async function checkPoc(
   return ok(record);
 }
 
-async function inspect(host: PushHost, input: PushInput): Promise<Result<CheckedPush, PushError>> {
+async function inspect(host: Inspector, input: PushInput): Promise<Result<CheckedPush, PushError>> {
   const { baseRevision, headRevision, repository, branch, sourceBranch, labels, diffRef } = input;
   const parts: Buffer[] = [];
   let size = 0;
@@ -253,7 +260,7 @@ async function inspect(host: PushHost, input: PushInput): Promise<Result<Checked
     parts.flatMap((part) => [part, newline]),
     size,
   );
-  if (!collected) return withhold(host, bytes, "scan_failed");
+  if (!collected) return host.refuse(bytes, "scan_failed");
   const { combined, commits } = collected;
   const diffDigest = digestBytes(combined.patch);
   const summary: ChangeSummary = {
@@ -270,7 +277,7 @@ async function inspect(host: PushHost, input: PushInput): Promise<Result<Checked
   if (!validateContract("urn:factory:ship:ChangeSummary:1", summary).ok) return err({ kind: "untrusted_fetch" });
 
   const failure = await scanPush(host, parts, bytes);
-  if (failure) return withhold(host, bytes, failure);
+  if (failure) return host.refuse(bytes, failure);
   const paths = checkPaths(input, collected);
   if (!paths.ok) return paths;
   const poc = await checkPoc(input, collected);
@@ -295,8 +302,7 @@ async function inspect(host: PushHost, input: PushInput): Promise<Result<Checked
   return ok({ diffDigest, verdicts, ...(POC_BRANCH_NAME.test(branch) && { poc: record }) });
 }
 
-/** Check a frozen assignment clone. Only a successful check hands the private mirror to its caller. */
-export async function checkPush(host: PushHost, request: PushInput): Promise<Result<CheckedPush, PushError>> {
+async function check(host: Inspector, request: PushInput): Promise<Result<CheckedPush, PushError>> {
   let cleanup: string | undefined;
   try {
     const input = structuredClone(request);
@@ -312,3 +318,32 @@ export async function checkPush(host: PushHost, request: PushInput): Promise<Res
     if (cleanup) await rm(cleanup, { recursive: true, force: true }).catch(() => {});
   }
 }
+
+/** Check a frozen assignment clone. Only a successful check hands the private mirror to its caller. */
+export const checkPush = (host: PushHost, request: PushInput) =>
+  check(
+    {
+      scanner: host.scanner,
+      stage: (summary, bytes) => host.stage(summary, bytes),
+      exact: (bytes) => scan(host, bytes),
+      refuse: (bytes, reason) => withhold(host, bytes, reason),
+    },
+    request,
+  );
+
+/**
+ * The same check for a change that was joined with its target branch. Its commits passed `checkPush` when their turn
+ * ended, and there all they hold was compared with the login. Here no login is known, so only the patterns of secrets
+ * are looked for again. A join takes whole lines and whole files from either side, and a login is one line, so it can't
+ * put one together. Nothing is kept of a refused join.
+ */
+export const checkJoin = (host: Pick<PushHost, "scanner" | "stage">, request: PushInput) =>
+  check(
+    {
+      scanner: host.scanner,
+      stage: (summary, bytes) => host.stage(summary, bytes),
+      exact: async () => undefined,
+      refuse: async (_, kind) => err({ kind }),
+    },
+    request,
+  );

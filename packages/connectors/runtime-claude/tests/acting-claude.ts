@@ -1,7 +1,7 @@
 // A stand-in for the Claude program that does a small piece of work through the run's two tool servers, as a model
 // would: `node acting-claude.ts <control file> <the program's own arguments>`. The version and the check are played
 // by the other stand-in, so a session starts only after the same check as with the real program. What to change is in
-// the control file's `work`. It repeats safely: what an earlier turn already did is not done again.
+// the control file's `work`, and in its `corrected` once the prompt holds what the owner wrote. It repeats safely: what an earlier turn already did is not done again.
 
 import { readFileSync } from "node:fs";
 import { text } from "node:stream/consumers";
@@ -28,9 +28,12 @@ if (args[0] === "--version" || args.includes("--no-session-persistence") || proc
 else await act();
 
 async function act(): Promise<void> {
-  const control: Control & { readonly work: Work } = JSON.parse(readFileSync(controlFile, "utf8"));
-  const { path, old_text, new_text, message } = control.work;
+  const control: Control & { readonly work: Work; readonly corrected?: Work & { readonly when: string } } = JSON.parse(
+    readFileSync(controlFile, "utf8"),
+  );
   const prompt = `${readFileSync(option("--append-system-prompt-file"), "utf8")}\n${await text(process.stdin)}`;
+  const { corrected } = control;
+  const { path, old_text, new_text, message } = corrected && prompt.includes(corrected.when) ? corrected : control.work;
   const session_id = option("--session-id") || option("--resume");
   const say = (frame: Json) => process.stdout.write(`${JSON.stringify({ ...frame, session_id })}\n`);
 
