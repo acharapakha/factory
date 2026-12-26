@@ -9,7 +9,7 @@ import {
   validateTransitionRecordReceipt,
   validateTransitionRecordRequest,
 } from "@acharapakha/factory-contracts";
-import { canonicalJson, type JsonValue } from "@acharapakha/factory-contracts/digest";
+import { canonicalJson, digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
 import type { Result } from "@acharapakha/factory-contracts/kernel";
 import type { ProjectContext } from "../bindings.ts";
 import * as sql from "../statements/items.ts";
@@ -176,6 +176,7 @@ export const itemArea = (tx: Tx, project: string) => ({
       (manifest !== null && !validateId(manifest))
     )
       throw new Error("Invalid item selection");
+    const endReason = request.reasonRef ?? prior?.endReason ?? null;
     await tx.query(
       sql.saveItem,
       project,
@@ -188,7 +189,7 @@ export const itemArea = (tx: Tx, project: string) => ({
       JSON.stringify(route),
       revision,
       eventId,
-      request.reasonRef ?? prior?.endReason ?? null,
+      endReason,
       request.ciWaitUntil ?? null,
     );
     for (const link of change.links ?? [])
@@ -201,28 +202,50 @@ export const itemArea = (tx: Tx, project: string) => ({
       const [count] = await tx.query(sql.takeEdge, project, itemId, edge.edgeId, edge.cap ?? null, revision);
       if (!count || (edge.cap !== undefined && count > edge.cap)) throw new Error("EDGE_CAP_EXCEEDED");
     }
-    return revision;
+    return { revision, stageId: route.at(-1)?.stageId, endReason };
   },
 });
 const activity = recordActivityWith(itemArea);
 
-/** The fact that goes with the change. `statement` says what the request doesn't. */
-export function transitionEntry(
+const OUTCOMES = {
+  delivered: "Delivered",
+  failed: "Failed",
+  cancelled: "Cancelled",
+} as const;
+type OutcomeState = keyof typeof OUTCOMES;
+
+const isOutcome = (state: TransitionRecordRequest["toState"]): state is OutcomeState =>
+  state === "delivered" || state === "failed" || state === "cancelled";
+
+function outlineStatement(toState: OutcomeState, stageId: string | undefined, endReason: string | null): string {
+  const parts = [`${OUTCOMES[toState]}.`];
+  if (stageId !== undefined) parts.push(`Stage: ${stageId}.`);
+  if (endReason !== null) parts.push(`Reason: ${endReason}.`);
+  const statement = parts.join(" ");
+  if (statement.length >= 512) throw new Error("Item outline exceeds statement limit");
+  return statement;
+}
+
+/** The fact that goes with the change, followed by the item's outline when the item enters its end. */
+export function transitionEntries(
   request: TransitionRecordRequest,
   fact: Fact,
   statement: string,
   labelCursor: number,
-): LedgerEntry {
-  const { itemId, stageEvidence } = request;
+  projected: { stageId: string | undefined; endReason: string | null },
+): LedgerEntry[] {
+  const { projectId, itemId, stageEvidence, fromState, toState } = request;
+  const causation = request.causation ?? fact.causation;
+  const aggregate = { kind: "item", id: itemId };
   const inputs = [...new Set(stageEvidence?.outputs.map((o) => o.outputRef))].map((id) => ({ kind: "artifact", id }));
-  return {
+  const transition: LedgerEntry = {
     eventId: fact.eventId,
     contexts: fact.contexts,
     labels: fact.labels,
     provenance: fact.provenance,
     servingBuild: fact.servingBuild,
-    causation: request.causation ?? fact.causation,
-    aggregate: { kind: "item", id: itemId },
+    causation,
+    aggregate,
     inputs,
     labelCursor,
     body: {
@@ -234,6 +257,31 @@ export function transitionEntry(
       evidence: [],
     },
   };
+  if (fromState === toState || !isOutcome(toState)) return [transition];
+  const eventId = `outline-${digest(["item.outline", projectId, itemId]).slice(7)}`;
+  const outline: LedgerEntry = {
+    eventId,
+    contexts: fact.contexts,
+    labels: fact.labels,
+    provenance: {
+      ...fact.provenance,
+      provenanceId: eventId,
+      parentRefs: [fact.provenance.provenanceId],
+    },
+    servingBuild: fact.servingBuild,
+    causation,
+    aggregate,
+    inputs: [{ kind: "ledger", id: fact.eventId }],
+    labelCursor,
+    body: {
+      variant: "fact",
+      factType: "item.outline",
+      subjectId: itemId,
+      statement: outlineStatement(toState, projected.stageId, projected.endReason),
+      evidence: [],
+    },
+  };
+  return [transition, outline];
 }
 
 // The workflow supplies the machine decision. Only a new activity may advance the read model.
@@ -281,9 +329,13 @@ export async function recordItemTransition(
     async ({ area, labelCursor }) => {
       // The project label lock also serializes first inserts, where there is no item row to lock yet.
       const cursor = await labelCursor();
-      const revision = await area.projectTransition(request, change, fact.eventId, addWaitForEdge);
-      const entry = transitionEntry(request, fact, statement, cursor);
-      return { result: { itemId, revision, recordedAt: fact.provenance.observedAt }, entries: [entry], intents };
+      const projected = await area.projectTransition(request, change, fact.eventId, addWaitForEdge);
+      const entries = transitionEntries(request, fact, statement, cursor, projected);
+      return {
+        result: { itemId, revision: projected.revision, recordedAt: fact.provenance.observedAt },
+        entries,
+        intents,
+      };
     },
   );
   if (!validateTransitionRecordReceipt(result) || result.itemId !== itemId)

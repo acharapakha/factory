@@ -396,6 +396,190 @@ test("the transition fact preserves its scoped request and projection change", a
   });
 });
 
+// Why: terminal outcomes need one fixed-format outline tied to the transition, while delivery closure must not add a second one.
+test("entering delivered, failed or cancelled appends one deterministic item outline after the transition", async (t) => {
+  type Appended = {
+    id: string;
+    inputs: readonly { kind: string; id: string }[];
+    labels: unknown;
+    provenance: { provenanceId: string; parentRefs: readonly string[]; producer: unknown; observedAt: string };
+    body: { variant: string; factType: string; subjectId: string; statement: string };
+  };
+  const appended: Appended[] = [];
+  let row:
+    | {
+        status: string;
+        route: { stageId: string; traversalId: string }[];
+        revision: string;
+        end_reason: string | null;
+      }
+    | undefined;
+  const ctx = await session(t, (sql, args) => {
+    if (sql.includes("from public.activity_results")) return [];
+    if (sql.includes("from public.items_projection"))
+      return row
+        ? [
+            {
+              status: row.status,
+              depth: 0,
+              work_type: "task",
+              cohort: { variant: "stable" },
+              manifest_id: "manifest",
+              route: row.route,
+              revision: row.revision,
+              fact_ref: "prior",
+              edges: [],
+              links: [],
+              end_reason: row.end_reason,
+              ci_wait_until: null,
+            },
+          ]
+        : [];
+    if (sql.includes("lock_labels")) return [{ cursor_id: "0" }];
+    if (sql.includes("append_content")) {
+      appended.push(JSON.parse(String(args[0])) as Appended);
+      return [{ outcome: "inserted" }];
+    }
+    if (sql.includes("aggregate_revisions")) return [{ revision: String(args[3]) }];
+    if (sql.includes("feed_heads")) return [{ position: String(args[1]) }];
+    if (sql.includes("activity_results")) return [{}];
+    if (sql.includes("insert into public.items_projection")) {
+      row = {
+        status: String(args[3]),
+        route: JSON.parse(String(args[7])) as { stageId: string; traversalId: string }[],
+        revision: String(args[8]),
+        end_reason: args[10] === null ? null : String(args[10]),
+      };
+      return [];
+    }
+    if (sql.includes("fact_feed") || sql.includes("public.intakes") || sql.includes("item_manifests")) return [];
+    if (sql.includes("stage_outputs")) return [{}];
+    throw new Error("unexpected query");
+  });
+  const itemId = "one";
+  assert.ok(validateItemId(itemId));
+  const labels = { untrusted: true, uSources: ["source"], sensitive: false, sSources: [] };
+  const observedAt = "2026-01-02T03:04:05.000Z";
+  const causation = { variant: "root", correlationId: "source" } as const;
+  const fact = (eventId: string, provenanceId = `prov-${eventId}`) => ({
+    eventId,
+    contexts: [{ kind: "item", id: itemId }] as const,
+    labels,
+    causation,
+    servingBuild: "worker",
+    provenance: { producer: worker, labels, observedAt, sourceKind: "unknown", provenanceId, parentRefs: [] },
+  });
+  const expectedOutlineId = `outline-${digest(["item.outline", ctx.projectId, itemId]).slice(7)}`;
+
+  // Delivery in stage `ship`, followed by closure after the observation window: only delivery appends an outline.
+  const shipStage = { stageId: "ship", traversalId: "ship-1" };
+  row = { status: "running", route: [shipStage], revision: "2", end_reason: null };
+  await recordItemTransition(
+    ctx,
+    {
+      workflowId: "wi/one",
+      effectSeq: 3,
+      projectId: ctx.projectId,
+      itemId,
+      fromState: "running",
+      toState: "delivered",
+      expectedRevision: 2,
+      causation,
+      stageEvidence: {
+        projectId: ctx.projectId,
+        itemId,
+        ...shipStage,
+        assessmentRef: "assessed",
+        acceptedRevisionRef: "accepted-1",
+        outputs: [],
+        checkpoints: [],
+      },
+    },
+    { expectedRevision: 2 },
+    fact("delivered-event"),
+  );
+  await recordItemTransition(
+    ctx,
+    {
+      workflowId: "wi/one",
+      effectSeq: 4,
+      projectId: ctx.projectId,
+      itemId,
+      fromState: "delivered",
+      toState: "closed",
+      expectedRevision: 3,
+      causation,
+    },
+    { expectedRevision: 3 },
+    fact("closed-event"),
+  );
+  assert.deepEqual(
+    appended.map((e) => [e.id, e.body.factType, e.body.statement]),
+    [
+      ["delivered-event", "item.transition", '{"expectedRevision":2}'],
+      [expectedOutlineId, "item.outline", "Delivered. Stage: ship."],
+      ["closed-event", "item.transition", '{"expectedRevision":3}'],
+    ],
+  );
+  const outline = appended[1];
+  assert.ok(outline);
+  assert.deepEqual(outline.inputs, [{ kind: "ledger", id: "delivered-event" }]);
+  assert.deepEqual(outline.provenance, {
+    producer: worker,
+    labels,
+    observedAt,
+    sourceKind: "unknown",
+    provenanceId: expectedOutlineId,
+    parentRefs: ["prov-delivered-event"],
+  });
+  assert.deepEqual(outline.labels, labels);
+  assert.equal(outline.body.subjectId, itemId);
+
+  // Cancellation with stage and reason, and failure before entering any stage.
+  appended.length = 0;
+  row = { status: "stopping", route: [{ stageId: "review", traversalId: "rev-1" }], revision: "1", end_reason: null };
+  await recordItemTransition(
+    ctx,
+    {
+      workflowId: "wi/one",
+      effectSeq: 5,
+      projectId: ctx.projectId,
+      itemId,
+      fromState: "stopping",
+      toState: "cancelled",
+      reasonRef: "owner_cancelled",
+      commandKey: cancelKey,
+    },
+    {},
+    fact("cancel-event"),
+  );
+  row = undefined;
+  const secondItemId = "two";
+  assert.ok(validateItemId(secondItemId));
+  await recordItemTransition(
+    ctx,
+    {
+      workflowId: "wi/two",
+      effectSeq: 1,
+      projectId: ctx.projectId,
+      itemId: secondItemId,
+      fromState: "received",
+      toState: "failed",
+      reasonRef: "workflow_failed",
+      causation,
+    },
+    {},
+    { ...fact("fail-event"), contexts: [{ kind: "item", id: secondItemId }] },
+  );
+  assert.deepEqual(
+    appended.filter((e) => e.body.factType === "item.outline").map((e) => [e.body.subjectId, e.body.statement]),
+    [
+      ["one", "Cancelled. Stage: review. Reason: owner_cancelled."],
+      ["two", "Failed. Reason: workflow_failed."],
+    ],
+  );
+});
+
 const wake = {
   id: "row",
   claim_id: "lease",
@@ -695,6 +879,7 @@ function lostItem(t: TestContext) {
     moved: false,
     operation: undefined as string | undefined,
     endReason: null as string | null,
+    route: [] as { stageId: string; traversalId: string }[],
     /** The row that another transaction holds. */
     locked: undefined as "run" | "item" | undefined,
     attempt: true,
@@ -717,6 +902,12 @@ function lostItem(t: TestContext) {
     fence?: readonly unknown[];
     fact?: string;
   } = { ended: [] };
+  const facts: {
+    id: string;
+    inputs: unknown;
+    provenance: { parentRefs: string[] };
+    body: { factType: string; statement: string };
+  }[] = [];
   const busy = () => Object.assign(new DatabaseError("busy"), { code: "55P03" });
   const reads = { runs: 0, item: 0 };
   const wrote = (name: string) => transactions.at(-1)?.push(name);
@@ -774,7 +965,7 @@ function lostItem(t: TestContext) {
             work_type: "task",
             cohort: { variant: "stable" },
             manifest_id: "manifest",
-            route: [],
+            route: state.route,
             revision: ++reads.item > 1 && state.moved ? "4" : "3",
             fact_ref: "fact",
             edges: [],
@@ -827,6 +1018,14 @@ function lostItem(t: TestContext) {
       if (sql.includes("append_content")) {
         wrote("fact");
         saved.fact = String(params[0]);
+        facts.push(
+          JSON.parse(String(params[0])) as {
+            id: string;
+            inputs: unknown;
+            provenance: { parentRefs: string[] };
+            body: { factType: string; statement: string };
+          },
+        );
         return [{ outcome: "inserted" }];
       }
       if (sql.includes("aggregate_revisions")) return [{ revision: "4" }];
@@ -849,14 +1048,15 @@ function lostItem(t: TestContext) {
         return found;
       },
     });
-  return { state, saved, transactions, relay };
+  return { state, saved, facts, transactions, relay };
 }
 const closed = (...runs: string[]) => ({ state: "closed", runs }) as const;
 
 // Why: without a workflow nobody else can store the end, and one open item keeps every other out of the project.
 test("a cancel ends an item whose workflow is closed, together with its receipt", async (t) => {
-  const { state, saved, transactions, relay } = lostItem(t);
+  const { state, saved, facts, transactions, relay } = lostItem(t);
   state.runs = [{ run_id: "run-1", quiet: false }];
+  state.route = [{ stageId: "implement", traversalId: "trv-1" }];
   const result = await relay({ "item-1": closed("run-1"), "run-1": closed() }, "target_not_found");
   assert.equal(result?.state, "delivered");
   assert.deepEqual([saved.item?.[3], saved.item?.[10], saved.receipt], ["failed", "workflow_gone", "applied"]);
@@ -866,26 +1066,38 @@ test("a cancel ends an item whose workflow is closed, together with its receipt"
   assert.deepEqual(saved.fence, ["run-1", 2, null, "stop", false]);
   assert.deepEqual(
     transactions.filter((writes) => writes.includes("item")).map((writes) => writes.toSorted()),
-    [["delivery", "fact", "item", "receipt", "run"]],
+    [["delivery", "fact", "fact", "item", "receipt", "run"]],
   );
-  assert.match(saved.fact ?? "", /workflow_gone/);
+  const [transition, outline] = facts;
+  assert.ok(transition && outline);
+  assert.equal(transition.body.factType, "item.transition");
+  assert.equal(transition.body.statement, '{"endedWithoutWorkflow":true,"cancelledRuns":["run-1"]}');
+  assert.equal(outline.body.factType, "item.outline");
+  assert.equal(outline.body.statement, "Failed. Stage: implement. Reason: workflow_gone.");
+  assert.deepEqual(outline.inputs, [{ kind: "ledger", id: transition.id }]);
+  assert.deepEqual(outline.provenance.parentRefs, [transition.id]);
 });
 
 // Why: a change that may be merged must not look like work that was thrown away.
 test("the end of a lost item names the operation that was sent and never settled", async (t) => {
-  const { state, saved, relay } = lostItem(t);
+  const { state, saved, facts, relay } = lostItem(t);
   state.operation = `sha256:${"cd".repeat(32)}`;
   await relay({ "item-1": closed() }, "target_not_found");
   assert.equal(saved.item?.[10], `workflow_gone_while_shipping:${state.operation}`);
+  assert.equal(facts[1]?.body.statement, `Failed. Reason: workflow_gone_while_shipping:${state.operation}.`);
 });
 
 // Why: a delivered item was merged, so its lost workflow must not turn it into a failure.
 test("a delivered item whose workflow is gone closes and keeps its reason", async (t) => {
-  const { state, saved, relay } = lostItem(t);
+  const { state, saved, facts, relay } = lostItem(t);
   state.status = "delivered";
   state.endReason = "merged_by_owner";
   await relay({ "item-1": closed() }, "target_not_found");
   assert.deepEqual([saved.item?.[3], saved.item?.[10]], ["closed", "merged_by_owner"]);
+  assert.deepEqual(
+    facts.map((f) => f.body.factType),
+    ["item.transition"],
+  );
 });
 
 // Why: a run without a live attempt has nothing to fence off, and its end must still be stored.
