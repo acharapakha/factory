@@ -10,6 +10,7 @@ import {
   serviceIdentities,
 } from "@acharapakha/factory-features/projects/api";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
+import { openScanner } from "@acharapakha/factory-platform/scan";
 import { connectProject, runWorkers } from "@acharapakha/factory-platform/temporal";
 import {
   type ProjectContext,
@@ -27,12 +28,32 @@ import { controlRegistrations, type WorkerConfig } from "./worker.ts";
 type Place = NonNullable<ReturnType<typeof githubRepository>>;
 type GitHub = ReturnType<typeof githubCodeHost>;
 /** What the worker needs of a code host. A test on this machine brings another one. */
-export type WorkerHost = BrokerDependencies["host"] & Pick<CodeHost, "liveFacts"> & Pick<GitHub, "mirrorRepository">;
+export type WorkerHost = BrokerDependencies["host"] &
+  Pick<CodeHost, "liveFacts"> &
+  Pick<GitHub, "mirrorRepository"> &
+  Partial<Pick<GitHub, "readCheckEvidence">>;
 export interface Outside {
-  codeHost(place: Place): WorkerHost & { dispose?(): Promise<void> };
+  codeHost(place: Place, logs?: WorkerConfig["checkLogs"]): WorkerHost & { dispose?(): Promise<void> };
 }
 const github: Outside = {
-  codeHost: ({ hostname, account, repo }) => githubCodeHost({ gh: { hostname, account, allowedRepos: [repo] } }),
+  codeHost({ hostname, account, repo }, logs) {
+    const gh = { hostname, account, allowedRepos: [repo] };
+    if (!logs) return githubCodeHost({ gh });
+    let scanner: ReturnType<typeof openScanner> | undefined;
+    return githubCodeHost({
+      gh,
+      checkLogs: {
+        hosts: logs.hosts,
+        async clean(bytes) {
+          scanner ??= openScanner({ binaryPath: logs.binaryPath, limits: { maxInputBytes: 16 * 1024 * 1024 } });
+          const opened = await scanner;
+          if (!opened.ok) return false;
+          const result = await opened.value.scan(bytes);
+          return result.ok && result.value.length === 0;
+        },
+      },
+    });
+  },
 };
 
 /** The open tickets need another build. The rest of the factory goes on without this worker. */
@@ -71,7 +92,7 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
     closing.push(close);
     const repository = await readSetup(context, config);
     const { place, repoId, baseRef } = repository;
-    const host = codeHost(place);
+    const host = codeHost(place, config.checkLogs);
     closing.push(async () => host.dispose?.());
     const files = fsArtifactStore({ root: join(dataRoot, "artifacts") });
     if ((await files.health()).status !== "ok") throw new Error("The file store in FACTORY_DATA_ROOT can't be used");

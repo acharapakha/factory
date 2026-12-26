@@ -34,6 +34,7 @@ export interface WorkerConfig {
   readonly criticalPaths: readonly string[];
   /** Whether an approval by a program with its own login counts. */
   readonly passthrough: boolean;
+  readonly checkLogs?: { readonly binaryPath: string; readonly hosts: readonly string[] };
   readonly database: DatabasePlace;
 }
 
@@ -83,6 +84,14 @@ export function parseWorkerConfig(env: Env): WorkerConfig {
     dataRoot: folder("FACTORY_DATA_ROOT"),
     image: setting("FACTORY_SANDBOX_IMAGE"),
     criticalPaths: pathList(env.FACTORY_CRITICAL_PATHS),
+    ...(env.FACTORY_GITHUB_LOG_HOSTS && {
+      checkLogs: {
+        binaryPath: folder("FACTORY_SCANNER"),
+        hosts: env.FACTORY_GITHUB_LOG_HOSTS.split(",")
+          .map((host) => host.trim().toLowerCase())
+          .filter(Boolean),
+      },
+    }),
     passthrough: programsMayApprove(env, projectId),
     database: {
       host: setting("PGHOST"),

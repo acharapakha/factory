@@ -87,8 +87,8 @@ const MAX_ANSWER_BYTES = 16 * 1024 * 1024;
 
 class TooLarge extends Error {}
 
-/** `response.json()` with a largest size, counted after decompression. No announced length is trusted. */
-async function json(response: Response): Promise<unknown> {
+/** Count after decompression. No announced length is trusted. */
+async function bounded(response: Response) {
   const chunks: Uint8Array[] = [];
   const reader = response.body?.getReader();
   let size = 0;
@@ -100,7 +100,11 @@ async function json(response: Response): Promise<unknown> {
     }
     chunks.push(part.value);
   }
-  return JSON.parse(new TextDecoder().decode(Buffer.concat(chunks)));
+  return Buffer.concat(chunks);
+}
+
+async function json(response: Response): Promise<unknown> {
+  return JSON.parse(new TextDecoder().decode(await bounded(response)));
 }
 
 export interface Reply {
@@ -252,4 +256,43 @@ export async function pages(
     last = next.value.last;
   }
   return unavailable("Incomplete pagination");
+}
+
+/** One authenticated API read, one anonymous download. Neither URL nor upstream text belongs in an error. */
+export async function stepLog(
+  transport: HttpTransport,
+  timeoutMs: number,
+  hosts: ReadonlySet<string>,
+  bearer: string,
+  repoUrl: string,
+  jobId: number,
+  step: number,
+) {
+  const signal = AbortSignal.timeout(timeoutMs);
+  const init = { signal, cache: "no-store", credentials: "omit" } as const;
+  const redirect = await transport(
+    new Request(`${repoUrl}/actions/jobs/${jobId}/steps/${step}/logs`, {
+      ...init,
+      redirect: "manual",
+      headers: {
+        Accept: "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2026-03-10",
+        Authorization: `Bearer ${bearer}`,
+      },
+    }),
+  );
+  void redirect.body?.cancel().catch(() => undefined);
+  const location = redirect.headers.get("location");
+  if (redirect.status !== 302 || !location || location.includes(bearer) || !/^https:\/\/[^/]/i.test(location)) return;
+  const url = URL.parse(location);
+  if (url?.protocol !== "https:" || url.port || url.username || url.password || url.hash || !hosts.has(url.hostname))
+    return;
+  const response = await transport(new Request(url, { ...init, redirect: "error" }));
+  if (response.status !== 200 || response.redirected || response.headers.has("content-range")) {
+    void response.body?.cancel().catch(() => undefined);
+    return;
+  }
+  const bytes = await bounded(response);
+  if (bytes.includes(bearer) || bytes.includes(location)) return;
+  return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
 }

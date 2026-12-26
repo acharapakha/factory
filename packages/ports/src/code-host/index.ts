@@ -349,11 +349,22 @@ export type BranchProtectionFact =
 export type ChecksOverallStatus = "green" | "pending" | "failed" | "none";
 
 export type CheckConclusion =
-  "success" | "neutral" | "skipped" | "failure" | "cancelled" | "timed_out" | "action_required" | "stale" | "pending";
+  | "success"
+  | "neutral"
+  | "skipped"
+  | "failure"
+  | "cancelled"
+  | "timed_out"
+  | "action_required"
+  | "stale"
+  | "startup_failure"
+  | "pending";
 
 export interface CheckEntry {
   readonly name: string;
   readonly kind: "check_run" | "commit_status";
+  readonly checkRunId?: number;
+  readonly suiteId?: number;
   /** The app that made a check run. */
   readonly appId?: number;
   readonly status: "queued" | "in_progress" | "completed";

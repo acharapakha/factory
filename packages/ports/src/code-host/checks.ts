@@ -1,6 +1,6 @@
 // What the checks of a commit mean for a merge. Every host and every reader of one gets the answer here.
 
-import type { CheckEntry, ChecksOverallStatus } from "./index.ts";
+import type { CheckEntry, ChecksOverallStatus, ChecksSummary, CodeHostRepo, GitObjectId } from "./index.ts";
 
 /** The checks one app or workflow run brings to a commit. It can exist before its first check does. */
 export interface CheckSuite {
@@ -99,4 +99,44 @@ export function judgeChecks({ entries, suites, required, settled }: ChecksRead):
   if (!entries.some(({ conclusion }) => conclusion === "success"))
     return { overall: "pending", awaited: "ci_only_skipped" };
   return { overall: "green" };
+}
+
+export interface CheckExecution {
+  readonly workflowId: number;
+  readonly runId: number;
+  readonly attempt: number;
+  readonly jobId: number;
+  readonly checkRunId: number;
+  readonly suiteId: number;
+  readonly appId: number;
+}
+
+export type CheckEvidence =
+  | {
+      readonly kind: "unavailable";
+      readonly reason:
+        | "identity_unknown"
+        | "base_unknown"
+        | "base_failed"
+        | "no_failed_step"
+        | "log_unavailable"
+        | "log_withheld";
+    }
+  | {
+      readonly kind: "available";
+      readonly failed: CheckExecution;
+      readonly passed: CheckExecution;
+      readonly stepNumber: number;
+      /** Scanned JSON for an untrusted finding. Never put it in a workflow result or a diagnostic. */
+      readonly extract: string;
+    };
+
+/** A separate, read-only binding. The checks come from the refusal, the revisions from the approval. */
+export interface CheckEvidenceReader {
+  readCheckEvidence(input: {
+    readonly repo: CodeHostRepo;
+    readonly headSha: GitObjectId;
+    readonly baseSha: GitObjectId;
+    readonly checks: ChecksSummary;
+  }): Promise<CheckEvidence>;
 }

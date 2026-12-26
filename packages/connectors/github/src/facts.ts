@@ -75,6 +75,7 @@ const CHECK_CONCLUSIONS: ReadonlySet<string> = new Set([
   "timed_out",
   "action_required",
   "stale",
+  "startup_failure",
   "pending",
 ]);
 const PERMISSION_LEVELS: ReadonlySet<string> = new Set(["read", "write", "admin"]);
@@ -1028,6 +1029,8 @@ async function fetchChecksOnHead(
       entries.push({
         name: run.name,
         kind: "check_run",
+        checkRunId: run.id,
+        ...(record(run.check_suite) && isPositiveInt(run.check_suite.id) ? { suiteId: run.check_suite.id } : {}),
         status,
         conclusion: run.conclusion,
         ...(record(run.app) && isPositiveInt(run.app.id) ? { appId: run.app.id } : {}),

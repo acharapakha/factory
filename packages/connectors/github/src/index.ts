@@ -1,5 +1,6 @@
 import { createPrivateKey, createSign } from "node:crypto";
 import type {
+  CheckEvidenceReader,
   CodeHost,
   CodeHostGrantedPermissions,
   CodeHostHealth,
@@ -8,7 +9,8 @@ import type {
   CodeHostUnknownFact,
 } from "@acharapakha/factory-ports/code-host";
 import { type Access, type PermissionSet, renewOnce } from "./access.ts";
-import { fetchMergeRule, gatherLiveFacts, type MergeRule, type ReadSession } from "./facts.ts";
+import { type CheckLogs, readEvidence } from "./check-evidence.ts";
+import { fetchMergeRule, fetchRepoVisibility, gatherLiveFacts, type MergeRule, type ReadSession } from "./facts.ts";
 import { type GhLogin, ghBase, ghCredentials } from "./gh.ts";
 import { gitOperations } from "./git.ts";
 import { type GitExec, gitRunner } from "./git-runner.ts";
@@ -23,6 +25,7 @@ import {
   pages,
   type Reply,
   record,
+  stepLog,
   unavailable,
   validRepo,
 } from "./http.ts";
@@ -53,6 +56,7 @@ export interface GitHubAuthProvider {
   getWebhookSecret?(): Promise<Credential>;
 }
 interface CommonOptions {
+  readonly checkLogs?: CheckLogs;
   readonly timeoutMs?: number;
   /** Longest one Git step of `mirrorRepository` may take. Default: 10 minutes. */
   readonly mirrorTimeoutMs?: number;
@@ -98,7 +102,7 @@ interface Scope {
   readonly permissionSet: PermissionSet;
 }
 
-interface GitHubCodeHost extends CodeHost {
+interface GitHubCodeHost extends CodeHost, CheckEvidenceReader {
   checkAccess(repo: CodeHostRepo, permissionSet: PermissionSet): Promise<CodeHostResult<CodeHostGrantedPermissions>>;
   /** Makes or updates a bare copy of one branch on this host and gives the commit GitHub has now. */
   mirrorRepository(mirror: RepositoryMirror): Promise<CodeHostResult<{ readonly revision: string }>>;
@@ -398,7 +402,10 @@ function appCredentials(
 export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions): GitHubCodeHost {
   const { auth = {}, now = Date.now, maxPages = 20, timeoutMs = 15000, mirrorTimeoutMs = 600_000 } = options;
   const base = configuration(options);
-  const request = client(options.transport ?? fetch, timeoutMs, now);
+  const transport = options.transport ?? fetch;
+  const request = client(transport, timeoutMs, now);
+  const hosts = new Set(options.checkLogs?.hosts);
+  const clean = options.checkLogs?.clean;
   const runner = gitRunner(timeoutMs, options.gitExec);
   const mirrorRunner = gitRunner(mirrorTimeoutMs, options.gitExec);
   const gh = "gh" in options ? options.gh : undefined;
@@ -490,6 +497,26 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
     render: renderPr,
     liveFacts: (target) => gatherLiveFacts(openReadSession, now, target, runner),
     checkAccess,
+    async readCheckEvidence(input) {
+      if (!clean || !hosts.size) return { kind: "unavailable", reason: "log_withheld" };
+      try {
+        const repo = { ...input.repo };
+        const target = { ...input, checks: structuredClone(input.checks) };
+        const token = await verifiedToken(repo, "read");
+        if (!token.ok) return { kind: "unavailable", reason: "identity_unknown" };
+        const opened = await openReadSession(repo, token.value);
+        if (!opened.ok) return { kind: "unavailable", reason: "identity_unknown" };
+        const session = opened.value;
+        if ((await fetchRepoVisibility(session, repo.owner, repo.name)).status !== "known")
+          return { kind: "unavailable", reason: "identity_unknown" };
+        const bearer = token.value.token.reveal();
+        return await readEvidence(session, target, clean, async (job, step) =>
+          stepLog(transport, timeoutMs, hosts, bearer, session.repoUrl, job, step),
+        );
+      } catch {
+        return { kind: "unavailable", reason: "log_unavailable" };
+      }
+    },
     async mirrorRepository(mirror) {
       if (!base.ok) return base;
       return mirrorRepository(verifiedToken, mirrorRunner, hostname, { ...mirror, repo: { ...mirror.repo } });
