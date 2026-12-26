@@ -1,0 +1,58 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { clock, viewOf } from "../src/page/view.ts";
+
+const NOW = Date.parse("2030-01-01T10:00:00Z");
+const LATER = "2030-01-01T11:00:00Z";
+const EARLIER = "2030-01-01T09:00:00Z";
+
+/** The card of a running item in its last stage, with only what the words of a wait are made of. */
+function card(kind: "checks" | "code_host", reason?: string, ciWaitUntil?: string) {
+  const row = {
+    ticket: { key: "EX-1" },
+    startedAt: EARLIER,
+    status: { itemId: "item-1", status: "running", stage: { stageId: "ship" }, tasks: { variant: "unknown" } },
+    progress: { waitsFor: { kind, reason }, pullRequest: { variant: "unknown" } },
+    reason: { ciWaitUntil },
+  };
+  const board = { items: [row], approvals: [] } as unknown as Parameters<typeof viewOf>[0];
+  const view = viewOf(board, NOW);
+  return [...view.look, ...view.underWay, ...view.unknown][0];
+}
+
+// Why: the owner has to see what a change still waits for, and that the wait ends without a merge.
+test("a card says which check is missing, and until when the factory waits", () => {
+  const green = ` If they are not green by ${clock(LATER)}, nothing is merged and the item ends.`;
+  const lasts = ` If this lasts until ${clock(LATER)}, nothing is merged and the item ends.`;
+  const waits = "Waits for the checks on the pull request.";
+  const cases = [
+    ["checks", undefined, `${waits}${green}`],
+    ["checks", "ci_check_missing:build", `${waits} A check that the merge needs has not passed yet: build.${green}`],
+    ["checks", "ci_check_missing", `${waits} A check that the merge needs has not passed yet.${green}`],
+    ["checks", "ci_only_skipped", `${waits} So far every check was skipped or neutral.${green}`],
+    ["checks", "ci_never_started", `No check has appeared on the pull request yet.${green}`],
+    ["code_host", undefined, `The code host can't be read at the moment. The factory asks again.${lasts}`],
+  ] as const;
+  for (const [kind, reason, says] of cases) {
+    const told = card(kind, reason, LATER);
+    assert.deepEqual([told?.state, told?.says], ["waiting", says]);
+  }
+  assert.equal(
+    card("checks", "ci_check_missing:test: unit")?.says,
+    `${waits} A check that the merge needs has not passed yet: test: unit.`,
+  );
+});
+
+test("a failed check and a wait that is over keep their own words", () => {
+  const failed = card("checks", "ci_failed:build", LATER);
+  assert.deepEqual(
+    [failed?.state, failed?.says],
+    [
+      "needs_you",
+      `A check failed: build. Run it again at the code host by ${clock(LATER)}, or the item ends without a merge.`,
+    ],
+  );
+  const over = card("checks", "ci_failed:build", EARLIER);
+  assert.equal(over?.state, "stuck");
+  assert.match(over?.says ?? "", /^The time to wait for the checks is over, and nothing newer is recorded\. /);
+});

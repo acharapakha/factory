@@ -50,6 +50,16 @@ type Told = readonly [State, string, Way?];
 /** A worker that is off records nothing. After this long it is more likely off than busy. */
 const BEGINS_WITHIN_MS = 5 * 60_000;
 
+/** What a merge waits for while no check has failed. The terminal says the same in its own words. */
+function checksTold(code: string | undefined, name: string): string {
+  if (code === "ci_never_started") return "No check has appeared on the pull request yet.";
+  const waits = "Waits for the checks on the pull request.";
+  if (code === "ci_check_missing")
+    return `${waits} A check that the merge needs has not passed yet${name && `: ${name}`}.`;
+  if (code === "ci_only_skipped") return `${waits} So far every check was skipped or neutral.`;
+  return waits;
+}
+
 function waitTold(
   { progress: { waitsFor, pullRequest }, reason: { ciWaitUntil } }: Row,
   now: number,
@@ -58,6 +68,9 @@ function waitTold(
     return ["working", "The change is merged. The factory finishes the item."];
   const over = ciWaitUntil !== undefined && Date.parse(ciWaitUntil) <= now;
   const [code, ...names] = waitsFor?.reason?.split(":") ?? [];
+  /** That the wait ends without a merge. Nothing is said of it when the time isn't known. */
+  const ends = (unless: string) =>
+    ciWaitUntil === undefined ? "" : ` ${unless} ${clock(ciWaitUntil)}, nothing is merged and the item ends.`;
   switch (waitsFor?.kind) {
     case undefined:
       break;
@@ -70,7 +83,10 @@ function waitTold(
         "resume",
       ];
     case "code_host":
-      return ["waiting", "The code host can't be read at the moment. The factory asks again."];
+      return [
+        "waiting",
+        `The code host can't be read at the moment. The factory asks again.${ends("If this lasts until")}`,
+      ];
     case "checks":
       if (code === "ci_failed") {
         if (over) break;
@@ -80,8 +96,7 @@ function waitTold(
           `A check failed${names.length ? `: ${names.join(", ")}` : ""}. Run it again at the code host ${by}, or the item ends without a merge.`,
         ];
       }
-      if (code === "ci_never_started") return ["waiting", "No check has appeared on the pull request yet."];
-      return ["waiting", "Waits for the checks on the pull request."];
+      return ["waiting", `${checksTold(code, names.join(":"))}${ends("If they are not green by")}`];
     default:
       return ["unknown", `Waits for something this page doesn't know: ${waitsFor?.kind}.`];
   }
