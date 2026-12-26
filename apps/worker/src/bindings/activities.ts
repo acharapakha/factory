@@ -18,7 +18,7 @@ import {
 import { assessCheckInActivity } from "@acharapakha/factory-features/check-in/activities";
 import { recordSummaryActivity } from "@acharapakha/factory-features/context/activities";
 import { approvalActivities, closeItemApprovals } from "@acharapakha/factory-features/human-desk/activities";
-import { type IntakeOptions, intakeActivities } from "@acharapakha/factory-features/intake/activities";
+import { intakeActivities } from "@acharapakha/factory-features/intake/activities";
 import { messagingActivities } from "@acharapakha/factory-features/messaging/activities";
 import { pipelineActivities, readInterruption } from "@acharapakha/factory-features/pipeline/activities";
 import { SERVED_TOOLS } from "@acharapakha/factory-features/projects/api";
@@ -40,7 +40,7 @@ import {
   shipStore,
 } from "@acharapakha/factory-features/ship/activities";
 import type { loadPacks } from "@acharapakha/factory-platform/packs";
-import { type ProjectContext, readItemIntake, readTogether } from "@acharapakha/factory-platform-db";
+import { type ProjectContext, readTogether } from "@acharapakha/factory-platform-db";
 import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
 import { type ShippingOptions, shipping, writesIn } from "./shipping.ts";
 
@@ -59,7 +59,6 @@ export interface ControlOptions extends Omit<ShippingOptions, "workTypes" | "wri
   readonly defaults: Parameters<typeof takeSnapshot>[0]["defaults"];
   readonly files: ArtifactStore;
   readonly host: BrokerDependencies["host"] & GateHost;
-  readonly updateSource: IntakeOptions["updateSource"];
 }
 
 const isInstant = (value: number): value is Instant => Number.isSafeInteger(value) && value >= 0;
@@ -144,12 +143,13 @@ export function controlActivities(options: ControlOptions): readonly Implemented
       catalogue,
       servedTools: SERVED_TOOLS,
       snapshot,
-      async workspace(itemId) {
-        const intake = await readItemIntake(context, itemId);
-        return intake?.repository && intake.baseRevision
-          ? { repository: intake.repository, baseRevision: intake.baseRevision }
-          : undefined;
-      },
+      workspace: (scope) =>
+        readTogether(context, async (read) => {
+          const { repository, baseRevision } = (await read.intake(scope.itemId)) ?? {};
+          if (!repository || !baseRevision) return undefined;
+          const start = await resolver.earlier(scope, read);
+          return { repository, baseRevision, ...(start && { start }) };
+        }),
       reviewed: (itemId, traversalId) => readTogether(context, (read) => resolver.reviewed(itemId, traversalId, read)),
       artifacts: files,
     }),
@@ -204,6 +204,7 @@ export function controlActivities(options: ControlOptions): readonly Implemented
  * entry above. The charters of the workflows' features declare the calls, and a test compares the two.
  */
 export const calledActivities: readonly ActivityName[] = [
+  "approval.readAnswer.v1",
   "approval.request.v1",
   "checkIn.assess.v1",
   "context.recordSummary.v1",
@@ -212,6 +213,7 @@ export const calledActivities: readonly ActivityName[] = [
   "effect.propose.v1",
   "effect.reconcile.v1",
   "gate.assess.v1",
+  "gate.joinBase.v1",
   "gate.planShip.v1",
   "gate.recordAccepted.v1",
   "humanDesk.notifyStep.v1",
