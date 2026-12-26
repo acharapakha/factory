@@ -17,6 +17,7 @@ import type { PrepareCommitRequest } from "../types/session/PrepareCommitRequest
 import type { ProvisionDisposition } from "../types/session/ProvisionDisposition.ts";
 import type { QuotaPollRequest } from "../types/session/QuotaPollRequest.ts";
 import type { ReadTurnRequest } from "../types/session/ReadTurnRequest.ts";
+import type { ReviewAnswer } from "../types/session/ReviewAnswer.ts";
 import type { RunCommandSignal } from "../types/session/RunCommandSignal.ts";
 import type { RunFence } from "../types/session/RunFence.ts";
 import type { RunOutcome } from "../types/session/RunOutcome.ts";
@@ -63,6 +64,7 @@ export declare const validatePrepareCommitRequest: Validator<PrepareCommitReques
 export declare const validateProvisionDisposition: Validator<ProvisionDisposition>;
 export declare const validateQuotaPollRequest: Validator<QuotaPollRequest>;
 export declare const validateReadTurnRequest: Validator<ReadTurnRequest>;
+export declare const validateReviewAnswer: Validator<ReviewAnswer>;
 export declare const validateRunCommandSignal: Validator<RunCommandSignal>;
 export declare const validateRunFence: Validator<RunFence>;
 export declare const validateRunOutcome: Validator<RunOutcome>;

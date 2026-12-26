@@ -244,6 +244,22 @@ test("keep shipping separate from the implementation assignment", async () => {
   assert.equal(start.value.stagePlans.implement?.tasks.length, 1);
 });
 
+// Why: at its provider's limit a run waits for days. Only a review may be given up for that, never the work itself.
+test("only a review has a time limit", async () => {
+  const ticket = await read();
+  assert(ticket.ok);
+  const reviewed: WorkTypePackEntry = {
+    ...entry,
+    stageBindings: entry.stageBindings.map((binding) => ({ ...binding, primaryRole: "validator" })),
+  };
+  const limit = (type: WorkTypePackEntry) => {
+    const start = buildWorkItemStart(project, type, ticket.value);
+    assert(start.ok, JSON.stringify(start));
+    return start.value.stagePlans.implement?.timeLimitMs;
+  };
+  assert.deepEqual([limit(entry), limit(reviewed)], [undefined, 30 * 60_000]);
+});
+
 // A shared connector and team do not grant access across projects.
 test("reject a ticket from another project", async () => {
   const ticket = await read();

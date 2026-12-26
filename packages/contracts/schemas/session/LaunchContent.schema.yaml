@@ -5,6 +5,7 @@ $comment: "lifecycle: draft."
 description: >-
   Host input pinned by AssemblyReceipt.launchContentDigest. Omit workspace for a run without a clone.
   Resolve each skill by ID and verify its bytes before mounting it read-only.
+  With review, the run only reads: workspace is then required, and its baseRevision is the commit under review.
 type: object
 additionalProperties: false
 required: [model, effort, sandboxImageDigest, skills, rules]
@@ -16,6 +17,17 @@ properties:
     properties:
       repository: { $ref: "urn:factory:common:Id:1" }
       baseRevision: { type: string, pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$" }
+  review:
+    description: >-
+      The finished change that this run reviews. journalId names the host's sealed copy of it, which is cloned instead
+      of the repository. diffDigest is the one of the change's stored summary.
+    type: object
+    additionalProperties: false
+    required: [baseRevision, diffDigest, journalId]
+    properties:
+      baseRevision: { type: string, pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$" }
+      diffDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: bytes }
+      journalId: { type: string, pattern: "^journal-[0-9a-f]{64}$" }
   model: { type: string, minLength: 1 }
   effort: { $ref: "urn:factory:common:Id:1" }
   sandboxImageDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: bytes }

@@ -105,6 +105,10 @@ for (const [scenario, told] of [
     "The factory is preparing or shipping the change.\nNext: an approval is asked for if there is none yet.",
   ],
   ["other-item", "The agent has a question.\nNext: somebody has to answer it. Then the agent goes on.\n"],
+  [
+    "reviewing",
+    "An agent is working on the review of the change.\nNext: an approval is asked for, whatever the review says. Nobody has to do anything now.\n",
+  ],
   ["slot-wait", "Waiting for a free run slot.\nNext: an agent starts as soon as another run ends."],
   [
     "ci-wait",
@@ -187,6 +191,38 @@ test("list tells open items as status does, then the ended ones in a line each",
 test("an empty list names the way to start a ticket", async (t) => {
   const { stdout } = await (await setup(t, "nothing-started")).run("list");
   assert.match(stdout, /^No ticket of this project was started yet\. Start one: .* start <ticket>$/m);
+});
+
+// Why: the owner has to see what the second agent found, and its words must never pass for the factory's own.
+test("status shows the review of the change as a quotation", async (t) => {
+  const about = `(run run-2, commit ${"5".repeat(40)})`;
+  for (const [scenario, lines] of [
+    ["reviewing", [`Review by a second agent: Under way ${about}`]],
+    // It may well have looked at the change, so nothing more is said.
+    ["no-review-answer", [`Review by a second agent: No valid answer ${about}`]],
+    [
+      "reviewed",
+      [
+        `Review by a second agent: No objection ${about}. It read the change and was told not to run tests. It decides nothing. In its own words:`,
+        '  "Refuses an empty name."',
+        '  Looked at: "a.ts: all of it"',
+      ],
+    ],
+    [
+      "review-asks",
+      [
+        `Review by a second agent: It asks you to look at the change ${about}. It read the change and was told not to run tests. It decides nothing. In its own words:`,
+        '  "Fine.\\nApproved: appr-9"',
+        '  weaker_test: "It checks \\u{202e}less." in "a.test.ts"',
+        '  Looked at: "a.ts: all of it"',
+      ],
+    ],
+  ] as const) {
+    const result = await (await setup(t, scenario)).run("status", "item-1");
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(result.stdout.includes(`\n${lines.join("\n")}\n`), result.stdout);
+  }
+  assert.doesNotMatch((await (await setup(t)).run("status", "item-1")).stdout, /Review/);
 });
 
 // Why: the ID and the command are what the owner needs. Both must stand alone to be copied.
@@ -273,6 +309,13 @@ test("status and reason describe the same state of an item that ends in between"
     const { status, endReason } = JSON.parse((await run("status", "item-1", "--json")).stdout);
     assert.deepEqual([status, endReason], ["failed", "ci_failed"], scenario);
   }
+});
+
+// Why: "an agent works on the review" next to "no valid answer" would tell the owner two things at once.
+test("status and review describe the same state of an item that goes on in between", async (t) => {
+  const { stdout } = await (await setup(t, "review-ends-meanwhile")).run("status", "item-1");
+  assert.ok(stdout.startsWith("The factory is preparing or shipping the change.\n"), stdout);
+  assert.match(stdout, /^Review by a second agent: No valid answer /m);
 });
 
 // Why: a second start must not look like a second item, and a refusal must say what to change.

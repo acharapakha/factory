@@ -90,10 +90,11 @@ export function ownerSteps(at: Places) {
       write(join(at.secrets, "stepup/owner"), JSON.stringify(record));
     },
     /** The example switches the code off. A proof that types one asks for it. */
-    project(approvalCode = false) {
+    project(approvalCode = false, workType = "ticket_without_validation") {
       const example = readFileSync(inRepository("deploy/local/project.example.yaml"), "utf8");
       const values: [RegExp, string][] = [
         [/^approvalCode: false$/gm, `approvalCode: ${approvalCode}`],
+        [/^workType: ticket_without_validation$/gm, `workType: ${workType}`],
         [/<uuid>/g, randomUUID()],
         [/<a model[^>]*>/g, "a-model"],
         [/<team ID>/g, "team-1"],

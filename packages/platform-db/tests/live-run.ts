@@ -3,6 +3,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
 import {
   type AssemblyRequest,
+  type Digest,
   type Labels,
   type LaunchContent,
   type Provenance,
@@ -79,7 +80,23 @@ export type LiveProject = Awaited<ReturnType<typeof openProject>>;
 export async function startRun(
   { projectId, context, asOwner }: Pick<LiveProject, "projectId" | "context" | "asOwner">,
   name: string,
-  { assignment = name, item = name, traversal = name, expiresAt = later() } = {},
+  {
+    assignment = name,
+    item = name,
+    traversal = name,
+    expiresAt = later(),
+    reviews,
+    diffDigest = digest("diff"),
+  }: {
+    assignment?: string;
+    item?: string;
+    traversal?: string;
+    expiresAt?: string;
+    /** The commit under review, for a run that reviews. */
+    reviews?: string;
+    /** The change under review. */
+    diffDigest?: Digest;
+  } = {},
 ) {
   const itemId = `item-${item}`;
   assert.ok(validateItemId(itemId));
@@ -143,6 +160,10 @@ export async function startRun(
     sandboxImageDigest: assembly.sandboxImageDigest,
     skills: [],
     rules: "rules",
+    ...(reviews !== undefined && {
+      workspace: { repository: "repo", baseRevision: reviews },
+      review: { baseRevision: "c".repeat(40), diffDigest, journalId: `journal-${"d".repeat(64)}` },
+    }),
   };
   const request: AssemblyRequest = {
     ...selectors,

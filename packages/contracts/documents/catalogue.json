@@ -1349,7 +1349,7 @@
       "family": "projects",
       "name": "ProjectOperationId",
       "major": 1,
-      "digest": "sha256:7e74f958bd23e1b5ac09cb25debe7d8a337fd588fb8c272919208bd1d90a3cf4"
+      "digest": "sha256:ca68ec7dc432f8b58799ce1bc20c2caf25513371615aae3d6d132858d1528144"
     },
     "urn:factory:publication:Publication:1": {
       "family": "publication",
@@ -2099,7 +2099,7 @@
       "family": "session",
       "name": "LaunchContent",
       "major": 1,
-      "digest": "sha256:033f5a8df8d08e892c96ffe03ca79f7728c250b3b4754d57eedb9d86ce0abd52"
+      "digest": "sha256:47a253843af8e8a7117c72236e6951e835d5cad79a835625cd34f28b93ce3b24"
     },
     "urn:factory:session:MailboxWakeup:1": {
       "family": "session",
@@ -2130,6 +2130,12 @@
       "name": "ReadTurnRequest",
       "major": 1,
       "digest": "sha256:e58e9425eda4459062d43c827ae8efc9275dc7c98686ee3ee1b3a5e20234cdd1"
+    },
+    "urn:factory:session:ReviewAnswer:1": {
+      "family": "session",
+      "name": "ReviewAnswer",
+      "major": 1,
+      "digest": "sha256:4677f881678c09f186512ca2fb532629464acd4f7126b01d73c7111a188c9e09"
     },
     "urn:factory:session:RunCommandSignal:1": {
       "family": "session",
@@ -2958,6 +2964,12 @@
       "name": "WorkReason",
       "major": 1,
       "digest": "sha256:aadfe954dcfef60f8600623a58649d4ffe9953719f111dabb2d9a66ea18c3909"
+    },
+    "urn:factory:work:WorkReview:1": {
+      "family": "work",
+      "name": "WorkReview",
+      "major": 1,
+      "digest": "sha256:ba4c187d94f17f103fc3db11fe265405c3c413a614db46c9f5a27900de5b69ad"
     },
     "urn:factory:work:WorkStatus:1": {
       "family": "work",
@@ -6506,6 +6518,26 @@
       "outputDigest": "sha256:aadfe954dcfef60f8600623a58649d4ffe9953719f111dabb2d9a66ea18c3909"
     },
     {
+      "operationId": "GetWorkReview",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/work/{id}/review",
+      "actors": ["reader"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:work:WorkReview:1",
+      "outputDigest": "sha256:ba4c187d94f17f103fc3db11fe265405c3c413a614db46c9f5a27900de5b69ad"
+    },
+    {
       "operationId": "GetWorkStatus",
       "method": "GET",
       "path": "/v1/projects/{projectId}/work/{id}",
@@ -7346,6 +7378,7 @@
     "retirement-consumers-bound",
     "retirement-decision",
     "retirement-representations-bound",
+    "review-workspace",
     "run-start-bound",
     "run-transition-bound",
     "run-transition-source",

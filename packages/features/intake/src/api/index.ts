@@ -108,6 +108,9 @@ interface Project extends Scope {
   confidenceThreshold: number;
 }
 
+/** A run waits for its provider's limit to reset, which can take days. A review isn't worth that wait. */
+const REVIEW_LIMIT_MS = 30 * 60_000;
+
 export function buildWorkItemStart(project: Project, workType: WorkTypePackEntry, ticket: Ticket, tryNumber = 1) {
   const {
     projectId,
@@ -159,7 +162,7 @@ export function buildWorkItemStart(project: Project, workType: WorkTypePackEntry
   for (const { stageId } of definition.stages) {
     const binding = stageBindings.find((b) => b.stageId === stageId);
     if (!binding) return err("invalid_bindings");
-    const { gates, parallelism } = binding;
+    const { gates, parallelism, primaryRole } = binding;
     if (parallelism !== "single") return cannotRun(`stage ${stageId} runs more than one agent`);
     const unsupported = gates.filter((g) => g !== "ship_gate");
     if (unsupported.length)
@@ -167,7 +170,8 @@ export function buildWorkItemStart(project: Project, workType: WorkTypePackEntry
     const taskId: string = `task-${digest}-${plans.length}`;
     if (!validateAssignmentId(taskId)) return err("invalid_assignment");
     const tasks = gates.includes("ship_gate") ? [] : [{ taskId, provider, profileId, roleMode: "default" as const }];
-    plans.push([stageId, { gates, tasks }] as const);
+    const limit = primaryRole === "validator" ? { timeLimitMs: REVIEW_LIMIT_MS } : {};
+    plans.push([stageId, { gates, tasks, ...limit }] as const);
   }
   return ok({
     kind: "start" as const,

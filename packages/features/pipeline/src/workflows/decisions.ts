@@ -50,10 +50,26 @@ export function planProblem(def: ValidWorkType, plans: Readonly<Record<string, S
     if (unsupported.length > 0)
       return `stage ${stageId} needs gates this workflow does not carry: ${unsupported.join(", ")}`;
     if (!ships(plan) && plan.tasks.length === 0) return `stage ${stageId} has nothing to do`;
+    // Such a stage is given up after a failure or when its time is over, which must leave nobody at a step for it.
+    const failsOver = failureLeadsOn(def.definition, stageId);
+    if (failsOver === stageId) return `stage ${stageId} would be repeated after its own failure`;
+    if ((failsOver || plan.timeLimitMs !== undefined) && plan.tasks.some((task) => task.humanSetup !== undefined))
+      return `stage ${stageId} can be given up, so none of its tasks may need a person's setup`;
     const problem = taskGraphProblem(plan.tasks);
     if (problem !== null) return `stage ${stageId}: ${problem}`;
   }
   return null;
+}
+
+/** The stage that follows when this one fails, if the work type goes on then. */
+export function failureLeadsOn(
+  { edges }: Pick<ValidWorkType["definition"], "edges">,
+  stageId: string,
+): string | undefined {
+  const edge = edges.find(
+    ({ from, onOutcome, to }) => from === stageId && onOutcome === "escalated" && to.variant === "stage",
+  );
+  return edge?.to.variant === "stage" ? edge.to.stageId : undefined;
 }
 
 export const ships = ({ gates }: StagePlan): boolean => gates.includes("ship_gate");

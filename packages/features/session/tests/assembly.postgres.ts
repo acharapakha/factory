@@ -13,7 +13,7 @@ import {
   validateToolCatalogueEntry,
   validateWorkTypePackEntry,
 } from "@acharapakha/factory-contracts";
-import { digest, digestBytes, verifyLaunchContent } from "@acharapakha/factory-contracts/digest";
+import { digest, digestBytes, verifyLaunchContent, verifyReviewAnswer } from "@acharapakha/factory-contracts/digest";
 import { filterAuthorizedTools } from "@acharapakha/factory-domain/policy";
 import {
   fenceAttempt,
@@ -42,20 +42,32 @@ function checked<T>(value: unknown, valid: (value: unknown) => value is T): T {
 const common = checked(parse(read("packs/pack-core/defaults/common.yaml")), validateCommonPackDefaults);
 const lead = checked(parse(read("packs/pack-core/roles/lead.yaml")), validateRoleDefinition);
 const ticket = checked(parse(read("packs/pack-ticket/work-types/ticket-first.yaml")), validateWorkTypePackEntry);
+const validator = checked(parse(read("packs/pack-core/roles/validator.yaml")), validateRoleDefinition);
+const withReview = checked(
+  parse(read("packs/pack-ticket/work-types/ticket-with-review.yaml")),
+  validateWorkTypePackEntry,
+);
 const loaded = (name: string) =>
   aRelease().manifest.components.find((c) => c.kind === "work_type_pack" && c.family === name)?.digest ?? assert.fail();
 const packs = {
   common,
-  roles: [lead],
-  workTypes: [ticket],
+  roles: [lead, validator],
+  workTypes: [ticket, withReview],
   digests: { core: loaded("core"), ticket: loaded("ticket") },
 };
 const { tools }: { tools: unknown[] } = JSON.parse(read("contracts/documents/mcp-catalogue.v1.json"));
 const catalogue = tools.map((entry) => checked(entry, validateToolCatalogueEntry));
 /** The gateway's handlers. The gateway refuses every other tool. */
 const served = ["evidence_read", "get_work_context", "pipeline_read", "record_evidence"];
-const unserved = lead.tools.map((name) => `tool:${name}`);
-const skills = [...new Set([...common.commonSkills, ...lead.skills, ...ticket.stageBindings.flatMap((s) => s.skills)])];
+const unserved = [...new Set([...lead.tools, ...validator.tools])].map((name) => `tool:${name}`);
+const skills = [
+  ...new Set([
+    ...common.commonSkills,
+    ...lead.skills,
+    ...validator.skills,
+    ...ticket.stageBindings.flatMap((s) => s.skills),
+  ]),
+];
 const workspace = { repository: "repo", baseRevision: "a".repeat(40) };
 
 interface Facts {
@@ -64,11 +76,14 @@ interface Facts {
   skill?: string;
   deny?: readonly string[];
   servedTools?: readonly string[];
+  /** The work type of the item and the stage it is in. */
+  at?: readonly [workType: string, stageId: string];
 }
 
 /** A project with one item in its first stage. Only the named facts differ between two of them. */
 async function setup(t: TestContext, facts: Facts = {}) {
   const { model = "model", image = "image", skill = "first", deny = unserved, servedTools = served } = facts;
+  const [workType, stageId] = facts.at ?? [ticket.definition.typeId, "implement"];
   const { projectId, actor, options } = await liveProject("assembly");
   const db = openRepositories(options);
   t.after(() => db.close());
@@ -96,7 +111,7 @@ async function setup(t: TestContext, facts: Facts = {}) {
   assert.ok(workflowBuild && pack);
   await recordItemManifest(
     context,
-    { projectId, itemId, admissionId: "admission", workType: ticket.definition.typeId, riskRef: "risk" },
+    { projectId, itemId, admissionId: "admission", workType, riskRef: "risk" },
     {
       projectId,
       itemId,
@@ -127,9 +142,9 @@ async function setup(t: TestContext, facts: Facts = {}) {
     },
     {
       expectedRevision: 0,
-      workType: ticket.definition.typeId,
+      workType,
       manifestId: "manifest",
-      enter: { stageId: "implement", traversalId: "stage" },
+      enter: { stageId, traversalId: "stage" },
     },
     {
       eventId: "started",
@@ -162,13 +177,14 @@ async function setup(t: TestContext, facts: Facts = {}) {
   );
 
   const files = new Map<string, unknown>();
-  const current = { model };
+  const current: { model: string; reviewed?: Awaited<ReturnType<AssemblyHost["reviewed"]>> } = { model };
   const host: AssemblyHost = {
     context,
     packs,
     catalogue,
     servedTools,
     workspace: async () => workspace,
+    reviewed: async (id, traversalId) => (id === itemId && traversalId === "stage" ? current.reviewed : undefined),
     snapshot(identity, request) {
       assert.ok(request.scope.sessionId, "a deny stored for the session needs its ID");
       const profile = { provider: "claude", model: current.model, effort: "high", modelClass: "coding" } as const;
@@ -264,6 +280,39 @@ test("the same facts give the same launch digest, and another skill, model or im
   assert.equal(await launch({}), receipt.launchContentDigest);
   for (const change of [{ model: "other" }, { image: "other" }, { skill: "other" }])
     assert.notEqual(await launch(change), receipt.launchContentDigest, JSON.stringify(change));
+});
+
+// Why: the reviewer gets the commit that would be shipped and nothing that the writer said about it.
+test("a review is assembled for the finished change, without a tool, and not at all without one", async (t) => {
+  const { attempt, assemble, files, current } = await setup(t, { at: [withReview.definition.typeId, "review"] });
+  await assert.rejects(assemble(await attempt("early")), /no finished change/);
+  const review = {
+    baseRevision: workspace.baseRevision,
+    diffDigest: digest("diff"),
+    journalId: `journal-${"c".repeat(64)}`,
+  };
+  const head = "b".repeat(40);
+  current.reviewed = { workspace: { repository: "repo", baseRevision: head }, review };
+  const receipt = assembled(await assemble(await attempt("session")));
+  const content = verifyLaunchContent(receipt, files.get(receipt.launchContentDigest));
+  assert.ok(content);
+  assert.deepEqual([content.workspace, content.review, content.skills], [current.reviewed.workspace, review, []]);
+  const assembly = files.get(receipt.assemblyDigest);
+  assert.ok(validateSessionAssembly(assembly));
+  assert.deepEqual(filterAuthorizedTools(assembly, { hardDeny: [] }, catalogue, new Set(served)), {
+    ok: true,
+    value: [],
+  });
+  assert.doesNotMatch(content.rules, /Commit the finished change|get_work_context/);
+  assert.ok(content.rules.includes(`git diff ${review.baseRevision} ${head}`));
+  // The example in the rules is itself a valid answer, or an agent that follows it would never give one.
+  const example = content.rules.split("\n").find((line) => line.startsWith("{"));
+  assert.ok(verifyReviewAnswer(content, JSON.parse(example ?? "")));
+  const codes = content.rules.match(/\b[a-z]+(_[a-z]+)+\b/g) ?? [];
+  const reason = (code: string) => ({ code, text: "Why.", paths: [] });
+  const known = (code: string) =>
+    verifyReviewAnswer(content, { ...JSON.parse(example ?? ""), answer: "ask_owner", reasons: [reason(code)] });
+  assert.equal([...new Set([...codes, "unsure"])].filter(known).length, 8);
 });
 
 // A tool the gateway drops in silence, or one the host's check doesn't expect, would leave the agent without it.

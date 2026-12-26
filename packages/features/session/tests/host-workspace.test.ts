@@ -158,22 +158,6 @@ test("repository resolution accepts only a local path", async (t) => {
   assert.deepEqual(f.steps, []);
 });
 
-// The cleanup container must inherit the original mount policy and leave a validator's clone read-only.
-test("read-only clone cannot claim a change and is emptied with its own mount policy", async (t) => {
-  const f = fixtureHost(t);
-  f.launch.workspace = { repository: "repo", baseRevision: "1".repeat(40) };
-  f.options.readLaunch = async () => ({ receipt: f.receipt, profileId: "profile", content: f.launch, validator: true });
-  const a = await f.open();
-  await a.ready();
-  f.state.head = "2".repeat(40);
-  await assert.rejects(a.run(execution), { type: "turn_lost" });
-  assert.deepEqual(
-    f.sandboxes.map((spec) => spec.workspace),
-    ["read_only_clone", "none"],
-  );
-  assert.ok(!f.steps.includes("stage"));
-});
-
 // Nobody would ever ask for the mirror of a turn that was not sealed, and it can hold unchecked content.
 for (const end of ["stopped", "killed"])
   test(`a worker ${end} during the check leaves no mirror`, async (t) => {

@@ -5,6 +5,7 @@ import { once } from "node:events";
 import { createInterface } from "node:readline";
 import { type TestContext, test } from "node:test";
 import {
+  type ItemId,
   type TransitionRecordRequest,
   validateCommandId,
   validateItemId,
@@ -316,37 +317,54 @@ test("status and reason follow the stored item, and stop, resume and cancel are 
 });
 
 /** Items whose runs ask for a slot as a run does: it selects its item's runtime first. No slot is there at first. */
+/** What an item was admitted with, which its stages need for their runtime. */
+function manifestOf(
+  { context, projectId }: Pick<Awaited<ReturnType<typeof setup>>, "context" | "projectId">,
+  release: ReturnType<typeof aRelease>,
+  itemId: ItemId,
+  name: string,
+) {
+  const component = release.manifest.sandboxImage;
+  return recordItemManifest(
+    context,
+    { projectId, itemId, admissionId: `admission-${name}`, workType: "ticket", riskRef: "risk" },
+    {
+      projectId,
+      itemId,
+      manifestId: `manifest-${name}`,
+      admittedReleaseRef: release.releaseId,
+      workflowBuild: { ...component, kind: "workflow_build" },
+      pack: { ...component, kind: "work_type_pack" },
+      effectiveWorkDefinitionRef: "work",
+      contractMajors: {},
+      cohort: { variant: "stable" },
+      followPolicyRef: "pinned",
+      admittedAt: now,
+    },
+  );
+}
+
 async function slotProject(t: TestContext) {
   const project = await setup(t);
   const { context, projectId, asOwner, start } = project;
   const release = aRelease({ profiles: ["profile"] });
   await recordRuntimeRelease(context, { workflowId: "setup", effectSeq: 0 }, release);
+  /** Asks for a slot as an attempt of a run, which may have no item. */
+  const slotOf = async (name: string, generation: number) => {
+    const { runId, attemptId } = aFence({ runId: `run-${name}`, attemptId: `${name}-${generation}` });
+    const attempt = { projectId, runId, variant: "new_attempt", attemptId, requestId: attemptId } as const;
+    const fence = await fenceAttempt(context, attempt, testRunRules);
+    const { assignmentId } = aLogicalTurn();
+    const request = { projectId, requestId: attemptId, runId, assignmentId, fence, profileId: "profile" };
+    const admit = () => admitCapacitySlot(context, request, { reservationId: attemptId, grantedAt: now });
+    return { runId, attemptId, assignmentId, admit };
+  };
   const open = async (name: string, ticket: string) => {
     const itemId = (await start(name, ticket)).resultingRef?.id;
     assert.ok(validateItemId(itemId));
-    const component = release.manifest.sandboxImage;
-    await recordItemManifest(
-      context,
-      { projectId, itemId, admissionId: `admission-${name}`, workType: "ticket", riskRef: "risk" },
-      {
-        projectId,
-        itemId,
-        manifestId: `manifest-${name}`,
-        admittedReleaseRef: release.releaseId,
-        workflowBuild: { ...component, kind: "workflow_build" },
-        pack: { ...component, kind: "work_type_pack" },
-        effectiveWorkDefinitionRef: "work",
-        contractMajors: {},
-        cohort: { variant: "stable" },
-        followPolicyRef: "pinned",
-        admittedAt: now,
-      },
-    );
+    await manifestOf(project, release, itemId, name);
     const ask = async (generation: number) => {
-      const { runId, attemptId } = aFence({ runId: `run-${name}`, attemptId: `${name}-${generation}` });
-      const attempt = { projectId, runId, variant: "new_attempt", attemptId, requestId: attemptId } as const;
-      const fence = await fenceAttempt(context, attempt, testRunRules);
-      const { assignmentId } = aLogicalTurn();
+      const { runId, attemptId, assignmentId, admit } = await slotOf(name, generation);
       await recordStageRuntime(
         context,
         {
@@ -360,8 +378,6 @@ async function slotProject(t: TestContext) {
         },
         { stageRuntimeRef: `stage-${name}`, settingsSnapshotRef: "settings", pinnedAt: now },
       );
-      const request = { projectId, requestId: attemptId, runId, assignmentId, fence, profileId: "profile" };
-      const admit = () => admitCapacitySlot(context, request, { reservationId: attemptId, grantedAt: now });
       assert.equal((await admit()).variant, "unavailable");
       return admit;
     };
@@ -375,7 +391,7 @@ async function slotProject(t: TestContext) {
     const nothing = { projectId, itemId, pullRequest: { variant: "none" } };
     return { itemId, ask, become, nothing, waits: { ...nothing, waitsFor: { kind: "run_slot" } } };
   };
-  return { ...project, open };
+  return { ...project, open, slotOf };
 }
 
 // Why: a run that waits for its first slot isn't linked to its item yet. The owner would see an item that does nothing.
@@ -403,6 +419,113 @@ test("the progress of an item says that its next run waits for a slot, until it 
   assert.deepEqual(await owner.getWorkProgress(id), nothing);
   for (const hidden of [stranger.getWorkProgress(id), owner.getWorkProgress("item-none")])
     await assert.rejects(hidden, problem("access_denied"));
+});
+
+// Why: a run that breaks while storage is away can neither give its slot back nor store its end. The host has one slot, so
+// every other ticket would wait for it for ever. While the item is still there, the run may be, too.
+for (const over of ["ends", "goes on to another stage"] as const)
+  test(`a broken run loses its slot once its item ${over}, and not before`, async (t) => {
+    const { open, slotOf, context, projectId, asOwner } = await slotProject(t);
+    const one = await open("one", "EX-1");
+    const admit = await one.ask(1);
+    // A project has one open item at a time, so the next run has none here.
+    const { admit: next } = await slotOf("next", 1);
+    await recordCapacityPool(context, {
+      poolId: "pool",
+      hostId: "host",
+      profileId: "profile",
+      provider: "local",
+      providerAccountRef: "account",
+      totalSlots: 1,
+      updatedAt: now,
+    });
+    const at = (traversalId: string) =>
+      asOwner("update public.items_projection set route=$3 where project_id=$1 and item_id=$2", [
+        projectId,
+        one.itemId,
+        JSON.stringify([{ stageId: "review", traversalId }]),
+      ]);
+    await one.become("running");
+    await at("stage");
+    assert.equal((await admit()).variant, "granted");
+    for (const status of ["running", "stopping"]) {
+      await one.become(status);
+      assert.deepEqual(await next(), { variant: "unavailable", reason: "no_slot", heldBy: ["run-one"] });
+    }
+    await (over === "ends" ? one.become("failed") : at("next-stage"));
+    assert.equal((await next()).variant, "granted");
+  });
+
+// Why: a reviewer that broke keeps its last state. The owner would wait for an answer that never comes.
+test("a review is under way only while its item is in that stage", async (t) => {
+  const { owner, member, stranger, ...project } = await setup(t);
+  const headRevision = "a".repeat(40);
+  const { itemId } = await startRun(project, "work");
+  assert.deepEqual((await owner.getWorkReview(itemId)).review, { variant: "none" });
+  const review = await startRun(project, "review", { item: "work", reviews: headRevision });
+  const running = { variant: "running", runId: review.runId, headRevision };
+  for (const who of [owner, member]) assert.deepEqual((await who.getWorkReview(itemId)).review, running);
+  // An item can end in this stage, too. It stays there, and so does its broken run.
+  const become = (status: string) =>
+    project.asOwner("update public.items_projection set status=$3 where project_id=$1 and item_id=$2", [
+      project.projectId,
+      itemId,
+      status,
+    ]);
+  await become("failed");
+  assert.deepEqual((await owner.getWorkReview(itemId)).review, { ...running, variant: "unanswered" });
+  await become("running");
+  assert.deepEqual((await owner.getWorkReview(itemId)).review, running);
+  // The item has gone on, and another run of it is no review.
+  await startRun(project, "ship", { item: "work" });
+  assert.deepEqual((await owner.getWorkReview(itemId)).review, { ...running, variant: "unanswered" });
+  for (const hidden of [stranger.getWorkReview(itemId), owner.getWorkReview("item-none")])
+    await assert.rejects(hidden, problem("access_denied"));
+});
+
+// Why: an answer that didn't count would look like one that the owner can count on.
+test("an answer is shown only if its run completed and the item went on from there", async (t) => {
+  const { owner, ...project } = await setup(t);
+  const { projectId, asOwner } = project;
+  const headRevision = "a".repeat(40);
+  const { itemId, runId, logicalTurn } = await startRun(project, "review", { reviews: headRevision });
+  const said = {
+    ...{ headRevision, diffDigest: digest("diff"), answer: "approve", summary: "It is fine." },
+    ...{ reasons: [], lookedAt: ["name.js"] },
+  };
+  await asOwner(
+    `update public.turns set reserved=false,checkpoint_id='checkpoint',command_digest=$3,checkpoint=$4
+     where project_id=$1 and run_id=$2 and logical_turn_seq=$5`,
+    [
+      ...[projectId, runId, Buffer.alloc(32), JSON.stringify({ review: { schemaVersion: 1, ...said } })],
+      logicalTurn.logicalTurnSeq,
+    ],
+  );
+  const ends = (tag: string) =>
+    asOwner("update public.run_fences set run_state=$3 where project_id=$1 and run_id=$2", [
+      projectId,
+      runId,
+      JSON.stringify({ tag }),
+    ]);
+  const become = (status: string) =>
+    asOwner("update public.items_projection set status=$3 where project_id=$1 and item_id=$2", [
+      projectId,
+      itemId,
+      status,
+    ]);
+  const shows = async (review: object) => assert.deepEqual((await owner.getWorkReview(itemId)).review, review);
+  const unanswered = { variant: "unanswered", runId, headRevision };
+  await ends("cancelled");
+  await shows(unanswered);
+  await ends("completed");
+  await shows({ ...unanswered, variant: "running" });
+  await become("failed");
+  await shows(unanswered);
+  await become("running");
+  await startRun(project, "ship", { item: "review" });
+  await shows({ variant: "answered", runId, ...said });
+  await ends("cancelled");
+  await shows(unanswered);
 });
 
 // Why: a run that was killed keeps its request. The next item must not seem to wait because of it.
@@ -700,9 +823,54 @@ test("the owner sees agent time and tokens of an item, and how many turns have n
     "update public.fact_feed set committed_at=now()-interval '5 minutes' where project_id=$1 and aggregate_id=$2",
     [projectId, silent.runId],
   );
-  const after = await owner.getSpend(one.itemId, "own");
-  const ended = after.quantitiesByUnit.find(({ unit }) => unit === "agent_seconds")?.quantity ?? 0;
-  assert.ok(ended >= 3900 && ended < 3960, String(ended));
+  const ends = async () => {
+    const after = await owner.getSpend(one.itemId, "own");
+    const ended = after.quantitiesByUnit.find(({ unit }) => unit === "agent_seconds")?.quantity ?? 0;
+    assert.ok(ended >= 3900 && ended < 3960, String(ended));
+  };
+  await ends();
+  // The same for a run that broke before it could store its end: once its item has ended or gone on, also if nobody asks
+  // for its slot, and once another run was given that. Until then it may still work.
+  await asOwner(`update public.run_fences set run_state='{"tag":"idle"}' where project_id=$1 and run_id=$2`, [
+    projectId,
+    silent.runId,
+  ]);
+  const release = aRelease({ profiles: ["profile"] });
+  await recordRuntimeRelease(context, { workflowId: "setup", effectSeq: 0 }, release);
+  await manifestOf(project, release, one.itemId, "used");
+  const { assignmentId: task, runId: silentId } = silent;
+  await recordStageRuntime(
+    context,
+    {
+      projectId,
+      itemId: one.itemId,
+      traversalId: "traversal-silent",
+      itemManifestRef: "manifest-used",
+      workflowId: `run/${silentId}`,
+      effectSeq: 2,
+      trigger: { variant: "provision_session", assignmentId: task, sessionId: "session-silent" },
+    },
+    { stageRuntimeRef: "stage-silent", settingsSnapshotRef: "settings", pinnedAt: now },
+  );
+  const item = (status: string, traversalId: string) =>
+    asOwner("update public.items_projection set status=$3,route=$4 where project_id=$1 and item_id=$2", [
+      projectId,
+      one.itemId,
+      status,
+      JSON.stringify([{ stageId: "build", traversalId }]),
+    ]);
+  const { quantitiesByUnit } = await owner.getSpend(one.itemId, "own");
+  assert.ok((quantitiesByUnit.find(({ unit }) => unit === "agent_seconds")?.quantity ?? 0) >= 4200);
+  await item("failed", "traversal-silent");
+  await ends();
+  await item("running", "traversal-next");
+  await ends();
+  await item("running", "traversal-silent");
+  await asOwner(
+    "update public.capacity_reservations set released_at=now(),release_reason='run_ended' where project_id=$1 and request_id='held'",
+    [projectId],
+  );
+  await ends();
 
   await assert.rejects(member.getSpend(one.itemId, "own"), problem("access_denied"));
   await assert.rejects(owner.getSpend("item-none", "own"), problem("access_denied"));

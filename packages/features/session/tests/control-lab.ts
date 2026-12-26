@@ -48,7 +48,8 @@ type Completed = Omit<Extract<wire.TurnExecutionResult, { variant: "completed" }
 export function hostFiles() {
   const journals = new Map<string, string>();
   const summaries = new Map<string, wire.ChangeSummary>();
-  function seal(execution: wire.TurnExecution, fields: Partial<Completed>) {
+  const answers = new Map<string, wire.ReviewAnswer>();
+  function seal(execution: wire.TurnExecution, fields: Partial<Completed>, answer?: wire.ReviewAnswer) {
     const { logicalTurn, fence, batchId } = execution;
     const { projectId } = logicalTurn;
     const { runId, attemptId } = fence;
@@ -83,9 +84,11 @@ export function hostFiles() {
       summaryDigest = digest(json(summary));
       summaries.set(journalId, summary);
     }
-    record.digest = digest(json({ execution, record, summaryDigest }));
+    const answerDigest = answer && digest(json(answer));
+    if (answer && answerDigest) answers.set(answerDigest, answer);
+    record.digest = digest(json({ execution, record, summaryDigest, answerDigest }));
     result.journalDigest = record.digest;
-    journals.set(journalId, JSON.stringify({ execution, record, summaryDigest }));
+    journals.set(journalId, JSON.stringify({ execution, record, summaryDigest, answerDigest }));
     assert.ok(wire.validateJournalRef(record) && record.variant === "found" && record.result);
     return { record, result: record.result };
   }
@@ -96,6 +99,7 @@ export function hostFiles() {
     files: {
       readJournal: async (id: string) => journals.get(id),
       readSummary: async (id: string) => summaries.get(id),
+      readAnswer: async (id: string) => answers.get(id),
     },
   };
 }
@@ -153,6 +157,8 @@ export async function project({ owner, store }: Database, options: Partial<Contr
     Reflect.set(f.fakes, name, repeated);
   }
   const digestOf = (kind: string) => digest(kind);
+  /** Set before the run to make it a review. */
+  const launch: Pick<wire.LaunchContent, "review"> = {};
   f.fakes["session.recordAssembly.v1"] = async (request) => {
     const { fence, selectionRevision: _, roleMode: _mode, purpose: _purpose, resumeFromDigest, ...selectors } = request;
     const sandboxImageDigest = digestOf("image");
@@ -189,7 +195,15 @@ export async function project({ owner, store }: Database, options: Partial<Contr
     };
     assert.ok(wire.validateSessionAssembly(assembly));
     const workspace = { repository: "repo", baseRevision: "a".repeat(40) };
-    const content = { model: "m", effort: "medium", sandboxImageDigest, skills: [], rules: "work", workspace };
+    const content = {
+      model: "m",
+      effort: "medium",
+      sandboxImageDigest,
+      skills: [],
+      rules: "work",
+      workspace,
+      ...launch,
+    };
     return db.recordAssembly(context, request, { assembly, content, snapshotId: snapshotRef.id });
   };
   const provision = f.fakes["session.provision.v1"];
@@ -236,7 +250,7 @@ export async function project({ owner, store }: Database, options: Partial<Contr
     assert.ok(wire.validateJournalRef(record));
     return record;
   };
-  return { f, context, control, host, rows, answers, readTicket };
+  return { f, context, control, host, launch, rows, answers, readTicket };
 }
 export type Project = Awaited<ReturnType<typeof project>>;
 

@@ -1,14 +1,14 @@
 ---
 kind: pack
 name: ticket
-purpose: "Two ticket work types: the planned one from intake to closure, and a small one that is implemented and shipped."
+purpose: "Three ticket work types: the planned one from intake to closure, and two small ones that are implemented and shipped, one of them after a review."
 imports: []
 external: []
 ---
 
 # pack-ticket (pack)
 
-Defines two ticket work types: the planned one from intake through verified PR merge and closure, and a small one that is implemented and shipped without a validator.
+Defines three ticket work types: the planned one from intake through verified PR merge and closure, a small one that is implemented and shipped without a validator, and the same with a review in between.
 
 ## Boundary
 
@@ -23,6 +23,7 @@ Defines two ticket work types: the planned one from intake through verified PR m
 - `pack.yaml` declares the pack identity, core pack compatibility, and included work types.
 - `work-types/ticket.yaml` declares stages, role bindings, routes, permitted effects, and completion requirements.
 - `work-types/ticket-first.yaml` declares `ticket_without_validation`: implement, then ship. No second agent validates the work, which its type ID says on every item. Its merge policy is `human_only`, it requires no output or checkpoint, and its stages add no tool of their own. Nothing leads back to implement: a new run is not told what was wrong, so red CI, a moved base branch or a missing commit end the item with that reason. It shares nothing with `ticket.yaml`, so either can change or go alone.
+- `work-types/ticket-with-review.yaml` declares `ticket_with_review`: implement, review, ship. The reviewer changes nothing and decides nothing. Every end of the review leads to ship, also a failed one, so the finished change always reaches the owner.
 
 ## State
 

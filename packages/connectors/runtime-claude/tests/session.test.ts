@@ -199,6 +199,18 @@ describe("a session that isn't the closed one asked for is stopped", () => {
       );
     });
 
+  // Why: a reviewer has fewer tools than were checked. It must get exactly those, and never one that wasn't checked.
+  test("a session with fewer tools must name exactly those", async () => {
+    const tools = TOOLS.slice(0, 1);
+    const last = async (init: object) => (await play({ scenario: "override", init }, { ...fake.spec, tools })).at(-1);
+    assert.equal((await last({ tools }))?.type, "turn.completed");
+    assert.deepEqual(await last({ tools: TOOLS }), {
+      type: "error",
+      errorClass: "adapter_incompatible",
+      detail: "tool_list_mismatch",
+    });
+  });
+
   test("a hook that ran", async () => {
     const events = await play({ scenario: "override", init: { subtype: "hook_started" } });
     assert.deepEqual(events, [{ type: "error", errorClass: "adapter_incompatible", detail: "hook_ran" }]);
@@ -363,6 +375,8 @@ describe("the start", () => {
     ["a name that could lead elsewhere", { gatewayUrl: "http://localhost:1/mcp" }, "tool_server_url_invalid"],
     ["a login in an address", { gatewayUrl: "http://a:b@127.0.0.1/mcp" }, "tool_server_url_invalid"],
     ["an address with a variable", { gatewayUrl: "http://127.0.0.1/$HOME" }, "tool_server_url_invalid"],
+    ["a tool that was not checked", { tools: ["Read"] }, "tools_not_checked"],
+    ["a session without a tool", { tools: [] }, "tools_not_checked"],
   ];
   for (const [name, change, reason] of refused)
     test(`refuses ${name}`, async () => {

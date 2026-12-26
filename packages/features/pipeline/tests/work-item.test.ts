@@ -13,6 +13,7 @@ import type {
   RunStart,
   TransitionRecordRequest,
 } from "@acharapakha/factory-contracts";
+import type { RunId } from "@acharapakha/factory-contracts/kernel";
 import { activityInfo } from "@temporalio/activity";
 import { ApplicationFailure } from "@temporalio/workflow";
 import { WORK_ITEM_CURSOR_QUERY, type WorkflowCursor, type WorkItemSnapshot } from "../src/workflows/index.ts";
@@ -474,6 +475,23 @@ describe("WorkItemWorkflow", () => {
           assert.deepEqual(releases(item), ["task_cancelled", "task_cancelled"]);
         });
       });
+
+    // Why: while the item is paused, both ends are only noted. The later one must not hide what the owner has to see.
+    test("a run that gets no session afterwards doesn't hide a protected value that another one showed", async () => {
+      const build = stage(task("t1", "shows_late"), task("t2", "stays_down_late"));
+      await lab.item({ stagePlans: { build } }, {}, async (item) => {
+        const { runs } = await item.until("running", running(2));
+        await item.command({ variant: "pause" });
+        for (const taskId of ["t1", "t2"]) {
+          const [runId = ""] = Object.entries(runs).find(([, owner]) => owner === taskId) ?? [];
+          await item.command({ variant: "cancel", runId: runId as RunId });
+          await item.until(`${taskId} ended`, (state) => !Object.hasOwn(state.runs, runId));
+        }
+        await item.command({ variant: "resume" });
+        const { item: end, lastEscalation } = await item.result();
+        assert.deepEqual([end.tag, lastEscalation], ["failed", "protected_value_shown"]);
+      });
+    });
 
     test("a stopped run that asks for a successor is ended with its item", async () => {
       await lab.item({ stagePlans: { build: stage(task("t1", "held")) } }, {}, async (item) => {
