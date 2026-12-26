@@ -35,6 +35,7 @@ import {
 import { clean, now, openProject, startRun } from "@acharapakha/factory-platform-db/live-run";
 import { aFence, aLogicalTurn, aRelease, testRunRules } from "@acharapakha/factory-testkit";
 import { principal } from "./fixtures/client-sessions.ts";
+import { ownSpendOnly, workPages } from "./fixtures/read-pages.ts";
 
 async function setup(t: TestContext) {
   const project = await openProject(t);
@@ -618,13 +619,7 @@ test("the list pages through every started item, newest first, and only for its 
     assert.deepEqual(progress, await owner.getWorkProgress(status.itemId));
   }
 
-  let cursor: string | undefined;
-  for (const [index, item] of items.entries()) {
-    const page = await owner.listWork({ limit: 1, ...(cursor !== undefined && { cursor }) });
-    assert.deepEqual(page.items, [item]);
-    assert.equal(page.next !== undefined, index < items.length - 1);
-    cursor = page.next ?? cursor;
-  }
+  const cursor = await workPages(owner);
 
   // Someone with rights in another project sees only that one, and a cursor of this one means nothing there.
   const other = await setup(t);
@@ -900,7 +895,7 @@ test("the owner sees agent time and tokens of an item, and how many turns have n
 
   await assert.rejects(member.getSpend(one.itemId, "own"), problem("access_denied"));
   await assert.rejects(owner.getSpend("item-none", "own"), problem("access_denied"));
-  await assert.rejects(owner.getSpend(one.itemId, "chain"), problem("invalid_request"));
+  await ownSpendOnly(owner, one.itemId);
 });
 
 // Why: a member may look. What spends the owner's money or ends the owner's work is the owner's to decide.

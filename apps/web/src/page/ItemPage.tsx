@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useRef, useState } from "react";
 import type { ApprovalDetail, Board, Change, OpenApproval } from "../reads.ts";
 import { filesNamed, warningsIn } from "./card-lines.ts";
 import { approveCommand, commandFor } from "./commands.ts";
-import { useApproval, useUsage } from "./connection.ts";
+import { type Asked, approvalKey, type Used } from "./controller.ts";
 import { type DiffLine, readDiff } from "./diff.ts";
 import { Command, CriticalWord, Line, PullRequest, placeOn, Since, StateWord, Warning } from "./parts.tsx";
 import { usageLines } from "./usage-text.ts";
@@ -223,14 +223,14 @@ function Decide({ detail, decidable, fresh, approve, line }: DecideProps) {
 
 interface ApprovalProps extends Place {
   readonly approval: OpenApproval;
+  readonly asked: Asked;
   readonly projectId: string;
   readonly fresh: boolean;
   /** Called with the digest of the change, once it was read. */
   readonly onChange: (request: string, digest: string) => void;
 }
-function Approval({ approval, projectId, itemId, request, fresh, onChange }: ApprovalProps) {
+function Approval({ approval, asked, projectId, itemId, request, fresh, onChange }: ApprovalProps) {
   const { approvalId, scopeDigest, decidable } = approval;
-  const asked = useApproval(approval);
   const digest =
     asked.state === "read" && asked.detail.change.state === "shown" ? asked.detail.change.digest : undefined;
   useEffect(() => {
@@ -275,8 +275,7 @@ function Approval({ approval, projectId, itemId, request, fresh, onChange }: App
 }
 
 /** In the terminal's words. Like there, nothing is said before the first agent has begun. */
-function Usage({ itemId, step }: { readonly itemId: string; readonly step: string }) {
-  const used = useUsage(itemId, step);
+function Usage({ used }: { readonly used: Used }) {
   if (used.state !== "read")
     return (
       <p className="quiet">
@@ -297,11 +296,13 @@ function Usage({ itemId, step }: { readonly itemId: string; readonly step: strin
 interface Props {
   readonly itemId: string;
   readonly board: Board;
+  readonly approvals: Readonly<Record<string, Asked>>;
+  readonly usage: Used;
   readonly fresh: boolean;
   readonly now: number;
 }
 /** One item and its approval. The board says what still waits, and a request is shown only as long as it does. */
-export function ItemPage({ itemId, board, fresh, now }: Props) {
+export function ItemPage({ itemId, board, approvals: askedByKey, usage, fresh, now }: Props) {
   const { card, step, mergedAs, open } = itemOf(board, itemId, now);
   const { approvals, allApprovals, projectId } = board;
   const name = card?.ticket ?? itemId;
@@ -381,7 +382,7 @@ export function ItemPage({ itemId, board, fresh, now }: Props) {
                 <Since key={approvalId} word="Asked" at={createdAt} now={now} />
               ))}
             </div>
-            {step !== undefined && <Usage itemId={itemId} step={step} />}
+            {step !== undefined && <Usage used={usage} />}
             <PullRequest {...card} />
             {mergedAs !== undefined && (
               <p>
@@ -408,17 +409,21 @@ export function ItemPage({ itemId, board, fresh, now }: Props) {
       {!(approvals && allApprovals) && (
         <p className="problem">Unknown: the inbox can't be read in full, so an approval may be waiting.</p>
       )}
-      {open.map((approval, index) => (
-        <Approval
-          key={`${approval.approvalId} ${approval.scopeDigest}`}
-          approval={approval}
-          itemId={itemId}
-          request={index + 1}
-          projectId={projectId}
-          fresh={fresh}
-          onChange={onChange}
-        />
-      ))}
+      {open.map((approval, index) => {
+        const key = approvalKey(approval.approvalId, approval.scopeDigest);
+        return (
+          <Approval
+            key={key}
+            approval={approval}
+            asked={askedByKey[key] ?? { state: "loading" }}
+            itemId={itemId}
+            request={index + 1}
+            projectId={projectId}
+            fresh={fresh}
+            onChange={onChange}
+          />
+        );
+      })}
       <section>
         <p className="quiet">More in the terminal:</p>
         <Line command={commandFor(projectId, "status", itemId)} />

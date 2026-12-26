@@ -58,9 +58,9 @@ export const lookup = {
   fence: attempt(2),
 };
 
-export function fixtureHost(t: TestContext) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "host-test-")));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+export function fixtureHost(t: TestContext, existingRoot?: string) {
+  const root = existingRoot ?? realpathSync(mkdtempSync(join(tmpdir(), "host-test-")));
+  if (!existingRoot) t.after(() => rmSync(root, { recursive: true, force: true }));
   const workspace = join(root, "work");
   const skills = join(root, "skills");
   const image = "sandbox-base:local";
@@ -111,6 +111,7 @@ export function fixtureHost(t: TestContext) {
   const exit = { exitCode: 0, oomKillSeen: false, error: null };
   const options: SessionHostOptions = {
     root,
+    hostId: "host-one",
     projectId: scope.projectId,
     profileId: "profile",
     profile,
@@ -304,6 +305,7 @@ export function fixtureHost(t: TestContext) {
       },
     }),
     facts: async () => ({ stagedRequests: [], failureObservations: [] }),
+    used: async () => true,
     policy: async () => ({
       branch: "task",
       labels: { sensitive: false, sSources: [], untrusted: true, uSources: ["run"] },
@@ -355,6 +357,7 @@ export function fixtureHost(t: TestContext) {
     }
     return {
       calls,
+      retryUsage: host.retryUsage,
       check,
       ready,
       run: calls["session.runTurn.v1"],

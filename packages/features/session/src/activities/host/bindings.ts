@@ -15,8 +15,9 @@ import type {
 } from "@acharapakha/factory-contracts";
 import type { AttachView } from "@acharapakha/factory-ports/attach-view";
 import type { ContainerRuntime } from "@acharapakha/factory-ports/container-runtime";
-import type { RuntimeEvent, SessionProfile, WorkerRuntime } from "@acharapakha/factory-ports/worker-runtime";
+import type { SessionProfile, WorkerRuntime } from "@acharapakha/factory-ports/worker-runtime";
 import type { Workspace } from "@acharapakha/factory-ports/workspace";
+import type { TurnUsed } from "../../questions.ts";
 import type { OutputHost } from "./output.ts";
 import type { PushHost, PushInput } from "./push.ts";
 
@@ -62,8 +63,10 @@ export interface TurnFacts {
   waiting?: boolean;
 }
 export interface SessionHostOptions {
-  /** Dedicated to this worker slot. Never mounted in a sandbox. */
+  /** Private local storage. Never mounted in a sandbox. */
   root: string;
+  /** Stable runner ID, unique among hosts using this root. */
+  hostId: string;
   projectId: string;
   profileId: string;
   profile: SessionProfile;
@@ -113,11 +116,8 @@ export interface SessionHostOptions {
       rotated(): readonly Uint8Array[];
       contain(reason: Parameters<OutputHost["contain"]>[0] | "secret_detected"): Promise<void>;
     };
-  facts(
-    execution: TurnExecution,
-    usage: readonly Extract<RuntimeEvent<Values>, { type: "usage" }>[],
-    journalId: string,
-  ): Promise<TurnFacts>;
+  facts(execution: TurnExecution): Promise<TurnFacts>;
+  used(usage: TurnUsed): Promise<true>;
   policy(
     execution: TurnExecution,
     head: string,
