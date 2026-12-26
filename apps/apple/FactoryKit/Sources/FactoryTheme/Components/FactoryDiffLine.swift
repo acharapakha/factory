@@ -99,6 +99,7 @@ public struct FactoryDiffLine: View {
     }
 
     public var body: some View {
+        let colors = theme.diffLineColors(for: kind)
         HStack(alignment: .firstTextBaseline, spacing: FactorySpacing.sm) {
             if showsNumbers {
                 HStack(alignment: .firstTextBaseline, spacing: FactorySpacing.xs) {
@@ -108,19 +109,19 @@ public struct FactoryDiffLine: View {
                         .frame(minWidth: 28, alignment: .trailing)
                 }
                 .monospacedDigit()
-                .foregroundStyle(gutterColor)
+                .foregroundStyle(colors.gutter)
                 .accessibilityHidden(true)
             }
 
             if kind != .hunk {
                 Text(kind.signText)
                     .fontWeight(.bold)
-                    .foregroundStyle(signColor)
+                    .foregroundStyle(colors.sign)
                     .accessibilityHidden(true)
             }
 
             Text(displayText)
-                .foregroundStyle(contentColor)
+                .foregroundStyle(colors.content)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -130,45 +131,10 @@ public struct FactoryDiffLine: View {
         .padding(.horizontal, FactorySpacing.md)
         .padding(.vertical, FactorySpacing.xs)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(backgroundColor)
+        .background(colors.background)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityText)
         .accessibilityAddTraits(.isStaticText)
-    }
-
-    private var backgroundColor: Color {
-        switch kind {
-        case .context: .clear
-        case .added: theme.fill(.success)
-        case .removed: theme.fill(.danger)
-        case .hunk: theme.surfaceAlt
-        case .notice: theme.fill(.attention)
-        }
-    }
-
-    private var signColor: Color {
-        switch kind {
-        case .context: theme.textSecondary
-        case .added: theme.text(.success)
-        case .removed: theme.text(.danger)
-        case .hunk: theme.text(.info)
-        case .notice: theme.text(.attention)
-        }
-    }
-
-    private var gutterColor: Color {
-        switch kind {
-        case .context, .hunk: theme.textSecondary
-        case .added, .removed, .notice: theme.text
-        }
-    }
-
-    private var contentColor: Color {
-        switch kind {
-        case .context: theme.text
-        case .added, .removed, .notice: theme.textStrong
-        case .hunk: theme.text(.info)
-        }
     }
 }
 

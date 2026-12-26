@@ -130,6 +130,36 @@ struct ThemeBehaviorTests {
         flush()
         #expect(probe.lastID == initialID, "Child @State reset when clearing text size override")
     }
+
+    @Test("factoryFont modifier grows hosted text views from large to accessibility5")
+    @MainActor
+    func factoryFontScalesHostedView() {
+        for style in FactoryTypeStyle.allCases {
+            let standardHost = NSHostingView(
+                rootView: Text("Factory status")
+                    .factoryFont(style)
+                    .environment(\.dynamicTypeSize, .large)
+            )
+            let ax5Host = NSHostingView(
+                rootView: Text("Factory status")
+                    .factoryFont(style)
+                    .environment(\.dynamicTypeSize, .accessibility5)
+            )
+            standardHost.layoutSubtreeIfNeeded()
+            ax5Host.layoutSubtreeIfNeeded()
+
+            let standardSize = standardHost.fittingSize
+            let ax5Size = ax5Host.fittingSize
+            #expect(
+                ax5Size.height >= standardSize.height * 1.7,
+                "\(style) hosted height did not grow near 2x: \(standardSize.height) -> \(ax5Size.height)"
+            )
+            #expect(
+                ax5Size.width >= standardSize.width * 1.7,
+                "\(style) hosted width did not grow near 2x: \(standardSize.width) -> \(ax5Size.width)"
+            )
+        }
+    }
     #endif
 }
 
