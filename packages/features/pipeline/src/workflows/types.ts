@@ -141,6 +141,8 @@ export interface WorkItemState extends ItemConfig {
   commands: Record<string, { readonly command: OwnerCommand; readonly answer: OwnerCommandDisposition | null }>;
   /** An owner stop reached the runs, so a resume must reach them too. */
   runsStopped: boolean;
+  /** The open runs that the owner stopped by name and has not let go on. Each waits for a person. */
+  stoppedRuns: readonly RunId[];
   lastRefusal: HumanStepRefusal | null;
   /** Why the last stage escalated or the item stopped. */
   lastEscalation: string | null;

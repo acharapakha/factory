@@ -10,6 +10,8 @@ import { priorAnswer, recordActivityWith, repository } from "./activity.ts";
 import type { LedgerEntry } from "./evidence.ts";
 import { conflict, invalid, stale, superseded } from "./refusal.ts";
 
+/** Far more than one attempt can use. An item would need 900,000 attempts of this size before a sum is not exact. */
+const MAX_COUNT = 1e10;
 type FenceState = { tag: "live"; fence: C.Fence } | { tag: "terminal"; fence: C.Fence };
 type FenceEvent =
   | { type: "fence_new_attempt"; attemptId: C.AttemptId }
@@ -379,6 +381,18 @@ export async function readTurnSeal(ctx: ProjectContext, input: C.BatchRequest) {
 export async function readRunItem(ctx: ProjectContext, runId: C.RunId) {
   if (!C.validateRunId(runId)) invalid("run");
   return repository(ctx).run(async (tx) => (await tx.query(sql.itemOfRun, runId))[0]);
+}
+/** Stores what one attempt at a turn used. A repeat keeps the first numbers. An attempt that never held the turn is refused. */
+export async function recordTurnUsage(ctx: ProjectContext, usage: sql.TurnUsage): Promise<void> {
+  const { runId, generation, turn, newInputTokens, cachedInputTokens, outputTokens } = usage;
+  const numbers = [generation, turn, newInputTokens, cachedInputTokens, outputTokens] as const;
+  if (!C.validateRunId(runId) || !numbers.every((n) => Number.isSafeInteger(n) && n >= 0 && n <= MAX_COUNT))
+    invalid("usage");
+  await repository(ctx).run(async (tx) => {
+    // Its numbers would stay, and the attempt that does hold the turn could no longer store its own.
+    if (!(await tx.query(sql.heldTurn, runId, generation, turn))[0]) superseded();
+    await tx.query(sql.saveUsage, ctx.projectId, runId, ...numbers);
+  });
 }
 /** The runs among these whose item has ended. A run that isn't stored is not among them. */
 export async function readEndedRuns(ctx: ProjectContext, runIds: readonly string[]) {

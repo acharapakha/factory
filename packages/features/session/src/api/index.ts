@@ -14,6 +14,7 @@ import {
   readRunSettings,
   readSettingsLayer,
   readTurnOrigin,
+  recordTurnUsage,
   StorageRefusal,
 } from "@acharapakha/factory-platform-db";
 import { ask, HOST_KEY, HOST_PATH, type HostQuestions, MAX_BYTES, readJson } from "../questions.ts";
@@ -30,7 +31,7 @@ export interface HostStoreOptions {
 
 /**
  * Answers the session host's questions from PostgreSQL. Each answer about a turn first checks that the attempt that
- * asks is still the live one, and nothing is remembered between two. No answer writes.
+ * asks is still the live one, and nothing is remembered between two. Only `used` writes.
  */
 export function hostStore({ db, principal, projectId: served }: HostStoreOptions): HostQuestions {
   async function scopeOf(projectId: string) {
@@ -67,6 +68,10 @@ export function hostStore({ db, principal, projectId: served }: HostStoreOptions
     },
     ended: async ({ projectId, runIds }) => readEndedRuns(await scopeOf(projectId), runIds),
     open: async ({ projectId }) => hasOpenItems(await scopeOf(projectId)),
+    async used(usage) {
+      await recordTurnUsage(await scopeOf(served), usage);
+      return true;
+    },
   };
 }
 

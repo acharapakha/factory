@@ -44,7 +44,7 @@ async function startBeside(t: TestContext, open: () => boolean, made: Parameters
   const unasked = async () => assert.fail("not asked at a start");
   const server = await serveHostQuestions(
     {
-      ...{ binding: unasked, original: unasked, policy: unasked, turn: unasked, staged: unasked },
+      ...{ binding: unasked, original: unasked, policy: unasked, turn: unasked, staged: unasked, used: unasked },
       ended: async () => [],
       open: async ({ projectId }) => projectId === PROJECT && open(),
     },

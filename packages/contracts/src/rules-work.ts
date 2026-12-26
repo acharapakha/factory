@@ -22,6 +22,7 @@ export const WORK_RULES = [
   "intake-source-bound",
   "intake-disposition",
   "work-status",
+  "work-list",
   "work-refs-resolve",
   "work-edges",
   "work-graph",
@@ -1038,6 +1039,19 @@ function workStatus({ status, revision, tasks, openSteers, spend }: Node, path: 
   return out;
 }
 
+/** Each row of a list tells of one item only, and its status keeps the rules of a status of its own. */
+function workList({ items }: Node, path: string): Violation[] {
+  return records(items).flatMap(({ status, reason, progress }, index) => {
+    const at = `${path}/items/${index}`;
+    if (!isRecord(status)) return [];
+    const mixed = [reason, progress].some((part) => isRecord(part) && part.itemId !== status.itemId);
+    return [
+      ...(mixed ? [{ rule: "work-list", path: at, what: "a row tells of more than one item" } as const] : []),
+      ...workStatus(status, `${at}/status`),
+    ];
+  });
+}
+
 /** Every rule of this file, on one object; `meter` counts the graph rules' steps. */
 export function workRules(
   node: Node,
@@ -1059,6 +1073,7 @@ export function workRules(
     ...intakeSourceBound(node, path),
     ...intakeDisposition(node, path),
     ...(schemaId === "urn:factory:work:WorkStatus:1" ? workStatus(node, path) : []),
+    ...(schemaId === "urn:factory:work:WorkList:1" ? workList(node, path) : []),
     ...workDefinition(node, path, meter),
     ...linkNotSelf(node, path),
     ...linkedOutcome(node, path),

@@ -86,6 +86,18 @@ test("read one ticket and preserve its sources", async () => {
   });
 });
 
+// Why: PostgreSQL refuses these signs, and a title must never be what stops a start.
+test("a title is kept in a form that storage takes", async () => {
+  const title = async (given: string) => {
+    const ticket = await read({ title: given });
+    assert(ticket.ok);
+    return ticket.value.title;
+  };
+  assert.equal(await title("Add\0 it \ud83d"), "Add it \ufffd");
+  assert.equal(await title("\u{1f600}".repeat(501)), "\u{1f600}".repeat(500));
+  assert.equal(await title(" \0"), undefined);
+});
+
 // A wrong, closed, oversized or misattributed answer cannot become an objective.
 for (const [name, changes, error] of [
   ["identifier", { identifier: "EX-2" }, "identifier_mismatch"],

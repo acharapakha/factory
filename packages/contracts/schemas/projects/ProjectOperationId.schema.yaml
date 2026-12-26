@@ -42,6 +42,7 @@ enum:
   - IssueSettingsChallenge
   - ListHumanSteps
   - ListLeases
+  - ListWork
   - PauseWork
   - PrepareEnrollment
   - RegisterResource

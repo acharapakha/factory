@@ -100,6 +100,36 @@ describe("the whole path", () => {
     });
   });
 
+  // Why: a stop ends the agent's work, and only a person can end the wait that follows. Letting the run go on is the one
+  // way that keeps the ticket. The files of the stopped session are gone, so no agent may go on in that session.
+  test("a stopped run waits, and a resume starts its step again in a new session", async () => {
+    await lab.ticket(TABLE, async (ticket) => {
+      const { world } = ticket;
+      world.hold = Promise.withResolvers();
+      await ticket.start();
+      const { fence } = await world.turnBegun.next();
+      const { runId } = fence;
+      assert.equal(await ticket.command("resume", runId), "invalid_request", "nothing is stopped yet");
+      assert.equal(await ticket.command("stop", runId), null);
+      await ticket.runIs("stopped");
+      // The test server can't take the end of a turn and the wish to cancel it at once.
+      world.hold.resolve();
+      assert.equal(world.count("session.runTurn.v1"), 1);
+      assert.equal(await ticket.command("stop", runId), null, "a second stop changes nothing");
+      assert.equal(await ticket.command("resume", runId), null);
+      assert.equal(await ticket.command("resume", runId), "invalid_request", "it goes on already");
+      await ticket.resolve(await ticket.asked(), "approved");
+      const { item } = await ticket.end();
+      assert.equal(item.tag, "closed");
+      assert.deepEqual(
+        world.turns.map(({ state }) => state),
+        ["abandoned", "committed"],
+      );
+      assert.deepEqual([world.runs.size, world.opened.length, new Set(world.opened).size], [1, 2, 2]);
+      clean(ticket);
+    });
+  });
+
   // Why: a host that is lost each time must end the item with nothing shipped and nothing held.
   test("a run that is lost each time ends the item", async () => {
     await lab.ticket(TABLE, async (ticket) => {

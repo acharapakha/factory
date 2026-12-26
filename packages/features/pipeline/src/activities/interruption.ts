@@ -26,7 +26,7 @@ const runNamedBy = (payload: unknown) =>
 export async function readInterruption(
   context: ProjectContext,
   { runId, commandKey, causeRef }: Pick<RunTransitionRequest, "runId" | "commandKey" | "causeRef">,
-): Promise<{ readonly type: "stop_authorized" | "run_cancelled" } | undefined> {
+): Promise<{ readonly type: "stop_authorized" | "resume_explicit" | "run_cancelled" } | undefined> {
   const itemId = await readRunItem(context, runId);
   const another = (named: string) => itemId !== undefined && named !== itemId;
   if (commandKey !== undefined) {
@@ -36,6 +36,7 @@ export async function readInterruption(
     if (named !== undefined && named !== runId) return undefined;
     const { operationName } = command.receipt;
     if (operationName === "StopWork") return { type: "stop_authorized" };
+    if (operationName === "ResumeWork") return { type: "resume_explicit" };
     return operationName === "CancelWork" ? { type: "run_cancelled" } : undefined;
   }
   if (causeRef === undefined) return undefined;

@@ -193,7 +193,10 @@ function result(fields: Fields): Frame {
     status: count(fields, "api_error_status"),
     loggedOut: fields.api_error === "no_credential",
     usage: {
-      ...(fresh === undefined ? {} : { inputTokens: fresh + (written ?? 0) + (cached ?? 0) }),
+      // With a part missing the sum would look whole and be too small.
+      ...(fresh === undefined || written === undefined || cached === undefined
+        ? {}
+        : { inputTokens: fresh + written + cached }),
       ...(output === undefined ? {} : { outputTokens: output }),
       ...(cached === undefined ? {} : { cachedTokens: cached }),
     },

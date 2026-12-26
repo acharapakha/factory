@@ -84,6 +84,7 @@ const FAMILIES = [
   "plan_rejected_",
   "program_mismatch:",
   "route_to_",
+  "run_not_resumed:",
   "unknown_frame:",
 ] as const;
 

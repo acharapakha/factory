@@ -47,7 +47,13 @@ function validWorkType(definition: WorkDefinition): ValidWorkType {
 
 /** The fields a state carried on by an earlier version of this workflow may not have. */
 const added = () =>
-  ({ shipPhase: null, ciWaitUntil: null, unfinishable: null, releasedCheckIns: [] }) satisfies Partial<WorkItemState>;
+  ({
+    shipPhase: null,
+    ciWaitUntil: null,
+    unfinishable: null,
+    releasedCheckIns: [],
+    stoppedRuns: [],
+  }) satisfies Partial<WorkItemState>;
 
 function initialState(start: WorkItemStart, initialStage: string): WorkItemState {
   const { kind: _, intake, waiters, ...config } = start;

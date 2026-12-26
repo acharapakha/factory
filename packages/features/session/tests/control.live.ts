@@ -333,6 +333,38 @@ for (const command of ["stop", "revoke"] as const)
       ]);
     });
 
+// Why: control answers for a turn's journal only under a live fence. Read after the stop took the fence, the journal
+// would fail every stopped run, and nobody would learn of a protected value in it.
+test("a stop during a turn reads the turn's journal while control still answers for it", async () => {
+  const stop = crypto.randomUUID();
+  const p = await project(database, {
+    interruption: async ({ commandKey }) => ({ type: commandKey === stop ? "stop_authorized" : "resume_explicit" }),
+  });
+  const { projectId } = p.f.start;
+  const send = (kind: "stop" | "resume", commandKey: string) =>
+    lab.handle(p.f).signal("session.runCommand.v1", { projectId, kind, commandKey });
+  const read = p.f.fakes["session.readJournal.v1"];
+  assert.ok(read);
+  const answers: string[] = [];
+  const ended = Promise.withResolvers<void>();
+  p.f.fakes["session.readJournal.v1"] = async (request) => {
+    const journal = await read(request).finally(() => ended.resolve());
+    answers.push(journal.variant);
+    return journal;
+  };
+  p.f.fakes["session.runTurn.v1"] = async (execution) => {
+    p.f.executions.push(execution);
+    if (p.f.executions.length > 1) return p.host.seal(execution, { wipCommit: head }).result;
+    await send("stop", stop);
+    await send("resume", crypto.randomUUID());
+    await ended.promise;
+    return lost();
+  };
+  assert.equal((await lab.run(p.f)).result.variant, "completed");
+  assert.deepEqual(answers, ["missing"]);
+  assert.equal(p.f.executions.length, 2);
+});
+
 // Why: storage can be fenced before the workflow hears of it. The result can't be stored then, and a resume would
 // do the work again.
 test("a run whose finished turn can't be committed any more ends and says why", async () => {

@@ -190,6 +190,7 @@ export function terminalFixture(scenario: string) {
     }),
     visibleProjects: () => [{ projectId: approval.projectId, name: "one" }],
   };
+  const TOKENS = { new_input_tokens: 12_300, cached_input_tokens: 812_000, output_tokens: 5_400 };
   // The open approval belongs to another item.
   const NOTHING_OPEN = [
     "other-item",
@@ -286,6 +287,7 @@ export function terminalFixture(scenario: string) {
         const url = "https://github.com/example-org/example-repo/pull/12";
         const mergeRevision = "4".repeat(40);
         const known: Record<string, object> = {
+          "run-stopped": { pullRequest: { variant: "none" }, waitsFor: { kind: "resume" } },
           "ci-wait": { pullRequest: { ...pull, url }, waitsFor: { kind: "checks", reason: "ci_never_started" } },
           "red-wait": {
             pullRequest: { ...pull, url },
@@ -340,7 +342,58 @@ export function terminalFixture(scenario: string) {
         return { ...queue, answer: { at, list } };
       },
     ],
+    [
+      "ListWork",
+      (_principal, input) => {
+        const page = readFixture("work/WorkList/two-items") as { value: Awaited<ReturnType<Client["listWork"]>> };
+        const { projectId, items } = page.value;
+        const [open, failed] = items;
+        if (!open || !failed) throw new Error("The list fixture has too few items");
+        if (scenario === "nothing-started") return { projectId, items: [] };
+        // The newest is over here, so the terminal has to put the open one first.
+        const over = { ...failed, status: { ...failed.status, lastTransitionAt: "2026-01-02T03:04:05.000Z" } };
+        const title = `Fix\n\u202e${"x".repeat(200)}`;
+        // The cursor names the last item of its page, as the service makes it.
+        const next = Buffer.from(open.status.itemId).toString("base64url");
+        if ((input as { cursor?: string }).cursor === next)
+          return { projectId, items: [{ ...over, ticket: { ...over.ticket, key: "EX-0" } }] };
+        return { projectId, items: [over, { ...open, ticket: { ...open.ticket, title } }], next };
+      },
+    ],
+    [
+      "GetSpend",
+      () => {
+        if (scenario === "member") return undefined;
+        if (scenario === "usage-lost") throw new Error("The connection ends without an answer");
+        const amounts = {
+          "agent-at-work": { agent_seconds: 7_500, turns: 1, turns_without_tokens: 1 },
+          closed: { agent_seconds: 840, turns: 3, turns_without_tokens: 0, ...TOKENS },
+          ended: { agent_seconds: 840, turns: 3, turns_without_tokens: 1, ...TOKENS },
+        }[scenario] ?? { agent_seconds: 0, turns: 0, turns_without_tokens: 0 };
+        const quantitiesByUnit = Object.entries(amounts).map(([unit, quantity]) => ({
+          unit,
+          quantity,
+          measurementQuality: "reported",
+        }));
+        return {
+          projectId: "proj-1",
+          rootItemId: "item-1",
+          asOfCursor: "9",
+          scope: "own",
+          includedItemIds: ["item-1"],
+          byItem: [{ itemId: "item-1", totalsByCurrency: [], quantitiesByUnit }],
+          totalsByCurrency: [],
+          quantitiesByUnit,
+          estimatedComponents: [],
+          unavailableComponents: [],
+          completeness: "incomplete",
+          gaps: ["unavailable_cost"],
+          evidenceRefs: [],
+        };
+      },
+    ],
     write("StopWork"),
+    write("ResumeWork"),
     write("CancelWork"),
     [
       "GetApproval",

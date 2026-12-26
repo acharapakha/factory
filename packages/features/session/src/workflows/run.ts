@@ -37,6 +37,8 @@ const PROTECTED_VALUE = "protected_value_shown";
 const UNKNOWN_FRAME = "unknown_frame";
 /** The agent's program is not what the factory can work with. The detail says what was seen. */
 const PROGRAM_MISMATCH = "program_mismatch";
+/** How long a stop waits for what the host wrote down about the turn. After that it counts without it. */
+const JOURNAL_READ_MS = 2 * 60_000;
 /** How long a recovery waits for the rest of a journal before the run ends. */
 const INGESTION_WAIT_MS = 5 * 60_000;
 
@@ -116,7 +118,6 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   const boundaryIO = boundary(start, pending, io, count);
   let settings = carried?.settings;
   let session = carried?.session;
-  let resumable: Session | undefined;
   let fenceState: runs.RunFenceState | undefined =
     carried?.fenceState ?? (session && { tag: "live", fence: session.fence });
   let slot: wire.SlotRelease | undefined;
@@ -127,8 +128,12 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   let unfinished = false;
   /** Why the run fails, when its outcome has no word for it. */
   let told: ApplicationFailure | undefined;
+  /** The last turn that a host was asked to run. */
+  let handed: Turn | undefined;
   let resultRef: string | undefined;
   let approvalPending = false;
+  /** A cancel holds for good. A fence can replace it while the run is stopping, so it is kept until the run is stopped. */
+  let cancel: Cause | undefined;
   let successorRunId: wire.RunId | undefined;
   let polling: Extract<wire.ProfileChoice, { variant: "binding_exhausted" }> | undefined;
   let misses = 0;
@@ -255,17 +260,15 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     });
     requireValid(receipt.runId === runId);
     if (!next.ok) return;
+    // Before the turn is given up: control doesn't answer for its journal after that.
+    if (event.type === "stop_authorized" && (await wroteExposure())) told = exposure();
     if (
       (state.tag === "suspended" || state.tag === "stopping" || state.tag === "recovering") &&
       settings &&
       pending.counters.last?.active
     )
       await boundaryIO.observe(settings, false);
-    if (event.type === "stop_authorized" && cause.commandKey && session?.native) resumable = session;
-    if (fenceState && event.type === "run_fenced") {
-      resumable = undefined;
-      await bump({ type: "fence_revoke", reason: event.reason });
-    }
+    if (fenceState && event.type === "run_fenced") await bump({ type: "fence_revoke", reason: event.reason });
     if (fenceState && (event.type === "stop_authorized" || event.type === "run_cancelled"))
       await bump({ type: "fence_stop" });
     if (fenceState && event.type === "successor_started") await bump({ type: "successor_created" });
@@ -424,30 +427,32 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     });
     return "sandbox_ready";
   }
-  // Recovery retains its grant. All other paths acquire and release their own on retry.
+  /**
+   * Recovery retains its grant. All other paths acquire and release their own on retry. A resume always begins a new
+   * session: the sandbox of the stopped one is gone, so its agent would count on files that are no longer there.
+   */
   async function setup(options: { resume?: Cause; current?: wire.Fence } = {}) {
     const { resume } = options;
     const recovering = state.tag === "recovering";
     const replacing = recovering || state.tag === "suspended" || state.tag === "admitting";
-    const previous = resume ? resumable : session;
+    const previous = session;
+    /** While the run is stopped, a successor can take over. After that, only the reason is left to say. */
+    const notResumed = (cause: Cause, reason: string) => {
+      if (state.tag === "stopped") return move({ type: "resume_explicit", providerEligible: false }, cause);
+      throw ApplicationFailure.nonRetryable("The stopped run could not begin a new session", reason);
+    };
     if (!replacing) await snapshot("next_session");
     let current = options.current;
-    let otherHost = false;
     while (!interrupted()) {
       current ??= await attempt();
       if (interrupted()) return;
       try {
-        const kept =
-          !otherHost &&
-          previous?.native &&
-          (!resume || settings?.values["pack.runs.resume_policy"] === "resume_same_session")
-            ? previous.receipt
-            : undefined;
+        const kept = previous?.native ? previous.receipt : undefined;
         const sessionId = kept?.sessionId ?? uuid4();
         const { resolution, choice } = await select(current, sessionId);
         if (interrupted()) return;
         if (choice?.variant !== "selected") {
-          if (resume) return move({ type: "resume_explicit", providerEligible: false }, resume);
+          if (resume) return notResumed(resume, "provision_failed");
           if (choice?.variant === "binding_exhausted" && (state.tag === "requested" || state.tag === "admitting")) {
             polling = choice;
             return move({ type: "binding_exhausted" });
@@ -459,29 +464,25 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
           return;
         }
         requireValid(resolution.variant === "resolved");
+        // Recorded before the wait for a slot and a sandbox: nobody has to act for the run any more.
+        if (resume && state.tag === "stopped") await move({ type: "resume_explicit", providerEligible: true }, resume);
+        if (interrupted()) return;
         const hostId = recovering ? previous?.hostId : await admit(current, choice);
         if (interrupted()) return;
         if (!hostId) {
           if (state.tag === "suspended") return;
           if (state.tag === "provisioning") return move({ type: "provision_failed" });
-          if (resume) return move({ type: "resume_explicit", providerEligible: false }, resume);
+          if (resume) return notResumed(resume, "provision_failed");
           return move({ type: "binding_exhausted" });
         }
         requireValid(!replacing || previous?.hostId === hostId);
-        if (kept && previous?.hostId !== hostId) {
-          // The kept session lives on another host: select again for a new one.
-          otherHost = true;
-          await release("interrupted");
-          continue;
-        }
         if (state.tag === "requested") await move({ type: "slots_granted" });
         if (interrupted()) return;
         const result = await provision(current, choice, resolution, hostId, sessionId, kept);
-        resumable = undefined;
         if (!result || interrupted()) return;
         if (resume) {
-          await release("wait");
-          return move({ type: "resume_explicit", providerEligible: result === "sandbox_ready" }, resume);
+          if (result !== "sandbox_ready") return notResumed(resume, result);
+          return release("wait");
         }
         if (!replacing) return move({ type: result });
         if (result === "sandbox_ready") return current;
@@ -588,11 +589,49 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     return exhausted();
   }
 
-  const shown = () =>
-    end(
-      PROTECTED_VALUE,
+  const exposure = () =>
+    ApplicationFailure.nonRetryable(
       "An output of the agent contained a protected value, such as a login or the address of the account. It was withheld, and the run was ended",
+      PROTECTED_VALUE,
     );
+  const shown = () => {
+    told = exposure();
+    return exhausted();
+  };
+
+  /**
+   * Whether the host found a protected value in the turn that is being stopped. After a stop it reports only the stop,
+   * and its journal has the rest. It answers once the turn has ended there. The agent was told to end before this.
+   */
+  async function wroteExposure() {
+    if (!turn || turn !== handed || !session || !fenceState || turn.state.tag === "attempt_superseded_exit")
+      return false;
+    if (!patched("journal-before-stopped")) return false;
+    const { turn: logicalTurn, fence } = turn.state;
+    const { hostId } = session;
+    const request = { ...base, logicalTurn, originalAttemptId: fence.attemptId, fence: fenceState.fence };
+    let answer: { journal?: wire.JournalRef; error?: unknown } | undefined;
+    const reading = new CancellationScope({ cancellable: true });
+    const read = reading
+      .run(() => io.readJournal(hostId)(request))
+      .then(
+        (journal) => {
+          answer = { journal };
+        },
+        (error: unknown) => {
+          answer = { error };
+        },
+      );
+    // Nothing goes on after a cancel or a fence, so neither waits for this.
+    const ends = () => pending.commands.some((c) => ("kind" in c ? c.kind === "cancel" : !("successorRunId" in c)));
+    await condition(() => answer !== undefined || ends(), JOURNAL_READ_MS);
+    const { journal, error } = answer ?? {};
+    reading.cancel();
+    await read;
+    // The same rule as in a recovery: a host that can't be reached says nothing.
+    if (error !== undefined && !(failure(error) instanceof TimeoutFailure)) throw error;
+    return journal?.variant === "found" && journal.loss?.reason === PROTECTED_VALUE;
+  }
 
   async function settled({ logicalTurn, checkpointId, turnOutcome }: wire.CommittedTurn) {
     if (state.tag === "recovering") await move({ type: "attempt_started", turn: logicalTurn, providerEligible: true });
@@ -734,6 +773,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     execution = new CancellationScope({ cancellable: true });
     try {
       const run = io.runTurn(session.hostId);
+      handed = turn;
       let done = false;
       const invocationResult = execution
         .run(() => run(invocation))
@@ -857,11 +897,14 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     if (!("kind" in c)) return move({ type: "run_fenced", reason: c.reason }, source);
     if (c.kind === "resume") {
       if (state.tag === "stopped") {
+        // Finished work needs no sandbox, so nothing that fails there may cost it.
+        if (resultRef) return move({ type: "resume_explicit", providerEligible: true }, source);
         pending.mailbox = true;
         await setup({ resume: source });
       } else await move({ type: "resume_explicit", providerEligible: false }, source);
       return;
     }
+    if (c.kind === "cancel") cancel = source;
     await move({ type: c.kind === "stop" ? "stop_authorized" : "run_cancelled" }, source);
   }
 
@@ -900,6 +943,24 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       if (state.tag === "stopped") {
         await release("interrupted");
         await teardown(true);
+        if (told) throw told;
+        if (cancel) {
+          await move({ type: "run_cancelled" }, cancel);
+          continue;
+        }
+      }
+      const [first] = pending.commands;
+      if (first && "kind" in first && first.kind === "resume") {
+        // What came after a resume overrules it, and must not wait for what the resume would set up.
+        if (interrupted()) {
+          pending.commands.shift();
+          continue;
+        }
+        // It answers the stop that is being carried out, so it waits until the run is stopped.
+        if (state.tag === "stopping") {
+          await move({ type: "interrupt_confirmed" });
+          continue;
+        }
       }
       const next = pending.commands.shift();
       if (next) {
@@ -930,12 +991,12 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
           await setup();
           break;
         case "idle": {
-          requireValid(settings && session && fenceState);
           await boundaryIO.gates(!resultRef);
           if (resultRef) {
             await move({ type: "task_result_submitted" }, { causeRef: resultRef });
             break;
           }
+          requireValid(settings && session && fenceState);
           if (commits >= settings.values["run.turns_per_history"]) {
             return continueAsNew(start, { session, settings, pending, effectSeq, fenceState } satisfies Continued);
           }

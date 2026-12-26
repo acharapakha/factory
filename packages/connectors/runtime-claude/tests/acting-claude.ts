@@ -100,7 +100,7 @@ async function act(): Promise<void> {
     stop_reason: "end_turn",
     terminal_reason: "completed",
     num_turns: calls + 1,
-    usage: { input_tokens: 10, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 10 },
+    usage: { input_tokens: 10, cache_creation_input_tokens: 5, cache_read_input_tokens: 1000, output_tokens: 20 },
     result: "Done.",
   });
 }

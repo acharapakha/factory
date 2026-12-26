@@ -376,6 +376,32 @@ test("a journal read during a turn that still ends waits for how it ends", async
   await Promise.all([run, ended]);
 });
 
+// Why: the cancel of the activity comes with a heartbeat, so many seconds late. Until then the agent would work on. A
+// recovery reads under a new attempt, and may still take over a turn that finishes.
+for (const reader of ["stop", "recovery"] as const)
+  test(`a journal read for a ${reader} ${reader === "stop" ? "ends" : "leaves"} the turn that still works`, async (t) => {
+    const f = fixtureHost(t);
+    const interrupted = Promise.withResolvers<void>();
+    f.state.interrupted = interrupted.resolve;
+    const a = await f.open();
+    const read = () =>
+      reader === "stop" ? a.calls["session.readJournal.v1"]({ ...lookup, fence: execution.fence }) : a.read();
+    let reading: ReturnType<typeof read> | undefined;
+    f.state.turn = async function* () {
+      yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
+      reading = read();
+      if (reader === "stop") await interrupted.promise;
+      yield { type: "turn.completed", stopReason: "end" };
+    };
+    await a.ready();
+    const run = a.run(execution);
+    if (reader === "stop") await assert.rejects(run, CancelledFailure);
+    else assert.equal((await run).variant, "completed");
+    const found = await reading;
+    assert.ok(found?.variant === "found");
+    assert.equal(found.phase, reader === "stop" ? "lost" : "completed");
+  });
+
 // A quota poll is independent of both a run and a login, while a provider limit is a normal result.
 test("quota unavailable never starts Claude, rate limit keeps its own disposition", async (t) => {
   const f = fixtureHost(t);

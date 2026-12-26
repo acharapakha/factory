@@ -110,6 +110,8 @@ export class World {
   readonly calls: ActivityName[] = [];
   /** Turns the host loses before one ends well. */
   losses = 0;
+  /** Set, the first turn begins and ends without a result once this is resolved. */
+  hold: PromiseWithResolvers<void> | null = null;
   /** The profile's provider can't be used any more once a run was lost. */
   providerGone = false;
   /** Turns that end with a check-in due and no result, before one ends with a result. */
@@ -122,6 +124,8 @@ export class World {
   /** The item of each traversal. */
   readonly traversals = new Map<string, string>();
   readonly sessions = new Map<string, Session>();
+  /** The session of each start of an agent's sandbox. */
+  readonly opened: string[] = [];
   readonly runs = new Map<string, RunRow>();
   readonly turns: TurnRow[] = [];
   /** The request that holds the one slot. */
@@ -134,6 +138,9 @@ export class World {
   readonly approvals = new Map<string, ApprovalRow>();
   readonly approvalAsked = new Events<ApprovalRow>();
   readonly turnCommitted = new Events<TurnRow>();
+  readonly turnBegun = new Events<TurnRow>();
+  /** Every state a run came to, in order. */
+  readonly runStates = new Events<{ readonly runId: string; readonly state: string }>();
   /** The fake code host: one repository with one branch besides main. */
   readonly codeHost: { main: string; branch: string | null; pullRequest: "none" | "open" | "merged" } = {
     main: commit("0"),

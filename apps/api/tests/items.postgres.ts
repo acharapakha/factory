@@ -20,9 +20,12 @@ import {
   recordCapacityPool,
   recordItemManifest,
   recordItemTransition,
+  recordRunTransition,
   recordRuntimeRelease,
   recordStageRuntime,
+  recordTurnUsage,
   relayOnce,
+  reserveTurn,
 } from "@acharapakha/factory-platform-db";
 import { clean, now, openProject, startRun } from "@acharapakha/factory-platform-db/live-run";
 import { aFence, aLogicalTurn, aRelease, testRunRules } from "@acharapakha/factory-testkit";
@@ -47,6 +50,7 @@ async function setup(t: TestContext) {
     import { commandBindings } from "./src/bindings/commands.ts";
     import { startHttp } from "./src/bindings/http.ts";
     import { intakeBindings } from "./src/bindings/intake.ts";
+    import { spendBindings } from "./src/bindings/spend.ts";
     import { ticketBindings } from "./src/bindings/tickets.ts";
     import { workBindings } from "./src/bindings/work.ts";
     import { clientAuth, itemSource } from "./tests/fixtures/items-service.ts";
@@ -59,6 +63,7 @@ async function setup(t: TestContext) {
     const server = await startHttp({ host: "127.0.0.1", port: 0, clientAuth: clientAuth(PROJECT) }, [
       ...intakeBindings({ db, servingBuild: "test", source: async () => source }),
       ...workBindings(db, "test"),
+      ...spendBindings(db),
       ...commandBindings(db),
       ...ticketBindings(db, async () => source),
     ]);
@@ -175,7 +180,7 @@ test("a ticket is started as long as its item can do something, whatever the tra
 });
 
 // Why: the exact end and the wait for CI are what the owner acts on, and a cancel must reach the workflow as asked.
-test("status and reason follow the stored item, and stop and cancel are handed to its workflow", async (t) => {
+test("status and reason follow the stored item, and stop, resume and cancel are handed to its workflow", async (t) => {
   const { start, owner, context, projectId, actor, asOwner } = await setup(t);
   const id = (await start("one")).resultingRef?.id;
   assert.ok(validateItemId(id));
@@ -230,13 +235,21 @@ test("status and reason follow the stored item, and stop and cancel are handed t
   assert.equal(work.lastTransitionAt, last.at.toISOString());
   assert.deepEqual(await owner.getWorkReason(id), { projectId, itemId: id, ciWaitUntil });
 
-  const [stopId, cancelId, runId]: unknown[] = ["stop-1", "cancel-1", "run-1"];
-  assert.ok(validateCommandId(stopId) && validateCommandId(cancelId) && validateRunId(runId));
+  const [stopId, resumeId, cancelId, runId]: unknown[] = ["stop-1", "resume-1", "cancel-1", "run-1"];
+  assert.ok(validateCommandId(stopId) && validateCommandId(resumeId) && validateCommandId(cancelId));
+  assert.ok(validateRunId(runId));
   const stopped = await owner.stopWork(id, {
     commandId: stopId,
     schemaId: "urn:factory:work:StopWork:1",
     payload: { runId },
   });
+  const resumed = await owner.resumeWork(id, {
+    commandId: resumeId,
+    schemaId: "urn:factory:work:ResumeWork:1",
+    expectedRevision: "2",
+    payload: { target: { variant: "run", runId } },
+  });
+  assert.equal(resumed.disposition, "accepted");
   const cancelled = await owner.cancelWork(id, {
     commandId: cancelId,
     schemaId: "urn:factory:work:CancelWork:1",
@@ -251,6 +264,13 @@ test("status and reason follow the stored item, and stop and cancel are handed t
   const sent = (variant: string) => rows.find((row) => JSON.stringify(row.payload).includes(`"${variant}"`));
   const common = { projectId, itemId: id };
   assert.deepEqual(sent("stop")?.payload, { variant: "stop", commandKey: sent("stop")?.key, runId, ...common });
+  assert.deepEqual(sent("resume")?.payload, {
+    variant: "resume",
+    commandKey: sent("resume")?.key,
+    expectedRevision: "2",
+    runId,
+    ...common,
+  });
   assert.deepEqual(sent("cancel")?.payload, {
     variant: "cancel",
     commandKey: sent("cancel")?.key,
@@ -407,6 +427,98 @@ test("a cancelled item waits for no slot", async (t) => {
   assert.deepEqual(await owner.getWorkProgress(item.itemId), item.nothing);
 });
 
+// Why: this list is the only way to find an item without its ID. It must miss none, and show nobody else's.
+test("the list pages through every started item, newest first, and only for its own project", async (t) => {
+  const { start, owner, member, stranger, projectId, asOwner } = await setup(t);
+  assert.deepEqual(await owner.listWork(), { projectId, items: [] });
+  const ids: string[] = [];
+  for (const [index, key] of ["EX-1", "EX-2", "EX-5"].entries()) {
+    const id = (await start(`start-${index}`, key)).resultingRef?.id ?? "";
+    ids.unshift(id);
+    // The next ticket can start only after the end of this one.
+    if (index < 2)
+      await asOwner(
+        `insert into public.items_projection values ($1,$2,'task','failed',0,'{"variant":"stable"}','manifest','[]',1,'origin','ci_failed')`,
+        [projectId, id],
+      );
+  }
+  // A second start of a ticket at work is stored, but it is no item of its own.
+  assert.equal((await start("again", "EX-5")).resultingRef?.kind, "running_item");
+  // Starts of one moment keep their places, too.
+  await asOwner("update public.intakes set received_at=$2 where project_id=$1 and item_id<>$3", [
+    projectId,
+    now,
+    ids[0],
+  ]);
+
+  const { items, next } = await member.listWork();
+  assert.equal(next, undefined);
+  assert.deepEqual([items[0]?.status.itemId, items.length], [ids[0], 3]);
+  assert.deepEqual(new Set(items.map(({ status }) => status.itemId)), new Set(ids));
+  assert.deepEqual(
+    [items[0]?.ticket.key, items[0]?.ticket.title, items[0]?.ticket.labels.untrusted],
+    ["EX-5", "Title", true],
+  );
+  assert.deepEqual(
+    items.map(({ status }) => status.status),
+    ["received", "failed", "failed"],
+  );
+  for (const { status, reason, progress } of items) {
+    assert.deepEqual(status, await owner.getWorkStatus(status.itemId));
+    assert.deepEqual(reason, await owner.getWorkReason(status.itemId));
+    assert.deepEqual(progress, await owner.getWorkProgress(status.itemId));
+  }
+
+  let cursor: string | undefined;
+  for (const [index, item] of items.entries()) {
+    const page = await owner.listWork({ limit: 1, ...(cursor !== undefined && { cursor }) });
+    assert.deepEqual(page.items, [item]);
+    assert.equal(page.next !== undefined, index < items.length - 1);
+    cursor = page.next ?? cursor;
+  }
+
+  // Someone with rights in another project sees only that one, and a cursor of this one means nothing there.
+  const other = await setup(t);
+  await other.start("elsewhere");
+  const elsewhere = await other.owner.listWork();
+  assert.equal(elsewhere.items.length, 1);
+  assert.ok(!ids.includes(elsewhere.items[0]?.status.itemId ?? ""));
+  assert.deepEqual(await owner.listWork(), { projectId, items });
+  assert.ok(cursor);
+  await assert.rejects(other.owner.listWork({ cursor }), problem("invalid_request"));
+
+  // An item from before titles were kept still has its place.
+  await asOwner("update public.intakes set ticket=ticket-'title' where project_id=$1", [projectId]);
+  assert.equal((await owner.listWork({ limit: 1 })).items[0]?.ticket.title, undefined);
+  await assert.rejects(stranger.listWork(), problem("access_denied"));
+  const encoded = (text: string) => Buffer.from(text).toString("base64url");
+  // The last one decodes to a good item ID all the same.
+  for (const wrong of [encoded("item-none"), encoded("\0"), `${cursor}A`])
+    await assert.rejects(owner.listWork({ cursor: wrong }), problem("invalid_request"));
+});
+
+// Why: nothing goes on after a stop until a person acts. Without a word of that, the item looks as if it were at work.
+test("the progress of an item says that a stopped run waits to be let go on", async (t) => {
+  const project = await setup(t);
+  const { start, owner, asOwner } = project;
+  const id = (await start("one")).resultingRef?.id ?? "";
+  const { runId } = await startRun(project, "one", { item: id.slice("item-".length) });
+  const kind = async (phase: string) => {
+    await asOwner("update public.run_fences set run_state=$2 where run_id=$1", [
+      runId,
+      JSON.stringify({ runId, tag: phase }),
+    ]);
+    const { waitsFor } = await owner.getWorkProgress(id);
+    // The list has to say it, too: it is where the owner sees that an item needs somebody.
+    assert.deepEqual((await owner.listWork()).items[0]?.progress.waitsFor, waitsFor);
+    return waitsFor?.kind;
+  };
+  assert.equal(await kind("idle"), undefined);
+  assert.equal(await kind("stopped"), "resume");
+  await asOwner("update public.items_projection set status='stopping' where item_id=$1", [id]);
+  assert.equal(await kind("stopped"), undefined);
+});
+
 /** One item whose workflow no longer answers, and the owner's cancels of it. */
 async function lostItem(t: TestContext) {
   const project = await setup(t);
@@ -509,8 +621,96 @@ test("a missing workflow ends its item only after the server's retention", async
   assert.equal((await readRunState(context, runId))?.state.tag, "cancelled");
 });
 
+// Why: time and tokens are what the owner pays with. Another item's, a member's look or a wait must not get in.
+test("the owner sees agent time and tokens of an item, and how many turns have none", async (t) => {
+  const project = await setup(t);
+  const { owner, member, context, asOwner, projectId } = project;
+  const one = await startRun(project, "one", { item: "used" });
+  const again = await one.replace();
+  await one.resume(again);
+  const adoption = { variant: "adopt_native_resume", turn: one.logicalTurn, priorFence: one.fence } as const;
+  const { assignmentId } = one;
+  await reserveTurn(context, { projectId, assignmentId, fence: again, requestId: "adopt", adoption }, testRunRules);
+  // The next run moves the item on, so the first one is continued before it.
+  const silent = await startRun(project, "silent", { item: "used" });
+  const other = await startRun(project, "other");
+  const count = (run: typeof one, generation: number, outputTokens: number) =>
+    recordTurnUsage(context, {
+      runId: run.runId,
+      generation,
+      turn: run.logicalTurn.logicalTurnSeq,
+      newInputTokens: 15,
+      cachedInputTokens: 1000,
+      outputTokens,
+    });
+  await count(one, one.fence.generation, 20);
+  await count(one, again.generation, 7);
+  await count(other, other.fence.generation, 500);
+
+  await recordCapacityPool(context, {
+    poolId: "pool",
+    hostId: "host",
+    profileId: "profile",
+    provider: "local",
+    providerAccountRef: "account",
+    totalSlots: 9,
+    updatedAt: now,
+  });
+  const slot = (id: string, run: typeof one, granted: string | null, released: string | null, reason: string | null) =>
+    asOwner(
+      `insert into public.capacity_reservations(project_id,request_id,run_id,attempt_id,generation,reservation_id,pool_id,granted_at,released_at,release_reason)
+       values ($1,$2,$3,$4,$5,$2,'pool',now()-$6::interval,now()-$7::interval,$8)`,
+      [projectId, id, run.runId, run.fence.attemptId, run.fence.generation, granted, released, reason],
+    );
+  await slot("done", one, "3 hours", "2 hours", "ended");
+  await slot("waits", one, null, null, null);
+  await slot("held", silent, "10 minutes", null, null);
+  await slot("other", other, "9 hours", "1 hour", "ended");
+
+  const spend = await owner.getSpend(one.itemId, "own");
+  const quantity = (name: string) => spend.quantitiesByUnit.find(({ unit }) => unit === name)?.quantity;
+  const seconds = quantity("agent_seconds") ?? 0;
+  assert.ok(seconds >= 4200 && seconds < 4260, String(seconds));
+  assert.deepEqual(
+    ["turns", "turns_without_tokens", "new_input_tokens", "cached_input_tokens", "output_tokens"].map(quantity),
+    [2, 1, 30, 2000, 27],
+  );
+  // No cost is recorded. That must never look like a cost of zero.
+  assert.deepEqual([spend.totalsByCurrency, spend.completeness, spend.gaps], [[], "incomplete", ["unavailable_cost"]]);
+  assert.equal(spend.unavailableComponents.length, 2);
+
+  // The runner of a run that was killed gave no slot back. The run's last fact is its end, not the moment of this look.
+  const causation = { variant: "root", correlationId: "root" } as const;
+  const end = { projectId, runId: silent.runId, workflowId: `run/${silent.runId}`, effectSeq: 1, causation } as const;
+  await recordRunTransition(
+    context,
+    { ...end, fromState: "requested", toState: "cancelled" },
+    () => ({ event: { type: "run_cancelled" } as const }),
+    testRunRules,
+    {
+      eventId: "silent-ends",
+      contexts: [{ kind: "run", id: silent.runId }],
+      labels: clean,
+      provenance: project.provenance("silent-ends", clean),
+      causation,
+      servingBuild: "test",
+    },
+  );
+  await asOwner(
+    "update public.fact_feed set committed_at=now()-interval '5 minutes' where project_id=$1 and aggregate_id=$2",
+    [projectId, silent.runId],
+  );
+  const after = await owner.getSpend(one.itemId, "own");
+  const ended = after.quantitiesByUnit.find(({ unit }) => unit === "agent_seconds")?.quantity ?? 0;
+  assert.ok(ended >= 3900 && ended < 3960, String(ended));
+
+  await assert.rejects(member.getSpend(one.itemId, "own"), problem("access_denied"));
+  await assert.rejects(owner.getSpend("item-none", "own"), problem("access_denied"));
+  await assert.rejects(owner.getSpend(one.itemId, "chain"), problem("invalid_request"));
+});
+
 // Why: a member may look. What spends the owner's money or ends the owner's work is the owner's to decide.
-test("a member reads items and can't start, stop or cancel one", async (t) => {
+test("a member reads items and can't start, stop, resume or cancel one", async (t) => {
   const { start, member } = await setup(t);
   const id = (await start("one")).resultingRef?.id ?? "";
   assert.equal((await member.getWorkStatus(id)).status, "received");
@@ -519,6 +719,13 @@ test("a member reads items and can't start, stop or cancel one", async (t) => {
   for (const command of [
     () => start(commandId, "EX-2", "member"),
     () => member.stopWork(id, { commandId, schemaId: "urn:factory:work:StopWork:1", payload: { runId } }),
+    () =>
+      member.resumeWork(id, {
+        commandId,
+        schemaId: "urn:factory:work:ResumeWork:1",
+        expectedRevision: "0",
+        payload: { target: { variant: "run", runId } },
+      }),
     () =>
       member.cancelWork(id, {
         commandId,

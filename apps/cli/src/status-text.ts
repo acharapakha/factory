@@ -5,6 +5,7 @@ import { reasonText } from "./reason-text.ts";
 export type Work = Awaited<ReturnType<Client["getWorkStatus"]>>;
 export type Reason = Awaited<ReturnType<Client["getWorkReason"]>>;
 export type Progress = Awaited<ReturnType<Client["getWorkProgress"]>>;
+export type Usage = Awaited<ReturnType<Client["getSpend"]>>;
 /** An approval that an item waits for, and since when. */
 export interface OpenApproval {
   readonly approvalId: string;
@@ -17,6 +18,8 @@ interface Facts {
   readonly progress: Partial<Progress>;
   /** Null when it can't be said for sure whether one is open. */
   readonly approvals: readonly OpenApproval[] | null;
+  /** Null when the server can't say it or this login may not see it. */
+  readonly usage: Usage | null;
   /** Whether the server also gives the exact change of an approval. */
   readonly readable: boolean;
   readonly project: string | undefined;
@@ -27,8 +30,9 @@ type Told = readonly [now: string, next: string];
 const minute = (instant: string) => `${new Date(instant).toISOString().slice(0, 16).replace("T", " ")} UTC`;
 
 /** How long ago it was. The clocks of two machines can differ, so a moment that is still to come counts as now. */
-export function age(instant: string): string {
-  const minutes = Math.floor((Date.now() - Date.parse(instant)) / 60_000);
+export const age = (instant: string) => span(Math.floor((Date.now() - Date.parse(instant)) / 60_000));
+
+function span(minutes: number): string {
   const hours = Math.floor(minutes / 60);
   if (minutes < 1) return "less than a minute";
   if (hours < 1) return `${minutes} min`;
@@ -107,6 +111,8 @@ function waitTold({ reason: { ciWaitUntil }, progress, project, work }: Facts, n
         `the factory asks again${until}.${nobody} If this lasts, check the connection and the login's rights.`,
       ];
     case undefined:
+    // The stopped run says it below, with the commands.
+    case "resume":
       break;
     default:
       return [
@@ -175,10 +181,9 @@ function agentTold({ work: { tasks, itemId }, project }: Facts, stageId: string,
     case "stopping":
       return [`The agent's run on ${work} is being stopped.`, "what follows depends on why it was stopped."];
     case "stopped":
-      // A stopped run waits for a command, and the factory offers none yet that lets it go on.
       return [
         `The agent's run on ${work} was stopped. It doesn't go on by itself.`,
-        `somebody has to cancel the item. The factory can't let a stopped run go on yet.\n  End the item now: ${commandLine(project, "cancel", itemId)}`,
+        `somebody has to let it go on or end the item. If the agent hadn't finished this step, it starts the step again and its work so far is lost.\n  Let it go on: ${commandLine(project, "resume", itemId)}\n  End the item now: ${commandLine(project, "cancel", itemId)}`,
       ];
     case "cancelled":
     case "failed":
@@ -290,6 +295,38 @@ function approvalLines({ approvals, readable, project }: Facts): string[] {
   ]);
 }
 
+/** The end of an item in one word, or undefined while it is open. */
+export function endWord({ status }: Work): string | undefined {
+  switch (status) {
+    case "delivered":
+    case "closed":
+      return "Delivered";
+    case "failed":
+      return "Failed";
+    case "cancelled":
+      return "Cancelled";
+    default:
+      return undefined;
+  }
+}
+
+/** Agent time and tokens. New and cached input stand apart, because a cached token is far cheaper. */
+function usageLines({ usage }: Facts): string[] {
+  const amount = (unit: string) => usage?.quantitiesByUnit.find((quantity) => quantity.unit === unit)?.quantity;
+  const count = (unit: string) => (amount(unit) ?? 0).toLocaleString("en-US");
+  const seconds = amount("agent_seconds") ?? 0;
+  const [turns, missing] = [amount("turns") ?? 0, amount("turns_without_tokens") ?? 0];
+  const tokens =
+    amount("output_tokens") === undefined
+      ? "None counted yet"
+      : `${count("new_input_tokens")} new input, ${count("cached_input_tokens")} cached input, ${count("output_tokens")} output`;
+  const without = `. Without ${missing} of ${turns} turns: still at work, failed, or no numbers arrived`;
+  return [
+    ...(seconds > 0 ? [`Agent time: ${span(Math.floor(seconds / 60))}`] : []),
+    ...(turns > 0 ? [`Tokens: ${tokens}${missing > 0 ? without : ""}`] : []),
+  ];
+}
+
 /** What the owner reads. The first line says what happens now, and the second what comes next or who has to act. */
 export function workText(facts: Facts): string {
   const { work, progress } = facts;
@@ -302,6 +339,7 @@ export function workText(facts: Facts): string {
     `Next: ${next}`,
     ...(end ? [] : approvalLines(facts)),
     ...(at === undefined ? [] : [`${end ? "Ended" : "Last change"}: ${minute(at)}, ${age(at)} ago`]),
+    ...usageLines(facts),
     ...pullRequestLines(progress, end !== undefined),
     `Item: ${work.itemId}`,
   ].join("\n");

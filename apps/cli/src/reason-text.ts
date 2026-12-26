@@ -93,6 +93,10 @@ const REASONS = new Map<string, string>([
   ["cleared_false_positive", "The problem turned out to be none."],
   ["run_needs_another_provider", "The run had to change its provider, which is not supported yet."],
   [
+    "run_not_resumed",
+    "The stopped run could not go on, because no new sandbox could be set up for it. Check that the factory runs with its runner, then start the ticket again.",
+  ],
+  [
     "unknown_frame",
     "The agent's program printed something this factory doesn't know. Update the factory, then start the ticket again.",
   ],

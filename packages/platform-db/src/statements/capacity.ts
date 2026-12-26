@@ -135,18 +135,38 @@ export const holders = declare<[string, string | null], { requestId: string; run
  * its item's stage, and that answer is stored under the run's workflow and names the item's own pin. The app may not read
  * the project of an answer. Row security keeps to the present one.
  */
-export const waitsForSlot = declare<[string], boolean>(
+export const waitingForSlot = declare<[readonly string[]], string>(
   "callback",
-  `select 1 from public.capacity_reservations c
+  `select distinct p.item_id from public.capacity_reservations c
    join public.run_fences f using(project_id,run_id)
+   join public.activity_results a on a.workflow_id='run/'||c.run_id and a.operation='releases.resolveRuntime.v1'
+   join public.stage_runtime_pins p on p.project_id=c.project_id and p.stage_runtime_ref=a.result->>'stageRuntimeRef'
    where (c.attempt_id,c.generation)=(f.attempt_id,f.generation)
      and c.reservation_id is null and c.released_at is null
      and f.run_state->>'tag' not in ('completed','failed','superseded','cancelled')
-     and exists(select from public.activity_results a
-      join public.stage_runtime_pins p on p.project_id=c.project_id and p.stage_runtime_ref=a.result->>'stageRuntimeRef'
-      where a.workflow_id='run/'||c.run_id and a.operation='releases.resolveRuntime.v1'
-       and p.item_id=$1) limit 1`,
-  () => true,
+     and p.item_id=any($1)`,
+  ({ item_id: itemId }) => {
+    if (!validateId(itemId)) throw new Error("Invalid stored wait");
+    return itemId;
+  },
+);
+
+/**
+ * For how many seconds the item's runs have held a slot. A run that was killed never gives its slot back itself, so
+ * once its stored state is final, its last fact is the end. That can be too early, because the end of a lost run is known
+ * to nobody. The times are the worker's, and a run counts only once its first session is assembled.
+ */
+export const agentSeconds = declare<[string], number>(
+  "callback",
+  `select coalesce(sum(greatest(0,extract(epoch from
+     case when c.released_at is not null and c.release_reason is distinct from 'run_ended' then c.released_at
+          when f.run_state->>'tag' in ('completed','failed','superseded','cancelled')
+          then public.last_recorded_at('run',c.run_id)
+          else statement_timestamp() end - c.granted_at))),0)::bigint as seconds
+   from public.capacity_reservations c join public.runs r using(project_id,run_id)
+   join public.run_fences f using(project_id,run_id)
+   where r.item_id=$1 and c.granted_at is not null`,
+  ({ seconds }) => counter(seconds),
 );
 
 export const grantSlot = declare<[string, string, string, string], boolean>(

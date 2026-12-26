@@ -312,6 +312,27 @@ test("stop during admission withdraws the request and a later cancel is final", 
   assert.equal(f.executions.length, 0);
 });
 
+// Why: a stop can come before the run has anything. It must leave nothing half begun that a resume then trips over.
+test("a run stopped while it waits for its first slot begins with a resume, and a second one changes nothing", async () => {
+  const f = fixture();
+  const grant = f.fakes["scheduling.admit.v1"];
+  assert.ok(grant);
+  let asked = 0;
+  f.fakes["scheduling.admit.v1"] = async (i) => {
+    if (++asked > 1) return grant(i);
+    await command(f, "stop");
+    return { variant: "unavailable", reason: "no_slot" };
+  };
+  f.hooks.transition = async (i) => {
+    if (i.toState !== "stopped") return;
+    await command(f, "resume");
+    await command(f, "resume");
+  };
+  assert.equal((await lab.run(f)).result.variant, "completed");
+  assert.deepEqual(states(f).slice(0, 3), ["stopped", "idle", "idle"]);
+  assert.equal(f.executions.length, 1);
+});
+
 // Why: once a provider becomes ineligible only the parent can name a successor.
 test("ineligible resume waits for the confirmed successor and redirects pending mail", async () => {
   const f = fixture();
@@ -632,34 +653,201 @@ test("a run stopped during a limit resumes in a new session with a new turn", as
   assert.equal(new Set(sessions).size, 2);
 });
 
-// Why: a session cannot move between hosts, so a runtime selected for it must not serve the new one.
-test("a resume granted on another host selects a runtime for a new session", async () => {
+/** The first turn works until a journal read or a teardown ends it on the host. `begun` runs while it works. */
+function endTurnByStop(f: Fixture, begun: () => Promise<void>, loss = "stopped") {
+  const ended = Promise.withResolvers<void>();
+  f.fakes["session.runTurn.v1"] = async (i) => {
+    f.executions.push(i);
+    if (f.executions.length > 1) return completion(i);
+    await begun();
+    await ended.promise;
+    throw ApplicationFailure.nonRetryable("the turn was stopped", "CANCELLED");
+  };
+  const teardown = f.fakes["session.teardown.v1"];
+  assert.ok(teardown);
+  f.fakes["session.teardown.v1"] = async (i) => {
+    ended.resolve();
+    return teardown(i);
+  };
+  f.fakes["session.readJournal.v1"] = async ({ projectId, runId, logicalTurn }) => {
+    const [first] = f.executions;
+    assert.ok(first);
+    ended.resolve();
+    const { journalRef: journalId, journalDigest: digest } = completion(first);
+    const { fence, batchId } = first;
+    return {
+      ...{ variant: "found", projectId, runId, logicalTurn, fence, batchId, journalId, digest, phase: "lost" },
+      loss: { kind: "runtime_error", errorClass: "fatal", submissionPhase: "unknown", reason: loss },
+    } as const;
+  };
+  return ended;
+}
+
+// Why: a stop removes the sandbox with its files. An agent that went on in the old session would count on them. A resume
+// can also come before the run is stopped. Lost then, it would leave a run that waits for ever and refuses another one.
+for (const [when, host] of [
+  ["at once", "host"],
+  ["once it is stopped", "other"],
+] as const)
+  test(`a run stopped during a turn and resumed ${when} takes a new turn in a new session on ${host}`, async () => {
+    const f = fixture();
+    const assemblies: { sessionId: string; resumeFromDigest?: string }[] = [];
+    const assembly = f.fakes["session.recordAssembly.v1"];
+    const grant = f.fakes["scheduling.admit.v1"];
+    assert.ok(assembly && grant);
+    f.fakes["session.recordAssembly.v1"] = async (i) => {
+      assemblies.push(i);
+      return assembly(i);
+    };
+    f.fakes["scheduling.admit.v1"] = async (i) => {
+      const answer = await grant(i);
+      return f.executions.length && answer.variant === "granted" ? { ...answer, hostId: host } : answer;
+    };
+    endTurnByStop(f, async () => {
+      await command(f, "stop");
+      if (when === "at once") await command(f, "resume");
+    });
+    f.hooks.transition = async (i) => {
+      if (i.toState === "stopped" && when !== "at once") await command(f, "resume");
+    };
+    assert.equal((await lab.run(f, undefined, host === "host" ? undefined : host)).result.variant, "completed");
+    const [first, second] = f.executions;
+    assert.equal(f.executions.length, 2);
+    assert.notEqual(second?.fence.attemptId, first?.fence.attemptId);
+    assert.equal(second?.possiblySeen, true);
+    assert.equal(assemblies.length, 2);
+    assert.notEqual(assemblies[1]?.sessionId, assemblies[0]?.sessionId);
+    assert.equal(assemblies[1]?.resumeFromDigest, undefined);
+  });
+
+// Why: the agent has the value. After a stop the host reports only the stop, so a resume would show the value again.
+test("a protected value that only the stopped turn's journal tells ends the run in spite of a resume", async () => {
   const f = fixture();
-  const assemblies: { sessionId: string; resumeFromDigest?: string }[] = [];
+  endTurnByStop(
+    f,
+    async () => {
+      await command(f, "stop");
+      await command(f, "resume");
+    },
+    "protected_value_shown",
+  );
+  await assert.rejects(lab.run(f), endedWith("protected_value_shown", /protected value/));
+  assert.equal(f.executions.length, 1);
+  assert.equal(f.abandonments.length, 1);
+  assert.ok(!states(f).slice(states(f).indexOf("stopping")).includes("idle"));
+});
+
+// Why: commands can come in any order, and while an earlier one is still carried out. A cancel ends the run whatever
+// else is waiting, a fence is never lost, and a resume must neither undo them nor make them wait for its setup.
+test("a cancel and a fence win over a resume in every order", async () => {
+  const kinds = ["stop", "resume", "cancel", "fence"] as const;
+  const orders = kinds.flatMap((a) =>
+    kinds.flatMap((b) =>
+      kinds.flatMap((c) =>
+        kinds.flatMap((d) => (new Set([a, b, c, d]).size === kinds.length ? [[a, b, c, d] as const] : [])),
+      ),
+    ),
+  );
+  assert.equal(orders.length, 24);
+  for (const order of orders) {
+    const f = fixture();
+    const send = (kind: (typeof kinds)[number]) =>
+      kind === "fence"
+        ? lab.handle(f).signal("session.runFenced.v1", { projectId, reason: "revoked", causeRef: "revocation" })
+        : command(f, kind);
+    // The first interrupt ends the turn. The rest is queued while the run still records that it is stopping.
+    const cut = order[0] === "resume" ? 2 : 1;
+    const later = [...order.slice(cut)];
+    endTurnByStop(f, async () => {
+      for (const kind of order.slice(0, cut)) await send(kind);
+    });
+    f.hooks.transition = async ({ toState }) => {
+      if (toState === "stopping") for (const kind of later.splice(0)) await send(kind);
+    };
+    const settings = f.fakes["settings.snapshot.v1"];
+    const fences = f.fakes["session.fenceAttempt.v1"];
+    assert.ok(settings && fences);
+    f.fakes["settings.snapshot.v1"] = async (i) => {
+      if (states(f).includes("stopping")) throw ApplicationFailure.nonRetryable("a resume was set up");
+      return settings(i);
+    };
+    let fenced = 0;
+    f.fakes["session.fenceAttempt.v1"] = async (i) => {
+      if (i.variant === "fence") fenced++;
+      return fences(i);
+    };
+    const { result } = await lab.run(f);
+    assert.deepEqual([result.variant, fenced, f.executions.length], ["cancelled", 1, 1], order.join(", "));
+  }
+});
+
+// Why: a host on which the turn never ends must not keep the owner from a run that is stopped, or cancelled at once.
+for (const then of ["resume", "cancel"] as const)
+  test(`a stop waits for a host that never answers only up to a limit, then ${then}`, async () => {
+    const f = fixture();
+    const asked = Promise.withResolvers<void>();
+    const ended = endTurnByStop(f, () => command(f, "stop"));
+    f.fakes["session.readJournal.v1"] = async () => {
+      ended.resolve();
+      asked.resolve();
+      // The test server skips time only while no activity runs, so the silence lies between two tries.
+      throw ApplicationFailure.create({ message: "silent", nextRetryDelay: "1 day" });
+    };
+    const { result } = await lab.run(f, async () => {
+      await asked.promise;
+      assert.equal(await lab.handle(f).query("runState"), "stopping");
+      const since = await lab.env.currentTimeMs();
+      if (then === "resume") {
+        await lab.env.sleep("3 minutes");
+        assert.equal(await lab.handle(f).query("runState"), "stopped");
+      }
+      await command(f, then);
+      await lab.handle(f).result();
+      if (then === "cancel") assert.ok((await lab.env.currentTimeMs()) - since < 60_000, "the cancel waited");
+    });
+    assert.equal(result.variant, then === "resume" ? "completed" : "cancelled");
+    assert.equal(f.executions.length, then === "resume" ? 2 : 1);
+  });
+
+// Why: the step is done. A sandbox that can't be set up, for example without the runner, must not cost its result.
+test("a run stopped after its result hands the result in and sets nothing up", async () => {
+  const f = fixture();
+  let sessions = 0;
   const assembly = f.fakes["session.recordAssembly.v1"];
-  const grant = f.fakes["scheduling.admit.v1"];
-  assert.ok(assembly && grant);
+  assert.ok(assembly);
   f.fakes["session.recordAssembly.v1"] = async (i) => {
-    assemblies.push(i);
+    assert.equal(++sessions, 1, "a session was set up for finished work");
     return assembly(i);
   };
-  let stopped = false;
-  f.fakes["scheduling.admit.v1"] = async (i) => {
-    const answer = await grant(i);
-    return stopped && answer.variant === "granted" ? { ...answer, hostId: "other" } : answer;
-  };
-  limitTurn(f);
   f.hooks.transition = async (i) => {
-    if (i.toState === "suspended") await command(f, "stop");
+    if (i.fromState === "in_turn" && i.toState === "idle") await command(f, "stop");
+    if (i.toState === "stopped") await command(f, "resume");
+  };
+  assert.deepEqual((await lab.run(f)).result, { variant: "completed", runId: f.start.runId, resultRef: "result" });
+  assert.deepEqual(states(f).slice(-3), ["stopped", "idle", "completed"]);
+  assert.equal(f.executions.length, 1);
+});
+
+// Why: a slot can take hours. In that time nobody has to act, so the run must not be stored as stopped any more.
+test("a resumed run is no longer stopped while it waits for its slot", async () => {
+  const f = fixture();
+  const grant = f.fakes["scheduling.admit.v1"];
+  assert.ok(grant);
+  const waited: (string | undefined)[] = [];
+  f.fakes["scheduling.admit.v1"] = async (i) => {
+    if (states(f).includes("stopped")) waited.push(states(f).at(-1));
+    return grant(i);
+  };
+  let stopped = false;
+  f.hooks.transition = async (i) => {
+    if (i.toState === "idle" && !stopped) await command(f, "stop");
     if (i.toState === "stopped") {
       stopped = true;
       await command(f, "resume");
     }
   };
-  assert.equal((await lab.run(f, undefined, "other")).result.variant, "completed");
-  assert.equal(assemblies.length, 2);
-  assert.notEqual(assemblies[1]?.sessionId, assemblies[0]?.sessionId);
-  assert.equal(assemblies[1]?.resumeFromDigest, undefined);
+  assert.equal((await lab.run(f)).result.variant, "completed");
+  assert.equal(waited[0], "idle");
 });
 
 // Why: even a structurally valid but inconsistent presentation must release capacity without execution.
@@ -1395,6 +1583,26 @@ test("ends when a resumed run is given another profile", async () => {
     ...(stopped ? { profileId: "other" } : {}),
   });
   await assert.rejects(lab.run(f), endedWith("contract_violation", /The run needs profile/));
+});
+
+// Why: the item would end with the reason that the provider has to change, and the owner would look in the wrong place.
+test("a resumed run that gets no sandbox ends with that reason and gives its slot back", async () => {
+  const f = fixture();
+  keepWorking(f);
+  const assembly = f.fakes["session.recordAssembly.v1"];
+  assert.ok(assembly);
+  let sessions = 0;
+  f.fakes["session.recordAssembly.v1"] = async (i) =>
+    ++sessions === 1
+      ? assembly(i)
+      : { refused: true, errors: [{ variant: "missing_component", kind: "skill", name: "gone" }] };
+  f.hooks.transition = async (i) => {
+    if (i.toState === "in_turn") await command(f, "stop");
+    if (i.toState === "stopped") await command(f, "resume");
+  };
+  await assert.rejects(lab.run(f), endedWith("provision_failed", /could not begin a new session/));
+  assert.ok(!states(f).includes("failed"));
+  assert.equal(new Set(f.releases.map(({ requestId }) => requestId)).size, 3);
 });
 
 // Why: nothing can read this limit again, so waiting for its end would hold the item for ever.

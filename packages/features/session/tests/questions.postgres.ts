@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { type BoundBatch, validateLogicalTurn } from "@acharapakha/factory-contracts";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { deliveryTransition } from "@acharapakha/factory-domain/channel";
-import { bindBatch, recordSettingsLayer, reserveTurn } from "@acharapakha/factory-platform-db";
+import { bindBatch, readTogether, recordSettingsLayer, reserveTurn } from "@acharapakha/factory-platform-db";
 import { now, openProject, startRun } from "@acharapakha/factory-platform-db/live-run";
 import { aFence, testRunRules } from "@acharapakha/factory-testkit";
 import { hostStore } from "../src/api/index.ts";
@@ -101,6 +101,30 @@ test("the live attempt gets the stored facts of its own run, and a replaced one 
     {
       code: "attempt_superseded",
     },
+  );
+
+  // Each attempt used tokens of its own, also one that was replaced. A repeat adds nothing.
+  const used = { runId: fence.runId, generation: fence.generation, turn: logicalTurn.logicalTurnSeq };
+  const numbers = { newInputTokens: 15, cachedInputTokens: 1000, outputTokens: 20 };
+  // Numbers for a turn that this attempt never held would stay and keep the right ones out.
+  for (const wrong of [{ turn: used.turn + 1 }, { generation: next.generation + 1 }])
+    await assert.rejects(host.used({ ...used, ...numbers, ...wrong }), { code: "attempt_superseded" });
+  await assert.rejects(host.used({ ...used, ...numbers, cachedInputTokens: 1e12 }), { code: "invalid_request" });
+  await host.used({ ...used, ...numbers });
+  await host.used({ ...used, ...numbers, outputTokens: 999 });
+  await host.used({ ...used, ...numbers, generation: next.generation });
+  await assert.rejects(host.used({ ...used, ...numbers, runId: aFence({ runId: "unknown" }).runId }));
+  const usage = await readTogether(context, (read) => read.itemUsage(itemId));
+  assert.deepEqual(
+    [usage.turns, usage.uncounted, usage.attempts.map(({ generation, outputTokens }) => [generation, outputTokens])],
+    [
+      1,
+      0,
+      [
+        [fence.generation, 20],
+        [next.generation, 20],
+      ],
+    ],
   );
 
   // A stopping item may still push, so what its runs left has to stay.

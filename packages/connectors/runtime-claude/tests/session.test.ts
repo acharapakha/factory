@@ -113,6 +113,22 @@ describe("recordings of the real program", () => {
     assert.equal(args.includes("--session-id"), false);
   });
 
+  // Why: the owner reads sums of these numbers. The recordings are of one session, whose calls used known numbers of
+  // tokens, and of its resume. Only the kind of key was changed in them. `usage.live.ts` asks a new version again.
+  test("a turn's tokens are the sum of its own calls, also after a resume", async () => {
+    const first = await play({ scenario: "counted" });
+    const [started] = first;
+    assert.ok(started?.type === "session.started");
+    fake.set({ scenario: "counted-resume" });
+    const spec = { ...fake.spec, runDir: `${fake.spec.runDir}-second` };
+    const second = await read(await fake.runtime.resume(fake.runtime.sessionRef(started.nativeSessionId), spec));
+    const usage = [...first, ...second].filter((event) => event.type === "usage");
+    assert.deepEqual(usage, [
+      { type: "usage", inputTokens: 18, outputTokens: 12, cachedTokens: 9, quality: "exact" },
+      { type: "usage", inputTokens: 72, outputTokens: 48, cachedTokens: 36, quality: "exact" },
+    ]);
+  });
+
   // Why: the program prints these lines in the middle of good work, and a line taken for unknown ends the ticket.
   for (const [scenario, calls] of [
     // One call of 35 seconds. The line about it names the call as its parent, which is no subagent.
@@ -204,6 +220,22 @@ describe("a result decides only what it says", () => {
       const last = (await play({ scenario: "result_override", result })).at(-1);
       assert.equal(last?.type === "error" ? last.detail : last?.type, detail);
     });
+
+  // Why: a count that is left out must not look like zero, or the sum looks whole and is too small.
+  test("a missing count is missing in the usage as well", async () => {
+    const counts = { input_tokens: 1, cache_creation_input_tokens: 2, cache_read_input_tokens: 3, output_tokens: 4 };
+    for (const [name, left] of [
+      ["cache_creation_input_tokens", { cachedTokens: 3, outputTokens: 4 }],
+      ["cache_read_input_tokens", { outputTokens: 4 }],
+    ] as const) {
+      const usage = { ...counts, [name]: undefined };
+      const events = await play({ scenario: "result_override", result: { usage } });
+      assert.deepEqual(
+        events.find((event) => event.type === "usage"),
+        { type: "usage", ...left, quality: "exact" },
+      );
+    }
+  });
 
   // Why: each comes with a result that says success, so only the frame itself shows that something is wrong.
   for (const [scenario, detail] of [
