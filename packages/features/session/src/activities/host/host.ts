@@ -22,6 +22,7 @@ import { removeMirrors } from "./mirrors.ts";
 import { type Prepared, prepare } from "./prepare.ts";
 import { hash, privateParent, requireHost } from "./private.ts";
 import { checks } from "./probe.ts";
+import { recoverUsage } from "./used.ts";
 
 /** One host slot. A teardown can interrupt a running turn even while the worker is awaiting it. */
 export async function createSessionHost(options: SessionHostOptions) {
@@ -53,6 +54,7 @@ export async function createSessionHost(options: SessionHostOptions) {
   } catch {
     throw failure("host_recovery_failed");
   }
+  await recoverUsage(host);
   function createRuntime() {
     try {
       return host.createRuntime({
@@ -147,7 +149,7 @@ export async function createSessionHost(options: SessionHostOptions) {
       await p.bound(fence);
       if (p.resources.state === "binding_token") p.resources.move("bound");
       p.resources.move("start");
-      const events = await execute(host, runtime, sessions, p, request, text, signal);
+      const events = await execute(host, runtime, sessions, p, request, text, signal, record.journalId);
       // A call can outlive the program that made it, and what its output shows decides about the turn.
       await p.tools.endCalls();
       interrupted(signal);

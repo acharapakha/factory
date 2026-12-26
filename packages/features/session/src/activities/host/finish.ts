@@ -98,12 +98,12 @@ export async function finish(
   p: Prepared,
   request: TurnExecution,
   journalId: string,
-  { end, quota, usage, lastMessage }: Awaited<ReturnType<typeof execute>>,
+  { end, quota, lastMessage }: Awaited<ReturnType<typeof execute>>,
 ) {
   const { resources, content, box, output } = p;
   requireHost(!resources.errors.length, "turn_cleanup_failed");
   const { logicalTurn, fence } = request;
-  const facts = end.type === "turn.completed" ? await host.facts(request, usage, journalId) : undefined;
+  const facts = end.type === "turn.completed" ? await host.facts(request) : undefined;
   const turnOutcome =
     facts?.waiting || (end.type === "turn.completed" && end.stopReason === "waiting")
       ? "waiting_for"

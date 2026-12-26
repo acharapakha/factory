@@ -58,8 +58,7 @@ export const lookup = {
   fence: attempt(2),
 };
 
-export function fixtureHost(t: TestContext) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "host-test-")));
+export function fixtureHost(t: TestContext, root = realpathSync(mkdtempSync(join(tmpdir(), "host-test-")))) {
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const workspace = join(root, "work");
   const skills = join(root, "skills");
@@ -304,6 +303,7 @@ export function fixtureHost(t: TestContext) {
       },
     }),
     facts: async () => ({ stagedRequests: [], failureObservations: [] }),
+    used: async () => true,
     policy: async () => ({
       branch: "task",
       labels: { sensitive: false, sSources: [], untrusted: true, uSources: ["run"] },

@@ -16,7 +16,6 @@ import {
   liveAnswers,
   Refusal,
   removeEndedMirrors,
-  usageRecorder,
 } from "@acharapakha/factory-features/session/activities/host";
 import { openScanner } from "@acharapakha/factory-platform/scan";
 import type { HostSettings } from "./runner.ts";
@@ -91,11 +90,6 @@ export async function openSessionHost(
     const kept = await files.put(projectId, bytes, digestBytes(bytes));
     if (!kept.ok) throw new Error(`The file store refused a file: ${kept.error.kind}`);
   }
-  const recordUsage = usageRecorder({
-    keep: (journalId, usage) => keep("usage", `${journalId}.json`, JSON.stringify(usage)),
-    send: answers.used,
-    report,
-  });
   /** The digest of the present run's token. The host names it each time it asks for the token's binding. */
   let tokenDigest: string | undefined;
   type Program = { readonly cliDigest: Digest; readonly cliVersion: string | undefined };
@@ -167,9 +161,9 @@ export async function openSessionHost(
       quarantine: (bytes) => keep("quarantine", `${runId}-${randomUUID()}`, bytes),
       contain: async (reason) => report(`Output of run ${runId} was withheld: ${reason}`),
     }),
-    async facts(execution, usage, journalId) {
+    used: answers.used,
+    async facts(execution) {
       const stagedRequests = await answers.staged(execution);
-      recordUsage(execution, usage, journalId);
       // No check of the factory runs on finished work yet, so none can have failed.
       return { stagedRequests, failureObservations: [] };
     },

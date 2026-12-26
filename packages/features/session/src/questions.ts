@@ -104,7 +104,7 @@ const asksForProject = (value: unknown): value is ProjectQuestion =>
   isObject(value) && Object.keys(value).length === 1 && "projectId" in value && validateProjectId(value.projectId);
 
 const COUNTS = ["generation", "turn", "newInputTokens", "cachedInputTokens", "outputTokens"];
-const isUsage = (value: unknown): value is TurnUsed => {
+export const isUsage = (value: unknown): value is TurnUsed => {
   if (!isObject(value)) return false;
   const { runId, ...counts } = Object.fromEntries(Object.entries(value));
   return (

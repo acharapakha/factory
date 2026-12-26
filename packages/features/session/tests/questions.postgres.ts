@@ -112,7 +112,24 @@ test("the live attempt gets the stored facts of its own run, and a replaced one 
   await assert.rejects(host.used({ ...used, ...numbers, cachedInputTokens: 1e12 }), { code: "invalid_request" });
   await host.used({ ...used, ...numbers });
   await host.used({ ...used, ...numbers, outputTokens: 999 });
+  const attempts = () => readTogether(context, (read) => read.itemAttemptUsage(itemId));
+  const identity = {
+    ...used,
+    traversalId: run.assembly.traversalId,
+    stageId: "build",
+    provider: "local",
+    model: "model",
+  };
+  assert.deepEqual(await attempts(), [
+    { ...identity, counts: numbers },
+    { ...identity, generation: next.generation, counts: null },
+  ]);
+  assert.equal(await readTogether(context, async (read) => (await read.itemUsage(itemId)).uncounted), 0);
   await host.used({ ...used, ...numbers, generation: next.generation });
+  assert.deepEqual(
+    (await attempts()).map(({ counts }) => counts),
+    [numbers, numbers],
+  );
   await assert.rejects(host.used({ ...used, ...numbers, runId: aFence({ runId: "unknown" }).runId }));
   const usage = await readTogether(context, (read) => read.itemUsage(itemId));
   assert.deepEqual(
