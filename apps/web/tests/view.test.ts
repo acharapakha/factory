@@ -56,3 +56,38 @@ test("a failed check and a wait that is over keep their own words", () => {
   assert.equal(over?.state, "stuck");
   assert.match(over?.says ?? "", /^The time to wait for the checks is over, and nothing newer is recorded\. /);
 });
+
+/** The card of an item that has ended, with only what the words of an end are made of. */
+function endedCard(status: "failed" | "cancelled", endReason?: string) {
+  const row = {
+    ticket: { key: "EX-1" },
+    startedAt: EARLIER,
+    status: { itemId: "item-1", status },
+    progress: { pullRequest: { variant: "unknown" } },
+    reason: { endReason },
+  };
+  const board = { items: [row], approvals: [] } as unknown as Parameters<typeof viewOf>[0];
+  return viewOf(board, NOW).ended[0];
+}
+
+// Why: a cancel can leave a merged or half shipped change behind, and the owner has to learn that from the board.
+test("a cancelled card says why, as far as a reason is stored", () => {
+  const cases = [
+    ["owner_cancelled", "You cancelled it. (owner_cancelled)"],
+    ["cancelled_after_merge", "You cancelled it after the change was merged. (cancelled_after_merge)"],
+    [
+      "cancelled_with_ship_operation_in_progress",
+      "You cancelled it while it was shipping. Check the repository. (cancelled_with_ship_operation_in_progress)",
+    ],
+    [undefined, ""],
+  ] as const;
+  for (const [reason, says] of cases) {
+    const told = endedCard("cancelled", reason);
+    assert.deepEqual([told?.state, told?.says], ["cancelled", says]);
+  }
+});
+
+test("a failed card says why, or that the reason is unknown", () => {
+  assert.equal(endedCard("failed", "ci_failed")?.says, "CI failed. Nothing was merged. (ci_failed)");
+  assert.equal(endedCard("failed")?.says, "The reason is unknown.");
+});

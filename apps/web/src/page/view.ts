@@ -170,7 +170,7 @@ function told(row: Row, now: number, approvalsKnown: boolean): Told {
     case "failed":
       return ["failed", reason.endReason === undefined ? "The reason is unknown." : reasonText(reason.endReason)];
     case "cancelled":
-      return ["cancelled", ""];
+      return ["cancelled", reason.endReason === undefined ? "" : reasonText(reason.endReason)];
     case "unknown":
       return ["unknown", "The factory can't tell the state of this item."];
     default:
