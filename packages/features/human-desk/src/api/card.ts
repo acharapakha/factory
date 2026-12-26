@@ -193,7 +193,7 @@ function describe(
     ...commits,
     `Files changed: ${files.length}`,
     ...files,
-    "Workflow jobs that each step can start, as the workflow files say. Jobs that another workflow starts are not looked for:",
+    "Workflow jobs that each step can start, as the workflow files say, also after another workflow's run. Jobs that start in any other way are not looked for:",
     ...op.jobs,
     "Do these steps, each at most once:",
     `1. Push commit ${op.headRevision} to the branch ${quoted(op.branch)} of ${op.repository}.`,

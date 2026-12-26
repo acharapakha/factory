@@ -319,6 +319,8 @@ export interface TriggeredWorkflowJob {
   readonly runsOn: readonly string[];
   /** A group is no label: a runner has to be in it and have all labels. */
   readonly runnerGroup?: string;
+  /** Why the runner of this job can't be told. `runsOn` is then empty. */
+  readonly unresolved?: CodeHostUnknownFactReason;
 }
 
 export type TriggersExecutorFact =

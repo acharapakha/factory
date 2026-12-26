@@ -648,7 +648,7 @@ test("the inbox and the card show what an approval would push and merge", async 
     "Files changed: 2",
     '  modified "src/retry.ts" +12 -3',
     '  added "a\\nChecks now: passed\\u{202e}.ts" +1 -0',
-    "Workflow jobs that each step can start, as the workflow files say. Jobs that another workflow starts are not looked for:",
+    "Workflow jobs that each step can start, as the workflow files say, also after another workflow's run. Jobs that start in any other way are not looked for:",
     "  The push:",
     '    ".github/workflows/ci.yml" job "test\\nChecks now: passed", runner "ubuntu-latest" (on push)',
     "  The pull request: unknown, because a job names its runner only when it runs.",

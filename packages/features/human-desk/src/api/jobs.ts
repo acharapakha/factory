@@ -25,11 +25,14 @@ function jobsOf(step: unknown, quoted: (text: string) => string): string[] | str
   const found = new Map<string, { readonly name: string; readonly own: boolean; readonly events: Set<string> }>();
   for (const job of jobs) {
     if (!isNode(job)) return UNREAD;
-    const { source, workflowPath, jobId, event, runsOn, runnerGroup: group } = job;
+    const { source, workflowPath, jobId, event, runsOn, runnerGroup: group, unresolved } = job;
     if (!isText(workflowPath) || !isText(jobId) || !isText(event) || !Array.isArray(runsOn) || !runsOn.every(isText))
       return UNREAD;
     if (group !== undefined && !isText(group)) return UNREAD;
-    const runner = [...(group === undefined ? [] : [`group ${quoted(group)}`]), ...runsOn.map(quoted)].join(", ");
+    const runner =
+      unresolved === undefined
+        ? [...(group === undefined ? [] : [`group ${quoted(group)}`]), ...runsOn.map(quoted)].join(", ")
+        : `unknown, because ${UNKNOWN[String(unresolved)] ?? UNREAD}`;
     const name = `${quoted(workflowPath)} job ${quoted(jobId)}, runner ${runner}`;
     const own = source === "pushed";
     // The change's version of a file comes first. A job that the repository's version starts in the same way is the same.
@@ -45,11 +48,34 @@ function jobsOf(step: unknown, quoted: (text: string) => string): string[] | str
   );
 }
 
-/** One line for each job that the push, the pull request and the merge can start, or why that is unknown. */
+const STEPS = ["push", "pull request", "merge"];
+const together = (steps: readonly string[]) => {
+  const named = steps.map((step) => `the ${step}`);
+  const last = named.pop() ?? "";
+  const text = named.length > 0 ? `${named.join(", ")} and ${last}` : last;
+  return `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
+};
+
+/**
+ * One line for each job that the push, the pull request and the merge can start, or why that is unknown. A job that
+ * several steps start in the same way is listed once, under all of them, so that a long list stays readable.
+ */
 export function jobLines(steps: readonly unknown[], quoted: (text: string) => string): string[] {
-  return ["push", "pull request", "merge"].flatMap((step, index) => {
-    const jobs = jobsOf(steps[index], quoted);
+  const found = STEPS.map((step, index) => ({ step, jobs: jobsOf(steps[index], quoted) }));
+  const startedBy = new Map<string, string[]>();
+  for (const { step, jobs } of found)
+    if (typeof jobs !== "string") for (const job of jobs) startedBy.set(job, [...(startedBy.get(job) ?? []), step]);
+  // By the first of its steps, so that the card stays in their order.
+  const groups = new Map<string, { readonly first: string; readonly lines: string[] }>();
+  for (const [job, by] of startedBy) {
+    const head = `  ${together(by)}:`;
+    const group = groups.get(head) ?? { first: by[0] ?? "", lines: [] };
+    groups.set(head, group);
+    group.lines.push(`    ${job}`);
+  }
+  return found.flatMap(({ step, jobs }) => {
     if (typeof jobs === "string") return [`  The ${step}: unknown, because ${jobs}.`];
-    return jobs.length > 0 ? [`  The ${step}:`, ...jobs.map((job) => `    ${job}`)] : [`  The ${step}: none.`];
+    if (jobs.length === 0) return [`  The ${step}: none.`];
+    return [...groups].flatMap(([head, { first, lines }]) => (first === step ? [head, ...lines] : []));
   });
 }

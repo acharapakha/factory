@@ -50,7 +50,7 @@ Provides GitHub App and GitHub CLI authentication, branch pushes, pull requests,
 - `base_ref` tells where the target branch is, also when `headIncludesBase` is unknown because the mirror lacks that commit.
 - `checks_on_head` is unknown with `unverified_404` if GitHub says that it has no such commit, as before the push. Any other failed read has another reason.
 - `headIncludesBase` uses GitHub compare for pushed commits and checks the trusted mirror with the isolated Git runner when the commit is unpushed.
-- `triggers_executor` reads the workflow files of the pushed commit from the trusted mirror first, so the answer is the same before and after the push. Without a mirror it asks GitHub. A merge and an update of a pull request start no job of a pull request event. Once any job starts, every `workflow_run` job of the default branch is named too, whatever its filters say.
+- `triggers_executor` reads the workflow files of the pushed commit from the trusted mirror first, so the answer is the same before and after the push. Without a mirror it asks GitHub. A merge and an update of a pull request start no job of a pull request event. It names the `workflow_run` jobs of the default branch that these runs can lead to, by the workflow names and branch filters, three in a row at most. A merge into the default branch counts the listeners that the change brings, too. What can't be told of such a listener is said for it alone, in `unresolved`.
 - Webhooks require a valid signature over the original bytes. Unknown events are ignored only after verification.
 
 ## State
