@@ -118,6 +118,13 @@ interface ExpectedDeclaration {
 /** Independent inventory of every declared Temporal contract (caller, execution and retry identity). */
 const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
   {
+    id: "approval.readAnswer.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "none",
+  },
+  {
     id: "approval.request.v1",
     kind: "activity",
     execution: "control",

@@ -199,6 +199,7 @@ export function controlActivities(options: ControlOptions): readonly Implemented
  * entry above. The charters of the workflows' features declare the calls, and a test compares the two.
  */
 export const calledActivities: readonly ActivityName[] = [
+  "approval.readAnswer.v1",
   "approval.request.v1",
   "checkIn.assess.v1",
   "context.recordSummary.v1",

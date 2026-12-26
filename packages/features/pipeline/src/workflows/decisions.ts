@@ -266,6 +266,8 @@ const SHIP_STEPS = {
     owner_required: "awaiting_approval",
     gate_failed: "finding",
     gate_unusable: "escalated",
+    rejected: "finding",
+    sent_back: "finding",
     runtime_revoked: "planning",
     target_moved: { allowed: "joining", otherwise: "finding" },
   },
@@ -273,6 +275,8 @@ const SHIP_STEPS = {
     base_joined: "planning",
     join_refused: "finding",
     join_failed: "escalated",
+    rejected: "finding",
+    sent_back: "finding",
     runtime_revoked: "planning",
   },
   awaiting_approval: {

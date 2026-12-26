@@ -6,7 +6,7 @@ import type { ApprovalScope, ReleaseRevoked } from "@acharapakha/factory-contrac
 import { ApplicationFailure } from "@temporalio/workflow";
 import { approvalPending, approve, codeHost, restless } from "./code-host.ts";
 import type { Fakes } from "./contract-checks.ts";
-import { AT, DIGEST, type Item, Lab, PROJECT, revisionOf, shippedType } from "./harness.ts";
+import { ANOTHER_RUNTIME, AT, DIGEST, type Item, Lab, PROJECT, revisionOf, shippedType } from "./harness.ts";
 
 const revocation: ReleaseRevoked = {
   revocationId: "revo-1",
@@ -101,7 +101,7 @@ describe("a target branch that moved before the push", () => {
   // the numbers must go on, or two joins would share one.
   test("a runtime that is revoked after a join leaves neither the last approval nor the number behind", async () => {
     const { host, fakes } = restless(2, "broker");
-    await lab.item(given, fakes, async (item) => {
+    await lab.item(given, { ...fakes, ...ANOTHER_RUNTIME }, async (item) => {
       await approve(item, "appr-1");
       const joinedOnce = "appr-1-next";
       await item.until("asked again", (s) => approvalPending(s) && s.approval?.approvalId === joinedOnce);
@@ -128,7 +128,7 @@ describe("a target branch that moved before the push", () => {
       host.base = 2;
       return { variant: "joined", headRevision: "3".repeat(40), baseRevision: "2".repeat(40) };
     });
-    await lab.item(given, fakes, async (item) => {
+    await lab.item(given, { ...fakes, ...ANOTHER_RUNTIME }, async (item) => {
       await item.until("joining", (s) => s.shipPhase === "joining");
       await item.signal("pipeline.runtimeRevoked.v1", revocation);
       await item.sleep("2 seconds");
@@ -241,6 +241,7 @@ describe("a target branch that moved before the push", () => {
     let readable = false;
     const unread: Fakes = {
       ...fakes,
+      ...ANOTHER_RUNTIME,
       "effect.dispatch.v1": async (request) => {
         const { operationId, stepId } = request;
         return readable

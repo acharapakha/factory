@@ -2,6 +2,8 @@ import { isDeepStrictEqual } from "node:util";
 import {
   ActivityContractError,
   type ActorRef,
+  type ApprovalAnswer,
+  type ApprovalAnswerRequest,
   type ApprovalRef,
   implementActivity,
   type PipelineApprovalResolved,
@@ -156,8 +158,38 @@ async function request(deps: ApprovalRequestDeps, input: PolicyApprovalRequest):
   return { approvalId, scopeDigest, state: "pending" };
 }
 
+/** What the waiting item was told of its approval, or will be. An approval of another item is none of its own. */
+async function readAnswer(
+  deps: ApprovalRequestDeps,
+  { projectId, itemId, approvalId }: ApprovalAnswerRequest,
+): Promise<ApprovalAnswer> {
+  const ctx = await deps.context(projectId);
+  const { stored, returns } = await readTogether(ctx, async (read) => ({
+    stored: await read.approval(approvalId),
+    returns: await read.sentBack(itemId),
+  }));
+  if (!stored || !isDeepStrictEqual(stored.waiter, { kind: "item", itemId })) return { variant: "none" };
+  const { state } = stored;
+  if (state.tag === "pending") return { variant: "none" };
+  return {
+    variant: "resolved",
+    resolved: {
+      projectId,
+      approvalId,
+      scopeDigest: state.scope.scopeDigest,
+      // Using an approval up is no other answer.
+      state: state.tag === "consumed" ? "approved" : state.tag,
+      ...(state.tag === "voided" && { voidCause: state.cause }),
+      ...(returns.some((one) => one.approvalId === approvalId) && { sentBack: true }),
+    },
+  };
+}
+
 export function approvalActivities(deps: ApprovalRequestDeps) {
-  return [implementActivity(NAME, (input) => request(deps, input))] as const;
+  return [
+    implementActivity(NAME, (input) => request(deps, input)),
+    implementActivity("approval.readAnswer.v1", (input) => readAnswer(deps, input)),
+  ] as const;
 }
 
 /** Withdraws an approval that no step has used up. The waiting item gets the signal from the same transaction. */

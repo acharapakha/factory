@@ -3727,6 +3727,45 @@ test("reads inside an effect transaction and in one snapshot see one state", asy
   await assert.rejects(lost, (e) => e instanceof StorageError && e.code === "unavailable" && !e.final);
 });
 
+// Why: a join looks at its item and is stored a moment later. A cancel in between would leave a new commit with an item
+// that has ended. The caller tries again and then finds the end.
+test("a new commit is not stored for an item that changed after the look at it", async (t) => {
+  const { owner, context } = await desk(t, "join-owner");
+  const ctx = await context(p1);
+  await owner.query(`set app.project_id='${p1}'`);
+  const headRevision = "e".repeat(40);
+  const summary = {
+    ...{ repository: "repo", baseRevision: "d".repeat(40), headRevision, truncated: false, commitCount: 1 },
+    ...{ files: [], diffRef: "diff", diffDigest: digest("diff") },
+    labels: { untrusted: false, sensitive: false, uSources: [], sSources: [] },
+  };
+  for (const [itemId, ends] of [
+    ["join-ended", true],
+    ["join-goes-on", false],
+  ] as const) {
+    await owner.query(
+      `insert into public.items_projection values ($1,$2,'task','running',0,'{"variant":"stable"}','manifest','[]',1,'origin')`,
+      [p1, itemId],
+    );
+    const stored = keepShipRecord(ctx, "joined", `join-${itemId}`, async (read) => {
+      assert.equal((await read.item(itemId))?.status, "running");
+      if (ends)
+        await outside(() =>
+          owner.query("update public.items_projection set status='cancelled' where item_id=$1", [itemId]),
+        );
+      return { body: "joined", subjectId: itemId, change: { itemId, summary } };
+    });
+    if (ends) await assert.rejects(stored, code("conflict"));
+    else assert.equal(await stored, "joined");
+    const kept = await readTogether(ctx, async (read) => [
+      await read.shipRecord("joined", `join-${itemId}`),
+      (await read.changeSummary(itemId, headRevision))?.headRevision,
+    ]);
+    assert.deepEqual(kept[1], ends ? undefined : headRevision);
+    assert.equal(kept[0] === null || kept[0] === undefined, ends);
+  }
+});
+
 // A locked row, slow receiver or lost wake must leave other work claimable only in its own project.
 test("relay skips locks, polls missed wakes and fences expired claims", { timeout: 30000 }, async (t) => {
   const { relayOnce } = await import("../src/index.ts");

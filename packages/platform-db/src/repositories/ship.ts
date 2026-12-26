@@ -12,7 +12,8 @@ import { json } from "./runs.ts";
 /**
  * Stores a record once and returns what is stored. `build` runs only while the ID is free, and all its reads see one
  * commit. The first of two writers wins and both get its record. The caller compares when a difference matters.
- * `change` is the summary of a new commit of the item that the record is about. Either both are stored or none.
+ * `change` is the summary of a new commit of the item that the record is about. Either both are stored or none, and none
+ * when the item changed after `build` read it. The caller then tries again.
  */
 export async function keepShipRecord(
   ctx: ProjectContext,
@@ -36,6 +37,8 @@ export async function keepShipRecord(
       if (subjectId !== undefined && !validateId(subjectId)) invalid("ship record");
       if (change && (!validateChangeSummary(change.summary) || checkRules(change.summary).length))
         invalid("change summary");
+      // `build` read the item without a lock, and it can have ended since. Then nothing new may be stored for it.
+      if (change) await tx.query(sql.holdItem, change.itemId);
       await tx.query(sql.save, ctx.projectId, kind, id, subjectId ?? null, canonicalJson(body));
       if (change) await insertChangeSummary(tx, ctx.projectId, change.itemId, change.summary);
       return body;

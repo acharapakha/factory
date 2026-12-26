@@ -16,6 +16,8 @@ import type { StepDispatchRequest } from "../generated/types/effects/StepDispatc
 import type { StepDisposition } from "../generated/types/effects/StepDisposition.ts";
 import type { StepProbeRequest } from "../generated/types/effects/StepProbeRequest.ts";
 import type { StepReconciliation } from "../generated/types/effects/StepReconciliation.ts";
+import type { ApprovalAnswer } from "../generated/types/human-desk/ApprovalAnswer.ts";
+import type { ApprovalAnswerRequest } from "../generated/types/human-desk/ApprovalAnswerRequest.ts";
 import type { ApprovalRef } from "../generated/types/human-desk/ApprovalRef.ts";
 import type { CheckInQuestionReceipt } from "../generated/types/human-desk/CheckInQuestionReceipt.ts";
 import type { CheckInQuestionRequest } from "../generated/types/human-desk/CheckInQuestionRequest.ts";
@@ -201,6 +203,7 @@ import type { OutcomeInputs } from "../generated/types/work/OutcomeInputs.ts";
 
 /** Every declared Temporal activity name. */
 export const activityNames = [
+  "approval.readAnswer.v1",
   "approval.request.v1",
   "checkIn.assess.v1",
   "checkIn.prepare.v1",
@@ -298,6 +301,7 @@ export interface ActivityRef<
 
 /** Typed activity references keyed by declared name. */
 export const activities = {
+  "approval.readAnswer.v1": { kind: "activity", name: "approval.readAnswer.v1", execution: "control" } as const,
   "approval.request.v1": { kind: "activity", name: "approval.request.v1", execution: "control" } as const,
   "checkIn.assess.v1": { kind: "activity", name: "checkIn.assess.v1", execution: "control" } as const,
   "checkIn.prepare.v1": { kind: "activity", name: "checkIn.prepare.v1", execution: "control" } as const,
@@ -460,6 +464,7 @@ export const activities = {
 
 /** Async function signatures of every declared Temporal activity. */
 export interface AllActivities {
+  readonly "approval.readAnswer.v1": (input: ApprovalAnswerRequest) => Promise<ApprovalAnswer>;
   readonly "approval.request.v1": (input: PolicyApprovalRequest) => Promise<ApprovalRef>;
   readonly "checkIn.assess.v1": (input: AssessmentInput) => Promise<AssessmentOutcome>;
   readonly "checkIn.prepare.v1": (input: CheckInOccurrence) => Promise<CheckInPreparation>;

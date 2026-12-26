@@ -511,6 +511,18 @@
       "major": 1,
       "digest": "sha256:c4b50f3db7406ac316230855f8c58a0bc3d8159e3403345785dbb6fa913dd1c8"
     },
+    "urn:factory:human-desk:ApprovalAnswer:1": {
+      "family": "human-desk",
+      "name": "ApprovalAnswer",
+      "major": 1,
+      "digest": "sha256:0a0d7cc9514572fd0ce19545f10d58fee863de1fdce8f919709b79547a85fd0e"
+    },
+    "urn:factory:human-desk:ApprovalAnswerRequest:1": {
+      "family": "human-desk",
+      "name": "ApprovalAnswerRequest",
+      "major": 1,
+      "digest": "sha256:f50eb88dca1f4393ea9a742fa9b1f6fcf95589fe04500820e419afe35b6dc231"
+    },
     "urn:factory:human-desk:ApprovalChallenge:1": {
       "family": "human-desk",
       "name": "ApprovalChallenge",
@@ -2991,6 +3003,26 @@
     }
   },
   "declarations": [
+    {
+      "id": "approval.readAnswer.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "human-desk",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:human-desk:ApprovalAnswerRequest:1",
+      "inputDigest": "sha256:f50eb88dca1f4393ea9a742fa9b1f6fcf95589fe04500820e419afe35b6dc231",
+      "output": ["urn:factory:human-desk:ApprovalAnswer:1"],
+      "outputDigests": {
+        "urn:factory:human-desk:ApprovalAnswer:1": "sha256:0a0d7cc9514572fd0ce19545f10d58fee863de1fdce8f919709b79547a85fd0e"
+      },
+      "identity": "none",
+      "authority": "workflowControl",
+      "evidence": [],
+      "failures": ["invalid_request", "access_denied"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
     {
       "id": "approval.request.v1",
       "kind": "activity",

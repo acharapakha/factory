@@ -10,6 +10,7 @@ import { approvalPending, approve, codeHost } from "./code-host.ts";
 import type { Fakes } from "./contract-checks.ts";
 import {
   ACCEPTED,
+  ANOTHER_RUNTIME,
   AT,
   approvalScope,
   DIGEST,
@@ -62,7 +63,9 @@ describe("the ship stage", () => {
       assert.equal(item.inputs("effect.dispatch.v1").length, 0);
       await item.resolveApproval("approved");
       assert.equal((await item.result()).item.tag, "closed");
-      const effects = item.calls.map(({ name }) => name).filter((name) => /^(effect|gate|approval)\./.test(name));
+      const effects = item.calls
+        .map(({ name }) => name)
+        .filter((name) => /^(effect|gate|approval\.request)\./.test(name));
       assert.deepEqual(effects, [
         "gate.planShip.v1",
         "effect.propose.v1",
@@ -123,7 +126,7 @@ describe("the ship stage", () => {
   // Why: a gate assessed on a revoked runtime proves nothing. Its approval must not ship the item.
   test("a revocation while the owner decides drops the approval and asks again", async () => {
     const stages = { ship: SHIP };
-    await lab.item({ stagePlans: stages }, {}, async (item) => {
+    await lab.item({ stagePlans: stages }, ANOTHER_RUNTIME, async (item) => {
       await item.until("approval pending", approvalPending);
       await item.signal("pipeline.runtimeRevoked.v1", revocation);
       await item.until("asked again", ({ approval }) => approval?.approvalId === "appr-1-next");

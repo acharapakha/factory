@@ -83,6 +83,8 @@ export type { Observation } from "./types/evidence/Observation.ts";
 export type { WorkContext } from "./types/evidence/WorkContext.ts";
 export type { WorkSummary } from "./types/evidence/WorkSummary.ts";
 export type { AnswerAsk } from "./types/human-desk/AnswerAsk.ts";
+export type { ApprovalAnswer } from "./types/human-desk/ApprovalAnswer.ts";
+export type { ApprovalAnswerRequest } from "./types/human-desk/ApprovalAnswerRequest.ts";
 export type { ApprovalChallenge } from "./types/human-desk/ApprovalChallenge.ts";
 export type { ApprovalMark } from "./types/human-desk/ApprovalMark.ts";
 export type { ApprovalQuestion } from "./types/human-desk/ApprovalQuestion.ts";
@@ -596,6 +598,8 @@ export {
 } from "./validators/evidence.js";
 export {
   validateAnswerAsk,
+  validateApprovalAnswer,
+  validateApprovalAnswerRequest,
   validateApprovalChallenge,
   validateApprovalMark,
   validateApprovalQuestion,

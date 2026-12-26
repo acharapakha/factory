@@ -130,6 +130,18 @@ const REASONS = new Map<string, string>([
   ["program_mismatch:program_version_unknown", NOT_AS_CHECKED],
   ["program_mismatch:host_tool_answered", NOT_AS_CHECKED],
   ["program_mismatch:subagent_started", NOT_AS_CHECKED],
+  [
+    "runtime_revoked",
+    "The version of the factory that this ticket began with was withdrawn, so the ticket could not go on. Nothing was merged. Start the ticket again.",
+  ],
+  [
+    "runtime_revoked:sent_back",
+    "You sent the change back. Before the agent could go on, the version of the factory that this ticket began with was withdrawn. Nothing was merged. Your words are kept with the approval. Start the ticket again.",
+  ],
+  [
+    "runtime_revoked:rejected",
+    "You rejected the change, and the version of the factory that this ticket began with was withdrawn. Nothing was merged.",
+  ],
   ["workflow_failed", "The factory failed while it worked on this item."],
   ["owner_cancelled", "You cancelled it."],
   ["cancelled_with_ship_operation_in_progress", "You cancelled it while it was shipping. Check the repository."],

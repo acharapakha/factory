@@ -63,11 +63,15 @@ export type ShipStageTransitionId =
   | "assessing.owner_required.awaiting_approval"
   | "assessing.gate_failed.finding"
   | "assessing.gate_unusable.escalated"
+  | "assessing.rejected.finding"
+  | "assessing.sent_back.finding"
   | "assessing.target_moved.joining"
   | "assessing.target_moved.finding"
   | "joining.base_joined.planning"
   | "joining.join_refused.finding"
   | "joining.join_failed.escalated"
+  | "joining.rejected.finding"
+  | "joining.sent_back.finding"
   | "awaiting_approval.approved.dispatching"
   | "awaiting_approval.rejected.finding"
   | "awaiting_approval.sent_back.finding"
@@ -150,6 +154,12 @@ export function shipStageStep(
       if (type === "gate_unusable") {
         return { id: "assessing.gate_unusable.escalated", to: "escalated" };
       }
+      if (type === "rejected") {
+        return { id: "assessing.rejected.finding", to: "finding" };
+      }
+      if (type === "sent_back") {
+        return { id: "assessing.sent_back.finding", to: "finding" };
+      }
       if (type === "target_moved") {
         if (guard("may_join")) return { id: "assessing.target_moved.joining", to: "joining" };
         return { id: "assessing.target_moved.finding", to: "finding" };
@@ -167,6 +177,12 @@ export function shipStageStep(
       }
       if (type === "join_failed") {
         return { id: "joining.join_failed.escalated", to: "escalated" };
+      }
+      if (type === "rejected") {
+        return { id: "joining.rejected.finding", to: "finding" };
+      }
+      if (type === "sent_back") {
+        return { id: "joining.sent_back.finding", to: "finding" };
       }
       if (type === "runtime_revoked") {
         return { id: "joining.runtime_revoked.planning", to: "planning" };

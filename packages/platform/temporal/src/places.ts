@@ -37,6 +37,7 @@ const stepOnly = { workflows: ["human_step"] } as const;
 const promotionOnly: ContractPlaces = { workflows: ["promotion"], project: [] };
 
 const ACTIVITIES: Readonly<Record<ActivityName, ContractPlaces>> = {
+  "approval.readAnswer.v1": { ...itemOnly, project: PROJECT, item: ITEM },
   "approval.request.v1": { workflows: ["work_item", "promotion"], ...SCOPE },
   "checkIn.assess.v1": { workflows: ["run", "work_item"], project: PROJECT, item: ITEM, run: ["runId?"] },
   "checkIn.prepare.v1": { ...itemOnly, project: PROJECT, item: ITEM },

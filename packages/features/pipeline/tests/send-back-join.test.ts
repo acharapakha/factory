@@ -2,11 +2,10 @@
 // the reason that ship-stage.test.ts gives.
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
-import type { PipelineApprovalResolved, ReleaseRevoked } from "@acharapakha/factory-contracts";
-import { ApplicationFailure } from "@temporalio/workflow";
+import type { ReleaseRevoked } from "@acharapakha/factory-contracts";
 import { approvalPending, approve, codeHost, restless } from "./code-host.ts";
 import type { Fakes } from "./contract-checks.ts";
-import { AT, DIGEST, healthy, type Item, Lab, PROJECT, shippedType } from "./harness.ts";
+import { ANOTHER_RUNTIME, AT, DIGEST, type Item, Lab, PROJECT, shippedType } from "./harness.ts";
 
 const revocation: ReleaseRevoked = {
   revocationId: "revo-1",
@@ -86,90 +85,42 @@ describe("the owner's no beside a join and a revoked runtime", () => {
     });
   });
 
-  /** The desk refuses every request after the first until `open`, as it does when the approval before was answered. */
-  const refusing = (fakes: Fakes, desk: { open: boolean }): Fakes => {
-    const { "approval.request.v1": request } = fakes;
-    assert.ok(request);
-    let first = true;
-    return {
-      ...fakes,
-      "approval.request.v1": async (input) => {
-        if (!first && !desk.open) throw ApplicationFailure.nonRetryable("late_answer", "invalid_request");
-        first = false;
-        return request(input);
-      },
-    };
-  };
-
   // Why: the answer is stored, but its signal finds nobody who waits. The unchanged work would go back to the owner, their
   // words would reach no agent, and one of the two returns would be gone.
-  for (const [moment, asks] of [
-    ["before the stage starts again", 1],
-    ["after it has asked again", 2],
-  ] as const)
-    for (const sentBack of [true, false])
-      test(`${sentBack ? "a return" : "a rejection"} that comes ${moment} under another runtime counts`, async () => {
-        const { host, fakes } = codeHost(["green"]);
-        const desk = { open: false };
-        const selected = Promise.withResolvers<void>();
-        const { "releases.resolveRuntime.v1": select } = healthy();
-        assert.ok(select);
-        let revoked = false;
-        let selecting = false;
-        const slow: Fakes = {
-          ...refusing(fakes, desk),
-          "releases.resolveRuntime.v1": async (request) => {
-            selecting = revoked;
-            if (asks === 1 && revoked) await selected.promise;
-            return select(request);
-          },
-        };
-        await lab.item(given, slow, async (item) => {
-          await item.until("asked", approvalPending);
-          const { approval } = await item.state();
-          assert.ok(approval);
-          revoked = true;
-          await item.signal("pipeline.runtimeRevoked.v1", revocation);
-          if (asks === 1) await item.until("selecting", () => selecting);
-          else await item.until("asked again", () => item.inputs("approval.request.v1").length === 2);
-          host.head += sentBack ? 1 : 0;
-          const { approvalId, scopeDigest } = approval;
-          await item.resolveApproval("denied", { approvalId, scopeDigest, ...(sentBack && { sentBack }) });
-          desk.open = true;
-          selected.resolve();
-          if (sentBack) {
-            const next = asks === 1 ? "appr-1-next" : "appr-1-next-next";
-            await approve(item, next);
-            assert.equal((await item.result()).item.tag, "closed");
-            assert.deepEqual(host.sent, ["op-key-2 push", "op-key-2 pr", "op-key-2 merge"]);
-            assert.equal((await item.runStarts()).length, 2);
-          } else {
-            await endsWith(item, "rejected");
-            assert.deepEqual(host.sent, []);
-          }
-          assert.equal(item.inputs("approval.request.v1").length, asks + (sentBack ? 1 : 0));
-        });
-      });
-
-  // Why: whoever takes an approval back wants to be asked again. A refusal that nothing explains still ends the ticket.
-  for (const [name, answer] of [
-    ["an approval that was taken back is asked for again", { state: "voided", voidCause: "revoked" }],
-    ["a refused request without an answer to the one before ends the ticket", undefined],
-  ] as const satisfies readonly (readonly [string, Partial<PipelineApprovalResolved> | undefined])[])
-    test(`after a revoked runtime ${name}`, async () => {
+  for (const sentBack of [true, false])
+    test(`${sentBack ? "a return" : "a rejection"} that comes before the stage starts again counts`, async () => {
       const { host, fakes } = codeHost(["green"]);
-      const desk = { open: false };
-      await lab.item(given, refusing(fakes, desk), async (item) => {
+      const selected = Promise.withResolvers<void>();
+      const { "releases.resolveRuntime.v1": select } = ANOTHER_RUNTIME;
+      assert.ok(select);
+      let revoked = false;
+      let selecting = false;
+      const slow: Fakes = {
+        ...fakes,
+        "releases.resolveRuntime.v1": async (request) => {
+          selecting = revoked;
+          if (revoked) await selected.promise;
+          return select(request);
+        },
+      };
+      await lab.item(given, slow, async (item) => {
         await item.until("asked", approvalPending);
+        revoked = true;
         await item.signal("pipeline.runtimeRevoked.v1", revocation);
-        await item.until("asked again", () => item.inputs("approval.request.v1").length === 2);
-        if (!answer) return endsWith(item, "approval_mismatch");
-        desk.open = true;
-        await item.resolveApproval("approved");
-        await item.resolveApproval(answer.state, answer);
-        await approve(item, "appr-1-next-next");
-        assert.equal((await item.result()).item.tag, "closed");
-        assert.equal(host.sent.length, 3);
+        await item.until("selecting", () => selecting);
+        host.head += sentBack ? 1 : 0;
+        await item.resolveApproval("denied", sentBack ? { sentBack } : {});
+        selected.resolve();
+        if (sentBack) {
+          await approve(item, "appr-1-next");
+          assert.equal((await item.result()).item.tag, "closed");
+          assert.deepEqual(host.sent, ["op-key-2 push", "op-key-2 pr", "op-key-2 merge"]);
+          assert.equal((await item.runStarts()).length, 2);
+        } else {
+          await endsWith(item, "rejected");
+          assert.deepEqual(host.sent, []);
+        }
+        assert.equal(item.inputs("approval.request.v1").length, sentBack ? 2 : 1);
       });
     });
 });

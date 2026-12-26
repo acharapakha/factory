@@ -249,7 +249,7 @@ async function open(
   const service = await db.resolveScope(gate, p1);
   assert.ok(service.ok);
   const ctx = service.value;
-  const [activity] = approvalActivities({
+  const [activity, answers] = approvalActivities({
     async context(projectId) {
       assert.equal(projectId, p1);
       return ctx;
@@ -635,6 +635,7 @@ async function open(
     seen,
     output,
     activity,
+    answers,
     terminal,
     files,
     fileRoot,
@@ -1375,6 +1376,60 @@ test("two decisions at once give one", async (t) => {
   const [oneDenial, otherDenial] = await Promise.all([decide(denied, deny), decide(denied, deny)]);
   assert.deepEqual(oneDenial, otherDenial);
   assert.equal((await signals(denied)).length, 1);
+});
+
+// Why: a write that lost to another one is made again, and a copy of the same command can win in between. The receipt of
+// the lost write was never stored, so nobody may get it.
+test("a decision whose write was lost gives the receipt that is stored", async (t) => {
+  const { admin, ask, decide } = await open(t);
+  const asked = await ask("lost-write");
+  // The first write waits until the copy waits for it, and then fails as a deadlock does. A sequence survives that.
+  await admin.query(`
+    create sequence public.lost_write;
+    grant usage on sequence public.lost_write to public;
+    create function public.lose_once() returns trigger language plpgsql as $$ begin
+      if nextval('public.lost_write') = 1 then
+        perform pg_sleep(1);
+        raise exception using errcode = '40P01';
+      end if;
+      return null;
+    end $$;
+    create constraint trigger lose_once after insert on public.command_receipts deferrable initially deferred
+      for each row execute function public.lose_once()`);
+  try {
+    const deny = () => decide(asked, { decision: "deny", commandId: `lost-${asked.id}` });
+    const both = await Promise.all([deny(), deny()]);
+    const { rows } = await admin.query("select last_value::int as writes from public.lost_write");
+    assert.equal(rows[0]?.writes, 2, "one write is lost and one is stored");
+    const stored = await deny();
+    assert.deepEqual(both, [stored, stored]);
+  } finally {
+    await admin.query("drop function public.lose_once cascade; drop sequence public.lost_write");
+  }
+});
+
+// Why: the item asks for its answer when a signal is late or lost, so it must read the same as in the signal.
+test("the stored answer to a request reads like its signal", async (t) => {
+  const { answers, ctx, ask, decide, sendBack, signals } = await open(t);
+  const answerTo = ({ approvalId, itemId }: { approvalId: string; itemId: string }) => {
+    assert.ok(validateItemId(itemId));
+    return answers.run({ projectId: p1, itemId, approvalId });
+  };
+  const waiting = await ask("answer-waiting");
+  assert.deepEqual(await answerTo(waiting), { variant: "none" });
+  assert.deepEqual(await answerTo({ ...waiting, approvalId: "never-asked" }), { variant: "none" });
+  const back = await ask("answer-back", false, undefined, undefined, undefined, undefined, { mayReturn: true });
+  await sendBack(back);
+  const denied = await ask("answer-denied");
+  await decide(denied, { decision: "deny" });
+  const taken = await ask("answer-taken");
+  await voidApproval(ctx, taken.approvalId, "revoked");
+  for (const asked of [back, denied, taken]) {
+    const [signal] = await signals(asked);
+    assert.deepEqual(await answerTo(asked), { variant: "resolved", resolved: signal?.payload });
+  }
+  // Another item's approval is none of its own.
+  assert.deepEqual(await answerTo({ ...denied, itemId: waiting.itemId }), { variant: "none" });
 });
 
 // The item must hear every end of its request, or it waits for ever.

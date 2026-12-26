@@ -46,6 +46,7 @@ const REASONS = [
   "ci_only_skipped",
   "host_unreadable",
   // Stages and routes.
+  "runtime_revoked",
   "no_change_summary",
   "run_needs_another_provider",
   "protected_value_shown",
@@ -91,6 +92,7 @@ const FAMILIES = [
   "program_mismatch:",
   "route_to_",
   "run_not_resumed:",
+  "runtime_revoked:",
   "unknown_frame:",
 ] as const;
 

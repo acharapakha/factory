@@ -248,6 +248,9 @@ export const ACCEPTED = {
   snapshotLabels: { untrusted: true, sensitive: true, uSources: ["ev-1"], sSources: ["ev-1"] },
 };
 
+/** A factory that has another runtime after a revocation. The contract knows it, and today's storage has none. */
+export const ANOTHER_RUNTIME: Fakes = { "releases.resolveRuntime.v1": async () => resolved("rt-1") };
+
 /** The answers of a healthy factory. The broker's receipts are `observed`: only a probe verifies. */
 export function healthy(): Fakes {
   const stored = { state: "received", revision: 0 };
@@ -268,7 +271,11 @@ export function healthy(): Fakes {
       admittedAt: AT,
     }),
     "settings.snapshot.v1": async () => SETTINGS,
-    "releases.resolveRuntime.v1": async () => resolved("rt-1"),
+    // As storage does: an item keeps its release, so after a revocation there is no other.
+    "releases.resolveRuntime.v1": async ({ trigger }) => {
+      if (trigger.variant === "runtime_revoked") throw ApplicationFailure.nonRetryable("no other", "runtime_revoked");
+      return resolved("rt-1");
+    },
     "releases.checkMigration.v1": async () => ({
       variant: "unavailable",
       reason: "decision_required",
@@ -388,7 +395,14 @@ export class Lab {
     this.#count += 1;
     const itemId = `item-${this.#count}` as ItemId;
     const calls: Call[] = [];
-    const all = Object.entries({ ...healthy(), ...fakes }).map(([name, fake]) => [
+    const answers = new Map<string, PipelineApprovalResolved>();
+    const desk: Fakes = {
+      "approval.readAnswer.v1": async ({ approvalId }) => {
+        const answer = answers.get(approvalId);
+        return answer ? { variant: "resolved", resolved: answer } : { variant: "none" };
+      },
+    };
+    const all = Object.entries({ ...healthy(), ...desk, ...fakes }).map(([name, fake]) => [
       name,
       (input: never) => {
         calls.push({ name: name as ActivityName, input });
@@ -423,7 +437,7 @@ export class Lab {
         signal: "pipeline.intakeReceived.v1",
         signalArgs: [intakeSignal()],
       });
-      const item = new Item(this.env, itemId, calls, handle.signaledRunId);
+      const item = new Item(this.env, itemId, calls, handle.signaledRunId, answers);
       await script(item);
       await checkHistories(this.env.client.workflow, this.#bundle, handle.workflowId, handle.signaledRunId);
     });
@@ -441,8 +455,16 @@ export class Item {
   readonly firstRunId: string;
   readonly #env: TestWorkflowEnvironment;
   readonly #handle;
+  readonly #answers: Map<string, PipelineApprovalResolved>;
 
-  constructor(env: TestWorkflowEnvironment, itemId: ItemId, calls: readonly Call[], firstRunId: string) {
+  constructor(
+    env: TestWorkflowEnvironment,
+    itemId: ItemId,
+    calls: readonly Call[],
+    firstRunId: string,
+    answers: Map<string, PipelineApprovalResolved>,
+  ) {
+    this.#answers = answers;
     this.firstRunId = firstRunId;
     this.#env = env;
     this.itemId = itemId;
@@ -505,7 +527,8 @@ export class Item {
     });
   }
 
-  resolveApproval(state: PipelineApprovalResolved["state"], change: Partial<PipelineApprovalResolved> = {}) {
+  /** The answer is stored, and its signal never comes. */
+  storeAnswer(state: PipelineApprovalResolved["state"], change: Partial<PipelineApprovalResolved> = {}) {
     const answer: PipelineApprovalResolved = {
       projectId: PROJECT,
       approvalId: "appr-1",
@@ -513,7 +536,12 @@ export class Item {
       state,
       ...change,
     };
-    return this.signal("pipeline.approvalResolved.v1", answer);
+    this.#answers.set(answer.approvalId, answer);
+    return answer;
+  }
+
+  resolveApproval(...answer: Parameters<Item["storeAnswer"]>) {
+    return this.signal("pipeline.approvalResolved.v1", this.storeAnswer(...answer));
   }
 
   async finishRun(taskId: string): Promise<void> {

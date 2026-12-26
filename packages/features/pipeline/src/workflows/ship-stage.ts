@@ -20,13 +20,14 @@ import {
   type StepEvent,
 } from "@acharapakha/factory-domain/effects";
 import type { ValidWorkType } from "@acharapakha/factory-domain/work";
-import { ApplicationFailure, uuid4 } from "@temporalio/workflow";
+import { ApplicationFailure, patched, uuid4 } from "@temporalio/workflow";
 import {
   CI_WAIT,
   dispatchEvents,
   effectIntent,
   type GateExit,
   gateDecision,
+  noteAnswer,
   type ShipEvent,
   saidNo,
   shipPlanProblem,
@@ -58,6 +59,11 @@ const MAX_APPROVALS = 20;
  * push. Each time the owner is asked again, so a branch that never rests must not keep a ticket at work for ever.
  */
 const MAX_JOINS = 5;
+/**
+ * How often storage is asked for the answer while the owner is waited for. The relay gives a signal up after a day, and
+ * a ticket whose signal was lost would wait for ever. Often enough for that, and few enough for a wait of months.
+ */
+const ANSWER_POLL_MS = 6 * 60 * 60_000;
 /** How long a signal that was stored may take. Without it the withdrawal counts as one more void. */
 const SIGNAL_WITHIN_MS = 60_000;
 
@@ -77,7 +83,7 @@ export async function ship(run: ItemRun, def: ValidWorkType, scope: StageScope):
     state.operation = null;
     await run.waitsForCi(null);
     await run.running();
-    const missed = denialIn(run, scope);
+    const missed = await recordedNo(run, scope);
     if (missed) return leave(run, ...saidNo(missed));
 
     // Planned again at every pass: in one traversal the same head has the same operation key, a new head a new one.
@@ -86,34 +92,43 @@ export async function ship(run: ItemRun, def: ValidWorkType, scope: StageScope):
     const plan = await run.during(orFailure(run.call.planShip(request)));
     if ("failure" in plan) {
       return plan.failure === NOTHING_TO_SHIP
-        ? leave(run, "nothing_to_ship", {
+        ? leaveUnsent(run, scope, "nothing_to_ship", {
             result: "finding",
             findingId: requestId,
             kind: "local_fix",
             reason: "nothing_to_ship",
           })
-        : leave(run, "plan_refused", escalated("ship_not_planned", requestId));
+        : leaveUnsent(run, scope, "plan_refused", escalated("ship_not_planned", requestId));
     }
     const { proposal } = plan.answer;
     const { operationKey } = proposal;
     const problem = shipPlanProblem(def, plan.answer);
-    if (problem !== null) return leave(run, "plan_refused", escalated(problem, operationKey));
+    if (problem !== null) return leaveUnsent(run, scope, "plan_refused", escalated(problem, operationKey));
     move(run, "ship_planned");
 
     const proposed: ProposalReceipt | Unread | null = await patiently(run, () => run.call.proposeEffect(proposal));
-    if (proposed === HOST_UNREADABLE) return leave(run, "gate_unusable", escalated("host_unreadable", operationKey));
+    if (proposed === HOST_UNREADABLE)
+      return leaveUnsent(run, scope, "gate_unusable", escalated("host_unreadable", operationKey));
     const allowed = proposed?.disposition === "allowed" || proposed?.disposition === "approval_pending";
     if (!allowed || proposed.operationId === undefined) {
-      return leave(run, "gate_unusable", escalated("proposal_not_allowed", proposed?.proposalId ?? operationKey));
+      return leaveUnsent(
+        run,
+        scope,
+        "gate_unusable",
+        escalated("proposal_not_allowed", proposed?.proposalId ?? operationKey),
+      );
     }
 
     // The newest one, whatever commit it was of: through it an earlier no of the owner still counts.
     const previousApprovalId = state.usedApprovals.at(-1)?.approvalId;
     const verdict = await assessGate(run, scope, operationKey, previousApprovalId);
-    if (verdict === HOST_UNREADABLE) return leave(run, "gate_unusable", escalated("host_unreadable", operationKey));
-    if (verdict === null) return leave(run, "gate_unusable", escalated("gate_not_assessed", operationKey));
+    if (verdict === HOST_UNREADABLE)
+      return leaveUnsent(run, scope, "gate_unusable", escalated("host_unreadable", operationKey));
+    if (verdict === null) return leaveUnsent(run, scope, "gate_unusable", escalated("gate_not_assessed", operationKey));
     const decision = gateDecision(verdict, proposal);
     if (decision.next === "leave") {
+      const denied = await recordedNo(run, scope);
+      if (denied) return leave(run, ...saidNo(denied));
       if (verdict.variant === "failed" && verdict.reasonCode === "head_moved" && state.joins < MAX_JOINS) {
         const end = await join(run, scope, decision.exit);
         if (end === "joined") continue;
@@ -125,10 +140,12 @@ export async function ship(run: ItemRun, def: ValidWorkType, scope: StageScope):
     // Set before the request: the answer may arrive before the request returns.
     const { approvalId, scopeDigest } = decision.scope;
     if (state.usedApprovals.some((used) => used.approvalId === approvalId)) {
-      return leave(run, "gate_unusable", escalated("approval_reused", approvalId));
+      return leaveUnsent(run, scope, "gate_unusable", escalated("approval_reused", approvalId));
     }
-    if (state.usedApprovals.length >= MAX_APPROVALS) {
-      return leave(run, "gate_unusable", escalated("approvals_exhausted", approvalId));
+    // A change that the owner sent back gets the approval that its next commit needs. They can do that only twice.
+    const returned = state.usedApprovals.filter(({ answer }) => answer?.sentBack === true).length;
+    if (state.usedApprovals.length >= MAX_APPROVALS + returned) {
+      return leaveUnsent(run, scope, "gate_unusable", escalated("approvals_exhausted", approvalId));
     }
     const before = state.usedApprovals.findLast((used) => used.traversalId === scope.traversalId);
     state.approval = { approvalId, scopeDigest, state: "pending" };
@@ -146,16 +163,20 @@ export async function ship(run: ItemRun, def: ValidWorkType, scope: StageScope):
       ),
     );
     if (opened?.approvalId !== approvalId || opened.scopeDigest !== scopeDigest) {
-      // Storage opens nothing over an answer that this pass didn't know. The signal that says the same is on its way.
-      const takenBack = () => before?.answer?.voidCause === "revoked";
-      if (before) await run.waitUntil(() => takenBack() || denialIn(run, scope) !== undefined, SIGNAL_WITHIN_MS);
-      const denied = denialIn(run, scope);
+      // Storage opens nothing over an answer that this pass didn't know, so it is asked for that answer.
+      const denied = await recordedNo(run, scope);
       if (denied) return leave(run, ...saidNo(denied));
-      if (!takenBack()) return leave(run, "approval_unusable", escalated("approval_mismatch", approvalId));
+      if (before?.answer?.voidCause !== "revoked")
+        return leave(run, "approval_unusable", escalated("approval_mismatch", approvalId));
       // The owner took it back. The next assessment knows that, and counts as after any other void.
       state.approval = { approvalId, scopeDigest, state: "voided" };
     }
-    await run.waitUntil(() => state.approval?.state !== "pending");
+    while (state.approval?.state === "pending") {
+      // An item that began to wait before there was this question has no timer in its history.
+      const patience = asksStorage() ? ANSWER_POLL_MS : undefined;
+      await run.waitUntil(() => state.approval?.state !== "pending", patience);
+      if (state.approval?.state === "pending") await recordedNo(run, scope);
+    }
     switch (state.approval?.state) {
       case "denied":
         return leave(run, ...saidNo(state.approval));
@@ -197,6 +218,33 @@ export async function ship(run: ItemRun, def: ValidWorkType, scope: StageScope):
 /** The owner's no in this pass, which ends it. It can be to an approval that a revoked runtime left behind. */
 const denialIn = ({ state }: ItemRun, { traversalId }: StageScope): Approval | undefined =>
   state.usedApprovals.find((used) => used.traversalId === traversalId && used.answer?.state === "denied")?.answer;
+
+const asksStorage = () => patched("recorded-answer");
+
+/**
+ * The owner's no in this pass, as storage has it. Storage decides, and a signal only wakes the stage: it can be late, or
+ * given up after an outage. Takes every other answer in as well.
+ */
+export async function recordedNo(run: ItemRun, scope: StageScope): Promise<Approval | undefined> {
+  const { state } = run;
+  const open = state.usedApprovals.filter(
+    ({ traversalId, answer }) =>
+      traversalId === scope.traversalId && (answer?.state === "pending" || answer?.state === "approved"),
+  );
+  if (open.length === 0 || !asksStorage()) return denialIn(run, scope);
+  const { projectId, itemId } = scope;
+  for (const { approvalId } of open) {
+    const stored = await run.during(orNull(run.call.readAnswer({ projectId, itemId, approvalId })));
+    if (stored?.variant === "resolved") noteAnswer(state, stored.resolved);
+  }
+  return denialIn(run, scope);
+}
+
+/** Leaves before anything was sent. A no of the owner goes first: it says more than whatever else ends the stage. */
+async function leaveUnsent(run: ItemRun, scope: StageScope, event: ShipEvent, exit: GateExit): Promise<GateExit> {
+  const denied = await recordedNo(run, scope);
+  return denied ? leave(run, ...saidNo(denied)) : leave(run, event, exit);
+}
 
 /** Moves the stage to its next phase. A refused event is a defect of this file, so the workflow fails. */
 function move(run: ItemRun, event: ShipEvent, allowed = false): void {
@@ -248,9 +296,11 @@ async function join(run: ItemRun, scope: StageScope, moved: GateExit): Promise<"
   if ("failure" in asked) {
     // After a timeout a worker can still be at it. Another pass could meet what it stores, so the ticket ends, also when
     // the runtime was revoked. Storage takes no join for an ended one.
-    await run.running().catch((error: unknown) => {
-      if (!(error instanceof RuntimeRevoked)) throw error;
-    });
+    const revoked = await settledDespiteRevocation(run, scope);
+    const denied = denialIn(run, scope);
+    // The next pass through a stage takes no join of this one. A revoked stage can only be left with a new runtime.
+    if (denied && revoked) throw revoked;
+    if (denied) return leave(run, ...saidNo(denied));
     move(run, "join_failed");
     return run.stop("join_failed");
   }
@@ -262,14 +312,32 @@ async function join(run: ItemRun, scope: StageScope, moved: GateExit): Promise<"
       move(run, "base_joined");
       return "joined";
     case "unmoved":
-      return leave(run, "join_refused", moved);
+      return leaveUnsent(run, scope, "join_refused", moved);
     case "refused":
-      return leave(run, "join_refused", {
+      return leaveUnsent(run, scope, "join_refused", {
         result: "finding",
         findingId: request.requestId,
         kind: "local_fix",
         reason: reported(answer.reason),
       });
+  }
+}
+
+/**
+ * Waits until the item runs and storage was asked for the owner's no. A revoked runtime ends a wait, also one for the
+ * resume of a stopped item, so the wait begins again. Gives the last revocation.
+ */
+async function settledDespiteRevocation(run: ItemRun, scope: StageScope): Promise<RuntimeRevoked | null> {
+  for (let revoked: RuntimeRevoked | null = null; ; ) {
+    try {
+      await run.running();
+      await recordedNo(run, scope);
+      await run.running();
+      return revoked;
+    } catch (error) {
+      if (!(error instanceof RuntimeRevoked)) throw error;
+      revoked = error;
+    }
   }
 }
 
@@ -402,8 +470,10 @@ async function dispatchAll(
       return lost();
     }
     if (receipt === "denied" && answer.recoveryRef === BASE_MOVED) {
-      // Once the branch is pushed only new work can include the new commits.
-      return plan.tag === "planned" ? "base_moved" : leave(run, "target_moved", baseMoved(approvalId));
+      // Once the branch is pushed only new work can include the new commits. A push that was tried and then proved absent
+      // is none.
+      const nothingSent = plan.steps.every(({ receipt: r }) => r.tag === "proposed" && r.applied === "not_applied");
+      return nothingSent ? "base_moved" : leave(run, "target_moved", baseMoved(approvalId));
     }
     if (stepId === mergeStepId && receipt === "denied") {
       move(run, "merge_denied");

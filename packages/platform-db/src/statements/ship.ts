@@ -8,6 +8,12 @@ export const save = declare<[string, ShipRecordKind, string, string | null, stri
   "insert into public.ship_records values($1,$2,$3,$4,$5) on conflict do nothing returning true",
   () => true,
 );
+/** Keeps the item as the snapshot of this transaction shows it. PostgreSQL refuses one that changed since. */
+export const holdItem = declare<[string], boolean>(
+  "callback",
+  "select from public.items_projection where item_id=$1 for share",
+  () => true,
+);
 // The ship feature owns the body and checks it.
 export const read = declare<[ShipRecordKind, string], { readonly body: unknown }>(
   "callback",
