@@ -84,8 +84,6 @@ const settleTimes = { git_push: "5m", open_pr: "5m", update_pr: "never", merge: 
 interface Tip {
   head: string;
   base: string;
-  /** Where the target branch is by now, when the change does not know it yet. */
-  moved?: string;
 }
 
 /**
@@ -133,7 +131,7 @@ function fakeHost(branch: string, tip: Tip, lateMerge?: string) {
         integrations: { status: "known", webhooks: [], appInstallations: [] },
         triggers_executor: { status: "known", triggeredJobs: [] },
         ref_state: ref ? { status: "known", state: "present", sha: ref } : { status: "known", state: "absent" },
-        base_ref: { status: "known", state: "present", sha: isMerged ? mergeCommitSha : (tip.moved ?? tip.base) },
+        base_ref: { status: "known", state: "present", sha: isMerged ? mergeCommitSha : tip.base },
         branch_protection: { status: "unknown", reason: "missing_permission" },
         headIncludesBase: {
           status: "known",
@@ -297,7 +295,7 @@ async function asOperator(text: string, values: readonly unknown[]) {
 /** More items like the seeded ones, copied before a test changes these. */
 before(async () => {
   for (const table of ["items_projection", "change_summaries"])
-    for (const itemId of ["joined", "joined-late", "joined-back", "crossed", "sent-back", "rejected", "moved-unsent"])
+    for (const itemId of ["joined", "joined-late", "joined-back", "crossed", "sent-back", "rejected"])
       await asOperator(
         `insert into public.${table} select (jsonb_populate_record(t, jsonb_build_object('item_id', $1::text))).* from public.${table} t where item_id='shipped'`,
         [itemId],
@@ -470,17 +468,12 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
     const assessed = await readTogether(desk, (read) => read.shipRecord("assessment", assessmentRef));
     const { bundle, bindingDigest } = Object(assessed?.body);
     assert.ok(validateApprovalEvidenceBundle(bundle) && validateDigest(bindingDigest));
-    await atDesk(async ({ area }) => {
-      await area.open({ scope: approved, bindingDigest, bundle, waiter: { kind: "item", itemId } });
-      return { result: true };
-    });
-    await sayYes(approved);
-  }
-  async function sayYes({ approvalId, scopeDigest: expectedDigest }: Asked["approvalScope"]) {
+    const { approvalId, scopeDigest: expectedDigest } = approved;
     const stepUpEvidenceRef = `challenge-${approvalId}`;
     const commandId = `approve-${approvalId}`;
     assert.ok(validateCommandId(commandId));
     await atDesk(async ({ area }) => {
+      await area.open({ scope: approved, bindingDigest, bundle, waiter: { kind: "item", itemId } });
       await area.issue(stepUpEvidenceRef, { variant: "approval", approvalId, expectedDigest });
       return { result: true };
     });
@@ -539,7 +532,6 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
       dispatch,
       gate,
       gateStore,
-      sayYes,
     },
     ...{ joins, tip },
     ...{ mergeStepId, operation, operationId, probe, proposal, ready, request, sent, service, verdict },
@@ -1197,44 +1189,11 @@ function asking(f: Awaited<ReturnType<typeof factory>>) {
     const { body } = (await readTogether(f.service, (read) => read.shipRecord("assessment", authorizationRef))) ?? {};
     return {
       id: approvalScope.approvalId,
-      approvalScope,
-      operationId,
-      operationKey: proposal.operationKey,
       mark: Object(body).mark,
       ask: () => activity.run(input as Parameters<typeof activity.run>[0]),
     };
   };
 }
-
-// Why: the workflow joins a change again whose first push was proved absent. The use of that approval was given back, so
-// storage has to close it, take the new question and send the joined commit once.
-test("a change whose push never left is joined, asked about again and then sent", async (t) => {
-  const f = await unsent(t, "moved-unsent", "push");
-  f.after.waited = 5 * MINUTE;
-  await f.look();
-  assert.deepEqual(await f.uses(), ["released"]);
-  const joined = { head: "5".repeat(40), base: "6".repeat(40) };
-  f.tip.moved = joined.base;
-  const { receiptState, recoveryRef } = await f.dispatch("push");
-  assert.deepEqual([receiptState, recoveryRef], ["denied", "base_moved"]);
-  assert.equal((await readApproval(f.service, f.approvalId))?.state.tag, "voided");
-
-  await summaryOn(f.request.itemId, joined);
-  const next = await asking(f)(joined, f.approvalId);
-  assert.equal((await next.ask()).state, "pending");
-  await f.sayYes(next.approvalScope);
-  assert.equal((await f.dispatch("push")).receiptState, "denied");
-  assert.deepEqual(f.sent, []);
-  const { operationId, operationKey, approvalScope } = next;
-  const [push] = approvalScope.steps;
-  assert.ok(push);
-  const sent = await f.broker["effect.dispatch.v1"]({
-    ...{ operationId, operationKey, stepId: "push", scope: f.proposal.scope, dispatchAttemptId: "try-joined" },
-    approval: { approvalId: next.id, stepScopeDigest: push.stepScopeDigest },
-  });
-  assert.equal(sent.receiptState, "observed");
-  assert.deepEqual(f.sent, ["push"]);
-});
 
 // Why: a revoked runtime makes the workflow forget an open approval, and main can go to another commit and back. The owner
 // must never find two questions about one ticket, and an answer to the old one must not count.

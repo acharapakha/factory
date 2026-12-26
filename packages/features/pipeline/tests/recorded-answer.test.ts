@@ -2,7 +2,7 @@
 // of its own for the reason that ship-stage.test.ts gives.
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
-import type { ReleaseRevoked } from "@acharapakha/factory-contracts";
+import type { ApprovalAnswer, ReleaseRevoked } from "@acharapakha/factory-contracts";
 import { ApplicationFailure } from "@temporalio/workflow";
 import { approvalPending, approve, codeHost, restless } from "./code-host.ts";
 import type { Fakes } from "./contract-checks.ts";
@@ -177,17 +177,17 @@ describe("the stored answer of the owner", () => {
     });
   });
 
-  // Why: the worker can die before the push leaves. A probe proves that nothing was pushed, so a branch that moved then
-  // is joined like before the push. Once the push is there a join would be a second change under the same name.
+  // Why: a push that was tried can still land, also after a probe proved it absent. A join would then go over a push that
+  // happened, so the ticket ends instead.
   for (const [name, pushed, authoritative, end] of [
-    ["a push that was proved absent is joined", false, true, null],
-    ["a push that nobody can tell of is not joined", false, false, "operation_needs_owner"],
-    ["a change that was pushed is not joined", true, true, "base_moved"],
+    ["a push that was proved absent", false, true, "base_moved"],
+    ["a push that nobody can tell of", false, false, "operation_needs_owner"],
+    ["a change that was pushed", true, true, "base_moved"],
   ] as const)
-    test(`${name} when the target branch moved`, async () => {
+    test(`${name} is not joined when the target branch moved`, async () => {
       // A join that must not happen would end the ticket with this.
       const wrong = async () => ({ variant: "refused", reason: "joined_anyway" }) as const;
-      const { host, main, fakes } = restless(0, "broker", end ? wrong : undefined);
+      const { host, main, fakes } = restless(0, "broker", wrong);
       const { "effect.dispatch.v1": dispatch, "effect.probe.v1": probe } = fakes;
       assert.ok(dispatch && probe);
       let lost = false;
@@ -195,35 +195,172 @@ describe("the stored answer of the owner", () => {
         ...fakes,
         "effect.dispatch.v1": async (request) => {
           const { operationId, stepId } = request;
-          if (!lost && stepId === "push") {
-            lost = true;
-            if (pushed) await dispatch(request);
-            main.moves = 1;
-            return { operationId, stepId, receiptState: "uncertain", observationRefs: [] };
-          }
-          if (pushed && lost)
+          if (lost)
             return { operationId, stepId, receiptState: "denied", recoveryRef: "base_moved", observationRefs: [] };
-          return dispatch(request);
+          lost = true;
+          if (pushed) await dispatch(request);
+          main.moves = 1;
+          return { operationId, stepId, receiptState: "uncertain", observationRefs: [] };
         },
         "effect.probe.v1": async (request) =>
-          host.sent.length === 0
-            ? { variant: "absent", authoritative, observedAt: AT, evidenceRef: "ev-absent" }
-            : probe(request),
+          pushed ? probe(request) : { variant: "absent", authoritative, observedAt: AT, evidenceRef: "ev-absent" },
       };
       await lab.item(given, dying, async (item) => {
         await approve(item, "appr-1");
-        if (end) {
-          await endsWith(item, end);
-          assert.equal(item.inputs("gate.joinBase.v1").length, 0);
-          assert.deepEqual(host.sent, pushed ? ["op-key-1 push"] : []);
-          return;
-        }
-        await approve(item, "appr-1-next");
-        assert.equal((await item.result()).item.tag, "closed");
-        assert.equal(item.inputs("gate.joinBase.v1").length, 1);
-        assert.deepEqual(host.sent, ["op-key-1.2 push", "op-key-1.2 pr", "op-key-1.2 merge"]);
+        await endsWith(item, end);
+        assert.equal(item.inputs("gate.joinBase.v1").length, 0);
+        assert.deepEqual(host.sent, pushed ? ["op-key-1 push"] : []);
       });
     });
+
+  // Why: "no answer" and "nobody could ask" are not the same. Taken for the same, a return is lost without a word.
+  for (const [name, failure] of [
+    ["fails for good", () => ApplicationFailure.nonRetryable("no", "access_denied")],
+    ["fails for a day", () => new Error("storage is away")],
+  ] as const)
+    test(`a read of the answer that ${name} ends the ticket with that reason`, async () => {
+      const { host, fakes } = codeHost(["green"]);
+      const blind: Fakes = { ...fakes, "approval.readAnswer.v1": () => Promise.reject(failure()) };
+      await lab.item(given, blind, async (item) => {
+        await item.until("asked", approvalPending);
+        await item.sleep("2 days");
+        await endsWith(item, "answer_unreadable");
+        assert.deepEqual(host.sent, []);
+      });
+    });
+
+  /** The first read after `armed` waits for `go`, and then tells what was stored before. */
+  const heldRead = () => {
+    const reading = Promise.withResolvers<void>();
+    const go = Promise.withResolvers<void>();
+    const held = { armed: false, reading: reading.promise, go: go.resolve, answers: [] as ApprovalAnswer[] };
+    const fakes: Fakes = {
+      "approval.readAnswer.v1": async () => {
+        const answer = held.answers.at(-1) ?? { variant: "none" };
+        if (held.armed) {
+          held.armed = false;
+          reading.resolve();
+          await go.promise;
+        }
+        return answer;
+      },
+    };
+    return { held, fakes };
+  };
+
+  // Why: the owner can stop the ticket and answer while storage is asked. The answer that was read is then an old one.
+  for (const [name, joinFails, reason] of [
+    ["a revoked runtime", false, "runtime_revoked:sent_back"],
+    ["a failed join", true, "rejected"],
+  ] as const)
+    test(`an answer given during a stop counts after ${name}`, async () => {
+      const { main, fakes } = restless(0, "gate", () =>
+        Promise.reject(ApplicationFailure.nonRetryable("no", "invalid_request")),
+      );
+      const { held, fakes: reads } = heldRead();
+      const joinBase = fakes["gate.joinBase.v1"];
+      assert.ok(joinBase);
+      const all: Fakes = {
+        ...fakes,
+        ...reads,
+        ...(joinFails && ANOTHER_RUNTIME),
+        "gate.joinBase.v1": async (request) => {
+          held.armed = true;
+          return joinBase(request);
+        },
+      };
+      await lab.item(given, all, async (item) => {
+        await item.until("asked", approvalPending);
+        main.moves = 1;
+        held.armed = !joinFails;
+        await item.signal("pipeline.runtimeRevoked.v1", revocation);
+        await held.reading;
+        await item.command({ variant: "pause" });
+        const resolved = item.storeAnswer("denied", joinFails ? {} : { sentBack: true });
+        held.go();
+        await item.sleep("2 seconds");
+        held.answers.push({ variant: "resolved", resolved });
+        assert.equal((await item.state()).item.tag, "paused");
+        await item.command({ variant: "resume" });
+        await endsWith(item, reason);
+      });
+    });
+
+  // Why: storage plans nothing for a stopped item, so a plan asked for then would end the ticket.
+  test("a stop while storage is asked holds the next plan back", async () => {
+    const { host, fakes } = restless(1, "broker");
+    const { held, fakes: reads } = heldRead();
+    const { "gate.joinBase.v1": joinBase } = fakes;
+    assert.ok(joinBase);
+    const all: Fakes = {
+      ...fakes,
+      ...reads,
+      "gate.joinBase.v1": async (request) => {
+        held.armed = true;
+        return joinBase(request);
+      },
+    };
+    await lab.item(given, all, async (item) => {
+      await approve(item, "appr-1");
+      await held.reading;
+      await item.command({ variant: "pause" });
+      held.go();
+      await item.sleep("10 minutes");
+      assert.equal(item.inputs("gate.planShip.v1").length, 1);
+      await item.command({ variant: "resume" });
+      await approve(item, "appr-1-next");
+      assert.equal((await item.result()).item.tag, "closed");
+      assert.equal(host.sent.length, 3);
+    });
+  });
+
+  // Why: an item without a runtime waits for one, and no resume can wake it.
+  test("a runtime that is revoked while the item waits for one ends the ticket", async () => {
+    let asked = 0;
+    const select: Fakes["releases.resolveRuntime.v1"] = async () => {
+      asked += 1;
+      if (asked > 1) throw ApplicationFailure.nonRetryable("no other", "runtime_revoked");
+      return { variant: "unavailable", reason: "no_eligible_runtime", evidenceRef: "ev-1" };
+    };
+    await lab.item(given, { "releases.resolveRuntime.v1": select }, async (item) => {
+      await item.until("parked or over", (s) => s.item.tag !== "running" && s.item.tag !== "ready");
+      await item.sleep("10 minutes");
+      const { item: ended } = await item.state();
+      assert.partialDeepStrictEqual(ended, { tag: "failed", reasonRef: "runtime_revoked" });
+    });
+  });
+
+  // Why: whoever takes an approval back is asked again, as often as they like. The signals can all be lost.
+  test("withdrawals that only the broker and storage know of cost nothing", async () => {
+    const { host, fakes } = codeHost(["green"]);
+    const { "effect.dispatch.v1": dispatch } = fakes;
+    assert.ok(dispatch);
+    const withdrawn = new Set<string>();
+    const all: Fakes = {
+      ...fakes,
+      "effect.dispatch.v1": async (request) => {
+        const { operationId, stepId, approval } = request;
+        return withdrawn.has(approval?.approvalId ?? "")
+          ? { operationId, stepId, receiptState: "denied", recoveryRef: "approval_withdrawn", observationRefs: [] }
+          : dispatch(request);
+      },
+    };
+    await lab.item(given, all, async (item) => {
+      for (let number = 1; number <= 4; number += 1) {
+        const approvalId = `appr-1${"-next".repeat(number - 1)}`;
+        await item.until(`${number} pending`, (s) => approvalPending(s) && s.approval?.approvalId === approvalId);
+        const scopeDigest = (await item.state()).approval?.scopeDigest ?? DIGEST;
+        const yes = { projectId: PROJECT, approvalId, scopeDigest, state: "approved" };
+        if (number < 4) {
+          withdrawn.add(approvalId);
+          item.storeAnswer("voided", { approvalId, scopeDigest, voidCause: "revoked" });
+        } else item.storeAnswer("approved", { approvalId, scopeDigest });
+        await item.signal("pipeline.approvalResolved.v1", yes);
+      }
+      assert.equal((await item.result()).item.tag, "closed");
+      assert.equal(host.sent.length, 3);
+    });
+  });
 
   // Why: the owner may send the last possible request back, and the work that they asked for needs one more.
   test("a return of the last request that an item may make gets one more", async () => {

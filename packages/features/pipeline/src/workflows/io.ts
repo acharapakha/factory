@@ -61,6 +61,9 @@ const DISPATCH: ActivityOptions = { ...STEP, retry: { ...CONTROL.retry, maximumA
 /** A merge that is done must be recorded, so an outage is waited out, though not for ever. */
 const ACCEPTANCE: ActivityOptions = { ...CONTROL, scheduleToCloseTimeout: "1 day" };
 
+/** What the owner said must be known, so an outage is waited out as long as the relay keeps a signal. */
+const ANSWER: ActivityOptions = { ...CONTROL, scheduleToCloseTimeout: "1 day" };
+
 /** The call's answer, or null when it failed for good and the caller has a safe way on without it. */
 export async function orNull<T>(call: Promise<T>): Promise<T | null> {
   try {
@@ -129,7 +132,7 @@ export function declaredCalls(workflowId: string, count: () => number) {
       callActivity("pipeline.assessStage.v1", CONTROL, i)) as Activity<"pipeline.assessStage.v1">),
     assessGate: counted(((i) => callActivity("gate.assess.v1", CONTROL, i)) as Activity<"gate.assess.v1">),
     readAnswer: counted(((i) =>
-      callActivity("approval.readAnswer.v1", CONTROL, i)) as Activity<"approval.readAnswer.v1">),
+      callActivity("approval.readAnswer.v1", ANSWER, i)) as Activity<"approval.readAnswer.v1">),
     requestApproval: counted(((i) =>
       callActivity("approval.request.v1", CONTROL, i)) as Activity<"approval.request.v1">),
     recordAccepted: counted(((i) =>

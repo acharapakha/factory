@@ -143,8 +143,8 @@ async function selectRuntime(
       .catch(async (error: unknown) => {
         if (failureOf(error) !== RUNTIME_REVOKED) throw error;
         // The item's release is gone, and the factory has no way to another. What the owner said last stays in the reason.
+        await run.resumed();
         const denied = await recordedNo(run, scope);
-        await run.running();
         const said = denied && (denied.sentBack === true ? "sent_back" : "rejected");
         return run.stop(said ? `${RUNTIME_REVOKED}:${said}` : RUNTIME_REVOKED);
       });

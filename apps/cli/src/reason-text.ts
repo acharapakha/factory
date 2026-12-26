@@ -68,6 +68,10 @@ const REASONS = new Map<string, string>([
   ["approval_expired", "The approval expired before it was answered."],
   ["approval_lost_midway", "The approval was withdrawn after shipping had begun."],
   ["approval_mismatch", "The stored approval was not the one that was asked for."],
+  [
+    "answer_unreadable",
+    "The factory could not read your stored answer to an approval, so it stopped. Nothing was merged. Look at the approval, then start the ticket again.",
+  ],
   ["approval_reused", "An approval that was already used came back. Nothing more was sent."],
   ["approval_scope_incomplete", "The approval did not cover every step of shipping."],
   ["no_approval", "The change would have shipped without asking you, so it was stopped."],

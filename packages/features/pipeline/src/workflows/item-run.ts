@@ -195,6 +195,13 @@ export class ItemRun {
     return this.waitUntil(() => this.state.item.tag === "running");
   }
 
+  /** Waits while the owner has the item stopped, and tells whether it had to. A parked item needs no resume. */
+  async resumed(): Promise<boolean> {
+    if (this.state.item.tag !== "paused") return false;
+    await this.waitUntil(() => this.state.item.tag !== "paused");
+    return true;
+  }
+
   /** `running` for what follows a merge: a cancel can't take that back, so it is carried on to its end. */
   runningAfterMerge(): Promise<void> {
     return this.settle(() => this.state.item.tag === "running" || isOver(this.state.item));
