@@ -33,7 +33,7 @@ The gateway owns HTTP admission, dispatch, wire validation and output scanning. 
 - `options.protectedValues` names values that no call and no answer may contain, such as the runner's key. A call that has one is refused with `quarantined` before its handler sees it, and so is an answer. The token of the call and its digest are always checked. Each text and name in the JSON is searched as it is too, because JSON writes a line break or a quote as other characters. The scanner sees only the serialized answer.
 - `options.discovered(fence)` optionally records when an authenticated list response finishes.
 - `gatewayStore({ db, principal, servingBuild })` returns `admit` and the four handlers over the project's database. `principal` is a service identity with a grant on each project it serves.
-  - `admit` looks up the token, its live fence, the assembly and the project's denied tools on every call. A database failure answers `POLICY_STORE_UNAVAILABLE`.
+  - `admit` takes the fence, then reads the live token and project denials in one statement before deciding. A database failure answers `POLICY_STORE_UNAVAILABLE`.
   - A run reads and writes its own item only. Another item, or a reference that does not resolve in its item, gets `access_denied`.
   - A read commits the raised labels of the run before it returns content. If that write fails, nothing is returned.
   - `record_evidence` needs an open turn. The record is attributed to the run and carries the labels of the run and of every input. A repeat gets the first answer and changed content under the same call ID gets a `conflict`. An acknowledged record is committed. While the database is down the call is refused. An item that is nearly full gets `invalid_request` and can still be read.

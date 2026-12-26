@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { type TestContext, test } from "node:test";
 import {
   type Labels,
@@ -93,15 +94,23 @@ async function serve(t: TestContext, { db, actor }: Pick<LiveProject, "db" | "ac
   return { seen, refused, connect };
 }
 
-/** Holds a lock as the schema's owner while `during` runs. `waiter` waits until somebody waits for that one, or for `of`. */
+/** Only this test's connections carry this name, even when other files wait on the same table. */
+function raceProject(t: TestContext) {
+  t.mock.property(process, "env", { ...process.env, PGAPPNAME: randomUUID() });
+  return openProject(t);
+}
+
+/** Wait for this project's session behind the owner or behind a previous waiter. */
 async function holding<T>(lock: string, during: (waiter: (of?: number) => Promise<number>) => Promise<T>) {
   const owner = await operatorClient();
   const waiter = async (of?: number) => {
     const deadline = Date.now() + 3500;
     while (Date.now() < deadline) {
+      await owner.query("select pg_stat_clear_snapshot()");
       const { rows } = await owner.query(
-        "select pid from pg_locks where not granted and coalesce($1::int,pg_backend_pid())=any(pg_blocking_pids(pid))",
-        [of ?? null],
+        `select pid from pg_stat_activity where application_name=$1 and usename='factory_app'
+         and coalesce($2::int,pg_backend_pid())=any(pg_blocking_pids(pid))`,
+        [process.env.PGAPPNAME, of ?? null],
       );
       const pid: unknown = rows[0]?.pid;
       if (typeof pid === "number") return pid;
@@ -257,7 +266,7 @@ const replacing = (entryId: string, statement: string) =>
 
 // Why: two corrections that both count would leave the entry replaced twice, with no way to tell which one holds.
 test("of two corrections of one entry at once, one is recorded and the other is stale", async (t) => {
-  const project = await openProject(t);
+  const project = await raceProject(t);
   const run = await startRun(project, "corrections");
   const { record, call, read } = await (await serve(t, project)).connect(run.token);
   const { evidenceId } = await record(claim("Wrong"));
@@ -369,6 +378,12 @@ test("a run cannot read, cite or follow what belongs to another item or project"
   assert.equal(await here.refused(foreign.token), "404 access_denied");
 });
 
+const lockPolicy = "lock table public.settings_layers in access exclusive mode";
+const expire = (project: LiveProject, token: string) =>
+  project.asOwner("update public.run_tokens set expires_at=clock_timestamp() where token_hash=decode($1,'hex')", [
+    digestBytes(Buffer.from(token)).slice(7),
+  ]);
+
 // Why: after a replacement or an expiry the old process may still hold its token. Its very next call must fail.
 test("a revoked, replaced or expired token is refused at the next call", async (t) => {
   const project = await openProject(t);
@@ -384,10 +399,7 @@ test("a revoked, replaced or expired token is refused at the next call", async (
   await run.resume(next);
   const fresh = await run.issue(next);
   assert.equal(await refused(fresh), "accepted");
-  await project.asOwner(
-    "update public.run_tokens set expires_at=clock_timestamp()-interval '1 second' where bound_project_id=$1 and generation=$2",
-    [project.projectId, next.generation],
-  );
+  await expire(project, fresh);
   assert.equal(await refused(fresh), "401 invalid_token");
 });
 
@@ -407,18 +419,33 @@ test("a token replaced while it is being admitted is answered like any replaced 
   assert.equal(await refused(run.token), "401 invalid_token");
 });
 
-// Why: what the project denies is read after the fence was last seen, and a run can be replaced in between.
-test("a token replaced while the project's policy is read is refused", async (t) => {
+// Why: an invalid token needs no policy decision, even if the policy store cannot answer.
+test("a token that expired after lookup gets 401 even when policy is blocked", async (t) => {
   const project = await openProject(t);
+  const run = await startRun(project, "expired");
+  const token = await project.db.lookupRunToken(digestBytes(Buffer.from(run.token)));
+  assert.ok(token);
+  await expire(project, run.token);
+  const db = { ...project.db, lookupRunToken: async () => token };
+  const { refused } = await serve(t, { db, actor: project.actor });
+  assert.equal(await holding(lockPolicy, () => refused(run.token)), "401 invalid_token");
+});
+
+// Why: replacement must wait for admission, but the token can still expire during the policy read.
+test("admission holds the fence and checks expiry when it reads policy", async (t) => {
+  const project = await raceProject(t);
   const run = await startRun(project, "policy");
   const { refused } = await serve(t, project);
-  const { pending } = await holding("lock table public.settings_layers in access exclusive mode", async (waiter) => {
+  const { answer, replacement } = await holding(lockPolicy, async (waiter) => {
     const answer = refused(run.token);
-    await waiter();
-    await run.replace();
-    return { pending: answer };
+    const pid = await waiter();
+    const replacement = run.replace();
+    await waiter(pid);
+    await expire(project, run.token);
+    return { answer, replacement };
   });
-  assert.equal(await pending, "401 invalid_token");
+  await replacement;
+  assert.equal(await answer, "401 invalid_token");
 });
 
 // Why: the raised labels are what later stops a leak. Content that left first could never be called back.
@@ -486,23 +513,29 @@ test("with the database down every call is refused and nothing is confirmed", as
 });
 
 // Why: a tool denied after the session was made must stop working for the session that already has it.
-test("a tool the project denies disappears from the next call", async (t) => {
-  const project = await openProject(t);
+test("a tool denied while admission waits for the fence cannot run or be listed", async (t) => {
+  const project = await raceProject(t);
   const run = await startRun(project, "denied");
   const { client, code } = await (await serve(t, project)).connect(run.token);
   assert.equal(await code("record_evidence", claim("Allowed")), "answered");
-  await recordSettingsLayer(
-    project.context,
-    { workflowId: "deny", effectSeq: 0 },
-    {
-      layer: "project",
-      subjectId: project.projectId,
-      expectedRevision: 0,
-      effectiveFrom: now,
-      values: { "policy.hard_deny": ["tool:record_evidence"] },
-    },
-  );
-  assert.equal(await code("record_evidence", claim("Denied")), "access_denied");
+  const lock = `set local app.project_id='${project.projectId}'; select from public.run_fences for update`;
+  const { pending } = await holding(lock, async (waiter) => {
+    const pending = code("record_evidence", claim("Denied"));
+    await waiter();
+    await recordSettingsLayer(
+      project.context,
+      { workflowId: "deny", effectSeq: 0 },
+      {
+        layer: "project",
+        subjectId: project.projectId,
+        expectedRevision: 0,
+        effectiveFrom: now,
+        values: { "policy.hard_deny": ["tool:record_evidence"] },
+      },
+    );
+    return { pending };
+  });
+  assert.equal(await pending, "access_denied");
   assert.ok(!(await client.listTools()).tools.some((tool) => tool.name === "record_evidence"));
 });
 

@@ -1,12 +1,10 @@
 import type { ActorRef } from "@acharapakha/factory-contracts";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import {
-  checkRunTokenBinding,
   countUnreadMail,
   type openRepositories,
-  readLaunchBinding,
+  readRunAdmission,
   readRunEvidence,
-  readSettingsLayer,
   recordRunEvidence,
   StorageRefusal,
 } from "@acharapakha/factory-platform-db";
@@ -56,14 +54,8 @@ export function gatewayStore({
         const { projectId, fence, assemblyDigest } = token;
         const scope = await db.resolveScope(principal, projectId);
         if (!scope.ok) return err("access_denied");
-        const { assembly, receipt } = await readLaunchBinding(scope.value, fence);
-        if (receipt.assemblyDigest !== assemblyDigest) return err("access_denied");
-        // The assembly already left out what was denied when it was made. This adds what was denied since.
-        const layer = await readSettingsLayer(scope.value, { layer: "project", subjectId: projectId });
-        // Last, so that nothing of a run that was replaced meanwhile is served. Its token is then an invalid one.
-        const bound = await checkRunTokenBinding(scope.value, { projectId, fence, assemblyDigest, tokenHash });
-        if (bound !== "bound") return err("invalid_token");
-        return ok({ assembly, fence, hardDeny: layer?.values["policy.hard_deny"] ?? [] });
+        const admission = await readRunAdmission(scope.value, { projectId, fence, assemblyDigest, tokenHash });
+        return admission ? ok(admission) : err("invalid_token");
       } catch (error) {
         if (error instanceof StorageRefusal)
           return err(error.code === "attempt_superseded" ? "invalid_token" : "access_denied");

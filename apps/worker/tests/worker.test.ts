@@ -25,7 +25,7 @@ describe("apps/worker process startup", () => {
   // Why: the switch that kills a process at a chosen point must never pass unnoticed into a real one.
   test("refuses the test switch for faults", () => {
     for (const NODE_ENV of ["production", "test"]) {
-      const out = runWorker({ FACTORY_PROJECTS: P1, FACTORY_FAULTS: "outbox.after_fact_commit", NODE_ENV });
+      const out = runWorker({ FACTORY_PROJECTS: P1, FACTORY_FAULTS: "commit-turn.before-commit", NODE_ENV });
       assert.equal(out.status, 1);
       assert.match(out.stderr, /FACTORY_FAULTS is a test switch/);
     }
