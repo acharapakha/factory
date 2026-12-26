@@ -211,7 +211,10 @@ describe("probe recovery", () => {
       [create]: () => reply({}, 201),
       "DELETE /networks/probe": () => reply({ message: "cleanup failed" }, 500),
     });
-    assert.deepEqual(await engine.health(), { status: "unavailable", reason: "Docker request failed" });
+    assert.deepEqual(await engine.health(), {
+      status: "unavailable",
+      reason: "Docker refused removeNetwork: cleanup failed",
+    });
   });
   test("name conflicts never delete someone else's probe", async () => {
     const { engine, paths } = fixture({ [create]: () => reply({}, 409) });
@@ -522,6 +525,33 @@ describe("daemon answers", () => {
       assert.match(error, /500/);
       assert.doesNotMatch(error, /pass12/);
     }
+  });
+  // Why: without the daemon's words nobody can tell a full machine from a broken request, and they can quote a login.
+  test("a refused change says why, without a path, a quoted part or a value", async () => {
+    for (const [said, told] of [
+      [
+        'invalid mount config for type "bind": bind source path does not exist: /Users/some one/data',
+        "invalid mount config for type …: bind source path does not exist: …",
+      ],
+      ["bad TOKEN=pass12 at the end", "bad …"],
+      ['bad "TOKEN=pass \\" word" end', "bad …"],
+      ["network 5f2c9d not found", "network …"],
+    ] as const)
+      assert.deepEqual(failure(await docker.daemonAnswer("createContainer", "base", reply({ message: said }, 400))), {
+        kind: "io",
+        statusCode: 400,
+        message: `Docker refused createContainer: ${told}`,
+      });
+    assert.partialDeepStrictEqual(failure(await docker.daemonAnswer("createContainer", "base", reply(null, 400))), {
+      message: "Docker request failed",
+    });
+  });
+  // Why: the owner can end this one alone, and only if told that networks are what is missing.
+  test("a machine without room for a network says what to do", async () => {
+    const full = reply({ message: "all predefined address pools have been fully subnetted" }, 400);
+    const error = failure(await docker.daemonAnswer("createNetwork", "name", full));
+    assert.equal(error.kind, "io");
+    assert.match(JSON.stringify(error), /fully subnetted\. Remove networks that nothing uses/);
   });
   test("an already satisfied start or stop is idempotent, other redirects are errors", async () => {
     for (const operation of ["start", "stop"] as const)
