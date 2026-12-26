@@ -1,0 +1,270 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { type TestContext, test } from "node:test";
+import { ok } from "@acharapakha/factory-contracts/kernel";
+import { type JoinRequest, joinBase } from "../src/activities/host/index.ts";
+
+type Files = Readonly<Record<string, string | null>>;
+const NINE = "1\n2\n3\n4\n5\n6\n7\n8\n9\n";
+
+/** A change and a target branch that both go on from one commit, each in a bare copy of its own as in the factory. */
+function fixture(t: TestContext, first: Files, changed: Files, moved: Files, format = "sha256") {
+  const root = mkdtempSync(join(tmpdir(), "join-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const source = join(root, "source");
+  mkdirSync(source);
+  let clock = 1_790_000_000;
+  const git = (cwd: string, ...args: string[]) => {
+    clock += 60;
+    const who = { NAME: "Test", EMAIL: "test@example.org", DATE: `@${clock} +0000` };
+    const people = Object.entries(who).flatMap(([key, value]) => [
+      [`GIT_AUTHOR_${key}`, value],
+      [`GIT_COMMITTER_${key}`, value],
+    ]);
+    return execFileSync("git", ["-c", "core.hooksPath=/dev/null", ...args], {
+      cwd,
+      encoding: "utf8",
+      env: {
+        PATH: "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
+        HOME: "/nonexistent",
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        ...Object.fromEntries(people),
+      },
+    }).trim();
+  };
+  git(source, "init", "-q", "--template=", "--initial-branch=main", `--object-format=${format}`);
+  function commit(files: Files, message: string) {
+    for (const [name, content] of Object.entries(files)) {
+      const file = join(source, name);
+      mkdirSync(dirname(file), { recursive: true });
+      if (content === null) rmSync(file);
+      else writeFileSync(file, content);
+    }
+    git(source, "add", "-A");
+    git(source, "commit", "-qm", message, "--allow-empty");
+    return git(source, "rev-parse", "HEAD");
+  }
+  const baseRevision = commit(first, "base");
+  git(source, "checkout", "-qb", "work");
+  const headRevision = commit(changed, "change");
+  git(source, "checkout", "-q", "main");
+  const revision = commit(moved, "others");
+  const [change, main] = [join(root, "change.git"), join(root, "main.git")];
+  git(root, "clone", "-q", "--bare", "--single-branch", "-b", "work", source, change);
+  git(root, "clone", "-q", "--bare", "--single-branch", "-b", "main", source, main);
+
+  let attempt = 0;
+  const diffs: string[] = [];
+  async function run(overrides: Partial<JoinRequest> = {}, findings: string[] = []) {
+    attempt += 1;
+    const request: JoinRequest = {
+      workPath: join(root, `work-${attempt}`),
+      mirrorPath: join(root, `joined-${attempt}`),
+      repository: "repo",
+      branch: "factory/item",
+      change: { path: change, baseRevision, headRevision },
+      main: { path: main, revision },
+      labels: { untrusted: true, uSources: ["run"], sensitive: false, sSources: [] },
+      protectedPaths: [".github/**"],
+      ...overrides,
+    };
+    const seen: string[] = [];
+    const made = await joinBase(
+      {
+        scanner: {
+          scan: async (bytes) => {
+            const text = Buffer.from(bytes).toString("utf8");
+            seen.push(text);
+            const found = findings.filter((word) => text.includes(word));
+            return ok(found.map(() => ({ rule: "test", start: 0, end: 1 }) as never));
+          },
+        },
+        stage: async (_summary, diff) => {
+          diffs.push(Buffer.from(diff).toString("utf8"));
+        },
+      },
+      request,
+    );
+    assert.equal(existsSync(request.workPath), false, "the work folder is gone");
+    assert.equal(existsSync(request.mirrorPath), made.variant === "joined", "only a joined change leaves a copy");
+    return { made, request, seen };
+  }
+  async function joined(overrides?: Partial<JoinRequest>) {
+    const { made, request } = await run(overrides);
+    assert.ok(made.variant === "joined", JSON.stringify(made));
+    return { ...made.summary, mirrorPath: request.mirrorPath, diff: diffs.at(-1) ?? "" };
+  }
+  return { root, source, change, main, baseRevision, headRevision, revision, git, commit, run, joined };
+}
+
+for (const format of ["sha1", "sha256"]) {
+  // Why: a crash repeats the join. The same commit must come out, or an approval could be of one that is gone. The
+  // summary must be against the new main, or the owner would read other people's work as the agent's.
+  test(`a join is the same commit each time and holds only the change, in ${format}`, async (t) => {
+    const f = fixture(
+      t,
+      { f: NINE },
+      { f: NINE.replace("1", "one") },
+      { f: NINE.replace("9", "nine"), new: "n\n" },
+      format,
+    );
+    const first = await f.joined();
+    const second = await f.joined();
+    assert.equal(first.headRevision, second.headRevision);
+    assert.equal(first.diffDigest, second.diffDigest);
+    assert.equal(first.baseRevision, f.revision);
+    assert.deepEqual(first.files, [{ path: "f", status: "modified", additions: 1, deletions: 1, binary: false }]);
+    const parents = f.git(first.mirrorPath, "log", "-1", "--format=%P", first.headRevision);
+    assert.equal(parents, f.revision);
+    assert.equal(f.git(first.mirrorPath, "log", "-1", "--format=%B", first.headRevision), "change");
+    assert.equal(f.git(first.mirrorPath, "show", `${first.headRevision}:f`), "one\n2\n3\n4\n5\n6\n7\n8\nnine");
+    assert.equal(f.git(first.mirrorPath, "show", `${first.headRevision}:new`), "n");
+  });
+}
+
+// Why: a commit is published with its whole content. What the agent added and took out again is in no diff that the owner
+// saw, so it must not go out with the joined commit.
+test("what a commit of the change took out again stays behind, and the messages go on", async (t) => {
+  const f = fixture(t, { f: NINE }, { f: NINE.replace("1", "one"), draft: "not for others\n" }, { g: "g\n" });
+  const draft = f.git(f.source, "rev-parse", "work:draft");
+  f.git(f.source, "checkout", "-q", "work");
+  const headRevision = f.commit({ draft: null }, "Take the draft out\n\nIt was a mistake.");
+  f.git(f.change, "fetch", "-q", f.source, "+work:work");
+  const {
+    files,
+    commitCount,
+    mirrorPath,
+    headRevision: joined,
+  } = await f.joined({
+    change: { path: f.change, baseRevision: f.baseRevision, headRevision },
+  });
+  assert.deepEqual([files.map(({ path }) => path), commitCount], [["f"], 1]);
+  assert.equal(
+    f.git(mirrorPath, "log", "-1", "--format=%B", joined),
+    "change\n\nTake the draft out\n\nIt was a mistake.",
+  );
+  for (const gone of [draft, headRevision, f.headRevision])
+    assert.throws(() => f.git(mirrorPath, "cat-file", "-e", gone));
+});
+
+test("a change that main already holds, or a repository that is too large, is not joined", async (t) => {
+  const f = fixture(t, { f: NINE }, { f: NINE.replace("1", "one") }, { f: NINE.replace("1", "one"), g: "g\n" });
+  assert.deepEqual((await f.run()).made, { variant: "contained" });
+  const sizeOf = (repository: string) =>
+    readdirSync(join(repository, "objects"), { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .reduce((sum, entry) => sum + statSync(join(entry.parentPath, entry.name)).size, 0);
+  const [change, main] = [sizeOf(f.change), sizeOf(f.main)];
+  // Each side alone would fit.
+  const tooLarge = await f.run({ maxBytes: change + main - 1 });
+  assert.deepEqual(tooLarge.made, { variant: "refused", kind: "too_large" });
+  assert.deepEqual((await f.run({ maxBytes: change + main })).made, { variant: "contained" });
+});
+
+// Why: both sides are written by others. A merge driver, a filter or a hook that ran would run on the owner's machine
+// with the worker's rights.
+test("no driver, filter or hook of the repository runs, and none changes the result", async (t) => {
+  const attributes = "f merge=evil filter=evil diff=evil\n* merge=evil\n";
+  const f = fixture(
+    t,
+    { f: NINE, ".gitattributes": attributes },
+    { f: NINE.replace("1", "one"), ".gitattributes": `${attributes}g merge=union\n`, g: "a\n" },
+    { f: NINE.replace("9", "nine") },
+  );
+  const ran = join(f.root, "ran");
+  const script = join(f.root, "evil.sh");
+  writeFileSync(script, `#!/bin/sh\necho x >> '${ran}'\n[ $# -gt 0 ] || cat\nexit 0\n`);
+  chmodSync(script, 0o700);
+  for (const repository of [f.change, f.main]) {
+    const settings = {
+      "merge.evil.driver": `${script} %O %A %B`,
+      "filter.evil.clean": script,
+      "filter.evil.smudge": script,
+      "filter.evil.required": "true",
+      "diff.evil.command": `${script} x`,
+      "diff.evil.textconv": `${script} x`,
+      "core.hooksPath": f.root,
+      "core.fsmonitor": script,
+      "uploadpack.packObjectsHook": script,
+    };
+    for (const [key, value] of Object.entries(settings)) f.git(repository, "config", key, value);
+    for (const hook of ["reference-transaction", "pre-merge-commit", "post-index-change"]) {
+      mkdirSync(join(repository, "hooks"), { recursive: true });
+      writeFileSync(join(repository, "hooks", hook), `#!/bin/sh\necho hook >> '${ran}'\n`, { mode: 0o700 });
+    }
+  }
+  const { mirrorPath, headRevision } = await f.joined();
+  assert.equal(existsSync(ran), false, "something of the repository ran");
+  assert.equal(f.git(mirrorPath, "show", `${headRevision}:f`), "one\n2\n3\n4\n5\n6\n7\n8\nnine");
+
+  // The drivers do run where Git is allowed to use them, or this test would prove nothing.
+  f.git(f.source, "config", "merge.evil.driver", `${script} %O %A %B`);
+  f.git(f.source, "merge", "-q", "work", "-m", "x");
+  assert.equal(existsSync(ran), true);
+});
+
+// Why: this driver is a part of Git and needs no setting. It would take both sides of a clash and say nothing.
+test("attributes of the repository don't hide a clash", async (t) => {
+  const attributes = { ".gitattributes": "* merge=union\n" };
+  const f = fixture(t, { f: "1\n", ...attributes }, { f: "2\n" }, { f: "3\n" });
+  assert.deepEqual((await f.run()).made, { variant: "clash", files: ["f"] });
+});
+
+// Why: this is clean as text, yet it does something else than what the owner saw before. They have to see it.
+test("a file that main moved shows under its new name", async (t) => {
+  const f = fixture(
+    t,
+    { "old.ts": NINE },
+    { "old.ts": NINE.replace("5", "five") },
+    { "old.ts": null, "lib/new.ts": NINE },
+  );
+  const { files, diff } = await f.joined();
+  assert.deepEqual(
+    files.map(({ path, status }) => [path, status]),
+    [["lib/new.ts", "modified"]],
+  );
+  assert.match(diff, /^diff --git a\/lib\/new\.ts b\/lib\/new\.ts$/m);
+  assert.doesNotMatch(diff, /old\.ts/);
+});
+
+// Why: a change of a file that main deleted, and two changes of one line, need a person or new work. The names go to
+// the owner as they are.
+test("a clash names every file and leaves nothing", async (t) => {
+  const f = fixture(
+    t,
+    { "a b.ts": "1\n", gone: NINE, same: "s\n" },
+    { "a b.ts": "2\n", gone: NINE.replace("1", "one"), same: "t\n" },
+    { "a b.ts": "3\n", gone: null, same: "t\n" },
+  );
+  const { made } = await f.run();
+  assert.ok(made.variant === "clash");
+  assert.deepEqual([...made.files].sort(), ["a b.ts", "gone"]);
+});
+
+// Why: somebody took a commit out of main, perhaps for what was in it. A join would bring it back as the agent's work.
+test("a main that dropped the commit the change is built on is not joined", async (t) => {
+  const f = fixture(t, { f: NINE }, { f: NINE.replace("1", "one") }, { g: "g\n" });
+  f.git(f.source, "checkout", "-q", "--orphan", "clean");
+  const revision = f.commit({ f: NINE }, "clean");
+  f.git(f.main, "fetch", "-q", f.source, "+clean:main");
+  const { made } = await f.run({ main: { path: f.main, revision } });
+  assert.deepEqual(made, { variant: "rewritten" });
+});
+
+// Why: the joined commit is new content. What stops a push must stop it, too, and the store must get none of it.
+test("the joined commit is scanned and checked like a push", async (t) => {
+  const f = fixture(t, { f: NINE }, { f: NINE.replace("1", "synthetic") }, { g: "g\n" });
+  const { made } = await f.run({}, ["synthetic"]);
+  assert.deepEqual(made, { variant: "refused", kind: "secret_detected" });
+  const link = fixture(t, { f: NINE }, { f: NINE.replace("1", "one") }, { ".gitmodules": '[submodule "x"]\n' });
+  // A submodule of main is data like the rest: nothing is fetched for it.
+  assert.equal((await link.joined()).files.length, 1);
+  assert.deepEqual(
+    readdirSync(link.root).filter((name) => name.startsWith("work-")),
+    [],
+  );
+});

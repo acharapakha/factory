@@ -2846,6 +2846,8 @@ function deskWrite(ctx: ProjectContext, client: C.ClientPrincipal) {
     );
 }
 const itemWait = { kind: "item", itemId: "ticket" } as const;
+/** An item of its own, because one has a single open request. */
+const waitOf = (approvalId: string) => ({ kind: "item", itemId: `ticket-${approvalId}` }) as const;
 const bindingDigest = digest("binding");
 const operationKey = "publish";
 const destination = {
@@ -2979,7 +2981,7 @@ test("one owner session may spend a matching approval proof once before expiry",
   const { issue, approve, proof, response, subject } = proofFor(scope);
   const open = (scope: C.ApprovalScope) =>
     write(async ({ area }) => {
-      await area.open({ scope, waiter: itemWait, bindingDigest });
+      await area.open({ scope, waiter: waitOf(scope.approvalId), bindingDigest });
       return { result: true };
     });
   await open(scope);
@@ -3206,7 +3208,7 @@ test("approval storage locks in one order and lets one of two racing decisions w
   const write = deskWrite(ctx, client);
   const open = (approvalId: string) =>
     write(async ({ area }) => {
-      await area.open({ scope: gateScope(approvalId), waiter: itemWait, bindingDigest });
+      await area.open({ scope: gateScope(approvalId), waiter: waitOf(approvalId), bindingDigest });
       return { result: true };
     });
   for (const id of ["order-one", "order-two", "race-close", "race-answer"]) await open(id);
@@ -3249,6 +3251,97 @@ test("approval storage locks in one order and lets one of two racing decisions w
   }
 });
 
+// Why: a return locks the item and then the labels, and an item's move the other way round. PostgreSQL ends one of two
+// that stop each other. The workflow repeats its move, but nobody types the owner's words a second time.
+test("a return and an item's move that stop each other are both kept", async (t) => {
+  const { client, owner, context } = await desk(t, "stuck-owner");
+  const ctx = await context(p1);
+  await owner.query(`set app.project_id='${p1}'`);
+  for (const [name, toState, ended, answer] of [
+    ["stuck-move", "stopping", "move", "denied"],
+    ["stuck-return", "paused", "return", "denied"],
+    // The cancel is stored first, so the return comes too late, and the owner hears that.
+    ["stuck-late", "stopping", "return", "pending"],
+  ] as const) {
+    const write = deskWrite(ctx, { ...client, sessionId: name });
+    const scope = gateScope(name);
+    const { itemId } = waitOf(name);
+    assert.ok(validateItemId(itemId));
+    await owner.query(
+      `insert into public.items_projection values ($1,$2,'task','running',0,'{"variant":"stable"}','manifest','[]',1,'origin')`,
+      [p1, itemId],
+    );
+    await write(async ({ area }) => {
+      await area.open({ scope, waiter: waitOf(name), bindingDigest });
+      return { result: true };
+    });
+    const held = Promise.withResolvers<void>();
+    const go = Promise.withResolvers<void>();
+    let tries = 0;
+    const back = write(async ({ area, labelCursor }) => {
+      tries += 1;
+      await area.sendBack(
+        {
+          commandId: command(`back-${name}`),
+          approvalId: name,
+          expectedDigest: scope.scopeDigest,
+          decision: "deny",
+          citationRef: "words",
+        },
+        async () => true,
+      );
+      held.resolve();
+      await go.promise;
+      return { result: await labelCursor() };
+    }).then(ok, err<unknown>);
+    await Promise.race([
+      held.promise,
+      back.then((end) => assert.fail(`${name}: the return ended early: ${end.ok ? "ok" : end.error}`)),
+    ]);
+    const move = () => {
+      const fact = { ...observation, eventId: `moved-${name}` };
+      const request = { projectId: ctx.projectId, itemId, workflowId: `wi/${itemId}`, effectSeq: 1 };
+      // Only a command stops an item.
+      const source =
+        toState === "stopping"
+          ? { commandKey: "00000000-0000-4000-8000-000000000001" }
+          : { causation: observation.causation };
+      return recordItemTransition(ctx, { ...request, ...source, fromState: "running", toState }, {}, fact);
+    };
+    const moving = outside(move).then(ok, err<unknown>);
+    let early = "still running";
+    void moving.then((end) => {
+      early = end.ok ? "stored" : String(end.error);
+    });
+    try {
+      const deadline = Date.now() + 3500;
+      while (!(await owner.query("select from pg_locks where not granted")).rows.length)
+        assert.ok(Date.now() < deadline, `${name}: the move did not wait for the return, but is ${early}`);
+      // Each side looks for a circle once, a second after its own wait began, and the one that finds it is ended. So the
+      // return begins to wait half a second before the move looks, or half a second after.
+      await setTimeout(ended === "return" ? 1500 : 500);
+    } finally {
+      // Otherwise a failure leaves the return open, and the pool never closes.
+      go.resolve();
+    }
+    const [returned, moved] = await Promise.all([back, moving]);
+    assert.equal(tries, ended === "return" ? 2 : 1, name);
+    assert.equal(moved.ok, ended === "return", name);
+    if (!moved.ok) {
+      assert.ok(moved.error instanceof TransactionError && moved.error.code === "conflict");
+      await move();
+    }
+    assert.equal(returned.ok, answer === "denied", name);
+    if (!returned.ok) assert.match(String(returned.error), /stale_revision/);
+    assert.equal((await readItem(ctx, itemId))?.status, toState);
+    assert.equal((await readApproval(ctx, name))?.state.tag, answer);
+    const { rows } = await owner.query("select from public.ship_records where kind='sent_back' and subject_id=$1", [
+      itemId,
+    ]);
+    assert.equal(rows.length, answer === "denied" ? 1 : 0, name);
+  }
+});
+
 // The suite supplies its own deterministic clocks while all credential state goes through PostgreSQL.
 let conformanceOwner = 0;
 let conformanceDb: ReturnType<typeof openRepositories> | undefined;
@@ -3279,7 +3372,7 @@ interface ProofOperation {
   approvalId?: string;
 }
 function proposed(projectId: C.ProjectId, scope: C.ApprovalScope): ProofOperation {
-  const itemId = itemWait.itemId;
+  const { itemId } = waitOf(scope.approvalId);
   assert.ok(validateItemId(itemId));
   const proposal: C.EffectProposal = {
     operationKey,
@@ -3364,7 +3457,7 @@ test("approval reservations serialize per step and settle only on definite resul
     refresh.steps.map((s) => s.facts),
   );
   await write(async ({ area }) => {
-    await area.open({ scope, waiter: itemWait, bindingDigest });
+    await area.open({ scope, waiter: waitOf(scope.approvalId), bindingDigest });
     return { result: true };
   });
   const at = await write(issue);
@@ -3486,7 +3579,7 @@ test("approval reservations serialize per step and settle only on definite resul
   // The broker can record definite failure and deny the next dispatch in the same commit.
   const secondDesk = deskWrite(foreign, client);
   await secondDesk(async ({ area }) => {
-    await area.open({ scope, waiter: itemWait, bindingDigest });
+    await area.open({ scope, waiter: waitOf(scope.approvalId), bindingDigest });
     return { result: true };
   });
   await secondDesk(issue);
@@ -3521,7 +3614,7 @@ test("approval reservations serialize per step and settle only on definite resul
     const desk = deskWrite(racing, client);
     await start(racing, proposed(racing.projectId, scope));
     await desk(async ({ area }) => {
-      await area.open({ scope, waiter: itemWait, bindingDigest });
+      await area.open({ scope, waiter: waitOf(scope.approvalId), bindingDigest });
       return { result: true };
     });
     await desk(issue);
@@ -3576,7 +3669,7 @@ test("reads inside an effect transaction and in one snapshot see one state", asy
 
   const scope = gateScope("snapshot");
   await write(async ({ area }) => {
-    await area.open({ scope, waiter: itemWait, bindingDigest });
+    await area.open({ scope, waiter: waitOf(scope.approvalId), bindingDigest });
     return { result: true };
   });
   const close = outside.bind(null, () =>
@@ -3592,7 +3685,7 @@ test("reads inside an effect transaction and in one snapshot see one state", asy
 
   // A record is built from one commit, although another one lands meanwhile. The first of two writers wins.
   await write(async ({ area }) => {
-    await area.open({ scope: gateScope("pinned"), waiter: itemWait, bindingDigest });
+    await area.open({ scope: gateScope("pinned"), waiter: waitOf("pinned"), bindingDigest });
     return { result: true };
   });
   const closePinned = () => write(async ({ area }) => ({ result: await area.close("pinned", "revoked") }));
@@ -3639,6 +3732,45 @@ test("reads inside an effect transaction and in one snapshot see one state", asy
     return read.item("missing");
   });
   await assert.rejects(lost, (e) => e instanceof StorageError && e.code === "unavailable" && !e.final);
+});
+
+// Why: a join looks at its item and is stored a moment later. A cancel in between would leave a new commit with an item
+// that has ended. The caller tries again and then finds the end.
+test("a new commit is not stored for an item that changed after the look at it", async (t) => {
+  const { owner, context } = await desk(t, "join-owner");
+  const ctx = await context(p1);
+  await owner.query(`set app.project_id='${p1}'`);
+  const headRevision = "e".repeat(40);
+  const summary = {
+    ...{ repository: "repo", baseRevision: "d".repeat(40), headRevision, truncated: false, commitCount: 1 },
+    ...{ files: [], diffRef: "diff", diffDigest: digest("diff") },
+    labels: { untrusted: false, sensitive: false, uSources: [], sSources: [] },
+  };
+  for (const [itemId, ends] of [
+    ["join-ended", true],
+    ["join-goes-on", false],
+  ] as const) {
+    await owner.query(
+      `insert into public.items_projection values ($1,$2,'task','running',0,'{"variant":"stable"}','manifest','[]',1,'origin')`,
+      [p1, itemId],
+    );
+    const stored = keepShipRecord(ctx, "joined", `join-${itemId}`, async (read) => {
+      assert.equal((await read.item(itemId))?.status, "running");
+      if (ends)
+        await outside(() =>
+          owner.query("update public.items_projection set status='cancelled' where item_id=$1", [itemId]),
+        );
+      return { body: "joined", subjectId: itemId, change: { itemId, summary } };
+    });
+    if (ends) await assert.rejects(stored, code("conflict"));
+    else assert.equal(await stored, "joined");
+    const kept = await readTogether(ctx, async (read) => [
+      await read.shipRecord("joined", `join-${itemId}`),
+      (await read.changeSummary(itemId, headRevision))?.headRevision,
+    ]);
+    assert.deepEqual(kept[1], ends ? undefined : headRevision);
+    assert.equal(kept[0] === null || kept[0] === undefined, ends);
+  }
 });
 
 // A locked row, slow receiver or lost wake must leave other work claimable only in its own project.

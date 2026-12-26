@@ -16,6 +16,8 @@ import type { StepDispatchRequest } from "../generated/types/effects/StepDispatc
 import type { StepDisposition } from "../generated/types/effects/StepDisposition.ts";
 import type { StepProbeRequest } from "../generated/types/effects/StepProbeRequest.ts";
 import type { StepReconciliation } from "../generated/types/effects/StepReconciliation.ts";
+import type { ApprovalAnswer } from "../generated/types/human-desk/ApprovalAnswer.ts";
+import type { ApprovalAnswerRequest } from "../generated/types/human-desk/ApprovalAnswerRequest.ts";
 import type { ApprovalRef } from "../generated/types/human-desk/ApprovalRef.ts";
 import type { CheckInQuestionReceipt } from "../generated/types/human-desk/CheckInQuestionReceipt.ts";
 import type { CheckInQuestionRequest } from "../generated/types/human-desk/CheckInQuestionRequest.ts";
@@ -181,6 +183,8 @@ import type { ItemExtensionRequest } from "../generated/types/settings/ItemExten
 import type { SettingsSnapshotActivatedEvent } from "../generated/types/settings/SettingsSnapshotActivatedEvent.ts";
 import type { SettingsSnapshotRequest } from "../generated/types/settings/SettingsSnapshotRequest.ts";
 import type { SettingsSnapshotResult } from "../generated/types/settings/SettingsSnapshotResult.ts";
+import type { BaseJoin } from "../generated/types/ship/BaseJoin.ts";
+import type { BaseJoinRequest } from "../generated/types/ship/BaseJoinRequest.ts";
 import type { GateAssessmentInput } from "../generated/types/ship/GateAssessmentInput.ts";
 import type { GateVerdict } from "../generated/types/ship/GateVerdict.ts";
 import type { RecordAcceptedInput } from "../generated/types/ship/RecordAcceptedInput.ts";
@@ -199,6 +203,7 @@ import type { OutcomeInputs } from "../generated/types/work/OutcomeInputs.ts";
 
 /** Every declared Temporal activity name. */
 export const activityNames = [
+  "approval.readAnswer.v1",
   "approval.request.v1",
   "checkIn.assess.v1",
   "checkIn.prepare.v1",
@@ -208,6 +213,7 @@ export const activityNames = [
   "effect.propose.v1",
   "effect.reconcile.v1",
   "gate.assess.v1",
+  "gate.joinBase.v1",
   "gate.planShip.v1",
   "gate.recordAccepted.v1",
   "humanDesk.checkInQuestion.v1",
@@ -295,6 +301,7 @@ export interface ActivityRef<
 
 /** Typed activity references keyed by declared name. */
 export const activities = {
+  "approval.readAnswer.v1": { kind: "activity", name: "approval.readAnswer.v1", execution: "control" } as const,
   "approval.request.v1": { kind: "activity", name: "approval.request.v1", execution: "control" } as const,
   "checkIn.assess.v1": { kind: "activity", name: "checkIn.assess.v1", execution: "control" } as const,
   "checkIn.prepare.v1": { kind: "activity", name: "checkIn.prepare.v1", execution: "control" } as const,
@@ -304,6 +311,7 @@ export const activities = {
   "effect.propose.v1": { kind: "activity", name: "effect.propose.v1", execution: "control" } as const,
   "effect.reconcile.v1": { kind: "activity", name: "effect.reconcile.v1", execution: "control" } as const,
   "gate.assess.v1": { kind: "activity", name: "gate.assess.v1", execution: "control" } as const,
+  "gate.joinBase.v1": { kind: "activity", name: "gate.joinBase.v1", execution: "control" } as const,
   "gate.planShip.v1": { kind: "activity", name: "gate.planShip.v1", execution: "control" } as const,
   "gate.recordAccepted.v1": { kind: "activity", name: "gate.recordAccepted.v1", execution: "control" } as const,
   "humanDesk.checkInQuestion.v1": {
@@ -456,6 +464,7 @@ export const activities = {
 
 /** Async function signatures of every declared Temporal activity. */
 export interface AllActivities {
+  readonly "approval.readAnswer.v1": (input: ApprovalAnswerRequest) => Promise<ApprovalAnswer>;
   readonly "approval.request.v1": (input: PolicyApprovalRequest) => Promise<ApprovalRef>;
   readonly "checkIn.assess.v1": (input: AssessmentInput) => Promise<AssessmentOutcome>;
   readonly "checkIn.prepare.v1": (input: CheckInOccurrence) => Promise<CheckInPreparation>;
@@ -465,6 +474,7 @@ export interface AllActivities {
   readonly "effect.propose.v1": (input: EffectProposal) => Promise<ProposalReceipt>;
   readonly "effect.reconcile.v1": (input: StepReconciliation) => Promise<StepDisposition>;
   readonly "gate.assess.v1": (input: GateAssessmentInput) => Promise<GateVerdict>;
+  readonly "gate.joinBase.v1": (input: BaseJoinRequest) => Promise<BaseJoin>;
   readonly "gate.planShip.v1": (input: StageRequest) => Promise<ShipPlan>;
   readonly "gate.recordAccepted.v1": (input: RecordAcceptedInput) => Promise<AcceptedRevision>;
   readonly "humanDesk.checkInQuestion.v1": (input: CheckInQuestionRequest) => Promise<CheckInQuestionReceipt>;
