@@ -7,6 +7,11 @@ export const accept = declare<[string, string, string, string, string, string], 
  values ($1,$2,$3,$4,decode($5,'hex'),$6) on conflict do nothing returning true`,
   () => true,
 );
+export const recordChannel = declare<[string, string, string], void>(
+  "callback",
+  "insert into public.command_channels(project_id,command_key,channel) values ($1,$2,$3)",
+  () => undefined,
+);
 function decodeReceipt({ receipt }: Readonly<Record<string, unknown>>): CommandReceipt {
   if (!validateCommandReceipt(receipt) || !validateContract("urn:factory:commands:CommandReceipt:1", receipt).ok)
     throw new Error("Invalid receipt");
