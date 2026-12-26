@@ -525,7 +525,19 @@ test("an answer is shown only if its run completed and the item went on from the
   await shows(unanswered);
   await become("running");
   await startRun(project, "ship", { item: "review" });
+  // As the store keeps it: a stage that is entered again takes itself and all that followed out of the route.
+  const goes = (...route: (readonly [stageId: string, traversalId: string])[]) =>
+    asOwner("update public.items_projection set route=$3 where project_id=$1 and item_id=$2", [
+      ...[projectId, itemId],
+      JSON.stringify(route.map(([stageId, traversalId]) => ({ stageId, traversalId }))),
+    ]);
+  const first = [["implement", "one"] as const, ["review", "traversal-review"] as const];
+  await goes(...first, ["ship", "traversal-ship"]);
   await shows({ variant: "answered", runId, ...said });
+  // The change was sent back. The next review ended before its session was put together, so no run of it is stored here.
+  await goes(["implement", "two"], ["review", "again"], ["ship", "traversal-ship"]);
+  await shows(unanswered);
+  await goes(...first, ["ship", "traversal-ship"]);
   await ends("cancelled");
   await shows(unanswered);
 });
