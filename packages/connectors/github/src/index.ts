@@ -38,6 +38,7 @@ export { judgeChecks } from "@acharapakha/factory-ports/code-host";
 export { type ChangedFile, changedFiles } from "./changed-files.ts";
 export type { MergeRule } from "./facts.ts";
 export type { GhExec, GhLogin } from "./gh.ts";
+export { NON_FAST_FORWARD } from "./git.ts";
 export type { GitExec } from "./git-runner.ts";
 export type { HttpTransport } from "./http.ts";
 export type { RepositoryMirror } from "./mirror.ts";

@@ -179,6 +179,12 @@ function open(gh?: typeof login & { exec?: GhExec }) {
     timeout = undefined;
     throw new DOMException("lost", "TimeoutError");
   }
+  const commits = new Map<string, readonly string[]>([
+    [baseSha, [baseSha]],
+    [nextSha, [baseSha, nextSha]],
+    [secondSha, [baseSha, nextSha, secondSha]],
+    [thirdSha, [baseSha, nextSha, thirdSha]],
+  ]);
   const commands: Parameters<GhExec>[0][] = [];
   const git: { args: readonly string[]; env: Readonly<Record<string, string>> }[] = [];
   let time = Date.parse(instant);
@@ -209,6 +215,20 @@ function open(gh?: typeof login & { exec?: GhExec }) {
     gitExec: async ({ args, env }) => {
       if (gh) git.push({ args, env });
       if (args[0] === "init") return { code: 0, stdout: "" };
+      if (args.includes("cat-file")) {
+        const id = args.at(-1) ?? "";
+        return commits.has(id) ? { code: 0, stdout: "commit\n" } : { code: 128, stdout: "" };
+      }
+      if (args.includes("rev-list")) {
+        const id = args.at(-2) ?? "";
+        return commits.has(id) ? { code: 0, stdout: "" } : { code: 128, stdout: "" };
+      }
+      if (args.includes("merge-base")) {
+        const oldSha = args.at(-2) ?? "";
+        const newSha = args.at(-1) ?? "";
+        if (!commits.has(oldSha) || !commits.has(newSha)) return { code: 128, stdout: "" };
+        return { code: commits.get(newSha)?.includes(oldSha) ? 0 : 1, stdout: "" };
+      }
       const spec = args.at(-1) ?? "";
       const [sha, ref = spec] = spec.split(":");
       const branch = ref.slice("refs/heads/".length);
@@ -223,7 +243,7 @@ function open(gh?: typeof login & { exec?: GhExec }) {
         return { code: 1, stdout: `!\t${spec}\t[rejected] (stale info)` };
       push(branch, sha);
       lose("push_branch");
-      return { code: 0, stdout: `*\t${spec}\tupdated` };
+      return { code: 0, stdout: `${current ? " " : "*"}\t${spec}\tupdated` };
     },
     transport: async (r) => {
       if (r.method === "DELETE") return new Response(null, { status: 204 });
