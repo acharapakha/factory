@@ -1,0 +1,18 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:ship:BaseJoinRequest:1
+title: BaseJoinRequest
+$comment: "lifecycle: draft."
+description: >-
+  Join the finished change of a recorded stage traversal with its target branch, which moved before the push. Reuse the
+  request for the first answer. The number is the join's place among all joins of the item, over all its traversals.
+  A second request with the same number is refused.
+type: object
+additionalProperties: false
+required: [projectId, itemId, traversalId, stageId, requestId, number]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  traversalId: { $ref: "urn:factory:common:Id:1" }
+  stageId: { type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }
+  requestId: { $ref: "urn:factory:common:Id:1" }
+  number: { type: integer, minimum: 1, maximum: 1000 }

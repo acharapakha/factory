@@ -3,6 +3,7 @@
 export const SHIP_STAGE_STATES = [
   "planning",
   "assessing",
+  "joining",
   "awaiting_approval",
   "dispatching",
   "awaiting_ci",
@@ -26,11 +27,16 @@ export const SHIP_STAGE_EVENTS = [
   "gate_unusable",
   "approved",
   "rejected",
+  "sent_back",
   "approval_unusable",
   "approval_lost",
   "ci_pending",
   "merge_denied",
   "target_moved",
+  "base_joined",
+  "join_refused",
+  "join_failed",
+  "runtime_revoked",
   "operation_stopped",
   "all_steps_verified",
   "wait_ended",
@@ -41,6 +47,7 @@ export const SHIP_STAGE_EVENTS = [
   "acceptance_missing",
 ] as const;
 export const SHIP_STAGE_GUARDS = [
+  "may_join",
   "may_ask_again",
 ] as const;
 
@@ -51,11 +58,23 @@ export type ShipStageTransitionId =
   | "planning.ship_planned.assessing"
   | "planning.nothing_to_ship.finding"
   | "planning.plan_refused.escalated"
+  | "planning.rejected.finding"
+  | "planning.sent_back.finding"
   | "assessing.owner_required.awaiting_approval"
   | "assessing.gate_failed.finding"
   | "assessing.gate_unusable.escalated"
+  | "assessing.rejected.finding"
+  | "assessing.sent_back.finding"
+  | "assessing.target_moved.joining"
+  | "assessing.target_moved.finding"
+  | "joining.base_joined.planning"
+  | "joining.join_refused.finding"
+  | "joining.join_failed.escalated"
+  | "joining.rejected.finding"
+  | "joining.sent_back.finding"
   | "awaiting_approval.approved.dispatching"
   | "awaiting_approval.rejected.finding"
+  | "awaiting_approval.sent_back.finding"
   | "awaiting_approval.approval_unusable.escalated"
   | "awaiting_approval.approval_lost.planning"
   | "awaiting_approval.approval_lost.escalated"
@@ -63,7 +82,15 @@ export type ShipStageTransitionId =
   | "dispatching.merge_denied.reassessing"
   | "dispatching.approval_lost.planning"
   | "dispatching.approval_lost.escalated"
+  | "dispatching.target_moved.joining"
   | "dispatching.target_moved.finding"
+  | "planning.runtime_revoked.planning"
+  | "assessing.runtime_revoked.planning"
+  | "joining.runtime_revoked.planning"
+  | "awaiting_approval.runtime_revoked.planning"
+  | "dispatching.runtime_revoked.planning"
+  | "awaiting_ci.runtime_revoked.planning"
+  | "reassessing.runtime_revoked.planning"
   | "dispatching.operation_stopped.escalated"
   | "dispatching.all_steps_verified.recording"
   | "awaiting_ci.wait_ended.dispatching"
@@ -107,6 +134,15 @@ export function shipStageStep(
       if (type === "plan_refused") {
         return { id: "planning.plan_refused.escalated", to: "escalated" };
       }
+      if (type === "rejected") {
+        return { id: "planning.rejected.finding", to: "finding" };
+      }
+      if (type === "sent_back") {
+        return { id: "planning.sent_back.finding", to: "finding" };
+      }
+      if (type === "runtime_revoked") {
+        return { id: "planning.runtime_revoked.planning", to: "planning" };
+      }
       return null;
     case "assessing":
       if (type === "owner_required") {
@@ -118,6 +154,39 @@ export function shipStageStep(
       if (type === "gate_unusable") {
         return { id: "assessing.gate_unusable.escalated", to: "escalated" };
       }
+      if (type === "rejected") {
+        return { id: "assessing.rejected.finding", to: "finding" };
+      }
+      if (type === "sent_back") {
+        return { id: "assessing.sent_back.finding", to: "finding" };
+      }
+      if (type === "target_moved") {
+        if (guard("may_join")) return { id: "assessing.target_moved.joining", to: "joining" };
+        return { id: "assessing.target_moved.finding", to: "finding" };
+      }
+      if (type === "runtime_revoked") {
+        return { id: "assessing.runtime_revoked.planning", to: "planning" };
+      }
+      return null;
+    case "joining":
+      if (type === "base_joined") {
+        return { id: "joining.base_joined.planning", to: "planning" };
+      }
+      if (type === "join_refused") {
+        return { id: "joining.join_refused.finding", to: "finding" };
+      }
+      if (type === "join_failed") {
+        return { id: "joining.join_failed.escalated", to: "escalated" };
+      }
+      if (type === "rejected") {
+        return { id: "joining.rejected.finding", to: "finding" };
+      }
+      if (type === "sent_back") {
+        return { id: "joining.sent_back.finding", to: "finding" };
+      }
+      if (type === "runtime_revoked") {
+        return { id: "joining.runtime_revoked.planning", to: "planning" };
+      }
       return null;
     case "awaiting_approval":
       if (type === "approved") {
@@ -126,12 +195,18 @@ export function shipStageStep(
       if (type === "rejected") {
         return { id: "awaiting_approval.rejected.finding", to: "finding" };
       }
+      if (type === "sent_back") {
+        return { id: "awaiting_approval.sent_back.finding", to: "finding" };
+      }
       if (type === "approval_unusable") {
         return { id: "awaiting_approval.approval_unusable.escalated", to: "escalated" };
       }
       if (type === "approval_lost") {
         if (guard("may_ask_again")) return { id: "awaiting_approval.approval_lost.planning", to: "planning" };
         return { id: "awaiting_approval.approval_lost.escalated", to: "escalated" };
+      }
+      if (type === "runtime_revoked") {
+        return { id: "awaiting_approval.runtime_revoked.planning", to: "planning" };
       }
       return null;
     case "dispatching":
@@ -146,7 +221,11 @@ export function shipStageStep(
         return { id: "dispatching.approval_lost.escalated", to: "escalated" };
       }
       if (type === "target_moved") {
+        if (guard("may_join")) return { id: "dispatching.target_moved.joining", to: "joining" };
         return { id: "dispatching.target_moved.finding", to: "finding" };
+      }
+      if (type === "runtime_revoked") {
+        return { id: "dispatching.runtime_revoked.planning", to: "planning" };
       }
       if (type === "operation_stopped") {
         return { id: "dispatching.operation_stopped.escalated", to: "escalated" };
@@ -159,11 +238,17 @@ export function shipStageStep(
       }
       return null;
     case "awaiting_ci":
+      if (type === "runtime_revoked") {
+        return { id: "awaiting_ci.runtime_revoked.planning", to: "planning" };
+      }
       if (type === "wait_ended") {
         return { id: "awaiting_ci.wait_ended.dispatching", to: "dispatching" };
       }
       return null;
     case "reassessing":
+      if (type === "runtime_revoked") {
+        return { id: "reassessing.runtime_revoked.planning", to: "planning" };
+      }
       if (type === "ci_failed") {
         return { id: "reassessing.ci_failed.finding", to: "finding" };
       }

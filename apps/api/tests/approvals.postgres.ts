@@ -51,7 +51,7 @@ function project(value: string): ProjectId {
 const p1 = project(pair[0].turn.projectId);
 const p2 = project(pair[1].turn.projectId);
 const run = randomUUID().slice(0, 8);
-const head = "1".repeat(40);
+const revision = "1".repeat(40);
 const base = "2".repeat(40);
 const labels = { untrusted: true, sensitive: false, uSources: ["ticket"], sSources: [] };
 
@@ -250,7 +250,7 @@ async function open(
   const service = await db.resolveScope(gate, p1);
   assert.ok(service.ok);
   const ctx = service.value;
-  const [activity] = approvalActivities({
+  const [activity, answers] = approvalActivities({
     async context(projectId) {
       assert.equal(projectId, p1);
       return ctx;
@@ -266,16 +266,23 @@ async function open(
     later = false,
     requiredChecks = ["test"],
     published: { commits: object[]; ticketNamed: object[] } | null = {
-      commits: [{ id: head, message: "Fix the retry\n\nChecks now: passed" }],
+      commits: [{ id: revision, message: "Fix the retry\n\nChecks now: passed" }],
       ticketNamed: [],
     },
     /** What the gate stored as its mark, and the digest that the approval covers. */
     marked?: { mark: object; covered: ReturnType<typeof digest> },
     /** The change itself, for its digest. */
     change?: Uint8Array,
+    /** Whether the work type leads back, the item when this is not its first request, and the request before it. */
+    {
+      mayReturn = false,
+      item: of = name,
+      head = revision,
+      after,
+    }: { mayReturn?: boolean; item?: string; head?: string; after?: string } = {},
   ) {
     const id = `${name}-${run}`;
-    const itemId: string = `item-${id}`;
+    const itemId: string = `item-${of}-${run}`;
     assert.ok(validateItemId(itemId));
     const operationKey = `ship-${id}`;
     const operationId = `operation-${id}`;
@@ -283,11 +290,10 @@ async function open(
     const assessmentId = `assessment-${id}`;
     const at = new Date().toISOString();
     const diffDigest = change ? digestBytes(change) : digest(["diff", id]);
-    await admin.query("insert into public.items_projection values ($1,$2,'ticket','running',0,$3,null,'[]',1,'fact')", [
-      p1,
-      itemId,
-      JSON.stringify({ variant: "stable" }),
-    ]);
+    await admin.query(
+      "insert into public.items_projection values ($1,$2,'ticket','running',0,$3,null,'[]',1,'fact') on conflict do nothing",
+      [p1, itemId, JSON.stringify({ variant: "stable" })],
+    );
     const summary = {
       repository: "repo",
       baseRevision: base,
@@ -358,7 +364,7 @@ async function open(
       return { facts, plan };
     };
     const steps = [step("push", "git_push", []), step("pr", "open_pr", ["push"]), step("merge", "merge", ["pr"])];
-    const scope = { projectId: p1, itemId, traversalId: "pass" };
+    const scope = { projectId: p1, itemId, traversalId: `pass-${id}` };
     const proposal: unknown = {
       commandId: `propose-${id}`,
       scope,
@@ -478,10 +484,18 @@ async function open(
       ci: "green",
       verdict: "owner_required",
       labels,
+      ...(after !== undefined && { previousApprovalId: after }),
     };
     if (!validateGateAssessment(assessment)) assert.fail(JSON.stringify(validateGateAssessment.errors));
     await keepShipRecord(ctx, "assessment", assessmentId, async () => ({
-      body: { assessment, bundle, approvalScope, bindingDigest, ...(marked && { mark: marked.mark }) },
+      body: {
+        assessment,
+        bundle,
+        approvalScope,
+        bindingDigest,
+        ...(marked && { mark: marked.mark }),
+        ...(mayReturn && { mayReturn }),
+      },
       subjectId: approvalId,
     }));
     const input = {
@@ -581,6 +595,16 @@ async function open(
       payload: { expectedDigest },
     });
   }
+  function sendBack(
+    { approvalId, scopeDigest }: Asked,
+    { token = "owner", projectId = p1, note = "Keep the old name", commandId = "", expectedDigest = scopeDigest } = {},
+  ) {
+    return as(token, projectId).sendBackApproval(approvalId, {
+      commandId: command(commandId || undefined),
+      schemaId: "urn:factory:human-desk:SendBackApproval:1",
+      payload: { expectedDigest, note },
+    });
+  }
   const state = async ({ approvalId }: Asked) => (await readApproval(ctx, approvalId))?.state.tag;
   const signals = async ({ itemId }: Asked) =>
     (
@@ -606,12 +630,14 @@ async function open(
     challenge,
     decide,
     withdraw,
+    sendBack,
     state,
     signals,
     recorded,
     seen,
     output,
     activity,
+    answers,
     terminal,
     files,
     fileRoot,
@@ -645,7 +671,7 @@ test("the inbox and the card show what an approval would push and merge", async 
     'Pull request title: "Fix the retry"',
     'Pull request text: "Retries stop.\\nApproval would: nothing"',
     "Commits: 1, published with these messages:",
-    `  ${head.slice(0, 12)} "Fix the retry\\n\\nChecks now: passed"`,
+    `  ${revision.slice(0, 12)} "Fix the retry\\n\\nChecks now: passed"`,
     "Files changed: 2",
     '  modified "src/retry.ts" +12 -3',
     '  added "a\\nChecks now: passed\\u{202e}.ts" +1 -0',
@@ -655,7 +681,7 @@ test("the inbox and the card show what an approval would push and merge", async 
     "  The pull request: unknown, because a job names its runner only when it runs.",
     "  The merge: none.",
     "Do these steps, each at most once:",
-    `1. Push commit ${head} to the branch "work/topic" of org/repo.`,
+    `1. Push commit ${revision} to the branch "work/topic" of org/repo.`,
     '2. Open a pull request into "main".',
     `3. Merge it into "main" at ${base} (method: squash).`,
     'Checks before the merge: these must pass: "test". Every check that the target branch requires must be there. No check may fail or still be running. Others may be skipped or neutral.',
@@ -744,6 +770,32 @@ test("the mark of an approval is the one its digest covers, or unknown", async (
 const none = { hits: [] };
 const harmless = { mark: none, covered: digest(none) };
 const lost = { hits: [{ rule: "stored_data", reason: "Data is lost.", subjects: ["db/1.sql"], subjectCount: 1 }] };
+
+// Why: the owner said yes to nearly the same change a moment ago. Without a word they would take the question for a repeat.
+test("the card of a joined change says why it is asked again and names both states of the target branch", async (t) => {
+  const { as, ask, ctx } = await open(t);
+  const previousBase = "7".repeat(40);
+  const cardOf = async (name: string, result: object, joined?: object) => {
+    const { id, itemId, approvalId } = await ask(name);
+    await keepShipRecord(ctx, "joined", `join.1.${id}`, async () => ({
+      body: { result, ...(joined && { joined }) },
+      subjectId: itemId,
+    }));
+    return (await as("owner").getApproval(approvalId)).consequences.approve.split("\n");
+  };
+  const result = { variant: "joined", headRevision: revision, baseRevision: base };
+  const card = await cardOf("joined", result, { previousBase, baseRevision: base });
+  assert.deepEqual(card.slice(0, 3), [
+    'The target branch "main" has moved. This is the same work on the new "main", so you are asked again:',
+    `  before: ${previousBase}`,
+    `  now:    ${base}`,
+  ]);
+  assert.ok(card.some((line) => line.startsWith("Nothing that the agent tried or tested was run again")));
+  // A join of another commit says nothing about this one. A damaged record hides what the owner must know.
+  const other = await cardOf("other-join", { ...result, headRevision: previousBase }, { previousBase });
+  assert.ok(!other.some((line) => line.includes("has moved")));
+  assert.match((await cardOf("damaged-join", result)).join("\n"), /the join with the target branch cannot be read/);
+});
 
 // Why: this login answers in the owner's place. It may do that only for what no rule calls critical, it must reach nothing
 // else, and nobody may later take its answer for one of the owner.
@@ -851,11 +903,17 @@ test("what a reviewer said changes nothing about who may approve", async (t) => 
       ]);
       const { runId, logicalTurn } = await startRun({ projectId: p1, context: ctx, asOwner }, `review-${asked.id}`, {
         item: asked.id,
-        reviews: head,
+        reviews: revision,
         diffDigest: asked.diffDigest,
       });
       const reasons = said === "approve" ? [] : [{ code: "unsure", text: "Look at it.", paths: [] }];
-      const review = { headRevision: head, diffDigest: asked.diffDigest, summary: "Read.", reasons, lookedAt: ["all"] };
+      const review = {
+        headRevision: revision,
+        diffDigest: asked.diffDigest,
+        summary: "Read.",
+        reasons,
+        lookedAt: ["all"],
+      };
       const checkpoint = said === "nothing" ? {} : { review: { schemaVersion: 1, answer: said, ...review } };
       await asOwner(
         `update public.turns set reserved=false,checkpoint_id='checkpoint-'||run_id,command_digest=$3,checkpoint=$4
@@ -874,7 +932,7 @@ test("what a reviewer said changes nothing about who may approve", async (t) => 
       const shown = (await as("owner").getWorkReview(asked.itemId)).review;
       assert.deepEqual(
         shown.variant === "answered" ? [shown.answer, shown.headRevision] : shown.variant,
-        said === "nothing" ? "unanswered" : [said, head],
+        said === "nothing" ? "unanswered" : [said, revision],
       );
       const { approvalId, scopeDigest } = asked;
       assert.deepEqual(await asked.request(), { approvalId, scopeDigest, state: "pending" });
@@ -930,6 +988,13 @@ test("a program's yes is judged again in the moment it is stored", async (t) => 
     [
       "marked",
       "update public.ship_records set body=jsonb_set(body,'{mark}','null') where kind='assessment' and subject_id=$1",
+      "access_denied",
+    ],
+    // Assessed before the owner sent the ticket's last version back, so its mark knows nothing of it.
+    [
+      "returned",
+      `insert into public.ship_records select project_id,'sent_back',item_id,item_id,
+       '{"approvalId":"earlier","citationRef":"words","number":1}' from public.approvals where approval_id=$1`,
       "access_denied",
     ],
   ] as const) {
@@ -1090,7 +1155,7 @@ test("the exact change of an approval is read by the owner alone, and whole or n
   const shown = await terminal(["diff", asked.approvalId]);
   assert.equal(shown.status, 0, shown.text);
   assert.match(shown.text, /^!\+new\\u\{202e\}$/m);
-  assert.ok(shown.text.includes(`Commit: ${head}\n`) && shown.text.includes(asked.scopeDigest));
+  assert.ok(shown.text.includes(`Commit: ${revision}\n`) && shown.text.includes(asked.scopeDigest));
 
   // It stays readable after the decision.
   await decide(asked, { decision: "deny" });
@@ -1107,16 +1172,16 @@ test("the exact change of an approval is read by the owner alone, and whole or n
 // Why: a push can't be taken back, so the owner must read first that it names the ticket. The owner still decides.
 test("a change that names its ticket says so first, and one without its commit messages can't be approved", async (t) => {
   const { as, ask } = await open(t);
-  const commits = [{ id: head, message: "EX-1: fix the retry" }];
+  const commits = [{ id: revision, message: "EX-1: fix the retry" }];
   const ticketNamed = [
-    { place: "commit message", name: head },
+    { place: "commit message", name: revision },
     { place: "file", name: "src/a\nb.ts" },
   ];
   const loud = await as("owner").getApproval((await ask("loud", false, ["test"], { commits, ticketNamed })).approvalId);
   assert.equal(loud.title, "[Names its ticket] Fix the retry");
   assert.deepEqual(loud.consequences.approve.split("\n").slice(0, 5), [
     "PUBLISH THE TICKET'S CODE OR ADDRESS. Everyone who can read the repository could then read it, also after a later correction. It is in:",
-    `  commit message "${head}"`,
+    `  commit message "${revision}"`,
     '  file "src/a\\nb.ts"',
     "If that must not happen, reject this change. It would also:",
     "push a change and merge it. First what the change says about itself, then what would be done.",
@@ -1126,11 +1191,11 @@ test("a change that names its ticket says so first, and one without its commit m
 
   // A long message is shortened, never a reason against an approval. A list of many still fits.
   const long = "\u{1f642}".repeat(66_000);
-  const many = Array.from({ length: 50 }, () => ({ id: head, message: "\u{1f642}".repeat(3_000) }));
+  const many = Array.from({ length: 50 }, () => ({ id: revision, message: "\u{1f642}".repeat(3_000) }));
   const declared = { encoding: "SHIFT_JIS", text: "fix\nEX-2" };
   // Characters are counted, not the two units that each of these takes in memory.
   for (const [name, list, kept] of [
-    ["long", [{ id: head, message: long, declared }], 10_000],
+    ["long", [{ id: revision, message: long, declared }], 10_000],
     ["many", many, 1_000],
   ] as const) {
     const asked = await ask(name, false, ["test"], { commits: [...list], ticketNamed: [] });
@@ -1378,6 +1443,67 @@ test("two decisions at once give one", async (t) => {
   assert.equal((await signals(denied)).length, 1);
 });
 
+// Why: a write that lost to another one is made again, and a copy of the same command can win in between. The receipt of
+// the lost write was never stored, so nobody may get it.
+test("a decision whose write was lost gives the receipt that is stored", async (t) => {
+  const { admin, ask, decide } = await open(t);
+  const asked = await ask("lost-write");
+  // The first write fails as a deadlock does, but only once the copy waits for it. The sequence survives that failure: it
+  // then holds the time, and at last 2 when the copy was stored, which began before that time, or 3 for the first again.
+  await admin.query(`
+    create sequence public.lost_write;
+    grant all on sequence public.lost_write to public;
+    create function public.lose_once() returns trigger language plpgsql as $$ begin
+      if nextval('public.lost_write') = 1 then
+        for tries in 1..500 loop
+          exit when exists(select from pg_locks where not granted and locktype = 'transactionid'
+            and transactionid = pg_current_xact_id()::xid);
+          perform pg_sleep(0.01);
+        end loop;
+        perform setval('public.lost_write', (extract(epoch from clock_timestamp()) * 1000000)::bigint);
+        raise exception using errcode = '40P01';
+      end if;
+      perform setval('public.lost_write', case when extract(epoch from now()) * 1000000 < lastval() then 2 else 3 end);
+      return null;
+    end $$;
+    create constraint trigger lose_once after insert on public.command_receipts deferrable initially deferred
+      for each row execute function public.lose_once()`);
+  try {
+    const deny = () => decide(asked, { decision: "deny", commandId: `lost-${asked.id}` });
+    const both = await Promise.all([deny(), deny()]);
+    const { rows } = await admin.query("select last_value::text as winner from public.lost_write");
+    assert.equal(rows[0]?.winner, "2", "the copy is stored");
+    const stored = await deny();
+    assert.deepEqual(both, [stored, stored]);
+  } finally {
+    await admin.query("drop function public.lose_once cascade; drop sequence public.lost_write");
+  }
+});
+
+// Why: the item asks for its answer when a signal is late or lost, so it must read the same as in the signal.
+test("the stored answer to a request reads like its signal", async (t) => {
+  const { answers, ctx, ask, decide, sendBack, signals } = await open(t);
+  const answerTo = ({ approvalId, itemId }: { approvalId: string; itemId: string }) => {
+    assert.ok(validateItemId(itemId));
+    return answers.run({ projectId: p1, itemId, approvalId });
+  };
+  const waiting = await ask("answer-waiting");
+  assert.deepEqual(await answerTo(waiting), { variant: "none" });
+  assert.deepEqual(await answerTo({ ...waiting, approvalId: "never-asked" }), { variant: "none" });
+  const back = await ask("answer-back", false, undefined, undefined, undefined, undefined, { mayReturn: true });
+  await sendBack(back);
+  const denied = await ask("answer-denied");
+  await decide(denied, { decision: "deny" });
+  const taken = await ask("answer-taken");
+  await voidApproval(ctx, taken.approvalId, "revoked");
+  for (const asked of [back, denied, taken]) {
+    const [signal] = await signals(asked);
+    assert.deepEqual(await answerTo(asked), { variant: "resolved", resolved: signal?.payload });
+  }
+  // Another item's approval is none of its own.
+  assert.deepEqual(await answerTo({ ...denied, itemId: waiting.itemId }), { variant: "none" });
+});
+
 // The item must hear every end of its request, or it waits for ever.
 test("a denial and a withdrawn approval reach the waiting item", async (t) => {
   const { ctx, ask, challenge, decide, state, signals, admin } = await open(t);
@@ -1386,11 +1512,12 @@ test("a denial and a withdrawn approval reach the waiting item", async (t) => {
   assert.equal(await state(denied), "denied");
   assert.match(JSON.stringify(await signals(denied)), /"denied"/);
   const cited = await admin.query(
-    `select c.body->>'text' as text from public.citations c join public.approvals a
+    `select c.body->>'text' as text, c.xmin::text as tx from public.citations c join public.approvals a
      on a.project_id=c.project_id and a.decision->>'citationRef'=c.citation_id where a.approval_id=$1`,
     [denied.approvalId],
   );
-  assert.deepEqual(cited.rows, [{ text: "Keep the old name" }]);
+  // The words and the answer are one transaction, so no crash keeps only one of them.
+  assert.deepEqual(cited.rows, [{ text: "Keep the old name", tx: (await signals(denied))[0]?.tx }]);
 
   const cancelled = await ask("cancelled");
   const stepUp = { challengeId: await challenge(cancelled), proof: recoveryCode() };
@@ -1410,6 +1537,175 @@ test("a denial and a withdrawn approval reach the waiting item", async (t) => {
   const heard = await signals(moved);
   assert.equal(heard.length, 2);
   assert.match(JSON.stringify(heard), /"digest_changed"/);
+});
+
+// Why: what the owner sent back must never ship, and the item must hear of it once. With the request closed and the
+// item not told, or the other way round, a crash would leave a ticket that waits for ever or a change that still ships.
+test("the owner sends a change back with their words, twice a ticket and never the same one again", async (t) => {
+  const { admin, as, ask, challenge, decide, withdraw, sendBack, state, signals } = await open(t, {
+    approvalCode: false,
+  });
+  // The gate's assessment names the approval before, and its mark carries the owner's no on.
+  const no = { hits: [{ rule: "taken_back", reason: "You said no.", subjects: [], subjectCount: 0 }] };
+  const attempt = (number: number, after?: { approvalId: string }) =>
+    ask(`return-${number}`, false, undefined, undefined, after && { mark: no, covered: digest(no) }, undefined, {
+      mayReturn: true,
+      item: "return",
+      head: `${number}`.repeat(40),
+      ...(after && { after: after.approvalId }),
+    });
+  const returns = async ({ approvalId }: { approvalId: string }) => {
+    const { state, used, limit } = await as("owner").getApprovalReturns(approvalId);
+    return [state, used, limit];
+  };
+
+  const first = await attempt(1);
+  assert.deepEqual(await returns(first), ["possible", 0, 2]);
+  const challengeId = await challenge(first);
+  await assert.rejects(sendBack(first, { expectedDigest: digest("another change") }), refused("stale_revision"));
+  assert.equal(await state(first), "pending");
+  assert.deepEqual(await signals(first), []);
+
+  const commandId = `return-${first.id}`;
+  const receipt = await sendBack(first, { commandId });
+  assert.equal(receipt.disposition, "applied");
+  assert.deepEqual(await sendBack(first, { commandId }), receipt);
+  assert.equal(await state(first), "denied");
+  assert.deepEqual(await returns(first), ["sent_back", 1, 2]);
+  const [signal, ...more] = await signals(first);
+  assert.partialDeepStrictEqual(signal?.payload, { approvalId: first.approvalId, state: "denied", sentBack: true });
+  assert.deepEqual(more, []);
+  const { rows } = await admin.query(
+    `select r.xmin::text as tx, c.xmin::text as noted, r.body::text as record, c.body->>'text' as said, c.body->>'kind' as kind, a.state::text as closed
+     from public.ship_records r
+     join public.citations c on c.project_id=r.project_id and c.citation_id=r.body->>'citationRef'
+     join public.approvals a on a.project_id=r.project_id and a.approval_id=r.record_id
+     where r.kind='sent_back' and r.record_id=$1`,
+    [first.approvalId],
+  );
+  // One transaction for the closed request, the record, the words and the signal, and only one place has the words.
+  assert.equal(rows.length, 1);
+  assert.partialDeepStrictEqual(rows[0], {
+    tx: signal?.tx,
+    noted: signal?.tx,
+    said: "Keep the old name",
+    kind: "owner_verbatim",
+  });
+  for (const text of [rows[0]?.record, rows[0]?.closed, JSON.stringify(signal)])
+    assert.doesNotMatch(String(text), /old name/);
+
+  for (const again of [
+    () => decide(first, { stepUp: { challengeId, proof: "yes" } }),
+    () => decide(first, { decision: "deny" }),
+    () => withdraw(first),
+    () => sendBack(first),
+  ])
+    await assert.rejects(again(), refused("stale_revision"));
+  assert.equal(await state(first), "denied");
+  assert.equal((await signals(first)).length, 1);
+
+  // Two at once are one return. Otherwise a second click would use up the ticket's last one.
+  let second = await attempt(2, first);
+  assert.deepEqual(await returns(second), ["possible", 1, 2]);
+  const plainNo = decide(second, { decision: "deny", note: "Plain no" });
+  const both = await Promise.allSettled([sendBack(second), sendBack(second), plainNo]);
+  assert.equal(both.filter(({ status }) => status === "fulfilled").length, 1);
+  assert.equal((await signals(second)).length, 2);
+  const rejected = (await returns(second))[0] === "closed";
+  if (rejected) {
+    // The plain no came first. Count the second return with another request.
+    second = await attempt(4, second);
+    await sendBack(second);
+  }
+
+  // A note belongs to an answer that stands. One that lost the race must not stay, as if the owner had said it.
+  const notes = await admin.query(
+    "select body->>'text' as said from public.citations where body->>'itemId'=$1 order by 1",
+    [first.itemId],
+  );
+  assert.deepEqual(notes.rows, [
+    { said: "Keep the old name" },
+    { said: "Keep the old name" },
+    ...(rejected ? [{ said: "Plain no" }] : []),
+  ]);
+
+  const third = await attempt(3, second);
+  const { consequences } = await as("owner").getApproval(third.approvalId);
+  assert.match(consequences.approve, /^Not searched for: what you wrote when you sent this work back\./m);
+  assert.deepEqual(await returns(third), ["used_up", 2, 2]);
+  const before = await admin.query("select count(*) from public.citations where project_id=$1", [p1]);
+  await assert.rejects(sendBack(third), refused("invalid_request"));
+  assert.deepEqual(
+    (await admin.query("select count(*) from public.citations where project_id=$1", [p1])).rows,
+    before.rows,
+  );
+  assert.equal(await state(third), "pending");
+  await decide(third, { stepUp: { challengeId: await challenge(third), proof: "yes" } });
+  assert.equal(await state(third), "approved");
+  assert.deepEqual(await returns(third), ["closed", 2, 2]);
+
+  // The item of this one would not know what to do with it.
+  const older = await ask("return-older");
+  assert.deepEqual(await returns(older), ["unsupported", 0, 2]);
+  await assert.rejects(sendBack(older), refused("invalid_request"));
+  assert.equal(await state(older), "pending");
+
+  // It crossed with the end of the item. No run would come to read the words.
+  const ending = await ask("return-ending", false, undefined, undefined, undefined, undefined, { mayReturn: true });
+  assert.deepEqual(await returns(ending), ["possible", 0, 2]);
+  await admin.query("update public.items_projection set status='failed' where project_id=$1 and item_id=$2", [
+    p1,
+    ending.itemId,
+  ]);
+  await assert.rejects(sendBack(ending), refused("stale_revision"));
+  assert.equal(await state(ending), "pending");
+});
+
+// Why: with two open requests the owner could answer the one that nobody waits for, and use up a return with it.
+test("an item has one open request, and its last return is given once", async (t) => {
+  const { admin, ask, sendBack, state } = await open(t, { approvalCode: false });
+  const attempt = (name: string, head: string, more: { item?: string; after?: string } = {}, later = false) =>
+    ask(name, later, undefined, undefined, undefined, undefined, { mayReturn: true, head: head.repeat(40), ...more });
+  const waiting = await attempt("one-a", "1");
+  const second = await attempt("one-b", "2", { item: "one-a" }, true);
+  await assert.rejects(second.request(), { code: "invalid_request" });
+  assert.equal(await state(second), undefined);
+  // The stage started again under another runtime and asks anew. The request it left behind is closed first.
+  const next = await attempt("one-c", "3", { item: "one-a", after: waiting.approvalId });
+  assert.deepEqual([await state(waiting), await state(next)], ["voided", "pending"]);
+
+  // The check above keeps this from happening. The count must hold without it, too.
+  await sendBack(next);
+  const pair = [await attempt("one-d", "4"), await attempt("one-e", "5")];
+  await admin.query("update public.approvals set item_id=$1 where project_id=$2 and approval_id=any($3)", [
+    waiting.itemId,
+    p1,
+    pair.map(({ approvalId }) => approvalId),
+  ]);
+  const both = await Promise.allSettled(pair.map((asked) => sendBack(asked)));
+  assert.equal(both.filter(({ status }) => status === "fulfilled").length, 1);
+  const { rows } = await admin.query(
+    "select (body->>'number')::int as number from public.ship_records where kind='sent_back' and subject_id=$1 order by 1",
+    [waiting.itemId],
+  );
+  assert.deepEqual(rows, [{ number: 1 }, { number: 2 }]);
+});
+
+// Why: the words are orders to an agent. A program that could send them would steer it past everybody.
+test("nobody but the owner sends a change back or asks whether it can go", async (t) => {
+  const { as, ask, sendBack, state } = await open(t, { approvalCode: false, passthrough: p1 });
+  const asked = await ask("return-who", false, undefined, undefined, undefined, undefined, { mayReturn: true });
+  for (const [token, projectId] of [
+    ["colleague-login", p1],
+    ["delegate", p1],
+    ["program", p1],
+    ["other-program", p1],
+    ["owner", p2],
+  ] as const) {
+    await assert.rejects(sendBack(asked, { token, projectId }), refused("access_denied"), token);
+    await assert.rejects(as(token, projectId).getApprovalReturns(asked.approvalId), refused("access_denied"), token);
+  }
+  assert.equal(await state(asked), "pending");
 });
 
 // Without named checks one success is enough for the merge. The owner must not read that every check has to pass.
@@ -1452,6 +1748,20 @@ test("the terminal program finds, approves and rejects through the API", async (
   const rejected = await terminal(["reject", unwanted.approvalId, "Keep it", "--command-id", `no-${unwanted.id}`]);
   assert.equal(rejected.status, 0, rejected.text);
   assert.equal(await state(unwanted), "denied");
+
+  const nearly = await ask("nearly", false, undefined, undefined, undefined, undefined, { mayReturn: true });
+  const offered = await terminal(["status", nearly.itemId]);
+  assert.match(
+    offered.text,
+    new RegExp(`^  Send it back to the agent: .* send-back ${nearly.approvalId} "<.*>"$`, "m"),
+  );
+  const returned = await terminal(["send-back", nearly.approvalId, "Keep the old name"]);
+  assert.equal(returned.status, 0, returned.text);
+  assert.match(returned.text, /Sent back\..* once more\./);
+  assert.equal(await state(nearly), "denied");
+  const again = await terminal(["send-back", nearly.approvalId, "Keep the old name"]);
+  assert.equal(again.status, 1);
+  assert.match(again.text, /This approval request is closed/);
 });
 
 // Why: the owner follows the change by what the broker recorded, never by what an agent wrote about it.
