@@ -51,6 +51,7 @@ describe("apps/worker process startup", () => {
     const own = {
       ...{ FACTORY_PROJECTS: P1, FACTORY_WORKFLOW_BUILD: "build", FACTORY_INSTANCE_ID: "local" },
       ...{ FACTORY_HOST_ID: "host", FACTORY_DATA_ROOT: "/nowhere", FACTORY_SANDBOX_IMAGE: "image" },
+      FACTORY_SCANNER: "/nowhere/scanner",
     };
     const other = "22222222-aaaa-4222-8222-222222222222";
     for (const [settings, reason] of [
@@ -81,10 +82,11 @@ test("log settings are optional, but enabling reads requires exact hosts, an acc
     PGHOST: "localhost",
     PGDATABASE: "test",
     FACTORY_SECRETS_ROOT: root,
+    FACTORY_SCANNER: file,
   };
-  const enabled = { ...env, FACTORY_GITHUB_LOG_HOSTS: " LOGS.example ", FACTORY_SCANNER: file };
+  const enabled = { ...env, FACTORY_GITHUB_LOG_HOSTS: " LOGS.example " };
   try {
-    assert.match(runWorker({ ...env, FACTORY_GITHUB_LOG_HOSTS: "  " }).stderr, /database credential/);
+    assert.match(runWorker({ ...env, FACTORY_GITHUB_LOG_HOSTS: "  " }).stderr, /FACTORY_SCANNER is unavailable/);
     for (const hosts of [",", "*.example", "https://logs.example"]) {
       assert.match(runWorker({ ...env, FACTORY_GITHUB_LOG_HOSTS: hosts }).stderr, /FACTORY_GITHUB_LOG_HOSTS/);
     }

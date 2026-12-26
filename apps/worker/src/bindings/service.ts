@@ -11,7 +11,7 @@ import {
   serviceIdentities,
 } from "@acharapakha/factory-features/projects/api";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
-import { openScanner, scanExact } from "@acharapakha/factory-platform/scan";
+import { openScanner, type Scanner, scanExact } from "@acharapakha/factory-platform/scan";
 import { connectProject, runWorkers } from "@acharapakha/factory-platform/temporal";
 import {
   type ProjectContext,
@@ -37,22 +37,26 @@ export interface Outside {
   codeHost(place: Place): WorkerHost & { dispose?(): Promise<void> };
 }
 
-async function openCheckLogs({ hosts, accountFile, binaryPath }: NonNullable<WorkerConfig["checkLogs"]>) {
+async function pinnedScanner(binaryPath: string): Promise<Scanner> {
+  const scanner = await openScanner({ binaryPath });
+  if (!scanner.ok) throw new Error(`FACTORY_SCANNER is unavailable: ${scanner.error.kind}`);
+  return scanner.value;
+}
+
+async function openCheckLogs({ hosts, accountFile }: NonNullable<WorkerConfig["checkLogs"]>) {
   const account = await fileSecretStore({ root: dirname(accountFile) }).get(basename(accountFile));
   const address = account.ok ? account.value.revealText() : "";
   const email = address.trimEnd();
   if (!/^[!-?A-~]+@[!-?A-~]+\n?$/.test(address) || !scanExact(new Uint8Array(), [email]).ok)
     throw new Error("FACTORY_ACCOUNT_FILE must supply one readable email address within the scanner limits");
-  const scanner = await openScanner({ binaryPath });
-  if (!scanner.ok) throw new Error(`FACTORY_SCANNER is unavailable: ${scanner.error.kind}`);
-  return (password: { revealText(): string }) => {
+  return (scanner: Scanner, password: { revealText(): string }) => {
     if (!scanExact(new Uint8Array(), [password.revealText()]).ok)
       throw new Error("The database credential is outside the scanner limits");
     return {
       hosts,
       protectedValues: () => [email, password.revealText()],
       async clean(bytes: Uint8Array) {
-        const result = await scanner.value.scan(bytes);
+        const result = await scanner.scan(bytes);
         return result.ok && result.value.length === 0;
       },
     };
@@ -90,6 +94,7 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
   let failed = true;
   try {
     const logs = config.checkLogs && (await openCheckLogs(config.checkLogs));
+    const scanner = await pinnedScanner(config.scanner);
     const { context, brokerContext, password, close } = await openDatabase(config.database, actor, projectId, () =>
       gone.reject(new Error("The database did not come back within a minute")),
     );
@@ -100,7 +105,7 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
       ? outside.codeHost(place)
       : githubCodeHost({
           gh: { hostname: place.hostname, account: place.account, allowedRepos: [place.repo] },
-          ...(logs && { checkLogs: logs(password) }),
+          ...(logs && { checkLogs: logs(scanner, password) }),
         });
     closing.push(async () => host.dispose?.());
     const files = fsArtifactStore({ root: join(dataRoot, "artifacts") });
@@ -120,6 +125,8 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
       packs,
       defaults: machineDefaults({ image, dataRoot }, packs),
       files,
+      scanner,
+      report,
       host,
       async updateSource() {
         const path = repositoryPath(dataRoot, projectId, repoId);
