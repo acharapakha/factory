@@ -32,7 +32,8 @@ async function setup(t: TestContext) {
   };
   const api = lives(
     spawn("bash", [join(import.meta.dirname, "../../api/tests/stand-in/start.sh")], {
-      stdio: ["ignore", "pipe", "ignore", "ipc"],
+      env: { ...process.env, NODE: process.execPath },
+      stdio: ["ignore", "pipe", "inherit", "ipc"],
     }),
   );
   const apiUrl = (await lineOf(api, "API ")).slice(4);

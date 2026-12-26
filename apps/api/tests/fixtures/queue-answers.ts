@@ -24,7 +24,7 @@ export function queueAnswers(now = Date.now) {
     } as Ticket;
   }
 
-  const FEW: readonly Ticket[] = [
+  const few = (): readonly Ticket[] => [
     ticket(31, { priority: "urgent", title: "Let a person leave a project" }),
     ticket(32, {
       priority: "high",
@@ -48,42 +48,55 @@ export function queueAnswers(now = Date.now) {
     ticket(41, { title: "Show the count on the first page", dependsOn: after([37, "open"]) }),
   ];
   /** Every third is ready, and the others wait for one to three tickets before them. */
-  const MANY: readonly Ticket[] = Array.from({ length: 60 }, (_, index) => {
-    const number = 101 + index;
-    const before = [1, 4, 7].slice(0, index % 3).map((less): [number, "open"] => [number - less, "open"]);
-    return ticket(number, {
-      title: `A ticket with a title that is about as long as real ones are, number ${index + 1}`,
-      dependsOn: after(...before.filter(([key]) => key > 100)),
+  const many = (): readonly Ticket[] =>
+    Array.from({ length: 60 }, (_, index) => {
+      const number = 101 + index;
+      const before = [1, 4, 7].slice(0, index % 3).map((less): [number, "open"] => [number - less, "open"]);
+      return ticket(number, {
+        title: `A ticket with a title that is about as long as real ones are, number ${index + 1}`,
+        dependsOn: after(...before.filter(([key]) => key > 100)),
+      });
     });
-  });
 
-  let asked = 0;
+  let lastRefreshAt: number | undefined;
   return (scenario: string, { refresh }: { readonly refresh?: string }) => {
-    const queue = { projectId: "proj-1", source: "linear", asking: false };
+    const at = now();
+    if (lastRefreshAt !== undefined && at < lastRefreshAt) lastRefreshAt = undefined;
+    const tooEarly = refresh === "now" && lastRefreshAt !== undefined && at - lastRefreshAt < 60_000;
+    if (refresh === "now" && !tooEarly && scenario !== "no-tracker") lastRefreshAt = at;
+    const queue = {
+      projectId: "proj-1",
+      source: "linear",
+      asking: false,
+      ...(tooEarly && lastRefreshAt !== undefined && { refreshFrom: new Date(lastRefreshAt + 60_000).toISOString() }),
+    };
     const list = (tickets: readonly Ticket[], complete = true): List => ({
       tickets: [...tickets],
       complete,
       backlog: { count: 12, complete },
     });
-    if (refresh === "now") asked += 1;
-    const answer = { at: ago(asked > 0 ? 0 : 3), list: list(FEW) };
+    const tickets = few();
+    const answer = {
+      at: lastRefreshAt === undefined ? ago(3) : new Date(lastRefreshAt).toISOString(),
+      list: list(tickets),
+    };
     switch (scenario) {
       case "no-tracker":
         return { projectId: "proj-1", asking: false };
       case "no-tickets":
         return { ...queue, answer: { ...answer, list: list([]) } };
       case "sixty":
-        return { ...queue, answer: { ...answer, list: list(MANY, false) } };
+        return { ...queue, answer: { ...answer, list: list(many(), false) } };
       case "first-question":
         return { ...queue, asking: true };
       case "tracker-failed":
         return {
           ...queue,
-          answer: { at: ago(75), list: list(FEW) },
+          answer: { at: ago(75), list: list(tickets) },
           failure: { at: ago(4), reason: "timeout" },
         };
       case "one-waits": {
-        const [first, ...others] = FEW;
+        const [first, ...others] = tickets;
         if (!first) throw new Error("The fixture has no ticket");
         const moved = { ...first, ready: false, dependsOn: after([32, "open"]) };
         return { ...queue, answer: { ...answer, list: list([moved, ...others]) } };
@@ -95,11 +108,7 @@ export function queueAnswers(now = Date.now) {
       case "queue-away":
         throw new Error("The queue is away");
       default:
-        return {
-          ...queue,
-          answer,
-          ...(asked > 1 && refresh === "now" && { refreshFrom: new Date(now() + 50_000).toISOString() }),
-        };
+        return { ...queue, answer };
     }
   };
 }

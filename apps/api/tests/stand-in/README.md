@@ -23,10 +23,10 @@ with `GetCommand`. Discovery lists the operations served by this process.
 An optional argument selects an initial scenario, for example `one-stopped`,
 `changed`, `no-change` or `tracker-failed`. Restart to get a fresh world. Tests
 start a separate process for each world. Child-process IPC accepts a scenario
-name, `{now: epochMilliseconds}` to set the clock, or
-`{dropReplyFor: commandId}` to lose a reply after the command commits. These
-controls are available to the process that started the server. All state is in
-memory.
+name, `{now: epochMilliseconds}`, or `{dropReplyFor: commandId}`. From the
+launcher terminal, enter `scenario <name>`, `now <epochMilliseconds>`,
+`advance <milliseconds>` or `drop <commandId>`, one per line. `--no-tracker`
+disables the tracker for the run. All state is in memory.
 
 ## Command scenarios
 
@@ -38,6 +38,6 @@ Run each against a fresh world and use a new command ID for each intent.
 - **Two devices.** Issue a challenge for `appr-2` in each session. Submit both
   decisions with their own proofs. One receipt is `applied`, the other call
   gets `stale_revision`, and the open inbox no longer contains that request.
-- **Lost reply.** Arm `dropReplyFor` with the decision's command ID and submit
+- **Lost reply.** Enter `drop <commandId>` with the decision's ID and submit
   it. The connection closes. `GetCommand` with the original ID returns the
   applied receipt, which the second session can also look up.

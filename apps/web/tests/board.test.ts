@@ -49,6 +49,7 @@ async function setup(t: TestContext) {
   };
   const api = lives(
     spawn("bash", [join(import.meta.dirname, "../../api/tests/stand-in/start.sh"), "usual", "--no-tracker"], {
+      env: { ...process.env, NODE: process.execPath },
       stdio: ["ignore", "pipe", "inherit", "ipc"],
     }),
   );
@@ -133,7 +134,7 @@ test("only the page itself, opened with a one-time code, gets the project's data
 
   const good = await read(signedIn);
   assert.equal(good.status, 200);
-  assert.equal(JSON.parse(good.body).items.length, 12);
+  assert.equal(JSON.parse(good.body).items.length, 25);
   const refused = [
     [421, await read({ ...signedIn, Host: `evil.example:${port}` })],
     [421, await read({ ...signedIn, Host: `127.0.0.1:${port}` })],
@@ -325,7 +326,7 @@ test("the page shows what waits for the owner, and says so when it no longer kno
   assert.match(await ended.getByRole("listitem").first().innerText(), /EX-10/);
   const dayOf = (minutes: number) => new Date(Date.now() - minutes * 60_000).toDateString();
   const delivered = dayOf(2) === dayOf(0) ? 1 : 0;
-  await ended.getByText(`Today: ${delivered} delivered, 0 failed (of the 12 started last)`, { exact: true }).waitFor();
+  await ended.getByText(`Today: ${delivered} delivered, 0 failed (of the 25 started last)`, { exact: true }).waitFor();
   await region("Under way")
     .getByText(/^Started 34 min ago, last step 4 min ago$/)
     .waitFor();

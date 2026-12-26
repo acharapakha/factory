@@ -18,7 +18,7 @@ export type Binding = readonly [
   (caller: ClientPrincipal, input: unknown, params: Readonly<Record<string, string>>, proof?: StepUp) => unknown,
 ];
 export type Problem = new (
-  code: "access_denied" | "invalid_request" | "IDEMPOTENCY_CONFLICT" | "stale_revision",
+  code: "access_denied" | "invalid_request" | "IDEMPOTENCY_CONFLICT" | "stale_revision" | "cursor_expired",
 ) => Error;
 
 type Client = ReturnType<typeof createClient>;
@@ -32,12 +32,12 @@ export function approvalCommands(
   view: (id: string, result?: Decision) => ApprovalView | undefined,
   OperationProblem: Problem,
 ) {
-  const decisions = new Map<string, Decision>();
+  const decisions = new Map<string, { state: Decision; at: string }>();
   const receipts = new Map<string, CommandReceipt>();
   const challenges = new Map<string, Issued>();
   const lostReplies = new Set<string>();
 
-  const card = (id = "") => view(id, decisions.get(id));
+  const card = (id = "") => view(id, decisions.get(id)?.state);
   const challengeKey = (caller: ClientPrincipal, approvalId: string) => JSON.stringify([caller.sessionId, approvalId]);
   const receiptKey = (caller: ClientPrincipal, projectId: ProjectId, commandId: CommandId) =>
     commandKey({
@@ -112,7 +112,10 @@ export function approvalCommands(
             if (proof.proof !== "yes") throw new OperationProblem("invalid_request");
             challenges.set(session, { ...issued, state: "verified" });
           }
-          decisions.set(id, payload.decision === "approve" ? "approved" : "denied");
+          decisions.set(id, {
+            state: payload.decision === "approve" ? "approved" : "denied",
+            at: new Date(at).toISOString(),
+          });
         }
         const { actor, principalScopeId } = caller;
         const receipt: CommandReceipt = {
@@ -159,6 +162,7 @@ export function approvalCommands(
   ];
   return {
     card,
+    changedAt: (id: string) => decisions.get(id)?.at,
     bindings,
     dropReplyFor(commandId: string) {
       lostReplies.add(commandId);

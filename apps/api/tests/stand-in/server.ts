@@ -1,6 +1,12 @@
 import { readFileSync } from "node:fs";
 import type { Server } from "node:http";
-import type { ClientPrincipal, ProjectId } from "@acharapakha/factory-contracts";
+import {
+  type ClientPrincipal,
+  type InboxInput,
+  type ProjectId,
+  validateItemId,
+  type WorkListInput,
+} from "@acharapakha/factory-contracts";
 import {
   approvalScopeDigest,
   digest,
@@ -24,6 +30,16 @@ const valid = <T>(path: string): T =>
   ).value;
 
 const PROJECT = "proj-1" as ProjectId;
+const cursorOf = (id: string) => Buffer.from(id).toString("base64url");
+function inboxCursor(cursor: string): [number, string] | undefined {
+  try {
+    const pair: unknown = JSON.parse(Buffer.from(cursor, "base64url").toString());
+    if (Array.isArray(pair) && pair.length === 2 && Number.isSafeInteger(pair[0]) && typeof pair[1] === "string")
+      return [pair[0], pair[1]];
+  } catch {
+    // The inbox treats a malformed cursor as expired.
+  }
+}
 const LATER_HEAD = "fedcba9876543210fedcba9876543210fedcba98";
 const PULL = "https://github.com/example-org/example-repo/pull/";
 interface Told {
@@ -135,7 +151,7 @@ function spendOf(itemId: string) {
     totalsByCurrency: [],
     quantitiesByUnit,
     estimatedComponents: [],
-    unavailableComponents: [{ itemId, usageId: "use-1" }],
+    unavailableComponents: amounts.new_input_tokens === undefined ? [] : [{ itemId, usageId: "use-1" }],
     completeness: "incomplete",
     gaps: ["unavailable_cost"],
     evidenceRefs: [],
@@ -278,8 +294,10 @@ function viewOf({ number, hits }: Asked, scenario: string, decision?: "approved"
   return {
     ...view,
     entryId: scope.approvalId,
-    revision: decision || replaced || scenario === "other-rules" ? "rev-3" : view.revision,
+    revision: decision ? "rev-4" : replaced || scenario === "other-rules" ? "rev-3" : view.revision,
     state,
+    disclosureScopeRef: PROJECT,
+    ...(state === "approved" && { withdrawal: { eligible: true, startedSteps: [] } }),
     title: `Merge the change for EX-${number} into main`,
     consequences: {
       ...view.consequences,
@@ -305,6 +323,13 @@ type Answer = (scenario: string, input: { readonly refresh?: string }) => unknow
 const ONE_OPEN: Readonly<Record<string, number>> = { "one-open": 0, "one-stopped": 1, "one-stopping": 1 };
 /** The scenarios in which every item has ended. */
 const NONE_OPEN = ["all-ended", "all-read", "one-waits", "old", "just-failed", "queue-away"];
+export const isScenario = (name: string) =>
+  Object.hasOwn(ONE_OPEN, name) ||
+  Object.hasOwn(OF_THE_SECOND, name) ||
+  NONE_OPEN.includes(name) ||
+  ["usual", "empty", "revoked", "no-work-list", "no-inbox"].includes(name) ||
+  ["changed", "other-rules", "decided", "decided-unread", "undecidable", "no-change", "other-change"].includes(name) ||
+  ["no-tracker", "no-tickets", "sixty", "first-question", "tracker-failed"].includes(name);
 
 export interface Router {
   OperationProblem: Problem;
@@ -333,8 +358,11 @@ export async function startStandIn(
   } = {},
 ) {
   let scenario = initial;
-  const started = now();
-  const ago = (minutes: number) => new Date(started - minutes * 60_000 - 5_000).toISOString();
+  let started = now();
+  const ago = (minutes: number) => {
+    started = Math.min(now(), started);
+    return new Date(started - minutes * 60_000 - 5_000).toISOString();
+  };
   const options = {
     host: "127.0.0.1",
     port: 0,
@@ -373,7 +401,11 @@ export async function startStandIn(
           (_, index) =>
             index >= 9 || index === ONE_OPEN[scenario] || !(scenario in ONE_OPEN || NONE_OPEN.includes(scenario)),
         );
-  const item = (id?: string) => rows().find(({ status }) => status.itemId === id);
+  const olderRows = () =>
+    ["usual", "all-ended"].includes(scenario)
+      ? Array.from({ length: 23 }, (_, index) => row(13 + index, { status: "closed", minutes: 10_000 + index }, ago))
+      : [];
+  const item = (id?: string) => [...rows(), ...olderRows()].find(({ status }) => status.itemId === id);
   const bindings: Binding[] = [
     ["GetTicketQueue", (_caller, input) => queue(scenario, input as { refresh?: string })],
     ["GetWorkStatus", (_caller, _input, { id }) => item(id)?.status],
@@ -388,47 +420,84 @@ export async function startStandIn(
     ],
     [
       "ListWork",
-      () => {
+      (_caller, input) => {
         if (scenario === "no-work-list") throw new Error("The list of work is away");
+        const { limit = 25, cursor } = input as WorkListInput;
+        const sorted = [...rows(), ...olderRows()].sort(
+          (a, b) => b.startedAt.localeCompare(a.startedAt) || b.status.itemId.localeCompare(a.status.itemId),
+        );
+        const after = sorted.findIndex(({ status }) => cursorOf(status.itemId) === cursor);
+        if (cursor !== undefined && after < 0) throw new OperationProblem("invalid_request");
+        const items = sorted.slice(after + 1, after + 1 + limit);
+        const last = items.at(-1);
         return {
           projectId: PROJECT,
-          items: rows(),
-          ...(["usual", "all-ended"].includes(scenario) && { next: "aXRlbS0x" }),
+          items,
+          ...(last && after + 1 + limit < sorted.length && { next: cursorOf(last.status.itemId) }),
         };
       },
     ],
     [
       "GetInbox",
-      (_caller, input) => {
+      (_caller, input): Page => {
         if (scenario === "no-inbox") throw new Error("The inbox is away");
-        const page = valid<Page>("human-desk/DeskPage/basic");
-        const [entry] = page.entries;
-        if (!entry) throw new Error("The inbox fixture has no entry");
-        const { state = "open", limit = 25 } = input as { state?: string; limit?: number };
-        const entries = ASKED.flatMap(({ number }) => {
+        const { state = "open", limit = 25, cursor, snapshotId } = input as InboxInput;
+        const after = cursor === undefined ? undefined : inboxCursor(cursor);
+        if (snapshotId !== undefined || (cursor !== undefined && !after)) throw new OperationProblem("cursor_expired");
+        const entries = ASKED.flatMap<Page["entries"][number]>(({ number }) => {
           const shown = approvals.card(`appr-${number}`);
           if (!shown || (state === "open" && shown.state !== "pending")) return [];
           const { projectId, entryId, revision, labels, provenanceRef, disclosureScopeRef } = shown;
-          const value = { variant: "inline", data: { variant: "approval", view: shown } };
+          const createdAt = ago(number === 2 ? 20 : 45);
+          const itemId = `item-${number}` as Row["status"]["itemId"];
           return {
-            ...entry,
             projectId,
             entryId,
             revision,
-            createdAt: ago(number === 2 ? 20 : 45),
-            updatedAt: ago(number === 2 ? 20 : 45),
-            thread: { itemId: `item-${number}` },
-            links: [],
+            createdAt,
+            updatedAt: approvals.changedAt(entryId) ?? createdAt,
+            actor: shown.scope.actorRef,
+            correlationId: shown.assessmentRef ?? entryId,
+            thread: { itemId },
+            links: [{ operationId: "GetApproval", targetId: entryId, itemId }],
+            delivery: [],
             actions: shown.actions,
-            body: { schemaId: entry.body.schemaId, value, labels, provenanceRef, disclosureScopeRef },
+            body: {
+              schemaId: "urn:factory:human-desk:DeskBody:1",
+              value: { variant: "inline", data: { variant: "approval", view: shown } },
+              labels,
+              provenanceRef,
+              disclosureScopeRef,
+            },
           };
-        });
-        const { next: _, ...rest } = page;
+        }).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.entryId.localeCompare(a.entryId));
+        const remaining = after
+          ? entries.filter(({ updatedAt, entryId }) => {
+              const time = Date.parse(updatedAt);
+              return time < after[0] || (time === after[0] && entryId < after[1]);
+            })
+          : entries;
+        const page = remaining.slice(0, limit);
+        const last = page.at(-1);
+        const taken = now();
+        const { snapshot } = valid<Page>("human-desk/DeskPage/basic");
         return {
-          ...rest,
-          snapshot: { ...rest.snapshot, takenAt: new Date(now()).toISOString() },
-          entries: entries.slice(0, limit),
-          ...(scenario === "decided-unread" && state === "open" && { next: "more" }),
+          snapshot: {
+            ...snapshot,
+            cursor: `inbox-${taken}`,
+            takenAt: new Date(taken).toISOString(),
+            projection: {
+              ...snapshot.projection,
+              id: "inbox",
+              schemaId: "urn:factory:human-desk:DeskPage:1",
+              provenanceRef: "inbox",
+            },
+          },
+          entries: page,
+          ...(last &&
+            (remaining.length > limit || (scenario === "decided-unread" && state === "open")) && {
+              next: cursorOf(JSON.stringify([Date.parse(last.updatedAt), last.entryId])),
+            }),
         };
       },
     ],
@@ -446,7 +515,9 @@ export async function startStandIn(
     ],
     [
       "GetSpend",
-      (_caller, _input, { id = "" }) => {
+      (_caller, input, { id = "" }) => {
+        if (!validateItemId(id)) return;
+        if ((input as { scope: string }).scope !== "own") throw new OperationProblem("invalid_request");
         if (scenario === "next-step") throw new Error("The usage is away");
         if (item(id)) return spendOf(id);
       },
