@@ -4,10 +4,16 @@ import { declare } from "./declare.ts";
 // Temporal deletes a closed workflow this long after its end, and never one that is open.
 const longAgo = "< statement_timestamp()-interval '7 days'";
 
+// A start can lose its reply before the first fact. On a dead row the relay sets next_try
+// to the time it stopped trying, so even the last possible send gets the full retention period.
+const lastSign = `coalesce(public.last_recorded_at('item',$1::varchar),
+ (select max(next_try) from public.outbox where target_ref=$1 and contract='urn:factory:pipeline:BoundIntakeSignal:1'
+  and state=3 and attempt_count>1))`;
+
 /** Whether the item's workflow has given no sign for so long that Temporal may have deleted it after its end. */
 export const itemQuiet = declare<[string], boolean>(
   "callback",
-  `select public.last_recorded_at('item',$1) ${longAgo} as quiet`,
+  `select ${lastSign} ${longAgo} as quiet`,
   (row) => row.quiet === true,
 );
 /**
@@ -27,7 +33,7 @@ export const itemRuns = declare<[string, readonly string[]], { runId: RunId; unf
   select n.run_id,false from unnest($2::varchar[]) n(run_id) where not exists(select from stored s where s.run_id=n.run_id)
  )
  select run_id,unfinished,
-  coalesce(public.last_recorded_at('run',run_id),public.last_recorded_at('item',$1::varchar)) ${longAgo} as quiet
+  coalesce(public.last_recorded_at('run',run_id),${lastSign}) ${longAgo} as quiet
  from wanted order by run_id collate "C"`,
   ({ run_id: runId, unfinished, quiet }) => {
     if (!validateRunId(runId)) throw new Error("Invalid stored run");

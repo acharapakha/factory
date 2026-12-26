@@ -16,6 +16,7 @@ import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
 import {
   admitCapacitySlot,
   fenceAttempt,
+  hasOpenItems,
   type RelayTargets,
   readRunState,
   recordCapacityPool,
@@ -656,7 +657,7 @@ test("the progress of an item says that a stopped run waits to be let go on", as
 });
 
 /** One item whose workflow no longer answers, and the owner's cancels of it. */
-async function lostItem(t: TestContext) {
+async function lostItem(t: TestContext, startReply: "delivered" | "uncertain" = "delivered") {
   const project = await setup(t);
   const { start, owner, context, projectId, asOwner } = project;
   const id = (await start("one")).resultingRef?.id;
@@ -667,7 +668,7 @@ async function lostItem(t: TestContext) {
       context,
       {
         check: async () => "absent",
-        dispatch: async ({ contract }) => (contract.includes("OwnerCommand") ? "target_not_found" : "delivered"),
+        dispatch: async ({ contract }) => (contract.includes("OwnerCommand") ? "target_not_found" : startReply),
         inspect,
         publishWake: async () => {},
       },
@@ -676,7 +677,7 @@ async function lostItem(t: TestContext) {
     );
   };
   const neverAsked: RelayTargets["inspect"] = async () => assert.fail("only a cancel asks");
-  assert.equal((await relay(neverAsked))?.state, "delivered");
+  assert.equal((await relay(neverAsked))?.state, startReply === "delivered" ? "delivered" : "pending");
   const cancel = async (name: string) => {
     const { revision } = await owner.getWorkStatus(id);
     assert.ok(validateCommandId(name) && revision);
@@ -690,6 +691,40 @@ async function lostItem(t: TestContext) {
   };
   return { ...project, id, relay, cancel };
 }
+
+// A start can reach Temporal and lose its reply before the item stores its first transition.
+test("an unacknowledged start keeps the ticket until the owner can settle it", async (t) => {
+  const { id, relay, cancel, start, owner, context, asOwner } = await lostItem(t, "uncertain");
+  await asOwner("update public.outbox set created_at=now()-interval '1 day',next_try=now() where target_ref=$1", [id]);
+  const expired = await relayOnce(context, {
+    check: async () => {
+      throw new Error("History unavailable");
+    },
+    dispatch: async () => "delivered",
+    inspect: async () => ({ state: "open" }),
+    publishWake: async () => {},
+  });
+  assert.equal(expired?.outcome, "retry_exhausted");
+  const again = (await start("again")).resultingRef;
+  assert.deepEqual([again?.kind, again?.id], ["running_item", id]);
+  const other = await start("other", "EX-2");
+  assert.deepEqual(other.decline?.recovery, { variant: "ref", recoveryRef: `open_item:${id}` });
+  assert.equal(await hasOpenItems(context), true);
+  const queue = (await owner.getTicketQueue()).answer?.list.tickets;
+  assert.equal(queue?.find((ticket) => ticket.key === "EX-1")?.state, "started");
+  assert.equal((await owner.getWorkStatus(id)).status, "received");
+
+  // With no fact or acknowledged delivery, count retention from when the relay stopped trying.
+  const missing: RelayTargets["inspect"] = async () => ({ state: "missing" });
+  await cancel("early");
+  assert.equal((await relay(missing))?.outcome, "workflow_missing");
+  await asOwner("update public.outbox set next_try=now()-interval '8 days' where id=$1", [expired.id]);
+  await cancel("late");
+  assert.equal((await relay(missing))?.state, "delivered");
+  assert.equal((await owner.getWorkReason(id)).endReason, "workflow_gone");
+  assert.equal(await hasOpenItems(context), false);
+  assert.equal((await start("next", "EX-2")).resultingRef?.kind, "item");
+});
 
 // Why: one open item keeps every other out. The end must come with proof, and only then may the next one start.
 test("a cancel of an item whose workflow is gone frees the project once its run is gone, too", async (t) => {
