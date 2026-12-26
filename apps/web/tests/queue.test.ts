@@ -109,7 +109,7 @@ test("the queue shows what is ready, and what every other ticket waits for", { t
   const { page, queue, answers } = await setup(t);
   const cards = queue.locator(".card");
   await cards.first().waitFor();
-  // EX-1 is marked as to do as well, but the factory works on it, so it has no card.
+  // The queue marks EX-1 in progress because the factory works on it.
   await queue.getByText("Already in progress, in Linear or in this factory: 2.").waitFor();
   assert.deepEqual(
     (await cards.locator("h4 code").allTextContents()).join(" "),

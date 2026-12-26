@@ -34,20 +34,22 @@ export {
   type WaitForEdge,
 } from "./lineage.ts";
 export {
+  assessCandidate,
   type CandidateBlocker,
   type CandidateBlockerReason,
   type CandidateDependency,
   type CandidatePriority,
   type CandidateState,
   type DependencyState,
+  dependenciesClosed,
   type EvaluatedCandidate,
   evaluateReadiness,
   type LocalCandidateState,
+  orderCandidates,
   type QueueCandidate,
-  type ReadinessAssessment,
+  queueDependencyState,
   type ReadinessInput,
   type ReadinessRejection,
-  type ReadySelection,
 } from "./readiness.ts";
 export {
   type ChosenBy,

@@ -8,12 +8,14 @@ export type DependencyState = TicketList["tickets"][number]["dependsOn"][number]
 
 export interface CandidateDependency {
   readonly key: Id;
+  readonly sourceId?: Id;
   readonly state: DependencyState;
 }
 
 /** Normalized facts about one candidate from the work source, without tracker-specific types. */
 export interface QueueCandidate {
   readonly key: Id;
+  readonly sourceId?: Id;
   readonly state: "unstarted" | "started";
   readonly priority: CandidatePriority;
   readonly createdAtMs: number;
@@ -49,20 +51,9 @@ export interface EvaluatedCandidate {
   readonly cycle: readonly Id[];
 }
 
-export type ReadySelection =
-  | { readonly variant: "selected"; readonly key: Id }
-  | { readonly variant: "none"; readonly reason: "stale_queue" | "incomplete_queue" | "no_eligible_candidate" };
-
 export interface ReadinessInput {
   readonly candidates: readonly QueueCandidate[];
-  readonly complete: boolean;
-  readonly current: boolean;
   readonly local?: ReadonlyMap<Id, LocalCandidateState>;
-}
-
-export interface ReadinessAssessment {
-  readonly candidates: readonly EvaluatedCandidate[];
-  readonly selection: ReadySelection;
 }
 
 export type ReadinessRejection =
@@ -90,17 +81,34 @@ const compareCandidates = (a: QueueCandidate, b: QueueCandidate): number =>
   a.createdAtMs - b.createdAtMs ||
   compareKey(a.key, b.key);
 
+/** Source IDs name the issue. A supplied key alias must agree with the source ID's fact. */
+function localCandidateState(
+  { key, sourceId }: Pick<QueueCandidate, "key" | "sourceId">,
+  local?: ReadonlyMap<Id, LocalCandidateState>,
+): LocalCandidateState | "conflict" | undefined {
+  const alias = local?.get(key);
+  const canonical = sourceId === undefined ? undefined : local?.get(sourceId);
+  return canonical !== undefined && alias !== undefined && canonical !== alias ? "conflict" : (canonical ?? alias);
+}
+
 function blockerReason(
   dep: CandidateDependency,
   local: ReadonlyMap<Id, LocalCandidateState> | undefined,
 ): CandidateBlockerReason | undefined {
-  const own = local?.get(dep.key);
-  if (own === "working") return "local_working";
-  if (dep.state !== "closed") return dep.state;
+  const own = localCandidateState(dep, local);
+  if (own === "conflict") return "unknown";
+  const state = queueDependencyState(dep.state, own === "working");
+  if (state !== "closed") return state === "open" && own === "working" ? "local_working" : state;
   if (own === "unconfirmed_done") return "local_unconfirmed_done";
   if (own === "failed") return "local_failed_try";
   return undefined;
 }
+
+export const queueDependencyState = (state: DependencyState, working: boolean): DependencyState =>
+  state === "closed" && working ? "open" : state;
+
+export const dependenciesClosed = (deps: readonly CandidateDependency[]) =>
+  deps.every(({ state }) => state === "closed");
 
 function allBefore(start: Id, blockersByKey: ReadonlyMap<Id, readonly CandidateBlocker[]>): ReadonlySet<Id> {
   const found = new Set<Id>();
@@ -116,22 +124,31 @@ function allBefore(start: Id, blockersByKey: ReadonlyMap<Id, readonly CandidateB
   return found;
 }
 
-function candidateState(
-  candidate: QueueCandidate,
-  blockers: readonly CandidateBlocker[],
-  local: ReadonlyMap<Id, LocalCandidateState> | undefined,
-): CandidateState {
-  const own = local?.get(candidate.key);
-  if (own === "working") return "working";
-  if (own !== undefined) return "ended_try";
-  if (candidate.state === "started") return "working";
-  return blockers.length === 0 ? "eligible" : "blocked";
+export function assessCandidate(candidate: QueueCandidate, local?: ReadonlyMap<Id, LocalCandidateState>) {
+  const blockers = candidate.dependsOn.flatMap((dep): CandidateBlocker[] => {
+    const reason = blockerReason(dep, local);
+    return reason === undefined ? [] : [{ key: dep.key, reason }];
+  });
+  const own = localCandidateState(candidate, local);
+  const state: CandidateState =
+    own === "conflict"
+      ? "blocked"
+      : own === "working"
+        ? "working"
+        : own !== undefined
+          ? "ended_try"
+          : candidate.state === "started"
+            ? "working"
+            : blockers.length === 0
+              ? "eligible"
+              : "blocked";
+  return { state, blockers };
 }
 
-/** Orders candidates by priority (none last), creation time and key, derives each state and selects the next eligible key. */
-export function evaluateReadiness(input: ReadinessInput): Result<ReadinessAssessment, ReadinessRejection> {
+/** Orders candidates by priority (none last), creation time and key. */
+export function orderCandidates<T extends QueueCandidate>(candidates: readonly T[]): Result<T[], ReadinessRejection> {
   const seen = new Set<Id>();
-  for (const candidate of input.candidates) {
+  for (const candidate of candidates) {
     if (!validateId(candidate.key)) {
       return err({ rejected: "invalid_candidate", key: candidate.key, field: "key" });
     }
@@ -154,22 +171,19 @@ export function evaluateReadiness(input: ReadinessInput): Result<ReadinessAssess
     }
   }
 
-  const ordered = input.candidates.toSorted(compareCandidates);
-  const blockersByKey = new Map<Id, readonly CandidateBlocker[]>(
-    ordered.map((candidate) => [
-      candidate.key,
-      candidate.dependsOn.flatMap((dep): CandidateBlocker[] => {
-        const reason = blockerReason(dep, input.local);
-        return reason === undefined ? [] : [{ key: dep.key, reason }];
-      }),
-    ]),
-  );
+  return ok(candidates.toSorted(compareCandidates));
+}
+
+export function evaluateReadiness(input: ReadinessInput): Result<EvaluatedCandidate[], ReadinessRejection> {
+  const sorted = orderCandidates(input.candidates);
+  if (!sorted.ok) return sorted;
+  const ordered = sorted.value.map((candidate) => ({ ...candidate, ...assessCandidate(candidate, input.local) }));
+  const blockersByKey = new Map(ordered.map(({ key, blockers }) => [key, blockers]));
   const before = new Map<Id, ReadonlySet<Id>>(
     ordered.map((candidate) => [candidate.key, allBefore(candidate.key, blockersByKey)]),
   );
 
   const evaluated = ordered.map((candidate): EvaluatedCandidate => {
-    const blockers = blockersByKey.get(candidate.key) ?? [];
     const cycle = before.get(candidate.key)?.has(candidate.key)
       ? ordered
           .map((other) => other.key)
@@ -179,20 +193,11 @@ export function evaluateReadiness(input: ReadinessInput): Result<ReadinessAssess
       key: candidate.key,
       priority: candidate.priority,
       createdAtMs: candidate.createdAtMs,
-      state: candidateState(candidate, blockers, input.local),
-      blockers,
+      state: candidate.state,
+      blockers: candidate.blockers,
       cycle,
     };
   });
 
-  const firstEligible = evaluated.find((candidate) => candidate.state === "eligible");
-  const selection: ReadySelection = !input.current
-    ? { variant: "none", reason: "stale_queue" }
-    : !input.complete
-      ? { variant: "none", reason: "incomplete_queue" }
-      : firstEligible !== undefined
-        ? { variant: "selected", key: firstEligible.key }
-        : { variant: "none", reason: "no_eligible_candidate" };
-
-  return ok({ candidates: evaluated, selection });
+  return ok(evaluated);
 }

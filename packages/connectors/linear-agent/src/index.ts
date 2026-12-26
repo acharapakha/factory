@@ -76,7 +76,9 @@ const DECLARATIONS: readonly WorkSourceEffectDeclaration[] = [
 ];
 
 /** Creates a work source bound to one workspace and its allowed teams. */
-export function linearAgentWorkSource(given: LinearAgentOptions): WorkSource & { dispose(): Promise<void> } {
+export function linearAgentWorkSource(
+  given: LinearAgentOptions,
+): WorkSource & Required<Pick<WorkSource, "getIssues">> & { dispose(): Promise<void> } {
   // Everything a caller hands in is copied once at the entry, so changing it later changes nothing here.
   const { now = Date.now, run = runAgentProcess, ...settings } = given;
   const options = structuredClone(settings);
@@ -175,6 +177,8 @@ export function linearAgentWorkSource(given: LinearAgentOptions): WorkSource & {
       }),
 
     getIssue: (ref) => attempt(async () => reader.readIssue(structuredClone(ref))),
+
+    getIssues: (ids) => attempt(() => reader.readIssues(...ids.map((id) => ({ kind: "id" as const, id })))),
 
     listIssues: (given) =>
       attempt(async () => {

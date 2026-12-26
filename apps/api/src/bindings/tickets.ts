@@ -5,7 +5,7 @@ import {
   validateId,
   validateTicketQueueInput,
 } from "@acharapakha/factory-contracts";
-import { readQueue } from "@acharapakha/factory-features/intake/api";
+import { readQueue, withQueueWork } from "@acharapakha/factory-features/intake/api";
 import { type ProjectContext, readTogether } from "@acharapakha/factory-platform-db";
 import { open, type Repositories } from "./commands.ts";
 import { type Binding, OperationProblem } from "./http.ts";
@@ -100,10 +100,7 @@ async function withOwnWork(context: ProjectContext, tracker: string, queue: Tick
   const { answer } = queue;
   if (!answer?.list.tickets.length) return queue;
   const working = await ownWork(context, tracker);
-  const tickets = answer.list.tickets.map((ticket) =>
-    working.has(ticket.key) ? { ...ticket, state: "started" as const } : ticket,
-  );
-  return { ...queue, answer: { ...answer, list: { ...answer.list, tickets } } };
+  return { ...queue, answer: { ...answer, list: withQueueWork(answer.list, working) } };
 }
 
 /** Reads what waits in the project's tracker. Nothing of it is stored or started. */

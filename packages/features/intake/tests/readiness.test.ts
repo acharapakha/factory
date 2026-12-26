@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { type TicketList, validateProjectId, type WorkTypePackEntry } from "@acharapakha/factory-contracts";
-import type { WorkSourceIssue, WorkSourceIssueRef } from "@acharapakha/factory-ports/work-source";
-import { type LocalCandidateState, readQueue, selectReadyTicket } from "../src/api/index.ts";
+import { validateProjectId, type WorkTypePackEntry } from "@acharapakha/factory-contracts";
+import type { QueueTicket, WorkSourceIssue } from "@acharapakha/factory-ports/work-source";
+import { type ReadyTicketQuery, readQueue, selectReadyTicket } from "../src/api/index.ts";
 
 const projectId = "demo";
 assert(validateProjectId(projectId));
@@ -93,248 +93,125 @@ function makeIssue(
   };
 }
 
-// Why: automatic selection must pick the next ready ticket in queue order after skipping cyclic, cancelled, open
-// and local-ended candidates, then verify the chosen issue and its completed blockers fresh by ID.
-test("selectReadyTicket picks the highest-priority eligible ticket and verifies its blockers by ID", async () => {
-  const queueResult = await readQueue({
-    listQueue: async () => ({
-      ok: true,
-      value: {
-        complete: true,
-        backlog: { count: 0, complete: true },
-        tickets: [
-          {
-            key: "EX-1",
-            title: "Cancelled dep",
-            url: "https://tracker.example/EX-1",
-            category: "unstarted",
-            priority: 1,
-            createdAtMs: 1,
-            dependsOn: [{ key: "EX-90", state: "cancelled" }],
-          },
-          {
-            key: "EX-2",
-            title: "Cycle A",
-            url: "https://tracker.example/EX-2",
-            category: "unstarted",
-            priority: 1,
-            createdAtMs: 2,
-            dependsOn: [{ key: "EX-3", state: "open" }],
-          },
-          {
-            key: "EX-3",
-            title: "Cycle B",
-            url: "https://tracker.example/EX-3",
-            category: "unstarted",
-            priority: 1,
-            createdAtMs: 3,
-            dependsOn: [{ key: "EX-2", state: "open" }],
-          },
-          {
-            key: "EX-5",
-            title: "Tie later",
-            url: "https://tracker.example/EX-5",
-            category: "unstarted",
-            priority: 2,
-            createdAtMs: 10,
-            dependsOn: [],
-          },
-          {
-            key: "EX-4",
-            title: "Tie earlier",
-            url: "https://tracker.example/EX-4",
-            category: "unstarted",
-            priority: 2,
-            createdAtMs: 10,
-            dependsOn: [{ key: "EX-0", state: "closed" }],
-          },
-        ],
-      },
-    }),
-  });
-  assert.ok(queueResult.ok);
+type Reader = ReadyTicketQuery["reader"];
+const queued = (number: number, dependsOn: QueueTicket["dependsOn"] = []): QueueTicket => ({
+  key: `EX-${number}`,
+  sourceId: `issue-${number}`,
+  title: "Work",
+  url: `https://tracker.example/EX-${number}`,
+  category: "unstarted",
+  priority: 1,
+  createdAtMs: number,
+  dependsOn,
+});
+const dep = (number: number) => ({ key: `EX-${number}`, sourceId: `issue-${number}`, state: "closed" as const });
+const edge = (number: number, type: "blocks" | "unknown" = "blocks") => ({
+  id: `edge-${number}`,
+  direction: "inverse" as const,
+  type,
+  issueId: `issue-${number}`,
+  relatedIssueId: "issue-1",
+});
+const candidate = makeIssue("issue-1", "EX-1", { relations: [edge(3), edge(4)] });
+const second = makeIssue("issue-2", "EX-2");
+const firstBlocker = makeIssue("issue-3", "EX-3", { category: "completed" });
+const lastBlocker = makeIssue("issue-4", "EX-4", { category: "completed" });
+const queue =
+  (tickets: readonly QueueTicket[], complete = true): Reader["listQueue"] =>
+  async () => ({ ok: true, value: { tickets, complete, backlog: { count: 0, complete: true } } });
 
-  const calls: WorkSourceIssueRef[] = [];
-  const issues = new Map<string, WorkSourceIssue>([
-    [
-      "EX-4",
-      makeIssue("id-4", "EX-4", {
-        relations: [{ id: "r", direction: "inverse", type: "blocks", issueId: "id-0", relatedIssueId: "id-4" }],
-      }),
-    ],
-    ["id-0", makeIssue("id-0", "EX-0", { category: "completed" })],
-  ]);
-
-  const choice = await selectReadyTicket({
-    reader: {
-      async getIssue(ref) {
-        calls.push(ref);
-        const found = issues.get(ref.kind === "id" ? ref.id : ref.identifier);
-        return found
-          ? { ok: true, value: found }
-          : { ok: false, error: { kind: "not_found", resource: "issue", id: "" } };
-      },
+test("choice reads the tracker anew, even when a display has an earlier answer", async () => {
+  let listQueue = queue([queued(2)]);
+  const reader: Reader = {
+    listQueue: () => listQueue(),
+    getIssues: async (ids) => {
+      assert.deepEqual(ids, ["issue-1"]);
+      return { ok: true, value: [makeIssue("issue-1", "EX-1")] };
     },
-    project,
-    workType: entry,
-    queue: queueResult.value,
-  });
-
-  assert.ok(choice.ok);
-  assert.equal(choice.value.variant, "ready");
-  assert.equal(choice.value.key, "EX-4");
-  assert.equal(choice.value.ticket.sourceRevision, "rev-1");
-  assert.equal(choice.value.start.intake.sourceObjectId, "id-4");
-  assert.deepEqual(calls, [
-    { kind: "identifier", identifier: "EX-4" },
-    { kind: "id", id: "id-0" },
-  ]);
+  };
+  const display = await readQueue(reader);
+  assert(display.ok);
+  assert.equal(display.value.tickets[0]?.key, "EX-2");
+  const choose = () => selectReadyTicket({ reader, project, workType: entry });
+  listQueue = async () => ({ ok: false, error: { kind: "timeout", timeoutMs: 1, operation: "listQueue" } });
+  assert.deepEqual(await choose(), { ok: false, error: "timeout" });
+  listQueue = queue([queued(2)], false);
+  assert.deepEqual(await choose(), { ok: true, value: { variant: "none", reason: "incomplete_queue" } });
+  listQueue = queue([queued(2), queued(1)]);
+  const choice = await choose();
+  assert(choice.ok && choice.value.variant === "ready");
+  assert.equal(choice.value.key, "EX-1");
 });
 
-// Why: between the queue snapshot and the claim, an issue can move out of unstarted, gain a blocker or point to an
-// out-of-scope blocker that listQueue saw as closed; fresh re-read must refuse it.
-test("selectReadyTicket refuses stale issues, inaccessible cross-team blockers and unknown relations on re-read", async () => {
-  const queue: TicketList = {
-    complete: true,
-    backlog: { count: 0, complete: true },
-    tickets: [
-      {
-        key: "EX-1",
-        title: "Candidate",
-        url: "https://tracker.example/EX-1",
-        state: "unstarted",
-        priority: "urgent",
-        createdAt: "2026-01-02T03:04:05.000Z",
-        ready: true,
-        dependsOn: [{ key: "OPS-1", state: "closed" }],
+test("choice reads the selected ticket and every blocker together before building the start", async () => {
+  const calls: (readonly string[])[] = [];
+  const choice = await selectReadyTicket({
+    project,
+    workType: entry,
+    reader: {
+      listQueue: queue([queued(2), queued(1, [dep(3), dep(4)])]),
+      async getIssues(ids) {
+        calls.push(ids);
+        return { ok: true, value: [lastBlocker, candidate, firstBlocker] };
       },
-    ],
-  };
+    },
+  });
+  assert(choice.ok && choice.value.variant === "ready");
+  assert.equal(choice.value.start.intake.sourceObjectId, "issue-1");
+  assert.equal(choice.value.ticket.sourceRevision, candidate.sourceRevision);
+  assert.deepEqual(calls, [["issue-1", "issue-3", "issue-4"]]);
+});
 
-  const check = (
-    primary: WorkSourceIssue,
-    blocker?: WorkSourceIssue | { readonly error: "not_found" | "timeout" },
-    local?: ReadonlyMap<string, LocalCandidateState>,
-  ) =>
-    selectReadyTicket({
-      reader: {
-        async getIssue(ref) {
-          if (ref.kind === "identifier") return { ok: true, value: primary };
-          if (!blocker || "error" in blocker) {
-            return blocker?.error === "timeout"
-              ? { ok: false, error: { kind: "timeout", operation: "getIssue", timeoutMs: 1000 } }
-              : { ok: false, error: { kind: "not_found", resource: "issue", id: ref.id } };
-          }
-          return { ok: true, value: blocker };
-        },
-      },
+const changed = (more: Partial<WorkSourceIssue>) => [{ ...candidate, ...more }, firstBlocker, lastBlocker];
+const cases: Readonly<Record<string, Awaited<ReturnType<Reader["getIssues"]>>>> = {
+  "a removed edge": { ok: true, value: changed({ relations: [edge(4)] }) },
+  "a new edge": { ok: true, value: changed({ relations: [...candidate.relations, edge(5)] }) },
+  "an unknown edge": { ok: true, value: changed({ relations: [...candidate.relations, edge(5, "unknown")] }) },
+  "a blocker without revision evidence": {
+    ok: true,
+    value: [candidate, { ...firstBlocker, sourceRevision: "" }, lastBlocker],
+  },
+  "a missing blocker": { ok: true, value: [candidate, lastBlocker] },
+  "a renamed blocker": { ok: true, value: [candidate, { ...firstBlocker, identifier: "EX-9" }, lastBlocker] },
+  "a reopened blocker": { ok: true, value: [candidate, { ...firstBlocker, state: second.state }, lastBlocker] },
+  "a blocker outside the team": { ok: true, value: [candidate, { ...firstBlocker, teamId: "other" }, lastBlocker] },
+  "a blocker the tracker cannot find": { ok: false, error: { kind: "not_found", id: "issue-3", resource: "issue" } },
+};
+for (const [reason, reply] of Object.entries(cases)) {
+  test(`choice skips a ticket with ${reason} and tries the next ticket`, async () => {
+    const choice = await selectReadyTicket({
       project,
       workType: entry,
-      queue,
-      ...(local && { local }),
-    });
-
-  for (const [category, reason] of [
-    ["started", "not_unstarted"],
-    ["backlog", "not_unstarted"],
-    ["triage", "not_unstarted"],
-    ["completed", "closed_ticket"],
-    ["canceled", "closed_ticket"],
-  ] as const) {
-    const res = await check(makeIssue("id-1", "EX-1", { category }));
-    assert.ok(res.ok);
-    assert.equal(res.value.variant, "refused");
-    assert.equal(res.value.reason, reason);
-  }
-
-  const withBlocker = makeIssue("id-1", "EX-1", {
-    relations: [{ id: "r", direction: "inverse", type: "blocks", issueId: "id-ops", relatedIssueId: "id-1" }],
-  });
-  const missingBlocker = await check(withBlocker, { error: "not_found" });
-  assert.ok(missingBlocker.ok);
-  assert.equal(missingBlocker.value.variant, "refused");
-  assert.equal(missingBlocker.value.reason, "inaccessible_blocker");
-
-  const foreignTeamBlocker = await check(
-    withBlocker,
-    makeIssue("id-ops", "OPS-1", { category: "completed", teamId: "ops" }),
-  );
-  assert.ok(foreignTeamBlocker.ok);
-  assert.equal(foreignTeamBlocker.value.variant, "refused");
-  assert.equal(foreignTeamBlocker.value.reason, "inaccessible_blocker");
-
-  const newlyBlocked = await check(withBlocker, makeIssue("id-ops", "EX-0", { category: "started" }));
-  assert.ok(newlyBlocked.ok);
-  assert.equal(newlyBlocked.value.variant, "refused");
-  assert.equal(newlyBlocked.value.reason, "blocked_ticket:EX-0");
-
-  const unknownRel = await check(
-    makeIssue("id-1", "EX-1", {
-      relations: [{ id: "u", direction: "forward", type: "unknown", issueId: "id-1", relatedIssueId: "id-9" }],
-    }),
-  );
-  assert.ok(unknownRel.ok);
-  assert.equal(unknownRel.value.variant, "refused");
-  assert.equal(unknownRel.value.reason, "unknown_relation");
-
-  const renamedEndedTry = await check(makeIssue("id-1", "EX-1"), undefined, new Map([["id-1", "failed"]]));
-  assert.ok(renamedEndedTry.ok);
-  assert.equal(renamedEndedTry.value.variant, "refused");
-  assert.equal(renamedEndedTry.value.reason, "ended_try");
-
-  assert.deepEqual(await check(withBlocker, { error: "timeout" }), { ok: false, error: "timeout" });
-});
-
-// Why: incomplete or stale queues and unsupported work types must stop selection without launching connector reads.
-test("selectReadyTicket checks work type, completeness and freshness before reading any issue", async () => {
-  const queue: TicketList = {
-    complete: true,
-    backlog: { count: 0, complete: true },
-    tickets: [
-      {
-        key: "EX-1",
-        title: "Candidate",
-        url: "https://tracker.example/EX-1",
-        state: "unstarted",
-        priority: "urgent",
-        createdAt: "2026-01-02T03:04:05.000Z",
-        ready: true,
-        dependsOn: [],
+      reader: {
+        listQueue: queue([queued(2), queued(1, [dep(3), dep(4)])]),
+        getIssues: async ([id]) => (id === "issue-1" ? reply : { ok: true, value: [second] }),
       },
-    ],
-  };
-  const neverRead = {
-    async getIssue(): Promise<never> {
-      return assert.fail("unexpected getIssue call");
+    });
+    assert(choice.ok && choice.value.variant === "ready", JSON.stringify(choice));
+    assert.equal(choice.value.key, "EX-2");
+  });
+}
+
+test("choice stops on tracker failure and skips conflicting local aliases before a tracker read", async () => {
+  const listQueue = queue([queued(1, [dep(3), dep(4)]), queued(2)]);
+  const outage = { kind: "rate_limited", retryAfterMs: 50 } as const;
+  const calls: string[] = [];
+  const reader: Reader = {
+    listQueue,
+    async getIssues(ids) {
+      calls.push(...ids);
+      return ids.includes("issue-1") ? { ok: false, error: outage } : { ok: true, value: [second] };
     },
   };
+  assert.deepEqual(await selectReadyTicket({ reader, project, workType: entry }), { ok: false, error: "rate_limited" });
+  assert.deepEqual(calls.splice(0), ["issue-1", "issue-3", "issue-4"]);
 
-  const incomplete = await selectReadyTicket({
-    reader: neverRead,
-    project,
-    workType: entry,
-    queue: { ...queue, complete: false },
-  });
-  assert.ok(incomplete.ok);
-  assert.deepEqual(incomplete.value.variant, "none");
-  assert.equal(incomplete.value.reason, "incomplete_queue");
-
-  const stale = await selectReadyTicket({
-    reader: neverRead,
-    project,
-    workType: entry,
-    queue,
-    current: false,
-  });
-  assert.ok(stale.ok);
-  assert.equal(stale.value.variant, "none");
-  assert.equal(stale.value.reason, "stale_queue");
-
-  const unsupported: WorkTypePackEntry = {
-    ...entry,
-    stageBindings: entry.stageBindings.map((b) => ({ ...b, parallelism: "fan_out" })),
-  };
-  const badType = await selectReadyTicket({ reader: neverRead, project, workType: unsupported, queue });
-  assert.equal(badType.ok, false);
-  assert.match(badType.error, /^unsupported_work_type:/);
+  const local = new Map([
+    ["EX-3", "completed"],
+    ["issue-3", "working"],
+  ] as const);
+  const choice = await selectReadyTicket({ reader, project, workType: entry, local });
+  assert(choice.ok && choice.value.variant === "ready");
+  assert.equal(choice.value.key, "EX-2");
+  assert.deepEqual(calls, ["issue-2"]);
 });

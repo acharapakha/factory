@@ -355,12 +355,14 @@ export type QueueDependencyState = "open" | "closed" | "cancelled" | "unknown";
 
 /** A ticket that must be closed first. It can be in a team that is not allowed, so only its key and state are given. */
 export interface QueueDependency {
+  readonly sourceId?: string;
   readonly key: string;
   readonly state: QueueDependencyState;
 }
 
 /** An open ticket that is marked as to do (`unstarted`) or already being worked on (`started`). */
 export interface QueueTicket {
+  readonly sourceId?: string;
   /** The human-facing key, such as `ISS-123`. */
   readonly key: string;
   /** Untrusted text. */
@@ -636,6 +638,8 @@ export interface WorkSource {
   ): WorkSourceResult<RenderedWorkSourcePayload>;
   liveFacts(target: WorkSourceFactTarget): Promise<WorkSourceResult<WorkSourceLiveFacts>>;
   getIssue(ref: WorkSourceIssueRef): Promise<WorkSourceResult<WorkSourceIssue>>;
+  /** Reads issue facts by ID in one tracker answer. Missing or out-of-scope issues refuse the batch. */
+  getIssues?(ids: readonly string[]): Promise<WorkSourceResult<readonly WorkSourceIssue[]>>;
   listIssues(query: ListIssuesQuery): Promise<WorkSourceResult<IssuePage>>;
   /** The open tickets of the allowed teams, in no promised order, without their texts and comments. */
   listQueue(): Promise<WorkSourceResult<WorkSourceQueue>>;

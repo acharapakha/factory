@@ -14,27 +14,7 @@ const candidate = (key: string, more: Partial<QueueCandidate> = {}): QueueCandid
 });
 
 const assess = (candidates: readonly QueueCandidate[], more: Partial<Omit<ReadinessInput, "candidates">> = {}) =>
-  evaluateReadiness({ candidates, complete: true, current: true, ...more });
-
-// Why: two reads of the same tracker state must choose the same next ticket: urgent through low, none last,
-// older creation time first, and ticket key when priority and creation time match.
-test("candidates sort by priority with none last, then oldest creation time, then key", () => {
-  const result = assess([
-    candidate("EX-9", { priority: "none", createdAtMs: 1 }),
-    candidate("EX-4", { priority: "low", createdAtMs: 1 }),
-    candidate("EX-3", { priority: "urgent", createdAtMs: 20 }),
-    candidate("EX-2", { priority: "urgent", createdAtMs: 10 }),
-    candidate("EX-1", { priority: "urgent", createdAtMs: 10 }),
-    candidate("EX-5", { priority: "medium", createdAtMs: 5 }),
-    candidate("EX-6", { priority: "high", createdAtMs: 50 }),
-  ]);
-  assert.ok(result.ok);
-  assert.deepEqual(
-    result.value.candidates.map(({ key }) => key),
-    ["EX-1", "EX-2", "EX-3", "EX-6", "EX-5", "EX-4", "EX-9"],
-  );
-  assert.deepEqual(result.value.selection, { variant: "selected", key: "EX-1" });
-});
+  evaluateReadiness({ candidates, ...more });
 
 // Why: starting work before every dependency is closed wastes a run; cancelled or unknown dependencies never count as done.
 test("open, cancelled and unknown dependencies block a candidate and report their keys", () => {
@@ -56,7 +36,7 @@ test("open, cancelled and unknown dependencies block a candidate and report thei
   ]);
   assert.ok(result.ok);
   assert.deepEqual(
-    result.value.candidates.map(({ key, state, blockers }) => [key, state, blockers]),
+    result.value.map(({ key, state, blockers }) => [key, state, blockers]),
     [
       ["EX-1", "blocked", [{ key: "EX-10", reason: "open" }]],
       ["EX-2", "blocked", [{ key: "EX-12", reason: "cancelled" }]],
@@ -64,7 +44,6 @@ test("open, cancelled and unknown dependencies block a candidate and report thei
       ["EX-4", "eligible", []],
     ],
   );
-  assert.deepEqual(result.value.selection, { variant: "selected", key: "EX-4" });
 });
 
 // Why: circular dependencies wait forever and must agree with the web board's cycle keys without naming bystanders outside the circle.
@@ -78,7 +57,7 @@ test("open dependency cycles block their members and name only the members of ea
   ]);
   assert.ok(result.ok);
   assert.deepEqual(
-    result.value.candidates.map(({ key, state, cycle }) => [key, state, cycle]),
+    result.value.map(({ key, state, cycle }) => [key, state, cycle]),
     [
       ["EX-37", "blocked", ["EX-37", "EX-38", "EX-39"]],
       ["EX-38", "blocked", ["EX-37", "EX-38", "EX-39"]],
@@ -87,7 +66,6 @@ test("open dependency cycles block their members and name only the members of ea
       ["EX-50", "blocked", ["EX-50"]],
     ],
   );
-  assert.deepEqual(result.value.selection, { variant: "none", reason: "no_eligible_candidate" });
 });
 
 // Why: automatic starts get try 1 only and must wait for local predecessors whose work, Done update or failed try is unsettled.
@@ -114,7 +92,7 @@ test("local working, unconfirmed and failed tries govern both candidates and clo
   );
   assert.ok(result.ok);
   assert.deepEqual(
-    result.value.candidates.map(({ key, state, blockers }) => [key, state, blockers]),
+    result.value.map(({ key, state, blockers }) => [key, state, blockers]),
     [
       ["EX-1", "working", []],
       ["EX-2", "ended_try", []],
@@ -127,20 +105,6 @@ test("local working, unconfirmed and failed tries govern both candidates and clo
       ["EX-9", "eligible", []],
     ],
   );
-  assert.deepEqual(result.value.selection, { variant: "selected", key: "EX-9" });
-});
-
-// Why: a cut, moved or stale tracker page may omit a higher-priority ticket or show a closed one as open.
-test("incomplete or non-current queues select nothing while still evaluating known candidates", () => {
-  const cut = assess([candidate("EX-1")], { complete: false });
-  assert.ok(cut.ok);
-  assert.equal(cut.value.candidates[0]?.state, "eligible");
-  assert.deepEqual(cut.value.selection, { variant: "none", reason: "incomplete_queue" });
-
-  const stale = assess([candidate("EX-1")], { current: false });
-  assert.ok(stale.ok);
-  assert.equal(stale.value.candidates[0]?.state, "eligible");
-  assert.deepEqual(stale.value.selection, { variant: "none", reason: "stale_queue" });
 });
 
 // Why: duplicate keys or broken timestamps from an external source cannot be ordered unambiguously.

@@ -1,4 +1,5 @@
 import type { TicketQueue } from "@acharapakha/factory-contracts";
+import { withQueueWork } from "@acharapakha/factory-features/intake/api";
 
 type List = NonNullable<TicketQueue["answer"]>["list"];
 type Ticket = List["tickets"][number];
@@ -62,7 +63,8 @@ export function queueAnswers() {
       backlog: { count: 12, complete },
     });
     if (refresh === "now") asked += 1;
-    const answer = { at: ago(asked > 0 ? 0 : 3), list: list(FEW) };
+    const working = new Set(["usual", "one-open", "tracker-failed"].includes(scenario) ? ["EX-1"] : []);
+    const answer = { at: ago(asked > 0 ? 0 : 3), list: withQueueWork(list(FEW), working) };
     switch (scenario) {
       case "no-tracker":
         return { projectId: "proj-1", asking: false };
@@ -75,7 +77,7 @@ export function queueAnswers() {
       case "tracker-failed":
         return {
           ...queue,
-          answer: { at: ago(75), list: list(FEW) },
+          answer: { ...answer, at: ago(75) },
           failure: { at: ago(4), reason: "timeout" },
         };
       case "one-waits": {

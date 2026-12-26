@@ -47,7 +47,7 @@ test("a dependency whose state is missing or new, or that is a duplicate, is unk
     fake.relations.push({ source: blocker.id, target: issue?.id ?? "", type: "blocks" });
     fake.tamper = ({ answer }) => ({ answer: rewrite(answer, '"statusType":"completed"', `"statusType":${given}`) });
     const { tickets } = await read(source);
-    assert.deepEqual(tickets[0]?.dependsOn, [{ key: blocker.identifier, state: "unknown" }]);
+    assert.deepEqual(tickets[0]?.dependsOn, [{ key: blocker.identifier, sourceId: blocker.id, state: "unknown" }]);
   }
 });
 
@@ -67,6 +67,20 @@ test("an answer that contradicts itself or the question is refused", async () =>
     fake.tamper = ({ answer }) => ({ answer: rewrite(answer, from, to) });
     assert.equal((await source.listQueue()).ok, false, to);
   }
+
+  const {
+    fake,
+    source,
+    issues: [first, second],
+  } = open(2);
+  assert(first && second);
+  fake.relations.push({ source: first.id, target: second.id, type: "blocks" });
+  fake.tamper = ({ answer }) => ({
+    answer: rewrite(answer, `"issue":{"id":"${first.id}"`, `"issue":{"id":"${second.id}"`),
+  });
+  const result = await source.listQueue();
+  assert(!result.ok);
+  assert.equal(result.error.kind, "malformed_payload");
 });
 
 // Why: a ticket that is closed or comes back between two pages can push another one out of the list unseen.
@@ -111,7 +125,7 @@ test("a ticket waits for all that any ticket of the list says", async () => {
     const { tickets } = await read(source);
     assert.deepEqual(
       tickets.map(({ dependsOn }) => dependsOn),
-      [[], [{ key: first?.identifier, state: expected }]],
+      [[], [{ key: first?.identifier, sourceId: first?.id, state: expected }]],
       name,
     );
   }
@@ -123,4 +137,32 @@ test("a failed look ends only when all its calls have ended", async () => {
   fake.tamper = ({ answer }) => ({ answer: JSON.stringify(answer).includes('"title"') ? answer : null });
   assert.equal((await source.listQueue()).ok, false);
   assert.equal(fake.commands.length, 4);
+});
+
+test("the queue and one batch read bind candidates and blockers to the same source IDs", async () => {
+  const {
+    fake,
+    source,
+    issues: [waiting, blocker],
+  } = open(2);
+  assert(waiting && blocker);
+  blocker.stateId = state("completed");
+  fake.relations.push({ source: blocker.id, target: waiting.id, type: "blocks" });
+  const {
+    tickets: [ticket],
+  } = await read(source);
+  assert.equal(ticket?.sourceId, waiting.id);
+  assert.equal(ticket?.dependsOn[0]?.sourceId, blocker.id);
+
+  const before = fake.commands.length;
+  const batch = await source.getIssues([waiting.id, blocker.id]);
+  assert(batch.ok);
+  assert.deepEqual(
+    batch.value.map(({ id, state }) => [id, state.category]),
+    [
+      [waiting.id, "unstarted"],
+      [blocker.id, "completed"],
+    ],
+  );
+  assert.equal(fake.commands.length - before, 1);
 });

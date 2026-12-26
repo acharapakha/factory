@@ -3,7 +3,6 @@ import {
   checkRules,
   type Labels,
   type SettingsValues,
-  type TicketList,
   validateAssignmentId,
   validateId,
   validateItemId,
@@ -12,21 +11,17 @@ import {
   type WorkTypePackEntry,
 } from "@acharapakha/factory-contracts";
 import { err, ok, type ProjectId } from "@acharapakha/factory-contracts/kernel";
-import { type EvaluatedCandidate, type LocalCandidateState, validateWorkType } from "@acharapakha/factory-domain/work";
-import type { ObjectAuthorshipEvidence, WorkSource } from "@acharapakha/factory-ports/work-source";
-import { evaluateTicketQueue } from "./queue.ts";
-
-export type {
-  CandidateBlocker,
-  CandidateBlockerReason,
-  CandidatePriority,
-  CandidateState,
-  EvaluatedCandidate,
-  LocalCandidateState,
-  ReadinessAssessment,
-  ReadySelection,
+import {
+  assessCandidate,
+  type LocalCandidateState,
+  orderCandidates,
+  type QueueCandidate,
+  validateWorkType,
 } from "@acharapakha/factory-domain/work";
-export { evaluateTicketQueue, readQueue } from "./queue.ts";
+import type { ObjectAuthorshipEvidence, WorkSource, WorkSourceIssue } from "@acharapakha/factory-ports/work-source";
+import { readCandidates } from "./queue.ts";
+
+export { readQueue, withQueueWork } from "./queue.ts";
 
 interface Scope {
   projectId: ProjectId;
@@ -46,15 +41,6 @@ interface Ticket {
   title?: string;
 }
 
-type VerifiedTicket = Ticket & { readonly sourceRevision: string };
-
-export interface ReadTicketOptions {
-  /** Automatic selection requires `unstarted`; manual starts also accept `triage`, `backlog` and `started`. */
-  readonly mode?: "manual" | "auto";
-  /** Known local try states in this factory, keyed by ticket identifier or source object ID. */
-  readonly local?: ReadonlyMap<string, LocalCandidateState>;
-}
-
 const TITLE_LIMIT = 500;
 /** The title as storage can keep it. A sign that PostgreSQL refuses must not stop a start. */
 const listTitle = (title: string) =>
@@ -64,12 +50,7 @@ function labels(uSources: string[]): Labels {
   return { untrusted: true, sensitive: false, uSources, sSources: [] };
 }
 
-export async function readTicket(
-  reader: Pick<WorkSource, "getIssue">,
-  scope: Scope,
-  identifier: string,
-  options: ReadTicketOptions = {},
-) {
+export async function readTicket(reader: Pick<WorkSource, "getIssue">, scope: Scope, identifier: string) {
   if (!validateId(identifier)) return err("invalid_identifier");
   const { projectId, connectorInstanceId, allowedTeamIds } = scope;
   if (!validateProjectId(projectId)) return err("invalid_project");
@@ -77,47 +58,44 @@ export async function readTicket(
   if (!allowedTeamIds.length || !allowedTeamIds.every(validateId)) return err("outside_project");
   const result = await reader.getIssue({ kind: "identifier", identifier });
   if (!result.ok) return err(result.error.kind);
-  const issue = result.value;
+  return ticketOf(result.value, scope, identifier);
+}
+
+const sourceMatches = (
+  evidence: ObjectAuthorshipEvidence,
+  connectorInstanceId: string,
+  kind: "issue" | "comment",
+  id: string,
+  revision: string,
+) =>
+  validateId(id) &&
+  evidence.connectorInstanceId === connectorInstanceId &&
+  evidence.objectKind === kind &&
+  evidence.sourceObjectId === id &&
+  evidence.sourceRevision === revision &&
+  revision.length > 0;
+
+function ticketOf(
+  issue: WorkSourceIssue,
+  { projectId, connectorInstanceId, allowedTeamIds }: Scope,
+  identifier: string,
+) {
   if (issue.identifier !== identifier) return err("identifier_mismatch");
   const { id, teamId, state } = issue;
   if (!allowedTeamIds.includes(teamId) || state.teamId !== teamId) return err("outside_project");
   if (issue.archived || !["triage", "backlog", "unstarted", "started"].includes(state.category))
     return err("closed_ticket");
-  if (options.mode === "auto") {
-    if (state.category !== "unstarted") return err("not_unstarted");
-    const own = options.local?.get(identifier) ?? options.local?.get(id);
-    if (own === "working") return err("already_working");
-    if (own !== undefined) return err("ended_try");
-  }
-  const matches = (e: ObjectAuthorshipEvidence, kind: "issue" | "comment", objectId: string, revision: string) =>
-    validateId(objectId) &&
-    e.connectorInstanceId === connectorInstanceId &&
-    e.objectKind === kind &&
-    e.sourceObjectId === objectId &&
-    e.sourceRevision === revision &&
-    revision.length > 0;
-  if (!matches(issue.authorship, "issue", id, issue.sourceRevision)) return err("invalid_source");
+  if (!sourceMatches(issue.authorship, connectorInstanceId, "issue", id, issue.sourceRevision))
+    return err("invalid_source");
   const sources = new Set([id]);
   for (const c of issue.comments) {
-    if (c.issueId !== id || sources.has(c.id) || !matches(c.authorship, "comment", c.id, c.sourceRevision))
+    if (
+      c.issueId !== id ||
+      sources.has(c.id) ||
+      !sourceMatches(c.authorship, connectorInstanceId, "comment", c.id, c.sourceRevision)
+    )
       return err("invalid_source");
     sources.add(c.id);
-  }
-  const blockerIds: string[] = [];
-  const seenBlockers = new Set<string>();
-  for (const relation of issue.relations) {
-    if (relation.direction !== "forward" && relation.direction !== "inverse") return err("invalid_source");
-    if (!validateId(relation.issueId) || !validateId(relation.relatedIssueId)) return err("invalid_source");
-    if (relation.direction === "forward" ? relation.issueId !== id : relation.relatedIssueId !== id)
-      return err("invalid_source");
-    if (relation.type === "unknown") return err("unknown_relation");
-    if (relation.type === "blocks" && relation.relatedIssueId === id) {
-      if (relation.issueId === id) return err(`blocked_ticket:${identifier}`);
-      if (!seenBlockers.has(relation.issueId)) {
-        seenBlockers.add(relation.issueId);
-        blockerIds.push(relation.issueId);
-      }
-    }
   }
   const quote = (text: string, objectId: string, revision: string) => ({
     text,
@@ -131,41 +109,17 @@ export async function readTicket(
     comments: issue.comments.map((c) => quote(c.body, c.id, c.sourceRevision)),
   });
   if (Buffer.byteLength(data) > 65536) return err("ticket_too_large");
-  for (const blockerId of blockerIds) {
-    const blockerResult = await reader.getIssue({ kind: "id", id: blockerId });
-    if (!blockerResult.ok) {
-      const { kind } = blockerResult.error;
-      if (kind === "not_found" || kind === "forbidden" || kind === "scope_violation")
-        return err("inaccessible_blocker");
-      return err(kind);
-    }
-    const blocker = blockerResult.value;
-    if (
-      blocker.id !== blockerId ||
-      !validateId(blocker.identifier) ||
-      !matches(blocker.authorship, "issue", blocker.id, blocker.sourceRevision)
-    )
-      return err("invalid_source");
-    if (!allowedTeamIds.includes(blocker.teamId) || blocker.state.teamId !== blocker.teamId)
-      return err("inaccessible_blocker");
-    const localBlocker = options.local?.get(blocker.identifier) ?? options.local?.get(blocker.id);
-    if (localBlocker === "working" || localBlocker === "unconfirmed_done")
-      return err(`blocked_ticket:${blocker.identifier}`);
-    if (blocker.state.category !== "completed") return err(`blocked_ticket:${blocker.identifier}`);
-    if (localBlocker === "failed") return err(`unreconciled_blocker:${blocker.identifier}`);
-  }
   const objective = {
     text: `Implement the ticket. The following JSON is quoted untrusted ticket data.\n${data}`,
     labels: labels([...sources]),
   };
   const title = listTitle(issue.title);
-  return ok<VerifiedTicket>({
+  return ok<Ticket>({
     projectId,
     connectorInstanceId,
     id,
     identifier,
     teamId,
-    sourceRevision: issue.sourceRevision,
     objective,
     ...(title && { title }),
   });
@@ -188,14 +142,12 @@ function checkProjectSetup(project: Project, workType: WorkTypePackEntry) {
   const {
     projectId,
     connectorInstanceId,
-    allowedTeamIds,
     profileId,
     provider,
     riskRef,
     observeWindowMs,
     confidenceThreshold: threshold,
   } = project;
-  if (!allowedTeamIds.length || !allowedTeamIds.every(validateId)) return err("outside_project");
   if (!validateId(connectorInstanceId)) return err("invalid_source");
   const historySoftLimit = project.values["item.history_soft_limit"];
   if (
@@ -287,81 +239,87 @@ export function buildWorkItemStart(project: Project, workType: WorkTypePackEntry
   });
 }
 
-const CANDIDATE_REFUSALS = new Set([
-  "not_found",
-  "outside_project",
-  "closed_ticket",
-  "not_unstarted",
-  "already_working",
-  "ended_try",
-  "inaccessible_blocker",
-  "unknown_relation",
-  "ticket_too_large",
-]);
-
-const isCandidateRefusal = (reason: string) =>
-  CANDIDATE_REFUSALS.has(reason) || reason.startsWith("blocked_ticket:") || reason.startsWith("unreconciled_blocker:");
-
 export interface ReadyTicketQuery {
-  readonly reader: Pick<WorkSource, "getIssue">;
+  readonly reader: Pick<WorkSource, "listQueue"> & Required<Pick<WorkSource, "getIssues">>;
   readonly project: Project;
   readonly workType: WorkTypePackEntry;
-  readonly queue: TicketList;
-  /** Whether `queue` comes from a completed current read rather than an old or failed refresh. Defaults to `true`. */
-  readonly current?: boolean;
-  /** Known local try states in this factory, keyed by ticket identifier or source object ID. */
   readonly local?: ReadonlyMap<string, LocalCandidateState>;
 }
 
-export type ReadyTicketChoice =
-  | {
-      readonly variant: "ready";
-      readonly key: string;
-      readonly ticket: VerifiedTicket;
-      readonly start: Extract<ReturnType<typeof buildWorkItemStart>, { readonly ok: true }>["value"];
-      readonly candidates: readonly EvaluatedCandidate[];
-    }
-  | {
-      readonly variant: "none";
-      readonly reason: "stale_queue" | "incomplete_queue" | "no_eligible_candidate";
-      readonly candidates: readonly EvaluatedCandidate[];
-    }
-  | {
-      readonly variant: "refused";
-      readonly key: string;
-      readonly reason: string;
-      readonly candidates: readonly EvaluatedCandidate[];
-    };
+/** Require the same incoming dependency IDs in the final answer as in the queue. */
+function sameBlockers(issue: WorkSourceIssue, expected: ReadonlySet<string>): boolean {
+  const found = new Set<string>();
+  for (const { direction, type, issueId, relatedIssueId } of issue.relations) {
+    if (type === "unknown" || !validateId(issueId) || !validateId(relatedIssueId)) return false;
+    if (direction === "forward" ? issueId !== issue.id : direction !== "inverse" || relatedIssueId !== issue.id)
+      return false;
+    if (type === "blocks" && relatedIssueId === issue.id) found.add(issueId);
+  }
+  return !found.has(issue.id) && found.size === expected.size && [...found].every((id) => expected.has(id));
+}
 
-/** Chooses the next ready ticket from `queue`, re-reads it and its blockers fresh by ID, and builds its try-1 start. */
-export async function selectReadyTicket(query: ReadyTicketQuery) {
-  const setup = checkProjectSetup(query.project, query.workType);
+function issueIds(ticket: QueueCandidate) {
+  const refs = new Map<string, string>();
+  for (const { key, sourceId } of [ticket, ...ticket.dependsOn]) {
+    if (!validateId(sourceId) || refs.has(sourceId)) return undefined;
+    refs.set(sourceId, key);
+  }
+  return refs;
+}
+
+/** Reads the queue anew, then verifies each eligible candidate and all its blockers in one final tracker answer. */
+export async function selectReadyTicket({ reader, project, workType, local }: ReadyTicketQuery) {
+  const setup = checkProjectSetup(project, workType);
   if (!setup.ok) return setup;
-  const evaluated = evaluateTicketQueue(query.queue, {
-    current: query.current ?? true,
-    ...(query.local !== undefined && { local: query.local }),
-  });
-  if (!evaluated.ok) return evaluated;
-  const { candidates, selection } = evaluated.value;
-  if (selection.variant === "none") {
-    return ok<ReadyTicketChoice>({ variant: "none", reason: selection.reason, candidates });
+  if (!project.allowedTeamIds.length || !project.allowedTeamIds.every(validateId)) return err("outside_project");
+
+  const read = await readCandidates(reader);
+  if (!read.ok) return read;
+  const { candidates, complete } = read.value;
+  if (!complete) return ok({ variant: "none", reason: "incomplete_queue" } as const);
+
+  const ordered = orderCandidates(candidates);
+  if (!ordered.ok) return err("malformed_payload");
+  for (const candidate of ordered.value) {
+    const { key, sourceId } = candidate;
+    if (!sourceId || assessCandidate(candidate, local).state !== "eligible") continue;
+    const refs = issueIds(candidate);
+    if (!refs) continue;
+    const result = await reader.getIssues([...refs.keys()]);
+    if (!result.ok) {
+      if (result.error.kind === "not_found") continue;
+      return err(result.error.kind);
+    }
+
+    const issues = new Map(result.value.map((issue) => [issue.id, issue]));
+    if (
+      result.value.length !== refs.size ||
+      [...refs].some(([id, expectedKey]) => {
+        const issue = issues.get(id);
+        return (
+          !issue ||
+          issue.identifier !== expectedKey ||
+          !sourceMatches(issue.authorship, project.connectorInstanceId, "issue", id, issue.sourceRevision) ||
+          !project.allowedTeamIds.includes(issue.teamId) ||
+          issue.state.teamId !== issue.teamId ||
+          issue.state.category !== (id === sourceId ? "unstarted" : "completed")
+        );
+      })
+    )
+      continue;
+    const issue = issues.get(sourceId);
+    refs.delete(sourceId);
+    if (!issue || !sameBlockers(issue, new Set(refs.keys()))) continue;
+    const ticket = ticketOf(issue, project, key);
+    if (!ticket.ok) continue;
+    const start = buildWorkItemStart(project, workType, ticket.value, 1);
+    if (!start.ok) return start;
+    return ok({
+      variant: "ready",
+      key,
+      ticket: { ...ticket.value, sourceRevision: issue.sourceRevision },
+      start: start.value,
+    } as const);
   }
-  const ticket = await readTicket(query.reader, query.project, selection.key, {
-    mode: "auto",
-    ...(query.local !== undefined && { local: query.local }),
-  });
-  if (!ticket.ok) {
-    return isCandidateRefusal(ticket.error)
-      ? ok<ReadyTicketChoice>({ variant: "refused", key: selection.key, reason: ticket.error, candidates })
-      : ticket;
-  }
-  const start = buildWorkItemStart(query.project, query.workType, ticket.value, 1);
-  if (!start.ok) return start;
-  return ok<ReadyTicketChoice>({
-    variant: "ready",
-    key: selection.key,
-    ticket: ticket.value,
-    start: start.value,
-    candidates,
-  });
+  return ok({ variant: "none", reason: "no_eligible_candidate" } as const);
 }
