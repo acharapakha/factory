@@ -1035,7 +1035,7 @@ const LOOKUP = `
   const scope = await db.resolveScope(service, projectId);
   if (!scope.ok) throw new Error(scope.error);
   const resolver = shipping({
-    projectId, dataRoot, service, machineId: "machine", workTypes: [], criticalPaths: [], passthrough: false,
+    projectId, dataRoot, service, machineId: "machine", workTypes: [], criticalPaths: [], passthrough: false, writes: () => true,
     repository: {
       repoId: "repo", baseRef: "main", connectorInstanceId: "host", place: { repo: { owner: "org", name: "repo" } },
     },
