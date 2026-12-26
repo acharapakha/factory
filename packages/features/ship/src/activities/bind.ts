@@ -44,6 +44,7 @@ async function observe(
   const { headRevision, baseRevision } = source;
   const { repo, branch, baseBranch, expectedOldRevision } = source;
   const live = await host.liveFacts({
+    skipWorkflows: true,
     repo,
     branch,
     baseBranch,

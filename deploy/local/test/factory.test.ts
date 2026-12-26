@@ -28,6 +28,7 @@ import {
   readProject,
   readStack,
   stackState,
+  startLogins,
 } from "../factory.ts";
 import { type Program, type Supervision, supervise } from "../supervisor.ts";
 
@@ -440,6 +441,37 @@ test("another first port moves every address and gives the machine and the proxy
   assert.deepEqual(moved.slice(0, 3), ["18090", "18091", "18092"]);
   assert.ok(usual.every((value, index) => value !== undefined && value !== moved[index]));
   for (const FACTORY_PORT of ["", "80", "65533", "8090x"]) assert.throws(() => made({ FACTORY_PORT }), /FACTORY_PORT/);
+});
+
+// Older starts used the default channel for the board. A person can now use its old name on a different channel.
+test("startup revokes only the old board login and reports it once", async (t) => {
+  for (const legacy of [true, false]) {
+    const at = places(home(t));
+    mkdirSync(at.logins, { mode: 0o700 });
+    const login = (...args: string[]) =>
+      execFileSync(process.execPath, ["apps/api/src/main.ts", "login", ...args], {
+        cwd: repository,
+        env: { FACTORY_LOGIN_ROOT: at.logins },
+        encoding: "utf8",
+      });
+    login("create", "factory-up");
+    login("create", "web", ...(legacy ? [] : ["--channel", "web"]));
+    login("create", "desk");
+    const list = () => JSON.parse(login("list")) as { device: string; channel: string; revoked: boolean }[];
+    const [, web, desk] = list();
+    assert.equal(web?.channel, legacy ? "api" : "web");
+    const lines: string[] = [];
+    const start = () => startLogins(at, {}, (line) => lines.push(line));
+    await start();
+    const [, previous, other, board] = list();
+    assert.deepEqual(previous, { ...web, revoked: legacy });
+    assert.deepEqual(other, desk);
+    assert.deepEqual([board?.device, board?.channel, board?.revoked], ["factory-board", "web", false]);
+    assert.deepEqual(lines, legacy ? ["Revoked the old board login web on channel api."] : []);
+    lines.length = 0;
+    await start();
+    assert.deepEqual(lines, []);
+  }
 });
 
 // Why: the login decides what is set up in the owner's name, and a worker, a setup and a runner that name the machine,

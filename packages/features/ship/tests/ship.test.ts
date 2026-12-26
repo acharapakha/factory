@@ -106,6 +106,7 @@ test("one digest-bound owner review covers the push, PR and conditional merge be
       baseBranch: "main",
       headSha: head,
       effectClass: "git_push",
+      skipWorkflows: true,
       pushedCommitTree: { commitSha: head, mirrorPath: "/mirror" },
     },
   ]);

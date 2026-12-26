@@ -18,7 +18,6 @@ import { age } from "./view.ts";
 
 /** The factory asks the tracker again after ten minutes. An answer that is older than this was not renewed. */
 const OLD_MS = 12 * 60_000;
-const ENDED = ["delivered", "closed", "failed", "cancelled"];
 
 const LOOKS = {
   ready: { word: "Ready", mark: "○" },
@@ -289,10 +288,7 @@ export function Queue({
   const early = refreshFrom !== undefined && Date.parse(refreshFrom) > now;
   const old = answer !== undefined && now - Date.parse(answer.at) > OLD_MS;
   const current = fresh && !old && !failed && failure === undefined;
-  const active = new Set(
-    board.items.filter(({ status }) => !ENDED.includes(status.status)).map(({ ticket }) => ticket.key),
-  );
-  const view = answer && queueOf(answer.list, source, { active, current });
+  const view = answer && queueOf(answer.list, source, current);
   const more = answer?.list.complete === false ? " or more" : "";
   return (
     <section className="queue" {...place}>

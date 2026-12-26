@@ -11,10 +11,16 @@ import {
   type WorkTypePackEntry,
 } from "@acharapakha/factory-contracts";
 import { err, ok, type ProjectId } from "@acharapakha/factory-contracts/kernel";
-import { validateWorkType } from "@acharapakha/factory-domain/work";
-import type { ObjectAuthorshipEvidence, WorkSource } from "@acharapakha/factory-ports/work-source";
+import { assessCandidate, type LocalCandidateState, validateWorkType } from "@acharapakha/factory-domain/work";
+import type {
+  IssueFacts,
+  ObjectAuthorshipEvidence,
+  QueueReader,
+  WorkSource,
+} from "@acharapakha/factory-ports/work-source";
+import { readCandidates } from "./queue.ts";
 
-export { readQueue } from "./queue.ts";
+export { readQueue, withQueueWork } from "./queue.ts";
 
 interface Scope {
   projectId: ProjectId;
@@ -144,7 +150,12 @@ export function chooseWorkType(projectWorkType: string, workTypes: readonly Work
   return ok(chosen);
 }
 
-export function buildWorkItemStart(project: Project, workType: WorkTypePackEntry, ticket: Ticket, tryNumber = 1) {
+export function buildWorkItemStart(
+  project: Project,
+  workType: WorkTypePackEntry,
+  ticket: Pick<Ticket, "projectId" | "connectorInstanceId" | "teamId" | "id">,
+  tryNumber = 1,
+) {
   const {
     projectId,
     connectorInstanceId,
@@ -210,4 +221,81 @@ export function buildWorkItemStart(project: Project, workType: WorkTypePackEntry
     observeWindowMs,
     historySoftLimit,
   });
+}
+
+export interface ReadyTicketQuery {
+  readonly reader: QueueReader;
+  readonly project: Project;
+  readonly workType: WorkTypePackEntry;
+  readonly local?: ReadonlyMap<string, LocalCandidateState>;
+}
+
+/** Require the same incoming dependency IDs in the final answer as in the queue. */
+function sameBlockers(issue: IssueFacts, expected: ReadonlySet<string>): boolean {
+  const found = new Set<string>();
+  for (const { direction, type, issueId, relatedIssueId } of issue.relations) {
+    if (type === "unknown" || !validateId(issueId) || !validateId(relatedIssueId)) return false;
+    if (direction === "forward" ? issueId !== issue.id : direction !== "inverse" || relatedIssueId !== issue.id)
+      return false;
+    if (type === "blocks" && relatedIssueId === issue.id) found.add(issueId);
+  }
+  return !found.has(issue.id) && found.size === expected.size && [...found].every((id) => expected.has(id));
+}
+
+/** Read anew and verify each eligible candidate and its blockers together before planning try one. */
+export async function selectReadyTicket({ reader, project, workType, local }: ReadyTicketQuery) {
+  const { projectId, connectorInstanceId, allowedTeamIds } = project;
+  if (!validateId(connectorInstanceId) || reader.instanceId !== connectorInstanceId) return err("invalid_source");
+  if (!allowedTeamIds.length || !allowedTeamIds.every(validateId)) return err("outside_project");
+  const read = await readCandidates(reader, true);
+  if (!read.ok) return read;
+  const { ordered, complete } = read.value;
+  if (!complete) return ok({ variant: "none", reason: "incomplete_queue" } as const);
+
+  for (const candidate of ordered) {
+    if (assessCandidate(candidate, local).state !== "eligible") continue;
+    const { key, sourceId } = candidate;
+    if (!sourceId) return err("malformed_payload");
+    const refs = new Map([[sourceId, key]]);
+    for (const blocker of candidate.dependsOn) {
+      if (!blocker.sourceId) return err("malformed_payload");
+      refs.set(blocker.sourceId, blocker.key);
+    }
+    const result = await reader.getIssueFacts([...refs.keys()]);
+    if (!result.ok) {
+      if (result.error.kind === "not_found") continue;
+      return err(result.error.kind);
+    }
+    const issues = new Map(result.value.map((issue) => [issue.id, issue]));
+    if (issues.size !== result.value.length || result.value.some(({ id }) => !refs.has(id)))
+      return err("malformed_payload");
+    const issue = issues.get(sourceId);
+    if (
+      !issue ||
+      issue.archived ||
+      issues.size !== refs.size ||
+      result.value.some(
+        (fact) =>
+          fact.identifier !== refs.get(fact.id) ||
+          !fact.sourceRevision ||
+          !allowedTeamIds.includes(fact.teamId) ||
+          fact.category !== (fact.id === sourceId ? "unstarted" : "completed"),
+      )
+    )
+      continue;
+    refs.delete(sourceId);
+    if (!sameBlockers(issue, new Set(refs.keys()))) continue;
+    const ticket = {
+      projectId,
+      connectorInstanceId,
+      id: sourceId,
+      identifier: key,
+      teamId: issue.teamId,
+      sourceRevision: issue.sourceRevision,
+    };
+    const start = buildWorkItemStart(project, workType, ticket);
+    if (!start.ok) return start;
+    return ok({ variant: "ready", key, ticket, start: start.value } as const);
+  }
+  return ok({ variant: "none", reason: "no_eligible_candidate" } as const);
 }
