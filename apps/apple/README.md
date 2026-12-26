@@ -12,10 +12,11 @@ Both apps link the one product `FactoryKit`. A new target is added to its list i
 
 ## Build a screen
 
-1. Take a controller: `ScreenController.board(source)`, `.queue(source)`, `.detail(of: id, source)`, or `ApprovalController(approval, source)` and `CommandController(source)`. Keep it in `@State`.
+1. Take a controller: `ScreenController.board(source)`, `.queue(source)`, `.detail(of: id, source)`, or `ApprovalController(approval, board: board, source)` and `CommandController(source)`. Keep it in `@State`, and let the board go on running while a request is open: a decision needs both.
 2. Start it with `.task { await controller.run() }`. It asks again by itself and stops when the view is gone.
-3. Show each case of `state`. Only `fresh` may say that nobody is needed or offer a decision. Everything is sorted and worded already, so a view does no work.
-4. Look at it in every scenario.
+3. Show each case of `state`. An old answer stays visible with `staleNote`, and `item.status(in: state)` then promises and offers nothing. Whether a decision is offered is only `canApprove` and `canReject`. Everything is sorted and worded already, so a view does no work.
+4. A command is sent once. While its end is unknown the controller asks for it; `ask()` asks at once, and `giveUp()` lets the owner decide anew.
+5. Look at it in every scenario.
 
 Text from outside (`title`, a review, a line of a change) is shown as plain text: `Text(verbatim:)`.
 

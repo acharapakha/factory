@@ -216,4 +216,5 @@ enum Words {
     ("^No fixed rule calls this change critical\\. ", nil),
   ]
   static let criticalLine = "^MAKE A CRITICAL CHANGE\\. "
+  static let filesLine = "^Files changed: ([0-9]+)$"
 }

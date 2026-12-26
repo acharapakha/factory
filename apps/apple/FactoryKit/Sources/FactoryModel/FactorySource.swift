@@ -41,8 +41,7 @@ public protocol FactorySource: Sendable {
   var takesCommands: Bool { get }
   /// How the factory wants this request confirmed. It can start a question there that ends after some minutes.
   func question(for approval: ApprovalID, digest: Digest) async throws(SourceProblem) -> ApprovalQuestion
-  /// The same command, with the same ID, can be sent again and is done at most once. What surely never left is refused
-  /// with `notSent`.
+  /// Sends a command, once. What surely never left is refused with `notSent`.
   func send(_ command: FactoryCommand) async throws(AnswerLost) -> CommandAnswer
   /// What became of a command, or nil when the factory doesn't know it. This never sends it.
   func outcome(of command: FactoryCommand) async throws(SourceProblem) -> CommandAnswer?

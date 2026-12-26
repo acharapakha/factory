@@ -3197,6 +3197,65 @@
    "binaryFiles": 0
   }
  ],
+ "fileCounts": [
+  {
+   "lines": [
+    "push a change and merge it. First what the change says about itself, then what would be done.",
+    "Pull request title: \"A title\"",
+    "Commits: 1, published with these messages:",
+    "  0123456789ab \"A message\"",
+    "  something else",
+    "Files changed: 2",
+    "  modified \"a.txt\"",
+    "A new line of the factory",
+    "  and what belongs to it",
+    "Do these steps, each at most once:",
+    "1. Push commit 0123456789ab",
+    "3. Merge it into main",
+    "4. Delete it"
+   ],
+   "files": 1,
+   "point": "The request speaks of 2 changed files, and the change has 1. Don't approve it before you know why."
+  },
+  {
+   "lines": [
+    "push a change and merge it. First what the change says about itself, then what would be done.",
+    "Pull request title: \"A title\"",
+    "Commits: 1, published with these messages:",
+    "  0123456789ab \"A message\"",
+    "  something else",
+    "Files changed: 2",
+    "  modified \"a.txt\"",
+    "A new line of the factory",
+    "  and what belongs to it",
+    "Do these steps, each at most once:",
+    "1. Push commit 0123456789ab",
+    "3. Merge it into main",
+    "4. Delete it"
+   ],
+   "files": 2
+  },
+  {
+   "lines": [
+    "  an indented first line",
+    "Files changed: ٣",
+    "MAKE A CRITICAL CHANGE. A rule says so.",
+    "  a rule"
+   ],
+   "files": 1,
+   "point": "The request doesn't say how many files it changes, and the change has 1. Don't approve it before you know why."
+  },
+  {
+   "lines": [
+    "  an indented first line",
+    "Files changed: ٣",
+    "MAKE A CRITICAL CHANGE. A rule says so.",
+    "  a rule"
+   ],
+   "files": 2,
+   "point": "The request doesn't say how many files it changes, and the change has 2. Don't approve it before you know why."
+  }
+ ],
  "cards": [
   {
    "lines": [

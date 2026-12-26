@@ -53,6 +53,11 @@ private struct Cases: Decodable {
     let critical: Bool
     let warns: [Bool]
   }
+  struct FileCount: Decodable {
+    let lines: [String]
+    let files: Int
+    let point: String?
+  }
   struct Span: Decodable {
     let minutes: Int
     let text: String
@@ -62,6 +67,7 @@ private struct Cases: Decodable {
   let reasons: [Reason]
   let changes: [Change]
   let cards: [Card]
+  let fileCounts: [FileCount]
   let spans: [Span]
 
   static let all: Cases = {
@@ -109,6 +115,21 @@ private struct Cases: Decodable {
   for each in Cases.all.cards {
     #expect(CardLines.warnings(in: each.lines, saidCritical: each.critical) == each.warns)
   }
+  for each in Cases.all.fileCounts { #expect(CardLines.countPoint(each.lines, files: each.files) == each.point) }
+}
+
+/// Why: a request that names fewer files than its change has would hide the others.
+@Test func aCardWarnsWhenItsFilesDontFit() {
+  let twice = "diff --git a/l b/l\ndeleted file mode 120000\ndiff --git a/l b/l\nnew file mode 100644\n"
+  func warnings(_ would: String, _ change: String) -> Int {
+    ApprovalCard(
+      id: "a", digest: "d", title: "", isPending: true, isDecidable: true, critical: .notCritical, would: would,
+      isUntrusted: false, steps: [], evidence: [],
+      change: .shown(Change(commit: "c", digest: "d", bytes: Data(change.utf8)))
+    ).warnings.count
+  }
+  #expect(warnings("Files changed: 1", twice) == 0)
+  #expect(warnings("Files changed: 1", twice + "diff --git a/m b/m\n") == 1)
 }
 
 @Test func whatAnItemWantsOfTheOwner() {

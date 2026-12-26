@@ -47,8 +47,10 @@ struct BoardScreen: View {
       .navigationDestination(for: ItemID.self) { id in
         if let item = board.state.value?.item(id) {
           List {
-            Text(item.status.now)
-            Text("Next: \(item.status.next)").foregroundStyle(.secondary)
+            if let note = board.state.staleNote { Label(note, systemImage: "clock.badge.exclamationmark") }
+            let status = item.status(in: board.state)
+            Text(status.now)
+            Text("Next: \(status.next)").foregroundStyle(.secondary)
           }
           .navigationTitle(item.ticket.rawValue)
         }

@@ -1,6 +1,6 @@
 import Foundation
 
-/// Something the owner wants done. It keeps its ID when it is sent again, so that it is done at most once.
+/// Something the owner wants done. The factory knows it by its ID, so what became of it can be asked for later.
 public struct FactoryCommand: Identifiable, Hashable, Sendable {
   public enum Action: Hashable, Sendable {
     /// `code` is the one-time code where the factory asks for one.
@@ -38,32 +38,53 @@ public enum Refusal: Hashable, Sendable {
   case other(code: String)
 }
 
-/// The way of a command. It changes only through `apply`.
+/// The way of a command. It changes only through `apply`, and it is sent once: after a lost answer the factory is only
+/// asked what became of it. What comes back names the command, so a late answer to one never settles another.
 public enum CommandState: Hashable, Sendable {
+  public enum Unresolved: Hashable, Sendable {
+    /// The factory answered that it has no such command.
+    case notKnown
+    /// Nobody could be asked.
+    case notAsked(SourceProblem)
+  }
   case ready
   case sending(FactoryCommand)
   case accepted(FactoryCommand)
-  /// It may have arrived. Only the same command may be sent again.
+  /// It may have arrived. The factory is about to be asked.
   case answerUnknown(FactoryCommand)
+  /// Asking didn't tell either. It is asked again, until the owner gives up on it.
+  case unresolved(FactoryCommand, Unresolved)
   case done(FactoryCommand)
   case refused(FactoryCommand, Refusal)
 
   public enum Event: Hashable, Sendable {
     case send(FactoryCommand)
-    case answered(CommandAnswer)
-    case noAnswer
-    case sendAgain
+    case answered(FactoryCommand.ID, CommandAnswer)
+    case noAnswer(FactoryCommand.ID)
+    case unresolved(FactoryCommand.ID, Unresolved)
     /// The owner has seen how it ended.
     case dismiss
+    /// The owner no longer waits for the answer. This doesn't say that nothing was done.
+    case giveUp
+
+    fileprivate var about: FactoryCommand.ID? {
+      switch self {
+      case .answered(let id, _), .noAnswer(let id), .unresolved(let id, _): id
+      case .send, .dismiss, .giveUp: nil
+      }
+    }
   }
 
   /// Returns false, and changes nothing, for what can't happen in this state: so nothing is sent twice.
   @discardableResult
   public mutating func apply(_ event: Event) -> Bool {
+    if let id = event.about, id != command?.id { return false }
     switch (self, event) {
-    case (.ready, .send(let command)), (.answerUnknown(let command), .sendAgain): self = .sending(command)
-    case (.sending(let command), .answered(let answer)), (.accepted(let command), .answered(let answer)),
-      (.answerUnknown(let command), .answered(let answer)):
+    case (.ready, .send(let command)): self = .sending(command)
+    case (.sending(let command), .answered(_, let answer)),
+      (.accepted(let command), .answered(_, let answer)),
+      (.answerUnknown(let command), .answered(_, let answer)),
+      (.unresolved(let command, _), .answered(_, let answer)):
       self =
         switch answer {
         case .accepted: .accepted(command)
@@ -71,7 +92,10 @@ public enum CommandState: Hashable, Sendable {
         case .refused(let refusal): .refused(command, refusal)
         }
     case (.sending(let command), .noAnswer): self = .answerUnknown(command)
-    case (.done, .dismiss), (.refused, .dismiss): self = .ready
+    case (.answerUnknown(let command), .unresolved(_, let why)),
+      (.unresolved(let command, _), .unresolved(_, let why)):
+      self = .unresolved(command, why)
+    case (.done, .dismiss), (.refused, .dismiss), (.accepted, .giveUp), (.unresolved, .giveUp): self = .ready
     default: return false
     }
     return true
@@ -80,9 +104,16 @@ public enum CommandState: Hashable, Sendable {
   public var command: FactoryCommand? {
     switch self {
     case .ready: nil
-    case .sending(let command), .accepted(let command), .answerUnknown(let command), .done(let command),
-      .refused(let command, _):
+    case .sending(let command), .accepted(let command), .answerUnknown(let command), .unresolved(let command, _),
+      .done(let command), .refused(let command, _):
       command
+    }
+  }
+  /// It was sent, and nobody knows its end yet.
+  public var isUnsettled: Bool {
+    switch self {
+    case .sending, .accepted, .answerUnknown, .unresolved: true
+    case .ready, .done, .refused: false
     }
   }
 }

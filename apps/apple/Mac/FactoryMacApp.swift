@@ -43,8 +43,10 @@ struct BoardScreen: View {
       if let item = board.state.value?.item(chosen) {
         VStack(alignment: .leading, spacing: 12) {
           Text(item.title ?? "No title").font(.title2)
-          Text(item.status.now)
-          Text("Next: \(item.status.next)").foregroundStyle(.secondary)
+          if let note = board.state.staleNote { Label(note, systemImage: "clock.badge.exclamationmark") }
+          let status = item.status(in: board.state)
+          Text(status.now)
+          Text("Next: \(status.next)").foregroundStyle(.secondary)
         }
         .padding()
         .frame(maxWidth: 640, maxHeight: .infinity, alignment: .topLeading)

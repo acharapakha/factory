@@ -82,13 +82,16 @@ struct Fixtures {
   static let critical: ApprovalID = "approval-41"
   static let harmless: ApprovalID = "approval-42"
 
+  static let criticalCommit = "7be24a5a3f60c8d2e1b7a4968035fce8129d1f0c"
+
   func card(_ id: ApprovalID, revision: Int = 1, change: ChangeAnswer? = nil) -> ApprovalCard {
     let isCritical = id == Self.critical
-    let commit = isCritical ? "7be24a5a3f60c8d2e1b7a4968035fce8129d1f0c" : "3f60c8d2e1b7a4968035fce8129d1f0c7be24a5a"
+    let commit = isCritical ? Self.criticalCommit : "3f60c8d2e1b7a4968035fce8129d1f0c7be24a5a"
     let number = isCritical ? 119 : 120
     let bytes = isCritical ? Diffs.secondFactor : Diffs.openingHours
     let shown = change ?? .shown(Diffs.change(bytes, commit: commit))
-    let files = if case .shown(let change) = shown { change.files.count } else { 3 }
+    let (files, digest) =
+      if case .shown(let change) = shown { (change.fileCount, change.digest) } else { (3, Diffs.digest(bytes)) }
     let title = isCritical ? "Ask for a second factor before a change of address" : "Show the opening hours on the map"
     var would = [
       "push a change and merge it. First what the change says about itself, then what would be done.",
@@ -125,7 +128,7 @@ struct Fixtures {
           commit: commit, conditions: ["checks_green"]),
       ],
       evidence: [
-        .init(name: "diff: change", digest: Diffs.digest(bytes)),
+        .init(name: "diff: change", digest: digest),
         .init(name: "check_result: critical", digest: "sha256:\(String(repeating: "0c", count: 32))"),
       ],
       change: shown)

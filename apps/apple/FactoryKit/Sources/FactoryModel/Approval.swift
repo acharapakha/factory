@@ -84,6 +84,7 @@ public struct ApprovalCard: Identifiable, Hashable, Sendable {
   public let isPending: Bool
   public let isDecidable: Bool
   public let critical: Critical
+  /// What the factory says of it and, last, a warning of this app when the number of files doesn't fit the change.
   public let lines: [Line]
   /// Holds text that comes from outside.
   public let isUntrusted: Bool
@@ -106,7 +107,10 @@ public struct ApprovalCard: Identifiable, Hashable, Sendable {
     self.critical = critical
     let said = if case .critical = critical { true } else { false }
     let texts = would.split(separator: "\n", omittingEmptySubsequences: false).map { written(String($0)) }
-    lines = zip(texts, CardLines.warnings(in: texts, saidCritical: said)).map { Line(text: $0, isWarning: $1) }
+    let count = if case .shown(let change) = change { CardLines.countPoint(texts, files: change.fileCount) } else { String?.none }
+    lines =
+      zip(texts, CardLines.warnings(in: texts, saidCritical: said)).map { Line(text: $0, isWarning: $1) }
+      + (count.map { [Line(text: $0, isWarning: true)] } ?? [])
     self.isUntrusted = isUntrusted
     self.steps = steps
     self.evidence = evidence
@@ -121,6 +125,7 @@ enum CardLines {
     let below: NSRegularExpression?
   }
   private static let rules = Words.harmlessLines.map { Rule(line: made($0.line), below: $0.below.map(made)) }
+  private static let files = made(Words.filesLine)
   private static let critical = made(Words.criticalLine)
 
   private static func made(_ pattern: String) -> NSRegularExpression {
@@ -129,6 +134,17 @@ enum CardLines {
   }
   private static func matches(_ pattern: NSRegularExpression, _ line: String) -> Bool {
     pattern.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) != nil
+  }
+
+  /// A warning when the request doesn't say how many files its change has, or says another number.
+  static func countPoint(_ lines: [String], files count: Int) -> String? {
+    let said = lines.lazy.compactMap { line in
+      files.firstMatch(in: line, range: NSRange(line.startIndex..., in: line))
+        .flatMap { Range($0.range(at: 1), in: line) }.map { String(line[$0]) }
+    }.first
+    if let said, Int(said) == count { return nil }
+    let says = said.map { "speaks of \(Int($0).map(String.init) ?? $0) changed files" } ?? "doesn't say how many files it changes"
+    return "The request \(says), and the change has \(count). Don't approve it before you know why."
   }
 
   /// Lines below a warning belong to it.
