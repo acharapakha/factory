@@ -131,11 +131,11 @@ jobs:
         working-directory: ${{ runner.temp }}
         env:
           BINS: ${{ toJSON(fromJSON(inputs.package).bins) }}
-        run: |
+        run: | # zizmor: ignore[adhoc-packages]
           mkdir clean && cd clean
           npm init -y > /dev/null
           # The tarball this run built. A lockfile would hide what a user of the package gets.
-          npm install --no-audit --no-fund ../pack/*.tgz # zizmor: ignore[adhoc-packages]
+          npm install --no-audit --no-fund ../pack/*.tgz
           for bin in $(echo "$BINS" | jq -r '.[]'); do
             echo "::group::$bin --help"
             npx --no-install "$bin" --help
