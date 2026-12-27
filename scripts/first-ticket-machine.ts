@@ -69,8 +69,6 @@ export async function emptyHome() {
     COMPOSE_PROJECT_NAME: `first-ticket-${randomBytes(4).toString("hex")}`,
     COMPOSE_ENV_FILES: "/dev/null",
     FACTORY_PORT: String(first + names.length),
-    // Every start runs the same programs again. The factory doesn't pass this on, so each proof gives it to them.
-    NODE_COMPILE_CACHE: join(user, "compiled"),
   };
   const outside = join(user, "outside");
   mkdirSync(outside);
@@ -191,7 +189,6 @@ export function ownersTerminal(user: string, port: string, token: string, output
       FACTORY_API_URL: `http://127.0.0.1:${port}`,
       FACTORY_TOKEN: token,
       FACTORY_STATE_DIR: state,
-      NODE_COMPILE_CACHE: join(user, "compiled"),
     };
     const child = spawn(file, all, { env });
     const printed: string[] = [];

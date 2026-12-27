@@ -136,7 +136,6 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
             : (standIns[program.name] ?? program.command),
         env: {
           ...program.env,
-          NODE_COMPILE_CACHE: env.NODE_COMPILE_CACHE,
           ...(program.name in standIns && { FIRST_TICKET_OUTSIDE: outside }),
           ...(program.name === "runner" && {
             FACTORY_TEST_STAND_INS: "allowed",

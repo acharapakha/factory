@@ -108,14 +108,12 @@ try {
       const build = process.env.FIRST_TICKET_BUILD;
       const other = build && "FACTORY_WORKFLOW_BUILD" in program.env ? { FACTORY_WORKFLOW_BUILD: build } : {};
       const args = entries[program.name];
-      // biome-ignore lint/suspicious/noUndeclaredEnvVars: The live proof sets this for its child process.
-      const env = { ...program.env, NODE_COMPILE_CACHE: process.env.NODE_COMPILE_CACHE ?? "" };
       return args === undefined
-        ? { ...program, env }
+        ? program
         : {
             ...program,
             command: [process.execPath, import.meta.filename, ...args],
-            env: { ...env, ...other, FIRST_TICKET_OUTSIDE: outside },
+            env: { ...program.env, ...other, FIRST_TICKET_OUTSIDE: outside },
           };
     });
   else throw new Error("Unknown program");
