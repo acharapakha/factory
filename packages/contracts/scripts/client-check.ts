@@ -51,15 +51,14 @@ export async function lastReleased(folder: string): Promise<string | undefined> 
 
 /** Every text by its path, such as reasons.timeout. */
 function texts(value: unknown, path: string, found = new Map<string, string>()): Map<string, string> {
-  if (typeof value === "object" && value !== null)
-    for (const [key, inner] of Object.entries(value)) texts(inner, `${path}.${key}`, found);
-  else found.set(path, String(value));
+  if (typeof value === "string") found.set(path, value);
+  else for (const [key, inner] of Object.entries(value ?? {})) texts(inner, `${path}.${key}`, found);
   return found;
 }
 
 const placeholders = (text: string): readonly string[] => text.match(/\{\w+\}/g) ?? [];
 
-/** The HTTP document without its explanations. The order of a list says nothing. */
+/** The HTTP document without its explanations. The order of a list or of keys says nothing. */
 function httpShape(node: unknown): unknown {
   if (Array.isArray(node)) return node.map((item) => JSON.stringify(httpShape(item))).sort();
   if (typeof node !== "object" || node === null) return node;
@@ -70,6 +69,7 @@ function httpShape(node: unknown): unknown {
   return Object.fromEntries(
     Object.entries(node)
       .filter((entry) => !explains(entry))
+      .sort(([a], [b]) => (a < b ? -1 : 1))
       .map(([key, value]) => [key, httpShape(value)]),
   );
 }
