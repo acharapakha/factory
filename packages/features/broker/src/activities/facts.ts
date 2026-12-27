@@ -41,7 +41,7 @@ export function fingerprint(value: unknown) {
   return digest(value);
 }
 
-export function listed(deps: BrokerDependencies, source: Pick<ShipSource, "repo">) {
+export function listed(deps: Pick<BrokerDependencies, "repositories">, source: Pick<ShipSource, "repo">) {
   return deps.repositories.some((r) => r.owner === source.repo.owner && r.name === source.repo.name);
 }
 

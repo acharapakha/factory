@@ -294,6 +294,20 @@ Both commands name the kinds of work still open. These can be intakes, items, ru
 
 `idle` exits with 0 for idle, 2 for open work and 1 if it could not complete the check. **Neither command closes admission.** Close admission before checking for an update. A new ticket can otherwise start as soon as its project has been checked.
 
+An ended item with a retained stage turn still counts as work. If its workflow disappeared before recording the end, cancel the item first. The worker checks outstanding operations once a minute. If it reports that an operation needs the owner, check the change on the code host. To accept a matching result or abandon the remaining unsent steps after proof, use your owner login and the IDs from the recovery report.
+
+```sh
+node deploy/local/factory.ts project recheck PROJECT OPERATION
+```
+
+This checks GitHub again for uncertain writes and prior absences. Later edits to verified steps do not block settlement. It sends no writes to the code host. A missing reply or conflicting result leaves the turn held. Only a matching result or authoritative absence can settle an uncertain call. After `settled`, the worker checks workflow closure and host cleanup before releasing the turn.
+
+If Temporal history is missing, check the server and namespace and restore history if possible. If you accept that missing workflows could still run and publish, use the current item revision and the exact reason below. Replace both occurrences of ITEM. This also works after the item has ended. Known open workflows, a busy host and unsettled shipments still prevent release.
+
+```sh
+node apps/cli/src/main.ts --project PROJECT cancel ITEM "End ITEM even though its workflows may still run and publish" --revision REVISION
+```
+
 ## See the board
 
 The board is optional. Startup works offline and uses the installed board. If none is installed it uses `apps/web` while that folder is part of the checkout. If the board is missing or fails a check, the factory says why and runs without it. You can still work in the terminal.
