@@ -196,6 +196,7 @@ test("fresh install and reboot through the app and service logins", async (t) =>
   assert.equal(before.length, migrationPlan().checksums.length);
   assert.equal(run("verify").status, 0);
   assert.equal(await plan.verify(config), "stopped");
+  assert.equal(await plan.inventory(config), "expand");
   assert.deepEqual(await history(), before);
   assert.equal(run().status, 0);
   assert.deepEqual(await history(), before);
@@ -219,9 +220,19 @@ test("fresh install and reboot through the app and service logins", async (t) =>
   const incompatible = run("inventory");
   assert.deepEqual(
     [incompatible.status, incompatible.stdout, incompatible.stderr],
-    [1, "", "Database inventory stopped.\n"],
+    [1, "", "Database inventory stopped. The database schema is newer than this build.\n"],
   );
   await client.query("delete from public.schema_migrations where sequence=$1", [newer.length]);
+  await client.query("delete from public.schema_migrations where sequence=$1", [before.length]);
+  const behind = run("inventory");
+  assert.deepEqual(
+    [behind.status, behind.stdout, behind.stderr],
+    [1, "", "Database inventory stopped. The database schema is older than this build.\n"],
+  );
+  await client.query("insert into public.schema_migrations values ($1,$2,1,1,1,1)", [
+    before.length,
+    before.find((row) => row.sequence === before.length)?.checksum,
+  ]);
   await client.query("update public.schema_migrations set checksum=sha256('wrong'::bytea)");
   assert.equal(run("verify").status, 1);
   assert.equal(run().status, 1);
@@ -263,6 +274,7 @@ async function inventoryProof(t: TestContext) {
   t.after(() => owner.end());
   const a = "61f60128-5e4d-4146-850e-000000000001";
   const b = "61f60128-5e4d-4146-850e-000000000002";
+  const c = "61f60128-5e4d-4146-850e-000000000003";
   const start = "urn:factory:pipeline:BoundIntakeSignal:1";
   await owner.query("insert into public.projects values ($1,1,2,1),($2,2,3,1)", [a, b]);
   await owner.query(`set app.project_id='${a}'`);
@@ -280,6 +292,11 @@ async function inventoryProof(t: TestContext) {
             ($1,$2,1,'other','lost',$3,'{}',3,now(),now(),1,'retry_exhausted')`,
     [a, b, start],
   );
+  await owner.query(
+    `insert into public.outbox(project_id,id,kind,dedupe_key,topic,event_id,state,created_at,next_try,attempt_count,claim_id,claim_until)
+     values ($1,$2,2,'wake','topic','event',1,now(),now(),1,$1,now()+interval '1 minute')`,
+    [a, c],
+  );
   await owner.query(`set app.project_id='${b}'`);
   await owner.query(
     `insert into public.items_projection values
@@ -287,7 +304,7 @@ async function inventoryProof(t: TestContext) {
        ($1,'active','task','delivered',0,'{}',null,'[]',4,'merged')`,
     [b],
   );
-  await owner.query("insert into public.attempts values ($1,'run',1,'attempt')", [b]);
+  await owner.query("insert into public.attempts values ($1,'run',1,'attempt'),($1,'over',1,'previous')", [b]);
   await owner.query(
     `insert into public.run_fences values
       ($1,'new',0,null,'none','new_attempt',false,'{"tag":"requested","runId":"new"}',0),
@@ -295,29 +312,65 @@ async function inventoryProof(t: TestContext) {
       ($1,'over',0,null,'none','stop',true,'{"tag":"cancelled","runId":"over"}',2)`,
     [b],
   );
-  await owner.query("insert into public.runs values ($1,'run','ticket','stage','assignment','provider',null)", [b]);
-  await owner.query("insert into public.turns values ($1,'assignment',2,'run',1,'attempt','[]',true)", [b]);
+  await owner.query(
+    `insert into public.runs values ($1,'run','ticket','stage','assignment','provider',null),
+      ($1,'over','ticket','stage','ended','provider',null)`,
+    [b],
+  );
+  await owner.query("insert into public.turns values ($1,'ended',2,'over',1,'previous','[]',true)", [b]);
   await owner.query(
     `insert into public.approvals(project_id,approval_id,item_id,scope,binding_digest,state,opened_at,changed_at)
-      values ($1,'open','ticket','{}','digest','approved',1,2),($1,'used','ticket','{}','digest','consumed',1,3)`,
+      values ($1,'open','ticket','{}','digest','approved',1,2),($1,'used','ticket','{}','digest','consumed',1,3),
+        ($1,'waiting','ticket','{}','digest','pending',1,1),($1,'future','ticket','{}','digest','new_state',1,1)`,
     [b],
   );
-  await owner.query(
-    `insert into public.operations values
-      ($1,'send','key','digest','{"scope":{"itemId":"ticket"}}','abandoned','binding','{"private":true}'),
-      ($1,'busy','now','digest','{"scope":{"itemId":"ticket"}}','in_progress','binding','{}'),
-      ($1,'done','past','digest','{"scope":{"itemId":"ticket"}}','complete','binding','{}')`,
-    [b],
-  );
-  await owner.query(
-    `insert into public.steps values
-      ($1,'send','push',0,'{}','{"tag":"abandoned","applied":"unknown"}'),
-      ($1,'busy','push',0,'{}','{"tag":"dispatching","applied":"not_applied"}'),
-      ($1,'done','push',0,'{}','{"tag":"verified","applied":"unknown"}')`,
-    [b],
-  );
+  // Each row has a single reason to appear, or none. A final operation can still have an unsettled step.
+  const cases: [
+    operationId: string,
+    state: string,
+    tag: string | null,
+    expected: (string | null)[] | null,
+    extra?: "unknown" | "reserved",
+  ][] = [
+    ["a", "planned", "proposed", []],
+    ["b", "in_progress", "authorized", []],
+    ["c", "needs_owner", "denied", []],
+    ["d", "compensating", "verified", []],
+    ["e", "complete", "dispatching", ["dispatching"]],
+    ["f", "complete", "observed", ["observed"]],
+    ["g", "complete", "uncertain", ["uncertain"]],
+    ["h", "complete", "reconciling", ["reconciling"]],
+    ["i", "complete", "needs_owner", ["needs_owner"]],
+    ["j", "complete", "new_tag", ["new_tag"]],
+    ["k", "complete", null, [null]],
+    ["l", "abandoned", "abandoned", ["abandoned"], "unknown"],
+    ["m", "abandoned", "abandoned", ["abandoned"], "reserved"],
+    ["n", "complete", "verified", null, "unknown"],
+    ["o", "refused", "denied", null],
+    ["p", "compensated", "verified", null],
+    ["q", "superseded_by_route", "authorized", null],
+    ["r", "abandoned", "abandoned", null],
+  ];
+  for (const [operationId, state, tag, , extra] of cases) {
+    await owner.query(
+      `insert into public.operations values
+        ($1,$2,$2,'digest','{"scope":{"itemId":"ticket"}}',$3,'binding','{"private":true}')`,
+      [b, operationId, state],
+    );
+    await owner.query("insert into public.steps values ($1,$2,'push',0,'{}',$3)", [
+      b,
+      operationId,
+      { tag: tag ?? undefined, applied: extra === "unknown" ? "unknown" : "not_applied" },
+    ]);
+    if (extra === "reserved")
+      await owner.query("insert into public.step_invocations values ($1,'open','digest',$2,'push','reserved','call')", [
+        b,
+        operationId,
+      ]);
+  }
   const pending = {
     projectId: a,
+    lifecycle: "active",
     intakes: [{ intakeId: "fresh", itemId: "ticket" }],
     items: [],
     runs: [],
@@ -332,48 +385,108 @@ async function inventoryProof(t: TestContext) {
         code: null,
         outcome: "retry_exhausted",
       },
+      { id: c, kind: "wake", state: "pending", target: null, contract: null, code: null, outcome: null },
     ],
     turns: [],
     approvals: [],
     effects: [],
   };
-  const { wire, at } = await relay(t);
-  const report = await installed.inventory({ ...config, port: at.port });
-  assert.deepEqual(report, {
-    state: "complete",
-    projects: [
-      pending,
+  const suspended = {
+    projectId: b,
+    lifecycle: "suspended",
+    intakes: [],
+    items: [{ itemId: "active", status: "delivered", revision: 4 }],
+    runs: [
+      { runId: "new", itemId: null, phase: "requested", revision: 0 },
+      { runId: "run", itemId: "ticket", phase: "recovering", revision: 3 },
+    ],
+    deliveries: [],
+    turns: [
       {
-        projectId: b,
-        intakes: [],
-        items: [{ itemId: "active", status: "delivered", revision: 4 }],
-        runs: [
-          { runId: "new", itemId: null, phase: "requested", revision: 0 },
-          { runId: "run", itemId: "ticket", phase: "recovering", revision: 3 },
-        ],
-        deliveries: [],
-        turns: [{ runId: "run", assignmentId: "assignment", logicalTurnSeq: 2, generation: 1, attemptId: "attempt" }],
-        approvals: [{ approvalId: "open", itemId: "ticket", runId: null, state: "approved" }],
-        effects: [
-          { operationId: "busy", itemId: "ticket", state: "in_progress" },
-          { operationId: "send", itemId: "ticket", state: "abandoned" },
-        ],
+        runId: "over",
+        phase: "cancelled",
+        assignmentId: "ended",
+        logicalTurnSeq: 2,
+        generation: 1,
+        attemptId: "previous",
       },
     ],
-  });
-  assert.match(wire.sent, /begin isolation level repeatable read read only/);
+    approvals: [
+      { approvalId: "future", itemId: "ticket", runId: null, state: "new_state" },
+      { approvalId: "open", itemId: "ticket", runId: null, state: "approved" },
+      { approvalId: "waiting", itemId: "ticket", runId: null, state: "pending" },
+    ],
+    effects: cases.flatMap(([operationId, state, , stepTags]) =>
+      stepTags ? [{ operationId, itemId: "ticket", state, stepTags }] : [],
+    ),
+  };
+  const report = { state: "complete", projects: [pending, suspended] };
   const complete = inventory();
   assert.equal(complete.status, 0);
   assert.deepEqual(JSON.parse(complete.stdout), report);
-  // A broken second scope leaves the first project's observations intact.
+
+  // Commit a new project and an item in the second project between the two reads.
+  const { wire, at } = await relay(t);
+  const inspect = () => installed.inventory({ ...config, port: at.port });
+  const scope = `set local app.project_id='${b}'`;
+  wire.intercept = {
+    scope,
+    run: async () => {
+      await owner.query("insert into public.projects values ($1,1,1,1)", [c]);
+      await owner.query(
+        "insert into public.items_projection values ($1,'later','task','delivered',0,'{}',null,'[]',1,'new')",
+        [b],
+      );
+      return scope;
+    },
+  };
+  assert.deepEqual(await inspect(), report);
+  assert.match(wire.sent, /begin isolation level repeatable read read only/);
+  const setup = { ...pending, projectId: c, lifecycle: "provisioning", intakes: [], deliveries: [] };
+  suspended.items.push({ itemId: "later", status: "delivered", revision: 1 });
+  assert.deepEqual(await installed.inventory(config), { state: "complete", projects: [pending, suspended, setup] });
+
+  const partial = {
+    state: "incomplete",
+    projects: [pending, setup],
+    unread: [{ projectId: b, reason: "read_failed" }],
+  };
+  for (const query of ["set local app.project_id=''", "select 1/0"]) {
+    wire.intercept = { scope, run: async () => query };
+    assert.deepEqual(await inspect(), partial, query);
+  }
+  wire.intercept = { scope, run: async () => null };
+  assert.deepEqual(await inspect(), {
+    state: "incomplete",
+    projects: [pending],
+    unread: [b, c].map((projectId) => ({ projectId, reason: "read_failed" })),
+  });
+
   await owner.query("update public.items_projection set revision=-1 where item_id='active'");
-  assert.deepEqual(await installed.inventory(config), { state: "incomplete", projects: [pending], unread: [b] });
+  const broken = inventory();
+  assert.equal(broken.status, 1);
+  assert.deepEqual(JSON.parse(broken.stdout), { ...partial, unread: [{ projectId: b, reason: "invalid_row" }] });
   await owner.query("update public.items_projection set revision=4 where item_id='active'");
+  await owner.query("update public.operations set state='new_state' where operation_id='n'");
+  await owner.query(`set app.project_id='${a}'`);
+  await owner.query("update public.outbox set state=4 where kind=2");
+  assert.deepEqual(await installed.inventory(config), {
+    state: "incomplete",
+    projects: [setup],
+    unread: [a, b].map((projectId) => ({ projectId, reason: "invalid_row" })),
+  });
+  await owner.query("update public.outbox set state=1 where kind=2");
+  await owner.query(`set app.project_id='${b}'`);
+  await owner.query("update public.operations set state='complete' where operation_id='n'");
   await owner.query("revoke select on public.turns from factory_migrator");
   try {
     const denied = inventory();
     assert.equal(denied.status, 1);
-    assert.deepEqual(JSON.parse(denied.stdout), { state: "incomplete", projects: [], unread: [a, b] });
+    assert.deepEqual(JSON.parse(denied.stdout), {
+      state: "incomplete",
+      projects: [],
+      unread: [a, b, c].map((projectId) => ({ projectId, reason: "read_failed" })),
+    });
     assert.equal(denied.stderr, "");
   } finally {
     await owner.query("grant select on public.turns to factory_migrator");
@@ -601,6 +714,7 @@ test("directory access follows live grants, connector bindings and lifecycle", a
 async function relay(t: TestContext) {
   const wire: {
     sent: string;
+    intercept?: { scope: string; run: () => Promise<string | null> };
     commit: "deliver" | "lose" | { readonly tag: string } | { readonly error: string };
     reset: "deliver" | "fail";
   } = { sent: "", commit: "deliver", reset: "deliver" };
@@ -614,7 +728,21 @@ async function relay(t: TestContext) {
     let losing = false;
     client.on("data", (chunk) => {
       wire.sent += chunk.toString("latin1");
-      const { commit } = wire;
+      const { commit, intercept } = wire;
+      if (intercept && chunk.includes(intercept.scope)) {
+        const { scope, run } = intercept;
+        void run().then(
+          (query) => {
+            if (query === null) return client.destroy();
+            // Pad the replacement to preserve the query packet length.
+            const packet = Buffer.from(chunk);
+            packet.write(query.padEnd(scope.length), packet.indexOf(scope));
+            server.write(packet);
+          },
+          () => client.destroy(),
+        );
+        return;
+      }
       const committing = chunk.includes("commit\0");
       losing = committing && commit === "lose";
       if (committing && typeof commit === "object")

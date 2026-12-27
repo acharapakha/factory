@@ -37,6 +37,9 @@ try {
   if (unusableRole) throw new Reason(`No usable password for ${unusableRole} in FACTORY_SECRETS_ROOT.`);
   if (outcome === "unreachable") throw new Reason("The database at PGHOST and PGPORT can't be reached.");
   if (outcome === "refused login") throw new Reason("The database refused the password of factory_migrator.");
+  if (outcome === "expand") throw new Reason("The database schema is older than this build.");
+  if (command === "inventory" && outcome === "RECOVERY_PLAN_REQUIRED")
+    throw new Reason("The database schema is newer than this build.");
   if (typeof outcome === "object" && "state" in outcome) {
     process.stdout.write(`${JSON.stringify(outcome)}\n`);
     if (outcome.state !== "complete") process.exitCode = 1;
