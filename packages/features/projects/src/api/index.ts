@@ -125,9 +125,8 @@ export function parseProjectFile(text: string, defaults: ResolutionInputs) {
     for (const [role, binding] of declared) {
       const path = ["settings", bindingsKey, role];
       if (!roles.has(role)) return fail("inactive_role", ...path);
-      if (binding?.chain.length !== 1) return fail("one_profile", ...path);
-      const [id] = binding.chain;
-      if (!id || !Object.hasOwn(profiles, id)) return fail("unknown_profile", ...path);
+      if (!binding?.chain.length) return fail("one_profile", ...path);
+      if (binding.chain.some((id) => !Object.hasOwn(profiles, id))) return fail("unknown_profile", ...path);
       if (binding.distinct_provider_from && !roles.has(binding.distinct_provider_from))
         return fail("inactive_role", ...path);
       bindings[role] = binding;
@@ -158,6 +157,7 @@ export function parseProjectFile(text: string, defaults: ResolutionInputs) {
     const reason = after.error[0];
     if (reason?.code === "binding_invalid") {
       const { error } = reason;
+      if (error.code === "DUPLICATE_PROFILE") return fail("repeated_profile", "settings", bindingsKey, error.role);
       if (error.code === "EMPTY_ACTIVE_BINDING") return fail(`missing_${error.role}_binding`, "settings", bindingsKey);
       return fail(error.code.toLowerCase(), "settings", bindingsKey, ...("role" in error ? [error.role] : []));
     }

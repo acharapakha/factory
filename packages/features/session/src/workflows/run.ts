@@ -35,7 +35,7 @@ type HandedTurn = { logicalTurn: wire.LogicalTurn; attemptId: wire.AttemptId; ho
  * `stopped`: a stop, a cancel or a fence ended the turn, so the host told of nothing that it saw, and only its journal
  * can. A turn that was lost before any of them came isn't stopped.
  */
-type UnreadTurn = HandedTurn & { stopped: boolean; outageReported?: boolean };
+type UnreadTurn = HandedTurn & { stopped: boolean; outageReported?: boolean; outageFence?: wire.Fence };
 type Session = {
   hostId: string;
   receipt: wire.AssemblyReceipt;
@@ -184,8 +184,10 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   let turn: Turn | undefined;
   let commits = 0,
     recoveries = 0;
-  /** A turn was given up after it may have reached the agent, and nothing was committed since. */
-  let unfinished = false;
+  // Only a task with several profiles names a role. Exact starts keep their original history.
+  const switching = start.role !== undefined;
+  /** A turn may have reached the agent and nothing was committed since, even on a different run. */
+  let unfinished = switching && start.predecessor?.reason === "failover" && !carried?.session;
   /** Why the run fails, when its outcome has no word for it. */
   let told: ApplicationFailure | undefined;
   /** The turn that a host was asked to run and that nobody has the end of yet. */
@@ -269,7 +271,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   }
   async function release(reason: NonNullable<wire.SlotRelease["reason"]>) {
     if (!slot) return;
-    await io.release({ ...slot, reason });
+    const disposition = await io.release({ ...slot, reason });
+    if (switching) requireValid(disposition.variant !== "stale_generation");
     slot = undefined;
   }
   async function teardown(bestEffort = false) {
@@ -627,6 +630,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     if (!replacing) await snapshot("next_session");
     let current = options.current;
     let stale = 0;
+    let rechecked = false;
     while (!interrupted()) {
       current ??= await attempt();
       if (interrupted()) return;
@@ -663,6 +667,12 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
           if (resume) return notResumed(resume, "provision_failed");
           if (state.tag === "suspended") return hostId === null ? move({ type: "failover_decided" }) : undefined;
           if (hostId === null || state.tag === "provisioning") return move({ type: "provision_failed" });
+          // The account could have become blocked between choice and grant. Ask about the whole chain
+          // before waiting for this one account. Bound the retry if the answers keep racing.
+          if (switching && state.tag === "requested" && !rechecked) {
+            rechecked = true;
+            continue;
+          }
           return blocked();
         }
         wait = undefined;
@@ -730,10 +740,14 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   }
 
   async function journalQuota(lost: UnreadTurn, journal: wire.JournalRef | undefined, defer = false) {
-    if (journal?.variant !== "found" || !patched(ACCOUNT_QUOTA)) return;
-    if (journal.result) await observed(lost.hostId, journal.result, defer);
-    else if (!lost.outageReported && journal.loss?.reason === "provider_unavailable")
-      await report(lost.hostId, journal, "outage", undefined, defer);
+    const found = journal?.variant === "found" ? journal : undefined;
+    if (found && !patched(ACCOUNT_QUOTA)) return;
+    if (found?.result) return observed(lost.hostId, found.result, defer);
+    const fence = lost.outageFence ?? (found?.loss?.reason === "provider_unavailable" ? found.fence : undefined);
+    if (!lost.outageReported && fence) {
+      if (lost.outageFence) lost.outageReported = true;
+      await report(lost.hostId, { logicalTurn: lost.logicalTurn, fence }, "outage", undefined, defer);
+    }
   }
 
   /** The turn is finished work. A waiting command comes after its commit, or a later turn would do it again. */
@@ -778,8 +792,31 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     unfinished = false;
   }
 
+  async function switchProfile(cause: "limit" | "outage") {
+    requireValid(turn);
+    const { turn: logicalTurn } = turn.state;
+    turn.step({ type: cause === "limit" ? "policy_failover_next_profile" : "provider_down" });
+    // The superseded state is terminal. First let storage settle a racing checkpoint.
+    const committed = await abandon("failover_fresh_session");
+    if (committed) return settled(committed);
+    if (cause === "limit") {
+      if (state.tag === "recovering")
+        await move({ type: "attempt_started", turn: logicalTurn, providerEligible: true });
+      await move({ type: "turn_abandoned", waitingFor: false });
+      await move({ type: "binding_exhausted" });
+    }
+    if (interrupted()) return;
+    log.info("Requesting a fresh run after a provider refusal. Unfinished edits will be lost.", {
+      runId,
+      provider: chosen?.provider,
+      cause,
+    });
+    await move({ type: "failover_decided" });
+  }
+
   async function limit(result: Extract<wire.TurnExecutionResult, { variant: "limit_hit" }>) {
     requireValid(turn && session);
+    if (switching) return switchProfile("limit");
     const { profile, hostId } = session;
     polling = {
       variant: "binding_exhausted",
@@ -954,7 +991,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     if (found?.variant === "found" && patched(ACCOUNT_QUOTA)) {
       requireValid(runs.isCurrent(priorFence, found.fence) && found.batchId === turn.batchId);
       await journalQuota(lost, found);
-    }
+    } else if (lost.outageFence) await journalQuota(lost, found);
     if (!journal) {
       if (interrupted()) return;
       log.warn("The turn journal could not be read before recovery expired", { runId, logicalTurn, hostId });
@@ -971,8 +1008,18 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     if (told && patched(PROTECTED_VALUE)) return exhausted();
     const finished = journal.variant === "found" && journal.phase === "completed";
     if (interrupted() && !(finished && finishFirst)) return;
-    // A finished turn needs no recovery, only its commit.
-    if (spent && !finished) return exhausted();
+    if (lost.outageFence && (journal.variant !== "found" || journal.phase === "started")) {
+      // The refusal is known, but there is no proof of what the host showed.
+      const committed = await abandon("failover_fresh_session");
+      return committed ? settled(committed) : exhausted();
+    }
+    // A sealed answer or refusal needs no further attempt.
+    const outage =
+      journal.variant === "found" &&
+      journal.phase === "lost" &&
+      (lost.outageFence !== undefined || journal.loss?.reason === "provider_unavailable");
+    const refusal = switching && (outage || (journal.variant === "found" && journal.phase === "limit_hit"));
+    if (spent && !finished && !refusal) return exhausted();
     if (journal.variant === "found") {
       requireValid(runs.isCurrent(priorFence, journal.fence) && journal.batchId === turn.batchId);
       const until = Date.now() + INGESTION_WAIT_MS;
@@ -988,6 +1035,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       }
       if (journal.result?.quotaObservation && !patched(REPORTED_QUOTA_RESET))
         await io.observe(journal.result.quotaObservation);
+      if (switching && outage) return switchProfile("outage");
       if (journal.phase === "limit_hit") {
         requireValid(journal.result?.variant === "limit_hit");
         turn.step({ type: "journal_limit", turn: logicalTurn, fence: priorFence });
@@ -1108,9 +1156,14 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       // Noted before anything is stored: a stop that comes while that waits didn't end this turn.
       if (handed && !interrupted()) handed = { ...handed, stopped: false };
       const loss = turn.lose(error);
+      // For a chain, read the sealed outcome before recording an outage. A result wins and the
+      // account accepts just one report for the attempt.
       if (loss.reason === "provider_unavailable" && patched(ACCOUNT_QUOTA)) {
-        if (handed) handed.outageReported = true;
-        await report(session.hostId, invocation, "outage");
+        if (switching && handed) handed.outageFence = invocation.fence;
+        else {
+          if (handed) handed.outageReported = true;
+          await report(session.hostId, invocation, "outage");
+        }
       }
       const refusal = withheld(loss.reason);
       if (refusal) {
@@ -1413,7 +1466,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     const replacing =
       outcome?.variant === "superseded" && outcome.cause === "failover_decided" && patched(PROFILE_WAITS);
     const removed = await within(CLEAR_MS, () => teardown(!replacing));
-    if (replacing && !removed) safe = false;
+    if (replacing && (!removed || (switching && (slot || quota.blockFailed())))) safe = false;
     if (!outcome) return { safe };
 
     const separate = patched(ISOLATE_SUMMARY);

@@ -77,11 +77,14 @@ export function quotaActivities(io: Calls, projectId: ProjectId, interrupted: ()
     return accounts;
   }
 
+  // Never send the parent back to choose from a chain that may still show this account as available.
+  let blockFailed = false;
   async function record(hostId: string, pollable: boolean, turn: Omit<QuotaTurn, "observedAt">) {
     try {
       await io.recordQuotaTurn({ ...turn, observedAt: new Date().toISOString() });
     } catch (error) {
       if (!fenceFirst) throw error;
+      if (turn.outcome !== "success") blockFailed = true;
       log.warn("The turn's quota outcome could not be stored", {
         fence: turn.fence,
         logicalTurn: turn.logicalTurn,
@@ -93,6 +96,7 @@ export function quotaActivities(io: Calls, projectId: ProjectId, interrupted: ()
 
   return {
     beforeChoice,
+    blockFailed: () => blockFailed,
     afterFence,
     pending: () => pending.length > 0,
     observe: (account: QuotaQuery, reading: QuotaObservation, defer: boolean) =>

@@ -57,22 +57,34 @@ function refusal(reason: string, code: ProblemCode = "invalid_request"): NonNull
 /** Only new work needs a pass. A duplicate still names its original item after a runner restart. */
 function checkStart(
   start: ReturnType<typeof buildWorkItemStart>,
+  choices: NonNullable<IntakeSource["project"]["choices"]>,
   manifest: RuntimeManifest,
   passed: ReadonlySet<Digest> | undefined,
 ): ReturnType<typeof buildWorkItemStart> {
   if (!start.ok) return start;
-  for (const { provider, profileId } of Object.values(start.value.stagePlans).flatMap(({ tasks }) => tasks)) {
+  function refusalFor(profileId: string, provider: string | undefined) {
     const pinned = manifest.profiles.find((p) => p.profileId === profileId && p.provider === provider);
-    if (!pinned) return { ok: false, error: `profile_missing:${profileId}` };
+    if (!pinned) return `profile_missing:${profileId}`;
     const { adapter, cli } = pinned;
     const check = profileCheck(profileId, {
-      provider,
+      provider: pinned.provider,
       adapterVersion: adapter.version,
       configDigest: adapter.digest,
       cliVersion: cli.version,
       cliDigest: cli.digest,
     });
-    if (!passed?.has(check)) return { ok: false, error: `profile_not_checked:${profileId}` };
+    if (!passed?.has(check)) return `profile_not_checked:${profileId}`;
+  }
+  for (const task of Object.values(start.value.stagePlans).flatMap(({ tasks }) => tasks)) {
+    if (task.role === undefined) {
+      const error = refusalFor(task.profileId, task.provider);
+      if (error) return { ok: false, error };
+      continue;
+    }
+    // Scheduling checks again against the pinned stage. One checked alternative lets the ticket start.
+    const chain = choices.bindings[task.role]?.chain ?? [];
+    const errors = chain.map((id) => refusalFor(id, choices.profiles[id]?.provider));
+    if (!errors.includes(undefined)) return { ok: false, error: errors[0] ?? `one_profile:${task.role}` };
   }
   return start;
 }
@@ -178,7 +190,9 @@ export function intakeBindings({ db, servingBuild, source, passed }: Options): r
                 ticket.value,
                 tryNumber,
               );
-              return project.choices ? checkStart(start, release.manifest, passed?.get(context.projectId)) : start;
+              return project.choices
+                ? checkStart(start, project.choices, release.manifest, passed?.get(context.projectId))
+                : start;
             },
             refusal,
           ),
