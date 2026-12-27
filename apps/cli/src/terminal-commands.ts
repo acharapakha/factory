@@ -12,6 +12,7 @@ import { commandLine, missingWorkflowCommand, PROGRAM } from "./program.ts";
 import { ID } from "./receipt-store.ts";
 import type { Review } from "./review-text.ts";
 import { returnsOf, sendBackVerb } from "./send-back.ts";
+import { statusCosts } from "./spend-text.ts";
 import { type Progress, type Reason, type Usage, workText } from "./status-text.ts";
 import { withdrawVerb } from "./withdraw.ts";
 
@@ -306,7 +307,7 @@ function resumeVerb(commands: Commands): Verb {
   };
 }
 
-function readStatus(commands: Commands, project: string | undefined, id: string): Promise<Outcome> {
+function readStatus(commands: Commands, project: string | undefined, id: string, showCosts = false): Promise<Outcome> {
   return commands.read(project, ["GetWorkStatus"], async (scope, call) => {
     const { client, operations } = scope;
     let work = await client.getWorkStatus(id, call);
@@ -336,6 +337,13 @@ function readStatus(commands: Commands, project: string | undefined, id: string)
     const returns = await returnsOf(scope, open?.map(({ approvalId }) => approvalId) ?? [], call);
     const approvals = open?.map((one) => ({ ...one, returns: returns.get(one.approvalId) })) ?? null;
     const usage = operations.includes("GetSpend") ? await usageOf(client, id, call) : null;
+    let costs: string[] = [];
+    if (showCosts) {
+      const report = operations.includes("GetProjectSpend")
+        ? await client.getProjectSpend(call).catch(() => null)
+        : null;
+      costs = report ? statusCosts(report, id) : ["Cost unavailable."];
+    }
     const given = operations.includes("GetInbox") ? await givenApprovals(client, id, call) : null;
     const givenLines = (given ?? []).map(
       ({ approvalId, title, canTakeBack }) =>
@@ -364,6 +372,7 @@ function readStatus(commands: Commands, project: string | undefined, id: string)
           readable: operations.includes(READ_CHANGE),
           project,
         }),
+        ...costs,
         ...givenLines,
       ].join("\n"),
     };
@@ -437,11 +446,11 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
     {
       name: "status",
       summary: "Show progress on <item>.",
-      run: async ({ args, project }) => {
+      run: async ({ args, project, options }) => {
         const [id] = args;
         if (args.length !== 1 || id === undefined || !ID.test(id))
           return { status: "usage", message: `use ${PROGRAM} status <item>` };
-        return readStatus(commands, project, id);
+        return readStatus(commands, project, id, options.json !== true);
       },
     },
     stopVerb(commands),
