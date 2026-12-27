@@ -12,7 +12,7 @@ import { digest, LOADER } from "./gate.ts";
 import { type AgentProcess, agentEnv } from "./process.ts";
 import { answerOf, checkSurroundings, parseEvents, rejectedUntil, unavailable } from "./stream.ts";
 
-export type ReadTool = "RetrieveEntities" | "ListIssues" | "ListTeamMembers" | "GetCurrentUser";
+export type ReadTool = "RetrieveEntities" | "ListIssues" | "ListTeamMembers" | "ListTeams" | "GetCurrentUser";
 export type WriteTool = "CreateIssue" | "UpdateIssue" | "PostComment";
 export type Arguments = Readonly<Record<string, unknown>>;
 
