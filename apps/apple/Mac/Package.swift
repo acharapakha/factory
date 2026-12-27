@@ -4,16 +4,17 @@
   import PackageDescription
 
   let package = Package(
-    name: "FactoryMac",
+    name: "FactoryMacScreens",
     platforms: [.macOS(.v26)],
     dependencies: [.package(path: "../FactoryKit")],
     targets: [
       .executableTarget(
-        name: "FactoryMac", dependencies: [.product(name: "FactoryKit", package: "FactoryKit")], path: ".",
+        name: "FactoryMacScreens", dependencies: [.product(name: "FactoryKit", package: "FactoryKit")], path: ".",
         exclude: ["Tests", "Package.swift"],
         swiftSettings: [.defaultIsolation(MainActor.self)]),
       .testTarget(
-        name: "FactoryMacTests", dependencies: ["FactoryMac", .product(name: "FactoryKit", package: "FactoryKit")],
+        name: "FactoryMacTests",
+        dependencies: ["FactoryMacScreens", .product(name: "FactoryKit", package: "FactoryKit")],
         path: "Tests",
         swiftSettings: [.defaultIsolation(MainActor.self), .define("SCREEN_TESTS")]),
     ],

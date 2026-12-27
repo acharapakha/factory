@@ -8,7 +8,7 @@
   import Testing
 
   @testable import FactoryAPI
-  @testable import FactoryMac
+  @testable import FactoryMacScreens
 
   nonisolated private let folder = ProcessInfo.processInfo.environment["FACTORY_PICTURES"]
   nonisolated private let root = ProcessInfo.processInfo.environment["FACTORY_TEST_ROOT"]

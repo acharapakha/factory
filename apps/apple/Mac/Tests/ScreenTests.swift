@@ -10,7 +10,7 @@
   import Testing
 
   @testable import FactoryAPI
-  @testable import FactoryMac
+  @testable import FactoryMacScreens
 
   /// One after another: they share the main thread, and some of them count on time.
   @Suite(.serialized) struct Screens {

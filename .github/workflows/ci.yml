@@ -314,6 +314,8 @@ jobs:
       # A release has no made-up factory. Its code and the tests have to build without it.
       - run: swift build --package-path FactoryKit -c release --build-tests -Xswiftc -enable-testing
       - run: xcodebuild build -quiet -project Factory.xcodeproj -scheme FactoryMac -destination platform=macOS
+      # The screens of the Mac app, drawn in windows that never open.
+      - run: swift test --package-path Mac
       # Builds the app for iPhone and runs the same tests there.
       - run: |
           phone=$(xcrun simctl create ci "iPhone 17")
