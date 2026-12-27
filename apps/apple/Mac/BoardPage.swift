@@ -17,9 +17,9 @@ struct BoardPage: View {
             Words("The inbox can't be read. Requests may wait that are not shown.", .detail, tone: .attention)
           }
           if board.hasOlder { Words("Only the newest \(board.items.count) items are shown.", .detail) }
-          TicketNotice(state: desk.queue.state, isBoardFresh: desk.board.state.isFresh)
+          TicketNotice(desk: desk)
         }
-        BoardPicture(board: board, queue: desk.queue.state.value, open: desk.open)
+        BoardPicture(board: board, queue: desk.queue.state, hold: desk.hold, open: desk.open)
       }
       .padding([.horizontal, .top], FactorySpacing.xl)
     }
@@ -27,14 +27,23 @@ struct BoardPage: View {
   }
 }
 
+/// What holds up every ticket, said once, or why the tracker's answer is not the newest.
+func trackerNote(_ queue: TicketQueue, hold: (TicketKey) -> StartHold?) -> String? {
+  let tickets = queue.answer?.tickets ?? []
+  if let next = tickets.first(where: { $0.isReady && !$0.isStarted }) ?? tickets.first, let hold = hold(next.key),
+    hold.isGeneral
+  {
+    return hold.text
+  }
+  return queue.failure.map { "The last try to read them failed. \($0.text)" }
+}
+
 /// Says how far the tickets can be trusted. They have a clock of their own.
 private struct TicketNotice: View {
-  let state: ScreenState<TicketQueue>
-  /// Otherwise the board has said already why nothing newer comes.
-  let isBoardFresh: Bool
+  let desk: Desk
 
   var body: some View {
-    switch state {
+    switch desk.queue.state {
     case .loading: Words("Asking for the tickets", .detail)
     case .failed(let problem): Words("The tickets are not shown. \(problem.text)", .detail, tone: .attention)
     case .fresh(let queue, _), .stale(let queue, _, _):
@@ -45,10 +54,11 @@ private struct TicketNotice: View {
       } else {
         Words("The tracker has never answered, so no tickets are shown.", .detail, tone: .attention)
       }
-      if let failure = queue.failure {
-        Words("The last try to read them failed: \(failure.reason)", .detail, tone: .attention)
+      if let note = trackerNote(queue, hold: desk.hold) { Words(note, .detail, tone: .attention) }
+      // Otherwise the board has said already why nothing newer comes.
+      if desk.board.state.isFresh, case .stale(_, _, let problem?) = desk.queue.state {
+        Words(problem.text, .detail, tone: .attention)
       }
-      if isBoardFresh, case .stale(_, _, let problem?) = state { Words(problem.text, .detail, tone: .attention) }
     }
   }
 }
@@ -57,7 +67,8 @@ private struct TicketNotice: View {
 struct BoardPicture: View {
   @Environment(\.factoryTheme) private var theme
   let board: Board
-  let queue: TicketQueue?
+  let queue: ScreenState<TicketQueue>
+  let hold: (TicketKey) -> StartHold?
   let open: (Desk.Place) -> Void
   @State private var groups: [BoardGroup] = []
   /// The row that the keys have reached.
@@ -65,7 +76,9 @@ struct BoardPicture: View {
 
   private struct Shown: Equatable {
     let board: Board
-    let queue: TicketQueue?
+    let queue: ScreenState<TicketQueue>
+    /// The rest follows from the two answers. Only their age shows in nothing but this.
+    let hold: StartHold?
   }
 
   var body: some View {
@@ -101,7 +114,12 @@ struct BoardPicture: View {
       }
       .background { keys(page) }
     }
-    .onChange(of: Shown(board: board, queue: queue), initial: true) { groups = BoardGroup.all(board, queue) }
+    .onChange(
+      of: Shown(board: board, queue: queue, hold: queue.value?.answer?.tickets.first.flatMap { hold($0.key) }),
+      initial: true
+    ) {
+      groups = BoardGroup.all(board, queue.value, hold: hold)
+    }
   }
 
   /// Buttons that nobody sees: their keys work wherever the focus is, also where Tab doesn't go to the rows.
@@ -126,7 +144,7 @@ struct BoardPicture: View {
   }
 }
 
-private struct BoardLine: View {
+struct BoardLine: View {
   @Environment(\.factoryTheme) private var theme
   @Environment(\.dynamicTypeSize) private var textSize
   let row: BoardGroup.Row
@@ -141,7 +159,8 @@ private struct BoardLine: View {
         FactoryStateChip(row.state, tone: row.tone)
           .frame(minWidth: 116, alignment: .leading)
         VStack(alignment: .leading, spacing: 2) {
-          Text(verbatim: row.title).factoryFont(.bodyStrong).foregroundStyle(theme.textStrong).lineLimit(2)
+          Text(verbatim: row.title).factoryFont(.bodyStrong).foregroundStyle(theme.textStrong)
+            .lineLimit(textSize.isAccessibilitySize ? nil : 2)
           Text(verbatim: row.detail).factoryFont(.detail).foregroundStyle(theme.text)
             .fixedSize(horizontal: false, vertical: true)
         }
@@ -169,19 +188,23 @@ struct BoardGroup: Identifiable, Equatable {
   let id: String
   let rows: [Row]
 
-  static func all(_ board: Board, _ queue: TicketQueue?) -> [BoardGroup] {
-    let known = Set(board.items.map(\.ticket))
-    // A ticket that is an item already stands there.
-    let tickets = (queue?.answer?.tickets ?? []).filter { !known.contains($0.key) }
+  static func all(_ board: Board, _ queue: TicketQueue?, hold: (TicketKey) -> StartHold?) -> [BoardGroup] {
+    // A ticket at work stands there as its item. One whose item failed or was cancelled can be tried again.
+    let atWork = Set(board.openWork.map(\.ticket))
+    let tickets = (queue?.answer?.tickets ?? []).filter { !atWork.contains($0.key) }.map { ($0, hold($0.key)) }
+    func group(_ id: String, _ belongs: (StartHold?) -> Bool) -> BoardGroup {
+      BoardGroup(id: id, rows: tickets.filter { belongs($0.1) }.map(row))
+    }
     // A request can be older than all items that are here. It stands on the board all the same.
     let asking = board.approvals.map { row($0, of: board.item($0.item)) }
     return [
       BoardGroup(id: "Needs you", rows: asking + board.needsYou.map(row)),
       BoardGroup(id: "Under way", rows: board.underWay.map(row)),
       BoardGroup(id: "State unknown", rows: board.unknown.map(row)),
-      BoardGroup(id: "Can start", rows: tickets.filter { $0.isReady && !$0.isStarted }.map(row)),
-      BoardGroup(id: "Held up", rows: tickets.filter { !$0.isReady && !$0.isStarted }.map(row)),
-      BoardGroup(id: "Started in the tracker, without an item here", rows: tickets.filter(\.isStarted).map(row)),
+      group("Can start") { $0 == nil },
+      group("Can't start now") { $0?.isGeneral == true },
+      group("Held up") { if case .waitsFor = $0 { true } else { false } },
+      group("Started in the tracker, without an item here") { $0 == .started },
       BoardGroup(id: "Ended", rows: board.ended.map(row)),
     ].filter { !$0.rows.isEmpty }
   }
@@ -198,13 +221,13 @@ struct BoardGroup: Identifiable, Equatable {
       state: Attention.needsYou.word, tone: .attention, detail: "Waits for your decision. \(request.critical.word).",
       place: .approval(request.id))
   }
-  private static func row(_ ticket: TicketQueue.Ticket) -> Row {
+  private static func row(_ ticket: TicketQueue.Ticket, _ hold: StartHold?) -> Row {
     let holding = ticket.holding
     let priority = ticket.priority == .known(.none) ? "No priority" : "Priority \(ticket.priority.word)"
     return Row(
       id: "ticket \(ticket.key)", key: ticket.key.rawValue, title: ticket.title,
-      state: ticket.word,
-      tone: ticket.isReady ? .success : .neutral,
+      state: hold.word,
+      tone: hold == nil ? .success : .neutral,
       detail: holding.isEmpty ? priority : "\(priority). Waits for \(holding.joined(separator: "; ")).",
       place: .ticket(ticket.key)
     )

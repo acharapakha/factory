@@ -1,4 +1,6 @@
 import FactoryModel
+import FactoryTheme
+import Foundation
 import Observation
 
 /// Where the owner is in the window, what was opened there, and what was sent from it.
@@ -9,50 +11,81 @@ final class Desk {
   typealias Place = FactoryCommand.Subject
 
   /// A request as it was when the owner opened it.
+  @Observable
   final class Decision {
     let summary: ApprovalSummary
     let controller: ApprovalController
     /// The review stands with the item, not with the request.
     let detail: ScreenController<ItemDetail>?
+    /// When the owner has read that it is approved. Whether that can be taken back is what a card from after that says.
+    fileprivate(set) var approvedAt: Date?
+    /// One question at a time: the factory knows only the last one.
+    @ObservationIgnored fileprivate var preparing: Task<Void, Never>?
+
     init(_ summary: ApprovalSummary, board: ScreenController<Board>, _ source: any FactorySource) {
       self.summary = summary
       controller = ApprovalController(summary, board: board, source)
       detail = summary.item.map { .detail(of: $0, source) }
     }
-    var isWithdrawable: Bool { controller.card.state.value?.isWithdrawable ?? false }
+    var isWithdrawalOpen: Bool {
+      switch controller.card.state {
+      case .fresh(let card, let readAt), .stale(let card, let readAt, _):
+        card.isWithdrawable || approvedAt.map { readAt < $0 } ?? false
+      case .failed(.gone): false
+      case .loading, .failed: approvedAt != nil
+      }
+    }
   }
-  /// Something that the owner sent and whose end is not known, or not read yet.
+  /// An item or a ticket that was opened.
+  final class Errand {
+    let command: CommandController
+    let detail: ScreenController<ItemDetail>?
+    /// As it was at the last look. A ticket leaves the queue when its work begins.
+    fileprivate(set) var ticket: TicketQueue.Ticket?
+    init(_ place: Place, _ ticket: TicketQueue.Ticket?, _ source: any FactorySource) {
+      command = CommandController(source, about: place)
+      detail = if case .item(let id) = place { .detail(of: id, source) } else { nil }
+      self.ticket = ticket
+    }
+  }
+  /// Something that the owner sent and whose end is not known, not read yet, or can still be taken back.
   struct Sent: Identifiable {
     let place: Place
     let title: String
-    let answer: Answer
+    let state: String
+    let tone: FactoryTone
     var id: Place { place }
   }
 
   let source: any FactorySource
   let board: ScreenController<Board>
   let queue: ScreenController<TicketQueue>
-  var page = Page.needsYou
+  var page = Page.needsYou { didSet { if page != oldValue { goBack() } } }
   private(set) var place: Place?
-  private var decisions: [ApprovalID: Decision] = [:]
-  /// Of items and tickets. Each stays, so that no second command can be given beside an unsettled one.
-  private var commands: [Place: CommandController] = [:]
-  /// As they were when they were opened. A ticket leaves the queue when its work begins.
-  private var tickets: [TicketKey: TicketQueue.Ticket] = [:]
+  private(set) var confirming: Confirmation?
+  /// Why the last confirmation closed by itself or sent nothing.
+  private(set) var note: String?
+  private(set) var decisions: [ApprovalID: Decision] = [:]
+  private(set) var errands: [Place: Errand] = [:]
+  /// Only asked what is offered. It sends nothing.
+  @ObservationIgnored private let offering: CommandController
 
   init(_ source: any FactorySource) {
     self.source = source
     board = .board(source)
     queue = .queue(source)
+    offering = CommandController(source)
   }
 
   func decision(_ id: ApprovalID) -> Decision? { decisions[id] }
-  func ticket(_ key: TicketKey) -> TicketQueue.Ticket? { listed(key) ?? tickets[key] }
+  func ticket(_ key: TicketKey) -> TicketQueue.Ticket? { listed(key) ?? errands[.ticket(key)]?.ticket }
   func listed(_ key: TicketKey) -> TicketQueue.Ticket? {
     queue.state.value?.answer?.tickets.first { $0.key == key }
   }
+  /// Why the work on a ticket can't be started now. The board, the page and the button all ask this.
+  func hold(on key: TicketKey) -> StartHold? { offering.startHold(of: key, board, queue) }
   func command(_ place: Place) -> CommandController? {
-    if case .approval(let id) = place { decisions[id]?.controller.command } else { commands[place] }
+    if case .approval(let id) = place { decisions[id]?.controller.command } else { errands[place]?.command }
   }
 
   // MARK: Going from one to another
@@ -61,101 +94,206 @@ final class Desk {
     switch next {
     case .approval(let id):
       let known = decisions[id]
-      let isUnsettled = known?.controller.command.state.isUnsettled ?? false
-      // An unsettled answer stays with its request, so that no second one can be given beside it.
-      if let summary = board.state.value?.approvals.first(where: { $0.id == id }), !isUnsettled,
-        known?.summary.digest != summary.digest
+      // A decision stays until its end was read, so that no other one is given beside it or takes its result.
+      if let summary = board.state.value?.approvals.first(where: { $0.id == id }),
+        known?.controller.command.state ?? .ready == .ready, known?.summary.digest != summary.digest
       {
         decisions[id] = Decision(summary, board: board, source)
       }
       if decisions[id] == nil { return }
     case .ticket(let key):
       guard let ticket = ticket(key) else { return }
-      tickets[key] = ticket
-      fallthrough
+      if errands[next] == nil { errands[next] = Errand(next, ticket, source) }
+      errands[next]?.ticket = ticket
     case .item:
-      if commands[next] == nil { commands[next] = CommandController(source, about: next) }
+      if errands[next] == nil { errands[next] = Errand(next, nil, source) }
     }
+    goBack()
     place = next
     page = .needsYou
+    tidy()
   }
-  func leave() { place = nil }
+  func leave() {
+    goBack()
+    place = nil
+    tidy()
+  }
 
-  /// Opens what the request asks for now, after it has changed.
-  func openAnew(_ id: ApprovalID) async {
+  /// Opens what the request asks for now, after it has changed. Whoever has gone elsewhere meanwhile stays there.
+  func openAnew(_ decision: Decision) async {
+    let place = Place.approval(decision.summary.id)
     await board.refresh()
-    open(.approval(id))
+    if page == .needsYou, self.place == place, decisions[decision.summary.id] === decision { open(place) }
   }
-  func refresh() {
-    Task { await board.refresh() }
-    if page == .board { Task { await queue.refresh() } }
-    if page == .needsYou, let place { Task { await command(place)?.ask() } }
+
+  /// Asks again for all that is on the screen.
+  func refresh() async {
+    var asked: [@MainActor () async -> Void] = [board.refresh]
+    if page == .board {
+      asked.append(queue.refresh)
+    } else if let place {
+      if let command = command(place) { asked.append(command.ask) }
+      switch place {
+      case .approval(let id):
+        if let decision = decisions[id] { asked.append(decision.controller.card.refresh) }
+        if let detail = decisions[id]?.detail { asked.append(detail.refresh) }
+      case .item: if let detail = errands[place]?.detail { asked.append(detail.refresh) }
+      case .ticket: asked.append(queue.refresh)
+      }
+    }
+    await withTaskGroup { all in for ask in asked { all.addTask { await ask() } } }
+  }
+
+  /// Forgets what is closed and has nothing open: a change can be large.
+  private func tidy() {
+    decisions = decisions.filter { .approval($0) == place || isOutstanding($1) }
+    errands = errands.filter { $0 == place || $1.command.state != .ready }
+  }
+  private func isOutstanding(_ decision: Decision) -> Bool {
+    decision.controller.command.state != .ready || decision.isWithdrawalOpen
   }
 
   // MARK: Commands
 
   /// What the bar of a page says and offers, or nil when there is nothing to do and nothing was sent.
   func answer(_ place: Place) -> Answer? {
-    if case .approval(let id) = place { return decisions[id].map { Answer($0.controller) } }
-    return commands[place].flatMap { Answer($0, can: possible(place)) }
-  }
-  /// What the factory lists for an item or a ticket now. An old answer lists nothing.
-  private func possible(_ place: Place) -> Set<FactoryCommand.Kind> {
-    guard board.state.isFresh, let shown = board.state.value else { return [] }
     switch place {
-    case .approval: return []
+    case .approval(let id): return decisions[id].map { Answer($0.controller) }
     case .item(let id):
-      return Set(shown.item(id)?.status(in: board.state).offers.map { $0 == .resume ? .resume : .cancel } ?? [])
-    case .ticket(let key):
-      return queue.state.isFresh && listed(key).map(shown.canStart) == true ? [.start] : []
+      let isListed = board.state.value?.item(id)?.status(in: board.state).offers.isEmpty == false
+      return answer(place, [.resume(id), .cancel(id, reason: nil)], isListed)
+    case .ticket(let key): return answer(place, [.start(key)], hold(on: key) == nil)
+    }
+  }
+  private func answer(_ place: Place, _ actions: [FactoryCommand.Action], _ isListed: Bool) -> Answer? {
+    guard let command = errands[place]?.command else { return nil }
+    return Answer(command, offers: actions.filter { command.offers($0, board, queue) }.map(\.kind), isListed: isListed)
+  }
+
+  /// Begins to ask for a yes. It is about what is on the screen now.
+  func confirm(_ what: Confirmation.What, about place: Place) {
+    note = nil
+    guard let facts = facts(what, place) else {
+      confirming = nil
+      return
+    }
+    let mine = Confirmation(what: what, place: place, facts: facts)
+    confirming = mine
+    guard what == .command(.approve), case .approval(let id) = place, let decision = decisions[id] else { return }
+    decision.preparing = Task { [before = decision.preparing] in
+      await before?.value
+      // Whoever has gone back meanwhile gets no question, and an earlier question never answers for a later one.
+      guard confirming?.id == mine.id else { return }
+      await decision.controller.prepare()
+      if confirming?.id == mine.id { confirming?.isPrepared = true }
+    }
+  }
+  func goBack() { (confirming, note) = (nil, nil) }
+
+  /// Whether what is being confirmed is still what was shown, and still offered.
+  var isConfirmationValid: Bool { confirming.map { facts($0.what, $0.place) == $0.facts } ?? true }
+  /// Closes a confirmation that no longer fits, and says why.
+  func checkConfirmation() {
+    guard !isConfirmationValid, let old = confirming else { return }
+    confirming = nil
+    let isOffered = facts(old.what, old.place) != nil
+    note =
+      old.what == .giveUp
+      ? "The confirmation was closed, because there is news about what you sent. Nothing was forgotten."
+      : !isOffered
+        ? "The confirmation was closed, because this is not offered any more. Nothing was sent."
+        : "The confirmation was closed, because this has changed since you opened it. Nothing was sent. Read it again."
+  }
+
+  /// What a confirmation is about, or nil when that is not offered now.
+  private func facts(_ what: Confirmation.What, _ place: Place) -> Confirmation.Facts? {
+    guard case .command(let kind) = what else {
+      return command(place).flatMap { $0.state.canGiveUp ? $0.state.command?.id : nil }.map(Confirmation.Facts.sent)
+    }
+    guard answer(place)?.offers.contains(.command(kind)) == true else { return nil }
+    return switch place {
+    case .approval(let id): decisions[id].map { .request($0.summary.digest) }
+    case .item(let id): board.state.value?.item(id).map { .item($0.record) }
+    case .ticket(let key): listed(key).map(Confirmation.Facts.ticket)
     }
   }
 
-  /// Sends what the owner has confirmed, if it is still offered at this moment. `words` is the code or the reason.
-  func send(_ kind: FactoryCommand.Kind, about place: Place, _ words: String = "") async {
-    board.look()
-    queue.look()
-    guard answer(place)?.offers.contains(.command(kind)) == true else { return }
-    switch (place, kind) {
-    case (.approval(let id), .approve): await decisions[id]?.controller.approve(code: words.isEmpty ? nil : words)
-    case (.approval(let id), .reject): await decisions[id]?.controller.reject(reason: words)
-    case (.approval(let id), .withdraw): await decisions[id]?.controller.withdraw()
-    case (.item(let id), .resume): await commands[place]?.send(.resume(id))
-    case (.item(let id), .cancel): await commands[place]?.send(.cancel(id, reason: words.isEmpty ? nil : words))
-    case (.ticket(let key), .start): await commands[place]?.send(.start(key))
-    default: return
+  /// Does what the owner has confirmed, if it is still that. `words` is the code or the reason.
+  func carryOut(_ words: String = "") async {
+    checkConfirmation()
+    guard let confirming, let command = command(confirming.place) else { return }
+    let place = confirming.place
+    self.confirming = nil
+    guard case .command(let kind) = confirming.what else {
+      if await !command.giveUp() { note = "This device can't stop asking now. Unlock it and try again." }
+      return tidy()
     }
+    let approval = if case .approval(let id) = place { decisions[id]?.controller } else { ApprovalController?.none }
+    let isSent =
+      switch (place, kind) {
+      case (.approval, .approve): await approval?.approve(code: words.isEmpty ? nil : words) ?? false
+      case (.approval, .reject): await approval?.reject(reason: words) ?? false
+      case (.approval, .withdraw): await approval?.withdraw() ?? false
+      case (.item(let id), .resume): await command.send(.resume(id), board, queue)
+      case (.item(let id), .cancel):
+        await command.send(.cancel(id, reason: words.isEmpty ? nil : words), board, queue)
+      case (.ticket(let key), .start): await command.send(.start(key), board, queue)
+      default: false
+      }
+    if !isSent { note = "This is not offered any more. Nothing was sent." }
     await board.refresh()
     if case .ticket = place { await queue.refresh() }
   }
 
-  /// What must not get lost: it stands at the side until its end was read, wherever the owner goes.
-  var sent: [Sent] {
-    let places = decisions.keys.map(Place.approval) + commands.keys
-    return places.compactMap { place in
-      guard let command = command(place), let answer = answer(place) else { return nil }
-      switch place {
-      case .approval(let id):
-        guard let decision = decisions[id], command.state != .ready || decision.isWithdrawable else { return nil }
-        return Sent(place: place, title: decision.summary.title, answer: answer)
-      case .item(let id):
-        guard command.state != .ready else { return nil }
-        return Sent(place: place, title: board.state.value?.item(id)?.title ?? "Item \(id)", answer: answer)
-      case .ticket(let key):
-        guard command.state != .ready else { return nil }
-        return Sent(place: place, title: ticket(key)?.title ?? "Ticket \(key)", answer: answer)
-      }
+  /// The owner has read how it ended.
+  func understood(_ place: Place) {
+    if case .approval(let id) = place, let decision = decisions[id],
+      case .done(let command) = decision.controller.command.state
+    {
+      decision.approvedAt = command.action.kind == .approve ? .now : nil
+      Task { await decision.controller.card.refresh() }
     }
-    .sorted { $0.title < $1.title }
+    command(place)?.dismiss()
+    tidy()
+  }
+
+  /// What must not get lost: it stands at the side wherever the owner goes.
+  var sent: [Sent] {
+    let requests = decisions.values.filter(isOutstanding).map { decision in
+      let answer = Answer(decision.controller)
+      let isAsked = decision.controller.command.state == .ready && !decision.controller.canWithdraw
+      return Sent(
+        place: .approval(decision.summary.id), title: decision.summary.title,
+        state: isAsked ? "You approved this. Not known now whether it can be taken back." : answer.title,
+        tone: isAsked ? .info : answer.tone)
+    }
+    let others = errands.filter { $1.command.state != .ready }.compactMap { place, _ in
+      answer(place).map { Sent(place: place, title: title(place), state: $0.title, tone: $0.tone) }
+    }
+    return (requests + others).sorted { $0.title < $1.title }
+  }
+  private func title(_ place: Place) -> String {
+    switch place {
+    case .approval(let id): decisions[id]?.summary.title ?? "Request \(id)"
+    case .item(let id): board.state.value?.item(id)?.title ?? "Item \(id)"
+    case .ticket(let key): ticket(key)?.title ?? "Ticket \(key)"
+    }
   }
 
   /// Keeps asking about what was sent from pages that are closed now. An open page asks by itself.
   func follow() async {
-    for await _ in source.changes() {
-      for each in sent where each.place != place || page == .board {
-        if command(each.place)?.state.isUnsettled == true { await command(each.place)?.ask() }
-        if case .approval(let id) = each.place { await decisions[id]?.controller.card.refresh() }
-      }
+    for await _ in source.changes() { await followOnce() }
+  }
+  private func followOnce() async {
+    let open = page == .needsYou ? place : nil
+    for each in sent where each.place != open && command(each.place)?.state.isUnsettled == true {
+      await command(each.place)?.ask()
     }
+    // A card can hold a long change, so it is read again only for as long as it can say something new.
+    for decision in decisions.values
+    where .approval(decision.summary.id) != open && decision.controller.command.state == .ready
+      && decision.isWithdrawalOpen
+    { await decision.controller.card.refresh() }
+    tidy()
   }
 }

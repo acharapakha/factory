@@ -80,15 +80,22 @@ struct AnsweredPage<Content: View>: View {
   let desk: Desk
   let place: Desk.Place
   @ViewBuilder let content: Content
+  @Environment(\.factoryTheme) private var theme
 
   var body: some View {
     GeometryReader { window in
       VStack(spacing: 0) {
         Document { content }.frame(minHeight: window.size.height * 0.4)
+        if let note = desk.note {
+          Words(note, tone: .attention).padding(.horizontal, FactorySpacing.xl).padding(.vertical, FactorySpacing.sm)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(theme.surface)
+        }
         if let answer = desk.answer(place), let command = desk.command(place) {
           AnswerBar(desk: desk, place: place, answer: answer, command: command).layoutPriority(1)
         }
       }
     }
+    .onChange(of: desk.isConfirmationValid) { desk.checkConfirmation() }
   }
 }

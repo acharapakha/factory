@@ -95,7 +95,7 @@ struct QueueList: View {
   }
 
   private func row(_ sent: Desk.Sent) -> some View {
-    QueueRow(tone: sent.answer.tone, title: sent.title, state: sent.answer.title, detail: nil)
+    QueueRow(tone: sent.tone, title: sent.title, state: sent.state, detail: nil)
       .selectable(sent.place, in: desk)
   }
   private func row(_ request: ApprovalSummary, at now: Date) -> some View {
@@ -116,8 +116,11 @@ struct QueueList: View {
   }
 }
 
-private struct QueueRow: View {
+struct QueueRow: View {
   @Environment(\.factoryTheme) private var theme
+  @Environment(\.dynamicTypeSize) private var textSize
+  /// In large words two lines hold too little of a title.
+  private var lines: Int? { textSize.isAccessibilitySize ? nil : 2 }
   let tone: FactoryTone
   let title: String
   let state: String
@@ -127,8 +130,8 @@ private struct QueueRow: View {
     HStack(alignment: .firstTextBaseline, spacing: FactorySpacing.sm) {
       FactoryToneMark(tone: tone, size: 11)
       VStack(alignment: .leading, spacing: 2) {
-        Text(verbatim: title).factoryFont(.detailStrong).foregroundStyle(theme.textStrong).lineLimit(2)
-        Text(verbatim: state).factoryFont(.caption).foregroundStyle(theme.text(tone)).lineLimit(2)
+        Text(verbatim: title).factoryFont(.detailStrong).foregroundStyle(theme.textStrong).lineLimit(lines)
+        Text(verbatim: state).factoryFont(.caption).foregroundStyle(theme.text(tone)).lineLimit(lines)
         if let detail { Text(verbatim: detail).factoryFont(.caption).foregroundStyle(theme.textSecondary) }
       }
     }

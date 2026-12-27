@@ -82,6 +82,12 @@ extension ApprovalCard {
   }
 }
 
+extension Change {
+  var inShort: String {
+    "\(fileCount) \(fileCount == 1 ? "file" : "files"), \(added) lines added, \(removed) removed, commit \(commit.prefix(12))"
+  }
+}
+
 private struct ChecksCard: View {
   let card: ApprovalCard
 
@@ -108,9 +114,7 @@ private struct ChangeCard: View {
     switch change {
     case .shown(let change):
       TitledCard(title: "The change") {
-        Words(
-          "\(change.files.count) \(change.files.count == 1 ? "file" : "files"), \(change.added) lines added, "
-            + "\(change.removed) removed, commit \(change.commit.prefix(12))")
+        Words(change.inShort)
         if change.writtenOut > 0 {
           Words("\(change.writtenOut) lines hold unseen signs. They are written out and marked.", tone: .attention)
         }

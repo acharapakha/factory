@@ -7,14 +7,6 @@ struct ItemPage: View {
   @Environment(\.factoryTheme) private var theme
   let desk: Desk
   let id: ItemID
-  @State private var detail: ScreenController<ItemDetail>
-
-  init(desk: Desk, id: ItemID) {
-    self.desk = desk
-    self.id = id
-    _detail = State(initialValue: .detail(of: id, desk.source))
-  }
-
   var body: some View {
     AnsweredPage(desk: desk, place: .item(id)) {
       Answered(controller: desk.board) { board in
@@ -24,12 +16,14 @@ struct ItemPage: View {
           FactoryEmptyState(title: "Not on the board", message: "The factory's newest items no longer hold this one.")
         }
       }
-      Answered(controller: detail) { detail in
-        ReviewCard(review: detail.review)
-        UsageCard(usage: detail.usage)
+      if let detail = desk.errands[.item(id)]?.detail {
+        Answered(controller: detail) { detail in
+          ReviewCard(review: detail.review)
+          UsageCard(usage: detail.usage)
+        }
       }
     }
-    .task { await detail.run() }
+    .task { await desk.errands[.item(id)]?.detail?.run() }
     .task { await desk.command(.item(id))?.run() }
   }
 

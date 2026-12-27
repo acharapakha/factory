@@ -71,7 +71,7 @@ private struct DeskCommands: Commands {
       Group {
         Button("Needs You") { desk?.page = .needsYou }.keyboardShortcut("1")
         Button("Board") { desk?.page = .board }.keyboardShortcut("2")
-        Button("Ask Again") { desk?.refresh() }.keyboardShortcut("r")
+        Button("Ask Again") { Task { await desk?.refresh() } }.keyboardShortcut("r")
       }
       .disabled(desk == nil)
       Divider()
