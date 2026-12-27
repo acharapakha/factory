@@ -13,6 +13,7 @@ import { factoryEnvironment, terminalServer } from "./terminal-fixture.ts";
 
 const source = (name: string) => fileURLToPath(new URL(`../src/${name}`, import.meta.url));
 const OWNERS = "owner-login-canary";
+const versions = { bootstrap: 1, families: [{ family: "public", majors: [1], current: 1, deprecated: [] }] };
 
 /** An agent started from the owner's terminal: the owner's login is in its environment, its own is in a file. */
 async function agentEnvironment(t: TestContext, baseUrl: string, login = "synthetic-chat", owner = OWNERS) {
@@ -67,7 +68,7 @@ test("an agent goes from the queue to what waits for the owner over MCP", async 
   const { tools } = await client.listTools();
   assert.deepEqual(
     tools.map(({ name }) => name.replace("factory_", "")),
-    ["projects", "queue", "ticket", "start", "status", "waiting", "change", "remark"],
+    ["projects", "queue", "ticket", "start", "status", "waiting", "change"],
   );
   assert.match(client.getInstructions() ?? "", /login create <device> --chats/);
   assert.match(tools.find(({ name }) => name === "factory_start")?.description ?? "", /chat login/);
@@ -106,9 +107,6 @@ test("an agent goes from the queue to what waits for the owner over MCP", async 
   assert.equal(more, false);
   assert.deepEqual(approvals[0].ownerDecides[0], "node apps/cli/src/main.ts approve appr-1");
   assert.deepEqual([questions[0].itemId, questions[0].options, unknown], ["item-2", ["Old", "New"], []]);
-  const remark = await call("remark", { item: "item-2", text: "--command-id=x" });
-  assert.equal(remark.isError, true);
-  assert.equal(JSON.parse(remark.text).code, "operation_unavailable");
   for (const path of ["approvals/appr-1/responses", "work/item-1/commands/cancel", "work/item-2/commands/steer"]) {
     // The production HTTP binding refuses owner decisions before reading their inputs.
     for (const [login, code] of [
@@ -134,6 +132,41 @@ test("an agent goes from the queue to what waits for the owner over MCP", async 
   assert.deepEqual((await observed()).requests.slice(before), capabilities);
 });
 
+interface CapabilityLists {
+  readonly instance: readonly string[];
+  readonly projects: Readonly<Record<string, readonly string[]>>;
+}
+
+async function capabilityServer(t: TestContext, lists: () => CapabilityLists) {
+  const requests: (string | undefined)[] = [];
+  const server = createServer((request, response) => {
+    requests.push(request.url);
+    const { instance, projects } = lists();
+    const projectId = /^\/v1\/projects\/([^/]+)\/capabilities$/.exec(request.url ?? "")?.[1];
+    const answer =
+      request.url === "/versions"
+        ? versions
+        : request.url === "/v1/capabilities"
+          ? { versions, authorizedChoices: Object.keys(projects), operations: instance }
+          : projectId && {
+              projectId,
+              versions,
+              name: "fixture",
+              operations: projects[projectId],
+              channels: [],
+            };
+    response.writeHead(answer ? 200 : 500, { "content-type": "application/json" }).end(JSON.stringify(answer));
+  }).listen(0, "127.0.0.1");
+  t.after(() => {
+    server.close();
+    server.closeAllConnections();
+  });
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  return { requests, ...(await connect(t, await agentEnvironment(t, `http://127.0.0.1:${address.port}`))) };
+}
+
 for (const { instance, projects, refused } of [
   { instance: ["UpdateMachineSettings"], projects: {}, refused: true },
   { instance: [], projects: { "proj-1": [], "proj-2": ["UploadEnrollmentSecret"] }, refused: true },
@@ -144,32 +177,7 @@ for (const { instance, projects, refused } of [
   const authorizedChoices = Object.keys(projectOperations);
   const operation = [...instance, ...Object.values(projectOperations).flat()][0];
   test(`the login check ${refused ? "refuses" : "accepts"} ${operation}`, async (t) => {
-    const requests: (string | undefined)[] = [];
-    const versions = { bootstrap: 1, families: [{ family: "public", majors: [1], current: 1, deprecated: [] }] };
-    const server = createServer((request, response) => {
-      requests.push(request.url);
-      const projectId = /^\/v1\/projects\/([^/]+)\/capabilities$/.exec(request.url ?? "")?.[1];
-      const answer =
-        request.url === "/v1/capabilities"
-          ? { versions, authorizedChoices, operations: instance }
-          : projectId && {
-              projectId,
-              versions,
-              name: "fixture",
-              operations: projectOperations[projectId],
-              channels: [],
-            };
-      response.writeHead(answer ? 200 : 500, { "content-type": "application/json" }).end(JSON.stringify(answer));
-    }).listen(0, "127.0.0.1");
-    t.after(() => {
-      server.close();
-      server.closeAllConnections();
-    });
-    await once(server, "listening");
-    const address = server.address();
-    assert.ok(address && typeof address === "object");
-    const env = await agentEnvironment(t, `http://127.0.0.1:${address.port}`);
-    const { call } = await connect(t, env);
+    const { call, requests } = await capabilityServer(t, () => ({ instance, projects: projectOperations }));
     const result = await call("status", {
       commandId: "unsent",
       ...(authorizedChoices.length && { project: "proj-1" }),
@@ -186,6 +194,36 @@ for (const { instance, projects, refused } of [
     );
   });
 }
+
+test("the login is checked again when a project becomes visible", async (t) => {
+  let projects: CapabilityLists["projects"] = {};
+  const { call, json } = await capabilityServer(t, () => ({ instance: ["GetCapabilities", "GetVersions"], projects }));
+  assert.deepEqual((await json("projects")).projects, []);
+  projects = { "proj-1": ["SubmitApprovalDecision"] };
+  // An unsent receipt has no discovery of its own.
+  const result = await call("status", { commandId: "unsent" });
+  assert.equal(result.isError, true);
+  assert.equal(JSON.parse(result.text).code, "agent_login_required");
+});
+
+test("changed capabilities are checked after a login has been accepted", async (t) => {
+  let instance: readonly string[] = ["GetCapabilities", "GetVersions"];
+  let projects: CapabilityLists["projects"] = { "proj-1": ["GetTicket", "SubmitIntake"] };
+  const { call, json, requests } = await capabilityServer(t, () => ({ instance, projects }));
+  assert.equal((await json("status", { commandId: "unsent" })).status, "unknown");
+  const before = requests.length;
+  projects = { "proj-1": ["GetTicket", "SubmitIntake", "SubmitApprovalDecision"] };
+  assert.equal((await json("ticket", { ticket: "EX-1" })).code, "agent_login_required");
+  assert.equal((await json("projects")).code, "agent_login_required");
+  projects = { "proj-1": ["GetTicket", "SubmitIntake"] };
+  instance = ["GetCapabilities", "GetVersions", "FutureOperation"];
+  const result = await call("projects");
+  assert.equal(result.isError, true);
+  assert.equal(JSON.parse(result.text).code, "agent_login_required");
+  const discovery = ["/versions", "/v1/capabilities"];
+  const project = "/v1/projects/proj-1/capabilities";
+  assert.deepEqual(requests.slice(before), [...discovery, project, ...discovery, project, ...discovery]);
+});
 
 // Why: a change that is cut without a word would be taken for the whole one.
 test("a long change comes in pages that say where the next one starts", async (t) => {
@@ -250,7 +288,7 @@ test("status JSON skips the terminal's steps and summary", async (t) => {
 });
 
 // Why: discovery can still dispatch a start after its caller gives up.
-test("cancelling a start closes its outstanding discovery request", { timeout: 10000 }, async (t) => {
+test("cancelling a start closes only its own discovery request", { timeout: 10000 }, async (t) => {
   const server = createServer().listen(0, "127.0.0.1");
   t.after(() => {
     server.close();
@@ -260,7 +298,7 @@ test("cancelling a start closes its outstanding discovery request", { timeout: 1
   const address = server.address();
   assert.ok(address && typeof address === "object");
   const env = await agentEnvironment(t, `http://127.0.0.1:${address.port}`);
-  const { client } = await connect(t, env);
+  const { client, json } = await connect(t, env);
   const controller = new AbortController();
   const request = once(server, "request");
   const args = { ticket: "EX-1", digest: `sha256:${"b".repeat(64)}` };
@@ -268,10 +306,18 @@ test("cancelling a start closes its outstanding discovery request", { timeout: 1
     client.callTool({ name: "factory_start", arguments: args }, { signal: controller.signal }),
   );
   const [, response] = await request;
+  const next = once(server, "request", { signal: AbortSignal.timeout(3000) });
+  const other = json("status", { commandId: "unsent" });
+  // Observe the second request while the first is still outstanding.
+  const [, nextResponse] = await next;
   const closed = once(response, "close", { signal: AbortSignal.timeout(3000) });
   controller.abort();
   await failed;
   await closed;
+  nextResponse
+    .writeHead(200, { "content-type": "application/json" })
+    .end(JSON.stringify({ versions, authorizedChoices: [], operations: ["GetCapabilities", "GetVersions"] }));
+  assert.equal((await other).status, "unknown");
 });
 
 // Why: the server inherits the owner's environment. With the owner's login a chat could do everything the owner can.

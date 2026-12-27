@@ -85,28 +85,29 @@ const chatOperation = (id: string) => reads.has(id) || id === "SubmitIntake" || 
 
 /** Qualify each API and credential before the tool's first request outside capability discovery. */
 export function chatLoginCheck(): CheckLogin {
-  let checked: { binding: Binding; allowed: Promise<boolean> } | undefined;
+  let checked: { binding: Binding; allowed: boolean } | undefined;
 
   async function inspect(client: ClientFor, call: CallOptions) {
     const { operations, authorizedChoices, versions } = await client().getCapabilities(call);
     if (!supportsPublicV1(versions)) throw new Refusal("unsupported_version");
-    if (!operations.every(chatOperation)) return false;
+    if (!operations.every(chatOperation)) return { allowed: false, remember: true };
     const projects = await Promise.all(authorizedChoices.map((id) => client(id).getProjectCapabilities(call)));
-    return projects.every(({ operations }) => operations.every(chatOperation));
+    return {
+      allowed: projects.every(({ operations }) => operations.every(chatOperation)),
+      // With no visible projects, the instance may give an owner the same answer it gives a chat.
+      remember: projects.length > 0,
+    };
   }
 
   return async (binding, client, call) => {
-    if (checked?.binding.baseUrl !== binding.baseUrl || checked.binding.token !== binding.token) {
-      checked = { binding, allowed: inspect(client, call) };
+    let result = checked;
+    if (result?.binding.baseUrl !== binding.baseUrl || result.binding.token !== binding.token) {
+      checked = undefined;
+      const { allowed, remember } = await inspect(client, call);
+      result = { binding, allowed };
+      if (remember) checked = result;
     }
-    const check = checked;
-    try {
-      if (await check.allowed) return;
-    } catch (error) {
-      if (checked === check) checked = undefined;
-      throw error;
-    }
-    throw new Refusal("agent_login_required");
+    if (!result.allowed) throw new Refusal("agent_login_required");
   };
 }
 
@@ -207,12 +208,23 @@ export function createCommands(
     return { client, store: receiptStore(stateDir, base) };
   }
 
+  function requireChatOperations(operations: readonly string[]) {
+    if (checkLogin && !operations.every(chatOperation)) throw new Refusal("agent_login_required");
+  }
+
   async function choices(client: ClientFor) {
     const discovery = client();
     if (!supportsPublicV1(await discovery.getVersions(request))) throw new Refusal("unsupported_version");
-    const { authorizedChoices, versions } = await discovery.getCapabilities(request);
+    const { authorizedChoices, operations, versions } = await discovery.getCapabilities(request);
     if (!supportsPublicV1(versions)) throw new Refusal("unsupported_version");
+    requireChatOperations(operations);
     return authorizedChoices;
+  }
+
+  async function projectCapabilities(client: Client) {
+    const capabilities = await client.getProjectCapabilities(request);
+    requireChatOperations(capabilities.operations);
+    return capabilities;
   }
 
   async function discover(client: ClientFor, project: string | undefined, operations: readonly string[]) {
@@ -222,7 +234,7 @@ export function createCommands(
       project === undefined ? authorizedChoices[0] : authorizedChoices.find((choice) => choice === project);
     if (selected === undefined) throw new Refusal("access_denied");
     const scoped = client(selected);
-    const capabilities = await scoped.getProjectCapabilities(request);
+    const capabilities = await projectCapabilities(scoped);
     if (!supportsPublicV1(capabilities.versions)) throw new Refusal("unsupported_version");
     if (operations.some((operation) => !capabilities.operations.includes(operation))) {
       throw new Refusal("operation_unavailable");
@@ -247,7 +259,7 @@ export function createCommands(
         const { client } = await context();
         const projects = await Promise.all(
           (await choices(client)).map(async (id) => {
-            const { projectId, name } = await client(id).getProjectCapabilities(request);
+            const { projectId, name } = await projectCapabilities(client(id));
             return { projectId, name };
           }),
         );

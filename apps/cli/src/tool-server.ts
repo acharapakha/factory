@@ -255,16 +255,5 @@ export function toolServer(): McpServer {
     ["approval"],
     (input) => ({ words: ["diff", word(input.approval)] }),
   );
-  tool(
-    "remark",
-    "Send a remark to the agent that writes an item's change. The server reserves remarks for the owner.",
-    { item: id("The item's ID."), text: { type: "string", minLength: 1, maxLength: 65_536 }, commandId },
-    ["item", "text"],
-    (input) => ({
-      options: named("command-id", input.commandId),
-      words: ["steer", word(input.item), word(input.text)],
-    }),
-    true,
-  );
   return server;
 }
