@@ -383,16 +383,6 @@ export function shipping({
         // This version has no validator and no declared scope. The gate names what is missing to the owner.
         validation: { status: "missing" },
         declaredScope: null,
-        steers: !itemId
-          ? { status: "missing" }
-          : {
-              status: "present",
-              steers: (await read.pendingRemarks(itemId)).map((steerId) => ({
-                steerId,
-                citationRef: steerId,
-                state: "open" as const,
-              })),
-            },
         mayReturn: change !== null && workType !== undefined && leadsBack(workType, change.item, traversalId),
         amendments: [],
         justifications: [],
@@ -436,14 +426,19 @@ export function shipping({
       const given = approval ? await read.approval(approval.approvalId) : null;
       const item = itemId ? await read.item(itemId) : null;
       const { snapshot } = await settingsNow(read);
+      // A program may have approved before the gate counted received remarks and answers.
+      const programAllowed =
+        passthrough &&
+        given?.approver?.via !== undefined &&
+        itemId !== undefined &&
+        (await read.ownerInput(itemId)).length === 0;
       return {
         identity: "valid",
         access: "allow",
         policyRevision: String(snapshot.policyVersion),
         // Whoever stops or cancels the item takes the work back.
         revocationClear: item?.status === "running",
-        // Who may decide was checked with the decision. Only the mode can have ended since.
-        approverEligible: approverStillCounts(given?.approver, passthrough),
+        approverEligible: approverStillCounts(given?.approver, programAllowed),
       };
     },
   };

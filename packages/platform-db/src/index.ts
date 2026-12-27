@@ -145,6 +145,7 @@ export {
 } from "./repositories/settings.ts";
 export { keepShipRecord } from "./repositories/ship.ts";
 export { stepUpStore } from "./repositories/step-up.ts";
+export { readConversation } from "./repositories/talk.ts";
 export {
   advanceTrackerUpdate,
   readTrackerVersion,

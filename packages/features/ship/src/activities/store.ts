@@ -48,7 +48,7 @@ export interface ShipResolver {
     read: Reads,
     firstFailedHead: string | undefined,
   ): Promise<
-    Omit<ShipSnapshot, "source" | "operation" | "steps" | "summary" | "critical"> & {
+    Omit<ShipSnapshot, "source" | "operation" | "steps" | "summary" | "critical" | "ownerInput"> & {
       critical: Omit<NonNullable<ShipSnapshot["critical"]>, "ticketNamed" | "takenBack" | "sentBack"> | null;
     }
   >;
@@ -239,6 +239,7 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
             source,
             operation: { proposal, state, bindingDigest, mergeDenied },
             steps,
+            ownerInput: await read.ownerInput(itemId),
             summary: await read.changeSummary(itemId, source.headRevision),
           };
         }),

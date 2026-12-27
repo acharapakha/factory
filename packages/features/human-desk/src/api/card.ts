@@ -270,7 +270,7 @@ async function build(read: Reads, { state, waiter, bindingDigest, bundle }: Stor
   )
     return unshown("the list of changed files cannot be read.");
   // A long message must not keep the owner from deciding. It is shortened, and the card says how long it is.
-  const mark = await markOf(read, { state, bundle });
+  const mark = await markOf(read, { state, bundle, waiter });
   const wasSentBack = (await read.sentBack(waiter.itemId)).length > 0;
   const joined = await joinedOf(read, effect.proposal.scope.itemId, operation.headRevision);
   if (joined === "unreadable") return unshown("the join with the target branch cannot be read.");

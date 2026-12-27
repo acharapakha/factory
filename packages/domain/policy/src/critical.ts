@@ -204,6 +204,8 @@ export interface CriticalGateFacts {
   readonly takenBack: boolean | "unknown";
   /** The owner sent a change of this ticket back with words of their own, however long ago. */
   readonly sentBack: boolean;
+  /** Questions the owner answered on this ticket, in conversation order. */
+  readonly answered: readonly string[];
 }
 
 /** Findings that every change of such a project has, or that a rule above judges by itself. */
@@ -213,7 +215,9 @@ const NOT_THERE_YET = new Set(["validation_report", "declared_scope"]);
 
 /** What the gate knows besides the files. A finding of a kind that is new here is critical. */
 export function criticalFindings(facts: CriticalGateFacts): CriticalHit[] {
-  const { findings, labels, ownSources, ticketNamed, takenBack, sentBack } = facts;
+  const { findings, labels, ownSources, ticketNamed, takenBack, sentBack, answered } = facts;
+  const steers: string[] = [];
+  const checkTalk = "Use factory talk to check that the change follows your remarks and answers.";
   const open = findings.flatMap(({ rule, code, subjects, subjectCount }) => {
     if (USUAL.has(rule)) return [];
     if (rule === "O3")
@@ -221,7 +225,10 @@ export function criticalFindings(facts: CriticalGateFacts): CriticalHit[] {
     const known = subjects.length > 0 && subjects.length === subjectCount;
     const open = rule === "O7" ? subjects.filter((name) => !NOT_THERE_YET.has(name)) : subjects;
     if (rule === "O7" && known && open.length === 0) return [];
-    return open.length > 0 ? open.map((subject) => `${code}: ${subject}`) : [code];
+    const names = open.length > 0 ? open.map((subject) => `${code}: ${subject}`) : [code];
+    if (rule !== "O6") return names;
+    steers.push(...names);
+    return [];
   });
   return [
     ...hit("private_text", "Private text would be published, and nobody can take that back.", [
@@ -240,6 +247,8 @@ export function criticalFindings(facts: CriticalGateFacts): CriticalHit[] {
       "You sent this ticket's change back with your own words, and only you can say whether they are met.",
       sentBack ? ["Your words to the agent"] : [],
     ),
+    ...hit("owner_answer", checkTalk, steers.length ? [] : answered),
+    ...hit("open_finding", checkTalk, steers),
     ...hit("open_finding", "The gate found something that only you can answer.", open),
   ];
 }

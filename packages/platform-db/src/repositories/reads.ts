@@ -53,8 +53,9 @@ export function reads(tx: Tx, projectId: string) {
     /** The journal of the turn that gave the run's result. */
     runResult: async (runId: string) => (await tx.query(runResult, known(runId)))[0] ?? null,
     continuation: async (runId: string) => (await tx.query(continuation, known(runId)))[0] ?? null,
-    async pendingRemarks(itemId: string) {
-      return (await tx.query(remarks, known(itemId))).filter((r) => r.state === "pending").map((r) => r.id);
+    /** All owner evidence for the gate, including inputs already received by an earlier writer. */
+    async ownerInput(itemId: string) {
+      return (await tx.query(remarks, known(itemId))).map(({ text: _, ...entry }) => entry);
     },
     stageOutputs: (itemId: string) => tx.query(items.outputs, known(itemId)),
     settingsLayer: async (source: Source) => (await latest(tx, projectId, source)) ?? null,
