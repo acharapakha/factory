@@ -1,5 +1,14 @@
 import assert from "node:assert/strict";
-import { linkSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -62,8 +71,9 @@ function fixture(t: TestContext) {
   const effects: AdditionEffects = {
     async find(work) {
       await visit(`find ${work.request.name}`);
-      assert.equal(readState(requestPaths(folder, requestKey(work.request)).state)?.projectId, work.projectId);
-      put(work.draft, draft);
+      const state = readState(requestPaths(folder, requestKey(work.request)).state);
+      t.after(() => assert.equal(state?.projectId, work.projectId));
+      writeFileSync(work.draft, draft, { flag: "wx", mode: 0o600 });
       return { found };
     },
     async checkSet() {
@@ -73,10 +83,13 @@ function fixture(t: TestContext) {
     async setup(work) {
       await visit("setup");
       const state = readState(requestPaths(folder, requestKey(work.request)).state);
-      assert.equal(state?.state, "setting_up");
-      assert.equal(state.projectId, work.projectId);
-      assert.equal(state.draftDigest, digestBytes(readFileSync(work.draft)));
-      assert.deepEqual(state.found, found);
+      const digest = digestBytes(readFileSync(work.draft));
+      t.after(() => {
+        assert.equal(state?.state, "setting_up");
+        assert.equal(state.projectId, work.projectId);
+        assert.equal(state.draftDigest, digest);
+        assert.deepEqual(state.found, found);
+      });
       if (!staysProvisioning) rows.set(work.projectId, { lifecycle: "active" });
       if (crashAfterSetup) throw new Error("Setup child failed after activation.");
       return undefined;
@@ -88,16 +101,16 @@ function fixture(t: TestContext) {
     },
     async place(work, mode) {
       await visit(`place ${mode}`);
-      const current = readFileSync(work.draft);
-      assert.equal(work.draftDigest, digestBytes(current));
       try {
-        return readFileSync(work.destination).equals(current) ? "matched" : "conflict";
+        return digestBytes(readFileSync(work.destination)) === work.draftDigest ? "matched" : "conflict";
       } catch (error) {
         if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
       }
       if (mode === "compare") return "absent";
+      const digest = digestBytes(readFileSync(work.draft));
+      t.after(() => assert.equal(work.draftDigest, digest));
       linkSync(work.draft, work.destination);
-      return "matched";
+      return "created";
     },
     async record() {
       await visit("record");
@@ -127,7 +140,7 @@ function fixture(t: TestContext) {
     if (state?.draftDigest) put(paths.draft, draft);
     return { paths, destination: join(projectsFolder, `${input.name}.yaml`), state: () => readState(paths.state) };
   }
-  function boot(stop = new AbortController()) {
+  function boot(stop = new AbortController(), report = (line: string) => messages.push(line)) {
     return additions({
       folder,
       projectsFolder,
@@ -135,11 +148,12 @@ function fixture(t: TestContext) {
       signal: stop.signal,
       hold: () => readHold(hold),
       effects,
-      report: (line) => messages.push(line),
+      report,
       now: () => time,
     });
   }
   return {
+    folder,
     request,
     boot,
     put,
@@ -172,120 +186,106 @@ function fixture(t: TestContext) {
 const commit = ["place commit", "record", "publish starting", "start fresh", "publish ready"];
 const creation = ["checkSet", "setup", "inventory", ...commit];
 
-const comparisons: {
-  title: string;
-  row?: Row;
-  file?: string;
-  unavailable?: boolean;
-  retry?: boolean;
-  trace: string[];
-  state: ProjectRequestState["state"];
-  problem?: ProjectRequestState["problem"];
-}[] = [
-  {
-    title: "unreadable inventory leaves the request pending even with a conflicting file",
-    unavailable: true,
-    file: "owner file",
-    trace: ["inventory"],
-    state: "setting_up",
-    problem: setupFailed("inventory"),
-  },
-  {
-    title: "active plus absent places the draft",
-    row: { lifecycle: "active" },
-    trace: ["inventory", ...commit],
-    state: "ready",
-  },
-  {
-    title: "active plus matching content completes the record",
-    row: { lifecycle: "active" },
-    file: draft,
-    trace: ["inventory", ...commit],
-    state: "ready",
-  },
-  {
-    title: "active plus conflicting content ends down",
-    row: { lifecycle: "active" },
-    file: "owner file",
-    trace: ["inventory", "place commit"],
-    state: "down",
-    problem: nameInUse,
-  },
-  ...([undefined, { lifecycle: "provisioning" }, { lifecycle: "provisioning_failed" }] satisfies Row[]).map((row) => ({
-    title: `${row?.lifecycle ?? "missing"} plus conflicting content is refused before setup`,
-    ...(row && { row }),
-    file: "owner file",
-    trace: ["inventory", "place compare"],
-    state: "refused" as const,
-    problem: nameInUse,
-  })),
-  {
-    title: "provisioning plus absent retries once then leaves the request pending",
-    row: { lifecycle: "provisioning" },
-    retry: true,
-    trace: ["inventory", "place compare", "setup", "inventory", "place compare"],
-    state: "setting_up",
-    problem: setupFailed("setting_up"),
-  },
-  {
-    title: "failed provisioning plus absent reports the stored step",
-    row: { lifecycle: "provisioning_failed", step: "storage_root" },
-    trace: ["inventory", "place compare"],
-    state: "refused",
-    problem: setupFailed("storage_root"),
-  },
-  {
-    title: "missing project plus absent is refused at checking",
-    trace: ["inventory", "place compare"],
-    state: "refused",
-    problem: setupFailed("checking"),
-  },
-];
-for (const example of comparisons) {
-  test(example.title, async (t) => {
+const recover = ["record", "start recover"];
+const closed = { open: false, because: "restart_needed", busy: false };
+
+// Stored setting_up, before this boot has placed a file. Only an absent file
+// needs the private draft. A second provisioning result must wait for restart.
+const refused = (step: string) => ({ state: "refused", problem: setupFailed(step) });
+const taken = { state: "refused", problem: nameInUse };
+const conflict = { state: "down", problem: nameInUse };
+const lost = { state: "down", problem: setupFailed("setting_up") };
+const retry = {
+  state: "setting_up",
+  problem: setupFailed("setting_up"),
+  steps: ["setup", "inventory", "place compare"],
+};
+const create = { state: "ready", steps: commit.slice(1) };
+const observe = { state: "ready", steps: recover };
+const failed = refused("storage_root");
+const unclaimed = refused("checking");
+const inactive = refused("setting_up");
+const inventoryCases = [
+  // lifecycle, absent with draft, absent without draft, matching, conflicting
+  [undefined, unclaimed, unclaimed, taken, taken],
+  ["provisioning_failed", failed, failed, taken, taken],
+  ["suspended", inactive, inactive, conflict, taken],
+  ["archived", inactive, inactive, conflict, taken],
+  ["provisioning", retry, inactive, taken, taken],
+  ["active", create, lost, observe, conflict],
+] as const;
+for (const [lifecycle, absent, missing, matched, different] of inventoryCases) {
+  for (const intact of [true, false]) {
+    const destinations = [
+      ["absent", undefined, intact ? absent : missing],
+      ["matched", draft, matched],
+      ["conflict", "owner file", different],
+    ] as const;
+    for (const [destination, file, expected] of destinations) {
+      const title = `setting_up, ${lifecycle ?? "no row"}, ${destination}, ${intact ? "intact" : "missing"} draft`;
+      test(title, async (t) => {
+        const f = fixture(t);
+        const r = await f.request({}, settingUp);
+        if (lifecycle) f.rows.set(projectId, { lifecycle, step: "storage_root" });
+        if (file) f.put(r.destination, file);
+        if (!intact) rmSync(r.paths.draft);
+        f.retainProvisioning();
+        const queue = f.boot();
+        await queue.poll();
+        const trace = ["inventory", lifecycle === "active" && intact ? "place commit" : "place compare"];
+        if ("steps" in expected) trace.push(...expected.steps);
+        const state = expected.state;
+        const problem = "problem" in expected ? expected.problem : undefined;
+        if (problem === nameInUse)
+          assert.ok(f.messages.some((line) => line.includes(r.paths.draft) && line.includes(r.destination)));
+        assert.deepEqual(f.trace, trace);
+        assert.deepEqual(r.state(), { ...settingUp, state, ...(problem && { problem }) });
+        if (file || state === "ready") assert.equal(readFileSync(r.destination, "utf8"), file ?? draft);
+        else assert.throws(() => readFileSync(r.destination), { code: "ENOENT" });
+        if (intact) assert.equal(readFileSync(r.paths.draft, "utf8"), draft);
+        else assert.throws(() => readFileSync(r.paths.draft), { code: "ENOENT" });
+        assert.deepEqual(queue.status(), state === "setting_up" ? closed : { open: true });
+        f.trace.length = 0;
+        f.advance(60_000);
+        await queue.poll();
+        assert.deepEqual(f.trace, []);
+        if (state === "setting_up") {
+          await f.boot().poll();
+          assert.deepEqual(f.trace, trace);
+        }
+      });
+    }
+  }
+}
+
+// Each first attempt links an active project, then fails at the indicated step.
+// Stored state   failure             next attempt   expected work with the matching file
+for (const [state, failure, boot, trace] of [
+  ["setting_up", "record", "same", ["inventory", ...commit]],
+  ["setting_up", "record", "later", ["inventory", "place commit", ...recover]],
+  ["setting_up", "publish starting", "same", ["inventory", ...commit]],
+  ["setting_up", "publish starting", "later", ["inventory", "place commit", ...recover]],
+  ["starting", "publish ready", "same", ["start recover", "publish ready"]],
+  ["starting", "publish ready", "later", ["start recover"]],
+] as const) {
+  test(`${state} after failed ${failure}, ${boot} boot`, async (t) => {
     const f = fixture(t);
-    const r = await f.request({}, settingUp);
-    f.rows.set(projectId, example.row);
-    if (example.file) f.put(r.destination, example.file);
-    if (example.unavailable) f.unavailable();
-    if (example.retry) f.retainProvisioning();
+    const r = await f.request();
+    f.pause(async (step) => {
+      if (step === failure) throw new Error("Interrupted");
+    });
     const queue = f.boot();
     await queue.poll();
-    const state = r.state();
-    assert.equal(state?.state, example.state);
-    assert.deepEqual(state?.problem, example.problem);
-    assert.equal(state?.projectId, projectId);
-    assert.equal(state?.draftDigest, draftDigest);
-    assert.deepEqual(f.trace, example.trace);
-    assert.equal(readFileSync(r.paths.draft, "utf8"), draft);
-    if (example.file || example.state === "ready")
-      assert.equal(readFileSync(r.destination, "utf8"), example.file ?? draft);
-    else assert.throws(() => readFileSync(r.destination), { code: "ENOENT" });
-    if (example.problem?.code === "name_in_use")
-      assert.ok(f.messages.some((line) => line.includes(r.paths.draft) && line.includes(r.destination)));
+    const before = r.state();
+    assert.equal(before?.state, state);
+    assert.equal(readFileSync(r.destination, "utf8"), draft);
+    f.pause(undefined);
     f.trace.length = 0;
-    await queue.poll();
-    assert.deepEqual(f.trace, []);
-    assert.deepEqual(r.state(), state);
-
-    if (example.unavailable) {
-      f.available();
-      f.rows.set(projectId, { lifecycle: "active" });
-      f.advance(59_999);
-      await queue.poll();
-      assert.deepEqual(f.trace, []);
-      f.advance(1);
-      await queue.poll();
-      assert.deepEqual(f.trace, ["inventory", "place commit"]);
-      assert.equal(r.state()?.state, "down");
-    } else if (example.retry) {
-      f.advance(60_000);
-      await queue.poll();
-      assert.deepEqual(f.trace, []);
-      await f.boot().poll();
-      assert.deepEqual(f.trace, example.trace);
-      assert.deepEqual(r.state(), state);
-    }
+    f.advance(60_000);
+    await (boot === "same" ? queue : f.boot()).poll();
+    assert.deepEqual(f.trace, trace);
+    assert.equal(r.state()?.state, "ready");
+    assert.equal(r.state()?.projectId, before.projectId);
   });
 }
 
@@ -319,6 +319,10 @@ for (const { before, trace, after } of crashStates) {
     assert.deepEqual(f.trace, trace);
     const state = r.state();
     assert.equal(state?.state, after);
+    if (after === "ready" && before?.state !== "ready") {
+      assert.equal(state.draftDigest, draftDigest);
+      assert.equal(readFileSync(r.destination, "utf8"), draft);
+    }
     if (before) assert.equal(state?.projectId, projectId);
     if (!before) assert.ok(validateProjectId(state?.projectId) && state?.projectId !== projectId);
     f.trace.length = 0;
@@ -338,30 +342,11 @@ test("a failed child after activation still commits the project using the persis
   assert.equal(r.state()?.state, "ready");
 });
 
-test("restart completes a placement interrupted before the recovery record was saved", async (t) => {
-  const f = fixture(t);
-  const r = await f.request();
-  const record = f.effects.record;
-  f.effects.record = async () => {
-    throw new Error("Recovery record was interrupted.");
-  };
-  await f.boot().poll();
-  assert.deepEqual(f.trace, ["find docs", "checkSet", "setup", "inventory", "place commit"]);
-  const state = r.state();
-  assert.equal(state?.state, "setting_up");
-  assert.equal(readFileSync(r.destination, "utf8"), draft);
-  f.effects.record = record;
-  f.trace.length = 0;
-  await f.boot().poll();
-  assert.deepEqual(f.trace, ["inventory", ...commit]);
-  assert.equal(r.state()?.state, "ready");
-  assert.equal(r.state()?.projectId, state.projectId);
-});
-
 test("discovery retries a failed child once and never proceeds after two failures", async (t) => {
   const f = fixture(t);
   const r = await f.request();
-  f.effects.find = async () => {
+  f.effects.find = async (work) => {
+    writeFileSync(work.draft, "partial", { flag: "wx" });
     f.trace.push("failed find");
     throw new Error("Discovery child failed.");
   };
@@ -391,8 +376,8 @@ test("an edit during validation cannot reach setup", async (t) => {
   };
   await f.boot().poll();
   assert.deepEqual(f.trace, ["find docs"]);
-  assert.equal(r.state()?.state, "setting_up");
-  assert.equal(r.state()?.draftDigest, draftDigest);
+  assert.equal(r.state()?.state, "refused");
+  assert.deepEqual(r.state()?.problem, setupFailed("checking"));
 });
 
 test("a worker or runner failure leaves the placed project down", async (t) => {
@@ -407,14 +392,15 @@ test("a worker or runner failure leaves the placed project down", async (t) => {
   assert.equal(readFileSync(r.destination, "utf8"), draft);
 });
 
-test("a changed draft is neither retried nor placed and its request remains pending", async (t) => {
+test("a changed draft cannot be used for a provisioning retry", async (t) => {
   const f = fixture(t);
   const r = await f.request({}, settingUp);
   f.rows.set(projectId, { lifecycle: "provisioning" });
   f.put(r.paths.draft, "different draft");
   await f.boot().poll();
-  assert.deepEqual(f.trace, ["inventory"]);
-  assert.deepEqual(r.state(), settingUp);
+  assert.deepEqual(f.trace, ["inventory", "place compare"]);
+  assert.equal(r.state()?.state, "refused");
+  assert.deepEqual(r.state()?.problem, setupFailed("setting_up"));
   assert.throws(() => readFileSync(r.destination), { code: "ENOENT" });
 });
 
@@ -430,7 +416,7 @@ test("a new request reuses the failed ID only for the same repository and team",
   });
   const repeat = await f.request({
     requestId: "00000000-0000-4000-8000-000000000003",
-    repository: "https://github.com/Octo/Docs",
+    repository: "https://github.com/Octo/Docs.GiT",
     name: "manual",
     since: "2026-01-02T03:05:05.000Z",
   });
@@ -477,6 +463,7 @@ for (const [step, state, trace] of [
     await queue.poll();
     assert.deepEqual(f.trace, trace);
     assert.equal(attempts, 1);
+    assert.deepEqual(queue.status(), closed);
     assert.equal(r.state()?.state, state);
   });
 }
@@ -544,4 +531,146 @@ test("requests run by age, and a hold waits for the current request while closin
   assert.equal(newer.state()?.state, "ready");
   assert.equal(alien.state(), undefined);
   assert.deepEqual(f.trace, ["find older", ...creation, "find newer", ...creation]);
+});
+
+const nextRequest = {
+  requestId: "00000000-0000-4000-8000-000000000002",
+  name: "site",
+  since: "2026-01-02T03:05:05.000Z",
+};
+
+test("a delayed inventory blocks new claims but not recovery of a placed project", async (t) => {
+  const f = fixture(t);
+  const old = await f.request({}, settingUp);
+  f.put(old.destination, "owner file");
+  f.unavailable();
+  const queue = f.boot();
+  await queue.poll();
+  assert.deepEqual(old.state()?.problem, setupFailed("inventory"));
+  const newer = await f.request(nextRequest);
+  await queue.poll();
+  assert.equal(newer.state(), undefined);
+  const nextProject = nextRequest.requestId;
+  assert.ok(validateProjectId(nextProject));
+  const placed = await f.request(
+    { ...nextRequest, requestId: "00000000-0000-4000-8000-000000000003", name: "other" },
+    { ...settingUp, state: "starting", projectId: nextProject },
+  );
+  f.put(placed.destination, draft);
+  f.advance(59_999);
+  await queue.poll();
+  assert.equal(placed.state()?.state, "ready");
+  f.available();
+  f.rows.set(projectId, { lifecycle: "active" });
+  f.advance(1);
+  await queue.poll();
+  assert.deepEqual(f.trace, ["inventory", "start recover", "inventory", "place commit"]);
+  assert.equal(old.state()?.state, "down");
+  assert.equal(readFileSync(old.destination, "utf8"), "owner file");
+});
+
+for (const delay of ["stopped", "backoff"]) {
+  test(`checking in ${delay} lets the next request run`, async (t) => {
+    const f = fixture(t);
+    const old = await f.request({}, checking);
+    const next = await f.request(nextRequest);
+    const queue = f.boot();
+    const find = f.effects.find;
+    if (delay === "stopped") f.effects.find = async () => "stopped";
+    else
+      f.effects.checkSet = async () => {
+        throw new Error("Unavailable");
+      };
+    await queue.poll();
+    f.effects.find = find;
+    f.effects.checkSet = async () => undefined;
+    await queue.poll();
+    assert.equal(old.state()?.state, "checking");
+    assert.equal(next.state()?.state, "ready");
+  });
+}
+
+test("an invalid inventory step falls back to a readable failure", async (t) => {
+  const f = fixture(t);
+  const r = await f.request({}, settingUp);
+  f.rows.set(projectId, { lifecycle: "provisioning_failed", step: "" });
+  await f.boot().poll();
+  assert.equal(r.state()?.state, "refused");
+  assert.deepEqual(r.state()?.problem, setupFailed("setting_up"));
+});
+
+for (const fault of ["invalid discovery", "oversized discovery", "invalid problem"]) {
+  test(`${fault} is refused before setup with a readable state`, async (t) => {
+    const f = fixture(t);
+    const r = await f.request();
+    if (fault === "invalid problem") f.effects.checkSet = async () => setupFailed("");
+    else
+      f.effects.find = async (work) => {
+        f.put(work.draft, draft);
+        return { found: { ...found, skippedPaths: [fault === "invalid discovery" ? "" : "é".repeat(33_000)] } };
+      };
+    await f.boot().poll();
+    assert.equal(f.trace.includes("setup"), false);
+    assert.equal(r.state()?.state, "refused");
+    assert.deepEqual(r.state()?.problem, setupFailed("checking"));
+  });
+}
+
+test("a failure still fits when discovery filled the state file", async (t) => {
+  const f = fixture(t);
+  const bytes = 64 * 1024 - Buffer.byteLength(JSON.stringify(settingUp)) - 2;
+  const r = await f.request({}, { ...settingUp, found: { ...found, skippedPaths: ["x".repeat(bytes)] } });
+  assert.equal(r.state()?.state, "setting_up");
+  await f.boot().poll();
+  assert.equal(r.state()?.state, "refused");
+  assert.deepEqual(r.state()?.problem, setupFailed("checking"));
+});
+
+test("an unsafe draft cannot be linked even if its digest matches", async (t) => {
+  const f = fixture(t);
+  const r = await f.request({}, settingUp);
+  chmodSync(r.paths.draft, 0o644);
+  f.rows.set(projectId, { lifecycle: "active" });
+  await f.boot().poll();
+  assert.equal(r.state()?.state, "down");
+  assert.deepEqual(r.state()?.problem, setupFailed("setting_up"));
+  assert.deepEqual(f.trace, ["inventory", "place compare"]);
+});
+
+test("the state reader can open a journal written under a restrictive umask", async (t) => {
+  const f = fixture(t);
+  const r = await f.request({}, settingUp);
+  const mask = process.umask(0o777);
+  try {
+    await f.boot().poll();
+  } finally {
+    process.umask(mask);
+  }
+  assert.equal(r.state()?.state, "refused");
+});
+
+test("a missing requests folder is reported once and polling resolves", async (t) => {
+  const f = fixture(t);
+  const queue = f.boot();
+  rmSync(f.folder, { recursive: true });
+  await queue.poll();
+  await queue.poll();
+  assert.equal(f.messages.length, 1);
+  assert.ok(f.messages[0]?.includes(f.folder));
+  await f
+    .boot(undefined, () => {
+      throw new Error("Reporter unavailable");
+    })
+    .poll();
+});
+
+test("a failed expiry does not reject the poll or prevent the next addition", async (t) => {
+  const f = fixture(t);
+  const r = await f.request({}, { ...checking, state: "refused", problem: nameInUse });
+  mkdirSync(r.paths.draft);
+  const next = await f.request(nextRequest);
+  f.advance(7 * 24 * 60 * 60_000);
+  await f.boot().poll();
+  assert.ok(f.messages.some((line) => line.includes(r.paths.draft)));
+  assert.equal(next.state()?.state, "ready");
 });

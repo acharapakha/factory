@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  chmodSync,
   closeSync,
   constants,
   fstatSync,
@@ -13,6 +14,8 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import {
+  encodeState,
+  isProjectRequestProblem,
   type ProjectRequest,
   type ProjectRequestFound,
   type ProjectRequestHold,
@@ -44,8 +47,8 @@ export type AdditionEffects = {
   setup(work: Prepared, signal: AbortSignal): Promise<undefined | "stopped">;
   /** Undefined means a successful inventory with no row. Reject if inventory is unavailable. */
   inventory(projectId: ProjectId, signal: AbortSignal): Promise<Inventory | undefined>;
-  /** Compare exact bytes against draftDigest. Commit mode links only if absent and syncs the directory. */
-  place(work: Prepared, mode: "compare" | "commit"): Promise<"absent" | "matched" | "conflict">;
+  /** Compare exact bytes against draftDigest. Only commit can link an absent file and return created after sync. */
+  place(work: Prepared, mode: "compare" | "commit"): Promise<"absent" | "created" | "matched" | "conflict">;
   /** Rebuild the recovery record from the current files. */
   record(work: Prepared): Promise<void>;
   /** The publisher must ignore calls after launcher readiness was cleared. */
@@ -58,10 +61,11 @@ const retryDelay = 60_000;
 const refusedRetention = 7 * 24 * 60 * 60_000;
 const requestFile = /^([0-9a-f]{64})\.request\.json$/;
 
-function writeState(file: string, state: ProjectRequestState) {
+function writeState(file: string, text: string) {
   const next = `${file}.${randomUUID()}.new`;
   try {
-    writeFileSync(next, JSON.stringify(state), { flag: "wx", mode: 0o600, flush: true });
+    writeFileSync(next, text, { flag: "wx", mode: 0o600, flush: true });
+    chmodSync(next, 0o600);
     renameSync(next, file);
     const dir = openSync(dirname(file), constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
     try {
@@ -74,7 +78,15 @@ function writeState(file: string, state: ProjectRequestState) {
   }
 }
 
-function draftDigest(file: string): Digest {
+function draftDigest(file: string): Digest | undefined {
+  try {
+    return readDraft(file);
+  } catch {
+    return undefined;
+  }
+}
+
+function readDraft(file: string): Digest {
   const limit = 64 * 1024;
   const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
@@ -90,7 +102,11 @@ function draftDigest(file: string): Digest {
 }
 
 const setupFailed = (step: string): ProjectRequestProblem => ({ code: "setup_failed", step });
-const repository = (name: string) => name.replace(/^https:\/\/github\.com\//, "").toLowerCase();
+const repository = (name: string) =>
+  name
+    .replace(/^https:\/\/github\.com\//, "")
+    .replace(/(?:\.git)?\/?$/i, "")
+    .toLowerCase();
 
 /** One consumer per launcher. Poll after ordinary startup and on the launcher's folder timer. */
 export function additions({
@@ -116,11 +132,16 @@ export function additions({
   let busy = false;
   const reported = new Set<string>();
   const retried = new Set<string>();
+  const local = new Map<string, "placed" | "started">();
   const retryAt = new Map<string, number>();
   const reportOnce = (line: string) => {
     if (reported.has(line)) return;
     reported.add(line);
-    report(line);
+    try {
+      report(line);
+    } catch {
+      // A broken log must not reject the launcher timer's poll.
+    }
   };
   const time = () => new Date(now()).toISOString();
 
@@ -128,7 +149,10 @@ export function additions({
     try {
       const current = hold();
       if (current) return { open: false, because: "maintenance", busy, holdSince: current.since } as const;
-      if (!signal.aborted) return { open: true } as const;
+      if (!signal.aborted) {
+        if ([...retryAt.values()].includes(Infinity)) return { open: false, because: "restart_needed", busy } as const;
+        return { open: true } as const;
+      }
     } catch {
       reportOnce(`Cannot read addition hold ${join(folder, "hold.json")}.`);
     }
@@ -155,8 +179,22 @@ export function additions({
   }
 
   function save(entry: Entry, state: ProjectRequestState) {
-    writeState(entry.paths.state, state);
+    let text = encodeState(state);
+    if (!text) {
+      // Bad child output must not replace a readable journal or reach setup.
+      if (entry.state?.state === "checking") {
+        state = { projectId: state.projectId, since: time(), state: "refused", problem: setupFailed("checking") };
+      } else {
+        // A later failure reason may push a previously valid discovery over the size limit.
+        const { found: _found, ...rest } = state;
+        state = rest;
+      }
+      text = encodeState(state);
+      if (!text) throw new Error("Invalid project request state.");
+    }
+    writeState(entry.paths.state, text);
     entry.state = state;
+    return state;
   }
 
   async function begin(entry: Entry, list: Entry[]) {
@@ -186,6 +224,7 @@ export function additions({
   async function find(work: Work, file: string) {
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
+        rmSync(work.draft, { force: true });
         return await effects.find(work, signal);
       } catch {
         if (signal.aborted) return;
@@ -193,12 +232,6 @@ export function additions({
     }
     reportOnce(`Project discovery failed for ${file}.`);
     return { problem: setupFailed("checking") };
-  }
-
-  async function setup(work: Prepared) {
-    if (draftDigest(work.draft) !== work.draftDigest) throw new Error("Project draft changed.");
-    // The exit says nothing about whether activation committed.
-    return effects.setup(work, signal).catch(() => {});
   }
 
   async function advance(entry: Entry, state: ProjectRequestState) {
@@ -223,16 +256,27 @@ export function additions({
       return true;
     };
 
-    let fresh = false;
+    const runSetup = async (prepared: Prepared) => {
+      if (draftDigest(prepared.draft) !== prepared.draftDigest) {
+        finish("refused", setupFailed("setting_up"));
+        return false;
+      }
+      // The exit says nothing about whether activation committed.
+      const result = await effects.setup(prepared, signal).catch(() => {});
+      return !parkIfStopped(result) && !signal.aborted;
+    };
     if (state.state === "checking") {
       const result = await find(work, paths.request);
       if (parkIfStopped(result) || signal.aborted || !result) return;
       if ("problem" in result) return finish("refused", result.problem);
-      const prepared = { ...work, draftDigest: draftDigest(paths.draft) };
+      const digest = draftDigest(paths.draft);
+      if (!digest) return finish("refused", setupFailed("checking"));
+      const prepared = { ...work, draftDigest: digest };
       const problem = await effects.checkSet(prepared, signal);
       if (signal.aborted) return;
       state = { ...state, found: result.found };
       if (problem) return finish("refused", problem);
+      if (draftDigest(paths.draft) !== digest) return finish("refused", setupFailed("checking"));
       state = {
         projectId: work.projectId,
         state: "setting_up",
@@ -240,8 +284,7 @@ export function additions({
         draftDigest: prepared.draftDigest,
         found: result.found,
       };
-      save(entry, state);
-      if (parkIfStopped(await setup(prepared)) || signal.aborted) return;
+      if (save(entry, state).state === "refused" || !(await runSetup(prepared))) return;
     }
 
     if (!state.draftDigest) throw new Error("Project addition has no draft digest.");
@@ -259,19 +302,21 @@ export function additions({
           return;
         }
         if (signal.aborted) return;
-        if (draftDigest(paths.draft) !== prepared.draftDigest) throw new Error("Project draft changed.");
-
         const active = row?.lifecycle === "active";
-        // Once placement begins, finish the local commit even if stopping.
-        const placed = await effects.place(prepared, active ? "commit" : "compare");
-        if (!active && signal.aborted) return;
-        if (placed === "conflict") {
-          report(`Project file ${work.destination} conflicts with draft ${work.draft}.`);
-          return finish(active ? "down" : "refused", { step: "setting_up", code: "name_in_use" });
+        const commit = active && draftDigest(paths.draft) === prepared.draftDigest;
+        // A lost draft cannot be linked, but a previous link can still be verified.
+        const placed = await effects.place(prepared, commit ? "commit" : "compare");
+        if (!commit && signal.aborted) return;
+        if (placed === "conflict" || (!active && placed === "matched")) {
+          reportOnce(`Cannot use project file ${work.destination} for draft ${work.draft}.`);
+          const inactive = placed === "matched" && (row?.lifecycle === "suspended" || row?.lifecycle === "archived");
+          return finish(active || inactive ? "down" : "refused", { step: "setting_up", code: "name_in_use" });
         }
-        if (active && placed === "matched") {
+        if (active) {
+          if (placed === "absent") return finish("down", setupFailed("setting_up"));
+          if (placed === "created") local.set(paths.request, "placed");
           await effects.record(prepared);
-          await effects.publish(prepared, "starting");
+          if (local.has(paths.request)) await effects.publish(prepared, "starting");
           state = {
             projectId: work.projectId,
             state: "starting",
@@ -280,43 +325,52 @@ export function additions({
             ...(state.found && { found: state.found }),
           };
           save(entry, state);
-          fresh = true;
           break;
         }
-        if (placed === "absent") {
-          if (!row) return finish("refused", setupFailed("checking"));
-          if (row.lifecycle === "provisioning_failed") return finish("refused", setupFailed(row.step ?? "setting_up"));
-          if (row.lifecycle === "provisioning") {
-            if (retried.has(paths.request)) return defer("setting_up", Infinity);
-            retried.add(paths.request);
-            if (parkIfStopped(await setup(prepared)) || signal.aborted) return;
-            continue;
-          }
+        if (!row) return finish("refused", setupFailed("checking"));
+        if (row.lifecycle === "provisioning_failed") {
+          const problem = setupFailed(row.step ?? "setting_up");
+          return finish("refused", isProjectRequestProblem(problem) ? problem : setupFailed("setting_up"));
         }
-        // An unexpected lifecycle/file combination needs another comparison, with the original journal intact.
-        defer("setting_up", now() + retryDelay);
-        return;
+        if (row.lifecycle !== "provisioning") return finish("refused", setupFailed("setting_up"));
+        if (retried.has(paths.request)) return defer("setting_up", Infinity);
+        retried.add(paths.request);
+        if (!(await runSetup(prepared))) return;
       }
     }
 
     if (signal.aborted) return;
+    const fresh = local.get(paths.request) === "placed";
     const result = await effects.start(prepared, fresh ? "fresh" : "recover", signal).catch(() => "down" as const);
     if (parkIfStopped(result) || signal.aborted) return;
-    if (fresh) await effects.publish(prepared, result);
+    if (fresh) local.set(paths.request, "started");
+    if (local.has(paths.request)) await effects.publish(prepared, result);
     if (!signal.aborted) finish(result);
   }
 
   async function drain() {
-    if (!status().open) return;
+    // A restart closes admission. Already queued requests may still be independent.
+    const current = status();
+    if (!current.open && current.because === "maintenance") return;
     const list = entries().filter(({ state, paths }) => {
       if (state?.state !== "refused" || now() - Date.parse(state.since) < refusedRetention) return true;
-      for (const file of [paths.request, paths.draft, paths.state]) rmSync(file, { force: true });
+      for (const file of [paths.draft, paths.request, paths.state]) {
+        try {
+          rmSync(file, { force: true });
+        } catch {
+          reportOnce(`Cannot remove expired project addition ${file}.`);
+          break;
+        }
+      }
       return false;
     });
+    const due = (e: Entry) => now() >= (retryAt.get(e.paths.request) ?? 0);
+    // Only an unresolved setup can hide a claim from the next project's file checks.
     const entry =
-      list.find(({ state }) => state?.state === "setting_up" || state?.state === "starting") ??
-      list.find(({ state }) => !state || state.state === "checking");
-    if (!entry || now() < (retryAt.get(entry.paths.request) ?? 0)) return;
+      list.find((e) => e.state?.state === "starting" && due(e)) ??
+      list.find((e) => e.state?.state === "setting_up") ??
+      list.find((e) => (!e.state || e.state.state === "checking") && due(e));
+    if (!entry || !due(entry)) return;
     const { paths } = entry;
     busy = true;
     try {
@@ -325,11 +379,12 @@ export function additions({
       if (entry.state && ["ready", "down", "refused"].includes(entry.state.state)) {
         retryAt.delete(paths.request);
         retried.delete(paths.request);
+        local.delete(paths.request);
       }
     } catch {
       if (!signal.aborted) {
         reportOnce(`Could not advance project addition ${paths.state} using ${paths.draft}. Will try again.`);
-        retryAt.set(paths.request, now() + retryDelay);
+        if (retryAt.get(paths.request) !== Infinity) retryAt.set(paths.request, now() + retryDelay);
       }
     } finally {
       busy = false;
@@ -341,6 +396,7 @@ export function additions({
     poll() {
       running ??= Promise.resolve()
         .then(drain)
+        .catch(() => reportOnce(`Cannot poll project additions in ${folder}.`))
         .finally(() => {
           running = undefined;
         });
