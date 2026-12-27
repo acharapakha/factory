@@ -10,7 +10,10 @@ import { parse } from "yaml";
 import { PROFILE } from "./run-stand-ins.ts";
 
 /** What a start is built from, and the build itself for one try. */
-export async function ticketSource(projectId: ProjectId) {
+export async function ticketSource(
+  projectId: ProjectId,
+  choices?: Parameters<typeof buildWorkItemStart>[0]["choices"],
+) {
   const file = new URL("../../../../packages/packs/pack-ticket/work-types/ticket-first.yaml", import.meta.url);
   const entry: unknown = parse(readFileSync(file, "utf8"));
   assert.ok(validateWorkTypePackEntry(entry));
@@ -20,6 +23,7 @@ export async function ticketSource(projectId: ProjectId) {
     allowedTeamIds: ["team-1"],
     provider: "claude" as const,
     profileId: PROFILE,
+    ...(choices && { choices }),
     workType: entry.definition.typeId,
     riskRef: "risk-1",
     confidenceThreshold: 1,

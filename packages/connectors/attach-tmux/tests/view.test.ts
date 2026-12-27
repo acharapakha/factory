@@ -723,3 +723,25 @@ test("a failed session command leaves no process behind", async (t) => {
   assert.ok(alive);
   assert.deepEqual(alive(), []);
 });
+
+// A failed directory removal must leave the view closed to clients but still removable.
+test("a view retries directory removal once for concurrent stops", async (t) => {
+  const { root, view, start } = fixture(t);
+  const handle = await start();
+  chmodSync(root, 0o500);
+  try {
+    await assert.rejects(view.stop(handle));
+    assert.deepEqual(view.append(handle, { sequence: 1, phase: "running" }), {
+      ok: false,
+      error: { kind: "unknown_view" },
+    });
+    assert.equal(readdirSync(root).length, 1);
+  } finally {
+    chmodSync(root, 0o700);
+  }
+  const retry = view.stop(handle);
+  const concurrent = view.stop(handle);
+  await Promise.all([retry, concurrent]);
+  assert.equal(retry, concurrent);
+  assert.deepEqual(readdirSync(root), []);
+});

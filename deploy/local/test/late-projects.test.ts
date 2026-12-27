@@ -84,7 +84,7 @@ const api = `${helpers}
     const readiness = projectReadiness(env);
     await startHttp({ host: "127.0.0.1", port: Number(env.FACTORY_API_PORT), clientAuth,
       checks: { protectedValues: [], scanner: { scan: async () => ({ ok: true, value: [] }) } } },
-      instanceProjects({ owner: await logins.owner(), readiness, folder: env.FACTORY_PROJECT_REQUESTS,
+      instanceProjects({ owner: logins.owner, readiness, folder: env.FACTORY_PROJECT_REQUESTS,
         ownsInstance: async () => true, listProjects: async () => readiness.served() }));
     last("Listening on loopback");
   }`;
@@ -316,6 +316,10 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
         ["docs", projectId, "ready"],
       ],
     );
+    const again = await (await ask("again")).to("refused", up.text);
+    assert.deepEqual(again.problem, { step: "checking", code: "repository_in_use", subject: "docs" });
+    assert.notEqual(again.projectId, projectId);
+    assert.deepEqual(readiness().ready, [PROJECT, projectId]);
     await up.stop();
     assert.deepEqual(readiness().ready, []);
     assert.deepEqual(readiness().additions, { open: false, because: "maintenance" });

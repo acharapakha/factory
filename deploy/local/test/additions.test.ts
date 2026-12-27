@@ -78,6 +78,7 @@ function fixture(t: TestContext) {
       writeFileSync(work.draft, draft, { flag: "wx", mode: 0o600 });
       return { found };
     },
+    filed: async () => false,
     async checkSet() {
       await visit("checkSet");
       return undefined;
@@ -439,6 +440,23 @@ test("a new request reuses the failed ID only for the same repository and team",
 });
 
 const repeated = { requestId: "00000000-0000-4000-8000-000000000003", since: "2026-01-02T03:05:05.000Z" };
+
+// Why: the owner's list joins requests and projects by ID. Under the ID of a served project, a second request for the
+// same repository would show as ready while it is still being checked.
+test("a second request for a served project gets an ID of its own", async (t) => {
+  const f = fixture(t);
+  const prior = await f.request();
+  await f.boot().poll();
+  assert.equal(prior.state()?.state, "ready");
+  const served = prior.state()?.projectId;
+  f.effects.filed = async (id) => id === served;
+  f.effects.checkSet = async () => ({ code: "repository_in_use", step: "checking", subject: "docs" });
+  const next = await f.request({ ...repeated, name: "again" });
+  await f.boot().poll();
+  assert.equal(next.state()?.problem?.code, "repository_in_use");
+  assert.notEqual(next.state()?.projectId, served);
+  assert.equal(prior.state()?.state, "ready");
+});
 
 // Why: the set can change during a long setup or after a crash. Then the new project may not take the others along.
 test("a project that no longer fits stays out with the reason, and the next request takes it up", async (t) => {

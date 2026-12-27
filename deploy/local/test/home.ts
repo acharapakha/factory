@@ -18,7 +18,7 @@ import { dirname, join } from "node:path";
 import { after, type TestContext } from "node:test";
 import { places } from "../factory.ts";
 
-const repository = realpathSync(join(import.meta.dirname, "../../.."));
+export const repository = realpathSync(join(import.meta.dirname, "../../.."));
 export const PROJECT = "11111111-aaaa-4111-8111-111111111111";
 export const id = (n: number) => PROJECT.slice(0, -1) + n;
 export const IMAGE = `sandbox-base@sha256:${"a".repeat(64)}`;
@@ -50,6 +50,7 @@ export function recoveryHome(t: TestContext) {
   const putJson = (name: string, value: unknown) => put(name, JSON.stringify(value));
   for (const name of [
     "factory.ts",
+    "board.ts",
     "recovery.ts",
     "supervisor.ts",
     "maintenance.ts",

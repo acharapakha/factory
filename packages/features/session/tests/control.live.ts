@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { isDeepStrictEqual } from "node:util";
-import type { Fence, ReviewAnswer, TurnCommit } from "@acharapakha/factory-contracts";
+import { type Fence, type ReviewAnswer, type TurnCommit, validateRunId } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import type { AllActivities } from "@acharapakha/factory-contracts/temporal";
 import * as db from "@acharapakha/factory-platform-db";
@@ -490,6 +490,69 @@ test("only repeated misses count as a missing file, not read errors or a break",
   assert.equal((await lab.run(p.f)).result.variant, "completed");
   assert.ok(reads > 18);
   assert.equal(p.f.executions.length, 1);
+});
+
+// Both runs use the same assignment. Storage must revoke the first token and issue a new turn number.
+test("a switch closes the first writer before the next provider commits", async () => {
+  const p = await project(database);
+  const { f } = p;
+  const { provider, profileId, ...base } = f.start;
+  const start = { ...base, role: "lead" };
+  const chain = [profileId, "other"];
+  f.snapshot.values["project.bindings.{role}"].lead = { chain };
+  const execute = f.fakes["session.runTurn.v1"];
+  assert.ok(execute);
+  f.fakes["session.workerStatus.v1"] = async (input) => ({
+    ...input,
+    profiles: chain.map((id) => ({
+      variant: "ready",
+      profileId: id,
+      provider: id === profileId ? provider : "codex",
+      providerAccountRef: "account",
+      pollQuota: false,
+      adapterVersion: "1",
+      cliVersion: "1",
+      cliDigest: digest("cli"),
+      configDigest: digest(id),
+    })),
+  });
+  f.fakes["session.runTurn.v1"] = async ({ logicalTurn, fence }) => ({
+    variant: "limit_hit",
+    kind: "quota",
+    logicalTurn,
+    fence,
+  });
+  const first = await lab.run({ start, fakes: f.fakes });
+  assert.deepEqual(first.result, { variant: "superseded", runId: start.runId, cause: "failover_decided" });
+  const [token] = answer(p, "session.bindRunToken.v1");
+  assert.ok(token);
+  assert.equal(await db.checkRunTokenBinding(p.context, token), "attempt_superseded");
+  f.fakes["session.runTurn.v1"] = execute;
+  f.fakes["scheduling.chooseProfile.v1"] = async () => ({
+    variant: "selected",
+    profileId: "other",
+    provider: "codex",
+    providerAccountRef: "account",
+    skipped: [],
+  });
+  const balance = f.fakes["usage.quotaState.v1"];
+  assert.ok(balance);
+  f.fakes["usage.quotaState.v1"] = async (account) => ({ ...(await balance(account)), ...account });
+  const runId: string = crypto.randomUUID();
+  assert.ok(validateRunId(runId));
+  const replacement = await lab.run({
+    start: { ...start, runId, predecessor: { runId: start.runId, reason: "failover" } },
+    fakes: f.fakes,
+  });
+  assert.equal(replacement.result.variant, "completed");
+  assert.equal(f.executions[0]?.possiblySeen, true);
+  assert.deepEqual(
+    (await turnsOf(p)).map((row) => [row.seq, row.reserved, row.abandon_reason, row.checkpoint_id !== null]),
+    [
+      [1, false, "failover_fresh_session", false],
+      [2, false, null, true],
+    ],
+  );
 });
 
 // Why: a plan limit is an ordinary pause. Its turn may have changed files, so the next one has to know.
