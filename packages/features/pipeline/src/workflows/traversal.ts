@@ -4,7 +4,7 @@ import type { Id, ResolutionScope, Scope, StageRuntime, StageTurnRequest } from 
 import type { AssignmentId, RunId } from "@acharapakha/factory-contracts/kernel";
 import { reconcileBackoffMs } from "@acharapakha/factory-domain/effects";
 import type { StageState, ValidWorkType } from "@acharapakha/factory-domain/work";
-import { ApplicationFailure, CancellationScope, ParentClosePolicy, patched, sleep, uuid4 } from "@temporalio/workflow";
+import { ApplicationFailure, CancellationScope, ParentClosePolicy, sleep, uuid4 } from "@temporalio/workflow";
 import { type GateExit, type NextStage, nextStage, ships, startable, taskMove } from "./decisions.ts";
 import { startChild } from "./generated/calls.ts";
 import { failureOf, RUNTIME_REVOKED } from "./io.ts";
@@ -35,11 +35,11 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
     fanOut: plan.fanOut ?? false,
     previousRuntimeDigest: state.previousRuntime,
   };
-  let claim = patched("wait-for-stage-turn") ? { ...scope, claimId: uuid4() } : null;
+  let claim: StageTurnRequest | null = { ...scope, claimId: uuid4() };
   await run.enterStage({
     stageId,
     traversalId: scope.traversalId,
-    ...(claim && { turnKind: ships(plan) ? "delivery" : "agent" }),
+    turnKind: ships(plan) ? "delivery" : "agent",
   });
   await run.stage({ type: "stage_entered" });
 
@@ -51,6 +51,10 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
     try {
       // After a revocation: its runs have to be gone, and what they left unfinished starts again.
       await run.joinRuns();
+      const { runtime, tag } = await selectRuntime(run, scope, trigger);
+      if (tag === "planning") {
+        await run.stage({ type: "plan_accepted", taskIds: plan.tasks.map(({ taskId }) => taskId) });
+      }
       if (claim) {
         await takeTurn(run, claim);
         claim = null;
@@ -59,7 +63,7 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
       for (const { tag, assignmentId } of run.taskStates()) {
         if (tag === "cancelled") state.tasks[assignmentId] = { tag: "pending", assignmentId };
       }
-      exit = await passThrough(run, def, plan, scope, trigger, limit);
+      exit = await passThrough(run, def, plan, scope, runtime, limit);
     } catch (error) {
       state.awaitedEvidence = null;
       if (!(error instanceof RuntimeRevoked)) throw error;
@@ -77,10 +81,14 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
 
 /** A revocation can interrupt a poll. Ask again with the same claim in case it already succeeded. */
 async function takeTurn(run: ItemRun, claim: StageTurnRequest): Promise<void> {
+  const hour = 60 * 60_000;
+  const hourlyAt = Date.now() + 24 * hour;
   for (let misses = 0; ; misses += 1) {
     await run.running();
     if ((await run.during(run.call.takeTurn(claim))) === "granted") return;
-    await run.waitUntil(() => run.state.item.tag !== "running", reconcileBackoffMs(misses));
+    // A long wait must leave room in the workflow history for the work itself.
+    const wait = Date.now() < hourlyAt ? reconcileBackoffMs(misses) : hour;
+    await run.waitUntil(() => run.state.item.tag !== "running", wait);
   }
 }
 
@@ -90,13 +98,9 @@ async function passThrough(
   def: ValidWorkType,
   plan: StagePlan,
   scope: Parameters<typeof selectRuntime>[1],
-  trigger: ResolutionScope["trigger"],
+  runtime: StageRuntime,
   limit: Limit,
 ): Promise<GateExit> {
-  const { runtime, tag } = await selectRuntime(run, scope, trigger);
-  if (tag === "planning") {
-    await run.stage({ type: "plan_accepted", taskIds: plan.tasks.map(({ taskId }) => taskId) });
-  }
   if (!(await runTasksInTime(run, plan, runtime, limit))) return { result: "clean" };
   const exit: GateExit = ships(plan) ? await ship(run, def, scope) : { result: "clean" };
   return exit.result === "clean" || exit.result === "shipped" ? assess(run, scope, exit) : exit;
@@ -225,9 +229,7 @@ const LATE_MS = 60_000;
 
 /** `runTasks`, and an end for its runs that no job holds up: one can wait for storage as long as that is away. */
 async function runTasksInTime(run: ItemRun, plan: StagePlan, runtime: StageRuntime, limit: Limit): Promise<boolean> {
-  if (plan.timeLimitMs === undefined) return runTasks(run, plan, runtime, limit);
-  // Earlier histories had no turn and started the clock here.
-  limit.until ??= Date.now() + plan.timeLimitMs;
+  if (limit.until === undefined) return runTasks(run, plan, runtime, limit);
   const late = Math.max(1, limit.until + LATE_MS - Date.now());
   const alarm = new CancellationScope();
   alarm

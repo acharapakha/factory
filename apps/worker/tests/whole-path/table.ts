@@ -36,7 +36,7 @@ export const TABLE: readonly Line[] = [
   standIn("intake.prepareAdmission.v1", item.prepareAdmission),
   standIn("releases.resolveItemManifest.v1", item.resolveItemManifest),
   standIn("pipeline.recordTransition.v1", item.recordTransition),
-  standIn("pipeline.takeTurn.v1", () => async () => "granted"),
+  standIn("pipeline.takeTurn.v1", item.takeTurn),
   standIn("pipeline.assessStage.v1", item.assessStage),
   real("lease.release.v1", () => releaseLeasesActivity),
   standIn("gate.planShip.v1", item.planShip),
