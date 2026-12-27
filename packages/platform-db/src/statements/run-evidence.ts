@@ -2,6 +2,7 @@ import * as C from "@acharapakha/factory-contracts";
 import type { RecordEvidenceInput } from "@acharapakha/factory-contracts/digest";
 import { counter } from "./core.ts";
 import { declare } from "./declare.ts";
+import { questions } from "./talk.ts";
 
 interface Stored {
   id: string;
@@ -100,4 +101,36 @@ export const unread = declare<[string], number>(
   "callback",
   "select count(*) as n from public.deliveries where assignment_id=$1 and logical_turn_seq is null",
   (r) => counter(r.n),
+);
+
+// Conversation citations and facts never belong to the general evidence tools.
+export const conversationIds = declare<[string], string>(
+  "callback",
+  `select citation_id as id from public.owner_remarks where item_id=$1
+   union all select ask_id as id from public.asks join public.runs using(project_id,run_id,assignment_id)
+   where item_id=$1`,
+  (r) => String(r.id),
+);
+
+export const answered = declare<
+  [string, string],
+  {
+    id: string;
+    answerId: string | null;
+    respondentId: string;
+    sequence: number;
+    text: string;
+    options: string[];
+    labels: C.Labels;
+  }
+>("callback", `${questions.text} and a.run_id=$2 and a.answer_id is not null`, (row) => {
+  const question = questions.decode(row);
+  if (!C.validateMessage(row.body)) throw new Error("Invalid question");
+  return { ...question, labels: row.body.body.labels };
+});
+
+export const hasOwnerMail = declare<[string, number], boolean>(
+  "callback",
+  "select from public.owner_remarks where assignment_id=$1 and logical_turn_seq=$2 limit 1",
+  () => true,
 );

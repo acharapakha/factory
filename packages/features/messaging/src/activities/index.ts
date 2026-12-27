@@ -1,5 +1,4 @@
-import { type BatchRequest, implementActivity, registerActivities } from "@acharapakha/factory-contracts";
-import { digest } from "@acharapakha/factory-contracts/digest";
+import { type BatchRequest, implementActivity, type Labels, registerActivities } from "@acharapakha/factory-contracts";
 import { deliveryTransition, stagedMessageTransition } from "@acharapakha/factory-domain/channel";
 import { presentationCheck } from "@acharapakha/factory-domain/policy";
 import {
@@ -36,7 +35,14 @@ async function settle<T>(work: Promise<T>): Promise<T> {
   }
 }
 
-/** The mailbox side of a turn. A turn gets its objective and no message; every other delivery is refused. */
+// This host cannot revoke an open network connection. Withhold the whole batch on sensitive input.
+function receive(labels: Labels, content: Labels) {
+  const result = presentationCheck({ labels, discretionaryEgress: [] }, content, undefined, { sensitive: [] });
+  if (result.kind !== "present" || result.after.labels.sensitive) refuse("access_denied", "Unsafe turn content");
+  return result.after.labels;
+}
+
+/** Assemble the objective and the run's pending mail once, in publication order. */
 export function messagingActivities({ context, files }: MessagingOptions) {
   const { projectId } = context;
 
@@ -71,56 +77,74 @@ export function messagingActivities({ context, files }: MessagingOptions) {
     const reason = finding && (await text(finding.digest));
     if (!work.trim() || (reason !== undefined && !reason.trim()))
       refuse("invalid_request", "The stored ticket text or finding is empty");
+    const received: Labels[] = [];
+    const remarks = found.remarks.map((row) => {
+      if (!("selection" in row)) return row.citation.text;
+      const { question, label: selected, labels } = row.selection;
+      received.push(labels);
+      return { question, selected };
+    });
+    const messages = found.deliveries.map(({ delivery, message }) => {
+      const { labels, value } = message.body;
+      if (
+        message.pipelineId !== found.evidence.run.itemId ||
+        message.address !== "run" ||
+        message.targetRef !== request.fence.runId ||
+        message.artifactRefs.length ||
+        value.variant !== "inline"
+      )
+        return refuse("invalid_request", "Unsupported delivery");
+      received.push(labels);
+      return { deliveryId: delivery.deliveryId, labels, body: JSON.stringify(value.data) };
+    });
+    const used = finding ? [ticket, finding] : [ticket];
+    const citations = [...words, ...found.remarks.map((r) => r.citation)];
+    const derive = (labels: Labels) => objectiveDerivation(labels, used, citations, received);
+    if (derive(found.evidence.labels).labels.sensitive) refuse("invalid_request", "Unsafe turn content");
     const content = objectiveContent(
       work,
       reason,
-      words.map(({ text: said }) => said),
-      found.remarks.map(({ text }) => text),
+      words.map(({ text }) => text),
+      remarks,
+      messages,
     );
     // The bytes come first, so a stored digest always has its content.
     const put = await files.put(projectId, content.bytes, content.digest);
     if (!put.ok) throw new Error(`The file store refused the turn content: ${put.error.kind}`);
-    const used = finding ? [ticket, finding] : [ticket];
-    const stored = await recordTurnObjective(
-      context,
-      request,
-      { digest: content.digest, size: content.size, remarkIds: found.remarks.map((c) => c.citationId) },
-      (now) => objectiveDerivation(now.labels, used, [...words, ...found.remarks]),
-    );
-    return bindBatch(
+    return recordTurnObjective(
       context,
       request,
       {
-        variant: "objective_only",
-        batchId: `batch-${digest({ ...logicalTurn }).slice(7)}`,
-        logicalTurn,
-        objectiveRef: stored.objectiveRef,
-        possiblySeen: false,
-        refused: [],
+        digest: content.digest,
+        size: content.size,
+        remarkIds: found.remarks.map((r) => r.citation.citationId),
+        deliveryIds: messages.map((m) => m.deliveryId),
+        possiblySeen:
+          found.remarks.some((r) => r.possiblySeen) || found.deliveries.some(({ delivery }) => delivery.possibly_seen),
       },
+      (now) => derive(now.labels),
       { deliveryTransition },
-      stored.digest,
     );
   }
 
   return registerActivities([
-    implementActivity("messaging.scanMailbox.v1", async (input) => {
-      const scan = await settle(scanMailbox(context, input, { deliveryTransition, stagedMessageTransition }));
-      // No turn can be given a message yet. Say so instead of leaving one unread.
-      if (scan.pendingDeliveryIds.length) refuse("invalid_request", "Delivering messages is not supported yet");
-      return scan;
-    }),
+    implementActivity("messaging.scanMailbox.v1", (input) =>
+      settle(scanMailbox(context, input, { deliveryTransition, stagedMessageTransition })),
+    ),
     implementActivity("messaging.bindBatch.v1", (input) => settle(bind(input))),
     implementActivity("messaging.present.v1", async (input) => {
-      const shown = await settle(
-        presentObjective(
-          context,
-          input,
-          (labels, content) =>
-            presentationCheck({ labels, discretionaryEgress: [] }, content, undefined, { sensitive: [] }).after.labels,
-        ),
-      );
+      const shown = await settle(presentObjective(context, input, receive));
       await text(shown.digest);
+      if (shown.deliveryIds.length)
+        return {
+          variant: "presented",
+          batchId: input.batchId,
+          turnContentDigest: shown.digest,
+          presentedDeliveryIds: shown.deliveryIds,
+          strippedDeliveryIds: [],
+          objectiveStripped: false,
+          refused: [],
+        };
       return {
         variant: "objective_only",
         batchId: input.batchId,

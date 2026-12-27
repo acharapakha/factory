@@ -17,7 +17,7 @@ import { conflict, invalid, superseded } from "./refusal.ts";
 import type { LabelRules, TurnRules } from "./runs.ts";
 import { assertFence, bytes, execution, joinedLabels, json, key, reserved } from "./runs.ts";
 
-interface PresentationRules {
+export interface PresentationRules {
   deliveryTransition(
     state: { tag: C.Delivery["state"]; delivery: C.Delivery },
     event: { type: "bind_batch"; batchId: string; fence: C.Fence; verdict: "present" },
@@ -92,10 +92,24 @@ export async function bindBatch(
   objectiveDigest?: C.Digest,
 ) {
   const request = structuredClone(input);
+  if (!C.validateBatchRequest(request)) invalid("Invalid batch");
   const batch = structuredClone(value);
+  return repository(ctx).run(async (tx) => {
+    await reserved(tx, ctx.projectId, request.logicalTurn, request.fence);
+    return bindWithin(tx, request, batch, channel, objectiveDigest);
+  });
+}
+
+/** The caller holds the reservation exclusively, through registration of the content and its membership. */
+export async function bindWithin(
+  tx: Tx,
+  request: C.BatchRequest,
+  batch: C.BoundBatch,
+  channel: PresentationRules,
+  objectiveDigest?: C.Digest,
+) {
   const { logicalTurn: t, fence } = request;
   if (
-    !C.validateBatchRequest(request) ||
     !C.validateBoundBatch(batch) ||
     !equal(t, batch.logicalTurn) ||
     (batch.variant === "empty"
@@ -104,35 +118,57 @@ export async function bindBatch(
         (request.objectiveRef !== undefined && request.objectiveRef !== batch.objectiveRef))
   )
     invalid("Invalid batch");
-  return repository(ctx).run(async (tx) => {
-    await reserved(tx, ctx.projectId, t, fence);
-    const [stored] = await tx.query(sql.binding, ...key(t));
-    if (stored) {
-      if (!equal(batch, stored.batch) || stored.objectiveDigest !== (objectiveDigest ?? null)) conflict();
-      return stored.batch;
+  const [stored] = await tx.query(sql.binding, ...key(t));
+  if (stored) {
+    if (!equal(batch, stored.batch) || stored.objectiveDigest !== (objectiveDigest ?? null)) conflict();
+    return stored.batch;
+  }
+  if (batch.variant === "bound") {
+    const pending = await tx.query(sql.pending, t.assignmentId, batch.deliveryIds);
+    if (pending.length !== batch.deliveryIds.length) invalid("Missing delivery");
+    for (const delivery of pending) {
+      const changed = channel.deliveryTransition(
+        { tag: delivery.state, delivery },
+        { type: "bind_batch", batchId: batch.batchId, fence, verdict: "present" },
+      );
+      if (!changed.ok || changed.value.state.tag !== "presented") invalid("Invalid presentation");
+      await saveDelivery(tx, t, changed.value.state.delivery);
     }
-    if (batch.variant === "bound") {
-      const pending = await tx.query(sql.pending, t.assignmentId, batch.deliveryIds);
-      if (pending.length !== batch.deliveryIds.length) invalid("Missing delivery");
-      for (const delivery of pending) {
-        const changed = channel.deliveryTransition(
-          { tag: delivery.state, delivery },
-          { type: "bind_batch", batchId: batch.batchId, fence, verdict: "present" },
-        );
-        if (!changed.ok || changed.value.state.tag !== "presented") invalid("Invalid presentation");
-        await saveDelivery(tx, t, changed.value.state.delivery);
-      }
-    }
-    await tx.query(
-      sql.bind,
-      ctx.projectId,
-      ...key(t),
-      batch.variant === "empty" ? null : batch.batchId,
-      objectiveDigest ? bytes(objectiveDigest) : null,
-      JSON.stringify(batch),
-    );
-    return batch;
-  });
+  }
+  await tx.query(
+    sql.bind,
+    t.projectId,
+    ...key(t),
+    batch.variant === "empty" ? null : batch.batchId,
+    objectiveDigest ? bytes(objectiveDigest) : null,
+    JSON.stringify(batch),
+  );
+  return batch;
+}
+
+export function objectiveIdentity(logicalTurn: C.LogicalTurn) {
+  return {
+    workflowId: `objective/${logicalTurn.assignmentId}/${logicalTurn.logicalTurnSeq}`,
+    effectSeq: 0,
+    operation: "messaging.objective.v1",
+    input: json(logicalTurn),
+  };
+}
+
+export function presentationIdentity(request: C.PresentationRequest) {
+  return {
+    workflowId: `presentation/${request.batchId}/${request.fence.generation}`,
+    effectSeq: 0,
+    operation: "messaging.present.v1",
+    input: json(request),
+  };
+}
+
+// A stored objective is only a binding. Only the fence that passed presentation may use it.
+// A completed journal can be adopted, so check the fence that ran it.
+export async function requirePresentation(tx: Tx, request: C.PresentationRequest, hash: C.Digest) {
+  if ((await priorAnswer(tx, objectiveIdentity(request.logicalTurn))) === undefined) return;
+  if ((await priorAnswer(tx, presentationIdentity(request))) !== hash) invalid("The batch was not presented");
 }
 
 export async function readBinding(ctx: ProjectContext, input: C.BatchRequest) {
@@ -371,6 +407,8 @@ async function checkpoint(
     superseded();
   const [binding] = await tx.query(sql.binding, ...key(t));
   if (!binding || binding.batch.variant === "empty" || binding.batch.batchId !== batchId) invalid("Invalid batch");
+  if (!binding.objectiveDigest) invalid("Missing objective");
+  await requirePresentation(tx, { logicalTurn: t, fence: data.completion.fence, batchId }, binding.objectiveDigest);
   const staged = (await tx.query(sql.lockSlots, ...key(t))).map((s) =>
     adopted(s.request, row.lineage, checkpointId, channel),
   );
@@ -396,7 +434,11 @@ async function checkpoint(
     : data.labels;
   const labels = await joinedLabels(tx, fence.runId, own, channel.joinLabels);
   // The host sealed a candidate. Only the last one may publish a head or finish the run.
-  if (outcome.turnOutcome === "result" && (await tx.query(waiting, fence.runId, t.logicalTurnSeq))[0]) {
+  if (
+    outcome.turnOutcome === "result" &&
+    (mutations.value.deliveries.some((d) => d.state === "pending") ||
+      (await tx.query(waiting, fence.runId, t.logicalTurnSeq))[0])
+  ) {
     const { resultRef: _, ...rest } = outcome;
     outcome = { ...rest, turnOutcome: "continue", restart: true };
   }

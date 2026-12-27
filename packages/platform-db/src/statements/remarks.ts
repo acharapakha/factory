@@ -70,12 +70,35 @@ export const post = declare<[string, string, string, number, string, string], vo
   () => {},
 );
 
-export const pending = declare<[string], C.Citation>(
+interface Pending {
+  citation: C.Citation;
+  possiblySeen: boolean;
+  sequence: number;
+  answer?: { askId: string; optionId: string };
+}
+export const pending = declare<[string, string, string], Pending>(
   "callback",
-  `select c.body from public.owner_remarks m join public.visible_citations c using(project_id,item_id,citation_id)
-   where run_id=$1 and not exists(select from public.turns t where t.assignment_id=m.assignment_id
+  `select c.body,m.citation_id,m.item_id,m.project_id,m.sequence,m.logical_turn_seq,a.ask_id,a.option_id
+   from public.owner_remarks m left join public.visible_citations c using(project_id,item_id,citation_id)
+   left join public.asks a on a.project_id=m.project_id and a.answer_id=m.citation_id
+   where m.run_id=$1 and m.assignment_id=$2 and m.item_id=$3
+   and not exists(select from public.turns t where t.assignment_id=m.assignment_id
    and t.logical_turn_seq=m.logical_turn_seq and t.checkpoint_id is not null) order by m.sequence`,
-  byItem.decode,
+  (row) => {
+    const citation = byItem.decode(row);
+    if (
+      citation.citationId !== row.citation_id ||
+      citation.itemId !== row.item_id ||
+      citation.projectId !== row.project_id ||
+      citation.kind !== "owner_verbatim"
+    )
+      throw new Error("Invalid remark");
+    const entry = { citation, sequence: counter(row.sequence), possiblySeen: row.logical_turn_seq !== null };
+    const { ask_id: askId, option_id: optionId } = row;
+    if (askId === null) return entry;
+    if (!C.validateId(askId) || !C.validateId(optionId)) throw new Error("Invalid selection");
+    return { ...entry, answer: { askId, optionId } };
+  },
 );
 export const bindRemarks = declare<[string, string, number, readonly string[]], string>(
   "callback",
@@ -89,7 +112,9 @@ export const waiting = declare<[string, number], boolean>(
   "callback",
   `select from public.owner_remarks m where run_id=$1 and logical_turn_seq is distinct from $2
  and not exists(select from public.turns t where t.assignment_id=m.assignment_id
-  and t.logical_turn_seq=m.logical_turn_seq and t.checkpoint_id is not null) limit 1`,
+  and t.logical_turn_seq=m.logical_turn_seq and t.checkpoint_id is not null)
+ union all select from public.deliveries where delivery->>'resolvedRunId'=$1
+  and logical_turn_seq is null and delivery->>'state'='pending' limit 1`,
   () => true,
 );
 export const continuation = declare<[string], { headRevision: string; journalId: string } | null>(
