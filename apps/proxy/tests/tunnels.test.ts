@@ -431,12 +431,10 @@ test("idle connections count against the run before CONNECT", { timeout: 30_000 
   for (const socket of idle) socket.destroy();
   // The proxy learns of each close on its own time. The test's own limit ends the wait.
   for (;;) {
-    // A refusal closes without reading the request, so its answer can be lost to a reset.
-    const asked = await ask().catch(({ code }) => assert.match(code, /^(ECONNRESET|EPIPE)$/));
-    if (!asked) continue;
-    if (asked.status === 200) break;
-    assert.equal(asked.status, 503);
-    asked.socket.destroy();
+    const { status, socket } = await ask();
+    if (status === 200) break;
+    assert.equal(status, 503);
+    socket.destroy();
   }
 });
 
