@@ -215,9 +215,11 @@ test("a finished request isn't called down while the launcher's word is missing"
   // How far an unfinished one has come is in its own file.
   progress("docs", { state: "setting_up", projectId: second });
   assert.equal((await ask("chat", { requestId })).state, "setting_up");
-  // A launcher that is gone runs nothing.
+  // What the launcher started can outlive it.
   progress("docs", { state: "ready", projectId: second });
   await endLauncher();
+  await assert.rejects(ask("chat", { requestId }), problem("POLICY_STORE_UNAVAILABLE"));
+  publish({ open: true });
   assert.equal((await ask("chat", { requestId })).state, "down");
 });
 
