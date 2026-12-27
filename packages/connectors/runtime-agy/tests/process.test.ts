@@ -131,7 +131,7 @@ describe("recordings of the real program", () => {
 
   // Why: the host waits, asks for a login or starts again by these. One taken for another wastes a run or a day.
   for (const [scenario, last, used] of [
-    ["rate-limit", { type: "turn.limit", kind: "rate", resetsAt: null, detail: "provider_limit" }, usage(0)],
+    ["rate-limit", { type: "turn.limit", kind: "rate", resetsAt: null, detail: "provider_limit" }],
     ["login-refused", error("auth", "login_refused"), usage(0)],
     // These two end before a session. The host takes such a refusal only when it is the whole turn.
     ["no-login", error("auth", "login_refused")],
@@ -295,13 +295,20 @@ describe("a success that is none", () => {
 
   // Why: an answer that breaks off can leave zeros behind. They count only when nothing was begun.
   test("a sum of zero after a failure counts only if the provider refused at once", async () => {
-    const begun = step(9, "agent_response", "ACTIVE", { text_delta: "Do" });
+    const answering = step(9, "agent_response", "ACTIVE", { text_delta: "Do" });
+    const call = [tool(1, "mcp_factory_record_evidence", "ACTIVE"), tool(1, "mcp_factory_record_evidence", "DONE")];
+    const reader = step(1, "unknown", "DONE");
     const used = async (error: string, ...lines: string[]) => {
       const events = await play({ lines: [init, ...lines, end({ status: "ERROR", error })], exit: 0 });
       return events.filter(({ type }) => type === "usage");
     };
     assert.deepEqual(await used("said: Error 429, Message: said"), [usage(0)]);
-    assert.deepEqual(await used("said: Error 429, Message: said", begun), []);
+    const retry = step(1, "error_message", "DONE");
+    assert.deepEqual(await used("said: Error 429, Message: said", retry), [usage(0)]);
+    const shortened = step(1, "checkpoint", "DONE");
+    const unread = step(1, "something_new", "DONE");
+    for (const begun of [[answering], call, [reader], [shortened], [unread], [retry, retry]])
+      assert.deepEqual(await used("said: Error 429, Message: said", ...begun), []);
     assert.deepEqual(await used("said: Error 503, Message: said"), []);
     assert.deepEqual(await used("interrupted"), []);
   });
