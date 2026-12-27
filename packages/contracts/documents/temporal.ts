@@ -77,6 +77,8 @@ import type { RunWaitSignal } from "../generated/types/pipeline/RunWaitSignal.ts
 import type { SpawnRequestedSignal } from "../generated/types/pipeline/SpawnRequestedSignal.ts";
 import type { StageAssessment } from "../generated/types/pipeline/StageAssessment.ts";
 import type { StageRequest } from "../generated/types/pipeline/StageRequest.ts";
+import type { StageTurnRequest } from "../generated/types/pipeline/StageTurnRequest.ts";
+import type { StageTurnResult } from "../generated/types/pipeline/StageTurnResult.ts";
 import type { SuccessorRequestedSignal } from "../generated/types/pipeline/SuccessorRequestedSignal.ts";
 import type { TransitionRecordReceipt } from "../generated/types/pipeline/TransitionRecordReceipt.ts";
 import type { TransitionRecordRequest } from "../generated/types/pipeline/TransitionRecordRequest.ts";
@@ -248,6 +250,7 @@ export const activityNames = [
   "pipeline.assessStage.v1",
   "pipeline.readOperationDecision.v1",
   "pipeline.recordTransition.v1",
+  "pipeline.takeTurn.v1",
   "projects.create.v1",
   "publication.plan.v1",
   "publication.readBack.v1",
@@ -367,6 +370,7 @@ export const activities = {
     name: "pipeline.recordTransition.v1",
     execution: "control",
   } as const,
+  "pipeline.takeTurn.v1": { kind: "activity", name: "pipeline.takeTurn.v1", execution: "control" } as const,
   "projects.create.v1": { kind: "activity", name: "projects.create.v1", execution: "control" } as const,
   "publication.plan.v1": { kind: "activity", name: "publication.plan.v1", execution: "control" } as const,
   "publication.readBack.v1": { kind: "activity", name: "publication.readBack.v1", execution: "control" } as const,
@@ -519,6 +523,7 @@ export interface AllActivities {
   readonly "pipeline.assessStage.v1": (input: StageRequest) => Promise<StageAssessment>;
   readonly "pipeline.readOperationDecision.v1": (input: OperationDecisionRequest) => Promise<OperationDecision>;
   readonly "pipeline.recordTransition.v1": (input: TransitionRecordRequest) => Promise<TransitionRecordReceipt>;
+  readonly "pipeline.takeTurn.v1": (input: StageTurnRequest) => Promise<StageTurnResult>;
   readonly "projects.create.v1": (input: CreateProjectRequest) => Promise<ProjectCreated>;
   readonly "publication.plan.v1": (input: ReviewedPlanRef) => Promise<PublicationStepPlan>;
   readonly "publication.readBack.v1": (input: PublicationRef) => Promise<PublicationDisposition>;

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { startFromTicket, ticketSource } from "./intake-start.ts";
-import { mergeOf } from "./item-stand-ins.ts";
+import { mergeOf, takeTurn } from "./item-stand-ins.ts";
 import { Lab, type Ticket } from "./lab.ts";
 import * as run from "./run-stand-ins.ts";
 import { standIn, TABLE } from "./table.ts";
@@ -43,6 +43,22 @@ describe("the whole path", () => {
       assert.equal(world.count("effect.dispatch.v1"), 4);
       assert.equal(world.count("session.runTurn.v1"), 1);
       clean(ticket);
+    });
+  });
+
+  test("a stage turn is refused for an unknown traversal or one the item has left", async () => {
+    await lab.ticket(TABLE, async (ticket) => {
+      const { world, itemId } = ticket;
+      await ticket.start();
+      const approval = await ticket.asked();
+      const [old] = world.traversals.keys();
+      assert.ok(old);
+      const claim = (traversalId: string) =>
+        takeTurn(world)({ projectId: world.projectId, itemId, traversalId, claimId: "one" });
+      await assert.rejects(claim("unknown"), /traversal/);
+      await assert.rejects(claim(old), /traversal/);
+      await ticket.resolve(approval, "denied");
+      await ticket.end();
     });
   });
 

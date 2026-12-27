@@ -527,6 +527,13 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "commandKey",
   },
   {
+    id: "pipeline.takeTurn.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "requestIdentity",
+  },
+  {
     id: "pipeline.validatorRequested.v1",
     kind: "signal",
     callers: ["checkIn.dispatcher"],
@@ -1012,6 +1019,10 @@ const STATED_REQUEST_IDENTITY_FIELDS: Readonly<
     field: "requestIdentity",
     ref: "urn:factory:common:RequestIdentity:1",
     reason: "A spawn retries the same publication slot of the same logical turn at its ladder step",
+  },
+  "pipeline.takeTurn.v1": {
+    field: "claimId",
+    reason: "The workflow reuses its claimId to recover a grant whose answer was lost",
   },
 };
 

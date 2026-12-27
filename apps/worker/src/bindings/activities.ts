@@ -263,6 +263,7 @@ export const calledActivities: readonly ActivityName[] = [
   "messaging.scanMailbox.v1",
   "pipeline.assessStage.v1",
   "pipeline.recordTransition.v1",
+  "pipeline.takeTurn.v1",
   "recovery.ingestJournal.v1",
   "releases.checkMigration.v1",
   "releases.resolveItemManifest.v1",

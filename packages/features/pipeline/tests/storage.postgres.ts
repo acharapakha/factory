@@ -10,6 +10,7 @@ import {
 import { digest } from "@acharapakha/factory-contracts/digest";
 import {
   acceptCommand,
+  listStageTurns,
   type RelayTargets,
   readWork,
   recordRunTransition,
@@ -51,6 +52,7 @@ async function setup(t: TestContext, options: Partial<PipelineOptions> = {}) {
     store,
     request,
     record: (change: Partial<TransitionRecordRequest>) => store(request(change)),
+    take: activities["pipeline.takeTurn.v1"],
     assess: activities["pipeline.assessStage.v1"],
   };
 }
@@ -80,6 +82,29 @@ test("a transition is stored once and its number is the answer", async (t) => {
   await assert.rejects(store(unnumbered), final("invalid_request"));
   const facts = await asOwner("select count(*)::int as n from public.fact_feed where project_id=$1", [projectId]);
   assert.deepEqual(facts, [{ n: 2 }]);
+});
+
+// A lost answer must recover the same claim. A stale poll must never take the following delivery.
+test("stage entry queues a turn and only its claimant can repeat the grant", async (t) => {
+  const { context, projectId, record, request, take } = await setup(t);
+  const { itemId } = request({});
+  const enteredStage = { stageId: "write", traversalId: "pass-1", turnKind: "agent" } as const;
+  const claim = { projectId, itemId, traversalId: enteredStage.traversalId, claimId: "one" };
+  await record({ causation: root, enteredStage });
+  assert.equal(await take(claim), "granted");
+  assert.equal(await take({ ...claim, claimId: "two" }), "waiting");
+  assert.equal(await take(claim), "granted");
+  await record({
+    causation: root,
+    fromState: "running",
+    expectedRevision: 1,
+    effectSeq: 2,
+    enteredStage: { stageId: "publish", traversalId: "pass-2", turnKind: "delivery" },
+  });
+  await assert.rejects(take(claim), final("stale_revision"));
+  assert.deepEqual(await listStageTurns(context, "agent"), []);
+  assert.equal(await take({ ...claim, traversalId: "pass-2" }), "granted");
+  assert.equal((await listStageTurns(context, "delivery"))[0]?.held, true);
 });
 
 const command = (commandId: string, operationName: string, target: string) => ({
