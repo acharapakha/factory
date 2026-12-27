@@ -5,9 +5,9 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { checkReports } from "../../../apps/runner/src/bindings/session.ts";
-import { validateDigest, validateProjectId } from "../../../packages/contracts/src/index.ts";
-import { checkReport } from "../launch.ts";
+import { checkReports } from "../apps/runner/src/bindings/session.ts";
+import { checkReport } from "../deploy/local/launch.ts";
+import { validateDigest, validateProjectId } from "../packages/contracts/src/index.ts";
 
 const projectId: string = "11111111-1111-4111-8111-111111111111";
 
