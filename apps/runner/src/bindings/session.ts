@@ -21,6 +21,7 @@ import {
 } from "@acharapakha/factory-features/session/activities/host";
 import { MIN_VALUE_BYTES, openScanner } from "@acharapakha/factory-platform/scan";
 import type { HostSettings } from "./runner.ts";
+import { recoverReproductions } from "./test-runner.ts";
 
 const SERVED_TOOLS = ["evidence_read", "get_work_context", "pipeline_read", "record_evidence"];
 
@@ -149,6 +150,8 @@ export async function openSessionHost(
     ...(container && { proxyContainerId: container }),
   });
   if (!containers.ok) throw new Error(`The container settings are not valid: ${containers.error.kind}`);
+
+  await recoverReproductions(containers.value, dataRoot, projectId, hostId);
 
   async function put(bytes: Uint8Array) {
     const kept = await files.put(projectId, bytes, digestBytes(bytes));
