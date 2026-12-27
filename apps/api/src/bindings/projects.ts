@@ -8,6 +8,7 @@ import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import { showsText } from "@acharapakha/factory-connectors/workspace-clone";
 import { type ActorRef, type Digest, validateDigest, validateId } from "@acharapakha/factory-contracts";
 import {
+  checkProjectBindings,
   checkWorkType,
   githubRepository,
   machineDefaults,
@@ -193,11 +194,11 @@ async function askTracker(tracker: OpenTracker, connectorInstanceId: string, all
 
 type Defaults = ReturnType<typeof machineDefaults>;
 /** Everything that the file alone can show to be wrong. */
-function readProject(text: string, defaults: Defaults) {
+function readProject(text: string, defaults: Defaults, program = "/nonexistent") {
   const parsed = parseProjectFile(text, defaults);
   if (!parsed.ok) {
     const { code, line } = parsed.error;
-    throw new SetupProblem(`Project file, line ${line}: ${code === "project_secrets" ? projectSecrets : code}`);
+    throw new SetupProblem(`Project file, line ${line}: ${fileProblems[code] ?? code}`);
   }
   const { repos, connectors } = parsed.value.configuration;
   for (const repo of repos) github(repo);
@@ -207,7 +208,13 @@ function readProject(text: string, defaults: Defaults) {
       "The work-source connector needs connectorInstanceId linear:agent:<organization ID>:<organization name>, " +
         "with the name as it stands in Linear's addresses.",
     );
-  return { project: parsed.value, tracker: tracker?.connectorInstanceId };
+  // Constructing the reader checks the runtime arguments. Only calling it touches the program.
+  const project = parsed.value;
+  const claude = claudeReader(program, project.model);
+  for (const [id, profile] of Object.entries(project.profiles))
+    if (id !== project.profileId && profile.provider === "claude") claudeReader(program, profile);
+  checkProjectBindings(project);
+  return { project, tracker: tracker?.connectorInstanceId, claude };
 }
 
 /** The outside world of the command. A test replaces the parts it can't reach. */
@@ -235,9 +242,8 @@ async function setUp(file: string, env: Env, { namespace, copy, mergeRule, track
     throw new SetupProblem("FACTORY_WORKFLOW_BUILD must be a version of letters, digits, dots, plus, hyphens.");
   const { catalogue, presets, shippedPacks, ...packs } = await loadPacks();
   const defaults = machineDefaults({ image, dataRoot: folder }, { common: packs.common, presets });
-  const { project, tracker: linear } = readProject(text, defaults);
+  const { project, tracker: linear, claude } = readProject(text, defaults, program);
   const { model } = project;
-  const claude = claudeReader(program, model);
 
   const secrets = fileSecretStore({ root: setting(env, "FACTORY_SECRETS_ROOT") });
   const database = async (role: "factory_app" | "factory_migrator") => {
@@ -308,9 +314,16 @@ async function setUp(file: string, env: Env, { namespace, copy, mergeRule, track
   }
 }
 
-const projectSecrets =
-  "configuration.connectors names a secret-store. The agent's container can't get project secrets yet, so remove it.";
+const fileProblems: Record<string, string> = {
+  project_secrets:
+    "configuration.connectors names a secret-store. The agent's container can't get project secrets yet, so remove it.",
+  missing_lead_binding: "Add a nonempty profile chain for lead.",
+  missing_validator_binding: "Add a nonempty profile chain for validator.",
+  inactive_distinction: "Set distinct_provider_from to a role in this work type.",
+  unsatisfiable_diversity: "Choose profiles from different providers or remove distinct_provider_from.",
+};
 const refusals: Record<SetupRefused["code"], string> = {
+  unsupported_bindings: "Explicit role bindings require a later version. Omit project.bindings.{role} for now.",
   owner_proof: "This setting loosens a protection and needs the owner's proof. Setup doesn't support that yet.",
   unknown_work_type: "No shipped pack has this workType.",
   needs_validator:

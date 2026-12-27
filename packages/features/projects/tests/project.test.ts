@@ -9,7 +9,7 @@ import {
 } from "@acharapakha/factory-contracts";
 import type { ResolutionInputs } from "@acharapakha/factory-domain/settings";
 import { parse } from "yaml";
-import { machineDefaults, parseProjectFile, readProjectProfiles } from "../src/api/index.ts";
+import { machineDefaults, parseProjectFile, readProjectProfiles, setUpProject } from "../src/api/index.ts";
 
 function fixture<T>(path: string, check: (input: unknown) => input is T) {
   const input: unknown = parse(readFileSync(new URL(`../../../packs/${path}.yaml`, import.meta.url), "utf8"));
@@ -175,35 +175,32 @@ test("locate individual threshold changes", () => {
   );
 });
 
-// Why: old single-profile files, review projects included, must stay valid unchanged and derive a review-class Claude profile when bindings are omitted.
-test("normalize legacy single-profile and review project files", () => {
-  const single = parseProjectFile(
-    file.replace("workType: change", "workType: ticket_without_validation"),
-    packedDefaults,
-  );
-  assert(single.ok, JSON.stringify(single.ok ? null : single.error));
-  assert.deepEqual(single.value.profiles, {
-    default: { provider: "claude", model: "claude-test-1", effort: "high", modelClass: "coding" },
-  });
-  assert.deepEqual(single.value.bindings, { lead: { chain: ["default"] } });
-  assert.deepEqual(single.value.values["user.model_profiles.{id}"], single.value.profiles);
-  assert.deepEqual(single.value.values["project.bindings.{role}"], single.value.bindings);
-
-  const review = parseProjectFile(file.replace("workType: change", "workType: ticket_with_review"), packedDefaults);
-  assert(review.ok, JSON.stringify(review.ok ? null : review.error));
-  assert.deepEqual(review.value.profiles, {
-    default: { provider: "claude", model: "claude-test-1", effort: "high", modelClass: "coding" },
-    "default-review": { provider: "claude", model: "claude-test-1", effort: "high", modelClass: "review" },
-  });
-  assert.deepEqual(review.value.bindings, {
-    lead: { chain: ["default"] },
-    validator: { chain: ["default-review"] },
-  });
-  assert.deepEqual(review.value.values["user.model_profiles.{id}"], review.value.profiles);
-  assert.deepEqual(review.value.values["project.bindings.{role}"], review.value.bindings);
-});
-
 const reviewFile = file.replace("workType: change", "workType: ticket_with_review");
+
+function parseProject(text: string, inputs = packedDefaults) {
+  const result = parseProjectFile(text, inputs);
+  assert(result.ok, JSON.stringify(result.ok ? null : result.error));
+  return result.value;
+}
+
+// Why: old files must keep their primary profile and derive a review profile only when needed.
+test("normalize legacy single-profile and review project files", () => {
+  const single = parseProject(file.replace("workType: change", "workType: ticket_without_validation"));
+  assert.deepEqual(single.profiles, {
+    default: { provider: "claude", model: "claude-test-1", effort: "high", modelClass: "coding" },
+  });
+  assert.deepEqual(single.bindings, { lead: { chain: ["default"] } });
+  const review = parseProject(reviewFile);
+  assert.deepEqual(review.profiles, {
+    ...single.profiles,
+    "default-review": { ...single.profiles.default, modelClass: "review" },
+  });
+  assert.deepEqual(review.bindings, { ...single.bindings, validator: { chain: ["default-review"] } });
+  for (const project of [single, review]) {
+    assert.deepEqual(project.values["user.model_profiles.{id}"], project.profiles);
+    assert.deepEqual(project.values["project.bindings.{role}"], project.bindings);
+  }
+});
 
 // Why: checking a project file must accept well-formed Codex profiles and chains before a Codex worker is enabled on the host, without claiming in resolved machine settings that Codex is enabled.
 test("accept Codex profiles and chains while keeping host Codex provider disabled", () => {
@@ -217,63 +214,107 @@ profiles:
   second: { provider: claude, model: claude-test-2, effort: high, modelClass: review }`;
 
   for (const checkInputs of [packedDefaults, machineDefaults({ image: "none", dataRoot: "/" }, { common, presets })]) {
-    const parsed = parseProjectFile(configured, checkInputs);
-    assert(parsed.ok, JSON.stringify(parsed.ok ? null : parsed.error));
-    assert.deepEqual(parsed.value.profiles, {
+    const parsed = parseProject(configured, checkInputs);
+    assert.deepEqual(parsed.profiles, {
       default: { provider: "claude", model: "claude-test-1", effort: "high", modelClass: "coding" },
       sol: { provider: "codex", model: "gpt-6.2-sol", effort: "low", modelClass: "coding" },
       astra: { provider: "codex", model: "gpt-6.3-astra", effort: "high", modelClass: "review" },
       second: { provider: "claude", model: "claude-test-2", effort: "high", modelClass: "review" },
     });
-    assert.deepEqual(parsed.value.bindings, {
+    assert.deepEqual(parsed.bindings, {
       lead: { chain: ["default", "sol"] },
       validator: { chain: ["astra", "second"], distinct_provider_from: "lead" },
     });
-    assert.deepEqual(parsed.value.values["user.model_profiles.{id}"], parsed.value.profiles);
-    assert.deepEqual(parsed.value.values["project.bindings.{role}"], parsed.value.bindings);
-    assert.deepEqual(parsed.value.values["machine.providers.codex"], { adapter: "disabled", image: "disabled" });
+    assert.deepEqual(parsed.values["user.model_profiles.{id}"], parsed.profiles);
+    assert.deepEqual(parsed.values["project.bindings.{role}"], parsed.bindings);
+    assert.deepEqual(parsed.values["machine.providers.codex"], { adapter: "disabled", image: "disabled" });
   }
 
-  const codexOnlyReviewer = `${reviewFile}
+  const standalone = readProjectProfiles(parse(configured), { roles, workTypes });
+  assert(standalone.ok);
+  assert.deepEqual(standalone.value.profiles, parseProject(configured).profiles);
+});
+
+const bound = `${reviewFile}
   "project.bindings.{role}":
     lead: { chain: [default] }
-    validator: { chain: [astra] }
+    validator:
+      chain: [astra]
+      distinct_provider_from: lead
 profiles:
-  astra: { provider: codex, model: gpt-6.3-astra, effort: high, modelClass: review }`;
-  const parsedCodexOnly = parseProjectFile(codexOnlyReviewer, packedDefaults);
-  assert(parsedCodexOnly.ok, JSON.stringify(parsedCodexOnly.ok ? null : parsedCodexOnly.error));
-  assert.deepEqual(parsedCodexOnly.value.values["machine.providers.codex"], {
-    adapter: "disabled",
-    image: "disabled",
-  });
+  astra: { provider: codex, model: test, effort: high, modelClass: review }`;
 
-  const standalone = readProjectProfiles(parse(configured), { roles, workTypes });
-  assert(standalone.ok, JSON.stringify(standalone.ok ? null : standalone.error));
-  assert.deepEqual(standalone.value.profiles, {
-    default: { provider: "claude", model: "claude-test-1", effort: "high", modelClass: "coding" },
-    sol: { provider: "codex", model: "gpt-6.2-sol", effort: "low", modelClass: "coding" },
-    astra: { provider: "codex", model: "gpt-6.3-astra", effort: "high", modelClass: "review" },
-    second: { provider: "claude", model: "claude-test-2", effort: "high", modelClass: "review" },
-  });
+// Why: the release has just the primary profile. Refuse before even taking the setup lock.
+test("a valid Codex reviewer cannot start provisioning yet", async () => {
+  const project = parseProject(bound);
+  const unexpected = () => assert.fail("setup reached the host");
+  await assert.rejects(
+    setUpProject(
+      {
+        project,
+        model: project.model,
+        owner: { kind: "human", actorId: "owner", instanceId: "local" },
+        instanceId: "local",
+        machineId: "host",
+        defaults: packedDefaults,
+        packs: { common, roles, workTypes },
+        catalogue: [],
+      },
+      {
+        directory: { exclusively: unexpected, claim: unexpected, move: unexpected },
+        repositories: { resolveScope: unexpected },
+        ensureNamespace: unexpected,
+        ensureFolders: unexpected,
+        copyRepository: unexpected,
+        checkTracker: unexpected,
+        runtimeFacts: unexpected,
+        now: unexpected,
+      },
+    ),
+    { code: "unsupported_bindings" },
+  );
+});
+
+// Why: the primary ID is fixed after the first ticket. A review must still start with that ID.
+test("derive a stable review profile for a full-length primary ID and reject collisions", () => {
+  const id = "a".repeat(64);
+  const text = reviewFile.replace("profileId: default", `profileId: ${id}`);
+  const project = parseProject(text);
+  const reviewer = project.bindings.validator?.chain[0];
+  assert(reviewer && reviewer.length <= 64 && reviewer !== id);
+  assert.equal(project.profileId, id);
+  assert.deepEqual(parseProject(text).bindings, project.bindings);
+  assert.deepEqual(
+    parseProjectFile(
+      `${text}\nprofiles:\n  ${reviewer}: { provider: claude, model: test, effort: high, modelClass: review }`,
+      packedDefaults,
+    ),
+    { ok: false, error: { code: "duplicate_profile", line: 20 } },
+  );
+});
+
+// Why: the stored patch and its digest must stay unchanged, even for an empty map.
+test("a legacy empty map uses the same review defaults without rewriting the patch", () => {
+  const empty = parseProject(`${reviewFile}\n  "project.bindings.{role}": {}`);
+  assert.deepEqual(empty.bindings, parseProject(reviewFile).bindings);
+  assert.deepEqual(empty.settings["project.bindings.{role}"], {});
+});
+
+// Why: projects share the owner's layer and setup patches it by ID.
+test("keep another project's profile when resolving the file", () => {
+  const other = { provider: "claude", model: "other", effort: "low", modelClass: "coding" } as const;
+  const user = { revision: 3, values: { "user.model_profiles.{id}": { other } } };
+  const project = parseProject(reviewFile, { ...packedDefaults, layers: { user } });
+  assert.deepEqual(project.values["user.model_profiles.{id}"], { other, ...project.profiles });
 });
 
 for (const [name, text, code, line] of [
   ["non-mapping profiles", `${reviewFile}\nprofiles: []`, "invalid_profiles", 19],
+  ["invalid profile identifier", `${reviewFile}\nprofiles:\n  /hidden: {}`, "invalid_profile", 20],
+  ["primary ID collision", `${reviewFile}\nprofiles:\n  default: {}`, "duplicate_profile", 20],
   [
-    "invalid profile identifier",
-    `${reviewFile}\nprofiles:\n  Bad: { provider: codex, model: gpt-6.2-sol, effort: low, modelClass: coding }`,
-    "invalid_profile",
-    20,
-  ],
-  [
-    "profile colliding with primary profileId",
-    `${reviewFile}\nprofiles:\n  default: { provider: codex, model: gpt-6.2-sol, effort: low, modelClass: coding }`,
-    "duplicate_profile",
-    20,
-  ],
-  [
-    "profile colliding with derived review profile",
-    `${reviewFile}\nprofiles:\n  default-review: { provider: codex, model: gpt-6.3-astra, effort: high, modelClass: review }`,
+    "review ID collision",
+    `${reviewFile}\nprofiles:\n  default-review: { provider: codex, model: test, effort: high, modelClass: review }`,
     "duplicate_profile",
     20,
   ],
@@ -295,41 +336,28 @@ for (const [name, text, code, line] of [
     "invalid_model_class",
     24,
   ],
-  [
-    "role modelClass mismatch in binding chain",
-    `${reviewFile}\n  "project.bindings.{role}":\n    lead: { chain: [default] }\n    validator: { chain: [default] }`,
-    "model_class_mismatch",
-    21,
-  ],
-  [
-    "duplicate profile in binding chain",
-    `${reviewFile}\n  "project.bindings.{role}":\n    lead: { chain: [default, default] }\n    validator: { chain: [astra] }\nprofiles:\n  astra: { provider: codex, model: gpt-6.3-astra, effort: high, modelClass: review }`,
-    "duplicate_profile",
-    20,
-  ],
-  [
-    "unknown profile in binding chain",
-    `${reviewFile}\n  "project.bindings.{role}":\n    lead: { chain: [missing] }\n    validator: { chain: [astra] }\nprofiles:\n  astra: { provider: codex, model: gpt-6.3-astra, effort: high, modelClass: review }`,
-    "unknown_profile",
-    20,
-  ],
+  ["role modelClass mismatch", bound.replace("[astra]", "[default]"), "model_class_mismatch", 22],
+  ["duplicate in chain", bound.replace("[default]", "[default, default]"), "duplicate_profile", 20],
+  ["unknown profile in chain", bound.replace("[default]", "[missing]"), "unknown_profile", 20],
   [
     "missing active role in binding map",
     `${reviewFile}\n  "project.bindings.{role}":\n    lead: { chain: [default] }`,
-    "empty_active_binding",
+    "missing_validator_binding",
     19,
   ],
   [
-    "unsatisfiable provider diversity across Codex chains",
-    `${reviewFile}\n  "project.bindings.{role}":\n    lead: { chain: [sol] }\n    validator: { chain: [astra], distinct_provider_from: lead }\nprofiles:\n  sol: { provider: codex, model: gpt-6.2-sol, effort: low, modelClass: coding }\n  astra: { provider: codex, model: gpt-6.3-astra, effort: high, modelClass: review }`,
+    "unsatisfiable provider diversity",
+    bound.replace("provider: codex", "provider: claude"),
     "unsatisfiable_diversity",
-    20,
+    23,
   ],
+  ["distinction from an inactive role", bound.replace("from: lead", "from: researcher"), "inactive_distinction", 23],
 ] as const) {
   // Why: malformed profiles, colliding or repeated profile IDs, bad model classes, unbound active roles and impossible diversity must fail at their source line without echoing file values.
   test(`reject ${name}`, () => {
     const parsed = parseProjectFile(text, packedDefaults);
     assert.deepEqual(parsed, { ok: false, error: { code, line } });
-    assert(!JSON.stringify(parsed.error).includes("hidden"));
+    // Unlike the YAML reader, the standalone reader has no line numbers. Raw keys must stay private.
+    assert.deepEqual(readProjectProfiles(parse(text), { roles, workTypes }), { ok: false, error: { code } });
   });
 }

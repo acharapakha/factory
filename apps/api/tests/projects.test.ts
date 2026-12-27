@@ -100,6 +100,12 @@ test("a project file is checked by itself, before anything starts", (t) => {
     });
   };
   assert.deepEqual([check(text).status, check(text).stderr], [0, ""]);
+  // A file that already worked may have a fixed 64-character ID and no binding choices.
+  const legacy = review.replace("profileId: main", `profileId: ${"a".repeat(64)}`);
+  for (const map of ["{}", "{ lead: { chain: [] } }"]) {
+    const { status, stderr } = check(`${legacy}\n  "project.bindings.{role}": ${map}`);
+    assert.equal(status, 0, stderr);
+  }
   for (const [from, to, said] of [
     ["0b1c:example", "0b1c", /linear:agent:<organization ID>:<organization name>/],
     ["github:gh:github.com:octo", "github:octo", /codeHostInstanceId github:gh:<hostname>:<account>/],
@@ -120,3 +126,35 @@ test("a project file is checked by itself, before anything starts", (t) => {
     assert.match(stderr, said);
   }
 });
+
+// Why: the offline check must explain what to fix before setup reaches the host.
+const review = example().replace("ticket_without_validation", "ticket_with_review");
+const lead = `${review}
+  "project.bindings.{role}":
+    lead: { chain: [main] }`;
+const reviewer = `${lead}
+    validator: { chain: [second], distinct_provider_from: lead }
+profiles:
+  second: { provider: claude, model: test, effort: high, modelClass: review }`;
+const sameProvider = reviewer.replace(", distinct_provider_from: lead", "");
+const invalid = /model or its effort isn't valid/;
+for (const [name, text, reason] of [
+  ["primary model", review.replace(/^model: .*/m, "model: NOT_A_MODEL"), invalid],
+  ["primary effort", review.replace("effort: high", "effort: turbo"), invalid],
+  ["second model", sameProvider.replace("model: test", "model: NOT_A_MODEL"), invalid],
+  ["second effort", sameProvider.replace("effort: high,", "effort: turbo,"), invalid],
+  ["primary binding", lead.replaceAll("ticket_with_review", "ticket_without_validation"), /later version/],
+  ["missing lead", reviewer.replace("    lead: { chain: [main] }", ""), /chain.*lead/],
+  ["missing role", lead, /chain.*validator/],
+  ["same provider", reviewer, /different providers/],
+  ["inactive role", reviewer.replace("from: lead", "from: researcher"), /role.*work type/],
+  ["Codex reviewer", reviewer.replace("provider: claude,", "provider: codex,"), /later version/],
+] as const) {
+  test(`project check explains a refused ${name}`, (t) => {
+    const folder = mkdtempSync(join(tmpdir(), "project-check-"));
+    t.after(() => rmSync(folder, { recursive: true }));
+    const file = join(folder, "project.yaml");
+    writeFileSync(file, text);
+    assert.match(command(["check", file]), reason);
+  });
+}

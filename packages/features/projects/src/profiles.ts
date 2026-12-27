@@ -6,6 +6,7 @@ import {
   validateSettingsPatchForUser,
   type WorkTypePackEntry,
 } from "@acharapakha/factory-contracts";
+import { digest } from "@acharapakha/factory-contracts/digest";
 import { err, ok, type Result } from "@acharapakha/factory-contracts/kernel";
 import {
   type BindingError,
@@ -30,6 +31,9 @@ export interface ProjectProfiles {
 
 export interface ProfileFailure {
   readonly code: string;
+}
+
+interface LocatedFailure extends ProfileFailure {
   readonly path: readonly string[];
 }
 
@@ -38,10 +42,7 @@ export interface ProfileCheckOptions {
   readonly workTypes?: readonly WorkTypePackEntry[] | undefined;
 }
 
-export interface DeclaredProfiles {
-  readonly profileId: string;
-  readonly model: { readonly model: string; readonly effort: string };
-  readonly workType: string;
+interface DeclaredProfiles extends Pick<ProjectProfiles, "profileId" | "model" | "workType"> {
   readonly entries: readonly (readonly [string, ProjectProfile])[];
   readonly hasProfiles: boolean;
 }
@@ -79,21 +80,13 @@ const PROFILE_FIELDS = ["provider", "model", "effort", "modelClass"];
 const SLUG = /^[a-z][a-z0-9_-]{0,63}$/;
 const BINDINGS_KEY = "project.bindings.{role}";
 
-const fail = (code: string, ...path: string[]): Result<never, ProfileFailure> => err({ code, path });
+const fail = (code: string, ...path: string[]): Result<never, LocatedFailure> => err({ code, path });
 const isSlug = (value: unknown): value is string => typeof value === "string" && SLUG.test(value);
 const isModelClass = (value: unknown): value is RoleDefinition["modelClass"] =>
   typeof value === "string" && MODEL_CLASSES.some((c) => c === value);
 
-function isProfileId(id: unknown): id is string {
-  return (
-    isSlug(id) &&
-    validateSettingsPatchForUser({
-      "user.model_profiles.{id}": Object.fromEntries([
-        [id, { provider: "claude", model: "m", effort: "low", modelClass: "coding" }],
-      ]),
-    })
-  );
-}
+const isProfileId = (id: unknown): id is string =>
+  isSlug(id) && validateSettingsPatchForUser({ "user.model_profiles.{id}": { [id]: null } });
 
 const rolesOf = (entry: WorkTypePackEntry): string[] =>
   [
@@ -106,33 +99,37 @@ const rolesOf = (entry: WorkTypePackEntry): string[] =>
 const needsValidator = ({ definition, stageBindings }: WorkTypePackEntry) =>
   definition.requiredOutputs.length > 0 && stageBindings.some(({ primaryRole }) => primaryRole === "validator");
 
-export function bindingErrorLocation(error: BindingError, settings: unknown): string[] {
+export function bindingFailure(error: BindingError, settings: unknown): LocatedFailure {
   const raw = mapping(settings) ? settings[BINDINGS_KEY] : undefined;
-  const explicit = mapping(raw) ? raw : undefined;
-  if (!explicit) return ["workType"];
+  const code =
+    error.code === "EMPTY_ACTIVE_BINDING" && (error.role === "validator" || error.role === "lead")
+      ? `missing_${error.role}_binding`
+      : error.code.toLowerCase();
+  if (!mapping(raw)) return { code, path: ["workType"] };
+  const path = ["settings", BINDINGS_KEY];
   const role =
-    "role" in error ? error.role : "roles" in error ? error.roles.find((r) => Object.hasOwn(explicit, r)) : undefined;
-  if (!role || !Object.hasOwn(explicit, role)) return ["settings", BINDINGS_KEY];
-  const entry = explicit[role];
-  if (
-    (error.code === "SELF_DISTINCTION" || error.code === "DISTINCTION_REPLACED") &&
-    mapping(entry) &&
-    Object.hasOwn(entry, "distinct_provider_from")
-  )
-    return ["settings", BINDINGS_KEY, role, "distinct_provider_from"];
-  if (
-    (error.code === "DUPLICATE_PROFILE" ||
-      error.code === "UNKNOWN_PROFILE" ||
-      error.code === "MODEL_CLASS_MISMATCH" ||
-      error.code === "EMPTY_ACTIVE_BINDING") &&
-    mapping(entry) &&
-    Object.hasOwn(entry, "chain")
-  )
-    return ["settings", BINDINGS_KEY, role, "chain"];
-  return ["settings", BINDINGS_KEY, role];
+    "role" in error
+      ? error.role
+      : "roles" in error
+        ? error.roles.find((r) => {
+            const entry = raw[r];
+            return mapping(entry) && Object.hasOwn(entry, "distinct_provider_from");
+          })
+        : undefined;
+  if (role && Object.hasOwn(raw, role)) {
+    path.push(role);
+    if (
+      error.code === "UNSATISFIABLE_DIVERSITY" ||
+      error.code === "SELF_DISTINCTION" ||
+      error.code === "DISTINCTION_REPLACED"
+    )
+      path.push("distinct_provider_from");
+    else if ("profileId" in error || error.code === "EMPTY_ACTIVE_BINDING") path.push("chain");
+  }
+  return { code, path };
 }
 
-export function parseDeclaredProfiles(input: Record<string, unknown>): Result<DeclaredProfiles, ProfileFailure> {
+export function parseDeclaredProfiles(input: Record<string, unknown>): Result<DeclaredProfiles, LocatedFailure> {
   const { provider, profileId, model, effort, workType, profiles } = input;
   if (provider !== "claude") return fail("unsupported_provider", "provider");
   if (!isProfileId(profileId)) return fail("invalid_profile", "profileId");
@@ -143,13 +140,12 @@ export function parseDeclaredProfiles(input: Record<string, unknown>): Result<De
   const entries: [string, ProjectProfile][] = [
     [profileId, { provider: "claude", model, effort, modelClass: "coding" }],
   ];
-  const seen = new Set([profileId]);
   const hasProfiles = Object.hasOwn(input, "profiles");
   if (hasProfiles) {
     if (!mapping(profiles)) return fail("invalid_profiles", "profiles");
     for (const [id, raw] of Object.entries(profiles)) {
       if (!isProfileId(id)) return fail("invalid_profile", "profiles", id);
-      if (seen.has(id)) return fail("duplicate_profile", "profiles", id);
+      if (id === profileId) return fail("duplicate_profile", "profiles", id);
       if (!mapping(raw)) return fail("invalid_profile", "profiles", id);
       for (const key of Object.keys(raw))
         if (!PROFILE_FIELDS.includes(key)) return fail("unknown_key", "profiles", id, key);
@@ -159,53 +155,28 @@ export function parseDeclaredProfiles(input: Record<string, unknown>): Result<De
       if (!validateId(raw.model)) return fail("invalid_model", ...field("model"));
       if (!isSlug(raw.effort)) return fail("invalid_effort", ...field("effort"));
       if (!isModelClass(raw.modelClass)) return fail("invalid_model_class", ...field("modelClass"));
-      seen.add(id);
       entries.push([id, { provider: raw.provider, model: raw.model, effort: raw.effort, modelClass: raw.modelClass }]);
     }
   }
   return ok({ profileId, model: { model, effort }, workType, entries, hasProfiles });
 }
 
-function readExplicitBindings(settings: Record<string, unknown>): Result<RoleBindingMap | undefined, ProfileFailure> {
-  if (!Object.hasOwn(settings, BINDINGS_KEY)) return ok(undefined);
-  const raw = settings[BINDINGS_KEY];
-  if (!mapping(raw)) return fail("invalid_settings", "settings", BINDINGS_KEY);
-  const entries: [string, RoleBindingMap[string]][] = [];
-  for (const [role, entry] of Object.entries(raw)) {
-    if (!isSlug(role) || !mapping(entry)) return fail("invalid_settings", "settings", BINDINGS_KEY, role);
-    const { chain, distinct_provider_from: distinct } = entry;
-    if (!Array.isArray(chain) || !chain.every(isSlug))
-      return fail(
-        "invalid_settings",
-        "settings",
-        BINDINGS_KEY,
-        role,
-        ...(Object.hasOwn(entry, "chain") ? ["chain"] : []),
-      );
-    if (distinct !== undefined && !isSlug(distinct))
-      return fail("invalid_settings", "settings", BINDINGS_KEY, role, "distinct_provider_from");
-    for (const key of Object.keys(entry))
-      if (key !== "chain" && key !== "distinct_provider_from")
-        return fail("invalid_settings", "settings", BINDINGS_KEY, role, key);
-    entries.push([
-      role,
-      { chain: [...chain], ...(distinct !== undefined ? { distinct_provider_from: distinct } : {}) },
-    ]);
-  }
-  const bindings: RoleBindingMap = Object.fromEntries(entries);
-  if (!validateSettingsPatchForProject({ [BINDINGS_KEY]: bindings }))
-    return fail("invalid_settings", "settings", BINDINGS_KEY);
-  return ok(bindings);
-}
-
 export function resolveProjectProfiles(
   declared: DeclaredProfiles,
   settings: unknown = {},
   options: ProfileCheckOptions = {},
-): Result<ProjectProfiles, ProfileFailure> {
+): Result<ProjectProfiles, LocatedFailure> {
   if (!mapping(settings)) return fail("invalid_settings", "settings");
-  const explicit = readExplicitBindings(settings);
-  if (!explicit.ok) return explicit;
+  const explicit: RoleBindingMap = {};
+  const hasBindings = Object.hasOwn(settings, BINDINGS_KEY);
+  if (hasBindings) {
+    const patch = { [BINDINGS_KEY]: settings[BINDINGS_KEY] };
+    if (!validateSettingsPatchForProject(patch)) return fail("invalid_settings", "settings", BINDINGS_KEY);
+    for (const [role, binding] of Object.entries(patch[BINDINGS_KEY] ?? {})) {
+      if (!binding) return fail("invalid_settings", "settings", BINDINGS_KEY, role);
+      explicit[role] = binding;
+    }
+  }
 
   const { profileId, model, workType, hasProfiles } = declared;
   const entries = [...declared.entries];
@@ -215,12 +186,12 @@ export function resolveProjectProfiles(
 
   let bindings: RoleBindingMap;
   let requiredRoles: readonly string[];
-  if (explicit.value !== undefined) {
-    bindings = explicit.value;
+  const empty = Object.values(explicit).every((entry) => !entry.chain.length && !entry.distinct_provider_from);
+  if (hasBindings && (hasProfiles || !empty)) {
+    bindings = explicit;
     requiredRoles = packRoles ?? (usesValidator ? ["lead", "validator"] : ["lead"]);
   } else if (usesValidator) {
-    const reviewId = `${profileId}-review`;
-    if (!isProfileId(reviewId)) return fail("invalid_profile", "profileId");
+    const reviewId = profileId.length <= 57 ? `${profileId}-review` : `review-${digest(profileId).slice(7, 39)}`;
     if (entries.some(([id]) => id === reviewId)) return fail("duplicate_profile", "profiles", reviewId);
     entries.push([reviewId, { provider: "claude", model: model.model, effort: model.effort, modelClass: "review" }]);
     bindings = { lead: { chain: [profileId] }, validator: { chain: [reviewId] } };
@@ -237,12 +208,16 @@ export function resolveProjectProfiles(
   if (!validateSettingsPatchForUser({ "user.model_profiles.{id}": profiles }))
     return fail("invalid_profile", "profileId");
 
+  for (const [role, { distinct_provider_from: other }] of Object.entries(bindings)) {
+    if (other && !requiredRoles.includes(other))
+      return fail("inactive_distinction", "settings", BINDINGS_KEY, role, "distinct_provider_from");
+  }
   const snap = { bindings, profiles, hostProviders: CHECK_HOSTS };
   const checked = validateBindingChange(
     { before: snap, after: snap, roles: options.roles ?? DEFAULT_ROLES },
     requiredRoles.map((role) => ({ role })),
   );
-  if (!checked.ok) return fail(checked.error.code.toLowerCase(), ...bindingErrorLocation(checked.error, settings));
+  if (!checked.ok) return err(bindingFailure(checked.error, settings));
 
   return ok({ profileId, model, workType, profiles, bindings, requiredRoles });
 }
@@ -251,9 +226,8 @@ export function readProjectProfiles(
   input: unknown,
   options: ProfileCheckOptions = {},
 ): Result<ProjectProfiles, ProfileFailure> {
-  if (!mapping(input)) return fail("expected_project");
+  if (!mapping(input)) return err({ code: "expected_project" });
   const declared = parseDeclaredProfiles(input);
-  if (!declared.ok) return declared;
-  const settings = Object.hasOwn(input, "settings") && input.settings !== undefined ? input.settings : {};
-  return resolveProjectProfiles(declared.value, settings, options);
+  const result = declared.ok ? resolveProjectProfiles(declared.value, input.settings, options) : declared;
+  return result.ok ? result : err({ code: result.error.code });
 }

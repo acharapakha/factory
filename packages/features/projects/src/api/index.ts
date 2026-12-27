@@ -4,12 +4,13 @@ import {
   validateProjectConfiguration,
   validateProjectId,
   validateSettingsPatchForProject,
+  validateSettingsPatchForUser,
 } from "@acharapakha/factory-contracts";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
-import { type ResolutionInputs, resolve } from "@acharapakha/factory-domain/settings";
+import { applyLayerPatch, type ResolutionInputs, resolve } from "@acharapakha/factory-domain/settings";
 import { isMap, isNode, isScalar } from "yaml";
 import {
-  bindingErrorLocation,
+  bindingFailure,
   DEFAULT_ROLES,
   type ProfileProvider,
   parseDeclaredProfiles,
@@ -38,6 +39,7 @@ export {
   SERVED_TOOLS,
 } from "../release.ts";
 export {
+  checkProjectBindings,
   checkWorkType,
   type SetupHost,
   type SetupInput,
@@ -68,27 +70,16 @@ function checkDefaults(defaults: ResolutionInputs, requiredRoles: readonly strin
   const { host, pack } = defaults;
   const provider = (name: ProfileProvider) =>
     host.providers[name].adapter === "disabled" ? { adapter: name, image: "check" } : host.providers[name];
-  const promoted = host.promotedProviders;
-  const checkPromoted =
-    promoted === undefined
-      ? undefined
-      : {
-          ...(promoted.claude !== undefined && host.providers.claude.adapter !== "disabled"
-            ? { claude: promoted.claude }
-            : {}),
-          ...(promoted.codex !== undefined && host.providers.codex.adapter !== "disabled"
-            ? { codex: promoted.codex }
-            : {}),
-          ...(promoted.agy !== undefined ? { agy: promoted.agy } : {}),
-        };
-  const { promotedProviders: _, ...restHost } = host;
+  const promotedProviders = { ...host.promotedProviders };
+  for (const name of ["claude", "codex"] as const)
+    if (host.providers[name].adapter === "disabled") delete promotedProviders[name];
   return {
     ...defaults,
     requiredRoles,
     host: {
-      ...restHost,
+      ...host,
+      promotedProviders,
       providers: { ...host.providers, claude: provider("claude"), codex: provider("codex") },
-      ...(checkPromoted !== undefined ? { promotedProviders: checkPromoted } : {}),
     },
     pack: { ...pack, roles: pack.roles ?? DEFAULT_ROLES },
   };
@@ -151,11 +142,11 @@ export function parseProjectFile(text: string, defaults: ResolutionInputs) {
   const { profileId, model, workType, profiles, bindings, requiredRoles } = resolvedProfiles.value;
   const patch = { ...settings, [key]: configuration.configId };
   const priorUser = defaults.layers?.user;
-  const user = {
-    revision: priorUser?.revision ?? 1,
-    ...(priorUser?.grants !== undefined ? { grants: priorUser.grants } : {}),
-    values: { ...priorUser?.values, "user.model_profiles.{id}": profiles },
-  };
+  const prior = applyLayerPatch("user", {}, priorUser?.values ?? {});
+  if (!prior.ok) return fail("invalid_defaults");
+  const merged = applyLayerPatch("user", prior.value, { "user.model_profiles.{id}": profiles });
+  if (!merged.ok || !validateSettingsPatchForUser(merged.value)) return fail("invalid_profile", "profileId");
+  const user = { revision: 1, ...priorUser, values: merged.value };
   const project = { revision: 1, values: { ...patch, "project.bindings.{role}": bindings } };
   const after = resolve({
     ...checkDefaults(defaults, requiredRoles),
@@ -170,8 +161,10 @@ export function parseProjectFile(text: string, defaults: ResolutionInputs) {
   }
   if (!after.ok) {
     const reason = after.error[0];
-    if (reason?.code === "binding_invalid")
-      return fail(reason.error.code.toLowerCase(), ...bindingErrorLocation(reason.error, settings));
+    if (reason?.code === "binding_invalid") {
+      const { code, path } = bindingFailure(reason.error, settings);
+      return fail(code, ...path);
+    }
     return fail(
       reason?.code ?? "invalid_settings",
       ...(reason && "key" in reason ? location(reason.key) : ["settings"]),
