@@ -167,15 +167,20 @@ test(
     const [first = ""] = /^projectId: (.*)$/m.exec(file)?.slice(1) ?? [];
     const tool = await home.tool();
     t.after(() => tool.close());
+    let refusals = 0;
+    const refused = async (request: Record<string, string>) => {
+      const { isError, json } = await tool.call("project_add", request);
+      assert.equal(isError, true, JSON.stringify(json));
+      refusals += 1;
+      return json;
+    };
 
     const firstItem = await startTicket(tool, "EX-1", first);
 
-    const wrongRepository = await tool.call("project_add", { repository: "octo/nothing", team: "Documents" });
-    assert.equal(wrongRepository.isError, true);
-    assert.match(wrongRepository.json.message, /^GitHub shows no repository octo\/nothing to the factory's login\./);
-    const wrongTeam = await tool.call("project_add", { repository: "octo/docs", team: "ment" });
-    assert.equal(wrongTeam.isError, true);
-    assert.match(wrongTeam.json.message, /^No Linear team .* "ment"\. Similar teams: DOC \("Documents"\)\.$/);
+    const wrongRepository = await refused({ repository: "octo/nothing", team: "Documents" });
+    assert.match(wrongRepository.message, /^GitHub shows no repository octo\/nothing to the factory's login\./);
+    const wrongTeam = await refused({ repository: "octo/docs", team: "ment" });
+    assert.match(wrongTeam.message, /^No Linear team .* "ment"\. Similar teams: DOC \("Documents"\)\.$/);
 
     const asked = await tool.call("project_add", { repository: "octo/docs", team: "Documents" });
     assert.equal(asked.isError, false, JSON.stringify(asked.json));
@@ -194,9 +199,8 @@ test(
       { repository: "octo/docs", team: "Documents" },
       { repository: "Octo/Docs", team: "doc" },
     ]) {
-      const again = await tool.call("project_add", { ...asked, name: "other" });
-      assert.equal(again.isError, true, JSON.stringify(again.json));
-      assert.match(again.json.message, /already belongs to the project docs\./);
+      const again = await refused({ ...asked, name: "other" });
+      assert.match(again.message, /already belongs to the project docs\./);
     }
     assert.deepEqual(readdirSync(join(at.home, "projects")), ["docs.yaml"]);
     assert.equal(readFileSync(join(at.home, "projects/docs.yaml"), "utf8"), served);
@@ -205,11 +209,10 @@ test(
     const own = join(at.home, "projects/private-plans.yaml");
     const third = file.replace(first, randomUUID()).replace("octo:widget", "octo:site").replace("team-1", "team-3");
     writeFileSync(own, third, { mode: 0o600 });
-    const hidden = await tool.call("project_add", { repository: "octo/site", team: "Documents" });
+    const hidden = await refused({ repository: "octo/site", team: "Documents" });
     rmSync(own);
-    assert.equal(hidden.isError, true, JSON.stringify(hidden.json));
-    assert.match(hidden.json.message, /^The repository octo\/site already belongs to another project\.$/);
-    assert.doesNotMatch(JSON.stringify([hidden.json, (await tool.call("projects")).json]), /private-plans/);
+    assert.match(hidden.message, /^The repository octo\/site already belongs to another project\.$/);
+    assert.doesNotMatch(JSON.stringify([hidden, (await tool.call("projects")).json]), /private-plans/);
 
     const terminal = home.terminal(home.owner, "owner-terminal");
     const chat = home.terminal(home.chat, "chat-terminal");
@@ -272,7 +275,7 @@ test(
       `${projectId} ${state}`.trim(),
     );
     // The refused requests stay in the list with their reasons.
-    const expected = [`${first} ready`, `${second} ready`, ...Array(4).fill("refused")];
+    const expected = [`${first} ready`, `${second} ready`, ...Array(refusals).fill("refused")];
     assert.deepEqual(states.sort(), expected.sort());
     next.child.kill("SIGINT");
     assert.deepEqual(await next.closed, [0, null], last(said));
