@@ -809,6 +809,7 @@ test("the account's file must hold one plain address that only the owner can rea
     return accountProblem(at);
   };
   assert.equal(problem("someone@example.com\n"), undefined);
+  assert.match(problem("a@b.co\n") ?? "", /at least 8 bytes/);
   for (const content of ["", "someone", "someone@example.com\0", " someone@example.com", "a@b.c\nd@e.f\n", "é@b.c"])
     assert.match(problem(content) ?? "", /one e-mail address/, JSON.stringify(content));
   for (const mode of [0o700, 0o644]) assert.match(problem("a@b.c", mode) ?? "", /chmod 600/);

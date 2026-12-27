@@ -53,9 +53,10 @@ export function intakeBindings({ db, servingBuild, source }: Options): readonly 
   return [
     [
       "SubmitIntake",
-      async (caller, input, { projectId }) => {
+      async (caller, input, { projectId }, _stepUp, check) => {
         const context = await openForOwner(db, caller, projectId);
         if (!context) return undefined;
+        await check?.();
         const command = readCommand(input);
         const { payload } = command;
         if (!validateSubmitIntake(payload)) throw new Error("Invalid command");

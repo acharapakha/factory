@@ -9,6 +9,7 @@ import {
 } from "@acharapakha/factory-contracts";
 import { counter } from "./core.ts";
 import { declare } from "./declare.ts";
+import { UNDELIVERED } from "./intakes.ts";
 
 export const active = declare<[], { releaseId: string; revision: number }>(
   "callback",
@@ -23,8 +24,7 @@ export const active = declare<[], { releaseId: string; revision: number }>(
 export const OPEN_WORK = `select from public.items_projection where status not in ('failed','closed','cancelled')
  union all select from public.intakes i where i.try_number is not null and i.record->>'disposition'<>'dismissed'
   and not exists(select from public.items_projection p where p.item_id=i.item_id)
-  and not exists(select from public.outbox o where o.kind=1 and o.state=3 and o.target_ref=i.item_id
-   and o.dedupe_key=i.intake_id)`;
+  and not ${UNDELIVERED}`;
 export const hasOpenItem = declare<[], boolean>("callback", `select from (${OPEN_WORK}) as open limit 1`, () => true);
 
 export const insertRelease = declare<[string, string, string, string, string, string], boolean>(

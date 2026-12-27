@@ -2,6 +2,7 @@ import {
   type BoundIntakeSignal,
   type CommandReceipt,
   type IntakeRecord,
+  type ItemState,
   type Labels,
   type Ref,
   validateContract,
@@ -67,9 +68,8 @@ function itemRef(projectId: string, kind: "item" | "running_item", itemId: strin
 const isRef = (value: object): value is Ref => validateContract("urn:factory:common:Ref:1", value).ok;
 
 /** Whether an item can't do anything any more, so that a new one may start. */
-const over = ({ record, status, undelivered }: ReturnType<typeof sql.latestTry.decode>) =>
-  (status !== null && ended.includes(status)) ||
-  (status === null && (record.disposition === "dismissed" || undelivered));
+export const over = (item: ReturnType<typeof sql.latestTry.decode> | { status: ItemState }) =>
+  item.status === null ? item.record.disposition === "dismissed" || item.undelivered : ended.includes(item.status);
 
 /** The ticket at work in this project, if there is one. */
 export const openTicket = async (query: Tx["query"]) => (await query(sql.openTries)).find((found) => !over(found));
