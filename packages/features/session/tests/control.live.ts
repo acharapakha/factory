@@ -1,4 +1,4 @@
-// The control activities on a real PostgreSQL, run by packages/platform-db/tests/postgres.sh after the storage proofs.
+// The control activities on a real PostgreSQL, run by packages/platform-db/tests/postgres.sh beside the races.
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { isDeepStrictEqual } from "node:util";

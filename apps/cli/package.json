@@ -5,6 +5,9 @@
   "description": "The factory command: a registry of verbs with safe terminal output.",
   "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
+  "ci": {
+    "testShards": 2
+  },
   "bin": {
     "factory": "./src/main.ts",
     "factory-mcp": "./src/mcp.ts"
