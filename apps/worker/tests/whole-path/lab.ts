@@ -231,15 +231,28 @@ export class Ticket {
     return Promise.race([answer, late]);
   }
 
-  /** `asked` for an item that first waits for limits of its own: once nothing works any more, minutes are skipped. */
-  async askedAfterLimits(quietMs: number): Promise<ApprovalRow> {
-    let there = false;
-    const asked = this.asked().finally(() => {
-      there = true;
-    });
-    await Promise.race([asked, new Promise((resolve) => setTimeout(resolve, quietMs))]);
-    while (!there) await this.#env.sleep("1 minute");
-    return asked;
+  /** Wait in server time inside a stand-in. The test must also let the server skip time. */
+  async delay(ms: number, afterRun?: RunId): Promise<void> {
+    if (afterRun) {
+      const route = buildRoute({ kind: "run", projectId: this.world.projectId, runId: afterRun });
+      // A failed run has closed too. The item decides what that failure means.
+      await this.#within(this.#client.result(route)).catch(async (error: unknown) => {
+        if ((await this.#client.inspect(route)).state !== "closed") throw error;
+      });
+    }
+    await this.#env.sleep(ms);
+  }
+
+  /** Let the server skip waits while the test or a held turn waits for an event. */
+  async skipping<T>(answer: Promise<T>): Promise<T> {
+    const clock = this.#env.connection.testService;
+    assert.ok(clock);
+    await clock.unlockTimeSkipping({});
+    try {
+      return await answer;
+    } finally {
+      await clock.lockTimeSkipping({});
+    }
   }
 
   /** The run of the next turn that a test holds open. */

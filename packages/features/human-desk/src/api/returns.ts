@@ -8,7 +8,7 @@ export type Returns = Pick<ApprovalReturns, "state" | "used" | "limit">;
 
 export async function returnsOf(read: Reads, { state, waiter }: StoredApproval): Promise<Returns> {
   const { approvalId } = state.scope;
-  const returns = await read.sentBack(waiter.itemId);
+  const returns = await read.returns(waiter.itemId);
   const [assessed] = await read.shipRecords("assessment", approvalId);
   // The gate wrote it down when it asked. Work that began before there was a way back has no such note.
   const supported =

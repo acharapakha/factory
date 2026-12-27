@@ -37,7 +37,8 @@ interface Continued {
   effectSeq: number;
   pending: Pending | LegacyPending;
   settings: wire.SettingsSnapshotResult;
-  session: Session;
+  session?: Session;
+  restartHost?: string;
   fenceState?: runs.RunFenceState;
   quotaRetries?: number;
   /** The turns so far whose end no journal tells. Without the list nobody knows whether there are any. */
@@ -141,6 +142,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   const boundaryIO = boundary(start, pending, io, count);
   let settings = carried?.settings;
   let session = carried?.session;
+  let restartHost = carried?.restartHost;
   let fenceState: runs.RunFenceState | undefined =
     carried?.fenceState ?? (session && { tag: "live", fence: session.fence });
   let slot: wire.SlotRelease | undefined;
@@ -251,10 +253,15 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     }
     session = undefined;
   }
-  async function read(key: wire.ReadTurnRequest, expected?: wire.CommittedTurn["turnOutcome"]) {
-    const committed = await io.readTurn(key);
+  async function read(committed: wire.CommittedTurn) {
     requireValid(settings && committed.turnOutcome);
-    if (expected !== undefined) requireValid(committed.turnOutcome === expected);
+    if (committed.restart) {
+      requireValid(session && committed.turnOutcome === "continue" && !committed.resultRef);
+      restartHost = session.hostId;
+      await teardown();
+      await release("wait");
+      if (!fenced) await attempt();
+    }
     approvalPending = committed.turnOutcome === "approval_requested";
     commits++;
     recoveries = 0;
@@ -262,7 +269,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     if (!pending.collection && turn?.objectiveRef === pending.advice[0]) pending.advice.shift();
     pending.asks.push(...committed.askIds);
     resultRef = committed.resultRef;
-    await boundaryIO.close(key.logicalTurn);
+    await boundaryIO.close(committed.logicalTurn);
     await boundaryIO.observe(settings, false, committed);
     return committed;
   }
@@ -273,7 +280,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     const disposition = await io.abandonTurn({ logicalTurn, fence, event });
     let committed: wire.CommittedTurn | undefined;
     if (disposition.variant === "already_committed")
-      committed = await read({ logicalTurn, checkpointId: disposition.checkpointId });
+      committed = await read(await io.readTurn({ logicalTurn, checkpointId: disposition.checkpointId }));
     else {
       requireValid(
         disposition.event === event &&
@@ -461,6 +468,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     }
     if (result.variant !== "ready") return result.variant;
     if (interrupted()) return;
+    restartHost = undefined;
     session.native = result.nativeResume === true;
     await io.bindRunToken({
       projectId,
@@ -519,7 +527,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
           if (resume) return notResumed(resume, "provision_failed");
           return move({ type: "binding_exhausted" });
         }
-        requireValid(!replacing || previous?.hostId === hostId);
+        requireValid(!restartHost || restartHost === hostId);
+        requireValid(!replacing || (previous?.hostId ?? restartHost) === hostId);
         if (state.tag === "requested") await move({ type: "slots_granted" });
         if (interrupted()) return;
         const result = await provision(current, choice, resolution, hostId, sessionId, kept);
@@ -581,10 +590,18 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       { type: "commit", fence: stored.committedFence, current: fenceState, digest: journalDigest },
     );
     requireValid(logical.ok && logical.value.state.tag === "committed");
-    const outcome = result.turnOutcome;
+    const key = { logicalTurn, checkpointId: stored.checkpointId };
+    // Older histories recorded the transition before reading the checkpoint.
+    const committed = patched("read-turn-before-transition") ? await io.readTurn(key) : undefined;
+    const outcome = committed?.turnOutcome ?? result.turnOutcome;
+    requireValid(
+      committed?.restart ? result.turnOutcome === "result" && outcome === "continue" : outcome === result.turnOutcome,
+    );
     turn.step({ type: "turn_committed", outcome });
     await move({ type: "turn_committed", outcome }, { causeRef: stored.checkpointId });
-    await read({ logicalTurn, checkpointId: stored.checkpointId }, outcome);
+    const storedTurn = committed ?? (await io.readTurn(key));
+    requireValid(storedTurn.turnOutcome === outcome);
+    await read(storedTurn);
     turn = undefined;
     unfinished = false;
   }
@@ -993,8 +1010,10 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   }
 
   async function admission() {
-    requireValid(session && fenceState?.tag === "live");
-    if (!runs.isCurrent(session.fence, fenceState.fence) && !(await setup({ current: fenceState.fence }))) return;
+    requireValid(fenceState?.tag === "live");
+    if ((!session || !runs.isCurrent(session.fence, fenceState.fence)) && !(await setup({ current: fenceState.fence })))
+      return;
+    requireValid(session);
     const { fence, profile } = session;
     const hostId = slot?.reservationIds ? session.hostId : await admit(fence, profile);
     if (interrupted()) return;
@@ -1117,10 +1136,11 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
             await move({ type: "task_result_submitted" }, { causeRef: resultRef });
             break;
           }
-          requireValid(settings && session && fenceState);
+          requireValid(settings && (session || restartHost) && fenceState);
           if (commits >= settings.values["run.turns_per_history"]) {
             return continueAsNew(start, {
-              session,
+              ...(session && { session }),
+              ...(restartHost && { restartHost }),
               settings,
               pending,
               effectSeq,

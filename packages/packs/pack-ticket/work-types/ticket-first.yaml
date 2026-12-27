@@ -36,7 +36,7 @@ definition:
       to:
         variant: terminate
         outcomeId: delivered
-    # What the owner sends back is worked on again, at most twice, and the new run is told the owner's words.
+    # The owner and eligible failed checks share two returns. The writer gets the owner's notes or the scanned check output.
     - edgeId: ship_sent_back
       from: ship
       onOutcome: sent_back
@@ -45,8 +45,7 @@ definition:
         stageId: implement
       cap: 2
       onCap: ship_rejected
-    # Nobody tells a new run about anything else that was wrong. So red CI, a base branch that moved or a missing commit
-    # end the item with that reason instead of sending it back to implement.
+    # A failed check ends the item here if it cannot trigger a return or both returns are spent.
     - edgeId: ship_ci_failed
       from: ship
       onOutcome: ship_condition_unmet

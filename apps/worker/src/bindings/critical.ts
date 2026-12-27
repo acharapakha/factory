@@ -37,8 +37,13 @@ interface Change {
 export async function criticalFacts(
   { mirrorPath, baseRevision, headRevision, ownSources }: Change,
   paths: readonly string[],
+  firstFailedHead: string | undefined,
 ) {
   const files = await changedFiles({ mirrorPath, baseSha: baseRevision, headSha: headRevision }, contentMatters);
   if (!files.ok) throw new host_unreadable("The files of the finished change can't be read now");
-  return { files: files.value, paths, ownSources };
+  const facts = { files: files.value, paths, ownSources };
+  if (firstFailedHead === undefined) return facts;
+  const compared = await changedFiles({ mirrorPath, baseSha: firstFailedHead, headSha: headRevision }, () => false);
+  if (!compared.ok) throw new host_unreadable("The changes since the failed check can't be read now");
+  return { ...facts, afterRed: { headRevision: firstFailedHead, paths: compared.value.map(({ path }) => path) } };
 }

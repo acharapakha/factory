@@ -68,6 +68,8 @@ export interface ShipSnapshot {
   /** What the rules for critical changes look at. The files are those between the base and the head of the source. */
   critical: {
     files: readonly ChangedFile[];
+    /** All paths that differ from the first head sent back after a failed check. */
+    afterRed?: { readonly headRevision: string; readonly paths: readonly string[] };
     /** Paths that the project itself calls critical. */
     paths: readonly string[];
     /** The ticket of the item and its comments. */

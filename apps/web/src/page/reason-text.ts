@@ -8,8 +8,63 @@ const NOT_AS_CHECKED =
 
 /** What a stored reason means for the owner. The code itself is always shown with it. */
 export const REASONS = new Map<string, string>([
+  ["writer_finished", "The writer has finished. Use send-back at approval."],
+  ["conversation_full", "The conversation is full."],
   // Why an item ended.
-  ["ci_wait_exhausted", "The time for the checks and the merge was over. Nothing was merged."],
+  [
+    "ci_wait_exhausted",
+    "Time ran out before the checks and merge finished. Check the pull request before starting the ticket again.",
+  ],
+  [
+    "ci_returns_exhausted",
+    "Checks failed after the ticket used both returns. Review the open pull request and fix the remaining failure there.",
+  ],
+  [
+    "ci_return_unconfirmed",
+    "The factory could not confirm whether it saved the failed check for the agent. Check the pull request and the worker before starting again.",
+  ],
+  [
+    "ci_evidence_changed",
+    "The factory could not match the failed check to the approved change. Check the latest commit and runs on the pull request.",
+  ],
+  [
+    "ci_evidence_unsupported",
+    "The factory could not identify a supported GitHub Actions failure. Review the failed checks on the pull request.",
+  ],
+  [
+    "ci_joined_head_unsupported",
+    "The failed commit includes a change to the target branch or differs from the agent's commit. Review the pull request and start again from the current target branch.",
+  ],
+  [
+    "ci_startup_failure",
+    "The check could not start. Check the workflow configuration in GitHub Actions and run it again.",
+  ],
+  ["ci_cancelled", "The check was cancelled. Look for a newer run or rerun the check on the pull request."],
+  ["ci_timed_out", "The check ran out of time. Check the job log for a stalled step before running it again."],
+  [
+    "ci_base_failed",
+    "The same job also failed on the base commit. Fix the failure on the target branch before starting the ticket again.",
+  ],
+  [
+    "ci_base_unknown",
+    "The factory could not verify that the same job passed on the base commit. Check the runs for that commit in GitHub Actions.",
+  ],
+  [
+    "ci_no_failed_step",
+    "The job failed, but the factory could not identify a failed step. Review the job log in GitHub Actions.",
+  ],
+  [
+    "ci_log_withheld",
+    "The factory could not safely share the failed check's log with the agent. Review it in GitHub Actions and keep sensitive details out of the ticket.",
+  ],
+  [
+    "ci_log_unavailable",
+    "The factory could not read the failed check's log. Check that the log is still available and the factory has access to GitHub Actions.",
+  ],
+  [
+    "ci_dispatch_exhausted",
+    "The factory used its last merge attempt. Nothing was merged. Check the pull request and the repository's merge rules.",
+  ],
   ["ci_never_started", "No check ever appeared for this commit. Nothing was merged. Does the repository run CI?"],
   [
     "ci_check_missing",
@@ -40,6 +95,10 @@ export const REASONS = new Map<string, string>([
   [
     "base_moved",
     "The target branch has moved since the work began, so the change no longer fits it. Nothing was merged. Start the ticket again.",
+  ],
+  [
+    "base_moved_after_push",
+    "The target branch moved after a push. Nothing was merged. Review the pull request before starting the ticket again.",
   ],
   [
     "base_clash",
@@ -78,6 +137,18 @@ export const REASONS = new Map<string, string>([
   ["approval_voided_repeatedly", "The approval lost its validity too often."],
   ["approvals_exhausted", "The item asked for too many approvals."],
   ["ship_not_planned", "The change could not be planned for shipping."],
+  [
+    "non_fast_forward",
+    "The correction would replace a commit the factory already pushed. Check the branch history and put the correction on top of the pushed commit.",
+  ],
+  [
+    "pr_representation_changed",
+    "The pull request changed or was closed after the factory pushed it. Review its status, commits and edits before starting the ticket again.",
+  ],
+  [
+    "unknown_pr",
+    "The factory could not find the earlier pull request. Check that it still exists and that the factory can read it before starting the ticket again.",
+  ],
   ["proposal_not_allowed", "The project's rules do not allow this change to ship."],
   ["gate_not_assessed", "The factory's own check of the change gave no answer."],
   ["inputs_unbound", "The facts for the approval were incomplete or did not fit together."],

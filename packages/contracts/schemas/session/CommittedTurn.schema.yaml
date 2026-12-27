@@ -19,3 +19,4 @@ properties:
   checkIns: { type: array, items: { $ref: "urn:factory:check-in:CheckInOccurrence:1" } }
   failureObservations: { $ref: "urn:factory:session:FailureObservations:1" }
   resultRef: { $ref: "urn:factory:common:Id:1" }
+  restart: { type: boolean, description: The host finished but another turn needs a fresh session. }

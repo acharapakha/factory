@@ -13,7 +13,7 @@ import {
 } from "@acharapakha/factory-platform-db";
 import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
 import { ApplicationFailure } from "@temporalio/activity";
-import { objectiveContent, objectiveDerivation, objectiveSources, ownersWords } from "../objective.ts";
+import { objectiveContent, objectiveDerivation, ownersWords, returnReason } from "../objective.ts";
 
 export interface MessagingOptions {
   /** The one project this worker serves. */
@@ -59,14 +59,13 @@ export function messagingActivities({ context, files }: MessagingOptions) {
     }
     // Nothing here stores an objective of another kind, such as an answer to a check-in.
     if (objectiveRef !== undefined) refuse("invalid_request", "The requested objective is not stored");
-    const sources = objectiveSources(found.evidence, logicalTurn.assignmentId);
-    if (!sources) return refuse("invalid_request", "No ticket text is stored for this item");
-    const { ticket, finding, findings } = sources;
+    const ticket = found.evidence.artifacts.findLast((a) => a.mediaKind === "ticket_objective");
+    if (!ticket) return refuse("invalid_request", "No ticket text is stored for this item");
     const words = ownersWords(found.evidence, found.sentBack);
     if (!words) return refuse("invalid_request", "What the owner wrote is not stored for this item");
-    // Each time a stage starts again, the reason must have been stored. An older reason would mislead.
-    if (findings + words.length < found.earlierPasses)
-      refuse("invalid_request", "This stage started again, but nothing says why it was sent back");
+    const returned = returnReason(found, words);
+    if (!returned) refuse("invalid_request", "This stage started again, but nothing says why it was sent back");
+    const { finding } = returned;
     const work = await text(ticket.digest);
     const reason = finding && (await text(finding.digest));
     if (!work.trim() || (reason !== undefined && !reason.trim()))
@@ -75,13 +74,18 @@ export function messagingActivities({ context, files }: MessagingOptions) {
       work,
       reason,
       words.map(({ text: said }) => said),
+      returned,
+      found.remarks.map(({ text }) => text),
     );
     // The bytes come first, so a stored digest always has its content.
     const put = await files.put(projectId, content.bytes, content.digest);
     if (!put.ok) throw new Error(`The file store refused the turn content: ${put.error.kind}`);
     const used = finding ? [ticket, finding] : [ticket];
-    const stored = await recordTurnObjective(context, request, content, (now) =>
-      objectiveDerivation(now.labels, used, words),
+    const stored = await recordTurnObjective(
+      context,
+      request,
+      { digest: content.digest, size: content.size, remarkIds: found.remarks.map((c) => c.citationId) },
+      (now) => objectiveDerivation(now.labels, used, [...words, ...found.remarks]),
     );
     return bindBatch(
       context,

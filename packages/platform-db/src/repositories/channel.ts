@@ -6,6 +6,7 @@ import type { ProjectContext } from "../bindings.ts";
 import { activeItem, launchOf } from "../statements/assemblies.ts";
 import * as sql from "../statements/channel.ts";
 import { head } from "../statements/core.ts";
+import { waiting } from "../statements/remarks.ts";
 import * as turns from "../statements/runs.ts";
 import { TransactionError, type Tx } from "../transaction.ts";
 import { type AfterPositions, priorAnswer, recordActivityWith, repository } from "./activity.ts";
@@ -357,7 +358,7 @@ async function checkpoint(
   if (!row || row.reason || !equal(row.fence, fence)) superseded();
   if (row.committed) {
     if (row.committed.digest !== hash) conflict();
-    if (data.summary) await assertSameSummary(tx, row.lineage, data.summary);
+    if (data.summary && !row.committed.outcome.restart) await assertSameSummary(tx, row.lineage, data.summary);
     return { disposition: row.committed.disposition, replay: true };
   }
   const next = channel.logicalTurnTransition(
@@ -394,7 +395,12 @@ async function checkpoint(
       })
     : data.labels;
   const labels = await joinedLabels(tx, fence.runId, own, channel.joinLabels);
-  if (data.summary) await saveChangeSummary(tx, t.projectId, row.lineage, data.summary);
+  // The host sealed a candidate. Only the last one may publish a head or finish the run.
+  if (outcome.turnOutcome === "result" && (await tx.query(waiting, fence.runId, t.logicalTurnSeq))[0]) {
+    const { resultRef: _, ...rest } = outcome;
+    outcome = { ...rest, turnOutcome: "continue", restart: true };
+  }
+  if (data.summary && !outcome.restart) await saveChangeSummary(tx, t.projectId, row.lineage, data.summary);
   if (data.completion.turnOutcome === "result") {
     // Use the writer's launch even when another attempt adopted the seal.
     const [launch] = await tx.query(launchOf, ...execution(data.completion.fence));
@@ -578,7 +584,7 @@ export async function commitTurn(
       if (!data.summary) return;
       const [row] = await tx.query(turns.shareTurn, ...key(command.logicalTurn));
       if (!row) superseded();
-      await assertSameSummary(tx, row.lineage, data.summary);
+      if (!row.committed?.outcome.restart) await assertSameSummary(tx, row.lineage, data.summary);
     });
   return dispositionOf(stored, command);
 }

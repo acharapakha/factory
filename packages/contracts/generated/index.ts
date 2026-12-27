@@ -150,6 +150,7 @@ export type { StepReportRef } from "./types/human-desk/StepReportRef.ts";
 export type { VerifiedHumanOutcome } from "./types/human-desk/VerifiedHumanOutcome.ts";
 export type { WithdrawApproval } from "./types/human-desk/WithdrawApproval.ts";
 export type { WithdrawWaiterResult } from "./types/human-desk/WithdrawWaiterResult.ts";
+export type { WriterTalk } from "./types/human-desk/WriterTalk.ts";
 export type { AdmissionAssessment } from "./types/intake/AdmissionAssessment.ts";
 export type { AdmissionResult } from "./types/intake/AdmissionResult.ts";
 export type { IngressResult } from "./types/intake/IngressResult.ts";
@@ -415,6 +416,8 @@ export type { UpdateMachineSettings } from "./types/settings/UpdateMachineSettin
 export type { UpdateProjectSettings } from "./types/settings/UpdateProjectSettings.ts";
 export type { UpdateUserSettings } from "./types/settings/UpdateUserSettings.ts";
 export type { VerifySettingsChallenge } from "./types/settings/VerifySettingsChallenge.ts";
+export type { AutomaticReturn } from "./types/ship/AutomaticReturn.ts";
+export type { AutomaticReturnRequest } from "./types/ship/AutomaticReturnRequest.ts";
 export type { BaseJoin } from "./types/ship/BaseJoin.ts";
 export type { BaseJoinRequest } from "./types/ship/BaseJoinRequest.ts";
 export type { ChangeSummary } from "./types/ship/ChangeSummary.ts";
@@ -670,6 +673,7 @@ export {
   validateVerifiedHumanOutcome,
   validateWithdrawApproval,
   validateWithdrawWaiterResult,
+  validateWriterTalk,
 } from "./validators/human-desk.js";
 export {
   validateAdmissionAssessment,
@@ -973,6 +977,8 @@ export {
   validateUpdateUserSettings,
 } from "./validators/settings-write.js";
 export {
+  validateAutomaticReturn,
+  validateAutomaticReturnRequest,
   validateBaseJoin,
   validateBaseJoinRequest,
   validateChangeSummary,

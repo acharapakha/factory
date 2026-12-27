@@ -23,6 +23,16 @@ test("every reason an item can end with has words for the owner", () => {
   );
 });
 
+// A later pass may already have updated the pull request before the target branch moved.
+test("a move after a push tells the owner to review the pull request", () => {
+  const words = reasonText("base_moved_after_push");
+  assert.match(
+    words,
+    /moved after a push\. Nothing was merged\. Review the pull request before starting the ticket again\./,
+  );
+  assert.equal(boardReasonText("base_moved_after_push"), words);
+});
+
 // Why: the owner needs to know which part of the run the factory could not check.
 test("a journal outage explains the missing end of the last turn", () => {
   const words = reasonText("journal_unread");

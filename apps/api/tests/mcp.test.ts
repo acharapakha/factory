@@ -128,6 +128,10 @@ test("startup names unusable scan settings without printing their values", (t) =
     assert.match(String(said), why);
     assert.doesNotMatch(String(said), /a@b.co/);
   }
+  writeFileSync(env.FACTORY_ACCOUNT_FILE, "owner@example.invalid");
+  writeFileSync(join(root, "postgres/factory_app"), "tiny");
+  assert.match(String(start(env)[2]), /postgres\/factory_app.*at least 8 bytes/);
+  writeFileSync(join(root, "postgres/factory_app"), "password");
   writeFileSync(key, "tiny");
   assert.match(String(start(env)[2]), /runner\/key.*at least 8 bytes/);
   writeFileSync(key, "synthetic-key");

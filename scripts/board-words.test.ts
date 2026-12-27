@@ -41,6 +41,9 @@ function part(code: string, from: string, to: string): string {
 type Place = "box" | "text";
 /** Every line of a card: as the factory's code has it, an example, and where the board shows it. In a card's order. */
 const LINES: readonly (readonly [source: string | null, example: string, place: Place])[] = [
+  ["CHANGED AFTER A RED CHECK", "", "box"],
+  [null, "Only you can approve this change. Checks first failed on 01. Changed paths: 1.", "box"],
+  [null, '    "test.ts"', "box"],
   // The owner said yes to nearly the same change a moment ago, so they have to notice what is different.
   [
     "The target branch … has moved. This is the same work on the new …, so you are asked again:",

@@ -22,8 +22,10 @@ Defines three ticket work types: the planned one from intake through verified PR
 
 - `pack.yaml` declares the pack identity, core pack compatibility, and included work types.
 - `work-types/ticket.yaml` declares stages, role bindings, routes, permitted effects, and completion requirements.
-- `work-types/ticket-first.yaml` declares `ticket_without_validation`: implement, then ship. No second agent validates the work, which its type ID says on every item. Its merge policy is `human_only`, it requires no output or checkpoint, and its stages add no tool of their own. Only a change that the owner sends back leads to implement again, at most twice, because that run is told the owner's words. A new run is told nothing else, so red CI, a moved base branch or a missing commit end the item with that reason. It shares nothing with `ticket.yaml`, so either can change or go alone.
-- `work-types/ticket-with-review.yaml` declares `ticket_with_review`: implement, review, ship. The reviewer changes nothing and decides nothing. Every end of the review leads to ship, also a failed one, so the finished change always reaches the owner. What the owner sends back is worked on and reviewed again, at most twice.
+- `work-types/ticket-first.yaml` declares `ticket_without_validation`: implement, then ship. No second agent validates the work, which its type ID says on every item. Its merge policy is `human_only`, it requires no output or checkpoint, and its stages add no tool of their own. It shares nothing with `ticket.yaml`, so either can change or go alone.
+- `work-types/ticket-with-review.yaml` declares `ticket_with_review`: implement, review, ship. The reviewer changes nothing and decides nothing. Every end of the review leads to ship, also a failed one, so the finished change always reaches the owner. A returned change goes through review again.
+
+In both types, the owner and eligible failed checks share two returns to `implement` on `ship_sent_back`. The writer receives the owner's notes or the scanned check output. A failed check that cannot send the change back, including when both returns are spent, ends the item on `ship_ci_failed`.
 
 ## State
 
