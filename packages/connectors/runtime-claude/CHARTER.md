@@ -43,7 +43,7 @@ The stand-in starts use an empty settings folder and a placeholder key, so no lo
 
 `host_session` of `platform-host-program` is the life of one turn. Only a result, no open tool call and exit code 0 together complete it. The program has five seconds to end after its result; an exit that had to be forced is a failure. A stop first interrupts, then kills the whole process group, and is reported as an interruption whatever the exit code.
 
-If the program answers a call of a tool outside the list with anything but "no such tool", the turn fails with `host_tool_answered` and the pass is taken back. The same happens to the pass when such a call never gets its refusal.
+If the program answers a call of a tool outside the list with anything but "no such tool", the turn fails with `host_tool_answered` and the pass is taken back. The same happens to the pass when such a call never gets its refusal. Both cases notify the host through the optional `onHostTool` callback.
 
 ## Tokens
 

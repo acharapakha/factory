@@ -20,11 +20,12 @@ const refusal = (reason: string) => (error: unknown) => error instanceof Runtime
 
 // Both installations stay for the whole file: each check takes a second, and a session doesn't change it.
 let fake: Installed;
+let withdrawals = 0;
 let shared: Installed | undefined;
 before(async () => {
   shared = install();
   assert.equal((await shared.probe()).outcome, "isolated");
-  fake = install();
+  fake = install(() => withdrawals++);
   assert.equal((await fake.probe()).outcome, "isolated");
 });
 after(() => {
@@ -179,8 +180,10 @@ describe("the program did something it must not", () => {
     ],
   ] satisfies readonly (readonly [string, Partial<Control>])[])
     test(`${name}: the turn fails and the pass is gone`, async () => {
+      const before = withdrawals;
       const last = (await play(control)).at(-1);
       assert.deepEqual(last, { type: "error", errorClass: "adapter_incompatible", detail: "host_tool_answered" });
+      assert.equal(withdrawals, before + 1);
       assert.deepEqual(await fake.runtime.health(), { status: "unavailable", checkId: "codex.check_missing" });
       await assert.rejects(fake.runtime.start(fake.spec), refusal("check_missing"));
       assert.equal((await fake.probe()).outcome, "isolated");

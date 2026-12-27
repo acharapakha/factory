@@ -1,4 +1,5 @@
 // A private machine for the runner: folders, key, account address, scanner and a stand-in for the Claude program.
+import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -6,6 +7,7 @@ import { join } from "node:path";
 import type { TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { WORKSPACE_TOOL_NAMES } from "@acharapakha/factory-features/session/activities/host";
+import { type HostQuestions, serveHostQuestions } from "@acharapakha/factory-features/session/api";
 
 export const PROJECT = "11111111-aaaa-4111-8111-111111111111";
 export const ACCOUNT = "owner@example.invalid";
@@ -107,4 +109,27 @@ export function machine(
     FACTORY_SCANNER: scanner.toString().trim(),
   };
   return { home, data, env };
+}
+
+export async function runnerAnswers(
+  t: TestContext,
+  projects: string[],
+  open: (id: string) => boolean,
+  checked: NonNullable<HostQuestions["checked"]>,
+) {
+  const unasked = async () => assert.fail("not asked at a start");
+  const questions: HostQuestions = {
+    checked,
+    binding: unasked,
+    original: unasked,
+    policy: unasked,
+    turn: unasked,
+    staged: unasked,
+    used: unasked,
+    ended: async () => [],
+    open: async ({ projectId }) => open(projectId),
+  };
+  const server = await serveHostQuestions(new Map(projects.map((id) => [id, questions])), KEY);
+  t.after(() => server.close());
+  return server.url;
 }

@@ -5,13 +5,19 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, write
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { hostRegistrations, parseHostSettings, parseRunnerConfig } from "../apps/runner/src/bindings/runner.ts";
+import {
+  hostRegistrations,
+  parseHostSettings,
+  parseRunnerConfig,
+  runRunner,
+} from "../apps/runner/src/bindings/runner.ts";
 import { openSessionHost } from "../apps/runner/src/bindings/session.ts";
-import { ACCOUNT, KEY, machine, PROJECT } from "../apps/runner/tests/machine.ts";
+import { ACCOUNT, KEY, machine, PROJECT, runnerAnswers } from "../apps/runner/tests/machine.ts";
 import { fsArtifactStore } from "../packages/connectors/artifacts-fs/src/index.ts";
 import { claudeRuntime } from "../packages/connectors/runtime-claude/src/index.ts";
 import { canonicalJson, digestBytes, type JsonValue } from "../packages/contracts/src/digest.ts";
 import {
+  type ActivityHandler,
   type LaunchContent,
   registerActivities,
   type SessionAssembly,
@@ -309,6 +315,69 @@ test("what a crash left is removed also after the sandbox image was updated", as
 });
 
 const second = "22222222-aaaa-4111-8111-111111111111";
+
+// A single explicit role still needs a pass. A reporting outage must be visible and leave the worker running.
+test("reports retry before readiness and log a persistent failure even for one profile", async (t) => {
+  const { env } = machine(t);
+  const counts: number[] = [];
+  const lines: string[] = [];
+  env.FACTORY_RUNNER_URL = await runnerAnswers(t, [PROJECT], assert.fail, async ({ passed }) => {
+    counts.push(passed.length);
+    if (counts.length === 1 || passed.length) throw new Error("busy");
+    return true;
+  });
+  const log = (line: string) => lines.push(line);
+  await runRunner(parseRunnerConfig(env), parseHostSettings(env), log, log, async (_, _config, connected) => {
+    assert.deepEqual(counts, [0, 0]);
+    await connected?.();
+    assert.deepEqual(counts, [0, 0, 1, 1]);
+    assert.match(lines[0] ?? "", /Could not report program checks/);
+    assert.match(lines[1] ?? "", /Runner ready/);
+  });
+  assert.deepEqual(counts, [0, 0, 1, 1, 0]);
+});
+
+// Exercise the registered worker and the API together. A replacement probe invalidates only its own earlier pass.
+test("the API loses one pass on a new probe and the remaining pass on shutdown", { timeout: 30_000 }, async (t) => {
+  const { env } = machine(t);
+  const reports: (readonly string[])[] = [];
+  const withdrawn = Promise.withResolvers<void>();
+  env.FACTORY_RUNNER_URL = await runnerAnswers(t, [PROJECT], assert.fail, async ({ passed }) => {
+    reports.push(passed);
+    if (passed.length === 1) withdrawn.resolve();
+    return true;
+  });
+  env.FACTORY_PROFILES = JSON.stringify({
+    reviewer: { provider: "claude", model: env.FACTORY_CLAUDE_MODEL, effort: "low", modelClass: "review" },
+  });
+  const ignore = () => {};
+  await runRunner(parseRunnerConfig(env), parseHostSettings(env), ignore, ignore, async (_, config, connected) => {
+    assert.deepEqual(reports, [[]]);
+    await connected?.();
+    const [worker] = config.registrations;
+    assert.ok(worker);
+    const probe = registerActivities(worker.activities)["session.probe.v1"] as ActivityHandler<"session.probe.v1">;
+    const changed = `sha256:${"1".repeat(64)}` as const;
+    await probe({
+      projectId: worker.projectId,
+      requestId: "again",
+      profileId: "reviewer",
+      provider: "claude",
+      cliDigest: changed,
+      configDigest: changed,
+      adapterVersion: "1",
+      cliVersion: "1",
+      expectedTools: ["other"],
+      probeGeneration: 2,
+      trigger: "material_change",
+    });
+    await withdrawn.promise;
+  });
+  // The runner checks the extra profile first, then the primary one.
+  const both = reports[1];
+  assert.ok(both && new Set(both).size === 2);
+  assert.deepEqual(reports, [[], both, [both[1]], []]);
+});
 
 // Why: both workers answer the same activity names. Only the host of the registered project may answer its calls.
 test("each project has its own host activities", async (t) => {
