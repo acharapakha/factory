@@ -16,7 +16,7 @@ external:
       verdict: direct,
       reason: "Create Temporal workers, activity interceptors and injected workflow sinks",
     }
-  - { name: "@temporalio/workflow", verdict: direct, dev: true, reason: Workflows of the replay and live tests }
+  - { name: "@temporalio/workflow", verdict: direct, dev: true, reason: Workflows of the live test }
   - { name: yaml, verdict: direct, dev: true, reason: Read the contract schemas that the places table is compared with }
 ---
 
@@ -38,9 +38,17 @@ Owns per-project Temporal routing, namespace provisioning, scoped project client
 - `clientFor(connection, projectId, options?)`: a client that holds only its project's namespace. It copies every input first, then checks and sends that copy. Before every call it checks the route, that the contract is declared for that workflow, and the IDs at the contract's declared places. An Update uses the command's `commandKey` as its Update ID. When no result comes before the deadline (`updateTimeoutMs`) the outcome is `uncertain`, and sending the same command again returns the result without applying it twice.
 - `connectProject(address, projectId)`: that client on a connection of its own, and `serveBuild`, which makes new workflows start on this worker's build. A server that doesn't accept the build within a minute is given up, and the error says what to do.
 - `dispatchSink(resolveClient)`: sends only declared contracts whose stored input is valid. An undeclared contract, an unknown intent kind or an invalid input is a `DispatchContractError` before Temporal is contacted.
-- `createWorkers(config)`: control and host workers. Refuses `"shared"` mode, duplicate queues, an empty activity list, an activity declared for the other role, and workflow sinks on a host worker. A registration may name what the workflows call on its queue (`calls`); a missing one is refused by name. Control workers can be pinned to a build (`factory-worker`) and may register optional injected workflow `sinks` (`InjectedSinks`, `WorkerSinks`); host workers are never versioned and run no workflows. When one worker fails, or `fail(error)` is called, the group stops the others and `run` rejects with the first error, after 10 seconds at the latest. A worker whose server is gone can still run then, so the caller must end the process. A normal stop has no limit.
+- `createWorkers(config)`: control and host workers. Refuses `"shared"` mode, duplicate queues, an empty activity list, an activity declared for the other role, and workflow sinks on a host worker. A registration may name what the workflows call on its queue (`calls`). A missing one is refused by name. Control workers can be pinned to a build (`factory-worker`) and may register optional injected workflow `sinks` (`InjectedSinks`, `WorkerSinks`). Host workers are never versioned and run no workflows. When one worker fails, or `fail(error)` is called, the group stops the others and `run` rejects with the first error, after 10 seconds at the latest. A worker whose server is gone can still run then, so the caller must end the process. A normal stop has no limit.
 - `runWorkers(address, config, onReady?)`: the life of a worker process, from the checks to the closed connection. `onReady` is called once, when every worker is connected. When it fails, that is a failure of the group. `bundleWorkflows(path)` makes the workflow bundle.
 - The activity guard checks namespace, queue, the calling workflow's ID and type, and the payload's IDs. It also makes the SDK's client unavailable to the activity. That is a guard against mistakes in our own code, not a security boundary: the SDK still holds the client.
+
+### Workflow observations
+
+A control worker whose workflows make no sink calls needs no sink registrations. When adding a `proxySinks` call, register a no-op for that method on workers where recording is disabled. Temporal logs missing methods as errors, even during replay.
+
+A sink must only put approved fields into memory. Bind it to one project and check the workflow identity. The recorder bounds its own buffer and drops observations when full. The worker calls the sink synchronously, ignores its return value and reports only `workflow_sink_failed` on a throw or rejection.
+
+Observations can be missing or repeated, even with replay delivery off. Give each observation its own deterministic key within the project. Count identical repeats once and treat conflicting values for one key as unknown.
 
 ## Limits
 

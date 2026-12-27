@@ -37,7 +37,6 @@ export {
   type CreateWorkersConfig,
   createActivityGuardInterceptor,
   createWorkers,
-  type InjectedSinkFunction,
   type InjectedSinks,
   type ManagedWorker,
   runWorkers,

@@ -1,18 +1,15 @@
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { type ActivityHandler, implementActivity, type ProjectId } from "@acharapakha/factory-contracts";
 import type { ActivityName } from "@acharapakha/factory-contracts/temporal";
 import { ApplicationFailure, type Connection, WorkflowUpdateFailedError } from "@temporalio/client";
-import { defaultPayloadConverter } from "@temporalio/common";
-import { Worker } from "@temporalio/worker";
+import type { WorkflowInfo } from "@temporalio/workflow";
 import { parse } from "yaml";
 import {
   type ActivityContext,
   assertNamespaceMode,
   buildRoute,
-  bundleWorkflows,
   type ContractKind,
   clientFor,
   contractPlaces,
@@ -21,7 +18,6 @@ import {
   DispatchContractError,
   type DispatchIntent,
   dispatchSink,
-  type InjectedSinks,
   type ManagedWorker,
   outboxSink,
   RouteMismatchError,
@@ -32,7 +28,6 @@ import {
   type WorkerSinks,
 } from "../src/index.ts";
 import { intake } from "./relay-fixture.ts";
-import type { ObservationSinks } from "./sink-workflows.ts";
 
 const P1 = "11111111-aaaa-4111-8111-111111111111" as ProjectId;
 const P2 = "22222222-bbbb-4222-8222-222222222222" as ProjectId;
@@ -448,7 +443,10 @@ describe("workers", () => {
       created.push(params);
       return { run: async () => {}, shutdown: () => {} };
     };
+    // @ts-expect-error a host worker never runs workflows
+    const hostWithSinks: WorkerRegistration = { ...host, sinks: {} };
     const wrong: Record<string, readonly WorkerRegistration[]> = {
+      "cannot register workflow sinks": [hostWithSinks],
       "at least one": [],
       duplicate: [host, host],
       "no host activity": [{ ...host, activities: [recordTransition] }],
@@ -484,134 +482,47 @@ describe("workers", () => {
     );
   });
 
-  // Why: only control workers run workflows, so sinks belong to control registrations alone and must reach the SDK worker.
-  test("forwards optional workflow sinks on control workers and refuses them on host workers", async () => {
-    const created: WorkerCreateParams[] = [];
-    const workerFactory = async (params: WorkerCreateParams): Promise<ManagedWorker> => {
-      created.push(params);
-      return { run: async () => {}, shutdown: () => {} };
-    };
-    const sinks: InjectedSinks<ObservationSinks> = {
-      observations: { record: { fn() {} } },
-    };
-    // @ts-expect-error host workers run no workflows and accept no sinks
-    const hostWithSinks: WorkerRegistration = { ...host, sinks };
-    await assert.rejects(createWorkers({ registrations: [hostWithSinks], workerFactory }), RouteMismatchError);
-    await assert.rejects(runWorkers("127.0.0.1:1", { registrations: [hostWithSinks] }), RouteMismatchError);
-    assert.equal(created.length, 0);
-
-    await createWorkers({
-      registrations: [{ ...control, sinks }, { ...control, projectId: P2 }, host],
-      workerFactory,
-    });
-    assert.deepEqual(
-      created.map((params) => [params.namespace, params.taskQueue, params.sinks, "sinks" in params]),
-      [
-        [`proj-${P1}`, "control", sinks, true],
-        [`proj-${P2}`, "control", undefined, false],
-        [`proj-${P1}`, "run.h1", undefined, false],
-      ],
-    );
-
-    const reserved: WorkerSinks = { __temporal_reserved: { record: { fn() {} } } };
-    await assert.rejects(
-      createWorkers({ registrations: [{ ...control, sinks: reserved }] }),
-      /Cannot use sink name: '__temporal_reserved'/,
-    );
-  });
-
-  // Why: workflows that started before proxySinks calls were added have no sink events in history and must still replay cleanly.
-  test("a workflow history recorded before proxySinks replays cleanly without re-firing live sinks", {
-    timeout: 30_000,
-  }, async () => {
-    const workflowBundle = await bundleWorkflows(fileURLToPath(new URL("./sink-workflows.ts", import.meta.url)));
-    const payload = (value: unknown) => {
-      const encoded = defaultPayloadConverter.toPayload(value);
-      assert.ok(encoded);
-      return {
-        metadata: { encoding: Buffer.from(encoded.metadata?.encoding ?? []).toString("base64") },
-        data: Buffer.from(encoded.data ?? []).toString("base64"),
-      };
-    };
-    const request = {
-      projectId: P1,
-      runId: "r1",
-      assignmentId: "t1",
-      fence: { runId: "r1", attemptId: "a1", generation: 1 },
-      sessionId: "x1",
-    };
-    const answer = { sessionId: "x1", disposition: "removed" };
-    const event = (id: number, name: string, attributes: Record<string, unknown>) => ({
-      eventId: String(id),
-      eventTime: "2026-01-01T00:00:00Z",
-      eventType: `EVENT_TYPE_${name.replace(/[A-Z]/g, (letter) => `_${letter}`).toUpperCase()}`,
-      [`${name}EventAttributes`]: attributes,
-    });
-    const history = {
-      events: [
-        event(1, "workflowExecutionStarted", {
-          workflowType: { name: "session.RunWorkflow.v1" },
-          taskQueue: { name: "control" },
-          input: { payloads: [payload({ projectId: P1, runId: "r1", queue: "run.h1", request })] },
-          workflowTaskTimeout: "10s",
-          originalExecutionRunId: "exec-1",
-          firstExecutionRunId: "exec-1",
-          attempt: 1,
-        }),
-        event(2, "workflowTaskScheduled", { taskQueue: { name: "control" }, attempt: 1 }),
-        event(3, "workflowTaskStarted", { scheduledEventId: "2", requestId: "req-1" }),
-        event(4, "workflowTaskCompleted", { scheduledEventId: "2", startedEventId: "3" }),
-        event(5, "activityTaskScheduled", {
-          activityId: "1",
-          activityType: { name: "session.teardown.v1" },
-          taskQueue: { name: "run.h1" },
-          input: { payloads: [payload(request)] },
-          scheduleToCloseTimeout: "20s",
-          workflowTaskCompletedEventId: "4",
-        }),
-        event(6, "activityTaskStarted", { scheduledEventId: "5", attempt: 1, requestId: "act-1" }),
-        event(7, "activityTaskCompleted", {
-          result: { payloads: [payload(answer)] },
-          scheduledEventId: "5",
-          startedEventId: "6",
-        }),
-        event(8, "workflowTaskScheduled", { taskQueue: { name: "control" }, attempt: 1 }),
-        event(9, "workflowTaskStarted", { scheduledEventId: "8", requestId: "req-2" }),
-        event(10, "workflowTaskCompleted", { scheduledEventId: "8", startedEventId: "9" }),
-        event(11, "workflowExecutionCompleted", {
-          result: { payloads: [payload(answer)] },
-          workflowTaskCompletedEventId: "10",
-        }),
-      ],
-    };
-
-    const liveCalls: string[] = [];
-    const sinks: InjectedSinks<ObservationSinks> = {
-      observations: {
-        record: {
-          fn(info, step) {
-            liveCalls.push(`${info.workflowId}:${step}`);
-          },
-        },
-      },
-    };
-    await Worker.runReplayHistory({ workflowBundle }, history, "run/r1");
-    await Worker.runReplayHistory({ workflowBundle, sinks }, history, "run/r1");
-    assert.deepEqual(liveCalls, []);
-
-    const replayCalls: string[] = [];
-    const replaySinks: InjectedSinks<ObservationSinks> = {
+  // Why: Temporal waits for returned promises and logs failed calls with the workflow's private details.
+  test("control sinks run immediately, return nothing and report only a fixed failure code", async (t) => {
+    const errors = t.mock.method(console, "error", () => {});
+    const seen: unknown[] = [];
+    const sinks: WorkerSinks = {
       observations: {
         record: {
           callDuringReplay: true,
           fn(info, step) {
-            replayCalls.push(`${info.workflowId}:${step}`);
+            seen.push([info.workflowId, step]);
+            if (step === "throw") throw new Error("private");
+            if (step === "reject") return Promise.reject(new Error("private"));
+            return new Promise<void>(() => {});
           },
         },
       },
     };
-    await Worker.runReplayHistory({ workflowBundle, sinks: replaySinks }, history, "run/r1");
-    assert.deepEqual(replayCalls, ["run/r1:before", "run/r1:after"]);
+    const created: WorkerCreateParams[] = [];
+    await createWorkers({
+      registrations: [{ ...control, sinks }, { ...control, projectId: P2 }, host],
+      workerFactory: async (params) => {
+        created.push(params);
+        return { run: async () => {}, shutdown: () => {} };
+      },
+    });
+    const record = created[0]?.sinks?.observations?.record;
+    assert.ok(record?.callDuringReplay);
+    assert.deepEqual(
+      created.slice(1).map((worker) => worker.sinks),
+      [undefined, undefined],
+    );
+    const info = { workflowId: "private workflow" } as WorkflowInfo;
+    for (const step of ["pending", "throw", "reject"]) {
+      assert.equal(record.fn(info, step), undefined);
+      assert.deepEqual(seen.pop(), [info.workflowId, step]);
+    }
+    await Promise.resolve();
+    assert.deepEqual(
+      errors.mock.calls.map((call) => call.arguments),
+      [["workflow_sink_failed"], ["workflow_sink_failed"]],
+    );
   });
 
   // Why: a worker process without registrations must say so at once, not wait for a server.

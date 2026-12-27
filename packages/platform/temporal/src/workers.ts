@@ -16,7 +16,6 @@ import {
   type ActivityExecuteInput,
   type ActivityInboundCallsInterceptor,
   bundleWorkflowCode,
-  type InjectedSinkFunction,
   type InjectedSinks,
   NativeConnection,
   type Next,
@@ -124,8 +123,31 @@ interface RegisteredActivities {
   readonly calls?: readonly ActivityName[];
 }
 
-export type { InjectedSinkFunction, InjectedSinks };
+export type { InjectedSinks };
 export type WorkerSinks = NonNullable<WorkerOptions["sinks"]>;
+
+// Temporal awaits sink promises and logs failed calls with workflow details.
+function wrapSinks(sinks: WorkerSinks): WorkerSinks {
+  const failed = () => console.error("workflow_sink_failed");
+  const wrapped: WorkerSinks = { ...sinks };
+  for (const [name, methods] of Object.entries(sinks)) {
+    const group = { ...methods };
+    for (const [key, sink] of Object.entries(methods)) {
+      group[key] = {
+        ...sink,
+        fn(info, ...args) {
+          try {
+            void sink.fn(info, ...args)?.catch(failed);
+          } catch {
+            failed();
+          }
+        },
+      };
+    }
+    wrapped[name] = group;
+  }
+  return wrapped;
+}
 
 export type WorkerRegistration =
   | (RegisteredActivities & {
@@ -236,13 +258,8 @@ function planWorker(reg: WorkerRegistration): WorkerDescriptor & Omit<WorkerCrea
     taskQueue,
     activities: registerActivities(reg.activities) as unknown as WorkerCreateParams["activities"],
     interceptors: { activity: [() => ({ inbound: createActivityGuardInterceptor(binding) })] },
-    ...(role === "control"
-      ? {
-          workflowBundle: reg.workflowBundle,
-          buildId: reg.buildId,
-          ...(reg.sinks !== undefined ? { sinks: reg.sinks } : {}),
-        }
-      : {}),
+    ...(role === "control" ? { workflowBundle: reg.workflowBundle, buildId: reg.buildId } : {}),
+    ...(reg.sinks !== undefined ? { sinks: wrapSinks(reg.sinks) } : {}),
   };
 }
 

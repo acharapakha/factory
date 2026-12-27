@@ -1,6 +1,5 @@
-// Workflows bundled by the sink and replay tests, under the names the client may start.
-
-import { proxyActivities, proxySinks, type Sinks } from "@temporalio/workflow";
+import { proxySinks, type Sinks } from "@temporalio/workflow";
+import { "session.RunWorkflow.v1" as callHost } from "./live-workflows.ts";
 
 export interface ObservationSinks extends Sinks {
   observations: {
@@ -10,24 +9,11 @@ export interface ObservationSinks extends Sinks {
 
 const { observations } = proxySinks<ObservationSinks>();
 
-interface HostCall {
-  readonly projectId: string;
-  readonly runId: string;
-  readonly queue: string;
-  readonly request: unknown;
-}
-
-async function callHost({ queue, request }: HostCall): Promise<unknown> {
+async function observed(input: Parameters<typeof callHost>[0]): Promise<unknown> {
   observations.record("before");
-  const host = proxyActivities<Record<string, (input: unknown) => Promise<unknown>>>({
-    taskQueue: queue,
-    scheduleToCloseTimeout: "20s",
-  });
-  const teardown = host["session.teardown.v1"];
-  if (teardown === undefined) throw new Error("no activity proxy");
-  const result = await teardown(request);
+  const result = await callHost(input);
   observations.record("after");
   return result;
 }
 
-export { callHost as "session.RunWorkflow.v1" };
+export { observed as "session.RunWorkflow.v1" };

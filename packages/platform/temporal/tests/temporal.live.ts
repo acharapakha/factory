@@ -10,7 +10,7 @@ import { implementActivity, type ProjectId, validateProjectId } from "@acharapak
 import { hostQueue } from "@acharapakha/factory-contracts/temporal";
 import { Context } from "@temporalio/activity";
 import { Connection, WorkflowExecutionAlreadyStartedError } from "@temporalio/client";
-import { NativeConnection, Worker } from "@temporalio/worker";
+import { DefaultLogger, NativeConnection } from "@temporalio/worker";
 import {
   buildRoute,
   bundleWorkflows,
@@ -49,13 +49,15 @@ const unused = implementActivity("pipeline.recordTransition.v1", async () => {
 });
 
 /** Runs the workers until the test ends, then stops them before it closes what they use. */
-async function run(t: TestContext, registrations: readonly WorkerRegistration[]): Promise<Connection> {
+async function run(t: TestContext, registrations: readonly WorkerRegistration[]) {
   const client = await within("connect", Connection.connect({ address }));
   let worker: NativeConnection | undefined;
   let stopWorkers = async () => {};
+  let stopping: Promise<void> | undefined;
+  const stop = () => (stopping ??= within("stop workers", stopWorkers()));
   t.after(async () => {
     try {
-      await within("stop workers", stopWorkers());
+      await stop();
     } finally {
       if (worker !== undefined) await within("close worker connection", worker.close());
       await within("close client", client.close());
@@ -68,7 +70,8 @@ async function run(t: TestContext, registrations: readonly WorkerRegistration[])
   const starting = createWorkers({ connection: worker, registrations });
   // Set before the first wait on it, so workers that come late are stopped too.
   stopWorkers = async () => {
-    const group = await starting;
+    const group = await starting.catch(() => undefined);
+    if (!group) return;
     const running = group.run();
     group.shutdown();
     await running;
@@ -80,13 +83,13 @@ async function run(t: TestContext, registrations: readonly WorkerRegistration[])
     group.shutdown();
     await running;
   };
-  return client;
+  return { connection: client, stop };
 }
 
 // Why: two projects can use the same local item ID, so only the namespace keeps their workflows apart.
 test("two projects with the same item ID run in separate namespaces", { timeout: 120_000 }, async (t) => {
   const projects = [randomUUID() as ProjectId, randomUUID() as ProjectId];
-  const connection = await run(
+  const { connection } = await run(
     t,
     projects.map((projectId) => ({ role: "control", projectId, workflowBundle, activities: [unused] })),
   );
@@ -98,6 +101,17 @@ test("two projects with the same item ID run in separate namespaces", { timeout:
   for (const { client, route, input } of items) await within("start", client.start(route, "WorkItemWorkflow", input));
   for (const { client, route, input } of items) assert.deepEqual(await within("result", client.result(route)), input);
 });
+
+function runInput(projectId: ProjectId, hostId: string) {
+  const request = {
+    projectId,
+    runId: "r1",
+    assignmentId: "t1",
+    fence: { runId: "r1", attemptId: "a1", generation: 1 },
+    sessionId: "x1",
+  };
+  return { projectId, runId: "r1", stageRuntime: { projectId }, queue: hostQueue(hostId), request };
+}
 
 // Why: host workers are never versioned. If Temporal withheld a pinned workflow's activities from them, no run would start.
 test("an unversioned host worker runs an activity of a pinned workflow", { timeout: 120_000 }, async (t) => {
@@ -113,7 +127,7 @@ test("an unversioned host worker runs an activity of a pinned workflow", { timeo
     }
     return { sessionId, disposition: "removed" };
   });
-  const connection = await run(t, [
+  const { connection } = await run(t, [
     { role: "control", projectId, workflowBundle, activities: [unused], buildId },
     { role: "host", projectId, hostId, activities: [teardown] },
   ]);
@@ -139,14 +153,7 @@ test("an unversioned host worker runs an activity of a pinned workflow", { timeo
   }
 
   const route = buildRoute({ kind: "run", projectId, runId: "r1" });
-  const request = {
-    projectId,
-    runId: "r1",
-    assignmentId: "t1",
-    fence: { runId: "r1", attemptId: "a1", generation: 1 },
-    sessionId: "x1",
-  };
-  const input = { projectId, runId: "r1", stageRuntime: { projectId }, queue: hostQueue(hostId), request };
+  const input = runInput(projectId, hostId);
   await within("start", client.start(route, "session.RunWorkflow.v1", input));
   assert.deepEqual(await within("result", client.result(route)), { sessionId: "x1", disposition: "removed" });
   assert.equal(clientSeen, "refused");
@@ -214,7 +221,7 @@ test("a lost intake acknowledgement survives a client restart and neither start 
 }, async (t) => {
   const projectId = randomUUID();
   assert.ok(validateProjectId(projectId));
-  const connection = await run(t, [{ role: "control", projectId, workflowBundle, activities: [unused] }]);
+  const { connection } = await run(t, [{ role: "control", projectId, workflowBundle, activities: [unused] }]);
   const row = intake(projectId);
   const route = buildRoute({ kind: "work_item", projectId, itemId: row.target });
   const client = clientFor(connection, projectId);
@@ -255,115 +262,73 @@ test("a lost intake acknowledgement survives a client restart and neither start 
   assert.equal(history?.events?.filter((e) => e.workflowExecutionSignaledEventAttributes).length, 1);
 });
 
-// Why: an open workflow started before sinks existed must replay on a control worker with sinks and emit only new live observations.
-test("an already-running workflow replays on a control worker with sinks and emits live observations", {
-  timeout: 120_000,
-}, async (t) => {
+// Why: the SDK can refuse a sink after the worker connection has opened.
+test("a failed worker start still closes its connection", async (t) => {
+  const close = t.mock.method(NativeConnection.prototype, "close");
   const projectId = randomUUID() as ProjectId;
-  const hostId = `host-${randomUUID().slice(0, 8)}`;
-  const client = await within("connect", Connection.connect({ address }));
-  t.after(async () => {
-    await within("close client", client.close());
-  });
-  await within("namespace", ensureProjectNamespace(client, projectId));
-
-  const startWorkers = async (registrations: readonly WorkerRegistration[]) => {
-    const connection = await within("connect worker", NativeConnection.connect({ address }));
-    const group = await within("create workers", createWorkers({ connection, registrations }));
-    const running = group.run();
-    running.catch(() => {});
-    return {
-      async stop() {
-        try {
-          group.shutdown();
-          await within("stop workers", running);
-        } finally {
-          await within("close worker connection", connection.close());
-        }
-      },
-    };
-  };
-
-  let active = await startWorkers([{ role: "control", projectId, workflowBundle, activities: [unused] }]);
-  t.after(async () => {
-    await active.stop();
-  });
-
-  const projectClient = clientFor(client, projectId);
-  const route = buildRoute({ kind: "run", projectId, runId: "r1" });
-  const request = {
-    projectId,
-    runId: "r1",
-    assignmentId: "t1",
-    fence: { runId: "r1", attemptId: "a1", generation: 1 },
-    sessionId: "x1",
-  };
-  await within(
-    "start",
-    projectClient.start(route, "session.RunWorkflow.v1", {
-      projectId,
-      runId: "r1",
-      stageRuntime: { projectId },
-      queue: hostQueue(hostId),
-      request,
-    }),
+  const sinks = { __temporal_reserved: { record: { fn() {} } } };
+  await assert.rejects(
+    run(t, [{ role: "control", projectId, workflowBundle, activities: [unused], sinks }]),
+    /Cannot use sink name/,
   );
+  t.after(() => assert.equal(close.mock.callCount(), 1));
+});
 
-  const deadline = Date.now() + WAIT_MS;
-  for (;;) {
-    const { history } = await within(
-      "history",
-      client.workflowService.getWorkflowExecutionHistory({
-        namespace: projectClient.namespace,
-        execution: { workflowId: route.workflowId },
-      }),
-    );
-    if (history?.events?.some((event) => event.activityTaskScheduledEventAttributes)) break;
-    if (Date.now() > deadline) throw new Error("activity was not scheduled");
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
+// Why: replay checks commands but does not compare the returned payload. Finish real runs after takeover.
+for (const mode of ["without sinks", "disabled", "recording", "throwing"]) {
+  test(`control takeover preserves the result (${mode})`, { timeout: 120_000 }, async (t) => {
+    const log = t.mock.method(DefaultLogger.prototype, "log");
+    const projectId = randomUUID() as ProjectId;
+    const hostId = "h1";
+    const control = { role: "control", projectId, workflowBundle, activities: [unused] } as const;
+    const { connection, stop } = await run(t, [control]);
+    const client = clientFor(connection, projectId);
+    const route = buildRoute({ kind: "run", projectId, runId: "r1" });
+    const input = runInput(projectId, hostId);
+    await within("start", client.start(route, "session.RunWorkflow.v1", input));
 
-  await active.stop();
-  const seen: { namespace: string; workflowId: string; workflowType: string; step: string }[] = [];
-  const sinks: InjectedSinks<ObservationSinks> = {
-    observations: {
-      record: {
-        fn(info, step) {
-          seen.push({
-            namespace: info.namespace,
-            workflowId: info.workflowId,
-            workflowType: info.workflowType,
-            step,
-          });
+    // No host polls until the old worker has scheduled the activity and stopped.
+    const deadline = Date.now() + WAIT_MS;
+    for (;;) {
+      const { history } = await within(
+        "history",
+        connection.workflowService.getWorkflowExecutionHistory({
+          namespace: client.namespace,
+          execution: { workflowId: route.workflowId },
+        }),
+      );
+      if (history?.events?.some((event) => event.activityTaskScheduledEventAttributes)) break;
+      if (Date.now() > deadline) throw new Error("activity was not scheduled");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    await stop();
+
+    const seen: string[] = [];
+    const sinks: InjectedSinks<ObservationSinks> = {
+      observations: {
+        record: {
+          fn(info, step) {
+            if (mode === "disabled") return;
+            seen.push(`${info.namespace}:${info.workflowId}:${step}`);
+            if (mode === "throwing") throw new Error("private");
+          },
         },
       },
-    },
-  };
-  const teardown = implementActivity("session.teardown.v1", async ({ sessionId }) => ({
-    sessionId,
-    disposition: "removed",
-  }));
-  active = await startWorkers([
-    { role: "control", projectId, workflowBundle: sinkWorkflowBundle, activities: [unused], sinks },
-    { role: "host", projectId, hostId, activities: [teardown] },
-  ]);
-
-  assert.deepEqual(await within("result", projectClient.result(route)), { sessionId: "x1", disposition: "removed" });
-  assert.deepEqual(seen, [
-    {
-      namespace: projectClient.namespace,
-      workflowId: route.workflowId,
-      workflowType: "session.RunWorkflow.v1",
-      step: "after",
-    },
-  ]);
-
-  const { history } = await within(
-    "completed history",
-    client.workflowService.getWorkflowExecutionHistory({
-      namespace: projectClient.namespace,
-      execution: { workflowId: route.workflowId },
-    }),
-  );
-  await within("replay", Worker.runReplayHistory({ workflowBundle: sinkWorkflowBundle }, history, route.workflowId));
-});
+    };
+    const teardown = implementActivity("session.teardown.v1", async ({ sessionId }) => ({
+      sessionId,
+      disposition: "removed",
+    }));
+    await run(t, [
+      mode === "without sinks" ? control : { ...control, workflowBundle: sinkWorkflowBundle, sinks },
+      { role: "host", projectId, hostId, activities: [teardown] },
+    ]);
+    assert.deepEqual(await within("result", client.result(route)), { sessionId: "x1", disposition: "removed" });
+    const recording = mode === "recording" || mode === "throwing";
+    assert.deepEqual(seen, recording ? [`${client.namespace}:${route.workflowId}:after`] : []);
+    assert.deepEqual(
+      log.mock.calls.filter(({ arguments: [level] }) => level === "ERROR"),
+      [],
+    );
+  });
+}
