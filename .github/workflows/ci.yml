@@ -337,7 +337,7 @@ jobs:
     needs: prepare
     if: needs.prepare.outputs.apple == 'true'
     runs-on: xcode-27
-    timeout-minutes: 25
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: apps/apple
@@ -357,10 +357,12 @@ jobs:
       - run: |
           set -eo pipefail
           phone=$(xcrun simctl create ci "iPhone 17")
+          # It starts while the code compiles. Parallel tests would run on a copy, which has to start as well.
+          xcrun simctl boot "$phone"
           derived="$RUNNER_TEMP/FactoryPhone"
           xcodebuild test -quiet -jobs 4 -project Factory.xcodeproj \
             -scheme FactoryPhone -destination "id=$phone" \
-            -derivedDataPath "$derived"
+            -parallel-testing-enabled NO -derivedDataPath "$derived"
           xcrun simctl bootstatus "$phone" -b
           xcrun simctl install "$phone" \
             "$derived/Build/Products/Debug-iphonesimulator/FactoryPhone.app"
@@ -369,7 +371,7 @@ jobs:
             tee "$RUNNER_TEMP/phone-tests.log"
           checks=$(grep -c '^RUN ' "$RUNNER_TEMP/phone-tests.log")
           grep -Fx "PhoneBehaviorTests: $checks/$checks passed" "$RUNNER_TEMP/phone-tests.log"
-        timeout-minutes: 12
+        timeout-minutes: 15
 
   package:
     needs: prepare
