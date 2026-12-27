@@ -1,6 +1,10 @@
+import type { TurnExecution } from "@acharapakha/factory-contracts";
+import type { AllActivities } from "@acharapakha/factory-contracts/temporal";
 import {
+  ActivityCancellationType,
   condition,
   defineSignal,
+  proxyActivities,
   setHandler,
   sleep,
   type WorkflowInterceptorsFactory,
@@ -8,6 +12,16 @@ import {
 } from "@temporalio/workflow";
 
 export * from "../src/workflows/index.ts";
+
+// Wait for the host's actual answer even after the workflow asks it to stop.
+export function CancellableTurn(input: TurnExecution) {
+  const host = proxyActivities<AllActivities>({
+    startToCloseTimeout: "1m",
+    heartbeatTimeout: "30s",
+    cancellationType: ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
+  });
+  return host["session.runTurn.v1"](input);
+}
 
 export async function Inbox(count: number) {
   const messages: unknown[] = [];

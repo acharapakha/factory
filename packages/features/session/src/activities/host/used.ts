@@ -101,12 +101,12 @@ export async function recoverUsage(host: UsageHost) {
   } catch {
     report(host, "usage_recovery_failed");
   }
-  async function send(file: string, used: TurnUsed) {
+  async function send(file: string, used: TurnUsed, checkpointed = true) {
     try {
       await host.used(used);
     } catch (error) {
       const retryable = !(error instanceof Refusal);
-      if (retryable) files.add(file);
+      if (retryable && checkpointed) files.add(file);
       report(host, "usage_store_failed");
       if (retryable) return false;
     }
@@ -138,7 +138,7 @@ export function attemptUsage(
   host: UsageHost,
   { fence, logicalTurn }: TurnExecution,
   journalId: string,
-  send: (file: string, used: TurnUsed) => Promise<boolean>,
+  send: (file: string, used: TurnUsed, checkpointed: boolean) => Promise<boolean>,
 ) {
   const file = join(pending(host), `${journalId}.json`);
   let total: TurnUsed | undefined = {
@@ -151,6 +151,7 @@ export function attemptUsage(
     outputTokens: 0,
   };
   let reported = false;
+  let checkpointed = false;
   let published: Promise<boolean> | undefined;
   return {
     async observe(event: Reported) {
@@ -159,7 +160,10 @@ export function attemptUsage(
       if (total) {
         try {
           await replace(file, JSON.stringify(total));
+          checkpointed = true;
         } catch {
+          // If removal fails too, the file can still contain an earlier count.
+          checkpointed = false;
           report(host, "usage_checkpoint_failed");
           await remove(host, file, "usage_checkpoint_remove_failed");
         }
@@ -169,7 +173,7 @@ export function attemptUsage(
       reported = true;
     },
     publish() {
-      if (reported && total) published = send(file, total);
+      if (reported && total) published = send(file, total, checkpointed);
     },
     async settled(signal?: AbortSignal) {
       if (!published || signal?.aborted) return;

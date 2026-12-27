@@ -5,7 +5,10 @@ import fs from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout } from "node:timers/promises";
-import { MockActivityEnvironment } from "@temporalio/testing";
+import { fileURLToPath } from "node:url";
+import { Context } from "@temporalio/activity";
+import { MockActivityEnvironment, TestWorkflowEnvironment } from "@temporalio/testing";
+import { Worker } from "@temporalio/worker";
 import { Refusal } from "../src/activities/host/index.ts";
 import { email, execution, fixtureHost } from "./host-fixture.ts";
 
@@ -233,43 +236,53 @@ if (process.send) {
     ]);
   });
 
-  test("a failed usage checkpoint update sends current counts and removes the stale checkpoint", async (t) => {
-    const f = fixtureHost(t);
-    const sent: unknown[] = [];
-    f.options.used = async (used) => {
-      sent.push(used);
-      throw new Error("network unavailable");
-    };
-    const host = await f.open();
-    await host.ready();
-    let writing = false;
-    const { open } = fs;
-    t.mock.method(fs, "open", async (...args: Parameters<typeof open>) => {
-      if (writing && String(args[0]).startsWith(spool(f)) && String(args[0]).endsWith(".partial")) {
-        throw new Error("no space");
-      }
-      return open(...args);
+  for (const stuck of [false, true]) {
+    test(`only current counts are sent when checkpoint removal ${stuck ? "fails" : "succeeds"} after a failed update`, async (t) => {
+      const f = fixtureHost(t);
+      const sent: unknown[] = [];
+      f.options.used = async (used) => {
+        sent.push(used);
+        if (sent.length === 1) throw new Error("network unavailable");
+        return true;
+      };
+      const host = await f.open();
+      await host.ready();
+      let writing = false;
+      const { open, rm } = fs;
+      if (stuck)
+        t.mock.method(fs, "rm", async (...args: Parameters<typeof rm>) => {
+          if (String(args[0]).startsWith(spool(f))) throw new Error("read only");
+          return rm(...args);
+        });
+      t.mock.method(fs, "open", async (...args: Parameters<typeof open>) => {
+        if (writing && String(args[0]).startsWith(spool(f)) && String(args[0]).endsWith(".partial")) {
+          throw new Error("no space");
+        }
+        return open(...args);
+      });
+      f.state.turn = async function* () {
+        yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
+        yield measurement;
+        assert.equal((await fs.readdir(spool(f))).length, 1);
+        writing = true;
+        yield measurement;
+        yield terminal;
+      };
+      assert.equal((await host.run(execution)).variant, "completed");
+      await host.end();
+      if (stuck) await host.retryUsage();
+      else await (await f.open(false)).retryUsage();
+      assert.deepEqual(sent, [
+        { ...counts, newInputTokens: 6, cacheWriteTokens: 4, cachedInputTokens: 14, outputTokens: 4 },
+      ]);
+      assert.deepEqual(f.errors, [
+        "usage_checkpoint_failed",
+        ...(stuck ? ["usage_checkpoint_remove_failed"] : []),
+        "usage_store_failed",
+      ]);
+      assert.equal((await fs.readdir(spool(f))).length, stuck ? 1 : 0);
     });
-    f.state.turn = async function* () {
-      yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
-      yield measurement;
-      assert.equal((await fs.readdir(spool(f))).length, 1);
-      writing = true;
-      yield measurement;
-      yield terminal;
-    };
-    assert.equal((await host.run(execution)).variant, "completed");
-    await host.end();
-    f.options.used = async (used) => {
-      sent.push(used);
-      return true;
-    };
-    await (await f.open(false)).retryUsage();
-    assert.deepEqual(f.errors, ["usage_checkpoint_failed", "usage_store_failed"]);
-    assert.deepEqual(sent, [
-      { ...counts, newInputTokens: 6, cacheWriteTokens: 4, cachedInputTokens: 14, outputTokens: 4 },
-    ]);
-  });
+  }
 
   for (const exposed of [false, true]) {
     test(`a slow usage send leaves ${exposed ? "exposure" : "completion"} sealed and cleaned up`, {
@@ -320,35 +333,77 @@ if (process.send) {
     });
   }
 
-  for (const cause of ["stop", "deadline"]) {
-    test(`a late ${cause} leaves a clean turn sealed while the usage store is silent`, {
-      timeout: 5_000,
-    }, async (t) => {
-      const f = fixtureHost(t);
-      measuredTurn(f);
-      const sending = Promise.withResolvers<void>();
-      const reply = Promise.withResolvers<true>();
-      f.options.used = () => {
-        sending.resolve();
-        return reply.promise;
-      };
-      const host = await f.open();
-      await host.ready();
-      const activity = new MockActivityEnvironment({ startToCloseTimeoutMs: cause === "deadline" ? 15_500 : 60_000 });
-      const result = activity.run(host.run, execution);
+  test("a heartbeat delivers cancellation while a sealed turn waits for usage", async (t) => {
+    const env = await TestWorkflowEnvironment.createTimeSkipping();
+    t.after(() => env.teardown());
+    const f = fixtureHost(t);
+    measuredTurn(f);
+    const sending = Promise.withResolvers<AbortSignal>();
+    const reply = Promise.withResolvers<true>();
+    f.options.used = () => {
+      sending.resolve(Context.current().cancellationSignal);
+      return reply.promise;
+    };
+    const host = await f.open();
+    await host.ready();
+    const taskQueue = "turn";
+    const worker = await Worker.create({
+      connection: env.nativeConnection,
+      taskQueue,
+      workflowsPath: fileURLToPath(new URL("./test-workflows.ts", import.meta.url)),
+      activities: { "session.runTurn.v1": host.run },
+      maxHeartbeatThrottleInterval: "1s",
+    });
+    await worker.runUntil(async () => {
+      const handle = await env.client.workflow.start("CancellableTurn", {
+        workflowId: "turn",
+        taskQueue,
+        args: [execution],
+      });
+      const result = handle.result();
       try {
-        await sending.promise;
-        await setTimeout(600);
-        if (cause === "stop") activity.cancel();
-        assert.equal((await result).variant, "completed");
-        assert.ok(f.steps.includes("workspace"));
-        assert.deepEqual(await host.run(execution), await result);
+        const signal = await Promise.race([sending.promise, result.then(() => assert.fail("usage never sent"))]);
+        // A replay waits for the host slot, so the first turn has finished cleanup before we cancel.
+        const sealed = await host.run(execution);
+        assert.equal(sealed.variant, "completed");
+        assert.equal(signal.aborted, false);
+        await handle.cancel();
+        assert.deepEqual(await Promise.race([result, setTimeout(12_000, undefined, { ref: false })]), sealed);
+        assert.equal(signal.aborted, true);
         assert.equal((await fs.readdir(spool(f))).length, 1);
       } finally {
         reply.resolve(true);
+        await result;
       }
     });
-  }
+  });
+
+  test("a late deadline leaves a clean turn sealed while the usage store is silent", {
+    timeout: 5_000,
+  }, async (t) => {
+    const f = fixtureHost(t);
+    measuredTurn(f);
+    const sending = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<true>();
+    f.options.used = () => {
+      sending.resolve();
+      return reply.promise;
+    };
+    const host = await f.open();
+    await host.ready();
+    const activity = new MockActivityEnvironment({ startToCloseTimeoutMs: 15_500 });
+    const result = activity.run(host.run, execution);
+    try {
+      await sending.promise;
+      await setTimeout(600);
+      assert.equal((await result).variant, "completed");
+      assert.ok(f.steps.includes("workspace"));
+      assert.deepEqual(await host.run(execution), await result);
+      assert.equal((await fs.readdir(spool(f))).length, 1);
+    } finally {
+      reply.resolve(true);
+    }
+  });
 
   test("a throwing reporter cannot lose a turn or prevent a live usage retry", async (t) => {
     const f = fixtureHost(t);
