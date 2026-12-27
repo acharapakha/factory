@@ -1409,7 +1409,7 @@
       "family": "projects",
       "name": "InstanceProjects",
       "major": 1,
-      "digest": "sha256:4413f7d241b5d4d50ca978a57c0789d8af24d01410d937db69e41782a6627b72"
+      "digest": "sha256:041cd3cf4f0e37602141415652bd6a13bd50d47219ae4a0787a4f57b86df8edb"
     },
     "urn:factory:projects:NonProjectOperationId:1": {
       "family": "projects",
@@ -1447,6 +1447,12 @@
       "major": 1,
       "digest": "sha256:954f11f87bf4256a5127cbd2ed91b7a47456f15b93f85633906fea759cdf9b76"
     },
+    "urn:factory:projects:ProjectRepository:1": {
+      "family": "projects",
+      "name": "ProjectRepository",
+      "major": 1,
+      "digest": "sha256:13951de61217f856c99806a6b969ca7a6875fcf586c1f72cb08de738e55272a5"
+    },
     "urn:factory:projects:ProjectRequestProblemCode:1": {
       "family": "projects",
       "name": "ProjectRequestProblemCode",
@@ -1457,19 +1463,25 @@
       "family": "projects",
       "name": "ProjectTeamMatch",
       "major": 1,
-      "digest": "sha256:08af5f814ff6f3168ce1c81a19d102a041d74422fadc59b76749b9aca43d2aee"
+      "digest": "sha256:756ac3b3e6fefc998c5400a6274b177ac72b5bcbf1899132f09abff91c548231"
+    },
+    "urn:factory:projects:ProjectTeamName:1": {
+      "family": "projects",
+      "name": "ProjectTeamName",
+      "major": 1,
+      "digest": "sha256:d4fc3740e12aa734be9be56c9add744a3e8c730f5e592f683aebdd8eade47aaf"
     },
     "urn:factory:projects:RequestProjectInput:1": {
       "family": "projects",
       "name": "RequestProjectInput",
       "major": 1,
-      "digest": "sha256:33a6c93fe1faccdf96564fd2191b238a9925993aab6615057f491895e4ae9d0e"
+      "digest": "sha256:bab86749830c6ef4b9acb4c25b820dbbd885051c70326b14b2e2be3bc956e6ab"
     },
     "urn:factory:projects:RequestProjectResult:1": {
       "family": "projects",
       "name": "RequestProjectResult",
       "major": 1,
-      "digest": "sha256:9d45662b1a1f64b453fe4adaa48992db60825ca78340827e21f4fce5c907fcac"
+      "digest": "sha256:84681649dce87588e388444475604acf0f73700a450e9039dfc9e24bba10e450"
     },
     "urn:factory:publication:Publication:1": {
       "family": "publication",
@@ -7337,7 +7349,7 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:projects:InstanceProjects:1",
-      "outputDigest": "sha256:4413f7d241b5d4d50ca978a57c0789d8af24d01410d937db69e41782a6627b72"
+      "outputDigest": "sha256:041cd3cf4f0e37602141415652bd6a13bd50d47219ae4a0787a4f57b86df8edb"
     },
     {
       "operationId": "ListLeases",
@@ -7563,8 +7575,8 @@
       "status": 202,
       "inputSchemaId": "urn:factory:projects:RequestProjectInput:1",
       "outputSchemaId": "urn:factory:projects:RequestProjectResult:1",
-      "inputDigest": "sha256:33a6c93fe1faccdf96564fd2191b238a9925993aab6615057f491895e4ae9d0e",
-      "outputDigest": "sha256:9d45662b1a1f64b453fe4adaa48992db60825ca78340827e21f4fce5c907fcac"
+      "inputDigest": "sha256:bab86749830c6ef4b9acb4c25b820dbbd885051c70326b14b2e2be3bc956e6ab",
+      "outputDigest": "sha256:84681649dce87588e388444475604acf0f73700a450e9039dfc9e24bba10e450"
     },
     {
       "operationId": "ResumeWork",
@@ -8061,6 +8073,7 @@
     "human-step-view",
     "ids-distinct",
     "instance-consistent",
+    "instance-projects",
     "intake-disposition",
     "intake-source-bound",
     "interpretation-citation",

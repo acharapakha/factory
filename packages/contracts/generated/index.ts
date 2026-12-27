@@ -239,8 +239,10 @@ export type { ProjectCreated } from "./types/projects/ProjectCreated.ts";
 export type { ProjectLifecycleCommand } from "./types/projects/ProjectLifecycleCommand.ts";
 export type { ProjectName } from "./types/projects/ProjectName.ts";
 export type { ProjectOperationId } from "./types/projects/ProjectOperationId.ts";
+export type { ProjectRepository } from "./types/projects/ProjectRepository.ts";
 export type { ProjectRequestProblemCode } from "./types/projects/ProjectRequestProblemCode.ts";
 export type { ProjectTeamMatch } from "./types/projects/ProjectTeamMatch.ts";
+export type { ProjectTeamName } from "./types/projects/ProjectTeamName.ts";
 export type { RequestProjectInput } from "./types/projects/RequestProjectInput.ts";
 export type { RequestProjectResult } from "./types/projects/RequestProjectResult.ts";
 export type { Publication } from "./types/publication/Publication.ts";
@@ -802,8 +804,10 @@ export {
   validateProjectLifecycleCommand,
   validateProjectName,
   validateProjectOperationId,
+  validateProjectRepository,
   validateProjectRequestProblemCode,
   validateProjectTeamMatch,
+  validateProjectTeamName,
   validateRequestProjectInput,
   validateRequestProjectResult,
 } from "./validators/projects.js";

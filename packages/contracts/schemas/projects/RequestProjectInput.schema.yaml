@@ -10,14 +10,6 @@ additionalProperties: false
 required: [requestId, repository, linearTeam]
 properties:
   requestId: { type: string, format: uuid }
-  repository:
-    type: string
-    minLength: 3
-    maxLength: 159
-    pattern: '^(?:https://github\.com/)?[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?/(?!\.{1,2}$)[A-Za-z0-9._-]{1,100}$'
-  linearTeam:
-    type: string
-    minLength: 1
-    maxLength: 100
-    pattern: '^[^\p{C}\p{Z}](?:[^\p{C}\p{Zl}\p{Zp}]*[^\p{C}\p{Z}])?$'
+  repository: { $ref: "urn:factory:projects:ProjectRepository:1" }
+  linearTeam: { $ref: "urn:factory:projects:ProjectTeamName:1" }
   name: { $ref: "urn:factory:projects:ProjectName:1" }

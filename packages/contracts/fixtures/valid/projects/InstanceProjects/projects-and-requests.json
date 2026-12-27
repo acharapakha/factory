@@ -3,11 +3,11 @@
     "acceptsProjects": false,
     "closedBecause": "maintenance",
     "projects": [
-      { "name": "factory", "projectId": "project-1", "state": "ready" },
+      { "name": "factory", "projectId": "51c046a4-4d4a-4a46-92c7-8fd5d76ff6fc", "state": "ready" },
       {
         "name": "docs",
         "requestId": "2f7b755a-3ca4-4a46-92c7-8fd5d76ff6fc",
-        "projectId": "project-2",
+        "projectId": "a2fd46a4-4d4a-4a46-92c7-8fd5d76ff6fc",
         "state": "starting",
         "since": "2026-12-27T14:02:11.000Z",
         "found": {

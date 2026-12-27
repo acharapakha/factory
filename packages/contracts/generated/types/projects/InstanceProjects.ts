@@ -3,8 +3,10 @@ import type { Instant } from "../common/Instant.ts";
 import type { ProjectId } from "../common/ProjectId.ts";
 import type { InstanceProjectState } from "../projects/InstanceProjectState.ts";
 import type { ProjectName } from "../projects/ProjectName.ts";
+import type { ProjectRepository } from "../projects/ProjectRepository.ts";
 import type { ProjectRequestProblemCode } from "../projects/ProjectRequestProblemCode.ts";
 import type { ProjectTeamMatch } from "../projects/ProjectTeamMatch.ts";
+import type { GitBranchName } from "../tools/GitBranchName.ts";
 
 /**
  * Projects and requests to add projects on this instance.
@@ -25,13 +27,16 @@ export interface InstanceProjects {
     state: InstanceProjectState;
     since?: Instant;
     found?: {
-      repository: string;
+      repository: ProjectRepository;
       account: string;
-      baseBranch: string;
+      baseBranch: GitBranchName;
       team: ProjectTeamMatch;
       profile: Id;
-      model: string;
-      workType: "ticket_without_validation" | "ticket_with_review";
+      model: Id;
+      workType: Id;
+      /**
+       * @maxItems 0
+       */
       allowedHosts: string[];
       /**
        * Protective path patterns from the source project that were omitted.
@@ -44,7 +49,7 @@ export interface InstanceProjects {
        */
       step: string;
       code: ProjectRequestProblemCode;
-      subject?: ProjectName;
+      subject?: Id;
       matches?: ProjectTeamMatch[];
     };
   }[];

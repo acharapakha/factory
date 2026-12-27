@@ -1,5 +1,4 @@
 import type { Instant } from "../common/Instant.ts";
-import type { InstanceProjectState } from "../projects/InstanceProjectState.ts";
 import type { ProjectName } from "../projects/ProjectName.ts";
 
 /**
@@ -8,6 +7,6 @@ import type { ProjectName } from "../projects/ProjectName.ts";
 export interface RequestProjectResult {
   requestId: string;
   name: ProjectName;
-  state: InstanceProjectState;
+  state: "checking" | "setting_up" | "starting" | "ready" | "down" | "refused";
   since: Instant;
 }

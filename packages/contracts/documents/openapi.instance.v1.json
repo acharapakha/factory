@@ -1555,21 +1555,18 @@
                     "skippedPaths"
                   ],
                   "properties": {
-                    "repository": { "type": "string", "minLength": 3, "maxLength": 140 },
-                    "account": { "type": "string", "minLength": 1, "maxLength": 39 },
-                    "baseBranch": { "type": "string", "minLength": 1, "maxLength": 255 },
+                    "repository": { "$ref": "#/components/schemas/ProjectRepository_v1" },
+                    "account": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$" },
+                    "baseBranch": { "$ref": "#/components/schemas/GitBranchName_v1" },
                     "team": { "$ref": "#/components/schemas/ProjectTeamMatch_v1" },
                     "profile": { "$ref": "#/components/schemas/Id_v1" },
-                    "model": { "type": "string", "minLength": 1, "maxLength": 128 },
-                    "workType": { "type": "string", "enum": ["ticket_without_validation", "ticket_with_review"] },
-                    "allowedHosts": {
-                      "type": "array",
-                      "items": { "type": "string", "minLength": 1, "maxLength": 253 }
-                    },
+                    "model": { "$ref": "#/components/schemas/Id_v1" },
+                    "workType": { "$ref": "#/components/schemas/Id_v1" },
+                    "allowedHosts": { "type": "array", "maxItems": 0, "items": { "type": "string" } },
                     "skippedPaths": {
                       "description": "Protective path patterns from the source project that were omitted.",
                       "type": "array",
-                      "items": { "type": "string", "minLength": 1 }
+                      "items": { "type": "string", "pattern": "^(?!\\s*$)[^\\p{Cc}\\p{Cs}\\p{Zl}\\p{Zp}]+$" }
                     }
                   }
                 },
@@ -1584,7 +1581,7 @@
                       "pattern": "^[a-z][a-z0-9_]{0,63}$"
                     },
                     "code": { "$ref": "#/components/schemas/ProjectRequestProblemCode_v1" },
-                    "subject": { "$ref": "#/components/schemas/ProjectName_v1" },
+                    "subject": { "$ref": "#/components/schemas/Id_v1" },
                     "matches": { "type": "array", "items": { "$ref": "#/components/schemas/ProjectTeamMatch_v1" } }
                   }
                 }
@@ -1598,6 +1595,13 @@
         "description": "The tenant-stored name of a project.",
         "type": "string",
         "pattern": "^[a-z][a-z0-9-]{0,63}$"
+      },
+      "ProjectRepository_v1": {
+        "title": "ProjectRepository",
+        "$comment": "lifecycle: draft.",
+        "description": "A GitHub owner and repository, optionally prefixed by https://github.com/ and followed by a .git suffix and a trailing slash. The repository name alone is 1 to 100 characters.",
+        "type": "string",
+        "pattern": "^(?:https://github\\.com/)?[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}/(?!\\.{0,2}(?:\\.[gG][iI][tT])?/?$)(?!.*(?:\\.[gG][iI][tT]){2}/?$)[A-Za-z0-9._-]{1,100}(?:\\.[gG][iI][tT])?/?$"
       },
       "ProjectRequestProblemCode_v1": {
         "title": "ProjectRequestProblemCode",
@@ -1630,9 +1634,18 @@
         "additionalProperties": false,
         "required": ["key", "name"],
         "properties": {
-          "key": { "type": "string", "minLength": 1, "maxLength": 100 },
-          "name": { "type": "string", "minLength": 1, "maxLength": 100 }
+          "key": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" },
+          "name": { "$ref": "#/components/schemas/ProjectTeamName_v1" }
         }
+      },
+      "ProjectTeamName_v1": {
+        "title": "ProjectTeamName",
+        "$comment": "lifecycle: draft.",
+        "description": "A Linear team name or search key without surrounding whitespace, control characters or line breaks.",
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 100,
+        "pattern": "^[^\\s\\p{Cc}\\p{Cs}](?:[^\\p{Cc}\\p{Cs}\\p{Zl}\\p{Zp}]*[^\\s\\p{Cc}\\p{Cs}])?$"
       },
       "RequestProjectInput_v1": {
         "title": "RequestProjectInput",
@@ -1643,18 +1656,8 @@
         "required": ["requestId", "repository", "linearTeam"],
         "properties": {
           "requestId": { "type": "string", "format": "uuid" },
-          "repository": {
-            "type": "string",
-            "minLength": 3,
-            "maxLength": 159,
-            "pattern": "^(?:https://github\\.com/)?[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?/(?!\\.{1,2}$)[A-Za-z0-9._-]{1,100}$"
-          },
-          "linearTeam": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 100,
-            "pattern": "^[^\\p{C}\\p{Z}](?:[^\\p{C}\\p{Zl}\\p{Zp}]*[^\\p{C}\\p{Z}])?$"
-          },
+          "repository": { "$ref": "#/components/schemas/ProjectRepository_v1" },
+          "linearTeam": { "$ref": "#/components/schemas/ProjectTeamName_v1" },
           "name": { "$ref": "#/components/schemas/ProjectName_v1" }
         }
       },
@@ -1668,7 +1671,7 @@
         "properties": {
           "requestId": { "type": "string", "format": "uuid" },
           "name": { "$ref": "#/components/schemas/ProjectName_v1" },
-          "state": { "$ref": "#/components/schemas/InstanceProjectState_v1" },
+          "state": { "type": "string", "enum": ["checking", "setting_up", "starting", "ready", "down", "refused"] },
           "since": { "$ref": "#/components/schemas/Instant_v1" }
         }
       },
@@ -1731,6 +1734,13 @@
         "properties": {
           "expectedDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" }
         }
+      },
+      "GitBranchName_v1": {
+        "title": "GitBranchName",
+        "description": "A short branch name matching the code host's GIT_BRANCH_NAME.",
+        "type": "string",
+        "maxLength": 255,
+        "pattern": "^(?!refs\\/)(?!.*\\.\\.)(?!.*\\.lock(?:\\/|$))[A-Za-z0-9_](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?(?:\\/[A-Za-z0-9_](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?)*$"
       },
       "SettingsLayer_v1": {
         "title": "SettingsLayer",

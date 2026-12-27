@@ -32,22 +32,18 @@ properties:
           additionalProperties: false
           required: [repository, account, baseBranch, team, profile, model, workType, allowedHosts, skippedPaths]
           properties:
-            repository: { type: string, minLength: 3, maxLength: 140 }
-            account: { type: string, minLength: 1, maxLength: 39 }
-            baseBranch: { type: string, minLength: 1, maxLength: 255 }
+            repository: { $ref: "urn:factory:projects:ProjectRepository:1" }
+            account: { type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$" }
+            baseBranch: { $ref: "urn:factory:tools:GitBranchName:1" }
             team: { $ref: "urn:factory:projects:ProjectTeamMatch:1" }
             profile: { $ref: "urn:factory:common:Id:1" }
-            model: { type: string, minLength: 1, maxLength: 128 }
-            workType:
-              type: string
-              enum: [ticket_without_validation, ticket_with_review]
-            allowedHosts:
-              type: array
-              items: { type: string, minLength: 1, maxLength: 253 }
+            model: { $ref: "urn:factory:common:Id:1" }
+            workType: { $ref: "urn:factory:common:Id:1" }
+            allowedHosts: { type: array, maxItems: 0, items: { type: string } }
             skippedPaths:
               description: Protective path patterns from the source project that were omitted.
               type: array
-              items: { type: string, minLength: 1 }
+              items: { type: string, pattern: '^(?!\s*$)[^\p{Cc}\p{Cs}\p{Zl}\p{Zp}]+$' }
         problem:
           type: object
           additionalProperties: false
@@ -58,7 +54,7 @@ properties:
               type: string
               pattern: "^[a-z][a-z0-9_]{0,63}$"
             code: { $ref: "urn:factory:projects:ProjectRequestProblemCode:1" }
-            subject: { $ref: "urn:factory:projects:ProjectName:1" }
+            subject: { $ref: "urn:factory:common:Id:1" }
             matches:
               type: array
               items: { $ref: "urn:factory:projects:ProjectTeamMatch:1" }

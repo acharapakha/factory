@@ -7,6 +7,7 @@ import type { StagedRequest } from "../generated/types/messaging/StagedRequest.t
 import type { UsageEntry } from "../generated/types/usage/UsageEntry.ts";
 import { validateAttachViewResponse } from "../generated/validators/attach.js";
 import { buildAttachCommand } from "./attach.ts";
+import { uuid } from "./formats.ts";
 import { HTTP_STATUS, problemType } from "./problems.ts";
 import { DESK_RULES, deskRules } from "./rules-desk.ts";
 import { checkSessionProbeResult, PROBE_RULES, probeRules } from "./rules-probe.ts";
@@ -48,6 +49,7 @@ export const RULES = [
   "adoption-keeps-request",
   "adoption-from-staged",
   "instance-consistent",
+  "instance-projects",
   "command-supersedes-other",
   "command-id-bound",
   "receipt-disposition",
@@ -3166,6 +3168,27 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
     }
     if (!isRecord(node)) return;
     const schemaId = path === "" ? context.schemaId : factSchemas.get(path);
+    if (schemaId === "urn:factory:projects:InstanceProjects:1") {
+      if (node.acceptsProjects === Object.hasOwn(node, "closedBecause"))
+        out.push({
+          rule: "instance-projects",
+          path: `${path}/closedBecause`,
+          what: "Give a reason exactly when project requests are closed",
+        });
+      if (Array.isArray(node.projects)) {
+        for (const [i, project] of node.projects.entries()) {
+          if (!isRecord(project)) continue;
+          if (typeof project.projectId === "string" && !uuid(project.projectId))
+            out.push({ rule: "instance-projects", path: `${path}/projects/${i}/projectId`, what: "Expected a UUID" });
+          if (project.state === "refused" && !Object.hasOwn(project, "problem"))
+            out.push({
+              rule: "instance-projects",
+              path: `${path}/projects/${i}/problem`,
+              what: "A refused request must include the problem",
+            });
+        }
+      }
+    }
     const report = "urn:factory:human-desk:HumanReportRequest:1";
     const claim = schemaId === report ? node : node.schemaId === report ? node.payload : undefined;
     if (isRecord(claim) && ("text" in claim || "output" in claim))
