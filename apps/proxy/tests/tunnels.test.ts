@@ -346,28 +346,66 @@ test("a caller that never sends its greeting is closed", async (t) => {
   assert.deepEqual(await answers(1), ["timed_out"]);
 });
 
-// Why: a connection that stays open would keep a way out that the settings already took away.
-test("taking a host off the list closes its open connections, and the log says so afterwards", async (t) => {
-  const kept = "kept.example.com";
-  const { tunnel, ask, write, line, lines, reached } = await setup(t, { runs: [run([host, kept])] });
-  const socket = await tunnel();
-  const other = await ask(`${kept}:443`);
-  assert.ok(reached[0]);
-  const closed = [once(socket, "close"), once(reached[0], "close")];
-  write([run([kept])]);
-  await line({ settings: "applied", closed: 1 });
-  assert.deepEqual(
-    lines().map(({ answer, settings }) => answer ?? settings),
-    ["applied", "host_removed", "applied"],
-  );
-  await Promise.all(closed);
-  assert.equal((await ask()).status, 403);
-  assert.equal(other.socket.destroyed, false);
-  const ended = once(other.socket, "close");
-  write([]);
-  await line({ settings: "applied", runs: 0, closed: 1 });
-  await ended;
-});
+/**
+ * Holds the four ends of two tunnels that are closed in one update, then lets them close one after the other. They
+ * count in the order they were closed in: client and outside of the first, then of the second. Each log line tells
+ * how many connections were still closing.
+ */
+const holdClosing = (order: readonly number[]) => `
+  import { Socket } from "node:net";
+  const held = [];
+  const closing = new Set();
+  const { _destroy } = Socket.prototype;
+  const next = (order) => {
+    if (!order.length) return;
+    const { socket, close } = held[order[0]];
+    socket.once("close", () => setImmediate(next, order.slice(1)));
+    close();
+  };
+  Socket.prototype._destroy = function (error, done) {
+    closing.add(this);
+    this.once("close", () => closing.delete(this));
+    const close = () => _destroy.call(this, error, done);
+    if (held.length === 4) return close();
+    held.push({ socket: this, close });
+    if (held.length === 4) setImmediate(next, ${JSON.stringify(order)});
+  };
+  const send = process.send.bind(process);
+  process.send = (message) =>
+    send(message.entry ? { entry: { ...message.entry, closing: closing.size } } : message);
+`;
+
+// Why: a connection that stays open would keep a way out that the settings already took away. With each end once as the
+// last to close, a log line that waits for only some of them comes too early.
+for (const order of [
+  [0, 1, 2, 3],
+  [3, 2, 1, 0],
+])
+  test(`taking a host off the list closes its open connections before the log says so, order ${order}`, async (t) => {
+    const kept = "kept.example.com";
+    const { tunnel, ask, write, line, lines, reached } = await setup(t, {
+      runs: [run([host, kept])],
+      beforeStart: holdClosing(order),
+    });
+    const sockets = [await tunnel(), await tunnel()];
+    const other = await ask(`${kept}:443`);
+    assert.equal(reached.length, 2);
+    const closed = [...sockets, ...reached].map((socket) => once(socket, "close"));
+    write([run([kept])]);
+    const applied = await line({ settings: "applied", closed: 2 });
+    assert.equal(applied?.closing, 0, "the log said so while a connection was still closing");
+    assert.deepEqual(
+      lines().map(({ answer, settings }) => answer ?? settings),
+      ["applied", "host_removed", "host_removed", "applied"],
+    );
+    await Promise.all(closed);
+    assert.equal((await ask()).status, 403);
+    assert.equal(other.socket.destroyed, false);
+    const ended = once(other.socket, "close");
+    write([]);
+    await line({ settings: "applied", runs: 0, closed: 1 });
+    await ended;
+  });
 
 // Why: a typing mistake must close the way out, not keep or widen the old one.
 test("settings that can't be read allow nothing", async (t) => {

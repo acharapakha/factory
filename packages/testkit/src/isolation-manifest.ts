@@ -1,4 +1,4 @@
-// Top-level test names in packages/platform-db/tests/postgres.ts and packages/platform/bus/tests/nats.ts.
+// Top-level test names that scripts/isolation-reporter.ts requires.
 export const required = [
   "fresh install and reboot through the app and service logins",
   "raw service SQL enforces visibility, write checks and complete references",
@@ -26,6 +26,7 @@ export const required = [
   "a reconnected bus serves only its verified account",
   "work in flight fails when the bus closes",
   "rotation ends the old credentials and cannot be undone by a stale retry",
+  "Jaeger receives each runner turn with its project and run and no private content",
   "machine revisions and pointers commit together and policy stays project scoped",
   "machine pointer guards reject invalid raw revisions",
   "citation guards bind authority, evidence and replay independently",
@@ -42,7 +43,7 @@ export const unverified = [
   "Live run-token lookup and fencing, checkpoint races and activity crash recovery",
   "Temporal routing, history and delivery in both modes, source binding and ingress replay",
   "Sandbox mounts, runner logins and session visibility",
-  "Scoped search and resource leasing, telemetry canaries and secret scanning",
+  "Scoped search and resource leasing, secret scanning",
   "Quarantine and rebuild visibility, remediation and restore before admission",
 ];
 

@@ -29,6 +29,8 @@ The caller supplies host and pack defaults. The feature binds the owner's proof 
 
 Both parsers validate the optional `allowedHosts` list against the runner's hostname grammar. `parseProjectFileWithLaunch(text, defaults)` returns the same setup result alongside the launch switches, including `allowedHosts` when specified. The caller decides whether to supply the legacy host list when this field is absent.
 
+The optional launch switch `trackerStatusTeamIds` lists distinct IDs from `allowedTeamIds`. Omitting it or supplying an empty list disables status changes. Otherwise the launcher gets those teams together with the project's work-source connector ID. This permission stays out of stored setup.
+
 `draftProjectFile` takes the first project's parsed file and stored settings, checks the setup digest and validates the new file. It keeps the work type, profiles, role bindings, approval rule and effective hard denies. Paths beginning with `**/` and protections held only in storage carry over. It lists the other file patterns it skipped. The new project has no allowed hosts and passthrough is off.
 
 The optional `profiles` map gives additional Claude or Codex profiles by ID. Pass the shipped roles and work types in the pack defaults to check model classes and bindings. Each explicit role chain lists one or more distinct profiles in preference order. For explicit choices the validator can use a generated copy of the primary Claude settings with class `review` and ID `<profileId>-review`, using a digest for long IDs. The result includes the primary profile's owner layer revision (`profileRevision`).
