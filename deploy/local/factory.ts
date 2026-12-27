@@ -21,7 +21,8 @@ import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { readProjectYaml } from "../../packages/features/projects/src/project-yaml.ts";
+import { readProfiles, type WorkerProfiles } from "../../packages/features/projects/src/profiles.ts";
+import { mapping, readProjectYaml } from "../../packages/features/projects/src/project-yaml.ts";
 import { criticalPathsOf, passthroughOf } from "../../packages/features/projects/src/switches.ts";
 import { parseAccountEmails } from "../../packages/features/session/src/activities/host/accounts.ts";
 import { installation, localReport, startup } from "./recovery.ts";
@@ -103,6 +104,7 @@ export interface Project {
   readonly profileId: string;
   readonly model: string;
   readonly effort: string;
+  readonly extraProfiles: WorkerProfiles;
   /** Whether the owner confirms a merge with a code from their authenticator, or with a plain yes. */
   readonly approvalCode: boolean;
   /** Paths whose change always waits for the owner, besides what the factory's own rules find. */
@@ -162,7 +164,14 @@ export function plan(
   const database = databaseEnv(at, stack);
   const script = join(REPOSITORY, "deploy/local/stack.sh");
   const mount = (from: string, to: string) => ["--mount", `type=bind,src=${from},dst=${to},readonly`];
-  const { projectId, profileId, model, effort, approvalCode, criticalPaths, passthrough } = machine.project;
+  const { projectId, profileId, model, effort, extraProfiles, approvalCode, criticalPaths, passthrough } =
+    machine.project;
+  const needsCodex = Object.values(extraProfiles).some(({ provider }) => provider === "codex");
+  // If Codex has gone from PATH, let setup check beside Claude and keep an open ticket's pins.
+  const codex = needsCodex
+    ? env.FACTORY_CODEX_PROGRAM?.trim() || installed(env, "codex") || join(dirname(machine.claudeProgram), "codex")
+    : env.FACTORY_CODEX_PROGRAM;
+  const codexEnv = codex ? { FACTORY_CODEX_PROGRAM: codex } : {};
   const mode = {
     FACTORY_APPROVAL_CODE: String(approvalCode),
     FACTORY_PASSTHROUGH: passthrough ? projectId : "false",
@@ -207,6 +216,7 @@ export function plan(
         ...database,
         ...temporal,
         ...same,
+        ...codexEnv,
         FACTORY_ACCOUNT_FILE: accountFile(at),
         FACTORY_CLAUDE_PROGRAM: machine.claudeProgram,
         FACTORY_LINEAR_PLUGIN: machine.linearPlugin,
@@ -313,6 +323,8 @@ export function plan(
         ...pick(env, ["FACTORY_ALLOWED_HOSTS"]),
         FACTORY_HOST_ID: own.host,
         FACTORY_PROFILE_ID: profileId,
+        ...(Object.keys(extraProfiles).length > 0 && { FACTORY_PROFILES: JSON.stringify(extraProfiles) }),
+        ...(needsCodex && codexEnv),
         FACTORY_CLAUDE_MODEL: model,
         FACTORY_CLAUDE_EFFORT: effort,
         FACTORY_ACCOUNT_FILE: accountFile(at),
@@ -404,9 +416,6 @@ export function readProject(at: Places): Project | string[] {
     .split("\n")
     .flatMap((line, index) => (/<[^>]+>/.test(line.replace(/(^|\s)#.*$/, "")) ? [index + 1] : []));
   if (left.length > 0) return [`${file} still has the example's values in angle brackets, in line ${left.join(", ")}.`];
-  const value = (name: string) =>
-    new RegExp(`^${name}:[ \\t]*["']?([^\\s"'#]+)["']?[ \\t]*(?:#.*)?$`, "m").exec(text)?.[1];
-  const [projectId, profileId, model, effort] = ["projectId", "profileId", "model", "effort"].map(value);
   // Without the line a code is needed: whoever never wrote it has one, and an update must not take it away.
   // In quotes it would be a text, which setup refuses.
   const code = /^approvalCode[ \t]*:/m.test(text)
@@ -426,9 +435,34 @@ export function readProject(at: Places): Project | string[] {
     return [
       `${file} says passthrough: true, but with approvalCode: true only you can approve. Change one of the two lines.`,
     ];
-  return projectId && profileId && model && effort
-    ? { file, projectId, profileId, model, effort, approvalCode: code === "true", criticalPaths, passthrough }
-    : [`${file} needs the lines projectId, profileId, model and effort, each with its value.`];
+  if (
+    !mapping(input) ||
+    typeof input.projectId !== "string" ||
+    !input.projectId ||
+    !input.profileId ||
+    !input.model ||
+    !input.effort
+  )
+    return [`${file} needs the lines projectId, profileId, model and effort, each with its value.`];
+  const parsed = readProfiles(input);
+  if (!parsed.ok)
+    return [`${file} has invalid profile settings. Run: node apps/api/src/main.ts project check '${file}'`];
+  const {
+    profileId,
+    primary,
+    profiles: { [profileId]: _, ...extraProfiles },
+  } = parsed.value;
+  return {
+    file,
+    projectId: input.projectId,
+    profileId,
+    model: primary.model,
+    effort: primary.effort,
+    extraProfiles,
+    approvalCode: code === "true",
+    criticalPaths,
+    passthrough,
+  };
 }
 
 /** Makes the private folders. It repairs nothing: a folder that exists in another form is a reason to look. */
@@ -587,13 +621,13 @@ async function leftOver({ running }: Places, problems?: string[]): Promise<Start
 }
 
 /** Why the file with the account addresses can't be used. An address that is not exact is never found in an output. */
-export function accountProblem(at: Places): string | undefined {
+export function accountProblem(at: Places, required?: readonly string[]): string | undefined {
   const file = accountFile(at);
   const info = lstatSync(file);
   const problem = fileProblem(file, info);
   if (problem !== undefined) return problem;
   const text = info.size <= 4096 ? readFileSync(file).toString("latin1") : "";
-  const accounts = parseAccountEmails(text);
+  const accounts = parseAccountEmails(text, required);
   return accounts.ok ? undefined : `${file} ${accounts.error}`;
 }
 
@@ -642,14 +676,21 @@ function checkProject({ file }: Project, env: NodeJS.ProcessEnv): Promise<string
   });
 }
 
+const installed = (env: NodeJS.ProcessEnv, name: string) =>
+  (env.PATH ?? "")
+    .split(":")
+    .map((folder) => join(folder, name))
+    .find((path) => isAbsolute(path) && existsSync(path));
+
 type Found = { readonly machine: Machine; readonly commit: string } | { readonly missing: string[] };
 
 /** What this machine has for the project, and in words that say what to do, everything that is missing. */
 async function lookAtMachine(at: Places, env: NodeJS.ProcessEnv, docker: boolean): Promise<Found> {
   const missing = OWNER_STEPS.flatMap(({ file, how }) => (existsSync(file(at)) ? [] : [how(at)]));
-  const account = existsSync(accountFile(at)) ? accountProblem(at) : undefined;
-  if (account !== undefined) missing.push(account);
   const project = existsSync(projectFile(at)) ? readProject(at) : [];
+  const providers = Array.isArray(project) ? [] : Object.values(project.extraProfiles).map(({ provider }) => provider);
+  const account = existsSync(accountFile(at)) ? accountProblem(at, ["claude", ...providers]) : undefined;
+  if (account !== undefined) missing.push(account);
   if (Array.isArray(project)) missing.push(...project);
   else {
     if (project.approvalCode && !existsSync(approvalCodeFile(at)))
@@ -671,15 +712,10 @@ async function lookAtMachine(at: Places, env: NodeJS.ProcessEnv, docker: boolean
   const endpoint = ["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"];
   const dockerSocket = /^unix:\/\/(\/.*)$/.exec((await ask("docker", endpoint, forDocker(env))) ?? "")?.[1];
   if (docker && !dockerSocket) missing.push("Docker must run on this machine, behind a local socket.");
-  const installed = (name: string) =>
-    (env.PATH ?? "")
-      .split(":")
-      .map((folder) => join(folder, name))
-      .find((path) => isAbsolute(path) && existsSync(path));
-  const claudeProgram = installed("claude");
+  const claudeProgram = installed(env, "claude");
   if (!claudeProgram)
     missing.push("The Claude program is not installed. Install Claude Code, run claude and enter /login");
-  if (!installed("gh")) missing.push("GitHub's program gh is not installed. Install it and run: gh auth login");
+  if (!installed(env, "gh")) missing.push("GitHub's program gh is not installed. Install it and run: gh auth login");
   const plugin = env.FACTORY_LINEAR_PLUGIN ?? linearPlugin(env.HOME ?? homedir());
   if (!plugin) missing.push("No Claude plugin brings Linear. Install one with Linear's server in Claude Code.");
   const fetchScanner = join(REPOSITORY, "packages/platform/scan/scripts/fetch-gitleaks.ts");
