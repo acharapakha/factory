@@ -66,7 +66,8 @@ async function readSetup(context: ProjectContext, { projectId, hostId, buildId }
       ownerId: stored.ownerLayer.subjectId,
       reminders: stored.snapshot.values["human_step.remind_schedule"],
     };
-  return { reader, repoId: repo.repoId, baseRef: repo.baseRef, connectorInstanceId: repo.codeHostInstanceId, place };
+  const codex = stored.snapshot?.values["machine.providers.codex"].adapter === "codex";
+  return { reader, repoId: repo.repoId, baseRef: repo.baseRef, connectorInstanceId: repo.codeHostInstanceId, place, codex };
 }
 
 /** Serves one project until a shutdown signal, or until something it can't work without is gone. */
@@ -106,7 +107,7 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
       passthrough,
       build: buildId,
       packs,
-      defaults: machineDefaults({ image, dataRoot }, packs),
+      defaults: machineDefaults({ image, dataRoot, codex: repository.codex }, packs),
       files,
       scanner: scanner.value,
       report,

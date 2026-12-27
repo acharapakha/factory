@@ -125,6 +125,10 @@ export async function readTicket(reader: Pick<WorkSource, "getIssue">, scope: Sc
 interface Project extends Scope {
   provider: "claude";
   profileId: string;
+  choices?: {
+    bindings: SettingsValues["project.bindings.{role}"];
+    profiles: SettingsValues["user.model_profiles.{id}"];
+  };
   workType: string;
   values: Pick<SettingsValues, "item.history_soft_limit">;
   riskRef: string;
@@ -221,7 +225,22 @@ export function buildWorkItemStart(
   for (const { stageId, gates, primaryRole } of runnable.value) {
     const taskId: string = `task-${digest}-${plans.length}`;
     if (!validateAssignmentId(taskId)) return err("invalid_assignment");
-    const tasks = gates.includes("ship_gate") ? [] : [{ taskId, provider, profileId, roleMode: "default" as const }];
+    const tasks = [];
+    if (!gates.includes("ship_gate")) {
+      const { choices } = project;
+      let id = profileId;
+      let selected: string = provider;
+      if (choices) {
+        const chain = choices.bindings[primaryRole]?.chain;
+        if (chain?.length !== 1 || !chain[0]) return err(`one_profile:${primaryRole}`);
+        id = chain[0];
+        const profile = choices.profiles[id];
+        if (!profile || (profile.provider !== "claude" && profile.provider !== "codex"))
+          return err(`unknown_profile:${id}`);
+        selected = profile.provider;
+      }
+      tasks.push({ taskId, provider: selected, profileId: id, roleMode: "default" as const });
+    }
     const limit = primaryRole === "validator" ? { timeLimitMs: REVIEW_LIMIT_MS } : {};
     plans.push([stageId, { gates, tasks, ...limit }] as const);
   }

@@ -129,7 +129,7 @@ export async function until(holds: () => boolean, what: string): Promise<void> {
   throw new Error(`${what} did not happen in 5 s`);
 }
 
-export function install(): Installed {
+export function install(onHostTool = () => {}): Installed {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "codex-")));
   const program = join(root, "bin", "codex");
   const home = join(root, "home");
@@ -176,7 +176,7 @@ exec '${process.execPath}' '${fake}' '${file}' "$@"\n`,
       runToken: async () => TOKEN,
       ...options,
     });
-  const runtime = open();
+  const runtime = open({ onHostTool });
   const request: Installed["request"] = async (change) => ({
     requestId: "request-1",
     projectId: "project-1" as ProjectId,
