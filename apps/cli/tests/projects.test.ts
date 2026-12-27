@@ -8,8 +8,7 @@ import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { InstanceProjects } from "@acharapakha/factory-contracts";
-import { Client } from "@modelcontextprotocol/client";
-import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { toolClient } from "./tool-client.ts";
 
 type Row = InstanceProjects["projects"][number];
 type Problem = NonNullable<Row["problem"]>;
@@ -80,13 +79,9 @@ async function api(
       );
     });
   async function call(name: string, input: Record<string, unknown> = {}) {
-    const client = new Client({ name: "test", version: "1.0.0" });
-    await client.connect(new StdioClientTransport({ command: source("mcp.ts"), env }));
+    const client = await toolClient(env);
     try {
-      const { content, isError } = await client.callTool({ name: `factory_${name}`, arguments: input });
-      const [part] = content;
-      assert.ok(part?.type === "text");
-      return { isError: isError === true, json: JSON.parse(part.text) };
+      return await client.call(name, input);
     } finally {
       await client.close();
     }

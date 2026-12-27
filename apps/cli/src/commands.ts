@@ -268,8 +268,17 @@ export function createCommands(
       try {
         const { client } = await context();
         const { authorizedChoices, operations } = await instance(client);
-        if (operations.includes("ListInstanceProjects")) {
-          const { projects, acceptsProjects, closedBecause } = await client().listInstanceProjects(request);
+        // The server offers this list to every login, and gives it only to the owner and their chats.
+        const instanceList = operations.includes("ListInstanceProjects")
+          ? await client()
+              .listInstanceProjects(request)
+              .catch((error: unknown) => {
+                if (error instanceof ApiError && error.problem.code === "access_denied") return undefined;
+                throw error;
+              })
+          : undefined;
+        if (instanceList) {
+          const { projects, acceptsProjects, closedBecause } = instanceList;
           const rows = projects.map((row) => ({ ...row, now: projectText(row, closedBecause) }));
           const text = rows.map(({ projectId = "-", name, now }) => `${projectId}  ${JSON.stringify(name)}  ${now}`);
           if (!rows.length) text.push("This login opens no project.");
