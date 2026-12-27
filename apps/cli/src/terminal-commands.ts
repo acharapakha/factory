@@ -346,8 +346,9 @@ function readStatus(commands: Commands, project: string | undefined, id: string,
           const details = await client.getHumanStepDetails(waiting.stepId, call);
           if (details.view.waiters.items.some((w) => w.itemId === id && !w.endedAs)) step = stepText(details);
         }
-      } catch {
-        step = "The factory could not check for a step that needs you.";
+      } catch (error) {
+        if (!(error instanceof ApiError && error.problem.code === "access_denied"))
+          step = "The factory could not check for a step that needs you.";
       }
     }
     const open = (await openApprovals(scope, call))(id);

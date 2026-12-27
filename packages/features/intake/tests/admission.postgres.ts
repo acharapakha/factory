@@ -36,8 +36,8 @@ async function setup(t: TestContext) {
   );
   const intakeId = receipt.resultingRef?.provenanceRef ?? "";
   const files = new Map<string, Uint8Array>();
-  const admission = (change: Partial<IntakeOptions>) => {
-    const activities = intakeActivities({
+  const activities = (change: Partial<IntakeOptions>) =>
+    intakeActivities({
       context,
       producer: actor,
       files: {
@@ -50,19 +50,23 @@ async function setup(t: TestContext) {
       updateSource: async () => ({ ok: true, value: { repository: "repo-1", baseRevision: "a".repeat(40) } }),
       ...change,
     });
-    return (id = intakeId) => activities["intake.prepareAdmission.v1"]({ projectId, intakeId: id });
+  const admission = (change: Partial<IntakeOptions>) => {
+    const prepare = activities(change)["intake.prepareAdmission.v1"];
+    return (id = intakeId) => prepare({ projectId, intakeId: id });
   };
+  const dismiss = (id = intakeId) =>
+    activities({})["intake.dismissAdmission.v1"]({ projectId, intakeId: id, reason: "access_lost_again" });
   const texts = () =>
     project.asOwner(
       "select n.labels, encode(n.digest,'hex') as digest from public.artifacts a join public.content_nodes n on (n.project_id,n.id)=(a.project_id,a.id) where a.media_kind='ticket_objective' and a.project_id=$1",
       [projectId],
     );
-  return { ...project, files, admission, texts };
+  return { ...project, files, admission, dismiss, texts };
 }
 
 // Why: the first turn is built from the stored ticket, so an admitted item must have it, and its base must be fixed.
 test("an admission stores the ticket text and the fetched base once", async (t) => {
-  const { context, files, admission, texts } = await setup(t);
+  const { context, files, admission, dismiss, texts } = await setup(t);
   // The text is missing when the store fails, so the item must not be admitted yet.
   await assert.rejects(
     admission({ files: { put: async () => ({ ok: false, error: { kind: "io", message: "full" } }) } })(),
@@ -74,12 +78,40 @@ test("an admission stores the ticket text and the fetched base once", async (t) 
   // A retry must not move the base: another fetch could name a newer revision.
   const moved = async () => ({ ok: true, value: { repository: "repo-1", baseRevision: "b".repeat(40) } }) as const;
   assert.deepEqual(await admission({ updateSource: moved })(), { variant: "admit" });
+  assert.deepEqual(await dismiss(), { variant: "admit" });
   const intake = await readItemIntake(context, "item-1");
   assert.deepEqual([intake?.repository, intake?.baseRevision], ["repo-1", "a".repeat(40)]);
   assert.equal(intake?.record.admittedItemId, "item-1");
   const digest = digestBytes(Buffer.from(text));
   assert.deepEqual(await texts(), [{ labels: untrusted("ticket-1"), digest: digest.slice(7) }]);
   assert.equal(Buffer.from(files.get(digest) ?? []).toString(), text);
+});
+
+test("access failures hold the intake until dismissal, which keeps the first answer", async (t) => {
+  const { admission, dismiss, context } = await setup(t);
+  for (const error of ["auth_failed", "permission_denied"]) {
+    const prepare = admission({ updateSource: async () => ({ ok: false, error }) });
+    assert.deepEqual(await prepare(), { variant: "held", reasonRef: "repository_read" });
+  }
+  assert.equal((await readItemIntake(context, "item-1"))?.record.disposition, "observed");
+  const refused = { variant: "dismissed", reasonRef: "access_lost_again" };
+  assert.deepEqual(await dismiss(), refused);
+  assert.deepEqual(await dismiss(), refused);
+  assert.deepEqual(await admission({})(), refused);
+});
+
+test("dismissal of a missing intake does not retry", async (t) => {
+  const { dismiss } = await setup(t);
+  await assert.rejects(dismiss("intake-unknown"), { type: "invalid_request", nonRetryable: true });
+});
+
+test("dismissal retries a storage outage but stops after the worker loses access", async (t) => {
+  const { dismiss, asOwner, projectId, ready } = await setup(t);
+  ready.open = false;
+  await assert.rejects(dismiss(), { code: "unavailable", final: false });
+  ready.open = true;
+  await asOwner("update public.project_grants set state=2 where target_project_id=$1", [projectId]);
+  await assert.rejects(dismiss(), { type: "not_found", nonRetryable: true });
 });
 
 // Why: a store that can never keep the text would otherwise be asked again without an end, and the project stays taken.

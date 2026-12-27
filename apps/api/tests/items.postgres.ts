@@ -216,7 +216,7 @@ test("a private repository denial reaches the owner through steps and text statu
   await assert.rejects(member.getHumanStepDetails(stepId), problem("access_denied"));
   await assert.rejects(member.getHumanStep(stepId), problem("access_denied"));
   await assert.rejects(member.listHumanSteps(), problem("access_denied"));
-  const cli = async (...args: string[]) =>
+  const cli = async (who: string, ...args: string[]) =>
     (
       await promisify(execFile)(
         process.execPath,
@@ -224,22 +224,26 @@ test("a private repository denial reaches the owner through steps and text statu
         {
           env: {
             FACTORY_API_URL: baseUrl,
-            FACTORY_TOKEN: "token-owner",
+            FACTORY_TOKEN: `token-${who}`,
             FACTORY_STATE_DIR: process.env.FACTORY_SECRETS_ROOT,
           },
           timeout: 10000,
         },
       )
     ).stdout;
-  assert.ok((await cli("steps", "list")).includes(`--project ${projectId} steps show ${stepId}`));
-  for (const text of [await cli("steps", "show", stepId), await cli("status", itemId)]) {
+  assert.match(await cli("member", "status", itemId), /The ticket is accepted\./);
+  assert.ok((await cli("owner", "steps", "list")).includes(`--project ${projectId} steps show ${stepId}`));
+  for (const text of [await cli("owner", "steps", "show", stepId), await cli("owner", "status", itemId)]) {
     assert.match(text, /gh auth login --hostname github.com --web/);
     assert.match(text, /missing or inaccessible/);
     assert.match(text, /No reply is needed/);
     assert.ok(text.includes(`--project ${projectId} cancel ${itemId}`));
     assert.doesNotMatch(text, /steps report|check that the factory's worker runs/);
   }
-  assert.doesNotMatch(await cli("status", itemId, "--json"), /github|human_step|gh auth/i);
+  assert.doesNotMatch(await cli("owner", "status", itemId, "--json"), /github|human_step|gh auth/i);
+  // An unreadable step still needs a warning.
+  await asOwner(`update public.human_steps set progress='{"nextCheckAt":"invalid"}' where step_id=$1`, [stepId]);
+  assert.match(await cli("owner", "status", itemId), /could not check for a step/);
 });
 
 // Why: an identifier still needs the exact check. A timeout on a reason must leave the command retryable.

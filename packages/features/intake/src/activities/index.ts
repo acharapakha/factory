@@ -100,13 +100,14 @@ export function intakeActivities({ context, producer, files, updateSource }: Int
     throw refuse(`the intake is ${disposition}`);
   }
 
-  async function prepare(intakeId: string): Promise<AdmissionAssessment> {
+  async function assess(intakeId: string, dismissal?: string): Promise<AdmissionAssessment> {
     const intake = await readIntake(context, intakeId);
     if (!intake) throw refuse("the intake is not stored");
     if (intake.record.disposition !== "observed") return answer(intake);
-    const source = await update();
     const dismiss = async (reason: string) =>
       answer(await recordAdmission(context, intakeId, { variant: "dismissed", reason }));
+    if (dismissal !== undefined) return dismiss(dismissal);
+    const source = await update();
     if (!source.ok) {
       if (source.error === "auth_failed" || source.error === "permission_denied")
         return { variant: "held", reasonRef: "repository_read" };
@@ -116,10 +117,15 @@ export function intakeActivities({ context, producer, files, updateSource }: Int
     return answer(await recordAdmission(context, intakeId, { variant: "admitted", ...source.value }));
   }
 
+  function failure(error: unknown): never {
+    if (error instanceof StorageError && error.final) throw ApplicationFailure.nonRetryable(error.message, error.code);
+    throw error;
+  }
+
   return registerActivities([
     implementActivity("intake.dismissAdmission.v1", async ({ projectId, intakeId, reason }) => {
       if (projectId !== context.projectId) throw refuse("the intake belongs to another project");
-      return answer(await recordAdmission(context, intakeId, { variant: "dismissed", reason }));
+      return assess(intakeId, reason).catch(failure);
     }),
     implementActivity("intake.prepareAdmission.v1", async ({ projectId, intakeId }) => {
       if (projectId !== context.projectId) throw refuse("the intake belongs to another project");
@@ -127,11 +133,7 @@ export function intakeActivities({ context, producer, files, updateSource }: Int
       activity?.heartbeat();
       const heartbeat = activity && setInterval(() => activity.heartbeat(), HEARTBEAT_MS);
       try {
-        return await prepare(intakeId);
-      } catch (error) {
-        if (error instanceof StorageError && error.final)
-          throw ApplicationFailure.nonRetryable(error.message, error.code);
-        throw error;
+        return await assess(intakeId).catch(failure);
       } finally {
         clearInterval(heartbeat);
       }
