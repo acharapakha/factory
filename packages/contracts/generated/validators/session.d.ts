@@ -1,4 +1,5 @@
 import type { ErrorObject } from "ajv";
+import type { ActivityRow } from "../types/session/ActivityRow.ts";
 import type { AssemblyReceipt } from "../types/session/AssemblyReceipt.ts";
 import type { AssemblyRefusal } from "../types/session/AssemblyRefusal.ts";
 import type { AssemblyRequest } from "../types/session/AssemblyRequest.ts";
@@ -19,6 +20,7 @@ import type { QuotaPollRequest } from "../types/session/QuotaPollRequest.ts";
 import type { ReadTurnRequest } from "../types/session/ReadTurnRequest.ts";
 import type { ReproductionRequest } from "../types/session/ReproductionRequest.ts";
 import type { ReviewAnswer } from "../types/session/ReviewAnswer.ts";
+import type { RunActivity } from "../types/session/RunActivity.ts";
 import type { RunCommandSignal } from "../types/session/RunCommandSignal.ts";
 import type { RunFence } from "../types/session/RunFence.ts";
 import type { RunOutcome } from "../types/session/RunOutcome.ts";
@@ -50,6 +52,7 @@ interface Validator<T> {
   errors?: ErrorObject[] | null;
 }
 
+export declare const validateActivityRow: Validator<ActivityRow>;
 export declare const validateAssemblyReceipt: Validator<AssemblyReceipt>;
 export declare const validateAssemblyRefusal: Validator<AssemblyRefusal>;
 export declare const validateAssemblyRequest: Validator<AssemblyRequest>;
@@ -70,6 +73,7 @@ export declare const validateQuotaPollRequest: Validator<QuotaPollRequest>;
 export declare const validateReadTurnRequest: Validator<ReadTurnRequest>;
 export declare const validateReproductionRequest: Validator<ReproductionRequest>;
 export declare const validateReviewAnswer: Validator<ReviewAnswer>;
+export declare const validateRunActivity: Validator<RunActivity>;
 export declare const validateRunCommandSignal: Validator<RunCommandSignal>;
 export declare const validateRunFence: Validator<RunFence>;
 export declare const validateRunOutcome: Validator<RunOutcome>;

@@ -427,7 +427,7 @@ test("only the host that could not recover is left out of the runner", async (t)
   mkdirSync(root, { recursive: true, mode: 0o700 });
   writeFileSync(join(root, "active.json"), "{");
   env.FACTORY_PROJECTS = `${PROJECT},${second}`;
-  const { stdout, stderr } = await connected(env, "serve");
+  const { stdout, stderr } = await connected(env, "skipped");
   assert.equal(stdout, `Runner ready for ${second} on host mac-1\n`);
   assert.match(
     stderr.split("\n").find((line) => line.includes(`skipped project ${PROJECT}`)) ?? "",

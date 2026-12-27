@@ -3,6 +3,7 @@ import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { Worker } from "node:worker_threads";
 import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
 import { dockerRuntime } from "@acharapakha/factory-connectors/container-docker";
 import { claudeRuntime } from "@acharapakha/factory-connectors/runtime-claude";
@@ -131,6 +132,16 @@ export async function checkReports(
 
 export type CheckReports = Awaited<ReturnType<typeof checkReports>>;
 
+function observe(url: string, key: string, projectId: ProjectId, opening: AsyncDisposableStack) {
+  try {
+    const observer = opening.use(new Worker(new URL("./observer.ts", import.meta.url)));
+    observer.postMessage({ url, key, projectId });
+    return { observer };
+  } catch {
+    return {};
+  }
+}
+
 /**
  * Opens the session host of one project on this machine and checks each configured profile before any work is taken.
  * The values that no output may contain are the run's token with its digest, the runner's key and all account
@@ -142,6 +153,7 @@ export async function openSessionHost(
   hostId: string,
   report: (line: string) => void,
   checks?: CheckReports,
+  lifetime?: AsyncDisposableStack,
 ) {
   const { dataRoot, live, proxy, image, claude } = settings;
   const accounts = parseAccountEmails(
@@ -197,6 +209,7 @@ export async function openSessionHost(
   );
   // When no program passes, the last line must also tell the owner what to do.
   let advice: string[] | undefined = [];
+  await using opening = new AsyncDisposableStack();
   const host = await createSessionHost({
     root,
     hostId,
@@ -223,8 +236,6 @@ export async function openSessionHost(
     },
     image,
     workspace: workspaceClone({ dataRoot }),
-    // Nobody can open a view yet, so nothing is shown.
-    view: { start: async () => ok({ id: randomUUID() }), append: () => ok(undefined), stop: async () => {} },
     ...(proxy && container && { proxy: { containerId: container, settingsFile: proxy.settingsFile } }),
     async repository(id) {
       if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id)) throw new Error("Invalid repository");
@@ -255,6 +266,7 @@ export async function openSessionHost(
       },
       contain: async (reason) => report(`Output of run ${runId} was withheld: ${reason}`),
     }),
+    ...observe(live.url, key, projectId, opening),
     used: answers.used,
     async facts(execution) {
       const stagedRequests = await answers.staged(execution);
@@ -341,5 +353,7 @@ export async function openSessionHost(
     void tidy();
     void host.retryUsage();
   }, 3_600_000).unref();
+  const observer = opening.move();
+  lifetime?.use(observer);
   return host.activities;
 }
