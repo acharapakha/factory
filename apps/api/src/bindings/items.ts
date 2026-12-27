@@ -10,10 +10,12 @@ import { intakeBindings } from "./intake.ts";
 import { logins } from "./logins.ts";
 import { programReach } from "./program-reach.ts";
 import { type OpenTracker, projectSource } from "./project-source.ts";
+import { runnerSettings } from "./runner.ts";
 import { openChecks } from "./scan.ts";
 import { spendBindings } from "./spend.ts";
 import { readApprovalCode } from "./step-up.ts";
 import { ticketBindings } from "./tickets.ts";
+import { watchBindings } from "./watch.ts";
 import { workBindings } from "./work.ts";
 
 const servingBuild = "api";
@@ -41,12 +43,14 @@ export async function openItems(
     return true;
   };
   const source = await projectSource(tracker);
+  const runner = runnerSettings(env);
   const { db, close } = await openDatabase(login, 8);
   // Only approvals and a program's own receipts go through this.
   const approving = programReach(db, owner, passthrough);
   const bindings = [
     ...intakeBindings({ db, servingBuild, source, passed }),
     ...workBindings(db, servingBuild),
+    ...(runner ? watchBindings(db, runner) : []),
     ...spendBindings(db),
     ...commandBindings(approving),
     ...ticketBindings(db, source),
@@ -66,5 +70,5 @@ export async function openItems(
   // Clients choose among these. A project has no stored name, so its ID stands in for one.
   const visibleProjects: VisibleProjects = async (caller) =>
     (await approving.listProjects(caller)).map((projectId) => ({ projectId, name: `project-${projectId}` }));
-  return { bindings, checks, checked, visibleProjects, close };
+  return { bindings, checks, checked, runner, visibleProjects, close };
 }
