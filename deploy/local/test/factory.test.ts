@@ -111,6 +111,18 @@ const step = (name: string, code: string, undo?: string): Program => ({
   ...(undo === undefined ? {} : { undo: [process.execPath, "-e", undo] }),
 });
 
+/** It ends at once, and what it started says the readiness line after that. */
+const exitsBeforeItsLine = (name: string, exitCode: number): Program => ({
+  ...step(
+    name,
+    `require("node:child_process").spawn("sh", ["-c", "sleep 0.2; echo ready; sleep 0.2"],
+       { detached: true, stdio: "inherit" }).unref();
+     process.exitCode = ${exitCode};`,
+  ),
+  env: { PATH: "/bin:/usr/bin" },
+  ready: /^ready$/,
+});
+
 /** Runs the programs and gives what was reported, what they noted and every process ID they had. */
 async function run(
   t: TestContext,
@@ -229,24 +241,15 @@ test("startup continues past opt-outs and later stages receive the readiness lin
 });
 
 // Why: 75 only opts out during startup. Even a worker that exited while its PID was being saved was ready.
-test("exit 75 after readiness fails supervision even during a slow PID record", async (t) => {
-  const { result, noted, reported } = await run(
-    t,
-    (log) => [
-      lasting("api", log),
-      { ...lasting("worker", log, "setImmediate(() => process.exit(75))"), maySitOut: "continue" },
-      () => assert.fail("planned a runner after the worker died"),
-    ],
-    {
-      running: async (all) => {
-        const worker = all.find(({ name }) => name === "worker");
-        if (worker) await waitForExit(worker.pid);
-      },
-    },
-  );
+test("exit 75 after readiness fails supervision even if the readiness line comes late", async (t) => {
+  const { result, noted, reported } = await run(t, (log) => [
+    lasting("api", log),
+    { ...exitsBeforeItsLine("worker", 75), maySitOut: "continue" },
+    () => assert.fail("planned a runner after the worker died"),
+  ]);
   assert.equal(result, "worker ended with exit code 75");
   assert.ok(reported.includes("[worker] ready"));
-  assert.deepEqual(noted, ["start api", "start worker", "stop api"]);
+  assert.deepEqual(noted, ["start api", "stop api"]);
 });
 
 // Why: the exit code during teardown cannot turn a readiness deadline into an opt-out.
@@ -328,18 +331,40 @@ test("teardown waits for an asynchronous stopping hook", async (t) => {
 });
 
 // Why: a stop received while recording a PID takes precedence over a startup result waiting to be handled.
-test("stopping during a slow PID record wins over the program's exit", async (t) => {
+// Why: a program that isn't on record yet would be left behind if this process died now. So it may do nothing before.
+test("a program runs only once its PID is on record, and never if everything stops before that", async (t) => {
   const stop = new AbortController();
-  const { result } = await run(t, () => [step("worker", "process.exit(2)")], {
+  const { result, noted } = await run(t, (log) => [lasting("api", log), lasting("worker", log)], {
     signal: stop.signal,
-    running: async ([worker]) => {
-      assert.ok(worker);
-      await waitForExit(worker.pid);
+    running: async (all) => {
+      if (!all.some(({ name }) => name === "worker")) return;
+      await pause(300);
       stop.abort();
     },
     onReady: () => assert.fail("published readiness after stopping"),
   });
   assert.equal(result, "stopped");
+  assert.deepEqual(noted, ["start api", "stop api"]);
+});
+
+// Why: the next start only finds what is on record. Whatever isn't must end with the process that started it.
+test("a program that isn't on record yet ends when its supervisor is killed", async (t) => {
+  const log = join(home(t), "log");
+  const code = `
+    import { supervise } from ${JSON.stringify(new URL("../supervisor.ts", import.meta.url).href)};
+    await supervise({ programs: [${JSON.stringify({ ...lasting("worker", log), ready: undefined })}],
+      signal: new AbortController().signal, report: () => {},
+      running: ([{ pid }]) => { process.stdout.write(String(pid)); return new Promise((done) => setTimeout(done, 60_000)); } });
+  `;
+  const child = spawn(process.execPath, ["--input-type=module", "--eval", code], {
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  t.after(() => child.kill("SIGKILL"));
+  const [pid]: unknown[] = await once(child.stdout, "data");
+  assert.ok(alive(Number(String(pid))));
+  child.kill("SIGKILL");
+  await waitForExit(Number(String(pid)));
+  assert.ok(!existsSync(log));
 });
 
 // Why: a stop during planning must prevent the programs the stage just returned from starting.
@@ -362,54 +387,42 @@ test("stopping inside a stage skips its returned programs", async (t) => {
 });
 
 // Why: a failed startup must cancel pending retries even when the failed program takes time to stop.
-for (const failure of ["readiness timeout", "PID record failure"]) {
-  test(`an aside does not start again during teardown after a ${failure}`, async (t) => {
-    t.mock.timers.enable({ apis: ["setTimeout"] });
-    const workerStarted = Promise.withResolvers<void>();
-    const reported: string[] = [];
-    const { result } = await run(
-      t,
-      (log) => [
-        { ...step("board", "process.exit(1)"), aside: "Start everything again." },
-        {
-          ...lasting(
-            "worker",
-            log,
-            'process.removeAllListeners("SIGTERM"); process.on("SIGTERM", () => console.log("stopping"))',
-          ),
-          ready: /^never$/,
-          withinMs: 1,
-        },
-      ],
+test("an aside does not start again during teardown after a readiness timeout", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const reported: string[] = [];
+  const { result } = await run(
+    t,
+    (log) => [
+      { ...step("board", "process.exit(1)"), aside: "Start everything again." },
       {
-        againAfterMs: [10],
-        stopWithinMs: 100,
-        running: async (all) => {
-          if (failure !== "PID record failure" || !all.some(({ name }) => name === "worker")) return;
-          await workerStarted.promise;
-          throw new Error("could not save worker PID");
-        },
-        report: (line) => {
-          reported.push(line);
-          if (line === "[worker] ready") {
-            workerStarted.resolve();
-            if (failure === "readiness timeout") t.mock.timers.tick(1);
-          }
-          if (line === "[worker] stopping") {
-            t.mock.timers.tick(10);
-            setImmediate(() => t.mock.timers.tick(100));
-          }
-        },
+        ...lasting(
+          "worker",
+          log,
+          'process.removeAllListeners("SIGTERM"); process.on("SIGTERM", () => console.log("stopping"))',
+        ),
+        ready: /^never$/,
+        withinMs: 1,
       },
-    );
-    assert.equal(
-      result,
-      failure === "readiness timeout" ? "worker was not ready in 0.001 s" : "could not save worker PID",
-    );
-    assert.ok(reported.includes("[worker] stopping"));
-    assert.ok(!reported.includes("Starting board again"));
-  });
-}
+    ],
+    {
+      againAfterMs: [10],
+      stopWithinMs: 100,
+      report: (line) => {
+        reported.push(line);
+        if (line === "[worker] ready") {
+          t.mock.timers.tick(1);
+        }
+        if (line === "[worker] stopping") {
+          t.mock.timers.tick(10);
+          setImmediate(() => t.mock.timers.tick(100));
+        }
+      },
+    },
+  );
+  assert.equal(result, "worker was not ready in 0.001 s");
+  assert.ok(reported.includes("[worker] stopping"));
+  assert.ok(!reported.includes("Starting board again"));
+});
 
 async function bounded<T>(answer: Promise<T>, what: string): Promise<T> {
   const deadline = Promise.withResolvers<never>();
@@ -509,28 +522,14 @@ test("a new PID record includes the project still stopping", async (t) => {
   );
 });
 
-// The readiness line arrives before exit, but output is still draining when the PID record finishes.
-function exitsWhileRecording() {
-  const exited = Promise.withResolvers<void>();
-  const worker = step(
-    "worker-b",
-    `
-    require("node:child_process").spawn("sleep", ["0.3"], { detached: true, stdio: "inherit" }).unref();
-    console.log("ready"); process.exitCode = 4;`,
-  );
-  const running: Supervision["running"] = (all) =>
-    all.some(({ name }) => name === worker.name) ? bounded(exited.promise, "worker exit") : undefined;
-  return { worker: { ...worker, ready: /^ready$/, onExit: exited.resolve }, running };
-}
-
-test("a worker that exited during PID recording cannot make the factory ready", async (t) => {
-  const { worker, running } = exitsWhileRecording();
-  const { result } = await run(t, () => [worker], { running });
+test("a worker that ended before its readiness line came cannot make the factory ready", async (t) => {
+  const worker = exitsBeforeItsLine("worker-b", 4);
+  const { result } = await run(t, () => [worker]);
   assert.equal(result, "worker-b ended with exit code 4");
 });
 
-test("a worker that exited during PID recording cannot start its runner or make its project ready", async (t) => {
-  const { worker, running } = exitsWhileRecording();
+test("a worker that ended before its readiness line came cannot start its runner or make its project ready", async (t) => {
+  const worker = exitsBeforeItsLine("worker-b", 4);
   const { result, reported } = await serving(
     t,
     async (projects, { log }) => {
@@ -538,7 +537,6 @@ test("a worker that exited during PID recording cannot start its runner or make 
       assert.deepEqual(answer, { is: "failed", reason: "worker-b ended with exit code 4" });
     },
     {
-      running,
       onProjectFailure: () => assert.fail("the project never served"),
     },
   );
