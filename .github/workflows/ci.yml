@@ -171,6 +171,10 @@ jobs:
       - run: pnpm run boundaries:bundle
       # All packs together: a pull request that changes only one pack does not select contracts.
       - run: pnpm --filter @acharapakha/factory-contracts run check --only packs
+      # The client package also holds texts of the terminal, whose changes do not select the contracts package.
+      - run: pnpm --filter @acharapakha/factory-contracts client-package check
+        env:
+          GH_TOKEN: ${{ github.token }}
       # The shared agent files live once in .agents; .claude only links to them.
       - run: pnpm run agents-layout
       # Check the actual CLI output here instead of rebuilding every fixture in the package tests.

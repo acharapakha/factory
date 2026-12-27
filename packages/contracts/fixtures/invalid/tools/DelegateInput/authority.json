@@ -1,0 +1,4 @@
+{
+  "value": { "parts": [{ "objective": "Add a parser", "paths": ["src"], "tools": ["delegate"] }] },
+  "rejectedBy": "schema"
+}

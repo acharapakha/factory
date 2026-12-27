@@ -159,6 +159,29 @@ function refused(request: AssemblyInput, rejected: AssemblyError["rejected"]): v
     );
 }
 
+// The helper has the same branch access as the writer. Even explicit tool lists must respect its assignment.
+test("only an enabled implementation writer can delegate, and helpers cannot ask even on resume", () => {
+  const request = input([tool("delegate"), tool("pipeline_ask"), tool("lookup")]);
+  const implement = { ...request, stageBinding: { ...request.stageBinding, stageId: "implement" } };
+  const delegation = { stageId: "implement", role: "writer" } as const;
+  const writer = { ...implement, delegation };
+  const names = (input: AssemblyInput) =>
+    assembled(input)
+      .resolvedComponents.filter(({ kind }) => kind === "tool")
+      .map(({ family }) => family);
+  const ordinary = ["lookup", "pipeline_ask"];
+  assert.deepEqual(names(implement), ordinary);
+  assert.deepEqual(names({ ...request, delegation }), ordinary);
+  assert.deepEqual(names({ ...writer, role: { ...writer.role, writeAccess: "none" } }), ordinary);
+  assert.deepEqual(names({ ...writer, hardDeny: ["tool:delegate"] }), ordinary);
+  assert.deepEqual(names({ ...implement, delegation: { ...delegation, role: "alone" } }), ordinary);
+  assert.deepEqual(names({ ...writer, settings: { ...writer.settings, "session.tools": [] } }), ["delegate"]);
+  const helper = { ...implement, delegation: { ...delegation, role: "helper" } } as const;
+  assert.deepEqual(names(helper), ["lookup"]);
+  refused({ ...helper, resumeFrom: assembled(implement) }, "ceiling_mismatch");
+  refused({ ...implement, resumeFrom: assembled(writer) }, "ceiling_mismatch");
+});
+
 // Why: every layer can add pins, repeated grants collapse, and policy takes precedence over all layers.
 test("assembles the union of every layer minus hard denials", () => {
   const request = input(["common", "role", "work", "stage", "project"].map((name) => tool(name)));
@@ -478,4 +501,21 @@ test("assembly needs separate providers for both the role and the binding", () =
       "provider_independence_unproven",
     );
   refused({ ...request, roleProviders: { architect: "other" } }, "provider_independence_unproven");
+});
+
+// A single provider can have written every part. Counting distinct providers cannot tell whether the work was split.
+test("a validator cannot launch or resume on a provider that contributed to a split change", () => {
+  const base = input();
+  const validator: AssemblyInput = {
+    ...base,
+    role: { ...base.role, roleId: "validator", writeAccess: "none", independentContext: true },
+  };
+  const writers = { delegated: true, providers: ["other"] };
+  const resumeFrom = assembled({ ...validator, writers });
+  for (const providers of [["provider-1"], ["other", "provider-1"], [], ["other", ""]]) {
+    const request = { ...validator, writers: { delegated: true, providers } };
+    refused(request, "provider_independence_unproven");
+    refused({ ...request, resumeFrom }, "provider_independence_unproven");
+  }
+  assembled({ ...validator, writers: { delegated: false, providers: ["provider-1"] } });
 });

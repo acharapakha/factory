@@ -32,6 +32,7 @@ export {
   type RuntimeFacts,
   repositoryPath,
   SERVED_TOOLS,
+  usedProviders,
 } from "../release.ts";
 export {
   abandonSetup,
@@ -159,6 +160,8 @@ export function parseProjectFileWithLaunch(text: string, defaults: ResolutionInp
   if (secrets >= 0) return fail("project_secrets", "configuration", "connectors", String(secrets), "port");
   const violation = checkRules(configuration)[0];
   if (violation) return fail(violation.rule, "configuration", ...violation.path.split("/").slice(1));
+  if (mapping(settings) && Object.hasOwn(settings, "project.delegation"))
+    return fail("delegation_unavailable", "settings", "project.delegation");
   if (!validateSettingsPatchForProject(settings))
     return schemaError("settings", validateSettingsPatchForProject.errors?.[0]);
   const key = "project.configuration";

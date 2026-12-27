@@ -1,0 +1,38 @@
+{
+  "description": "A writer delegates ordered parts of one implementation traversal and returns one result",
+  "initial": "writing",
+  "states": [
+    "writing",
+    "admitting",
+    "helping",
+    "closing",
+    "alone",
+    "finished",
+    "stopping",
+    "cancelled",
+    "failed",
+    "delivered"
+  ],
+  "final": ["finished", "cancelled", "failed", "delivered"],
+  "events": ["request", "decide", "part_ended", "result", "stop", "drained"],
+  "transitions": [
+    { "from": "writing", "event": "request", "to": "admitting", "guard": "current_writer" },
+    { "from": "closing", "event": "request", "to": "admitting", "guard": "current_writer" },
+    { "from": "admitting", "event": "decide", "to": "helping", "guard": "allowed" },
+    { "from": "admitting", "event": "decide", "to": "alone", "guard": "refused" },
+    { "from": "helping", "event": "part_ended", "to": "helping", "guard": "more_parts" },
+    { "from": "helping", "event": "part_ended", "to": "closing", "guard": "last_part" },
+    { "from": "writing", "event": "result", "to": "finished", "guard": "current_writer" },
+    { "from": "closing", "event": "result", "to": "finished", "guard": "current_writer" },
+    { "from": "alone", "event": "result", "to": "finished", "guard": "current_writer" },
+    { "from": "writing", "event": "stop", "to": "stopping" },
+    { "from": "admitting", "event": "stop", "to": "stopping" },
+    { "from": "helping", "event": "stop", "to": "stopping" },
+    { "from": "closing", "event": "stop", "to": "stopping" },
+    { "from": "alone", "event": "stop", "to": "stopping" },
+    { "from": "stopping", "event": "stop", "to": "stopping", "guard": "stronger" },
+    { "from": "stopping", "event": "drained", "to": "cancelled", "guard": "cancelled" },
+    { "from": "stopping", "event": "drained", "to": "failed", "guard": "failed" },
+    { "from": "stopping", "event": "drained", "to": "delivered", "guard": "merge_proven" }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "value": {
+    "requestIdentity": {
+      "logicalTurn": { "projectId": "proj-1", "assignmentId": "asg-1", "logicalTurnSeq": 4 },
+      "publicationSlot": 1
+    },
+    "disposition": "staged",
+    "next": "Commit any current changes and end your turn. A fresh writer run follows the decision and any helpers."
+  }
+}

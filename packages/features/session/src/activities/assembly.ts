@@ -12,6 +12,7 @@ import {
   type SettingsSnapshotResult,
   type ToolCatalogueEntry,
   validateAssemblyRefusal,
+  validateDelegationSettings,
   validateId,
   validateLaunchContent,
   validateSessionAssembly,
@@ -19,7 +20,13 @@ import {
 } from "@acharapakha/factory-contracts";
 import { canonicalJson, type JsonValue, sortSet } from "@acharapakha/factory-contracts/digest";
 import { compile } from "@acharapakha/factory-domain/policy";
-import { type AssemblyError, assembleSession } from "@acharapakha/factory-domain/runs";
+import {
+  type AssemblyError,
+  type AssemblyInput,
+  assembleSession,
+  type ReviewWriters,
+} from "@acharapakha/factory-domain/runs";
+import { delegationStage } from "@acharapakha/factory-domain/work";
 import {
   type ProjectContext,
   readItem,
@@ -45,6 +52,8 @@ export interface AssemblyHost {
   readonly catalogue: readonly ToolCatalogueEntry[];
   /** The tools the gateway has a handler for. A run that needs another one is refused. */
   readonly servedTools: readonly string[];
+  /** From the item's assignment. After a refusal the writer must work alone. */
+  delegationRole?(request: AssemblyRequest): Promise<NonNullable<AssemblyInput["delegation"]>["role"]>;
   /** Takes a settings snapshot, or gives the one already stored under this identity. */
   snapshot(
     identity: { workflowId: string; effectSeq: number },
@@ -64,7 +73,7 @@ export interface AssemblyHost {
 }
 
 /** The commit under review as the workspace, and what the answer is checked against. */
-type Reviewed = Required<Pick<LaunchContent, "workspace" | "review">> & { writerProvider: string };
+type Reviewed = Required<Pick<LaunchContent, "workspace" | "review">> & { writers: ReviewWriters };
 
 interface Assembled {
   assembly: SessionAssembly;
@@ -274,14 +283,23 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
 
   const reviewed = reviews ? await host.reviewed(itemId, traversalId) : undefined;
   if (reviews && !reviewed) refuse("The item has no finished change to review");
-  if (reviewed && !validateId(reviewed.writerProvider))
-    return refusal([{ rejected: "provider_independence_unproven", role: "lead" }]);
+  if (reviewed && !reviewed.writers) return refusal([{ rejected: "provider_independence_unproven", role: "lead" }]);
   const stageSettings = await stored(
     readTogether(context, (read) => read.settingsSnapshotByRef(stageRuntime.settingsSnapshotRef)),
   );
   if (!stageSettings || stageSettings.machineId !== machineId) refuse("Missing stage settings on this host");
   const binding = stageSettings.values["project.bindings.{role}"][role.roleId];
   const original = request.resumeFromDigest === undefined ? undefined : await once(context, request);
+  const delegation = "project.delegation" in values ? values["project.delegation"] : undefined;
+  let assignment: AssemblyInput["delegation"];
+  if (validateDelegationSettings(delegation) && delegation.enabled) {
+    const allowed = delegationStage(workType, stageId);
+    if (allowed.stageId) {
+      const role = await host.delegationRole?.(request);
+      if (!role) refuse("This worker cannot run delegation helpers yet");
+      assignment = { ...allowed, role };
+    }
+  }
   // A reviewer gets no tool of the factory: through them it would read what the writer said about its own work.
   const noTools = reviews || research ? host.catalogue.map(({ name }) => `tool:${name}`) : [];
   const { hardDeny } = compile(values, { hardDeny: [...packs.common.hardDenyFloor, ...noTools], protectedPaths: [] });
@@ -303,9 +321,10 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
     common: packs.common,
     role,
     ...(binding && { binding }),
-    ...(reviewed && { roleProviders: { lead: reviewed.writerProvider } }),
+    ...(reviewed && { writers: reviewed.writers }),
     roleMode: request.roleMode,
     purpose: request.purpose,
+    ...(assignment && { delegation: assignment }),
     workType,
     stageBinding,
     settings: values,

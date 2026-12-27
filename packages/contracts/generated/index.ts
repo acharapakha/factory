@@ -407,6 +407,7 @@ export type { TurnReservationRequest } from "./types/session/TurnReservationRequ
 export type { UntrustedReproduction } from "./types/session/UntrustedReproduction.ts";
 export type { WorkerStatus } from "./types/session/WorkerStatus.ts";
 export type { WorkerStatusRequest } from "./types/session/WorkerStatusRequest.ts";
+export type { DelegationSettings } from "./types/settings/DelegationSettings.ts";
 export type { EffectiveSettings } from "./types/settings/EffectiveSettings.ts";
 export type { EnrollmentCheck } from "./types/settings/EnrollmentCheck.ts";
 export type { EnrollmentControl } from "./types/settings/EnrollmentControl.ts";
@@ -458,6 +459,7 @@ export type { ShipPlan } from "./types/ship/ShipPlan.ts";
 export type { AssessmentOutcome } from "./types/tools/AssessmentOutcome.ts";
 export type { CheckInInput } from "./types/tools/CheckInInput.ts";
 export type { CheckInReport } from "./types/tools/CheckInReport.ts";
+export type { DelegateInput } from "./types/tools/DelegateInput.ts";
 export type { DeliveryPage } from "./types/tools/DeliveryPage.ts";
 export type { EvidenceReadInput } from "./types/tools/EvidenceReadInput.ts";
 export type { EvidenceView } from "./types/tools/EvidenceView.ts";
@@ -492,6 +494,7 @@ export type { ResourceRef } from "./types/tools/ResourceRef.ts";
 export type { ResourceRegisterInput } from "./types/tools/ResourceRegisterInput.ts";
 export type { ResourceRetireInput } from "./types/tools/ResourceRetireInput.ts";
 export type { ResourceStatus } from "./types/tools/ResourceStatus.ts";
+export type { StagedDelegation } from "./types/tools/StagedDelegation.ts";
 export type { StagedMessage } from "./types/tools/StagedMessage.ts";
 export type { StagedQuestion } from "./types/tools/StagedQuestion.ts";
 export type { StagedReportReceipt } from "./types/tools/StagedReportReceipt.ts";
@@ -997,6 +1000,7 @@ export {
   validateWorkerStatusRequest,
 } from "./validators/session.js";
 export {
+  validateDelegationSettings,
   validateEnrollmentCheck,
   validateEnrollmentControl,
   validateInstanceSettingsChallenge,
@@ -1058,6 +1062,7 @@ export {
   validateAssessmentOutcome,
   validateCheckInInput,
   validateCheckInReport,
+  validateDelegateInput,
   validateDeliveryPage,
   validateEvidenceReadInput,
   validateEvidenceView,
@@ -1092,6 +1097,7 @@ export {
   validateResourceRegisterInput,
   validateResourceRetireInput,
   validateResourceStatus,
+  validateStagedDelegation,
   validateStagedMessage,
   validateStagedQuestion,
   validateStagedReportReceipt,

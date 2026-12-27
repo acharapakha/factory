@@ -108,6 +108,8 @@ const RETURNED = `
       repository: "repo", baseRevision: "old", record: { sourceObject: { sourceObjectId: "id" } },
       ticket: { identifier: "EX-1", objective: { labels: { uSources: [] } } },
     }),
+    stageFinal: async () => null,
+    delegation: async () => null,
     earlierPass: async () => "work",
     returns: async () => [],
     traversalRuns: async () => [run],
@@ -161,7 +163,7 @@ const AUTOMATIC = `
   const stageBindings = roles.map(({ roleId }) => ({ stageId: roleId, primaryRole: roleId }));
   const repo = { owner: "org", name: "repo" };
   const resolver = shipping({
-    projectId: "project", dataRoot: "/none", writes: writesIn([{ definition: { typeId: "work" }, stageBindings }], roles),
+    projectId: "project", dataRoot: "/none", workTypes: [], writes: writesIn([{ definition: { typeId: "work" }, stageBindings }], roles),
     repository: { repoId: "repo", baseRef: "main", place: { repo } },
   });
   const route = roles.map(({ roleId }) => ({ itemId: "item", stageId: roleId, assignmentId: roleId, traversalId: roleId }));
@@ -174,6 +176,8 @@ const AUTOMATIC = `
       repository: "repo", baseRevision: change.baseRevision, record: { sourceObject: { sourceObjectId: "id" } },
       ticket: { identifier: "example", objective: { labels: { uSources: [] } } },
     }),
+    stageFinal: async () => null,
+    delegation: async () => null,
     earlierPass: async () => "previous",
     traversalRuns: async () => [{ runId: "run", phase: "completed", assignmentId: "writer", headRevision: change.headRevision }],
     changeSummary: async () => change,

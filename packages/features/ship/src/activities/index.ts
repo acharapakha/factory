@@ -1,6 +1,6 @@
 import { ActivityContractError, implementActivity, registerActivities } from "@acharapakha/factory-contracts";
+import { alive } from "@acharapakha/factory-platform/temporal/heartbeat";
 import { accept } from "./accept.ts";
-import { alive } from "./alive.ts";
 import { assess } from "./assess.ts";
 import type { GateHost } from "./bind.ts";
 import { planShip } from "./plan.ts";

@@ -3,8 +3,9 @@ kind: platform
 name: temporal
 purpose: Temporal routing, scoped project clients, read-only inspection, typed dispatch sink, and worker creation.
 imports: [contracts]
+entries: [".", "./heartbeat"]
 external:
-  - { name: "@temporalio/activity", verdict: direct, reason: Read activity context info for route verification }
+  - { name: "@temporalio/activity", verdict: direct, reason: Activity route verification and heartbeats }
   - { name: "@temporalio/client", verdict: direct, reason: Temporal client and namespace registration calls }
   - {
       name: "@temporalio/common",
@@ -32,6 +33,7 @@ Owns per-project Temporal routing, namespace provisioning, scoped project client
 
 ## Interface
 
+- For activities scheduled with a heartbeat timeout, `alive(work)` from `./heartbeat` sends a heartbeat immediately and every ten seconds until the work ends.
 - `assertNamespaceMode(mode)`: accepts `"per_project"`, refuses `"shared"` and unknown values.
 - `buildRoute(target)`: the one route of a work item, run, human step or reconciler. `verifyRoute(route)` derives a stored route again from its project and workflow ID, refuses any difference, and returns its target. All workflows use the `control` queue.
 - `ensureProjectNamespace(connection, projectId, options?)`: idempotently registers `proj-<projectId>` and verifies it is registered.

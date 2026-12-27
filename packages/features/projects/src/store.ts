@@ -446,7 +446,7 @@ async function planSlots({ project, machineId: hostId }: SetupInput, ctx: Projec
   const missing = [];
   for (const [profileId, { provider }] of Object.entries(project.storedProfiles)) {
     const poolId = profileId === project.profileId ? "main" : `profile-${profileId}`;
-    const providerAccountRef = provider === "claude" ? "host-login" : "codex-host-login";
+    const providerAccountRef = provider === "claude" ? "host-login" : `${provider}-host-login`;
     const slot = { poolId, hostId, profileId, provider, providerAccountRef, totalSlots: 1 };
     const pools = await readCapacityPools(ctx, profileId);
     if (!pools.length) missing.push(slot);

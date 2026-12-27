@@ -29,6 +29,7 @@ import { readProfiles, type WorkerProfiles } from "../../packages/features/proje
 import { mapping, readProjectYaml } from "../../packages/features/projects/src/project-yaml.ts";
 import { criticalPathsOf, passthroughOf } from "../../packages/features/projects/src/switches.ts";
 import { parseAccountEmails } from "../../packages/features/session/src/activities/host/accounts.ts";
+import { startLimitMs } from "../../packages/features/session/src/activities/host/start-limit.ts";
 import { loadPacks } from "../../packages/platform/packs/src/index.ts";
 import { additionEffects } from "./addition-effects.ts";
 import { additions } from "./additions.ts";
@@ -223,14 +224,15 @@ function programs(
   const database = databaseEnv(at, stack);
   const script = join(REPOSITORY, "deploy/local/stack.sh");
   const mount = (from: string, to: string) => ["--mount", `type=bind,src=${from},dst=${to},readonly`];
-  const needsCodex = ({ extraProfiles }: Project) =>
-    Object.values(extraProfiles).some(({ provider }) => provider === "codex");
-  // If Codex has gone from PATH, let setup check beside Claude and keep an open ticket's pins.
-  const codexEnv = (needed: boolean) => {
-    const codex = needed
-      ? env.FACTORY_CODEX_PROGRAM?.trim() || installed(env, "codex") || join(dirname(machine.claudeProgram), "codex")
-      : env.FACTORY_CODEX_PROGRAM;
-    return codex ? { FACTORY_CODEX_PROGRAM: codex } : {};
+  const needs = ({ extraProfiles }: Project, id: string) =>
+    Object.values(extraProfiles).some(({ provider }) => provider === id);
+  // If a program has gone from PATH, let setup check beside Claude and keep an open ticket's pins.
+  const paths = (id: "codex" | "agy", needed: boolean) => {
+    const name = `FACTORY_${id.toUpperCase()}_PROGRAM`;
+    const path = needed
+      ? env[name]?.trim() || installed(env, id) || join(dirname(machine.claudeProgram), id)
+      : env[name];
+    return path ? { [name]: path } : {};
   };
   const mode = ({ approvalCode, passthrough, projectId }: Project) => ({
     FACTORY_APPROVAL_CODE: String(approvalCode),
@@ -276,7 +278,9 @@ function programs(
       ...database,
       ...temporal([project]),
       ...same,
-      ...codexEnv(needsCodex(project)),
+      ...paths("codex", needs(project, "codex")),
+      // An owner without Antigravity never hears of it, even with a variable left over.
+      ...(needs(project, "agy") && paths("agy", true)),
       FACTORY_ACCOUNT_FILE: accountFile(at),
       FACTORY_CLAUDE_PROGRAM: machine.claudeProgram,
       FACTORY_LINEAR_PLUGIN: machine.linearPlugin,
@@ -474,7 +478,8 @@ function programs(
             FACTORY_OTLP_TRACES_URL: `http://${LOOPBACK}:${stack.tracesPort}/v1/traces`,
           }),
         ...runnerProfiles(project, env),
-        ...(needsCodex(project) && codexEnv(true)),
+        ...(needs(project, "codex") && paths("codex", true)),
+        ...(needs(project, "agy") && paths("agy", true)),
         FACTORY_ACCOUNT_FILE: accountFile(at),
         FACTORY_DATA_ROOT: data,
         FACTORY_DOCKER_SOCKET: machine.dockerSocket,
@@ -489,7 +494,7 @@ function programs(
       ready: /^Runner ready /,
       // While a ticket is open and Claude can't be used, the owner can still see, decide and cancel.
       maySitOut: true,
-      withinMs: 300_000,
+      withinMs: startLimitMs(1 + Object.keys(project.extraProfiles).length),
     }),
   };
 }
