@@ -1,7 +1,6 @@
 $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:projects:ProjectTeamMatch:1
 title: ProjectTeamMatch
-$comment: "lifecycle: draft."
 description: A Linear team identified by its key and name.
 type: object
 x-factory-open: true

@@ -1,7 +1,6 @@
 $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:projects:InstanceProjectState:1
 title: InstanceProjectState
-$comment: "lifecycle: draft."
 description: Current state of a project or a request to add it.
 type: string
 x-factory-open: true

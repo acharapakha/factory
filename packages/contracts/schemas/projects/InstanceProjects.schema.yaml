@@ -1,7 +1,6 @@
 $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:projects:InstanceProjects:1
 title: InstanceProjects
-$comment: "lifecycle: draft."
 description: Projects of this instance, with the requests to add or change one.
 type: object
 x-factory-open: true
