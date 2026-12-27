@@ -299,8 +299,8 @@ interface Props {
   readonly now: number;
 }
 /** One item and its approval. The board says what still waits, and a request is shown only as long as it does. */
-export function ItemPage({ itemId, board, approvals: askedByKey, usage, fresh, now }: Props) {
-  const { card, step, cancel, mergedAs, open } = itemOf(board, itemId, now, fresh);
+export function ItemPage({ itemId, board, approvals: askedByKey, usage, fresh, now: live }: Props) {
+  const { card, step, cancel, mergedAs, open, now } = itemOf(board, itemId, live, fresh);
   const { approvals, allApprovals, projectId } = board;
   const name = card?.ticket ?? itemId;
   const heading = useRef<HTMLHeadingElement>(null);

@@ -42,6 +42,7 @@ export interface ApprovalCard extends OpenApproval {
   readonly card?: Card;
 }
 export interface View {
+  readonly now: number;
   readonly approvals: readonly ApprovalCard[];
   readonly look: readonly Card[];
   readonly underWay: readonly Card[];
@@ -51,7 +52,11 @@ export interface View {
 
 /** Which part of the board an item belongs to. The words themselves come from the terminal. */
 function stateOf({ status, progress, reason }: Row, now: number, openApprovals: number | null): State {
-  if (progress.waitsFor?.kind === "workflow_missing") return "stuck";
+  const wait = progress.waitsFor?.kind;
+  if (wait === "workflow_missing") return "stuck";
+  const over = reason.ciWaitUntil !== undefined && Date.parse(reason.ciWaitUntil) <= now;
+  if (status.status === "running" && over && (wait === "checks" || wait === "code_host") && !isMerged(progress))
+    return "stuck";
   if (openApprovals) return "needs_you";
   switch (status.status) {
     case "received":
@@ -79,11 +84,9 @@ function stateOf({ status, progress, reason }: Row, now: number, openApprovals: 
       return "unknown";
   }
   if (isMerged(progress)) return "working";
-  const over = reason.ciWaitUntil !== undefined && Date.parse(reason.ciWaitUntil) <= now;
-  switch (progress.waitsFor?.kind) {
+  switch (wait) {
     case "checks":
-      if (progress.waitsFor.reason?.split(":")[0] === "ci_failed") return over ? "stuck" : "needs_you";
-      return "waiting";
+      return progress.waitsFor?.reason?.split(":")[0] === "ci_failed" ? "needs_you" : "waiting";
     case "code_host":
     case "run_slot":
       return "waiting";
@@ -111,8 +114,8 @@ function cardOf(row: Row, now: number, openApprovals: number | null, on: "list" 
   const { ticket, status, progress, reason } = row;
   const state = stateOf(row, now, openApprovals);
   const wait = progress.waitsFor?.kind;
-  // Between polls a rerun window can close or a merge can overtake its last wait.
-  const obsolete = (state === "stuck" && wait === "checks") || (wait !== "workflow_missing" && isMerged(progress));
+  // A merge can overtake its last wait.
+  const obsolete = wait !== "workflow_missing" && isMerged(progress);
   const sentence = statusSentence(
     { work: status, reason, progress: obsolete ? { pullRequest: progress.pullRequest } : progress, openApprovals },
     now,
@@ -122,7 +125,7 @@ function cardOf(row: Row, now: number, openApprovals: number | null, on: "list" 
   let note: string | undefined;
   // The board shows the rerun instructions for a failed check, without a cancellation command.
   if (sentence.action === "end" || (openApprovals && way !== "workflow_missing")) way = undefined;
-  else if (state === "needs_you" && wait === "resume" && way !== "resume") {
+  else if (state === "needs_you" && status.status === "running" && wait === "resume" && way !== "resume") {
     // The full run list can include a stopped run omitted from the tasks on this page.
     says = "The agent's run was stopped. It doesn't go on by itself.";
     next = words.status.next.stopped;
@@ -169,7 +172,11 @@ export function waiting({ items, approvals }: Board): readonly OpenApproval[] {
 const approvalCount = ({ approvals, allApprovals }: Board, count: number) =>
   count || (approvals !== null && allApprovals ? 0 : null);
 
+/** An old answer can only describe the item and its age at the time of the read. */
+const boardTime = (board: Board, now: number, fresh: boolean) => (fresh ? now : Date.parse(board.asOf));
+
 export interface ItemView {
+  readonly now: number;
   /** Absent for an item that is not in the list. */
   readonly card?: Card;
   /** Another one each time the item goes a step on. As absent as the card. */
@@ -179,15 +186,17 @@ export interface ItemView {
   readonly open: readonly OpenApproval[];
 }
 /** One item and what waits for the owner on it. */
-export function itemOf(board: Board, itemId: string, now: number, fresh = true): ItemView {
+export function itemOf(board: Board, itemId: string, clock: number, fresh = true): ItemView {
+  const now = boardTime(board, clock, fresh);
   const row = board.items.find(({ status }) => status.itemId === itemId);
   const open = waiting(board).filter((approval) => approval.itemId === itemId);
-  if (!row) return { open };
+  if (!row) return { now, open };
   const count = approvalCount(board, open.length);
   const card = cardOf(row, now, count, fresh ? "item" : "old");
   const { pullRequest: pull } = row.progress;
   const missing = card.way === "workflow_missing";
   return {
+    now,
     cancel: card.way ? commandFor(board.projectId, "cancel", itemId, row.status.revision, missing) : undefined,
     step: `${row.status.revision} ${row.status.status}`,
     card,
@@ -197,12 +206,22 @@ export function itemOf(board: Board, itemId: string, now: number, fresh = true):
 }
 
 /** Sorts what the factory said. An item whose approval is open stands on top and not a second time below. */
-export function viewOf(board: Board, now: number, fresh = true): View {
+export function viewOf(board: Board, clock: number, fresh = true): View {
+  const now = boardTime(board, clock, fresh);
   const pending = waiting(board);
   const byItem = Map.groupBy(pending, ({ itemId }) => itemId);
   const cards = board.items.map((row) => {
     const count = approvalCount(board, byItem.get(row.status.itemId)?.length ?? 0);
-    return cardOf(row, now, count, fresh ? "list" : "old");
+    const card = cardOf(row, now, count, fresh ? "list" : "old");
+    // The item page already warns about the incomplete inbox beside its requests.
+    if (
+      count === null &&
+      card.state === "unknown" &&
+      row.status.status === "running" &&
+      row.status.stage?.stageId === "ship"
+    )
+      return { ...card, note: "The change may wait for your approval. The inbox can't be read in full." };
+    return card;
   });
   const open = pending
     .map((approval): ApprovalCard => {
@@ -213,6 +232,7 @@ export function viewOf(board: Board, now: number, fresh = true): View {
   const rest = cards.filter(({ itemId }) => !byItem.has(itemId));
   const of = (...states: State[]) => rest.filter(({ state }) => states.includes(state));
   return {
+    now,
     approvals: open,
     look: of("stuck", "needs_you"),
     underWay: of("working", "waiting"),

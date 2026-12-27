@@ -235,16 +235,20 @@ test("the board and terminal tell the same status for the same item and inbox", 
     const { card } = itemOf(answer, work.itemId, NOW);
     const view = viewOf(answer, NOW);
     const listed = view.approvals[0]?.card ?? [...view.look, ...view.underWay, ...view.ended, ...view.unknown][0];
-    // A cached failed check can outlive its rerun window. Compare with what a fresh read gives at that time.
-    const expired =
-      known.waitsFor?.reason?.split(":")[0] === "ci_failed" && known.waitUntil && Date.parse(known.waitUntil) <= NOW;
-    const current: typeof facts = expired ? { ...facts, progress: { pullRequest: row.progress.pullRequest } } : facts;
-    const [now, next] = workText(current, NOW).split("\n");
+    const [now, next] = workText(facts, NOW).split("\n");
     const example = JSON.stringify(known);
     assert.ok(card && listed, example);
     assert.equal(listed.says, card.says, example);
     if (listed.next !== undefined) assert.equal(listed.next, card.next, example);
     assert.equal(card.says, now, example);
     assert.equal(`Next: ${card.next}`, next, example);
+    // Both clients share the selector, so equality alone can't catch a false reassurance.
+    if (
+      known.tasks?.length === 1 &&
+      [undefined, "a_new_phase", "unknown", "suspended"].includes(known.tasks[0]?.phase)
+    ) {
+      assert.equal(card.state, "unknown", example);
+      assert.equal(card.next, "Unknown.", example);
+    }
   }
 });

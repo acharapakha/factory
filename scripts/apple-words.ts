@@ -199,6 +199,8 @@ export function statusCases(): readonly Case[] {
     ),
     { ...running, waitsFor: { kind: "checks", reason: "ci_failed:unit:lint" } },
     { ...running, waitsFor: { kind: "checks", reason: "ci_failed:unit" }, waitUntil: OVER },
+    { ...running, waitsFor: { kind: "checks" }, waitUntil: OVER },
+    { ...running, waitsFor: { kind: "code_host" }, waitUntil: OVER, openApprovals: 1 },
     { ...running, waitsFor: { kind: "resume" }, tasks: [task("running", "stopped")] },
     { ...running, merged: true, waitUntil: OVER },
     { ...running, tasks: [task("done", "completed"), task("running", "in_turn"), task("pending")] },

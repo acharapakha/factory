@@ -52,6 +52,7 @@ function missingCheck(reason: string | undefined): string {
 /** What the item waits for outside the factory's own work. */
 function waiting({ reason: { ciWaitUntil }, progress }: Facts, at: number, nobody: string): Sentence | undefined {
   const { waitsFor, pullRequest } = progress;
+  const over = ciWaitUntil !== undefined && Date.parse(ciWaitUntil) <= at;
   const time = ciWaitUntil === undefined ? "" : minute(ciWaitUntil);
   const until = time ? fill(words.status.until, { time }) : "";
   const inTime = time ? fill(words.status.by, { time }) : words.status.inTime;
@@ -60,6 +61,7 @@ function waiting({ reason: { ciWaitUntil }, progress }: Facts, at: number, nobod
     case "run_slot":
       return { now: now.slot, next: fill(next.slot, { nobody }) };
     case "checks": {
+      if (over) break;
       const [code, ...failed] = reason?.split(":") ?? [];
       if (code === "ci_failed")
         return {
@@ -73,6 +75,7 @@ function waiting({ reason: { ciWaitUntil }, progress }: Facts, at: number, nobod
       };
     }
     case "code_host":
+      if (over) break;
       return { now: now.codeHost, next: fill(next.codeHost, { until, nobody }) };
     case undefined:
     case "resume": // The stopped run says it below.
@@ -81,7 +84,7 @@ function waiting({ reason: { ciWaitUntil }, progress }: Facts, at: number, nobod
       return { now: fill(now.otherWait, { kind }), next: next.otherWait };
   }
   if (isMerged(progress) || ciWaitUntil === undefined) return undefined;
-  if (Date.parse(ciWaitUntil) <= at) return { now: fill(now.waitOver, { time }), next: next.waitOver };
+  if (over) return { now: fill(now.waitOver, { time }), next: next.waitOver };
   // Only an older server can't say which of the two it is.
   return pullRequest ? undefined : { now: now.shippingWait, next: fill(next.shippingWait, { nobody, inTime }) };
 }
@@ -131,7 +134,7 @@ function agent(item: Work, stage: string, nobody: string): Sentence {
     case "superseded":
       return { now: fill(now.ended, { work }), next: fill(next.ended, { nobody }) };
     default:
-      return { now: fill(now.unknownPhase, { work }), next: then };
+      return { now: fill(now.unknownPhase, { work }), next: next.unknown };
   }
 }
 

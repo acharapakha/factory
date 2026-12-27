@@ -141,6 +141,10 @@ private struct Cases: Decodable {
   #expect(attention(ship, open: 1) == .needsYou)
   // Why: an approval may wait that this app can't see.
   #expect(attention(ship, open: nil) == .unknown)
+  for kind in [ItemFacts.WaitKind.checks, .codeHost] {
+    let expired = ItemFacts(state: .known(.running), waitUntil: Cases.all.now, waitsFor: .init(.known(kind)))
+    #expect(attention(expired, open: 1) == .stuck)
+  }
   #expect(attention(ItemFacts(state: .other("new_state"))) == .unknown)
   for each in Attention.allCases { #expect(each.word != each.rawValue && each.mark != (each == .unknown ? "" : "?")) }
 }

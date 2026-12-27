@@ -45,6 +45,22 @@ test("the cancel command names the revision of the stopped run's item", () => {
   assert.equal(cancel("7; exit"), undefined);
 });
 
+// A wait left over from a run cannot make a paused item resumable.
+test("only running work can offer resume", () => {
+  const board = sampleBoard();
+  const [row] = board.items;
+  assert.ok(row);
+  const progress = { ...row.progress, waitsFor: { kind: "resume" } };
+  for (const [status, says] of [
+    ["paused", "The work is paused."],
+    ["awaiting_type", "The kind of work is not chosen yet."],
+  ] as const) {
+    const items = [{ ...row, status: { ...row.status, status }, progress }];
+    const item = itemOf({ ...board, items }, row.status.itemId, NOW);
+    assert.deepEqual([item.card?.says, item.card?.way, item.cancel], [says, undefined, undefined]);
+  }
+});
+
 /** The card of a running item in its last stage, with only what the words of a wait are made of. */
 function card(kind: "checks" | "code_host", reason?: string, ciWaitUntil?: string) {
   const row = {
@@ -97,6 +113,68 @@ test("a failed check and a wait that is over keep their own words", () => {
   assert.doesNotMatch(over.next ?? "", /rerun/);
 });
 
+// The deadline can pass between polls, before the server clears the wait.
+test("every expired check or code host wait is stuck", () => {
+  for (const told of [
+    card("checks", undefined, EARLIER),
+    card("checks", "ci_check_missing:build", EARLIER),
+    card("checks", "ci_only_skipped", EARLIER),
+    card("checks", "ci_never_started", EARLIER),
+    card("code_host", undefined, EARLIER),
+  ]) {
+    assert.equal(told?.state, "stuck");
+    assert.match(told.says, /was over at 2030-01-01 09:00 UTC/);
+    assert.match(told.next ?? "", /check that the factory's worker runs/);
+  }
+});
+
+test("an open approval cannot extend a rerun window", () => {
+  const board = sampleBoard();
+  const row = board.items[1];
+  assert.ok(row);
+  const reason = { ...row.reason, ciWaitUntil: EARLIER };
+  const progress = { ...row.progress, waitsFor: { kind: "checks", reason: "ci_failed:build" } };
+  const answer = { ...board, items: [{ ...row, reason, progress }] };
+  const view = viewOf(answer, NOW);
+  assert.equal(view.look.length, 0);
+  for (const told of [view.approvals[0]?.card, itemOf(answer, row.status.itemId, NOW).card]) {
+    assert.equal(told?.state, "stuck");
+    assert.match(told.says, /Nothing newer is recorded/);
+    assert.doesNotMatch(told.next ?? "", /rerun/);
+  }
+});
+
+// The tab slept past both the start grace period and the deadline for a check.
+test("an old board keeps the attention count and item status at the time of the read", () => {
+  const board = sampleBoard({ approvals: [] });
+  const [start, ship] = board.items;
+  assert.ok(start && ship);
+  const status = { ...start.status, status: "received", lastTransitionAt: board.asOf };
+  const reason = { ...ship.reason, ciWaitUntil: LATER };
+  const progress = { ...ship.progress, waitsFor: { kind: "checks", reason: "ci_failed:build" } };
+  const answer = {
+    ...board,
+    items: [
+      { ...start, status },
+      { ...ship, reason, progress },
+    ],
+  };
+  const later = Date.parse(LATER);
+  const old = viewOf(answer, later, false);
+  assert.equal(old.approvals.length + old.look.length, 1);
+  assert.equal(old.now, NOW);
+  assert.equal(old.underWay[0]?.state, "waiting");
+  assert.equal(old.look[0]?.state, "needs_you");
+  for (const listed of [old.underWay[0], old.look[0]]) {
+    assert.ok(listed);
+    const item = itemOf(answer, listed.itemId, later, false);
+    assert.equal(item.now, NOW);
+    assert.equal(item.card?.says, itemOf(answer, listed.itemId, NOW).card?.says);
+    assert.deepEqual(item.card, listed);
+  }
+  assert.equal(viewOf(answer, later).look.length, 2);
+});
+
 /** The card of an item that has ended, with only what the words of an end are made of. */
 function endedCard(status: "failed" | "cancelled" | "closed", endReason?: string) {
   const row = {
@@ -141,6 +219,10 @@ test("only a fresh, complete answer says that nobody is needed", () => {
   const partial = { ...board, allApprovals: false };
   assert.doesNotMatch(itemOf(partial, "item-1", NOW).card?.next ?? "", /Nobody/);
   assert.equal(itemOf(partial, "item-2", NOW).card?.state, "unknown");
+  for (const answer of [partial, sampleBoard({ approvals: null })]) {
+    const ship = viewOf(answer, NOW).unknown.find(({ itemId }) => itemId === "item-2");
+    assert.equal(ship?.note, "The change may wait for your approval. The inbox can't be read in full.");
+  }
   const pending = itemOf(sampleBoard({ allApprovals: false }), "item-2", NOW);
   assert.equal(pending.card?.says, "The change is ready and waits for an approval.");
   assert.equal(pending.cancel, undefined);

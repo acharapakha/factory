@@ -536,7 +536,7 @@
     ]
    },
    "now": "The step for the change is under way. What its agent does is unknown.",
-   "next": "the factory checks the change and asks for an approval. Nobody has to do anything now.",
+   "next": "Unknown.",
    "offers": []
   },
   {
@@ -709,7 +709,7 @@
     ]
    },
    "now": "The step for the validation of the change is under way. What its agent does is unknown.",
-   "next": "an approval is asked for, or the change is fixed first. Nobody has to do anything now.",
+   "next": "Unknown.",
    "offers": []
   },
   {
@@ -882,7 +882,7 @@
     ]
    },
    "now": "The step for the review of the change is under way. What its agent does is unknown.",
-   "next": "an approval is asked for, whatever the review says. Nobody has to do anything now.",
+   "next": "Unknown.",
    "offers": []
   },
   {
@@ -1055,7 +1055,7 @@
     ]
    },
    "now": "The step for the step \"measure\" is under way. What its agent does is unknown.",
-   "next": "what follows depends on the result. Nobody has to do anything now.",
+   "next": "Unknown.",
    "offers": []
   },
   {
@@ -1733,7 +1733,7 @@
     ]
    },
    "now": "The step for the change is under way. What its agent does is unknown.",
-   "next": "the factory checks the change and asks for an approval.",
+   "next": "Unknown.",
    "offers": []
   },
   {
@@ -1906,7 +1906,7 @@
     ]
    },
    "now": "The step for the validation of the change is under way. What its agent does is unknown.",
-   "next": "an approval is asked for, or the change is fixed first.",
+   "next": "Unknown.",
    "offers": []
   },
   {
@@ -2079,7 +2079,7 @@
     ]
    },
    "now": "The step for the review of the change is under way. What its agent does is unknown.",
-   "next": "an approval is asked for, whatever the review says.",
+   "next": "Unknown.",
    "offers": []
   },
   {
@@ -2252,7 +2252,7 @@
     ]
    },
    "now": "The step for the step \"measure\" is under way. What its agent does is unknown.",
-   "next": "what follows depends on the result.",
+   "next": "Unknown.",
    "offers": []
   },
   {
@@ -2504,7 +2504,7 @@
     ]
    },
    "now": "The step for the change is under way. What its agent does is unknown.",
-   "next": "the factory checks the change and asks for an approval. Nobody has to do anything now.",
+   "next": "Unknown.",
    "offers": []
   },
   {
@@ -2520,7 +2520,7 @@
     ]
    },
    "now": "The step for the change is under way. What its agent does is unknown.",
-   "next": "the factory checks the change and asks for an approval. Nobody has to do anything now.",
+   "next": "Unknown.",
    "offers": []
   },
   {
@@ -2626,11 +2626,37 @@
     },
     "waitUntil": "2030-01-02T11:30:00.000Z"
    },
-   "now": "A check on the pull request failed: unit.",
-   "next": "you can rerun the check at the code host. The factory waits until 2030-01-02 11:30 UTC for a new run to begin. If the check still fails, the factory may send the change back to the agent. A new commit needs your approval.",
-   "offers": [
-    "cancel"
-   ]
+   "now": "The time to wait for the checks or for the code host was over at 2030-01-02 11:30 UTC. Nothing newer is recorded.",
+   "next": "the item ends by itself. If it doesn't, somebody has to check that the factory's worker runs.",
+   "offers": []
+  },
+  {
+   "facts": {
+    "status": "running",
+    "stage": "implement",
+    "openApprovals": 0,
+    "waitsFor": {
+     "kind": "checks"
+    },
+    "waitUntil": "2030-01-02T11:30:00.000Z"
+   },
+   "now": "The time to wait for the checks or for the code host was over at 2030-01-02 11:30 UTC. Nothing newer is recorded.",
+   "next": "the item ends by itself. If it doesn't, somebody has to check that the factory's worker runs.",
+   "offers": []
+  },
+  {
+   "facts": {
+    "status": "running",
+    "stage": "implement",
+    "openApprovals": 1,
+    "waitsFor": {
+     "kind": "code_host"
+    },
+    "waitUntil": "2030-01-02T11:30:00.000Z"
+   },
+   "now": "The time to wait for the checks or for the code host was over at 2030-01-02 11:30 UTC. Nothing newer is recorded.",
+   "next": "the item ends by itself. If it doesn't, somebody has to check that the factory's worker runs.",
+   "offers": []
   },
   {
    "facts": {
@@ -2761,7 +2787,7 @@
     ]
    },
    "now": "The step for the change is under way. What its agent does is unknown.",
-   "next": "the factory checks the change and asks for an approval. Nobody has to do anything now.",
+   "next": "Unknown.",
    "offers": []
   },
   {

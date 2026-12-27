@@ -395,6 +395,8 @@ test("the page shows what waits for the owner, and says so when it no longer kno
   assert.equal(await slept.getByText(/^This is how it was at /).count(), 0);
   await slept.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await slept.getByText(/^This is how it was at .*\d\d:\d\d\.$/).waitFor();
+  await slept.getByText("Started 34 min ago, last step 4 min ago", { exact: true }).waitFor();
+  await slept.getByText("A check on the pull request failed: unit_test.", { exact: true }).waitFor();
   await asleep.close();
 
   await board.answers("no-inbox");
