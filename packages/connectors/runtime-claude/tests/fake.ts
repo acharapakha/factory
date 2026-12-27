@@ -43,6 +43,8 @@ export interface Control {
   frames?: readonly object[];
   afterResult?: readonly object[];
   exit?: number;
+  liveOpen?: readonly ("no-proof" | "proven" | "exposed")[];
+  liveClosed?: readonly ("no-proof" | "proven" | "exposed")[];
 }
 
 /** What one start of the fake saw. */

@@ -3,9 +3,9 @@
   "compat": "compat/v1/openapi.compat.v1.json",
   "http": ["http/v1/openapi.public.v1.json", "http/v1/openapi.instance.v1.json"],
   "files": {
-    "http/v1/openapi.public.v1.json": "sha256:09efcf28a0b3daabb5f4db4b55c91c1d1b06cb7334dd5f116637eaf1b88ef347",
+    "http/v1/openapi.public.v1.json": "sha256:b38d31203ae03c541742a716acaa1a79f4b2f4b0e6dbb273dac100517a5a8246",
     "http/v1/openapi.instance.v1.json": "sha256:0482ed9d99c5b54130c75256dc0e0c117639330bf1a7e0124fcf4958d892e531",
-    "compat/v1/openapi.compat.v1.json": "sha256:bb56443da3298891a07ef731f1915cf9bc0b623cc37599c16e31ee6a1125d979"
+    "compat/v1/openapi.compat.v1.json": "sha256:542a40383925edfd16777cf521e728bb01c501d737a2a2afcbd4511a000bc5f8"
   },
   "families": {
     "attach/v1": {
@@ -6631,6 +6631,48 @@
             "properties": { "refresh": { "type": "string", "enum": ["when_old", "now"] } }
           }
         },
+        "urn:factory:intake:TicketText:1": {
+          "name": "TicketText",
+          "digest": "sha256:b614119428bb80a4fd79d21e40c236718908bab2dd2cdd427218e3141ddeb259",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:factory:intake:TicketText:1",
+            "title": "TicketText",
+            "description": "The text intake would use now. To start only this version send revision as expectedRevision on SubmitIntake. The digest covers the connector, ticket ID and key, raw title, description and ordered comment IDs and texts. Changes to tracker timestamps and planning fields leave it alone.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["projectId", "key", "answer"],
+            "properties": {
+              "projectId": { "$ref": "urn:factory:common:ProjectId:1" },
+              "key": { "$ref": "urn:factory:common:Id:1" },
+              "answer": {
+                "type": "object",
+                "discriminator": { "propertyName": "variant" },
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["variant", "title", "description", "comments", "labels", "revision"],
+                    "properties": {
+                      "variant": { "const": "ticket" },
+                      "title": { "type": "string", "maxLength": 65536 },
+                      "description": { "type": "string", "maxLength": 65536 },
+                      "comments": { "type": "array", "items": { "type": "string", "maxLength": 65536 } },
+                      "labels": { "$ref": "urn:factory:common:Labels:1" },
+                      "revision": { "$ref": "urn:factory:common:Digest:1", "x-factory-digest": "canonical" }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["variant", "reason"],
+                    "properties": { "variant": { "const": "refusal" }, "reason": { "$ref": "urn:factory:common:Id:1" } }
+                  }
+                ]
+              }
+            }
+          }
+        },
         "urn:factory:intake:Admission:1": {
           "name": "Admission",
           "digest": "sha256:a8a640e58e407fe77d1af894b4b10c1a2ddd1391d61526be0da10b598558efbc",
@@ -6866,6 +6908,31 @@
           }
         ],
         "urn:factory:intake:TicketQueueInput:1": [{ "name": "now", "value": { "refresh": "now" } }],
+        "urn:factory:intake:TicketText:1": [
+          {
+            "name": "refusal",
+            "value": {
+              "projectId": "proj-1",
+              "key": "EX-1",
+              "answer": { "variant": "refusal", "reason": "closed_ticket" }
+            }
+          },
+          {
+            "name": "ticket",
+            "value": {
+              "projectId": "proj-1",
+              "key": "EX-1",
+              "answer": {
+                "variant": "ticket",
+                "title": "Greet by name",
+                "description": "Use the given name.",
+                "comments": ["Keep the old greeting when no name is given."],
+                "labels": { "untrusted": true, "sensitive": false, "uSources": ["issue", "comment"], "sSources": [] },
+                "revision": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              }
+            }
+          }
+        ],
         "urn:factory:intake:Admission:1": [
           {
             "name": "draining",
