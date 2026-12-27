@@ -105,6 +105,7 @@ export async function findLinearTeam(
     )
       return failed;
     const candidates = new Map<string, { id: string; key: string; name: string }>();
+    const keys = new Set<string>();
     let offset = 0;
     let totalCount: number | undefined;
     let hasMore = true;
@@ -137,22 +138,27 @@ export async function findLinearTeam(
           !ID.test(key) ||
           !validateId(id) ||
           !teamName(name) ||
-          candidates.has(id)
+          candidates.has(id) ||
+          keys.has(key)
         )
           return failed;
+        keys.add(key);
         candidates.set(id, { id, key, name });
       }
     }
     const wanted = query.toLowerCase();
-    const matches = [...candidates.values()].filter(
-      ({ key, name }) => key.toLowerCase() === wanted || name.normalize("NFC").toLowerCase() === wanted,
-    );
+    const teams = [...candidates.values()];
+    const isMatch = ({ key, name }: (typeof teams)[number]) =>
+      key.toLowerCase() === wanted || name.normalize("NFC").toLowerCase() === wanted;
+    const matches = teams.filter(isMatch);
     const [team] = matches;
     if (!hasMore && team && matches.length === 1) return { ok: true, organization, team } as const;
+    // An unfinished search cannot rule out a second match, so it offers every team it saw.
+    const offered = hasMore ? [...matches, ...teams.filter((team) => !isMatch(team))] : team ? matches : teams;
     return {
       ok: false,
       code: team || hasMore ? "team_ambiguous" : "team_not_found",
-      matches: (team ? matches : [...candidates.values()]).map(({ key, name }) => ({ key, name })),
+      matches: offered.map(({ key, name }) => ({ key, name })),
     } as const;
   } catch {
     return failed;

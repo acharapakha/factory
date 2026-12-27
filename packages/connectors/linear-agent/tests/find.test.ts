@@ -73,6 +73,9 @@ test("malformed or foreign answers never identify a team or disclose upstream te
     { extra: "private" },
   ])
     assert.deepEqual(await search({ page, teams: [{ ...row, ...change }] }), failed);
+  // A key names one team, so the owner could not choose between these.
+  const twice = [row, { ...row, id: "other", name: "Other" }];
+  assert.deepEqual(await search({ page: { ...page, count: 2 }, teams: twice }), failed);
   const fake = new FakeLinear();
   fake.tamper = () => ({
     answer: { user: { id: "id", role: "admin", organization: { ...ORG, slug: "bad/address" } } },
@@ -104,7 +107,7 @@ test("team search reads later pages before deciding there is one exact match", a
   );
 });
 
-test("a team search still incomplete at the page cap is ambiguous", async () => {
+test("a team search still incomplete at the page cap is ambiguous and offers every team it saw, exact ones first", async () => {
   const fake = new FakeLinear();
   fake.tamper = ({ tool, calledArgs }) => {
     if (tool !== "ListTeams") return {};
@@ -116,16 +119,17 @@ test("a team search still incomplete at the page cap is ambiguous", async () => 
           {
             ...row,
             id: `team-${offset}`,
-            ...(offset ? { key: `DOC${offset}`, url: `https://linear.app/example/team/DOC${offset}` } : {}),
+            ...(offset === 2 ? {} : { key: `DOC${offset}`, url: `https://linear.app/example/team/DOC${offset}` }),
           },
         ],
       },
     };
   };
+  const others = ["DOC0", "DOC1", "DOC3", "DOC4"].map((key) => ({ ...docs, key }));
   assert.deepEqual(await findLinearTeam("doc", agentOptions(fake)), {
     ok: false,
     code: "team_ambiguous",
-    matches: [docs],
+    matches: [docs, ...others],
   });
   assert.equal(fake.admitted.length, 6);
 });

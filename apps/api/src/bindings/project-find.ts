@@ -98,13 +98,13 @@ export async function findProject(
   if (!github.ok) return answer(github);
   const linear = await (outside.team ?? team)(request.linearTeam, env);
   if (!linear.ok) {
-    const { ok, ...problem } = linear;
-    if (
-      !isProjectRequestProblem({ step: "checking", ...problem }) ||
-      Buffer.byteLength(JSON.stringify(problem)) > lookupLimit
-    )
-      return answer({ ok, code: linear.code });
-    return answer(linear);
+    if (!("matches" in linear)) return answer(linear);
+    // The best matches come first. Drop from the end what the state record cannot hold.
+    const matches = [...linear.matches];
+    while (Buffer.byteLength(JSON.stringify({ ...linear, matches })) > lookupLimit) matches.pop();
+    const { ok, code } = linear;
+    const shown = isProjectRequestProblem({ step: "checking", code, matches });
+    return answer(shown ? { ok, code, matches } : { ok, code: "linear_login" });
   }
 
   // Read after discovery so additions to the first project's protections during the lookups are included.
@@ -158,6 +158,7 @@ export async function findProject(
     team: { key, name },
     profile: project.profileId,
     model: project.model.model,
+    effort: project.model.effort,
     workType: project.workType,
     allowedHosts: [],
     skippedPaths: result.skippedPaths,
