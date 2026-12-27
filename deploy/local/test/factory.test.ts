@@ -4,6 +4,7 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -16,7 +17,7 @@ import {
 } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
 import {
@@ -1244,4 +1245,262 @@ test("the build's name changes with every file that Git doesn't ignore, and only
   await isNew();
   write(" first.ts", "2");
   await isNew();
+});
+
+// A disposable checkout runs the real launcher and supervisor. Only the programs they call are stand-ins.
+function recoveryHome(t: TestContext) {
+  const user = home(t);
+  const at = places(join(user, ".factory"));
+  const root = join(user, "checkout");
+  const file = (name: string) => {
+    const path = join(root, name);
+    mkdirSync(dirname(path), { recursive: true });
+    return path;
+  };
+  const put = (name: string, text: string) => writeFileSync(file(name), text, { mode: 0o700 });
+  const putJson = (name: string, value: unknown) => put(name, JSON.stringify(value));
+  for (const name of ["factory.ts", "recovery.ts", "supervisor.ts"])
+    copyFileSync(join(import.meta.dirname, "..", name), file(`deploy/local/${name}`));
+  for (const path of ["packages/features", "packages/platform/temporal/src/routes.ts"])
+    symlinkSync(join(repository, path), file(path));
+  put("packages/platform/scan/scripts/fetch-gitleaks.ts", 'console.log("/scanner")');
+  put(
+    "packages/platform/temporal/src/inspection.ts",
+    `
+    import { readFileSync } from "node:fs";
+    export async function inspectTemporal(address, requests) {
+      const states = JSON.parse(readFileSync("temporal", "utf8"));
+      return requests.map(({projectId, routes}) => {
+        const namespace = "proj-" + projectId;
+        if (states[namespace]) return {projectId, namespace, state: states[namespace]};
+        return {projectId, namespace, state: "registered", running: [], workflows: routes.map(route => {
+          const [kind, id] = route.workflowId.split("/");
+          const state = states[route.workflowId] ?? "missing";
+          const type = kind === "wi" ? "WorkItemWorkflow" : "session.RunWorkflow.v1";
+          return {route, target: {kind: kind === "wi" ? "work_item" : "run", id},
+            presence: {state, type, taskQueue: "control"}};
+        })};
+      });
+    }`,
+  );
+  put(
+    "apps/migrate/src/main.ts",
+    `
+    import { readFileSync, existsSync, renameSync, appendFileSync } from "node:fs";
+    appendFileSync("calls", (process.argv[2] ?? "migrate") + "\\n");
+    if (process.argv[2] === "inventory") {
+      console.log(readFileSync("inventory", "utf8"));
+      if (existsSync("next")) renameSync("next", "inventory");
+      if (existsSync("fail")) { renameSync("fail", "failed"); process.exitCode = 1; }
+    }`,
+  );
+  const ready = (line: string) => `console.log('${line}'); setInterval(() => {}, 1000);`;
+  put(
+    "apps/api/src/main.ts",
+    `
+    import { appendFileSync } from "node:fs";
+    const [, , command, verb] = process.argv;
+    if (command) {
+      appendFileSync(process.env.HOME + "/checkout/calls", command + " " + verb + "\\n");
+      console.log(verb === "list" ? "[]" : "ok");
+    } else { ${ready("Listening on loopback")} }`,
+  );
+  put("apps/web/src/main.ts", ready("Board ready: loopback"));
+  put("apps/worker/src/main.ts", ready("Worker ready here"));
+  put("apps/runner/src/main.ts", 'console.log("No agent"); process.exitCode = 75');
+  put("deploy/local/stack.sh", '#!/bin/sh\necho stack-"$1" >> calls\n');
+  put("bin/claude", "");
+  put("bin/gh", "");
+  put("bin/git", '#!/bin/sh\ncase "$*" in *rev-parse*) cat "$HOME/checkout/head";; esac\n');
+  put("head", "a".repeat(40));
+  put("bin/ps", "#!/bin/sh\necho today\n");
+  put("config", config);
+  const compose = JSON.parse(config);
+  const volumes = Object.values<{ name: string }>(compose.volumes).map(({ name }) => ({
+    Name: name,
+    CreatedAt: "yesterday",
+    Labels: { "com.docker.compose.project": compose.name },
+  }));
+  putJson("volumes", volumes);
+  put(
+    "bin/docker",
+    `#!/bin/sh
+cd "$HOME/checkout" || exit 1
+echo "$*" >> calls
+case "$*" in
+  "compose config "*) cat config ;;
+  "compose ps -q postgres") echo db ;;
+  "ps -q --no-trunc --filter volume="*) if test -f mounted; then cat mounted; else echo db; fi ;;
+  "compose up "*) echo db > mounted ;;
+  "compose stop "*) : > mounted ;;
+  "compose ps "*) if test -f partial; then cat partial; fi ;;
+  "context inspect "*) echo unix:///socket ;;
+  "volume inspect "*) cat volumes ;;
+  "inspect "*) echo '${compose.volumes["postgres-data"].name}' ;;
+  "run "*) echo '"runs":'; exec sleep 60 ;;
+esac
+`,
+  );
+  const env = {
+    PATH: `${root}/bin:/bin:/usr/bin`,
+    HOME: user,
+    FACTORY_SANDBOX_IMAGE: machine.image,
+    FACTORY_LINEAR_PLUGIN: "/plugin",
+    FACTORY_PORT: "29560",
+  };
+  const command = (verb: string) => [file("deploy/local/factory.ts"), verb];
+  const run = (verb: string) =>
+    spawnSync(process.execPath, command(verb), { cwd: root, env, encoding: "utf8", timeout: 15_000 });
+  assert.equal(run("secrets").status, 0);
+  writeFileSync(join(at.runner, "account"), "owner@example.com", { mode: 0o600 });
+  writeFileSync(
+    join(at.home, "project.yaml"),
+    `projectId: ${PROJECT}\nprofileId: main\nmodel: model\neffort: high\napprovalCode: false\n`,
+  );
+  const project = {
+    projectId: PROJECT,
+    lifecycle: "active",
+    intakes: [],
+    items: [],
+    runs: [],
+    deliveries: [],
+    approvals: [],
+    turns: [],
+    effects: [],
+  };
+  const snapshot = (changes: object) => ({ state: "complete", projects: [{ ...project, ...changes }] });
+  putJson("inventory", snapshot({}));
+  putJson("temporal", {});
+  async function start(verb: string) {
+    put("calls", "");
+    const child = spawn(process.execPath, command(verb), { cwd: root, env, timeout: 15_000 });
+    let text = "";
+    child.stderr.on("data", (chunk) => {
+      text += chunk;
+    });
+    child.stdout.on("data", (chunk) => {
+      text += chunk;
+      if (String(chunk).includes("The factory runs")) child.kill("SIGINT");
+    });
+    const [code] = await once(child, "close");
+    assert.equal(code, 0, text);
+    assert.match(text, /The factory runs/);
+    return { text, calls: readFileSync(file("calls"), "utf8") };
+  }
+  return { at, run, start, put, putJson, snapshot, volumes };
+}
+
+// Why: an ordinary start can change open work. A recovery must wait for Postgres, skip setup and let the
+// relay deliver owner commands even if the runner has no agent.
+test("resume checks the saved installation and starts only the existing services in order", async (t) => {
+  const { at, start, put, putJson, run, volumes } = recoveryHome(t);
+  assert.match(run("resume").stderr, /No readable record/);
+  const setup = await start("up");
+  assert.match(setup.calls, /migrate\nproject setup/);
+  const key = () => readFileSync(join(at.runner, "key"), "utf8");
+  const first = key();
+  const record = join(at.home, "installation.json");
+  assert.equal(statSync(record).mode & 0o777, 0o600);
+  assert.equal(JSON.parse(readFileSync(record, "utf8")).commit, "a".repeat(40));
+  const previous = (since: string) =>
+    writeFileSync(at.running, JSON.stringify([{ name: "API", pid: process.pid, since }]));
+  previous("");
+  assert.match(run("resume").stderr, /Cannot identify a process/);
+  previous("today");
+  assert.match(run("resume").stderr, /earlier start still runs/);
+  previous("yesterday");
+  put("mounted", "");
+  put("head", "b".repeat(40));
+  assert.match(run("resume").stderr, /differ from the last successful setup/);
+  put("head", "a".repeat(40));
+  put("mounted", "other");
+  assert.match(run("resume").stderr, /Another container/);
+  put("mounted", "");
+  putJson("volumes", []);
+  assert.match(run("resume").stderr, /Missing or foreign volume/);
+  putJson(
+    "volumes",
+    volumes.map((v) => ({ ...v, CreatedAt: "today" })),
+  );
+  assert.match(run("resume").stderr, /differ from the last successful setup/);
+  putJson("volumes", volumes);
+  putJson("partial", { Service: "postgres", Health: "healthy" });
+  assert.match(run("resume").stderr, /runs only in part/);
+  put("partial", "");
+  assert.equal(key(), first);
+  const { calls, text } = await start("resume");
+  assert.notEqual(key(), first);
+  assert.doesNotMatch(calls, /stack-up|bootstrap|schema|namespace|migrate|project setup/);
+  assert.equal(calls.match(/login create/g)?.length, 1, "only the board needs a login");
+  assert.match(calls, /run --pull=never /);
+  const phases = calls.split("\n").filter((line) => line.startsWith("compose up"));
+  assert.equal(phases.length, 3);
+  for (const phase of phases) assert.match(phase, /--no-deps --no-build --pull never --wait /);
+  assert.match(phases.join("\n"), / postgres\n.* temporal\n.* temporal-ui nats jaeger trace-gate$/);
+  assert.match(text, /Recovery check: consistent.*Starting runner.*No agent.*Starting worker/s);
+});
+
+// Why: even a plausible answer is incomplete if the inspection failed. The owner can still see the board.
+test("a failed check leaves owner access and withholds the runner and worker", async (t) => {
+  const { start, put, putJson } = recoveryHome(t);
+  await start("up");
+  put("mounted", "");
+  put("fail", "");
+  const { text } = await start("resume");
+  assert.match(text, /Recovery check: incomplete.*Starting API.*Starting board/s);
+  assert.doesNotMatch(text, /Starting (runner|worker)/);
+  putJson("temporal", { [`proj-${PROJECT}`]: "missing_namespace" });
+  const missing = await start("resume");
+  assert.match(missing.text, /namespace .* is missing.*divergent/s);
+  assert.doesNotMatch(missing.text, /Starting (runner|worker)/);
+});
+
+// Why: a missing history is expected only for a matching start still in the relay. Losing a later
+// namespace must not hide an earlier contradiction, even with no API running.
+test("the local report distinguishes pending starts, lost histories and unread projects", async (t) => {
+  const { start, put, putJson, snapshot, run } = recoveryHome(t);
+  await start("up");
+  const delivery = {
+    id: "d",
+    kind: "dispatch",
+    state: "pending",
+    target: "x",
+    contract: "urn:factory:pipeline:BoundIntakeSignal:1",
+  };
+  const intake = { intakes: [{ intakeId: "new", itemId: "x" }], deliveries: [delivery] };
+  putJson("inventory", snapshot(intake));
+  const pending = run("recovery");
+  assert.equal(pending.status, 0, pending.stderr);
+  assert.match(pending.stdout, /wi\/x awaits its start from the relay/);
+  const other = "22222222-bbbb-4222-8222-222222222222";
+  const lost = snapshot({
+    ...intake,
+    runs: [{ runId: "x", revision: 1 }],
+    items: [{ itemId: "ended", revision: 2 }],
+    deliveries: [delivery, { ...delivery, id: "lost", state: "dead" }],
+  });
+  putJson("inventory", lost);
+  putJson("temporal", { "wi/ended": "closed" });
+  put("mounted", "");
+  const resumed = await start("resume");
+  assert.match(resumed.text, /run\/x is missing.*Starting worker/s);
+  put("mounted", "db");
+  const divergent = run("recovery");
+  assert.equal(divergent.status, 1);
+  assert.match(divergent.stdout, /dispatch lost .* is dead.*wi\/ended is closed.*run\/x is missing.*divergent/s);
+  putJson("inventory", { ...lost, state: "incomplete", unread: [{ projectId: other, reason: "read_failed" }] });
+  const incomplete = run("recovery");
+  assert.equal(incomplete.status, 1);
+  assert.match(incomplete.stdout, new RegExp(`${other} database read_failed.*run/x is missing.*incomplete`, "s"));
+});
+
+// Why: the item can end between the database and Temporal answers. Don't send the owner after a settled item.
+test("the report checks a moving revision again", async (t) => {
+  const { start, putJson, snapshot, run } = recoveryHome(t);
+  await start("up");
+  putJson("inventory", snapshot({ items: [{ itemId: "moving", revision: 1 }] }));
+  putJson("next", snapshot({}));
+  const checked = run("recovery");
+  assert.equal(checked.status, 0, checked.stdout);
+  assert.doesNotMatch(checked.stdout, /moving/);
 });

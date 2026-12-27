@@ -24,6 +24,7 @@ import { DatabaseSync } from "node:sqlite";
 import { readProjectYaml } from "../../packages/features/projects/src/project-yaml.ts";
 import { criticalPathsOf, passthroughOf } from "../../packages/features/projects/src/switches.ts";
 import { parseAccountEmails } from "../../packages/features/session/src/activities/host/accounts.ts";
+import { installation, localReport, startup } from "./recovery.ts";
 import { type Program, supervise } from "./supervisor.ts";
 
 const REPOSITORY = realpathSync(join(import.meta.dirname, "../.."));
@@ -523,7 +524,7 @@ export function stackState(config: string, running: string | undefined): "up" | 
     if (Health === "healthy") healthy.add(Service);
   }
   if (lines.length === 0) return "down";
-  return lasting.every((name) => healthy.has(name)) ? "up" : "unclear";
+  return lines.length === lasting.length && lasting.every((name) => healthy.has(name)) ? "up" : "unclear";
 }
 
 const ROLE = /^FACTORY_(\w+)_PASSWORD$/;
@@ -559,11 +560,23 @@ const portFree = (port: number, host = LOOPBACK) =>
 const startOf = (pid: number) => ask("ps", ["-o", "lstart=", "-p", String(pid)], pick(process.env, ["PATH"]));
 
 type Started = { readonly name: string; readonly pid: number; readonly since?: string | undefined };
-async function leftOver({ running }: Places): Promise<Started[]> {
+async function leftOver({ running }: Places, starting = false): Promise<Started[]> {
   if (!existsSync(running)) return [];
   const known: Started[] = JSON.parse(readFileSync(running, "utf8"));
   const now = await Promise.all(known.map(({ pid }) => startOf(pid)));
-  return known.filter(({ since }, index) => since !== undefined && now[index] === since);
+  return known.filter(({ pid, since }, index) => {
+    if (now[index] && since) return now[index] === since;
+    if (!starting) return false;
+    // A failed ps could also mean the process ended. Never suggest killing an unidentified process.
+    if (Number.isSafeInteger(pid) && pid > 0) {
+      try {
+        process.kill(pid, 0);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
+      }
+    }
+    throw new Error("Cannot identify a process of the previous start.");
+  });
 }
 
 /** Why the file with the account addresses can't be used. An address that is not exact is never found in an output. */
@@ -687,7 +700,7 @@ async function problems(at: Places, env: NodeJS.ProcessEnv, docker: boolean): Pr
   if (existsSync(lock))
     found.push(`Another login command runs, or one was stopped half-way. If none runs, run: rmdir '${lock}'`);
   const own = addresses(env);
-  const old = await leftOver(at);
+  const old = await leftOver(at, true);
   if (old.length > 0) {
     // The first of them stops the others in order, if it still runs.
     const first = old.filter(({ name }) => name === SELF);
@@ -700,7 +713,9 @@ async function problems(at: Places, env: NodeJS.ProcessEnv, docker: boolean): Pr
   for (const port of old.length > 0 ? [] : [own.api, own.tools, own.runner])
     if (!(await portFree(port)))
       found.push(`Another program uses port ${port}, which the factory needs. Stop it, or set FACTORY_PORT.`);
-  if (docker && (await ask("docker", ["ps", "-aq", "--filter", `name=^${own.proxy}$`], forDocker(env))))
+  const proxy = docker ? await ask("docker", ["ps", "-aq", "--filter", `name=^${own.proxy}$`], forDocker(env)) : "";
+  if (proxy === undefined) found.push("Docker cannot check for the proxy of an earlier start.");
+  else if (proxy)
     found.push(`The proxy's container of an earlier start is still there. Remove it with: docker rm -f ${own.proxy}`);
   return found;
 }
@@ -720,7 +735,12 @@ function onlyStart({ home }: Places): DatabaseSync {
 }
 
 /** Issue this start's logins one at a time. Only one command may write to the store. */
-export async function startLogins({ logins }: Places, env: NodeJS.ProcessEnv, say: (line: string) => void) {
+export async function startLogins(
+  { logins }: Places,
+  env: NodeJS.ProcessEnv,
+  say: (line: string) => void,
+  setup = true,
+) {
   const settings = { ...pick(env, PLAIN), FACTORY_LOGIN_ROOT: logins };
   async function login(...args: string[]) {
     const command = [join(REPOSITORY, "apps/api/src/main.ts"), "login", ...args];
@@ -732,7 +752,7 @@ export async function startLogins({ logins }: Places, env: NodeJS.ProcessEnv, sa
     return output;
   }
 
-  const token = await login("create", "factory-up");
+  const token = setup ? await login("create", "factory-up") : "";
   // Older starts used the default API channel. Renewal cannot change a device's channel.
   const devices = JSON.parse(await login("list")) as { device: string; channel?: string; revoked: boolean }[];
   if (devices.some(({ device, channel, revoked }) => device === "web" && channel === "api" && !revoked)) {
@@ -748,6 +768,7 @@ export async function up(
   at: Places,
   env: NodeJS.ProcessEnv,
   rehearse: (program: Program) => Program = (program) => program,
+  resume = false,
 ): Promise<void> {
   const say = (line: string) => console.log(line);
   const own = addresses(env);
@@ -769,8 +790,11 @@ export async function up(
   if (state === "unclear")
     throw new Error("The local stack runs only in part, or Docker doesn't say. Run: pnpm stack:up or pnpm stack:down");
   const stack = readStack(config);
+  const commit = await ask("git", ["rev-parse", "HEAD"], pick(env, PLAIN));
+  const binding = installation(at, config, env, found.machine, commit, own.host, PROXY_IMAGE, writePrivate);
+  if (resume) binding.check(state === "up");
   prepare(at, stack);
-  const { token, boardToken } = await startLogins(at, env, say);
+  const { token, boardToken } = await startLogins(at, env, say, !resume);
 
   const stop = new AbortController();
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => stop.abort());
@@ -782,7 +806,12 @@ export async function up(
   await save([]);
   try {
     await supervise({
-      programs: plan(at, stack, found.machine, env, { stackRuns: state === "up", token, boardToken }).map(rehearse),
+      programs: startup(
+        plan(at, stack, found.machine, env, { stackRuns: state === "up", token, boardToken }),
+        binding,
+        resume,
+        rehearse,
+      ),
       signal: stop.signal,
       report: say,
       running: save,
@@ -818,12 +847,23 @@ async function boardCode(at: Places, env: NodeJS.ProcessEnv): Promise<string> {
 if (import.meta.main) {
   const [command, ...rest] = process.argv.slice(2);
   try {
-    if (rest.length > 0 || !["up", "secrets", "board"].includes(command ?? ""))
-      throw new Error("Usage: factory.ts up|secrets|board");
+    if (rest.length > 0 || !["up", "resume", "recovery", "secrets", "board"].includes(command ?? ""))
+      throw new Error("Usage: factory.ts up|resume|recovery|secrets|board");
     if (command === "secrets") console.log(makeSecrets(places()));
     else if (command === "board") console.log(await boardCode(places(), process.env));
-    else await up(places(), process.env);
+    else if (command === "recovery") {
+      const at = places();
+      const problem = folderProblem(at.home);
+      if (problem) throw new Error(problem);
+      const running = await leftOver(at);
+      console.log("Local programs:", running.map(({ name }) => name).join(", ") || "none confirmed");
+      const config = await compose(process.env, "config", "--format", "json");
+      if (!config) throw new Error("Cannot read the stack settings.");
+      const result = await localReport(at, config, readStack(config), process.env);
+      if (result.state !== "consistent") process.exitCode = 1;
+    } else await up(places(), process.env, undefined, command === "resume");
   } catch (error) {
+    if (command === "recovery") console.error("Recovery check: incomplete.");
     console.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 1;
   }
