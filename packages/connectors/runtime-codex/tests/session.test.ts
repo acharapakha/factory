@@ -91,7 +91,7 @@ describe("recordings of the real program", () => {
       { type: "tool.requested", tool: "mcp__factory__record_evidence", callId: "item_1" },
       { type: "tool.completed", tool: "mcp__factory__record_evidence", callId: "item_1", status: "ok" },
       { type: "assistant.text", text: "heron" },
-      { type: "usage", inputTokens: 4899, outputTokens: 74, cachedTokens: 2392, quality: "exact" },
+      { type: "usage", inputTokens: 4899, outputTokens: 74, cachedTokens: 2392, cacheWriteTokens: 0, quality: "exact" },
       { type: "turn.completed", stopReason: "end" },
     ]);
   });
@@ -122,6 +122,30 @@ describe("recordings of the real program", () => {
     ]);
     assert.equal(events.at(-1)?.type, "turn.completed");
   });
+});
+
+// Why: a limit can follow paid input. Only the counts the program supplies belong in the report.
+test("a failed turn reports measured input before the limit, including cache writes when known", async () => {
+  const failed = { type: "turn.failed", error: { message: "Quota exceeded." } };
+  const limit = { type: "turn.limit", kind: "quota", resetsAt: null, detail: "provider_limit" };
+  const counts = { input_tokens: 9, cached_input_tokens: 3, output_tokens: 0 };
+  for (const written of [2, undefined]) {
+    const usage = { ...counts, cache_write_input_tokens: written };
+    const events = await play({ scenario: "result", frame: { ...failed, usage } });
+    assert.deepEqual(events.slice(1), [
+      {
+        type: "usage",
+        inputTokens: 9,
+        cachedTokens: 3,
+        outputTokens: 0,
+        ...(written === undefined ? {} : { cacheWriteTokens: written }),
+        quality: "exact",
+      },
+      limit,
+    ]);
+  }
+  const usage = { input_tokens: 0, cached_input_tokens: 0, cache_write_input_tokens: 0, output_tokens: 0 };
+  assert.deepEqual((await play({ scenario: "result", frame: { ...failed, usage } })).slice(1), [limit]);
 });
 
 describe("the program did something it must not", () => {

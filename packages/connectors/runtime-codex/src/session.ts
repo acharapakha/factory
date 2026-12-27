@@ -118,7 +118,8 @@ async function* readTurn(plan: SessionPlan, reading: Reading, program: Program):
         case "failed":
           result = frame;
           reading.finished();
-          if (frame.kind === "completed") yield { type: "usage", ...frame.usage, quality: "exact" };
+          if (frame.kind === "completed" || Object.values(frame.usage).some(Boolean))
+            yield { type: "usage", ...frame.usage, quality: "exact" };
           break;
       }
     }

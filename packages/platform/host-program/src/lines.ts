@@ -14,6 +14,7 @@ export interface Usage {
   readonly inputTokens?: number;
   readonly outputTokens?: number;
   readonly cachedTokens?: number;
+  readonly cacheWriteTokens?: number;
 }
 
 const UNKNOWN = "unknown_frame";

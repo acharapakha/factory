@@ -31,7 +31,7 @@ export type Frame =
   /** The model named a tool that isn't one of a server. The program doesn't say here what became of the call. */
   | { readonly kind: "stray"; readonly id: string; readonly tool: string; readonly done: boolean }
   | { readonly kind: "completed"; readonly usage: Usage }
-  | { readonly kind: "failed"; readonly cause: Cause };
+  | { readonly kind: "failed"; readonly cause: Cause; readonly usage: Usage };
 
 /** Runs the model's script and waits for it. The calls inside the script have lines of their own. */
 const DISPATCH: readonly string[] = ["exec", "wait"];
@@ -104,6 +104,20 @@ const CAUSES: readonly (readonly [words: RegExp, cause: Cause])[] = [
   [/^Codex ran out of room in the model's context window/, "conversation"],
 ];
 
+/** The program already includes cache reads and writes in its input total. */
+function counts(usage: Fields): Usage {
+  const input = count(usage, "input_tokens");
+  const output = count(usage, "output_tokens");
+  const cached = count(usage, "cached_input_tokens");
+  const written = count(usage, "cache_write_input_tokens");
+  return {
+    ...(input === undefined ? {} : { inputTokens: input }),
+    ...(output === undefined ? {} : { outputTokens: output }),
+    ...(cached === undefined ? {} : { cachedTokens: cached }),
+    ...(written === undefined ? {} : { cacheWriteTokens: written }),
+  };
+}
+
 function known(fields: Fields): readonly Frame[] {
   switch (fields.type) {
     case "thread.started":
@@ -120,23 +134,13 @@ function known(fields: Fields): readonly Frame[] {
     case "turn.completed": {
       const { usage } = fields;
       if (!isFields(usage)) throw unknown();
-      const input = count(usage, "input_tokens");
-      const output = count(usage, "output_tokens");
-      const cached = count(usage, "cached_input_tokens");
-      return [
-        {
-          kind: "completed",
-          usage: {
-            ...(input === undefined ? {} : { inputTokens: input }),
-            ...(output === undefined ? {} : { outputTokens: output }),
-            ...(cached === undefined ? {} : { cachedTokens: cached }),
-          },
-        },
-      ];
+      return [{ kind: "completed", usage: counts(usage) }];
     }
     case "turn.failed": {
       const said = isFields(fields.error) && typeof fields.error.message === "string" ? fields.error.message : "";
-      return [{ kind: "failed", cause: CAUSES.find(([words]) => words.test(said))?.[1] ?? "unknown" }];
+      const cause = CAUSES.find(([words]) => words.test(said))?.[1] ?? "unknown";
+      const usage = isFields(fields.usage) ? counts(fields.usage) : {};
+      return [{ kind: "failed", cause, usage }];
     }
     default:
       throw unknown();

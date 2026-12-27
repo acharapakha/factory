@@ -304,6 +304,9 @@ async function play(): Promise<number> {
     case "frames":
       await frames([...start, ...(control.list ?? []), result]);
       return 0;
+    case "result":
+      await frames([...start, control.frame ?? result]);
+      return 1;
     case "truncated":
       await frames([...start, said("x")]);
       return 0;

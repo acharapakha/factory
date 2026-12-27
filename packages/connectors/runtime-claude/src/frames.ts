@@ -166,6 +166,7 @@ function result(fields: Fields): Frame {
         : { inputTokens: fresh + written + cached }),
       ...(output === undefined ? {} : { outputTokens: output }),
       ...(cached === undefined ? {} : { cachedTokens: cached }),
+      ...(written === undefined ? {} : { cacheWriteTokens: written }),
     },
   };
 }

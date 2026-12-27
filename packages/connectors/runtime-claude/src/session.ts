@@ -203,7 +203,7 @@ async function* readTurn(
           result = frame;
           reading.finished();
           // A turn that failed before the provider counted reports zeros, which are no measurement.
-          if (!frame.failed || frame.usage.inputTokens || frame.usage.outputTokens)
+          if (!frame.failed || Object.values(frame.usage).some(Boolean))
             yield { type: "usage", ...frame.usage, quality: "exact" };
           break;
       }

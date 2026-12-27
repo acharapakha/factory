@@ -108,6 +108,7 @@ describe("recordings of the real program", () => {
       inputTokens: 6742,
       outputTokens: 39,
       cachedTokens: 4346,
+      cacheWriteTokens: 2392,
       quality: "exact",
     });
     const firstQuota = first[5];
@@ -153,8 +154,8 @@ describe("recordings of the real program", () => {
     const second = await read(await fake.runtime.resume(fake.runtime.sessionRef(started.nativeSessionId), spec));
     const usage = [...first, ...second].filter((event) => event.type === "usage");
     assert.deepEqual(usage, [
-      { type: "usage", inputTokens: 18, outputTokens: 12, cachedTokens: 9, quality: "exact" },
-      { type: "usage", inputTokens: 72, outputTokens: 48, cachedTokens: 36, quality: "exact" },
+      { type: "usage", inputTokens: 18, outputTokens: 12, cachedTokens: 9, cacheWriteTokens: 6, quality: "exact" },
+      { type: "usage", inputTokens: 72, outputTokens: 48, cachedTokens: 36, cacheWriteTokens: 24, quality: "exact" },
     ]);
   });
 
@@ -271,6 +272,7 @@ describe("a result decides only what it says", () => {
         type: "usage",
         inputTokens: 6,
         cachedTokens: 2,
+        cacheWriteTokens: 0,
         outputTokens: 0,
         quality: "exact",
       },
@@ -278,11 +280,20 @@ describe("a result decides only what it says", () => {
   });
 
   // Why: a count that is left out must not look like zero, or the sum looks whole and is too small.
+  test("a failed result can report cache writes without a complete input total", async () => {
+    const usage = { input_tokens: 0, cache_creation_input_tokens: 2, output_tokens: 0 };
+    const events = await play({ scenario: "result_override", result: { is_error: true, usage } });
+    assert.deepEqual(events.slice(-2), [
+      { type: "usage", cacheWriteTokens: 2, outputTokens: 0, quality: "exact" },
+      { type: "error", errorClass: "transient", detail: "turn_failed" },
+    ]);
+  });
+
   test("a missing count is missing in the usage as well", async () => {
     const counts = { input_tokens: 1, cache_creation_input_tokens: 2, cache_read_input_tokens: 3, output_tokens: 4 };
     for (const [name, left] of [
       ["cache_creation_input_tokens", { cachedTokens: 3, outputTokens: 4 }],
-      ["cache_read_input_tokens", { outputTokens: 4 }],
+      ["cache_read_input_tokens", { cacheWriteTokens: 2, outputTokens: 4 }],
     ] as const) {
       const usage = { ...counts, [name]: undefined };
       const events = await play({ scenario: "result_override", result: { usage } });
