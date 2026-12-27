@@ -14,6 +14,7 @@ import {
 } from "@acharapakha/factory-contracts";
 import { digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
 import type { ProjectContext } from "../bindings.ts";
+import { lockStarts } from "../statements/intakes.ts";
 import * as sql from "../statements/releases.ts";
 import type { Tx } from "../transaction.ts";
 import { recordActivityWith, rejectNul, repository } from "./activity.ts";
@@ -51,6 +52,8 @@ async function liveRelease(tx: Tx, releaseId: string) {
 
 const activity = recordActivityWith((tx, project) => ({
   async activate({ releaseId, manifest, compatibilityEvidenceRef, createdAt }: RuntimeReleaseInput) {
+    // Keep an activation from overtaking a start that has checked the active release.
+    await tx.query(lockStarts, project);
     await labelCursor(tx);
     const { manifestId } = manifest;
     const [existing] = await tx.query(sql.release, releaseId, null);
@@ -291,10 +294,12 @@ export async function readRuntimeProfile(
 /** The release with this runtime manifest, or the active one. A revoked release is returned and says so. */
 export async function readRuntimeRelease(ctx: ProjectContext, runtimeManifestRef?: string) {
   if (runtimeManifestRef !== undefined && !validateId(runtimeManifestRef)) invalid("Invalid runtime release query");
-  return repository(ctx).run(async (tx) => {
-    const releaseId = runtimeManifestRef === undefined ? (await tx.query(sql.active))[0]?.releaseId : null;
-    if (releaseId === undefined) return undefined;
-    const [release] = await tx.query(sql.release, releaseId, runtimeManifestRef ?? null);
-    return release && { releaseId: release.releaseId, manifest: release.manifest, revoked: release.reason !== null };
-  });
+  return repository(ctx).run((tx) => runtimeReleaseOf(tx, runtimeManifestRef));
+}
+
+export async function runtimeReleaseOf(tx: Tx, runtimeManifestRef?: string) {
+  const releaseId = runtimeManifestRef === undefined ? (await tx.query(sql.active))[0]?.releaseId : null;
+  if (releaseId === undefined) return undefined;
+  const [release] = await tx.query(sql.release, releaseId, runtimeManifestRef ?? null);
+  return release && { releaseId: release.releaseId, manifest: release.manifest, revoked: release.reason !== null };
 }

@@ -244,15 +244,27 @@ test("fresh turn directories, native resume, sealed replay and cleanup", async (
   assert.equal((await a.end()).disposition, "absent");
 });
 
+test("the host refuses a runtime that promises resume without a session reference", async (t) => {
+  const f = fixtureHost(t);
+  const { createRuntime } = f.options;
+  f.options.createRuntime = (options) => {
+    const { sessionRef: _sessionRef, ...runtime } = createRuntime(options);
+    return runtime;
+  };
+  await assert.rejects(f.open(false), { type: "runtime_configuration_invalid" });
+});
+
 test("a fresh-only runtime starts each turn without a native reference", async (t) => {
   const f = fixtureHost(t);
   const { createRuntime } = f.options;
-  f.options.createRuntime = (options) => ({
-    ...createRuntime(options),
-    capabilities: () => ({ runsOn: "host", resume: false }),
-    sessionRef: () => assert.fail("a fresh-only runtime has no session reference"),
-    resume: async () => assert.fail("the host must start a fresh turn"),
-  });
+  f.options.createRuntime = (options) => {
+    const { sessionRef: _sessionRef, ...runtime } = createRuntime(options);
+    return {
+      ...runtime,
+      capabilities: () => ({ runsOn: "host", resume: false }),
+      resume: async () => assert.fail("the host must start a fresh turn"),
+    };
+  };
   f.options.facts = async ({ logicalTurn }) => ({
     waiting: logicalTurn.logicalTurnSeq === 1,
     stagedRequests: [],

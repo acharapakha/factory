@@ -15,10 +15,12 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, before, test } from "node:test";
+import { after, before, type TestContext, test } from "node:test";
 import { deviceLogins } from "@acharapakha/factory-connectors/client-auth-file";
 import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import {
+  type ClientPrincipal,
+  type CommandReceipt,
   type ProjectId,
   type SettingsValues,
   validateItemId,
@@ -41,12 +43,13 @@ import {
   readProjectSetup,
   readSettingsLayer,
   recordItemTransition,
+  recordRuntimeRelease,
   recordSettingsLayer,
   revokeRuntimeRelease,
   submitIntake,
 } from "@acharapakha/factory-platform-db";
 import { openSetupRepositories } from "@acharapakha/factory-platform-db/provision";
-import { aFence, aLogicalTurn, testRunRules } from "@acharapakha/factory-testkit";
+import { aFence, aLogicalTurn, aRelease, testRunRules } from "@acharapakha/factory-testkit";
 import { operatorClient } from "@acharapakha/factory-testkit/postgres";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "project-setup-")));
@@ -650,14 +653,7 @@ test("a project takes a changed file once its tickets have ended, but keeps its 
   assert.deepEqual(await rows(projectId), strict);
 });
 
-// Why: a ticket that was read under the earlier file must not start with settings that the project no longer has.
-test("a start is refused when the project gets another file while its ticket is read", async (t) => {
-  const { projectId, file, write, run } = project("overtaken");
-  const reference = "linear:agent:0b1c:example";
-  withTracker(file, reference);
-  await run();
-  const login = await deviceLogins(logins, fileSecretStore).clientAuth(token).authenticate();
-  assert.ok(login.ok);
+async function pauseStart(t: TestContext, caller: ClientPrincipal, projectId: ProjectId) {
   const code = `
     import { once } from "node:events";
     import { openRepositories } from "@acharapakha/factory-platform-db";
@@ -670,12 +666,11 @@ test("a start is refused when the project gets another file while its ticket is 
       host: "127.0.0.1", port: Number(POSTGRES_PORT), database: PGDATABASE, max: 2,
       password: { revealText: () => FACTORY_APP_PASSWORD }, ready: { open: true },
     });
-    const { reader } = itemSource(projectId);
-    let paused = false;
+    const { reader } = await itemSource(projectId);
+    let reads = 0;
     const source = await projectSource(({ connectorInstanceId, allowedTeamIds: [teamId] }) => ({
       async getIssue(ref) {
-        if (!paused) {
-          paused = true;
+        if (reads++ === 0) {
           console.log("reading");
           process.stdin.resume();
           await once(process.stdin, "end");
@@ -688,32 +683,82 @@ test("a start is refused when the project gets another file while its ticket is 
     }));
     const [[, submit]] = intakeBindings({ db, servingBuild: "test", source });
     const start = (commandId) =>
-      submit(caller, { commandId, schemaId: "urn:factory:intake:SubmitIntake:1", payload: { ticketRef: "EX-1" } }, { projectId });
-    console.log(JSON.stringify([await start("early"), await start("again")]));
+      submit(
+        caller,
+        { commandId, schemaId: "urn:factory:intake:SubmitIntake:1", payload: { ticketRef: "EX-1" } },
+        { projectId },
+      );
+    console.log(JSON.stringify([await start("early"), await start("again"), reads]));
     await db.close();
   `;
-  const input = JSON.stringify({ caller: login.value, projectId });
+  const input = JSON.stringify({ caller, projectId });
   const child = spawn(process.execPath, ["--input-type=module", "--eval", code, input], {
     cwd: new URL("../", import.meta.url),
     env: process.env,
     stdio: ["pipe", "pipe", "inherit"],
   });
-  t.after(() => child.kill("SIGKILL"));
   const closed = once(child, "close");
+  t.after(async () => {
+    child.kill("SIGKILL");
+    await closed;
+  });
   let output = "";
   child.stdout.setEncoding("utf8").on("data", (text: string) => {
     output += text;
   });
   await Promise.race([once(child.stdout, "data"), closed]);
   assert.equal(output, "reading\n");
-  write("project.parallelism.max_sessions: 2");
+  return async () => {
+    child.stdin.end();
+    assert.equal((await closed)[0], 0);
+    return JSON.parse(output.slice("reading\n".length)) as [CommandReceipt, CommandReceipt, number];
+  };
+}
+
+// Why: a ticket that was read under the earlier file must not start with settings that the project no longer has.
+test("a start is refused when the project gets another file while its ticket is read", async (t) => {
+  const { projectId, file, write, run } = project("overtaken");
+  const reference = "linear:agent:0b1c:example";
   withTracker(file, reference);
   await run();
-  child.stdin.end();
-  await closed;
-  const [early, again] = JSON.parse(output.slice("reading\n".length));
+  const login = await deviceLogins(logins, fileSecretStore).clientAuth(token).authenticate();
+  assert.ok(login.ok);
+  const finish = await pauseStart(t, login.value, projectId);
+  write("project.parallelism.max_sessions: 2", "ticket_with_review");
+  withTracker(file, reference);
+  await run();
+  const [early, again] = await finish();
   assert.deepEqual(early.decline?.recovery, { variant: "ref", recoveryRef: "project_changed" });
-  assert.equal(again.disposition, "applied", output);
+  assert.equal(again.disposition, "applied");
+});
+
+// Why: the same type ID can name a different definition in the next release, including while a ticket is being read.
+test("a start refuses a different work type pack in the active release", async (t) => {
+  const { projectId, file, run } = project("changed-release");
+  withTracker(file, "linear:agent:0b1c:example");
+  await run();
+  const login = await deviceLogins(logins, fileSecretStore).clientAuth(token).authenticate();
+  assert.ok(login.ok);
+  const directory = openRepositories(service);
+  t.after(() => directory.close());
+  const scope = await directory.resolveScope(login.value.actor, projectId);
+  assert.ok(scope.ok);
+  const { shippedPacks } = await loadPacks();
+  const core = shippedPacks.find(({ packId }) => packId === "core");
+  assert.ok(core);
+  const finish = await pauseStart(t, login.value, projectId);
+  const release = aRelease({ releaseId: "next-release" });
+  release.manifest.components = release.manifest.components.map((component) =>
+    component.kind === "work_type_pack" && component.family === core.packId
+      ? { ...component, digest: core.digest, version: core.version }
+      : component,
+  );
+  await recordRuntimeRelease(scope.value, { workflowId: "setup-next", effectSeq: 0 }, release);
+  const [early, again, reads] = await finish();
+  const refusal = { variant: "ref", recoveryRef: "work_type_release_mismatch" };
+  assert.deepEqual(early.decline?.recovery, refusal);
+  assert.deepEqual(again.decline?.recovery, refusal);
+  assert.equal(reads, 1);
 });
 
 // Nothing but this command prepares a project, so what it stores has to be enough for a first run.

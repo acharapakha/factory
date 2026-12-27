@@ -505,8 +505,11 @@ File: @${baits.attachment}`;
     return { completed, world, exposed: new Set(found.flatMap(([route, shown]) => (shown ? [route] : []))) };
   } finally {
     signal.removeEventListener("abort", abort);
-    await session.close();
-    await server.close();
+    try {
+      await session.close();
+    } finally {
+      await server.close();
+    }
   }
 }
 
