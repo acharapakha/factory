@@ -59,6 +59,8 @@ test("public standards, Linear tickets and ADR numbers pass", () => {
 /** Made-up names, joined at run time so this file passes its own check. */
 const home = (root: string, name: string, slash = "/"): string => ["", root, name, "notes"].join(slash);
 const identity = (pid: string, host: string): string => `${pid}@${host}`;
+/** A string field of Temporal's binary format: its tag, its length, its bytes, the next tag. */
+const field = (text: string): string => `\0\x1a${String.fromCharCode(text.length)}${text}\x22\x01`;
 const base64 = (text: string): string => Buffer.from(text).toString("base64");
 
 // Why: a recording made on a developer's machine carries their name in each of these forms,
@@ -77,7 +79,17 @@ test("a home folder and a machine's identity are caught in each form a recording
     [`{"data":"${base64(`{"cwd":"${home("Users", "zelda")}"}`)}"}`, "home-path"],
     [`{"data":"${base64(`{"data":"${base64(home("home", "zelda"))}"}`)}"}`, "home-path"],
     [`payload/${base64(identity("4711", "zeldas-laptop"))}`, "machine-identity"],
-    [`{"data":"${base64(`\0\x1a${identity("4711", "zeldas-laptop")}\x12`)}"}`, "machine-identity"],
+    [`{"data":"${base64(field(identity("4711", "zeldas-laptop")))}"}`, "machine-identity"],
+    // A short host, after a length that is a control character, a line break, and a digit.
+    [`{"data":"${base64(field(identity("4711", "zel")))}"}`, "machine-identity"],
+    [`{"data":"${base64(field(identity("4711", "zelda")))}"}`, "machine-identity"],
+    [`{"data":"${base64(field(identity("4".repeat(44), "zel")))}"}`, "machine-identity"],
+    [home("Users", "zelda", "%2f"), "home-path"],
+    // Around the path: a compiler's flag, a stack trace, a mounted disk; a Windows name with a space.
+    [`-I${home("home", "zelda")}`, "home-path"],
+    [`run@${home("Users", "zelda")}`, "home-path"],
+    [`/mnt/c${home("Users", "zelda")}`, "home-path"],
+    [`C:${home("USERS", "agent zelda", "\\")}`, "home-path"],
   ];
   for (const [text, kind] of cases) {
     assert.deepEqual(scanPrivate(`clean first line\n${text}\n`), [{ line: 2, kind }], text);
@@ -91,10 +103,26 @@ test("stand-in home folders, placeholders, package versions and mail addresses p
     "HOME=/home/sandbox, /home/agent/.config and /home/x.",
     "/Users/<name>/projects, /home/$USER",
     "pnpm@11.1.0, react-18@latest, actions/checkout@v7",
+    `node:26@sha256:${"0f".repeat(32)}`,
+    'import { user } from "./home/user.ts"; import "../src/home/page.ts"; import "@app/home/page"',
+    "https://example.com/home/page",
+    "C:\\Users\\agent\\notes and 'C:\\Users\\agent'",
     "49699333+helper@users.noreply.github.com",
     `{"identity":"worker","data":"${base64('{"cwd":"/home/sandbox"}')}"}`,
   ].join("\n");
   assert.deepEqual(scanPrivate(text), []);
+});
+
+// Why: a recording can hold one very long line; it must neither crash the check nor hold
+// the lint job until its limit.
+test("long lines are read to the end, without a crash and in linear time", { timeout: 60_000 }, () => {
+  const size = 400_000;
+  const digits = "7".repeat(size);
+  for (const line of ["\\".repeat(size), digits, `\0${digits}`, `/home/x${".".repeat(size)}!`, base64(`\0${digits}`)]) {
+    assert.deepEqual(scanPrivate(line), []);
+  }
+  const long = `${" ".repeat(8 * 2 ** 20)}${home("Users", "zelda")}`;
+  assert.deepEqual(scanPrivate(base64(long)), [{ line: 1, kind: "home-path" }]);
 });
 
 function git(dir: string, ...args: string[]): void {
@@ -164,6 +192,26 @@ test("the CLI fails on a private path in a binary file or a link, and names only
     assert.match(run.stdout, /^run\.bin:1: machine-identity$/m);
     assert.match(run.stdout, /^link:1: home-path$/m);
     assert.doesNotMatch(run.stdout, /zelda|4711/);
+  });
+});
+
+// Why: an older rule prints what it matched, and every rule prints the file's name; a private
+// name must not come out through either. A binary file's line break can be a string's length.
+test("the CLI withholds a private name that another rule matches or that a file's name holds", () => {
+  withRepo((dir) => {
+    writeFileSync(join(dir, ".gitattributes"), "*.bin binary\n");
+    writeFileSync(join(dir, `${identity("4711", "zeldas-laptop")}.txt`), id("SR", "02"));
+    writeFileSync(join(dir, "a.txt"), home("Users", id("SR", "77")));
+    writeFileSync(join(dir, "b.bin"), field(identity("4711", "zelda")));
+    git(dir, "add", ".");
+    const run = check(dir);
+    assert.equal(run.status, 1, run.stdout);
+    assert.match(run.stdout, /^a\.txt:1: home-path$/m);
+    assert.match(run.stdout, /^a\.txt:1: review-id$/m);
+    assert.match(run.stdout, /^b\.bin:1: machine-identity$/m);
+    assert.match(run.stdout, /^\(tracked file 2\): machine-identity in the file's name$/m);
+    assert.match(run.stdout, /^\(tracked file 2\):1: review-id: /m);
+    assert.doesNotMatch(run.stdout, /zelda|4711|77/);
   });
 });
 
