@@ -89,16 +89,19 @@ export function problem(code: keyof typeof statuses) {
   return {
     type: problemType(code),
     code,
-    title: code,
+    title:
+      code === "quarantined"
+        ? "Remove credentials, key-like examples and repeated encoding. Try again with plain text."
+        : code,
     status: statuses[code],
-    retryable: code === "POLICY_STORE_UNAVAILABLE",
+    retryable: code === "POLICY_STORE_UNAVAILABLE" || code === "scan_timeout",
     correlationId: randomUUID(),
   };
 }
 
 function failure(code: Refusal | "tool_timeout" | "scan_timeout"): CallToolResult {
   const body = problem(code);
-  return { isError: true, content: [{ type: "text", text: body.code }], structuredContent: body };
+  return { isError: true, content: [{ type: "text", text: body.title }], structuredContent: body };
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -154,6 +157,37 @@ export async function scanJson(
   }
 }
 
+/** A handler can return labels on the answer, a citation or a nested reference. */
+function sensitive(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(sensitive);
+  if (!isObject(value)) return false;
+  return (isObject(value.labels) && value.labels.sensitive === true) || Object.values(value).some(sensitive);
+}
+
+/** Only search text and the free-form fields of a record need the pattern scanner on input. */
+const freeText = new Set([
+  "clientCallId",
+  "text",
+  "statement",
+  "verifyBy",
+  "rationale",
+  "alternatives",
+  "reason",
+  "quote",
+  "url",
+  "repo",
+  "commit",
+  "path",
+  "command",
+  "excerpt",
+  "name",
+]);
+function written(input: unknown): string[] {
+  if (Array.isArray(input)) return input.flatMap(written);
+  if (!isObject(input)) return [];
+  return Object.entries(input).flatMap(([key, value]) => (freeText.has(key) ? texts(value) : written(value)));
+}
+
 const maxOutputBytes = 1024 * 1024;
 
 async function call(
@@ -162,11 +196,13 @@ async function call(
   token: string,
   entry: ToolCatalogueEntry,
   input: unknown,
+  signal: AbortSignal,
 ): Promise<CallToolResult> {
   const { projectId } = run.assembly;
   const { handlers } = options;
   if (!validateContract(entry.inputSchemaId, input, { projectId }).ok) return failure("invalid_request");
-  if (!clean(input, token, options)) return failure("quarantined");
+  const checked = await scanJson(input, options, { token, signal, text: written(input) });
+  if (checked !== "clean") return failure(checked);
 
   async function dispatch(signal: AbortSignal) {
     switch (entry.name) {
@@ -200,12 +236,13 @@ async function call(
   const output: unknown = JSON.parse(text);
   if (!isObject(output) || !validateContract(entry.outputSchemaId, output, { projectId }).ok)
     return failure("quarantined");
-  const scan = await scanJson(output, options, { token, text: [text] });
+  if (sensitive(output)) return failure("access_denied");
+  const scan = await scanJson(output, options, { token, signal });
   if (scan !== "clean") return failure(scan);
   return { content: [{ type: "text", text }], structuredContent: output };
 }
 
-export function toolsFor(run: Admission, options: GatewayConfig, token: string, message: unknown) {
+export function toolsFor(run: Admission, options: GatewayConfig, token: string, message: unknown, signal: AbortSignal) {
   const available = definitions.filter(({ name }) => typeof options.handlers[name] === "function");
   const names = filterAuthorizedTools(run.assembly, run, options.catalogue, new Set(available.map(({ name }) => name)));
   if (!names.ok) return names;
@@ -231,7 +268,7 @@ export function toolsFor(run: Admission, options: GatewayConfig, token: string, 
     if (!isObject(message) || !isObject(message.params)) return failure("invalid_request");
     const input = Object.hasOwn(message.params, "arguments") ? message.params.arguments : {};
     try {
-      return await call(run, options, token, entry, input);
+      return await call(run, options, token, entry, input, signal);
     } catch {
       // A malformed result or a failed scan can throw with stored content in the message.
       return failure("quarantined");

@@ -135,7 +135,7 @@ export async function prepare(
           host.report("protected_value_shown", "The agent had a value that no output may contain. The turn failed");
           exposed.abort(new Refusal("protected_value_shown"));
         }
-        await sink.quarantine(bytes);
+        // The bytes stay here. Only the containment reason goes back to the runner.
       },
       contain: sink.contain.bind(sink),
       release: sink.release.bind(sink),

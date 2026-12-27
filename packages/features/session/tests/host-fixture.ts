@@ -300,7 +300,6 @@ export function fixtureHost(t: TestContext, existingRoot?: string) {
       release: async (_kind, bytes) => {
         released.push(Buffer.from(bytes).toString());
       },
-      quarantine: async () => {},
       contain: async (reason) => {
         errors.push(reason);
       },

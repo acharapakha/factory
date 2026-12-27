@@ -6,7 +6,7 @@ export function validAddress(value: string) {
     typeof value === "string" &&
     value.length >= MIN_VALUE_BYTES &&
     value.length <= EXACT_LIMITS.maxValueBytes &&
-    /^[!-?A-~]+@[!-?A-~]+$/.test(value)
+    /^[A-Za-z0-9][A-Za-z0-9.!#$%&*+/?^_`{|}~'-]*@[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$/.test(value)
   );
 }
 

@@ -9,7 +9,7 @@ const build = "api";
  * Serves the factory tools of running agents on their own loopback port. Without `FACTORY_MCP_PORT` there is no
  * tool server. With it, every other setting must work, or the process does not start.
  */
-export async function startMcp(env: NodeJS.ProcessEnv, shared?: Checks) {
+export async function startMcp(env: NodeJS.ProcessEnv, shared: Checks | undefined) {
   const port = optionalPort(env, "FACTORY_MCP_PORT");
   if (port === undefined) return undefined;
   const principal = gateway(env);

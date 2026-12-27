@@ -29,8 +29,9 @@ export function secretsRoot(env: NodeJS.ProcessEnv) {
 
 /** The login for the database that `PGHOST`, `PGPORT` and `PGDATABASE` name. */
 export async function databaseLogin(env: NodeJS.ProcessEnv) {
-  const password = await fileSecretStore({ root: env.FACTORY_SECRETS_ROOT ?? "" }).get("postgres/factory_app");
-  if (!password.ok) throw new StartError("The database credential is not available");
+  const password = await fileSecretStore({ root: secretsRoot(env) }).get("postgres/factory_app");
+  if (!password.ok)
+    throw new StartError("The database credential is not available in FACTORY_SECRETS_ROOT/postgres/factory_app");
   return {
     host: env.PGHOST ?? "",
     database: env.PGDATABASE ?? "",
@@ -42,7 +43,8 @@ export async function databaseLogin(env: NodeJS.ProcessEnv) {
 /** Opens the database for one address of the service. It refuses while the schema is old or nobody answers. */
 export async function openDatabase(login: Awaited<ReturnType<typeof databaseLogin>>, max: number) {
   const ready = readiness("factory_app");
-  if (!(await ready.selfCheck(login))) throw new StartError("The database is not ready");
+  if (!(await ready.selfCheck(login)))
+    throw new StartError("The database at PGHOST, PGPORT and PGDATABASE is not ready");
   const db = openRepositories({ ...login, max, ready });
   const stop = keepReady(ready, login, () => {
     process.stderr.write("API stopped. The database did not come back\n");

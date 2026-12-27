@@ -35,6 +35,7 @@ async function privateText(path: string, missing: string): Promise<string> {
   if (!text) throw new Error(`${missing} (${path})`);
   if (info?.uid !== process.getuid?.() || ((info?.mode ?? 0) & 0o7777) !== 0o600)
     throw new Error(`Only you may read ${path}. Run: chmod 600 '${path}'`);
+  if (text.length < MIN_VALUE_BYTES) throw new Error(`${path} must hold at least ${MIN_VALUE_BYTES} bytes`);
   return text;
 }
 
@@ -80,11 +81,6 @@ export async function openSessionHost(
   });
   if (!containers.ok) throw new Error(`The container settings are not valid: ${containers.error.kind}`);
 
-  async function keep(folder: string, name: string, bytes: Uint8Array | string) {
-    const path = join(root, folder);
-    await mkdir(path, { recursive: true, mode: 0o700 });
-    await writeFile(join(path, name), bytes, { mode: 0o600 });
-  }
   async function put(bytes: Uint8Array) {
     const kept = await files.put(projectId, bytes, digestBytes(bytes));
     if (!kept.ok) throw new Error(`The file store refused a file: ${kept.error.kind}`);
@@ -157,8 +153,11 @@ export async function openSessionHost(
       store: { list: async () => ok([]), get: async (name) => err({ kind: "not_found", name }) },
       scanner: scanner.value,
       rotated: () => [key, ...(tokenDigest ? [tokenDigest] : [])].map((value) => Buffer.from(value)),
-      release: (kind, bytes) => keep("outputs", `${runId}-${kind}-${randomUUID()}`, bytes),
-      quarantine: (bytes) => keep("quarantine", `${runId}-${randomUUID()}`, bytes),
+      async release(kind, bytes) {
+        const path = join(root, "outputs");
+        await mkdir(path, { recursive: true, mode: 0o700 });
+        await writeFile(join(path, `${runId}-${kind}-${randomUUID()}`), bytes, { mode: 0o600 });
+      },
       contain: async (reason) => report(`Output of run ${runId} was withheld: ${reason}`),
     }),
     used: answers.used,
