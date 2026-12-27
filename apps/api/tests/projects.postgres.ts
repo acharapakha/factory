@@ -1255,6 +1255,109 @@ test("a stop overtakes a tracker read, refuses a ticket that started first, and 
   assert.equal((await waiting()).length, 1, "the worker still has it to deliver");
 });
 
+// Why: the receipt is all that a client has after a lost answer. It must come once, and only for what the launcher will find.
+test("a change is taken in once, whatever was stored before the answer was lost", async () => {
+  const { projectId, run } = project("changing");
+  await run();
+  const folder = realpathSync(mkdtempSync(join(root, "changes-")));
+  const env = {
+    ...apiEnvironment(projectId),
+    FACTORY_PROJECT_REQUESTS: folder,
+    FACTORY_BOOT_ID: crypto.randomUUID(),
+    FACTORY_READINESS_FILE: join(folder, "ready"),
+  };
+  const { FACTORY_BOOT_ID: bootId } = env;
+  const readiness = { bootId, served: [projectId], ready: [projectId], additions: { open: true } };
+  writeFileSync(env.FACTORY_READINESS_FILE, JSON.stringify(readiness), { mode: 0o600 });
+  /** Sends the commands one after the other. Each gives its receipt, or the code of the refusal. */
+  const send = (...commands: [commandId: string, revision: string, payload: object][]) => {
+    const code = `
+      import { openItems } from "./src/bindings/items.ts";
+      import { ownerLogin } from "./src/bindings/project-operator.ts";
+      import { projectReadiness } from "./src/bindings/readiness.ts";
+      const env = process.env;
+      const projectId = env.FACTORY_PROJECTS;
+      const owner = await ownerLogin(env);
+      const items = await openItems(env, () => { throw new Error("no tracker"); }, { approvalCode: true }, projectReadiness(env));
+      const call = (name, body) => new Map(items.bindings).get(name)(owner, body, { projectId });
+      try {
+        const answers = [];
+        for (const [commandId, expectedRevision, payload] of JSON.parse(process.argv[1]))
+          answers.push(await call("ChangeProject", { commandId, expectedRevision, payload,
+            schemaId: "urn:factory:projects:ChangeProjectCommand:1" }).catch((error) => error.code ?? String(error)));
+        console.log(JSON.stringify({ answers, rows: (await call("ListInstanceProjects")).projects }));
+      } finally {
+        await items.close();
+      }
+    `;
+    const output = execFileSync(process.execPath, ["--input-type=module", "--eval", code, JSON.stringify(commands)], {
+      cwd: new URL("../", import.meta.url),
+      env,
+      timeout: 30_000,
+      encoding: "utf8",
+    });
+    return JSON.parse(output);
+  };
+  const requests = () => readdirSync(folder).filter((name) => name.endsWith(".request.json"));
+  const [first, second, third] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
+  const change = { linearTeams: ["Docs"], effort: "low" };
+  const { rows: before } = send();
+  const revision: string = before[0].revision;
+  const stale = { disposition: "declined", decline: { code: "stale_revision" } };
+
+  const { answers, rows } = send(
+    ["no-uuid", revision, change],
+    [first, revision, {}],
+    [first, revision, { effort: "low", passthrough: true }],
+    [second, "0", change],
+    [first, revision, change],
+    [first, revision, change],
+    [first, revision, { effort: "low" }],
+    [third, revision, change],
+  );
+  assert.deepEqual(answers.slice(0, 3), ["invalid_request", "invalid_request", "invalid_request"]);
+  assert.partialDeepStrictEqual(answers[3], stale);
+  assert.partialDeepStrictEqual(answers[4], { commandId: first, disposition: "accepted" });
+  assert.equal(answers[4].resultingRef, undefined);
+  assert.deepEqual(answers[5], answers[4]);
+  assert.equal(answers[6], "IDEMPOTENCY_CONFLICT");
+  // The first one will leave other settings than this caller has seen.
+  assert.partialDeepStrictEqual(answers[7], stale);
+  assert.partialDeepStrictEqual(rows, [{ projectId, requestId: first, state: "checking" }]);
+  const [file, ...more] = requests();
+  assert.ok(file && !more.length);
+  const request = JSON.parse(readFileSync(join(folder, file), "utf8"));
+  assert.deepEqual(request.change, { projectId, ...change });
+
+  // The launcher is done and has forgotten the request. A repeat of the command asks for nothing new.
+  rmSync(join(folder, file));
+  assert.deepEqual(send([first, revision, change]).answers, [answers[4]]);
+  assert.deepEqual(requests(), []);
+
+  // The API ended between the request and its receipt, and the launcher has moved the project on since.
+  const { instanceId, principalScopeId } = request;
+  const lost = crypto.randomUUID();
+  const path = join(folder, digest({ instanceId, principalScopeId, requestId: lost }).slice(7));
+  writeFileSync(`${path}.request.json`, JSON.stringify({ ...request, requestId: lost }), { mode: 0o600 });
+  await operator.query("update public.projects set version=version+1 where id=$1", [projectId]);
+  const [conflict, receipt, again] = send(
+    [lost, revision, { effort: "low" }],
+    [lost, revision, change],
+    [lost, revision, change],
+  ).answers;
+  assert.equal(conflict, "IDEMPOTENCY_CONFLICT");
+  assert.partialDeepStrictEqual(receipt, { commandId: lost, disposition: "accepted" });
+  assert.deepEqual(again, receipt);
+  assert.equal(requests().length, 1);
+
+  // Setup closes the project meanwhile. That must not look like a project that is gone, and the list still shows it.
+  await operator.query("update public.projects set lifecycle=1 where id=$1", [projectId]);
+  const closed = send([lost, revision, change]);
+  assert.deepEqual(closed.answers, ["POLICY_STORE_UNAVAILABLE"]);
+  assert.partialDeepStrictEqual(closed.rows, [{ projectId, requestId: lost, state: "checking" }]);
+  await operator.query("update public.projects set lifecycle=2 where id=$1", [projectId]);
+});
+
 // Why: a ticket that was read under the earlier file must not start with settings that the project no longer has.
 test("a start is refused when the project gets another file while its ticket is read", async (t) => {
   const { projectId, file, write, run } = project("overtaken");

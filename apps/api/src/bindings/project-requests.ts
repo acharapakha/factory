@@ -159,7 +159,7 @@ function fields(
   );
 }
 
-const uuid = (value: unknown): value is ProjectId => validateProjectId(value) && formats.uuid(value);
+export const uuid = (value: unknown): value is ProjectId => validateProjectId(value) && formats.uuid(value);
 const printable = (value: unknown): value is string =>
   typeof value === "string" && value.trim().length > 0 && value.isWellFormed() && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(value);
 
