@@ -176,7 +176,6 @@ export async function createSessionHost(options: SessionHostOptions) {
       await record.write(result.variant, { result, ...resumable(p) }, files);
       p.resources.trace(() => endTrace?.(false));
       endTrace = undefined;
-      started = false;
       end.resolve();
       // What fails here is reported, and the next provision or teardown tries again.
       if (final) await cleanup(p);
@@ -197,7 +196,8 @@ export async function createSessionHost(options: SessionHostOptions) {
           await record.write("lost", { loss, ...resumable(p) });
         });
       end.resolve();
-      const errors = owned && p ? await cleanup(p) : [];
+      // Cleanup already in progress leaves its pending resources for teardown.
+      const errors = owned && active ? await cleanup(active) : [];
       if (stopped) {
         const cancelled = new CancelledFailure("stopped");
         cancelled.stack = "stopped";

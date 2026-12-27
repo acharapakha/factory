@@ -162,7 +162,28 @@ const CANCELS: readonly Step[] = ["turn", "cancel"];
 const PAUSE: readonly Step[] = ["turn", "pause the item", "resume the item"];
 /** What the review meets, by which way the item goes on, or the reason why it ends, and what the owner does. */
 type Row = readonly [name: string, lines: readonly Line[], end: string, steps?: readonly Step[]];
+// Exercise both workflows together. Only the run's ordinary closing fence can authorize a skipped review.
+function capped(decision: "spend_limit" | "spend_unknown", writer = false): Line[] {
+  return [
+    standIn("settings.snapshot.v1", (world) => async (input) => {
+      const settings = await run.snapshot(world)(input);
+      settings.values["spend.hard_cap"] = { variant: "tokens", limit: 1 };
+      return settings;
+    }),
+    standIn("session.meterTurn.v1", (world) => async ({ logicalTurn, fence }) => ({
+      logicalTurn,
+      fence,
+      decision: writer || reviewing(world) ? decision : "allow",
+    })),
+  ];
+}
+
 const ROWS: readonly Row[] = [
+  ["a writer at its spending limit", capped("spend_limit", true), "spend_limit"],
+  ["a writer with unknown spending", capped("spend_unknown", true), "spend_unknown"],
+  ["a review at its spending limit", capped("spend_limit"), WITHOUT],
+  ["a review with unknown spending", capped("spend_unknown"), WITHOUT],
+  ["a spending refusal without a closing fence", [...capped("spend_limit"), refusedFence], UNPROVEN],
   ["nothing", [], IN_TIME],
   ["a cut off turn with its journal", turn(["lost"]), WITHOUT],
   ["a late good end", turn(["lost"], "well"), WITHOUT],
@@ -384,6 +405,8 @@ for (const [title, rows] of [
               assert.equal(ticket.world.count("gate.planShip.v1"), 0);
               if (name.endsWith(" failing")) assert.equal(ticket.world.count("context.recordSummary.v1"), 1);
             }
+            if (named.has("session.meterTurn.v1"))
+              assert.equal(ticket.world.count("session.runTurn.v1"), ticket.world.runs.size - 1);
           },
           start,
         );

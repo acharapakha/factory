@@ -665,13 +665,13 @@ test("resume leaves the relay available for known work that needs its owner", as
   );
   putJson("temporal", { "wi/paused": "open", status: "PAUSED" });
   const { text } = await start("resume");
+  assert.doesNotMatch(text, /left.*planned/);
   for (const reason of [
     "approval a.*approved",
     "held.*verified",
     "late.*uncertain",
     "op is needs_owner",
     "step.*needs_owner",
-    "left.*planned",
     "wi/paused.*PAUSED",
   ])
     assert.match(text, new RegExp(`Needs owner: .*${reason}`));
@@ -1289,15 +1289,27 @@ test("an incident during the last drain read or abort discovery prevents success
 
 // A direct stack start can put an idle database on the right port while the selected one has work.
 test("managed updates verify the live mount before inventory", async (t) => {
-  const { start, local, put, putJson, containers, root } = await managedHome(t);
+  const { at, start, local, put, putJson, containers, root, env } = await managedHome(t);
   await start("up");
   put("mounted", "db");
   assert.equal(local("update", "stopped").status, 0);
+  Object.assign(env, { FACTORY_TOKEN: "synthetic" });
+  put("deploy/local/recheck.ts", 'console.log("checked")');
+  const recheck = () => local("factory", "project", "recheck", PROJECT, "operation");
+  assert.match(recheck().stdout, /checked/);
+  putJson(
+    "containers",
+    containers.filter((c) => c.Id === "db"),
+  );
+  renameSync(join(at.home, "project.yaml"), join(at.home, "saved.yaml"));
+  assert.match(recheck().stdout, /checked/);
+  renameSync(join(at.home, "saved.yaml"), join(at.home, "project.yaml"));
   putJson(
     "containers",
     containers.map((c) => ({ ...c, Mounts: [] })),
   );
   put("calls", "");
+  assert.equal(recheck().status, 1);
   for (const action of ["stopped", "legacy"]) assert.equal(local("update", action).status, 1);
   assert.doesNotMatch(readFileSync(join(root, "calls"), "utf8"), /inventory/);
 });

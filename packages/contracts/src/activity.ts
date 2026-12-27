@@ -103,6 +103,10 @@ const ACTIVITY_PAIR_CHECKS: {
       return ["assignmentId: the reservation belongs to another"];
     return input.adoption && !sameTurn(input.adoption.turn, output) ? ["logicalTurn: the adoption changed it"] : [];
   },
+  "session.meterTurn.v1": (input, output) =>
+    sameTurn(input.logicalTurn, output.logicalTurn) && sameFence(input.fence, output.fence)
+      ? []
+      : ["logicalTurn or fence: the spending decision belongs to another attempt"],
   "session.runTurn.v1": (input, output) => {
     if (!sameTurn(input.logicalTurn, output.logicalTurn) || !sameFence(input.fence, output.fence))
       return ["logicalTurn or fence: the result belongs to another"];

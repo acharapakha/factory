@@ -70,8 +70,11 @@ function runState(value: unknown): StoredRunState {
 export const hasEnded = ({ tag }: Pick<StoredRunState, "tag">) =>
   tag === "completed" || tag === "cancelled" || tag === "failed" || tag === "superseded";
 function decodeFence(row: Readonly<Record<string, unknown>>): Held {
-  const { reason, terminal, attempt_id } = row;
   const state = runState(row.run_state);
+  return { ...fenceFields(row), state, ended: hasEnded(state) };
+}
+function fenceFields(row: Readonly<Record<string, unknown>>): Omit<Held, "state" | "ended"> {
+  const { reason, terminal, attempt_id } = row;
   const fence = { runId: row.run_id, generation: counter(row.generation), attemptId: row.prior_attempt_id };
   if (
     !C.validateFence(fence) ||
@@ -85,8 +88,6 @@ function decodeFence(row: Readonly<Record<string, unknown>>): Held {
     reason,
     terminal,
     active: attempt_id !== null,
-    state,
-    ended: hasEnded(state),
   };
 }
 export const lockCreation = declare<[string], void>(
@@ -100,10 +101,10 @@ export const lockFence = declare<[string], Held>(
   decodeFence,
 );
 /** Never waits: a writer that holds the run makes the transaction fail as a conflict. */
-export const holdFence = declare<[string], Held>(
+export const holdFence = declare<[string], ReturnType<typeof fenceFields>>(
   "callback",
   "select * from public.run_fences where run_id=$1 for update nowait",
-  decodeFence,
+  fenceFields,
 );
 export const shareFence = declare<[string], Held>(
   "callback",
@@ -233,6 +234,7 @@ export interface AttemptUsage extends Pick<TurnUsage, "runId" | "generation" | "
 
 /** Each replacement may spend again. Taking over a completed journal executes nothing. */
 export const attemptRows = `select r.project_id,r.item_id,r.traversal_id,t.run_id,g.generation,t.logical_turn_seq,
+   case when t.generation=g.generation then t.abandon_reason end as abandon_reason,
    t.reserved and t.generation=g.generation as reserved,
    a.assembly->>'provider' as provider,v.launch_content->>'model' as model,
    u.new_input_tokens,u.cached_input_tokens,u.output_tokens,d.cache_write_tokens,d.received_at
@@ -393,6 +395,13 @@ export const adopt = declare<[string, number, number, string, string, Buffer | n
  where assignment_id=$1 and logical_turn_seq=$2 and reserved returning true`,
   () => true,
 );
+export const notLaunched = declare<[string, number, string, number], void>(
+  "callback",
+  `update public.turn_meter set not_launched=true
+   where run_id=$1 and generation=$2 and attempt_id=$3 and logical_turn_seq=$4 and decision='allow'`,
+  () => {},
+);
+
 export const abandon = declare<[string, number, string], boolean>(
   "callback",
   "update public.turns set reserved=false,abandon_reason=$3 where assignment_id=$1 and logical_turn_seq=$2 and reserved returning true",

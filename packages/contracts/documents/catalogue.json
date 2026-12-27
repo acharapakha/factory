@@ -1369,6 +1369,18 @@
       "major": 1,
       "digest": "sha256:544ef7472f0f1033e01aa3a016fae5e27e6dd81c7a9aadfd4d3116286b9c955d"
     },
+    "urn:factory:pipeline:StageTurnRequest:1": {
+      "family": "pipeline",
+      "name": "StageTurnRequest",
+      "major": 1,
+      "digest": "sha256:ff72e3f19c93d04b5bc39ef39db0aa6c3400179db890a0280c5869bbb2c49af4"
+    },
+    "urn:factory:pipeline:StageTurnResult:1": {
+      "family": "pipeline",
+      "name": "StageTurnResult",
+      "major": 1,
+      "digest": "sha256:2b7b83d0ba5b374e723e184864b597c18773544b3c621e5c5a55c57ac50dbbbe"
+    },
     "urn:factory:pipeline:SuccessorRequestedSignal:1": {
       "family": "pipeline",
       "name": "SuccessorRequestedSignal",
@@ -1385,7 +1397,7 @@
       "family": "pipeline",
       "name": "TransitionRecordRequest",
       "major": 1,
-      "digest": "sha256:eaedea07f0d6e5e51d9586fe3b528f77a5c2f85993f1d870b8cd40c51fab6896"
+      "digest": "sha256:12854bf3992007417c5135d61e08b89ead418b24eae582bff6a974c5afff73c8"
     },
     "urn:factory:projects:Capabilities:1": {
       "family": "projects",
@@ -2381,7 +2393,7 @@
       "family": "session",
       "name": "TurnAbandonRequest",
       "major": 1,
-      "digest": "sha256:37c7d49671b9fde56f3e2f30e356181c571fcfb22ef6d093faa8f9e02d80cd08"
+      "digest": "sha256:4fa1713708b20906ee907e89f6f958ec6c323525836301b42197eb677ab02706"
     },
     "urn:factory:session:TurnContent:1": {
       "family": "session",
@@ -2406,6 +2418,18 @@
       "name": "TurnLoss",
       "major": 1,
       "digest": "sha256:b567d532a6e2b66258b28cc217eddf88741d796fbe6da408dbfe26feb95ea2ee"
+    },
+    "urn:factory:session:TurnMeterRequest:1": {
+      "family": "session",
+      "name": "TurnMeterRequest",
+      "major": 1,
+      "digest": "sha256:7cd9c62ad2c7d4c22b5c037bdde8487bbc18d1312e481961e85ec0d1b069bf05"
+    },
+    "urn:factory:session:TurnMeterResult:1": {
+      "family": "session",
+      "name": "TurnMeterResult",
+      "major": 1,
+      "digest": "sha256:136fa4b9796691e8f0fb3627b08b08e7fcb8476f9a16bacf525fa37821078fd4"
     },
     "urn:factory:session:TurnReservationRequest:1": {
       "family": "session",
@@ -4322,7 +4346,7 @@
       "callers": ["pipeline.WorkItemWorkflow"],
       "receivers": [],
       "input": "urn:factory:pipeline:TransitionRecordRequest:1",
-      "inputDigest": "sha256:eaedea07f0d6e5e51d9586fe3b528f77a5c2f85993f1d870b8cd40c51fab6896",
+      "inputDigest": "sha256:12854bf3992007417c5135d61e08b89ead418b24eae582bff6a974c5afff73c8",
       "output": ["urn:factory:pipeline:TransitionRecordReceipt:1"],
       "outputDigests": {
         "urn:factory:pipeline:TransitionRecordReceipt:1": "sha256:fbef09b266bf68a252c90c2e0c327bfcbb862f75654cc550a30409f355b94318"
@@ -4416,6 +4440,26 @@
       "authority": "workflowControl",
       "evidence": [],
       "failures": [],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "pipeline.takeTurn.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "pipeline",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:pipeline:StageTurnRequest:1",
+      "inputDigest": "sha256:ff72e3f19c93d04b5bc39ef39db0aa6c3400179db890a0280c5869bbb2c49af4",
+      "output": ["urn:factory:pipeline:StageTurnResult:1"],
+      "outputDigests": {
+        "urn:factory:pipeline:StageTurnResult:1": "sha256:2b7b83d0ba5b374e723e184864b597c18773544b3c621e5c5a55c57ac50dbbbe"
+      },
+      "identity": "requestIdentity",
+      "authority": "workflowControl",
+      "evidence": ["StageTurnClaimed"],
+      "failures": ["invalid_request", "access_denied", "stale_revision"],
       "lifecycle": "draft",
       "version": "1.0.0"
     },
@@ -5136,7 +5180,7 @@
       "callers": ["session.RunWorkflow"],
       "receivers": [],
       "input": "urn:factory:session:TurnAbandonRequest:1",
-      "inputDigest": "sha256:37c7d49671b9fde56f3e2f30e356181c571fcfb22ef6d093faa8f9e02d80cd08",
+      "inputDigest": "sha256:4fa1713708b20906ee907e89f6f958ec6c323525836301b42197eb677ab02706",
       "output": ["urn:factory:session:TurnAbandonDisposition:1"],
       "outputDigests": {
         "urn:factory:session:TurnAbandonDisposition:1": "sha256:1a6f1fbb22af6b700879fa4e59f24ea4040b1811122b2ff96fa2c3111f0eb052"
@@ -5257,6 +5301,26 @@
       "authority": "authenticatedDispatcher",
       "evidence": [],
       "failures": [],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "session.meterTurn.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "session",
+      "callers": ["session.RunWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:session:TurnMeterRequest:1",
+      "inputDigest": "sha256:7cd9c62ad2c7d4c22b5c037bdde8487bbc18d1312e481961e85ec0d1b069bf05",
+      "output": ["urn:factory:session:TurnMeterResult:1"],
+      "outputDigests": {
+        "urn:factory:session:TurnMeterResult:1": "sha256:136fa4b9796691e8f0fb3627b08b08e7fcb8476f9a16bacf525fa37821078fd4"
+      },
+      "identity": "logicalTurnAndFence",
+      "authority": "activeAttempt",
+      "evidence": [],
+      "failures": ["invalid_request", "attempt_superseded", "IDEMPOTENCY_CONFLICT"],
       "lifecycle": "draft",
       "version": "1.0.0"
     },

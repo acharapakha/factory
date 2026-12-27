@@ -69,6 +69,8 @@ const REASONS = [
   "runtime_revoked",
   "no_change_summary",
   "run_needs_another_provider",
+  "spend_limit",
+  "spend_unknown",
   "protected_value_shown",
   "brief_withheld",
   "report_withheld",

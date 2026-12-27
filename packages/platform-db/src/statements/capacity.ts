@@ -1,6 +1,7 @@
 import { type RunId, validateId, validateRunId } from "@acharapakha/factory-contracts";
 import { counter } from "./core.ts";
 import { declare } from "./declare.ts";
+import { retained } from "./work.ts";
 
 function pool(row: Readonly<Record<string, unknown>>) {
   const {
@@ -114,18 +115,20 @@ export const available = declare<[string, string | null], ReturnType<typeof pool
 );
 
 /**
- * Whether the run of a reservation has ended: its stored state is final, or its item has ended or left the stage, which it
- * does only once the workflows of its runs have closed. A run that broke never stores a final state. Its item is found as
- * in `waitingForSlot`. `slot` and `f` are the reservation and the run's fence.
+ * A run may store its end before the host is clean. A terminal item with outstanding work keeps
+ * the slot even then. Before assembly, the runtime selection links the run to its item.
  */
 const ended = (slot: "r" | "c") => `(
-  coalesce(f.run_state->>'tag' in ('completed','failed','superseded','cancelled'),false) or exists(
-    select from public.activity_results a
+  coalesce((select case
+      when i.route->-1->>'traversalId'<>s.traversal_id then true
+      when i.item_id in (${retained()}) then false
+      when i.status in ('delivered','failed','closed','cancelled') then true end
+    from public.activity_results a
     join public.stage_runtime_pins s on s.stage_runtime_ref=a.result->>'stageRuntimeRef'
     join public.items_projection i on (i.project_id,i.item_id)=(s.project_id,s.item_id)
     where a.workflow_id='run/'||${slot}.run_id and a.operation='releases.resolveRuntime.v1'
       and s.project_id=${slot}.project_id
-      and (i.status in ('delivered','failed','closed','cancelled') or i.route->-1->>'traversalId'<>s.traversal_id)))`;
+    order by a.effect_seq desc limit 1), f.run_state->>'tag' in ('completed','failed','superseded','cancelled'),false))`;
 
 // Before the first assembly only the resolution links the run to its stage. Later grants must
 // also match the assignment and profile already used by this attempt.
@@ -203,7 +206,7 @@ export const agentSeconds = declare<[string], number>(
   "callback",
   `select coalesce(sum(greatest(0,extract(epoch from
      case when c.released_at is not null and c.release_reason is distinct from 'run_ended' then c.released_at
-          when c.released_at is not null or ${ended("c")}
+          when c.released_at is not null or f.run_state->>'tag' in ('completed','failed','superseded','cancelled') or ${ended("c")}
           then public.last_recorded_at('run',c.run_id)
           else statement_timestamp() end - c.granted_at))),0)::bigint as seconds
    from public.capacity_reservations c join public.runs r using(project_id,run_id)

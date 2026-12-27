@@ -226,6 +226,8 @@ export type { SpawnRequestedSignal } from "./types/pipeline/SpawnRequestedSignal
 export type { StageAssessment } from "./types/pipeline/StageAssessment.ts";
 export type { StageEvidence } from "./types/pipeline/StageEvidence.ts";
 export type { StageRequest } from "./types/pipeline/StageRequest.ts";
+export type { StageTurnRequest } from "./types/pipeline/StageTurnRequest.ts";
+export type { StageTurnResult } from "./types/pipeline/StageTurnResult.ts";
 export type { SuccessorRequestedSignal } from "./types/pipeline/SuccessorRequestedSignal.ts";
 export type { TransitionRecordReceipt } from "./types/pipeline/TransitionRecordReceipt.ts";
 export type { TransitionRecordRequest } from "./types/pipeline/TransitionRecordRequest.ts";
@@ -399,6 +401,8 @@ export type { TurnContent } from "./types/session/TurnContent.ts";
 export type { TurnExecution } from "./types/session/TurnExecution.ts";
 export type { TurnExecutionResult } from "./types/session/TurnExecutionResult.ts";
 export type { TurnLoss } from "./types/session/TurnLoss.ts";
+export type { TurnMeterRequest } from "./types/session/TurnMeterRequest.ts";
+export type { TurnMeterResult } from "./types/session/TurnMeterResult.ts";
 export type { TurnReservationRequest } from "./types/session/TurnReservationRequest.ts";
 export type { UntrustedReproduction } from "./types/session/UntrustedReproduction.ts";
 export type { WorkerStatus } from "./types/session/WorkerStatus.ts";
@@ -792,6 +796,8 @@ export {
   validateStageAssessment,
   validateStageEvidence,
   validateStageRequest,
+  validateStageTurnRequest,
+  validateStageTurnResult,
   validateSuccessorRequestedSignal,
   validateTransitionRecordReceipt,
   validateTransitionRecordRequest,
@@ -983,6 +989,8 @@ export {
   validateTurnExecution,
   validateTurnExecutionResult,
   validateTurnLoss,
+  validateTurnMeterRequest,
+  validateTurnMeterResult,
   validateTurnReservationRequest,
   validateUntrustedReproduction,
   validateWorkerStatus,

@@ -247,10 +247,11 @@ export async function reserved(
   project: string,
   t: C.LogicalTurn,
   fence: C.Fence,
-  { shared = false, sealed = false } = {},
+  { shared = false, sealed = false, running = false } = {},
 ) {
   if (t.projectId !== project || !C.validateLogicalTurn(t)) superseded();
-  await assertFence(tx, fence);
+  const current = await assertFence(tx, fence);
+  if (running && current.ended) superseded("the run has ended");
   const [row] = await tx.query(shared ? sql.shareTurn : sql.lockTurn, ...key(t));
   if (!row || row.reason || row.committed || !isDeepStrictEqual(row.fence, fence) || (row.sealed && !sealed))
     superseded();
@@ -455,6 +456,7 @@ export async function abandonTurn(
   const request = structuredClone(input);
   const { logicalTurn, fence, event } = request;
   if (!C.validateTurnAbandonRequest(request) || logicalTurn.projectId !== ctx.projectId) superseded();
+  if (request.notLaunched && event !== "nothing_presented") invalid("turn abandonment");
   return repository(ctx).run(async (tx) => {
     const [current] = await tx.query(sql.shareFence, fence.runId);
     if (!current) superseded();
@@ -472,7 +474,7 @@ export async function abandonTurn(
               ? event === "failover_fresh_session"
               : event === "stop_or_cancel";
         // Several bumps can pass before cleanup. The turn still names the only fence that held it.
-        if (!cleanup || current.fence.generation <= fence.generation) superseded();
+        if ((!request.notLaunched && !cleanup) || current.fence.generation <= fence.generation) superseded();
       }
       const next = runs.logicalTurnTransition({ tag: "reserved", turn: logicalTurn, fence }, { type: event });
       if (
@@ -481,6 +483,8 @@ export async function abandonTurn(
         !(await tx.query(sql.abandon, ...key(logicalTurn), next.value.state.reason))[0]
       )
         superseded();
+      // Only the first abandonment can establish non-launch, never a changed retry.
+      if (request.notLaunched) await tx.query(sql.notLaunched, ...execution(fence), logicalTurn.logicalTurnSeq);
     }
     return { variant: "abandoned", logicalTurn, event };
   });

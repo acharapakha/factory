@@ -250,11 +250,15 @@ export class World {
     return made?.journal?.head;
   }
 
+  lastTraversal(itemId: string): string | undefined {
+    return [...this.traversals].findLast(([, owner]) => owner === itemId)?.[0];
+  }
+
   /** The answer of a review, as the owner is shown it: its run completed, and the item has gone on from there. */
   answered(itemId: string): ReviewAnswer["answer"] | undefined {
     const given = this.turns.findLast(({ state, review }) => state === "committed" && review !== undefined);
     const run = this.runs.get(given?.fence.runId ?? "");
-    const last = [...this.traversals].findLast(([, owner]) => owner === itemId)?.[0];
+    const last = this.lastTraversal(itemId);
     return run?.state === "completed" && run.work?.traversalId !== last ? given?.review : undefined;
   }
 
