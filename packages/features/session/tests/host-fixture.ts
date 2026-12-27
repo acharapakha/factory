@@ -385,7 +385,10 @@ export function fixtureHost(t: TestContext, existingRoot?: string) {
   };
 }
 
-export async function callTool(f: ReturnType<typeof fixtureHost>, command: string) {
+export const callTool = (f: ReturnType<typeof fixtureHost>, command: string) =>
+  askTools(f, "tools/call", { name: "run", arguments: { command } });
+
+export async function askTools(f: ReturnType<typeof fixtureHost>, method: string, params?: object) {
   const url = f.specs[0]?.workspaceToolsUrl;
   assert.ok(url);
   const response = await fetch(url, {
@@ -394,8 +397,8 @@ export async function callTool(f: ReturnType<typeof fixtureHost>, command: strin
     body: JSON.stringify({
       jsonrpc: "2.0",
       id: 1,
-      method: "tools/call",
-      params: { name: "run", arguments: { command } },
+      method,
+      params,
     }),
   });
   return response.text();

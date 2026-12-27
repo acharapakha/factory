@@ -46,6 +46,22 @@ const define = (
   inputSchema: { type: "object", properties, required, additionalProperties: false },
 });
 
+const runTool = (hosts: readonly string[] = []) =>
+  define(
+    "run",
+    `Run a Bash command in /workspace and return its output and exit code. When it ends, every process it started ends too, so start and use a server in the same command. ${hosts.length ? `The network reaches only ${hosts.join(", ")}, over HTTPS.` : "There is no network."}`,
+    {
+      command: { type: "string", maxLength: 65_536, description: "The Bash command." },
+      timeout_seconds: {
+        type: "integer",
+        minimum: 1,
+        maximum: maxRunSeconds,
+        description: `The time limit. Default ${defaultRunSeconds}.`,
+      },
+    },
+    ["command"],
+  );
+
 /** The full list checked at startup. */
 export const definitions: readonly Definition[] = [
   define(
@@ -83,20 +99,7 @@ export const definitions: readonly Definition[] = [
     },
     ["pattern"],
   ),
-  define(
-    "run",
-    "Run a Bash command in /workspace and return its output and exit code. When it ends, every process it started ends too, so start and use a server in the same command. There is no network.",
-    {
-      command: { type: "string", maxLength: 65_536, description: "The Bash command." },
-      timeout_seconds: {
-        type: "integer",
-        minimum: 1,
-        maximum: maxRunSeconds,
-        description: `The time limit. Default ${defaultRunSeconds}.`,
-      },
-    },
-    ["command"],
-  ),
+  runTool(),
 ];
 
 type Arguments = Readonly<Record<string, string | number>>;
@@ -181,6 +184,8 @@ const lastBytes = (bytes: Buffer, limit: number) => {
 };
 
 export interface ToolOptions extends Sandbox {
+  /** What the container's network reaches, for the agent to know. The proxy decides. */
+  readonly hosts?: readonly string[];
   readonly research?: boolean;
   /** The two commits pinned by the host for a read-only review. */
   readonly review?: { readonly baseRevision: string; readonly headRevision: string };
@@ -222,7 +227,7 @@ function reviewDiff({ baseRevision, headRevision }: NonNullable<ToolOptions["rev
   };
 }
 
-export function workspaceTools({ scan, review, research, ...sandbox }: ToolOptions) {
+export function workspaceTools({ scan, review, research, hosts, ...sandbox }: ToolOptions) {
   const runner = commandRunner(sandbox);
   const diff = review && reviewDiff(review);
   const readers = definitions.filter(({ name }) => name === "read_file" || name === "search");
@@ -238,7 +243,7 @@ export function workspaceTools({ scan, review, research, ...sandbox }: ToolOptio
             ["command"],
           ),
         ]
-      : definitions;
+      : definitions.map((tool) => (tool.name === "run" ? runTool(hosts) : tool));
 
   /** `note` is the host's own text. `scanned` is all that was kept, and `shown` what the model gets of it. */
   async function answer(note: string, scanned: readonly string[], shown: string, isError: boolean) {

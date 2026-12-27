@@ -7,7 +7,7 @@ import { type TestContext, test } from "node:test";
 import { type ChangeSummary, validateRunId } from "@acharapakha/factory-contracts";
 import { ok } from "@acharapakha/factory-contracts/kernel";
 import { removeEndedMirrors } from "../src/activities/host/index.ts";
-import { execution, fixtureHost, hash, secondEmail } from "./host-fixture.ts";
+import { askTools, execution, fixtureHost, hash, secondEmail } from "./host-fixture.ts";
 
 export function git(cwd: string, ...args: string[]) {
   return execFileSync(
@@ -221,6 +221,29 @@ for (const fails of [false, true])
     } else assert.equal(result.variant, "provision_failed");
     assert.deepEqual(read(), initial);
     assert.ok(f.steps.includes("disconnect"));
+  });
+
+// Why: an agent that is told there is no network never installs the packages, so it can't run the repository's checks.
+for (const [hosts, says] of [
+  [[], /There is no network\.$/],
+  [["registry.npmjs.org", "github.com"], /The network reaches only registry\.npmjs\.org, github\.com, over HTTPS\.$/],
+] as const)
+  test(`the agent is told what its network reaches, with ${hosts.length} hosts`, async (t) => {
+    const f = changed(t);
+    f.options.proxy = { containerId: "proxy", settingsFile: join(f.root, "settings.json") };
+    f.options.repository = async () => ({ path: f.workspace, hosts });
+    let listed = "";
+    f.state.turn = async function* () {
+      yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
+      listed = await askTools(f, "tools/list");
+      yield { type: "turn.completed", stopReason: "end" };
+    };
+    const a = await f.open();
+    await a.ready();
+    await a.run(execution);
+    const { tools } = JSON.parse(listed).result;
+    assert.match(tools.find(({ name }: { name: string }) => name === "run").description, says);
+    await a.end();
   });
 
 // A remote address cannot become a host Git invocation.
