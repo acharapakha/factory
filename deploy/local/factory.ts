@@ -162,7 +162,10 @@ export function plan(
   const { projectId, profileId, model, effort, extraProfiles, approvalCode, criticalPaths, passthrough } =
     machine.project;
   const needsCodex = Object.values(extraProfiles).some(({ provider }) => provider === "codex");
-  const codex = needsCodex ? codexProgram(env) : env.FACTORY_CODEX_PROGRAM;
+  // If Codex has gone from PATH, let setup check beside Claude and keep an open ticket's pins.
+  const codex = needsCodex
+    ? env.FACTORY_CODEX_PROGRAM?.trim() || installed(env, "codex") || join(dirname(machine.claudeProgram), "codex")
+    : env.FACTORY_CODEX_PROGRAM;
   const codexEnv = codex ? { FACTORY_CODEX_PROGRAM: codex } : {};
   const mode = {
     FACTORY_APPROVAL_CODE: String(approvalCode),
@@ -333,8 +336,8 @@ export function plan(
       ready: /^Runner ready /,
       // While a ticket is open and Claude can't be used, the owner can still see, decide and cancel.
       maySitOut: true,
-      // Each profile can spend three minutes on its check, besides reading the program and cleaning up.
-      withinMs: 300_000 * (1 + Object.keys(extraProfiles).length),
+      // It first checks the Claude program, which can take three minutes.
+      withinMs: 300_000,
     },
   ];
 }
@@ -658,12 +661,6 @@ const installed = (env: NodeJS.ProcessEnv, name: string) =>
     .map((folder) => join(folder, name))
     .find((path) => isAbsolute(path) && existsSync(path));
 
-/** An explicit path stays the same even if the program went away. Setup can keep its pins for an open ticket. */
-function codexProgram(env: NodeJS.ProcessEnv) {
-  const path = env.FACTORY_CODEX_PROGRAM?.trim() || installed(env, "codex");
-  return path && isAbsolute(path) ? path : undefined;
-}
-
 type Found = { readonly machine: Machine } | { readonly missing: string[] };
 
 /** What this machine has for the project, and in words that say what to do, everything that is missing. */
@@ -671,8 +668,6 @@ async function lookAtMachine(at: Places, env: NodeJS.ProcessEnv, docker: boolean
   const missing = OWNER_STEPS.flatMap(({ file, how }) => (existsSync(file(at)) ? [] : [how(at)]));
   const project = existsSync(projectFile(at)) ? readProject(at) : [];
   const providers = Array.isArray(project) ? [] : Object.values(project.extraProfiles).map(({ provider }) => provider);
-  if (providers.includes("codex") && !codexProgram(env))
-    missing.push("Install codex in PATH or set FACTORY_CODEX_PROGRAM to its absolute path.");
   const account = existsSync(accountFile(at)) ? accountProblem(at, ["claude", ...providers]) : undefined;
   if (account !== undefined) missing.push(account);
   if (Array.isArray(project)) missing.push(...project);

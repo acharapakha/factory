@@ -856,10 +856,12 @@ test("the private account file accepts one plain address per provider", (t) => {
 });
 
 // Why: the owner searches for the message printed at startup or during project setup.
-test("the local guide explains both account address errors", () => {
+test("the local guide explains account address and profile problems", () => {
   const guide = readFileSync(join(repository, "deploy/local/README.md"), "utf8");
   assert.match(guide, /A provider account address appears in this repository.*Use another account/);
   assert.match(guide, /must hold one e-mail address per provider.*Step 1/);
+  assert.match(guide, /has invalid profile settings.*project check/);
+  assert.match(guide, /Skipped profile .*Codex could not confirm its settings.*step 2/);
 });
 
 // Why: the owner writes this one file, so the example must have every line that a start reads.
@@ -889,8 +891,8 @@ const reviewWithCodex = () =>
     .replace("ticket_without_validation", "ticket_with_review")
     .concat("\nprofiles:\n  second: { provider: codex, model: test, effort: low, modelClass: review }\n");
 
-// Why: the runner must check the same models that setup pins, even when YAML quoting or a generated ID matters.
-test("only the runner gets the normalized project profiles and time to check them", async (t) => {
+// Why: the runner needs the same profiles as setup, even when YAML quoting or a generated ID matters.
+test("only the runner gets the normalized project profiles and its startup limit stays at five minutes", async (t) => {
   const user = home(t);
   const at = places(user);
   const text = reviewWithCodex();
@@ -902,13 +904,19 @@ test("only the runner gets the normalized project profiles and time to check the
   assert.ok(parsed.ok);
   const project = readProject(at);
   assert.ok(!Array.isArray(project), String(project));
-  const caller = { PATH: user, FACTORY_PROFILES: "canary", OPENAI_API_KEY: "canary", CODEX_HOME: "canary" };
-  for (const program of ["claude", "codex"]) writeFileSync(join(user, program), "");
-  const programs = plan(at, readStack(config), { ...machine, project }, caller, {
-    stackRuns: true,
-    token: "secret",
-    boardToken: "board",
-  });
+  const bin = home(t);
+  const caller = { PATH: `${bin}:${user}`, FACTORY_PROFILES: "canary", OPENAI_API_KEY: "canary", CODEX_HOME: "canary" };
+  writeFileSync(join(user, "codex"), "");
+  const local = { ...machine, project, claudeProgram: join(bin, "claude") };
+  writeFileSync(local.claudeProgram, "");
+  const start = (env: NodeJS.ProcessEnv) =>
+    plan(at, readStack(config), local, env, {
+      stackRuns: true,
+      token: "secret",
+      boardToken: "board",
+    });
+  const chosen = join(user, "chosen");
+  const programs = start({ ...caller, FACTORY_CODEX_PROGRAM: chosen });
   const runner = programs.find(({ name }) => name === "runner");
   assert.ok(runner);
   assert.deepEqual(
@@ -920,13 +928,17 @@ test("only the runner gets the normalized project profiles and time to check the
   const host = parseHostSettings(runner.env);
   assert.deepEqual(host.profiles, parsed.value.profiles);
   assert.equal(host.profileId, parsed.value.profileId);
-  assert.equal(host.codexProgram, join(user, "codex"));
+  assert.equal(host.codexProgram, chosen);
   assert.equal(programs.find(({ name }) => name === "project setup")?.env.FACTORY_CODEX_PROGRAM, host.codexProgram);
-  assert.ok((runner.withinMs ?? 0) >= 3 * 180_000);
+  assert.equal(start(caller).find(({ name }) => name === "runner")?.env.FACTORY_CODEX_PROGRAM, join(user, "codex"));
+  assert.equal(runner.withinMs, 300_000);
+  const missing = start({ PATH: bin });
+  for (const program of ["project setup", "runner"])
+    assert.equal(missing.find(({ name }) => name === program)?.env.FACTORY_CODEX_PROGRAM, join(bin, "codex"));
 });
 
-// Why: the owner should learn about both missing Codex settings before the launcher changes anything.
-test("a project with a Codex profile needs its program and a second account address", (t) => {
+// Why: setup must be able to keep an open ticket's pins even after Codex disappears from PATH.
+test("a missing Codex program is left to setup but the second account address is still required", (t) => {
   const user = home(t);
   assert.equal(factory("secrets", user).status, 0);
   const at = places(join(user, ".factory"));
@@ -934,7 +946,7 @@ test("a project with a Codex profile needs its program and a second account addr
   writeFileSync(join(at.home, "project.yaml"), reviewWithCodex());
   const { stderr } = factory("up", user, "/bin:/usr/bin");
   assert.match(stderr, /one e-mail address per provider/);
-  assert.match(stderr, /FACTORY_CODEX_PROGRAM/);
+  assert.doesNotMatch(stderr, /FACTORY_CODEX_PROGRAM/);
   assert.ok(!stderr.includes("owner@example.com"));
 });
 
