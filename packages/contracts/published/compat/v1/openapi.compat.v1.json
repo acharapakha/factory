@@ -5096,6 +5096,21 @@
           }
         }
       }
+    },
+    "/schemas/intake/TicketText/v1": {
+      "post": {
+        "operationId": "TicketText_v1",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TicketText_v1" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TicketText_v1" } } }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -7733,6 +7748,42 @@
         "type": "object",
         "additionalProperties": false,
         "properties": { "refresh": { "type": "string", "enum": ["when_old", "now"] } }
+      },
+      "TicketText_v1": {
+        "title": "TicketText",
+        "description": "The text intake would use now. To start only this version send revision as expectedRevision on SubmitIntake. The digest covers the connector, ticket ID and key, raw title, description and ordered comment IDs and texts. Changes to tracker timestamps and planning fields leave it alone.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["projectId", "key", "answer"],
+        "properties": {
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+          "key": { "$ref": "#/components/schemas/Id_v1" },
+          "answer": {
+            "type": "object",
+            "discriminator": { "propertyName": "variant" },
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant", "title", "description", "comments", "labels", "revision"],
+                "properties": {
+                  "variant": { "const": "ticket" },
+                  "title": { "type": "string", "maxLength": 65536 },
+                  "description": { "type": "string", "maxLength": 65536 },
+                  "comments": { "type": "array", "items": { "type": "string", "maxLength": 65536 } },
+                  "labels": { "$ref": "#/components/schemas/Labels_v1" },
+                  "revision": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" }
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant", "reason"],
+                "properties": { "variant": { "const": "refusal" }, "reason": { "$ref": "#/components/schemas/Id_v1" } }
+              }
+            ]
+          }
+        }
       },
       "ContractConsumer_v1": {
         "title": "ContractConsumer",

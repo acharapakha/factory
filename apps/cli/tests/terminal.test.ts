@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawnSync } from "node:child_process";
-import { readdir } from "node:fs/promises";
+import { readdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { snapshot, type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { factoryEnvironment, terminalServer } from "./terminal-fixture.ts";
@@ -8,18 +9,26 @@ import { factoryEnvironment, terminalServer } from "./terminal-fixture.ts";
 async function setup(t: TestContext, scenario?: string) {
   const server = await terminalServer(t, scenario);
   const env = await factoryEnvironment(t, server.baseUrl);
+  const main = fileURLToPath(new URL("../src/main.ts", import.meta.url));
+  const run = (args: string[], answers?: string[]) =>
+    new Promise<{ status: number | string | null; stdout: string; stderr: string }>((resolve) => {
+      const tty = answers ? ["--import", "data:text/javascript,process.stdin.isTTY=true"] : [];
+      const child = execFile(
+        process.execPath,
+        [...tty, main, ...args],
+        { env, timeout: 5000 },
+        (error, stdout, stderr) => resolve({ status: error ? (error.code ?? null) : 0, stdout, stderr }),
+      );
+      if (answers)
+        child.stderr?.on("data", (chunk: string) => {
+          if (chunk.includes("Type yes to start this ticket:")) child.stdin?.write(`${answers.shift()}\n`);
+        });
+    });
   return {
     ...server,
     stateDir: env.FACTORY_STATE_DIR,
-    run: (...args: string[]) =>
-      new Promise<{ status: number | string | null; stdout: string; stderr: string }>((resolve) => {
-        execFile(
-          process.execPath,
-          [fileURLToPath(new URL("../src/main.ts", import.meta.url)), ...args],
-          { env, timeout: 5000 },
-          (error, stdout, stderr) => resolve({ status: error ? (error.code ?? null) : 0, stdout, stderr }),
-        );
-      }),
+    run: (...args: string[]) => run(args),
+    terminal: (answer: string, ...args: string[]) => run(args, answer.split("\n")),
   };
 }
 
@@ -415,11 +424,116 @@ test("resume lets the stopped run go on and says what is lost, and refuses witho
   );
 });
 
+const shown = `sha256:${"b".repeat(64)}`;
+
+test("start quotes the full ticket and only yes sends the shown revision", async (t) => {
+  const { terminal, observed } = await setup(t);
+  const no = await terminal("Yes", "start", "DEMO-1");
+  assert.equal(no.status, 1, no.stderr);
+  assert.match(no.stderr, /"Fix\\u\{202e\}"[\s\S]*"Body\\nNext"[\s\S]*"First\\u\{34f\}"[\s\S]*"Last"/);
+  assert.ok(no.stderr.includes(shown));
+  assert.match(no.stderr, /Type yes to start this ticket:/);
+  assert.deepEqual((await observed()).writes, []);
+  const yes = await terminal("yes", "start", "DEMO-1");
+  assert.equal(yes.status, 0, yes.stderr);
+  assert.deepEqual((await observed()).writes, [
+    { operationName: "SubmitIntake", payload: { ticketRef: "DEMO-1" }, expectedRevision: shown },
+  ]);
+});
+
+test("a failed preview cannot turn into an unchecked start", async (t) => {
+  const { terminal, observed } = await setup(t, "tracker-down");
+  const result = await terminal("yes", "start", "DEMO-1");
+  assert.equal(result.status, 1);
+  const message = "Linear gave no answer. Nothing was started.";
+  assert.equal(result.stderr, `factory: refused: timeout. ${message}\n`);
+  assert.deepEqual(JSON.parse((await terminal("yes", "start", "DEMO-1", "--json")).stderr), {
+    status: "refused",
+    code: "timeout",
+    message,
+  });
+  assert.deepEqual((await observed()).writes, []);
+});
+
+test("a server without GetTicket may start only without --seen", async (t) => {
+  const { terminal, run, observed } = await setup(t, "before-preview");
+  const refused = await run("start", "DEMO-1", "--seen", shown);
+  assert.equal(refused.status, 1);
+  assert.deepEqual((await observed()).writes, []);
+  assert.equal((await terminal("no", "start", "DEMO-1")).status, 0);
+  assert.deepEqual((await observed()).writes, [{ operationName: "SubmitIntake", payload: { ticketRef: "DEMO-1" } }]);
+});
+
+test("a stale --seen shows the new text without sending the new digest", async (t) => {
+  const { run, observed } = await setup(t, "changed-ticket");
+  const earlier = `sha256:${"a".repeat(64)}`;
+  const result = await run("start", "DEMO-1", "--seen", earlier);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /The ticket has changed since you saw it. Nothing was started./);
+  assert.ok(result.stderr.includes('"Body\\nNext"') && result.stderr.includes(shown));
+  assert.deepEqual((await observed()).writes, [
+    { operationName: "SubmitIntake", payload: { ticketRef: "DEMO-1" }, expectedRevision: earlier },
+  ]);
+});
+
+test("a changed ticket needs another yes under a new command ID", async (t) => {
+  const { terminal, observed } = await setup(t, "changed-ticket");
+  const result = await terminal("yes\nyes", "start", "DEMO-1");
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /The ticket has changed since you saw it/);
+  assert.equal(result.stderr.match(/Type yes to start this ticket:/g)?.length, 2);
+  assert.deepEqual(
+    (await observed()).writes.map((write) => write.expectedRevision),
+    [`sha256:${"a".repeat(64)}`, shown],
+  );
+});
+
+test("a changed ticket with an explicit command ID is shown without a second prompt", async (t) => {
+  const { terminal, observed } = await setup(t, "changed-ticket");
+  const result = await terminal("yes\nyes", "start", "DEMO-1", "--command-id", "fixed");
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /stale_revision/);
+  assert.ok(result.stderr.includes(shown));
+  assert.equal(result.stderr.match(/Type yes to start this ticket:/g)?.length, 1);
+  assert.equal((await observed()).writes.length, 1);
+});
+
+test("a lost start gives the complete retry command and binds its ID to the digest", async (t) => {
+  const { terminal, run, observed } = await setup(t, "lost-start");
+  const args = ["start", "DEMO-1", "--work-type", "bug", "--command-id", "retry"];
+  const result = await terminal("yes", ...args);
+  assert.equal(result.status, 3, result.stderr);
+  const retry = `node apps/cli/src/main.ts --project proj-1 ${args.join(" ")} --seen ${shown}`;
+  assert.ok(result.stdout.includes(retry), result.stdout);
+  assert.ok((await run("command", "retry")).stdout.includes(retry));
+  assert.match((await run(...args, "--seen", `sha256:${"a".repeat(64)}`)).stderr, /IDEMPOTENCY_CONFLICT/);
+  assert.equal((await observed()).writes.length, 1);
+});
+
+test("a stored start with an unexpected argument is refused", async (t) => {
+  const { run, stateDir } = await setup(t);
+  assert.equal((await run("start", "DEMO-1", "--seen", shown, "--command-id", "stored")).status, 0);
+  const [scope] = await readdir(stateDir);
+  assert.ok(scope);
+  const directory = join(stateDir, scope);
+  const [name] = await readdir(directory);
+  assert.ok(name);
+  const file = join(directory, name);
+  const intent: { start: Record<string, unknown> } = JSON.parse(await readFile(file, "utf8"));
+  intent.start.description = "unexpected text";
+  await writeFile(file, JSON.stringify(intent));
+  const result = await run("command", "stored");
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, /receipt_store_unavailable/);
+});
+
 test("start submits the ticket reference and recovers the item receipt", async (t) => {
-  const { run, observed } = await setup(t);
-  const started = await run("start", "DEMO-1", "--work-type", "bug", "--command-id", "intake-1");
+  const { run, terminal, observed } = await setup(t);
+  const args = ["start", "DEMO-1", "--work-type", "bug", "--command-id", "intake-1"];
+  const started = await run(...args);
   assert.equal(started.status, 0, started.stderr);
   assert.equal(started.stdout, "Applied: intake-1 (proj-1). Result: item item-1.\n");
+  assert.deepEqual(await terminal("yes", ...args), started);
   const recovered = await run("command", "intake-1", "--json");
   assert.equal(recovered.status, 0, recovered.stderr);
   assert.deepEqual(JSON.parse(recovered.stdout), {

@@ -1563,6 +1563,7 @@ test("two decisions at once give one", async (t) => {
 test("a decision whose write was lost gives the receipt that is stored", async (t) => {
   const { admin, ask, decide } = await open(t);
   const asked = await ask("lost-write");
+  // Other test files store their commands in the same table at the same time, so only this command may fail.
   // The first write fails as a deadlock does, but only once the copy waits for it. The sequence survives that failure: it
   // then holds the time, and at last 2 when the copy was stored, which began before that time, or 3 for the first again.
   await admin.query(`
@@ -1582,7 +1583,7 @@ test("a decision whose write was lost gives the receipt that is stored", async (
       return null;
     end $$;
     create constraint trigger lose_once after insert on public.command_receipts deferrable initially deferred
-      for each row execute function public.lose_once()`);
+      for each row when (new.command_id = 'lost-${asked.id}') execute function public.lose_once()`);
   try {
     const deny = () => decide(asked, { decision: "deny", commandId: `lost-${asked.id}` });
     const both = await Promise.all([deny(), deny()]);

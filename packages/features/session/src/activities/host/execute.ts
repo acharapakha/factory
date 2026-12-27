@@ -9,7 +9,7 @@ import {
   type SessionSpec,
   type TurnInput,
 } from "@acharapakha/factory-ports/worker-runtime";
-import type { HostRuntime, Resume, SessionHostOptions, Values } from "./bindings.ts";
+import type { SessionHostOptions, Values } from "./bindings.ts";
 import { handleOutput } from "./output.ts";
 import type { Prepared } from "./prepare.ts";
 import { Refusal, requireHost, take } from "./private.ts";
@@ -35,9 +35,6 @@ export function interrupted(signal: AbortSignal) {
 
 export async function execute(
   host: SessionHostOptions,
-  runtime: HostRuntime,
-  /** The native session behind each session ID. In memory, as the runtime's own list of sessions is. */
-  sessions: { refs: Map<string, Resume>; sessionRef(id: string): Resume } | undefined,
   p: Prepared,
   request: TurnExecution,
   text: TurnContent,
@@ -45,6 +42,7 @@ export async function execute(
   usage: ReturnType<typeof attemptUsage>,
 ) {
   const { receipt, content, tools, resources, output } = p;
+  const { runtime, sessions, profile, providerAccountRef } = p.check;
   const writes = resources.plan.workspace === "isolated_clone";
   const runDir = join(host.root, "turns", randomUUID());
   const spec: SessionSpec<Values> = {
@@ -57,7 +55,7 @@ export async function execute(
     runDir,
     gatewayUrl: host.gatewayUrl,
     workspaceToolsUrl: tools.url,
-    profile: host.profile,
+    profile,
     // The gateway gives a reviewer none of the factory's tools.
     ...(content.review && { tools: tools.names.map(sandboxTool) }),
     prompt: [
@@ -131,7 +129,8 @@ export async function execute(
           break;
         case "rate_limit_observed":
           requireHost(
-            event.observation.provider === "claude" && event.observation.providerAccountRef === host.providerAccountRef,
+            event.observation.provider === receipt.provider &&
+              event.observation.providerAccountRef === providerAccountRef,
             "quota_mismatch",
           );
           observed.quota = event.observation;

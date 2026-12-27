@@ -5,6 +5,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { type HostQuestions, serveHostQuestions } from "@acharapakha/factory-features/session/api";
 import { ACCOUNT, KEY, machine, PROJECT } from "./machine.ts";
 
@@ -28,6 +29,43 @@ test("the runner checks the program before it connects", (t) => {
   const { env } = machine(t);
   assert.match(start({ ...env, FACTORY_PROJECTS: `${PROJECT},${second}` }), /^Runner stopped: .*(connect|transport)/i);
 });
+
+// A failed check must leave the other program available. Reaching the closed Temporal port proves it did.
+for (const missing of ["claude", "codex"])
+  test(`the runner still connects when only ${missing} fails its check`, (t) => {
+    const { env, home } = machine(t, { loggedOut: missing === "claude" });
+    writeFileSync(join(home, "account"), `claude: ${ACCOUNT}\ncodex: worker@example.invalid\n`);
+    const program = join(home, "codex");
+    // The stand-in recognizes check turns by this folder name.
+    const checks = join(home, "checks");
+    mkdirSync(checks);
+    const model = "gpt-6-luna";
+    if (missing === "claude") {
+      const fake = fileURLToPath(
+        new URL("../../../packages/connectors/runtime-codex/tests/fake-codex.ts", import.meta.url),
+      );
+      const control = join(home, "models.json");
+      const entry = {
+        slug: model,
+        base_instructions: "Use the tools.",
+        supported_reasoning_levels: [{ effort: "low" }],
+        tool_mode: "code_mode_only",
+        apply_patch_tool_type: "freeform",
+        experimental_supported_tools: [],
+      };
+      writeFileSync(control, JSON.stringify({ version: "0.179.0", models: { models: [entry] }, leaks: [] }));
+      writeFileSync(program, `#!/bin/sh\nexec '${process.execPath}' '${fake}' '${control}' "$@"\n`, { mode: 0o700 });
+    }
+    const output = start({
+      ...env,
+      TMPDIR: checks,
+      FACTORY_CODEX_PROGRAM: program,
+      FACTORY_PROFILES: JSON.stringify({ second: { provider: "codex", model, effort: "low", modelClass: "review" } }),
+    });
+    assert.match(output, /Runner stopped: .*(connect|transport)/i);
+    assert.ok(output.includes(`(${missing}) did not pass`), output);
+    assert.ok(output.includes(missing === "claude" ? "Claude is not logged in" : "codex --version"), output);
+  });
 
 // Why: a session's own listener and a worker that can't stop outlive a failure. The start would wait for this program.
 test("a runner that failed ends, though something is still open", () => {
@@ -183,6 +221,28 @@ test("every setting of the host is required, and a repeated project is refused",
   assert.match(start({ ...env, ...proxy }), /proxy's container is not known/);
   assert.match(start({ ...env, FACTORY_SANDBOX_IMAGE: "sandbox-base:local" }), /by digest/);
   assert.match(start({ ...env, FACTORY_PROJECTS: `${PROJECT}, ${PROJECT}` }), /more than once/);
+});
+
+// Why: a malformed profile must stop startup without showing its contents or falling back to the primary model.
+test("the runner refuses malformed extra profiles and requires the configured program and address", (t) => {
+  const { env, home } = machine(t);
+  const profile = { provider: "codex", model: "test", effort: "low", modelClass: "review" };
+  for (const value of [
+    "canary",
+    "null",
+    "[]",
+    '{"second":null}',
+    JSON.stringify({ profile }),
+    JSON.stringify({ second: { ...profile, provider: "agy" } }),
+    JSON.stringify({ second: { ...profile, model: "a b" } }),
+    JSON.stringify({ second: { ...profile, token: "canary" } }),
+  ]) {
+    assert.equal(start({ ...env, FACTORY_PROFILES: value }), "Runner stopped: Invalid FACTORY_PROFILES\n");
+  }
+  const both = { ...env, FACTORY_PROFILES: JSON.stringify({ second: profile }) };
+  assert.match(start(both), /Set FACTORY_CODEX_PROGRAM/);
+  assert.match(start({ ...both, FACTORY_CODEX_PROGRAM: "relative" }), /must be an absolute path/);
+  assert.match(start({ ...both, FACTORY_CODEX_PROGRAM: join(home, "codex") }), /one e-mail address per provider/);
 });
 
 // The first version question precedes the connection. Even a runner that can't handle a signal must end it.

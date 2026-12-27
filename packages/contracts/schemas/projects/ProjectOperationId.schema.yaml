@@ -33,6 +33,7 @@ enum:
   - GetProjectCapabilities
   - GetSettingsChallenge
   - GetSpend
+  - GetTicket
   - GetTicketQueue
   - GetWorkContext
   - GetWorkProgress

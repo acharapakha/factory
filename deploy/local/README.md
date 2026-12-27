@@ -43,6 +43,8 @@ cp deploy/local/project.example.yaml ~/.factory/project.yaml
 
 Open the copy and replace every value in angle brackets. The comments say what each one is. Linear's teams and organization are named by their IDs, not by their short keys. Linear doesn't show the organization's ID. Write `linear:agent:unknown:unknown`: the first start then stops at step `ticket_tracker` and names the right value. Put it into the file and start again. The file holds no password. The first start asks Linear whether the organization and the teams are right.
 
+If the project lists a Codex profile, put `codex` in `PATH` or set `FACTORY_CODEX_PROGRAM` to its absolute path. Setup and the runner use the same path. Include both account addresses in step 1. If setup cannot read a program for an unused profile, it skips that profile and warns you. Open tickets keep their original pins. The runner still runs the primary Claude profile.
+
 You can always change the lines `approvalCode`, `criticalPaths` and `passthrough`, and the rest of the file while no ticket is open. Once a first ticket was started, `configuration` and `profileId` stay as they are, and no setting that protects can be taken out or made looser. Each change counts from the next start.
 
 ## 3. Start
@@ -126,12 +128,14 @@ Each line under `The factory can't start yet:` is one thing to do. Then run `pnp
 | `Write the e-mail address …` or `… must hold one e-mail address per provider …`           | Step 1.                                                                              |
 | `Set up your approval code …` or `… must say approvalCode: true or …`                     | See "If you want a code for each approval".                                          |
 | `Write the project file …`, `… still has the example's values …` or `… needs the lines …` | Step 2. The line names the places.                                                   |
+| `… has invalid profile settings`                                                          | Run the printed `project check` command and correct the line it names.               |
 | `Docker does not answer`                                                                  | Start Docker.                                                                        |
 | `Docker has no Compose plugin`                                                            | Install Docker Compose.                                                              |
 | `Docker must run on this machine …`                                                       | Choose a local engine with `docker context use`.                                     |
 | `There is no image sandbox-base:local`                                                    | `images/build.sh sandbox-base`                                                       |
 | `Docker gives images built here no digest`                                                | Turn on the containerd image store in Docker's settings, then build the image again. |
 | `The Claude program is not installed`                                                     | Install Claude Code, run `claude` and enter `/login`.                                |
+| `Skipped profile …` or `Codex could not confirm its settings`                             | Check the named program, model and effort. For the Codex path see step 2.            |
 | `GitHub's program gh is not installed`                                                    | Install it and run `gh auth login`.                                                  |
 | `No Claude plugin brings Linear`                                                          | Install a plugin with Linear's server in Claude Code and log in to it.               |
 | `The secret scanner can't be fetched`                                                     | Check the network, then run the command in the line to see why.                      |
