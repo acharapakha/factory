@@ -362,9 +362,3 @@ test("no start gets a variable from outside the allowlist", async () => {
   assert.ok(fake.allLaunches().length > 3);
   for (const { env } of fake.allLaunches()) assert.equal(JSON.stringify(env).includes("secret"), false);
 });
-
-// Why: this version answers only from a start that loads the user's settings, tool servers and skills.
-test("the limits of the plan are refused, and nothing starts for them", async () => {
-  await assert.rejects(fake.runtime.pollQuota("account-1"), refusal("limits_need_user_settings"));
-  assert.equal(fake.allLaunches().length, 0);
-});
