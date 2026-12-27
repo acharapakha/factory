@@ -92,7 +92,11 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
       }
     }};
     const server = await startHttp({ host: "127.0.0.1", port: 0, clientAuth: clientAuth(PROJECT), visibleProjects: () => [{projectId:PROJECT,name:"shop"}], checks }, [
-      ...intakeBindings({ db, servingBuild: "test", source: async () => source }),
+      ...intakeBindings({
+        db, servingBuild: "test",
+        // Simulate removing this setup before EX-10 returns to the preview binding.
+        source: async () => source.asked.has("EX-10") ? undefined : source,
+      }),
       ...workBindings(db, "test"),
       ...spendBindings(db),
       ...stepBindings(db),
@@ -121,11 +125,12 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
       projectId,
       onDeprecation: () => {},
     });
-  const start = (id: string, ticketRef = "EX-1", as = "owner", workType?: string) => {
+  const start = (id: string, ticketRef = "EX-1", as = "owner", workType?: string, expectedRevision?: string) => {
     assert.ok(validateCommandId(id));
     return client(as).submitIntake({
       commandId: id,
       schemaId: "urn:factory:intake:SubmitIntake:1",
+      ...(expectedRevision !== undefined && { expectedRevision }),
       payload: { ticketRef, ...(workType !== undefined && { workType }) },
     });
   };
@@ -143,6 +148,7 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
     owner: client("owner"),
     member: client("member"),
     stranger: client("stranger"),
+    unverified: client("unverified"),
     start,
     trackerReads,
   };
@@ -244,6 +250,76 @@ test("a private repository denial reaches the owner through steps and text statu
   // An unreadable step still needs a warning.
   await asOwner(`update public.human_steps set progress='{"nextCheckAt":"invalid"}' where step_id=$1`, [stepId]);
   assert.match(await cli("owner", "status", itemId), /could not check for a step/);
+});
+
+// Unlike the queue, a preview spends a tracker read and reveals the full text.
+test("only the owner in person can preview a ticket", async (t) => {
+  const { owner, member, stranger, unverified, trackerReads } = await setup(t);
+  for (const client of [member, stranger, unverified])
+    await assert.rejects(client.getTicket("EX-1"), problem("access_denied"));
+  assert.equal(await trackerReads(), 0);
+  assert.deepEqual((await owner.getTicket("EX-3")).answer, { variant: "refusal", reason: "closed_ticket" });
+  assert.deepEqual((await owner.getTicket("EX-4")).answer, { variant: "refusal", reason: "timeout" });
+});
+
+test("a preview is refused if its project setup was removed during the tracker read", async (t) => {
+  const { owner, trackerReads } = await setup(t);
+  assert.deepEqual((await owner.getTicket("EX-10")).answer, {
+    variant: "refusal",
+    reason: "project_changed",
+  });
+  assert.equal(await trackerReads(), 1);
+});
+
+// A stale start must leave the project free, and its receipt must survive later edits.
+test("a ticket that changed after it was shown is not started", async (t) => {
+  const { owner, start, trackerReads } = await setup(t);
+  const { answer } = await owner.getTicket("EX-8");
+  assert.ok(answer.variant === "ticket");
+  const submit = (revision: string) => start("seen", "EX-8", "owner", undefined, revision);
+  const receipt = await submit(answer.revision);
+  assert.equal(receipt.disposition, "declined");
+  assert.deepEqual(receipt.decline, {
+    code: "stale_revision",
+    recovery: { variant: "ref", recoveryRef: "ticket_changed" },
+  });
+  assert.deepEqual((await owner.listWork()).items, []);
+  const fresh = (await owner.getTicket("EX-8")).answer;
+  assert.ok(fresh.variant === "ticket" && fresh.description === "Edited");
+  assert.deepEqual(await submit(answer.revision), receipt);
+  await assert.rejects(submit(fresh.revision), problem("IDEMPOTENCY_CONFLICT"));
+  assert.equal(await trackerReads(), 3);
+  assert.equal((await start("another")).disposition, "applied");
+});
+
+// The list title loses the end. Intake must use the full text, also on a retry after a timeout.
+test("start stores the shown text after a label change and replays without another read", async (t) => {
+  const { owner, start, trackerReads, context } = await setup(t);
+  const submit = (revision: string) => start("same", "EX-9", "owner", undefined, revision);
+  await assert.rejects(submit("no-digest"), problem("invalid_request"));
+  assert.equal(await trackerReads(), 0);
+  const { answer } = await owner.getTicket("EX-9");
+  assert.ok(answer.variant === "ticket");
+  assert.equal(answer.title, "Title".repeat(110));
+  assert.deepEqual(answer.comments, ["first", "second"]);
+  assert.equal(answer.labels.untrusted, true);
+  await assert.rejects(submit(answer.revision), problem("POLICY_STORE_UNAVAILABLE"));
+  const receipt = await submit(answer.revision);
+  const id = receipt.resultingRef?.id;
+  assert.ok(validateItemId(id));
+  const stored = await readItemIntake(context, id);
+  assert.ok(stored);
+  assert.deepEqual(stored.ticket.objective.labels, answer.labels);
+  const { text } = stored.ticket.objective;
+  const data: { title: { text: string }; description: { text: string }; comments: { text: string }[] } = JSON.parse(
+    text.slice(text.indexOf("\n") + 1),
+  );
+  assert.deepEqual(
+    [data.title.text, data.description.text, data.comments.map((comment) => comment.text)],
+    [answer.title, answer.description, answer.comments],
+  );
+  assert.deepEqual(await submit(answer.revision), receipt);
+  assert.equal(await trackerReads(), 3);
 });
 
 // Why: an identifier still needs the exact check. A timeout on a reason must leave the command retryable.
@@ -869,14 +945,14 @@ async function lostItem(t: TestContext, startReply: "delivered" | "uncertain" | 
     (await relay(neverAsked))?.state,
     { delivered: "delivered", uncertain: "pending", target_rejected: "dead" }[startReply],
   );
-  const cancel = async (name: string) => {
+  const cancel = async (name: string, reason?: string) => {
     const { revision } = await owner.getWorkStatus(id);
     assert.ok(validateCommandId(name) && revision);
     const { disposition } = await owner.cancelWork(id, {
       commandId: name,
       schemaId: "urn:factory:work:CancelWork:1",
       expectedRevision: revision,
-      payload: { target: { variant: "item" } },
+      payload: { target: { variant: "item" }, ...(reason && { reason }) },
     });
     assert.equal(disposition, "accepted");
   };
@@ -997,6 +1073,8 @@ for (const outcome of ["target_rejected", "dismissed"] as const) {
   });
 }
 
+const acceptMissing = (id: string) => `End ${id} even though its workflows may still run and publish`;
+
 // A start can reach Temporal and lose its reply before the item stores its first transition.
 test("an unacknowledged start keeps the ticket until the owner can settle it", async (t) => {
   const { id, relay, cancel, start, owner, context, asOwner } = await lostItem(t, "uncertain");
@@ -1017,14 +1095,17 @@ test("an unacknowledged start keeps the ticket until the owner can settle it", a
   assert.equal(queue?.find((ticket) => ticket.key === "EX-1")?.state, "started");
   assert.equal((await owner.getWorkStatus(id)).status, "received");
 
-  // With no fact or acknowledged delivery, count retention from when the relay stopped trying.
+  // No fact or acknowledged delivery ties this start to a server, even after retention.
   const missing: RelayTargets["inspect"] = async () => ({ state: "missing" });
   await cancel("early");
   assert.equal((await relay(missing))?.outcome, "workflow_missing");
   await asOwner("update public.outbox set next_try=now()-interval '8 days' where id=$1", [expired.id]);
   await cancel("late");
+  assert.equal((await relay(missing))?.outcome, "workflow_missing");
+  assert.equal(await hasOpenItems(context), true);
+  await cancel("accept", acceptMissing(id));
   assert.equal((await relay(missing))?.state, "delivered");
-  assert.equal((await owner.getWorkReason(id)).endReason, "workflow_gone");
+  assert.equal((await owner.getWorkReason(id)).endReason, "workflow_end_unproven");
   assert.equal(await hasOpenItems(context), false);
   assert.equal((await start("next", "EX-2")).resultingRef?.kind, "item");
 });
@@ -1071,27 +1152,57 @@ test("a cancel of an item whose workflow is gone frees the project once its run 
   assert.equal((await start("four", "EX-5")).resultingRef?.kind, "item");
 });
 
-// Why: a server that was emptied knows no workflow either. Only time tells that apart from one that was deleted.
-test("a missing workflow ends its item only after the server's retention", async (t) => {
-  const { id, relay, cancel, owner, context, projectId, asOwner } = await lostItem(t);
-  // It ended between its first attempt and its first record, so it has no time of its own.
-  const { runId, attemptId } = aFence({ runId: "run-silent", attemptId: "silent-first" });
-  const attempt = { projectId, runId, variant: "new_attempt", attemptId, requestId: "silent-first" } as const;
-  await fenceAttempt(context, attempt, testRunRules);
-  const missing: RelayTargets["inspect"] = async () => ({ state: "missing" });
-  await cancel("early");
-  assert.equal((await relay(missing))?.state, "dead");
-  assert.deepEqual((await owner.getCommand("early")).decline, {
-    code: "unroutable",
-    recovery: { variant: "ref", recoveryRef: "workflow_missing" },
-  });
-  assert.equal((await owner.getWorkStatus(id)).status, "received");
+// The same missing answer follows a change of server, a wipe and normal expiry on the original server.
+test("a missing item stays open even when the last confirmed delivery predates retention", async (t) => {
+  const project = await lostItem(t);
+  const { id, relay, cancel, owner, context, projectId, asOwner } = project;
+  const original = new Set([id]);
+  const server =
+    (items: Set<string>): RelayTargets["inspect"] =>
+    async (target) => ({ state: target.kind === "work_item" && items.has(target.itemId) ? "open" : "missing" });
   await asOwner("update public.outbox set delivered_at=delivered_at-interval '8 days' where project_id=$1", [
     projectId,
   ]);
-  await cancel("late");
-  assert.equal((await relay(missing))?.state, "delivered");
-  assert.equal((await owner.getWorkReason(id)).endReason, "workflow_gone");
+  await cancel("other");
+  assert.equal((await relay(server(new Set())))?.outcome, "workflow_missing");
+  assert.deepEqual((await owner.getCommand("other")).decline, {
+    code: "unroutable",
+    recovery: { variant: "ref", recoveryRef: "workflow_missing" },
+  });
+  assert.equal((await owner.getWorkProgress(id)).waitsFor?.kind, "workflow_missing");
+  assert.equal((await owner.listWork()).items[0]?.progress.waitsFor?.kind, "workflow_missing");
+  // A sign of life invalidates the offer to end this revision.
+  await startRun(project, "back", { item: id.slice("item-".length) });
+  assert.equal((await owner.getWorkProgress(id)).waitsFor, undefined);
+  await cancel("original");
+  assert.equal((await relay(server(original)))?.state, "pending");
+  original.clear();
+  assert.equal((await relay(server(original)))?.outcome, "workflow_missing");
+  assert.equal(await hasOpenItems(context), true);
+  await cancel("accept", acceptMissing(id));
+  assert.equal((await relay(server(original)))?.state, "delivered");
+  assert.equal((await owner.getWorkReason(id)).endReason, "workflow_end_unproven");
+  assert.equal(await hasOpenItems(context), false);
+  assert.equal((await owner.getWorkProgress(id)).waitsFor, undefined);
+});
+
+test("a missing run needs its own proof even when the item workflow closed", async (t) => {
+  const { id, relay, cancel, owner, context, projectId, asOwner } = await lostItem(t);
+  const { runId, attemptId } = aFence({ runId: "run-silent", attemptId: "silent-first" });
+  const attempt = { projectId, runId, variant: "new_attempt", attemptId, requestId: "silent-first" } as const;
+  await fenceAttempt(context, attempt, testRunRules);
+  await asOwner("update public.outbox set delivered_at=delivered_at-interval '8 days' where project_id=$1", [
+    projectId,
+  ]);
+  const missingRun: RelayTargets["inspect"] = async ({ kind }) =>
+    kind === "work_item" ? { state: "closed", runs: [] } : { state: "missing" };
+  await cancel("ordinary", acceptMissing("another-item"));
+  assert.equal((await relay(missingRun))?.outcome, "workflow_missing");
+  assert.equal((await owner.getWorkStatus(id)).status, "received");
+  assert.equal((await readRunState(context, runId))?.active, true);
+  await cancel("accept", acceptMissing(id));
+  assert.equal((await relay(missingRun))?.state, "delivered");
+  assert.equal((await owner.getWorkReason(id)).endReason, "workflow_end_unproven");
   assert.equal((await readRunState(context, runId))?.state.tag, "cancelled");
 });
 

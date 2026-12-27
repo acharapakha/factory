@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
   appendFileSync,
@@ -40,7 +40,9 @@ import {
   openRepositories,
   readActiveRelease,
   readCapacityPools,
+  readItem,
   readProjectSetup,
+  readRuntimeRelease,
   readSettingsLayer,
   recordItemTransition,
   recordRuntimeRelease,
@@ -360,6 +362,7 @@ test("a failed step is named, keeps the project closed and can be repeated", asy
   for (const [step, conditions] of steps) {
     const text = await refused(conditions);
     assert.match(text, new RegExp(`failed at step ${step}.*isn't open yet`));
+    if (step === "runtime_release") assert.match(text, /profile main.*claude --version/i);
     assert.equal(await lifecycle(projectId), 5);
     const { db, scope } = await open("worker", projectId);
     assert.equal(scope.ok, false);
@@ -712,7 +715,7 @@ async function pauseStart(t: TestContext, caller: ClientPrincipal, projectId: Pr
         return { ok: true, value: { ...value, ...own } };
       },
     }));
-    const [[, submit]] = intakeBindings({ db, servingBuild: "test", source });
+    const submit = new Map(intakeBindings({ db, servingBuild: "test", source })).get("SubmitIntake");
     const start = (commandId) =>
       submit(
         caller,
@@ -979,7 +982,7 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
   assert.match(said, /status, approve, reject and cancel work/);
   assert.match(await run({ env: { FACTORY_WORKFLOW_BUILD: "build-2" } }), /git checkout build\b.*\n.*are stored/);
   write(undefined, undefined, "claude-test-3");
-  assert.match(await run(), /The model, its effort or the tools are different/);
+  assert.match(await run(), /The model, its effort or the tools are different[\s\S]*next turn is refused/);
   // A program that doesn't answer is no reason to hide the ticket either. What else changed is still told.
   const silent = await run({ env: { ...env, FACTORY_CLAUDE_PROGRAM: join(root, "missing") } });
   assert.match(silent, /Claude doesn't tell its version, and they started with 2\.0\.0/);
@@ -1015,4 +1018,280 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
   const updated = await run({ env: { FACTORY_WORKFLOW_BUILD: "build-2" } });
   assert.match(updated, /starts Claude in another way \(claude-host-[1-9]\d*\) than they began with \(claude-host-0\)/);
   assert.doesNotMatch(updated, /The model/);
+});
+
+// The runner still starts the primary Claude profile. A valid choice for a future runner must not open the project.
+test("setup refuses a role the runner cannot serve before creating a project", async () => {
+  const { projectId, file, write, refused } = project("runner");
+  for (const provider of ["codex", "claude"]) {
+    write('"project.bindings.{role}": { lead: { chain: [other] } }');
+    appendFileSync(
+      file,
+      `profiles:\n  other: { provider: ${provider}, model: test, effort: high, modelClass: coding }\n`,
+    );
+    assert.match(await refused(), /line 18: .*runner.*primary Claude/);
+    assert.equal(await lifecycle(projectId), undefined);
+  }
+  write('"project.bindings.{role}": { lead: { chain: [main] }, validator: { chain: [second] } }', "ticket_with_review");
+  appendFileSync(file, "profiles:\n  second: { provider: codex, model: test, effort: high, modelClass: review }\n");
+  assert.match(await refused(), /line 18: .*runner.*primary Claude/);
+  assert.equal(await lifecycle(projectId), undefined);
+});
+
+function installCodex(version: string, names: string[], instructions = version) {
+  const codex = join(root, "codex");
+  const models = names.map((slug) => ({
+    slug,
+    tool_mode: "code_mode_only",
+    apply_patch_tool_type: null,
+    base_instructions: instructions,
+    experimental_supported_tools: [],
+    supported_reasoning_levels: [{ effort: "high" }],
+  }));
+  writeFileSync(`${codex}.models`, JSON.stringify({ models }));
+  writeFileSync(
+    codex,
+    `#!/bin/sh
+case "$*" in
+  --version) echo 'codex-cli ${version}' ;;
+  'debug models --bundled') cat "$0.models" ;;
+  *) exit 1 ;;
+esac
+`,
+    { mode: 0o755 },
+  );
+  return { FACTORY_CODEX_PROGRAM: codex };
+}
+
+// An unused program may change or lose one model. Neither should prevent access to a running ticket.
+test("setup keeps both Codex profiles when an update drops one model", async () => {
+  const { projectId, file, run } = project("update");
+  appendFileSync(
+    file,
+    `profiles:
+  a: { provider: codex, model: first, effort: high, modelClass: coding }
+  b: { provider: codex, model: second, effort: high, modelClass: coding }
+`,
+  );
+  const models = ["first", "second"];
+  await run({ env: installCodex("1.0.0", models) });
+  await within(
+    projectId,
+    `insert into public.items_projection values ('${projectId}','item','ticket_without_validation','running',0,'{"variant":"stable"}','manifest','[]',1,'origin')`,
+  );
+  const before = await rows(projectId);
+  const missing = await run({ env: installCodex("1.1.0", ["first"]) });
+  assert.match(missing, /Codex could not confirm.*1\.0\.0/);
+  assert.doesNotMatch(missing, /next turn is refused/);
+  const updated = await run({ env: installCodex("1.1.0", models) });
+  assert.match(updated, /Codex is version 1\.1\.0.*1\.0\.0/);
+  assert.doesNotMatch(updated, /earlier model|next turn is refused/);
+  const catalogue = await run({ env: installCodex("1.0.0", models, "changed") });
+  assert.equal(catalogue.match(/earlier model/g)?.length, 1);
+  assert.doesNotMatch(catalogue, /next turn is refused/);
+  assert.deepEqual(await rows(projectId), before);
+});
+
+// A ticket can start on the remaining profiles and must still be reachable on the next start.
+test("setup leaves out an unreadable unused profile and remembers its provider", async (t) => {
+  const { projectId, file, write, run, refused } = project("repair");
+  appendFileSync(file, "profiles:\n  extra: { provider: codex, model: test, effort: high, modelClass: coding }\n");
+  const env = installCodex("1.2.3", ["test"]);
+  await run({ env });
+  const absent = { env: { FACTORY_CODEX_PROGRAM: join(root, "missing") } };
+  const missing = await run(absent);
+  assert.equal(missing.match(/profile extra/gi)?.length, 1);
+  assert.match(missing, /skipped profile extra.*codex --version.*model.*effort/i);
+  const { db, scope } = await open("worker", projectId);
+  t.after(() => db.close());
+  assert.ok(scope.ok);
+  assert.deepEqual(
+    (await readRuntimeRelease(scope.value))?.manifest.profiles.map((p) => p.profileId),
+    ["main"],
+  );
+  await within(
+    projectId,
+    `insert into public.items_projection values ('${projectId}','item','ticket_without_validation','running',0,'{"variant":"stable"}','manifest','[]',1,'origin')`,
+  );
+  const before = await rows(projectId);
+  assert.doesNotMatch(await run(absent), /machine has changed/);
+  assert.doesNotMatch(await run({ env }), /machine has changed/);
+  assert.deepEqual(await rows(projectId), before);
+  await within(projectId, "update public.items_projection set status='closed' where item_id='item'");
+  write();
+  appendFileSync(file, "profiles:\n  extra: { provider: claude, model: test, effort: high, modelClass: coding }\n");
+  assert.match(await refused(), /capacity.*profile name keeps its provider.*new name/i);
+});
+
+// A successful primary read must not hide a failure to pin the validator.
+test("setup refuses an unreadable profile used by the review role", async () => {
+  const { write, refused } = project("validator");
+  write(
+    '"project.bindings.{role}": { lead: { chain: [main] }, validator: { chain: [main-review] } }',
+    "ticket_with_review",
+  );
+  const once = join(root, "once");
+  writeFileSync(
+    once,
+    `#!/bin/sh
+test ! -f "$0.seen" || exit 1
+touch "$0.seen"
+echo '2.0.0 (Claude Code)'
+`,
+    { mode: 0o755 },
+  );
+  assert.match(await refused({ env: { FACTORY_CLAUDE_PROGRAM: once } }), /runtime_release.*profile main-review/);
+});
+
+// Two successful reads of different versions cannot describe one installation.
+test("setup refuses a program that changes between profiles", async () => {
+  const { file, refused } = project("changing");
+  appendFileSync(file, "profiles:\n  extra: { provider: claude, model: test, effort: high, modelClass: coding }\n");
+  const changing = join(root, "changing");
+  writeFileSync(
+    changing,
+    `#!/bin/sh
+if [ -f "$0.seen" ]; then echo '2.1.0 (Claude Code)'; else touch "$0.seen"; echo '2.0.0 (Claude Code)'; fi
+`,
+    { mode: 0o755 },
+  );
+  assert.match(await refused({ env: { FACTORY_CLAUDE_PROGRAM: changing } }), /Claude changed during setup/);
+});
+
+// An unbound model still belongs to the release. A file edit must never slip past an open ticket.
+test("setup pins every profile, shares components and keeps the pools across changes", async (t) => {
+  const { projectId, file, write, run, refused } = project("profiles");
+  const env = installCodex("1.2.3", ["test"]);
+  const extras = [
+    "spare: { provider: claude, model: claude-test-2, effort: low, modelClass: coding }",
+    "other: { provider: codex, model: test, effort: high, modelClass: review }",
+  ];
+  const configure = (entries: string[]) => {
+    write(undefined, "ticket_with_review");
+    appendFileSync(file, `profiles:\n  ${entries.join("\n  ")}\n`);
+  };
+  configure(extras);
+  const single = join(root, "single");
+  writeFileSync(single, "owner@example.invalid", { mode: 0o600 });
+  assert.match(await refused({ env: { ...env, FACTORY_ACCOUNT_FILE: single } }), /FACTORY_ACCOUNT_FILE.*per provider/);
+  assert.equal(await lifecycle(projectId), undefined);
+  await run({ env });
+  const { db, scope } = await open("worker", projectId);
+  t.after(() => db.close());
+  assert.ok(scope.ok);
+  const context = scope.value;
+  const setup = await readProjectSetup(context);
+  const release = await readRuntimeRelease(context);
+  assert.ok(setup?.snapshot && release);
+  const values = setup.snapshot.values;
+  assert.deepEqual(values["project.bindings.{role}"], {
+    lead: { chain: ["main"] },
+    validator: { chain: ["main-review"] },
+  });
+  assert.equal(values["user.model_profiles.{id}"].other?.provider, "codex");
+  assert.equal(values["user.model_profiles.{id}"]["main-review"]?.modelClass, "review");
+  const { components, profiles } = release.manifest;
+  const pins = Object.fromEntries(profiles.map((p) => [p.profileId, p]));
+  const ids = ["main", "main-review", "other", "spare"];
+  assert.deepEqual(Object.keys(pins).sort(), ids);
+  assert.deepEqual(pins.main?.adapter, pins["main-review"]?.adapter);
+  assert.notEqual(pins.main?.adapter.family, pins.spare?.adapter.family);
+  assert.equal(pins.other?.cli.version, "1.2.3");
+  assert.equal(components.filter((c) => c.kind === "adapter").length, 3);
+  assert.equal(components.filter((c) => c.kind === "cli").length, 2);
+  const pools = async () => (await Promise.all(ids.map((id) => readCapacityPools(context, id, "mac")))).flat();
+  const slots = await pools();
+  assert.deepEqual(
+    slots.map((p) => p.profileId),
+    ids,
+  );
+  assert.equal(slots[0]?.poolId, "main");
+  assert.equal(new Set(slots.map((p) => p.providerAccountRef)).size, 2);
+  for (const pool of slots) assert.equal(pool.providerAccountRef === "host-login", pool.provider === "claude");
+  const first = await rows(projectId);
+  configure(extras.toReversed());
+  await run({ env });
+  assert.deepEqual(await rows(projectId), first);
+  const edit = extras.map((s) => s.replace("effort: low", "effort: high"));
+  configure(edit);
+  await run({ env });
+  assert.deepEqual(await pools(), slots);
+  assert.notEqual((await readProjectSetup(context))?.digest, setup.digest);
+  assert.notEqual((await readActiveRelease(context))?.releaseId, release.manifest.manifestId);
+  await within(
+    projectId,
+    `insert into public.items_projection values ('${projectId}','item','ticket_with_review','running',0,'{"variant":"stable"}','manifest','[]',1,'origin')`,
+  );
+  const before = await rows(projectId);
+  assert.doesNotMatch(await run({ env }), /machine has changed/);
+  assert.match(await run({ env: { FACTORY_CODEX_PROGRAM: join(root, "missing") } }), /Codex.*1\.2\.3/);
+  configure(extras);
+  assert.match(await refused({ env }), /ticket is still open/);
+  assert.deepEqual(await rows(projectId), before);
+
+  // Same version and digest under another family do not supply a component an open ticket needs.
+  configure(edit);
+  await within(
+    projectId,
+    "update public.runtime_releases set manifest=replace(manifest::text,'runtime-claude-spare','earlier-adapter')::jsonb",
+  );
+  assert.match(await run({ env: { ...env, FACTORY_WORKFLOW_BUILD: "build-2" } }), /session configuration is missing/);
+
+  // The worker must check the additional pools too, or requests on another host wait indefinitely.
+  await within(projectId, "update public.capacity_pools set host_id='elsewhere' where profile_id='other'");
+  const worker = spawnSync(process.execPath, ["src/main.ts"], {
+    cwd: new URL("../../worker/", import.meta.url),
+    env: { ...environment(), FACTORY_PROJECTS: projectId, FACTORY_SCANNER: join(root, "absent") },
+    encoding: "utf8",
+    timeout: 30_000,
+  });
+  assert.equal(worker.status, 1);
+  assert.match(worker.stderr, /profile other.*no run slot.*mac/i);
+});
+
+// An existing review project has no stored review profile. A repeat must not upgrade it under an open ticket.
+test("a legacy review keeps its digest and ticket until the owner applies explicit bindings", async (t) => {
+  const { projectId, write, run, refused } = project("legacy");
+  const legacy = '"project.bindings.{role}": { validator: { chain: [], distinct_provider_from: lead } }';
+  write(legacy, "ticket_with_review");
+  await run();
+  const { db, scope } = await open("worker", projectId);
+  t.after(() => db.close());
+  assert.ok(scope.ok);
+  const context = scope.value;
+  const setup = await readProjectSetup(context);
+  assert.ok(setup?.snapshot);
+  // The digest recorded for this file before setup stored profiles.
+  assert.equal(setup.digest, "sha256:c9d4b3dd0ba47f317f35f589ab51b9a684929c4ebc55441c6029e03bc7156a26");
+  assert.deepEqual(setup.snapshot.values["project.bindings.{role}"], {
+    validator: { chain: [], distinct_provider_from: "lead" },
+  });
+  assert.deepEqual(
+    (await readRuntimeRelease(context))?.manifest.profiles.map((p) => p.profileId),
+    ["main"],
+  );
+  const original = await rows(projectId);
+  await run();
+  assert.deepEqual(await rows(projectId), original);
+  await within(
+    projectId,
+    `insert into public.items_projection values ('${projectId}','item','ticket_with_review','running',0,'{"variant":"stable"}','manifest','[]',1,'origin')`,
+  );
+  const ticket = await readItem(context, "item");
+  assert.equal(ticket?.status, "running");
+  assert.doesNotMatch(await run(), /machine has changed/);
+  const bindings = { lead: { chain: ["main"] }, validator: { chain: ["main-review"] } };
+  write(`"project.bindings.{role}": ${JSON.stringify(bindings)}`, "ticket_with_review");
+  assert.match(await refused(), /ticket is still open/);
+  assert.deepEqual(await rows(projectId), original);
+  assert.deepEqual(await readItem(context, "item"), ticket);
+  await within(projectId, "update public.items_projection set status='closed' where item_id='item'");
+  await run();
+  const updated = await readProjectSetup(context);
+  assert.notEqual(updated?.digest, setup.digest);
+  assert.deepEqual(updated?.snapshot?.values["project.bindings.{role}"], bindings);
+  assert.deepEqual(
+    (await readRuntimeRelease(context))?.manifest.profiles.map((p) => p.profileId),
+    ["main", "main-review"],
+  );
 });

@@ -47,6 +47,7 @@ struct BoardScreen: View {
           let status = item.status(in: board.state)
           Text(status.now)
           Text("Next: \(status.next)").foregroundStyle(.secondary)
+          if let command = status.recoveryCommand { Text(verbatim: command).textSelection(.enabled) }
         }
         .padding()
         .frame(maxWidth: 640, maxHeight: .infinity, alignment: .topLeading)

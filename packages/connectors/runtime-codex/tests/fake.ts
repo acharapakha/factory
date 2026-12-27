@@ -40,6 +40,7 @@ export interface Control {
   text?: string;
   frame?: object;
   list?: readonly object[];
+  liveReplies?: readonly ("no-result" | "no-proof" | "proven" | "exposed" | "exposed-with-limit" | "late-exposure")[];
 }
 
 /** What one start of the fake saw. */
@@ -99,6 +100,7 @@ export interface Installed {
   /** Every start for a session, without those of the check and the short questions. */
   launches(): readonly Launch[];
   allLaunches(): readonly Launch[];
+  liveTurns(): readonly { readonly cwd: string; readonly mark: string; readonly token: string }[];
   /** What the last start for work was given. */
   given(): { readonly input: string; readonly instructions: string; readonly catalogue: string };
   /** Processes the program started and left running. */
@@ -206,6 +208,7 @@ exec '${process.execPath}' '${fake}' '${file}' "$@"\n`,
     open,
     request,
     allLaunches,
+    liveTurns: () => lines(`${file}.live`).map((line) => JSON.parse(line)),
     update: (version) => {
       set({ version });
       writeProgram(version);

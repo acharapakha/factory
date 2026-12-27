@@ -52,6 +52,18 @@ test("the generator passes every operation's response schema with its transport 
   assert.deepEqual(missing, []);
 });
 
+// A confirmation must never show a cached answer or an answer for a different ticket.
+test("the ticket preview requires no-store and the requested key", async (t) => {
+  const ticket = fixture("intake/TicketText/ticket");
+  const fresh = () => Response.json(ticket, { headers: { "cache-control": "no-store" } });
+  const requests = replies(t, fresh(), fresh(), Response.json(ticket));
+  const client = sdk.createClient(options);
+  assert.deepEqual(await client.getTicket("EX-1"), ticket);
+  assert.equal(requests[0]?.cache, "no-store");
+  await assert.rejects(client.getTicket("EX-2"), /Invalid response target/);
+  await assert.rejects(client.getTicket("EX-1"), /Invalid API response/);
+});
+
 test("intake posts only a ticket reference and optional work type inside the project command", async (t) => {
   const schemaId = "urn:factory:intake:SubmitIntake:1";
   const commandId = "cmd-1";
@@ -136,6 +148,7 @@ test("catalogued routes are callable, with scoped paths, queries and one depreca
     "getProjectCapabilities",
     "getSettingsChallenge",
     "getSpend",
+    "getTicket",
     "getTicketQueue",
     "getVersions",
     "getWorkContext",

@@ -21,7 +21,8 @@ import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { readProjectYaml } from "../../packages/features/projects/src/project-yaml.ts";
+import { readProfiles, type WorkerProfiles } from "../../packages/features/projects/src/profiles.ts";
+import { mapping, readProjectYaml } from "../../packages/features/projects/src/project-yaml.ts";
 import { criticalPathsOf, passthroughOf } from "../../packages/features/projects/src/switches.ts";
 import { parseAccountEmails } from "../../packages/features/session/src/activities/host/accounts.ts";
 import { type Program, supervise } from "./supervisor.ts";
@@ -102,6 +103,7 @@ export interface Project {
   readonly profileId: string;
   readonly model: string;
   readonly effort: string;
+  readonly extraProfiles: WorkerProfiles;
   /** Whether the owner confirms a merge with a code from their authenticator, or with a plain yes. */
   readonly approvalCode: boolean;
   /** Paths whose change always waits for the owner, besides what the factory's own rules find. */
@@ -130,6 +132,15 @@ const forDocker = (env: NodeJS.ProcessEnv): Env =>
 /** The stack takes its settings from the caller's variables, as `pnpm stack:up` does. */
 const forStack = (env: NodeJS.ProcessEnv): Env => pick(env, Object.keys(env));
 
+export function databaseEnv({ secrets }: Places, stack: Stack) {
+  return {
+    PGHOST: LOOPBACK,
+    PGPORT: String(stack.postgresPort),
+    PGDATABASE: stack.database,
+    FACTORY_SECRETS_ROOT: secrets,
+  };
+}
+
 /**
  * Everything the factory consists of, in the order in which it starts. `token` is a login of the owner. Only the setup
  * of the project gets it. `boardToken` is another one, for the board alone.
@@ -145,19 +156,21 @@ export function plan(
     boardToken,
   }: { readonly stackRuns: boolean; readonly token: string; readonly boardToken: string },
 ): Program[] {
-  const { secrets, logins, proxy, runner, data } = at;
+  const { logins, proxy, runner, data } = at;
   const cwd = REPOSITORY;
   const plain = pick(env, PLAIN);
   const node = process.execPath;
-  const database = {
-    PGHOST: LOOPBACK,
-    PGPORT: String(stack.postgresPort),
-    PGDATABASE: stack.database,
-    FACTORY_SECRETS_ROOT: secrets,
-  };
+  const database = databaseEnv(at, stack);
   const script = join(REPOSITORY, "deploy/local/stack.sh");
   const mount = (from: string, to: string) => ["--mount", `type=bind,src=${from},dst=${to},readonly`];
-  const { projectId, profileId, model, effort, approvalCode, criticalPaths, passthrough } = machine.project;
+  const { projectId, profileId, model, effort, extraProfiles, approvalCode, criticalPaths, passthrough } =
+    machine.project;
+  const needsCodex = Object.values(extraProfiles).some(({ provider }) => provider === "codex");
+  // If Codex has gone from PATH, let setup check beside Claude and keep an open ticket's pins.
+  const codex = needsCodex
+    ? env.FACTORY_CODEX_PROGRAM?.trim() || installed(env, "codex") || join(dirname(machine.claudeProgram), "codex")
+    : env.FACTORY_CODEX_PROGRAM;
+  const codexEnv = codex ? { FACTORY_CODEX_PROGRAM: codex } : {};
   const mode = {
     FACTORY_APPROVAL_CODE: String(approvalCode),
     FACTORY_PASSTHROUGH: passthrough ? projectId : "false",
@@ -202,6 +215,7 @@ export function plan(
         ...database,
         ...temporal,
         ...same,
+        ...codexEnv,
         FACTORY_ACCOUNT_FILE: accountFile(at),
         FACTORY_CLAUDE_PROGRAM: machine.claudeProgram,
         FACTORY_LINEAR_PLUGIN: machine.linearPlugin,
@@ -308,6 +322,8 @@ export function plan(
         ...pick(env, ["FACTORY_ALLOWED_HOSTS"]),
         FACTORY_HOST_ID: own.host,
         FACTORY_PROFILE_ID: profileId,
+        ...(Object.keys(extraProfiles).length > 0 && { FACTORY_PROFILES: JSON.stringify(extraProfiles) }),
+        ...(needsCodex && codexEnv),
         FACTORY_CLAUDE_MODEL: model,
         FACTORY_CLAUDE_EFFORT: effort,
         FACTORY_ACCOUNT_FILE: accountFile(at),
@@ -399,9 +415,6 @@ export function readProject(at: Places): Project | string[] {
     .split("\n")
     .flatMap((line, index) => (/<[^>]+>/.test(line.replace(/(^|\s)#.*$/, "")) ? [index + 1] : []));
   if (left.length > 0) return [`${file} still has the example's values in angle brackets, in line ${left.join(", ")}.`];
-  const value = (name: string) =>
-    new RegExp(`^${name}:[ \\t]*["']?([^\\s"'#]+)["']?[ \\t]*(?:#.*)?$`, "m").exec(text)?.[1];
-  const [projectId, profileId, model, effort] = ["projectId", "profileId", "model", "effort"].map(value);
   // Without the line a code is needed: whoever never wrote it has one, and an update must not take it away.
   // In quotes it would be a text, which setup refuses.
   const code = /^approvalCode[ \t]*:/m.test(text)
@@ -421,9 +434,34 @@ export function readProject(at: Places): Project | string[] {
     return [
       `${file} says passthrough: true, but with approvalCode: true only you can approve. Change one of the two lines.`,
     ];
-  return projectId && profileId && model && effort
-    ? { file, projectId, profileId, model, effort, approvalCode: code === "true", criticalPaths, passthrough }
-    : [`${file} needs the lines projectId, profileId, model and effort, each with its value.`];
+  if (
+    !mapping(input) ||
+    typeof input.projectId !== "string" ||
+    !input.projectId ||
+    !input.profileId ||
+    !input.model ||
+    !input.effort
+  )
+    return [`${file} needs the lines projectId, profileId, model and effort, each with its value.`];
+  const parsed = readProfiles(input);
+  if (!parsed.ok)
+    return [`${file} has invalid profile settings. Run: node apps/api/src/main.ts project check '${file}'`];
+  const {
+    profileId,
+    primary,
+    profiles: { [profileId]: _, ...extraProfiles },
+  } = parsed.value;
+  return {
+    file,
+    projectId: input.projectId,
+    profileId,
+    model: primary.model,
+    effort: primary.effort,
+    extraProfiles,
+    approvalCode: code === "true",
+    criticalPaths,
+    passthrough,
+  };
 }
 
 /** Makes the private folders. It repairs nothing: a folder that exists in another form is a reason to look. */
@@ -470,6 +508,9 @@ function keepPassword(path: string, password: string): void {
     writePrivate(path, password);
     return;
   }
+  checkPassword(path, password);
+}
+function checkPassword(path: string, password: string): void {
   if (lstatSync(path).isFile() && readFileSync(path, "utf8") === password) return;
   throw new Error(
     `${path} differs from the local stack's own setting. Set the stack's password back, or remove that file`,
@@ -567,13 +608,13 @@ async function leftOver({ running }: Places): Promise<Started[]> {
 }
 
 /** Why the file with the account addresses can't be used. An address that is not exact is never found in an output. */
-export function accountProblem(at: Places): string | undefined {
+export function accountProblem(at: Places, required?: readonly string[]): string | undefined {
   const file = accountFile(at);
   const info = lstatSync(file);
   const problem = fileProblem(file, info);
   if (problem !== undefined) return problem;
   const text = info.size <= 4096 ? readFileSync(file).toString("latin1") : "";
-  const accounts = parseAccountEmails(text);
+  const accounts = parseAccountEmails(text, required);
   return accounts.ok ? undefined : `${file} ${accounts.error}`;
 }
 
@@ -621,14 +662,21 @@ function checkProject({ file }: Project, env: NodeJS.ProcessEnv): Promise<string
   });
 }
 
+const installed = (env: NodeJS.ProcessEnv, name: string) =>
+  (env.PATH ?? "")
+    .split(":")
+    .map((folder) => join(folder, name))
+    .find((path) => isAbsolute(path) && existsSync(path));
+
 type Found = { readonly machine: Machine } | { readonly missing: string[] };
 
 /** What this machine has for the project, and in words that say what to do, everything that is missing. */
 async function lookAtMachine(at: Places, env: NodeJS.ProcessEnv, docker: boolean): Promise<Found> {
   const missing = OWNER_STEPS.flatMap(({ file, how }) => (existsSync(file(at)) ? [] : [how(at)]));
-  const account = existsSync(accountFile(at)) ? accountProblem(at) : undefined;
-  if (account !== undefined) missing.push(account);
   const project = existsSync(projectFile(at)) ? readProject(at) : [];
+  const providers = Array.isArray(project) ? [] : Object.values(project.extraProfiles).map(({ provider }) => provider);
+  const account = existsSync(accountFile(at)) ? accountProblem(at, ["claude", ...providers]) : undefined;
+  if (account !== undefined) missing.push(account);
   if (Array.isArray(project)) missing.push(...project);
   else {
     if (project.approvalCode && !existsSync(approvalCodeFile(at)))
@@ -650,15 +698,10 @@ async function lookAtMachine(at: Places, env: NodeJS.ProcessEnv, docker: boolean
   const endpoint = ["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"];
   const dockerSocket = /^unix:\/\/(\/.*)$/.exec((await ask("docker", endpoint, forDocker(env))) ?? "")?.[1];
   if (docker && !dockerSocket) missing.push("Docker must run on this machine, behind a local socket.");
-  const installed = (name: string) =>
-    (env.PATH ?? "")
-      .split(":")
-      .map((folder) => join(folder, name))
-      .find((path) => isAbsolute(path) && existsSync(path));
-  const claudeProgram = installed("claude");
+  const claudeProgram = installed(env, "claude");
   if (!claudeProgram)
     missing.push("The Claude program is not installed. Install Claude Code, run claude and enter /login");
-  if (!installed("gh")) missing.push("GitHub's program gh is not installed. Install it and run: gh auth login");
+  if (!installed(env, "gh")) missing.push("GitHub's program gh is not installed. Install it and run: gh auth login");
   const plugin = env.FACTORY_LINEAR_PLUGIN ?? linearPlugin(env.HOME ?? homedir());
   if (!plugin) missing.push("No Claude plugin brings Linear. Install one with Linear's server in Claude Code.");
   const fetchScanner = join(REPOSITORY, "packages/platform/scan/scripts/fetch-gitleaks.ts");
@@ -673,7 +716,12 @@ async function lookAtMachine(at: Places, env: NodeJS.ProcessEnv, docker: boolean
 }
 
 /** Everything that stands in the way of a start, whatever the project. */
-async function problems(at: Places, env: NodeJS.ProcessEnv, docker: boolean): Promise<string[]> {
+async function problems(
+  at: Places,
+  env: NodeJS.ProcessEnv,
+  docker: boolean,
+  mode: "start" | "update",
+): Promise<string[]> {
   const found: string[] = [];
   for (const name of ["FACTORY_CLAUDE_PROGRAM", "FACTORY_TEST_STAND_INS"])
     if (env[name] !== undefined)
@@ -687,6 +735,8 @@ async function problems(at: Places, env: NodeJS.ProcessEnv, docker: boolean): Pr
   if (existsSync(lock))
     found.push(`Another login command runs, or one was stopped half-way. If none runs, run: rmdir '${lock}'`);
   const own = addresses(env);
+  // The installed build still owns its ports, processes and proxy during the update check.
+  if (mode === "update") return found;
   const old = await leftOver(at);
   if (old.length > 0) {
     // The first of them stops the others in order, if it still runs.
@@ -743,6 +793,35 @@ export async function startLogins({ logins }: Places, env: NodeJS.ProcessEnv, sa
   return { token, boardToken };
 }
 
+/** Check the machine and the project before preparing files or issuing logins. */
+export async function prerequisites(
+  at: Places,
+  env: NodeJS.ProcessEnv,
+  mode: "start" | "update",
+  homeProblem = folderProblem(at.home),
+) {
+  const docker = (await ask("docker", ["info", "--format", "{{.ServerVersion}}"], forDocker(env))) !== undefined;
+  const found = await lookAtMachine(at, env, docker);
+  const missing = [
+    ...listed(homeProblem),
+    ...(await problems(at, env, docker, mode)),
+    ...("missing" in found ? found.missing : []),
+  ];
+  if (missing.length > 0 || !("machine" in found))
+    throw new Error(`The factory can't start yet:\n${missing.map((m) => `  - ${m}`).join("\n")}`);
+  const config = await compose(env, "config", "--format", "json");
+  if (config === undefined) throw new Error("The local stack's settings are not valid. Run: pnpm stack:up");
+  const state = stackState(config, await compose(env, "ps", "--format", "json"));
+  if (mode === "update" && state !== "up") throw new Error("The running stack must be healthy to check an update.");
+  if (state === "unclear")
+    throw new Error("The local stack runs only in part, or Docker doesn't say. Run: pnpm stack:up or pnpm stack:down");
+  const stack = readStack(config);
+  if (mode === "update")
+    for (const [role, password] of Object.entries(stack.passwords))
+      checkPassword(join(at.secrets, "postgres", role), password);
+  return { stack, state, machine: found.machine };
+}
+
 /** Starts everything and stops it on a signal. A rehearsal changes how a program reaches the outside world. */
 export async function up(
   at: Places,
@@ -754,21 +833,7 @@ export async function up(
   // Without a private home there is nothing to hold, and this start ends before it changes anything.
   const homeProblem = folderProblem(at.home);
   using _held = homeProblem === undefined ? onlyStart(at) : undefined;
-  const docker = (await ask("docker", ["info", "--format", "{{.ServerVersion}}"], forDocker(env))) !== undefined;
-  const found = await lookAtMachine(at, env, docker);
-  const missing = [
-    ...listed(homeProblem),
-    ...(await problems(at, env, docker)),
-    ...("missing" in found ? found.missing : []),
-  ];
-  if (missing.length > 0 || !("machine" in found))
-    throw new Error(`The factory can't start yet:\n${missing.map((m) => `  - ${m}`).join("\n")}`);
-  const config = await compose(env, "config", "--format", "json");
-  if (config === undefined) throw new Error("The local stack's settings are not valid. Run: pnpm stack:up");
-  const state = stackState(config, await compose(env, "ps", "--format", "json"));
-  if (state === "unclear")
-    throw new Error("The local stack runs only in part, or Docker doesn't say. Run: pnpm stack:up or pnpm stack:down");
-  const stack = readStack(config);
+  const { stack, state, machine } = await prerequisites(at, env, "start", homeProblem);
   prepare(at, stack);
   const { token, boardToken } = await startLogins(at, env, say);
 
@@ -782,7 +847,7 @@ export async function up(
   await save([]);
   try {
     await supervise({
-      programs: plan(at, stack, found.machine, env, { stackRuns: state === "up", token, boardToken }).map(rehearse),
+      programs: plan(at, stack, machine, env, { stackRuns: state === "up", token, boardToken }).map(rehearse),
       signal: stop.signal,
       report: say,
       running: save,

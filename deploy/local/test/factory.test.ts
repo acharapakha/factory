@@ -19,6 +19,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
+import { parseHostSettings, parseRunnerConfig } from "../../../apps/runner/src/bindings/runner.ts";
+import { machineDefaults, parseProjectFile } from "../../../packages/features/projects/src/api/index.ts";
+import { loadPacks } from "../../../packages/platform/packs/src/index.ts";
 import {
   accountProblem,
   type Machine,
@@ -42,6 +45,7 @@ const machine: Machine = {
     profileId: "main",
     model: "a-model",
     effort: "high",
+    extraProfiles: {},
     approvalCode: false,
     criticalPaths: [],
     passthrough: false,
@@ -735,7 +739,7 @@ test("only the setup gets the owner's login, and the programs agree on what the 
     places("/home/x/.factory"),
     readStack(config),
     machine,
-    {},
+    { FACTORY_CODEX_PROGRAM: "/bin/codex" },
     { stackRuns: false, token: "secret-login", boardToken: "board-login" },
   );
   const holders = programs.filter(({ env, command }) => JSON.stringify([env, command]).includes("secret-login"));
@@ -758,6 +762,8 @@ test("only the setup gets the owner's login, and the programs agree on what the 
   assert.equal(env("API").FACTORY_DATA_ROOT, env("runner").FACTORY_DATA_ROOT);
   assert.equal(env("worker").FACTORY_WORKFLOW_BUILD, "build-1");
   assert.equal(env("project setup").FACTORY_WORKFLOW_BUILD, "build-1");
+  assert.equal(env("project setup").FACTORY_CODEX_PROGRAM, "/bin/codex");
+  assert.equal(env("runner").FACTORY_CODEX_PROGRAM, undefined);
   assert.equal(env("runner").FACTORY_CLAUDE_MODEL, "a-model");
 });
 
@@ -850,10 +856,12 @@ test("the private account file accepts one plain address per provider", (t) => {
 });
 
 // Why: the owner searches for the message printed at startup or during project setup.
-test("the local guide explains both account address errors", () => {
+test("the local guide explains account address and profile problems", () => {
   const guide = readFileSync(join(repository, "deploy/local/README.md"), "utf8");
   assert.match(guide, /A provider account address appears in this repository.*Use another account/);
   assert.match(guide, /must hold one e-mail address per provider.*Step 1/);
+  assert.match(guide, /has invalid profile settings.*project check/);
+  assert.match(guide, /Skipped profile .*Codex could not confirm its settings.*step 2/);
 });
 
 // Why: the owner writes this one file, so the example must have every line that a start reads.
@@ -873,6 +881,73 @@ test("the project file gives the runner's settings, and a missing line is named"
   assert.deepEqual(readProject(at), { ...machine.project, file: join(user, "project.yaml") });
   write("projectId: x\n");
   assert.match(String(readProject(at)), /needs the lines/);
+});
+
+const reviewWithCodex = () =>
+  readFileSync(join(repository, "deploy/local/project.example.yaml"), "utf8")
+    .replace("<uuid>", PROJECT)
+    .replace(/<[^>]*>/g, "example")
+    .replace("profileId: main", `"profileId": ${"a".repeat(64)}`)
+    .replace("ticket_without_validation", "ticket_with_review")
+    .concat("\nprofiles:\n  second: { provider: codex, model: test, effort: low, modelClass: review }\n");
+
+// Why: the runner needs the same profiles as setup, even when YAML quoting or a generated ID matters.
+test("only the runner gets the normalized project profiles and its startup limit stays at five minutes", async (t) => {
+  const user = home(t);
+  const at = places(user);
+  const text = reviewWithCodex();
+  writeFileSync(join(user, "project.yaml"), text);
+  const parsed = parseProjectFile(
+    text,
+    machineDefaults({ image: machine.image, dataRoot: at.data }, await loadPacks()),
+  );
+  assert.ok(parsed.ok);
+  const project = readProject(at);
+  assert.ok(!Array.isArray(project), String(project));
+  const bin = home(t);
+  const caller = { PATH: `${bin}:${user}`, FACTORY_PROFILES: "canary", OPENAI_API_KEY: "canary", CODEX_HOME: "canary" };
+  writeFileSync(join(user, "codex"), "");
+  const local = { ...machine, project, claudeProgram: join(bin, "claude") };
+  writeFileSync(local.claudeProgram, "");
+  const start = (env: NodeJS.ProcessEnv) =>
+    plan(at, readStack(config), local, env, {
+      stackRuns: true,
+      token: "secret",
+      boardToken: "board",
+    });
+  const chosen = join(user, "chosen");
+  const programs = start({ ...caller, FACTORY_CODEX_PROGRAM: chosen });
+  const runner = programs.find(({ name }) => name === "runner");
+  assert.ok(runner);
+  assert.deepEqual(
+    programs.filter(({ env }) => env.FACTORY_PROFILES).map(({ name }) => name),
+    ["runner"],
+  );
+  assert.ok(!JSON.stringify(runner.env).includes("canary"));
+  parseRunnerConfig(runner.env);
+  const host = parseHostSettings(runner.env);
+  assert.deepEqual(host.profiles, parsed.value.profiles);
+  assert.equal(host.profileId, parsed.value.profileId);
+  assert.equal(host.codexProgram, chosen);
+  assert.equal(programs.find(({ name }) => name === "project setup")?.env.FACTORY_CODEX_PROGRAM, host.codexProgram);
+  assert.equal(start(caller).find(({ name }) => name === "runner")?.env.FACTORY_CODEX_PROGRAM, join(user, "codex"));
+  assert.equal(runner.withinMs, 300_000);
+  const missing = start({ PATH: bin });
+  for (const program of ["project setup", "runner"])
+    assert.equal(missing.find(({ name }) => name === program)?.env.FACTORY_CODEX_PROGRAM, join(bin, "codex"));
+});
+
+// Why: setup must be able to keep an open ticket's pins even after Codex disappears from PATH.
+test("a missing Codex program is left to setup but the second account address is still required", (t) => {
+  const user = home(t);
+  assert.equal(factory("secrets", user).status, 0);
+  const at = places(join(user, ".factory"));
+  writeFileSync(join(at.runner, "account"), "owner@example.com", { mode: 0o600 });
+  writeFileSync(join(at.home, "project.yaml"), reviewWithCodex());
+  const { stderr } = factory("up", user, "/bin:/usr/bin");
+  assert.match(stderr, /one e-mail address per provider/);
+  assert.doesNotMatch(stderr, /FACTORY_CODEX_PROGRAM/);
+  assert.ok(!stderr.includes("owner@example.com"));
 });
 
 // Why: an owner who never wrote the line has a code, and an update must not take it away. A misspelt value must not
@@ -1037,6 +1112,36 @@ test("each start makes a new key for the runner, in two files that only this use
     return first;
   });
   assert.notEqual(keys[0], keys[1]);
+});
+
+// The old build still owns the port. The candidate must check the project and tools without starting anything.
+test("the update check reports missing prerequisites while the installed factory runs", async (t) => {
+  const user = home(t);
+  assert.equal(factory("secrets", user).status, 0);
+  const at = places(join(user, ".factory"));
+  const project = readFileSync(join(repository, "deploy/local/project.example.yaml"), "utf8")
+    .replace("<uuid>", PROJECT)
+    .replace(/<[^>]*>/g, "value")
+    .replace("effort: high", "effort: bogus");
+  writeFileSync(join(at.home, "project.yaml"), project);
+  const tools = join(user, "tools");
+  mkdirSync(tools);
+  writeFileSync(join(tools, "docker"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  const server = createServer();
+  t.after(() => void server.close());
+  await once(server.listen(18_790, "127.0.0.1"), "listening");
+  const { status, stdout, stderr } = spawnSync(process.execPath, ["deploy/local/check.ts"], {
+    cwd: repository,
+    env: { HOME: user, PATH: `${tools}:/bin:/usr/bin`, FACTORY_PORT: "18790" },
+    encoding: "utf8",
+  });
+  assert.equal(status, 1);
+  assert.equal(stdout, "");
+  assert.match(stderr, /effort isn't valid/);
+  assert.match(stderr, /Docker does not answer/);
+  assert.doesNotMatch(stderr, /Another program uses port/);
+  assert.equal(existsSync(join(at.home, "start.lock")), false);
+  assert.equal(existsSync(join(at.runner, "key")), false);
 });
 
 // Why: the owner should learn everything that is missing at once, and nothing may be started before it is there.

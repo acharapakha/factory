@@ -688,13 +688,13 @@ test("an inbox call during result storage is refused and aborts the activity", a
 });
 
 const cancelKey = "0b0f6c1e-0c7c-5d1c-9d53-3d1f5a4a7c11";
-type Stored = { run_id: string; unfinished?: boolean; quiet: boolean };
+type Stored = { run_id: string; unfinished?: boolean };
 /** A project in which item-1 is at work and the owner's cancel of it is due. */
 function lostItem(t: TestContext) {
   const state = {
     status: "running",
-    quiet: false,
     step: false,
+    reason: undefined as string | undefined,
     runs: [] as Stored[],
     /** What the finishing transaction finds. */
     later: undefined as Stored[] | undefined,
@@ -745,6 +745,7 @@ function lostItem(t: TestContext) {
             receipt_key: cancelKey,
             contract: "urn:factory:pipeline:OwnerCommand:1",
             payload: state.payload,
+            preconditions: { reason: state.reason },
           },
         ];
       if (sql.includes("from public.human_steps")) return state.step ? [{ step_id: "waiting" }] : [];
@@ -770,13 +771,12 @@ function lostItem(t: TestContext) {
         saved.fence = params;
         return [{ generation: "3" }];
       }
-      if (sql.includes("last_recorded_at('run'")) {
+      if (sql.includes("from public.run_fences f left join public.runs")) {
         const runs = (++reads.runs > 1 && state.later) || state.runs;
         const named = Array.isArray(params[1]) ? params[1].filter((id) => !runs.some((r) => r.run_id === id)) : [];
-        const unknown = named.map((run_id) => ({ run_id, unfinished: false, quiet: false }));
+        const unknown = named.map((run_id) => ({ run_id, unfinished: false }));
         return [...runs, ...unknown].map((r) => ({ unfinished: true, ...r }));
       }
-      if (sql.includes("last_recorded_at('item'")) return [{ quiet: state.quiet }];
       if (sql.includes("as unsettled")) return state.operation ? [{ unsettled: state.operation }] : [];
       if (sql.includes("state in ('pending','approved')"))
         return state.approvals.map((approval_id) => ({ approval_id }));
@@ -879,7 +879,7 @@ const closed = (...runs: string[]) => ({ state: "closed", runs }) as const;
 // Why: without a workflow nobody else can store the end, and one open item keeps every other out of the project.
 test("a cancel ends an item whose workflow is closed, together with its receipt", async (t) => {
   const { state, saved, facts, transactions, relay } = lostItem(t);
-  state.runs = [{ run_id: "run-1", quiet: false }];
+  state.runs = [{ run_id: "run-1" }];
   state.route = [{ stageId: "implement", traversalId: "trv-1" }];
   const result = await relay({ "item-1": closed("run-1"), "run-1": closed() }, "target_not_found");
   assert.equal(result?.state, "delivered");
@@ -924,10 +924,20 @@ test("a delivered item whose workflow is gone closes and keeps its reason", asyn
   );
 });
 
+test("a delivered item stays delivered but reports an unproven end", async (t) => {
+  const { state, saved, relay } = lostItem(t);
+  state.status = "delivered";
+  state.endReason = "merged_by_owner";
+  state.reason = "End item-1 even though its workflows may still run and publish";
+  state.payload.expectedRevision = "3";
+  await relay({ "item-1": { state: "missing" } }, "target_not_found");
+  assert.deepEqual([saved.item?.[3], saved.item?.[10]], ["closed", "workflow_end_unproven"]);
+});
+
 // Why: a run without a live attempt has nothing to fence off, and its end must still be stored.
 test("a run that was already stopped ends without another bump", async (t) => {
   const { state, saved, relay } = lostItem(t);
-  state.runs = [{ run_id: "run-1", quiet: false }];
+  state.runs = [{ run_id: "run-1" }];
   state.attempt = false;
   assert.equal((await relay({ "item-1": closed(), "run-1": closed() }, "target_not_found"))?.state, "delivered");
   assert.deepEqual([saved.fence, saved.ended], [undefined, ["run-1", "cancelled"]]);
@@ -953,7 +963,7 @@ test("a cancel for another revision of a lost item is declined", async (t) => {
 test("a cancel is tried again soon when a writer holds the lost item or its run", async (t) => {
   for (const locked of ["run", "item"] as const) {
     const { state, saved, relay } = lostItem(t);
-    state.runs = [{ run_id: "run-1", quiet: false }];
+    state.runs = [{ run_id: "run-1" }];
     state.locked = locked;
     const result = await relay({ "item-1": closed(), "run-1": closed() }, "target_not_found");
     assert.deepEqual([result?.state, result?.code, saved], ["pending", "uncertain", { ended: [] }], locked);
@@ -963,22 +973,20 @@ test("a cancel is tried again soon when a writer holds the lost item or its run"
 // Why: ending an item that still works would let two items change the project at once.
 test("an item stays open while its end or the end of one of its runs is not confirmed", async (t) => {
   const open = { state: "open" } as const;
-  const missing = { state: "missing" } as const;
   for (const [name, presence, change] of [
     ["the server can't be asked", {}, {}],
     ["the item works", { "item-1": open }, {}],
     ["the admission child works", { "item-1": closed(), waiting: open }, { step: true }],
-    ["a stored run works", { "item-1": closed(), "run-1": open }, { runs: [{ run_id: "run-1", quiet: false }] }],
+    ["a stored run works", { "item-1": closed(), "run-1": open }, { runs: [{ run_id: "run-1" }] }],
     ["a run that is in no table works", { "item-1": closed("run-1"), "run-1": open }, {}],
     [
       "a run that stored its end still tears down",
       { "item-1": closed("run-1"), "run-1": open },
-      { runs: [{ run_id: "run-1", unfinished: false, quiet: true }] },
+      { runs: [{ run_id: "run-1", unfinished: false }] },
     ],
     ["a run can't be asked about", { "item-1": closed("run-1") }, {}],
-    ["a run is missing too early", { "item-1": closed("run-1"), "run-1": missing }, {}],
     ["its workflow stored something meanwhile", { "item-1": closed() }, { moved: true }],
-    ["a run began meanwhile", { "item-1": closed() }, { later: [{ run_id: "run-2", quiet: false }] }],
+    ["a run began meanwhile", { "item-1": closed() }, { later: [{ run_id: "run-2" }] }],
   ] as const) {
     const { state, saved, relay } = lostItem(t);
     Object.assign(state, change);
@@ -987,22 +995,23 @@ test("an item stays open while its end or the end of one of its runs is not conf
   }
 });
 
-// Why: an emptied or another server knows no workflow either. Only one that has passed its retention is really gone.
-test("a missing workflow counts as gone only after the time for which the server keeps closed ones", async (t) => {
-  const missing = { state: "missing" } as const;
-  const early = lostItem(t);
-  const refused = await early.relay({ "item-1": missing }, "target_not_found");
-  assert.deepEqual([refused?.state, refused?.outcome, refused?.code], ["dead", "workflow_missing", "unroutable"]);
-  assert.deepEqual([early.saved.item, early.saved.receipt], [undefined, "declined"]);
-  assert.deepEqual(early.saved.detail, {
-    code: "unroutable",
-    recovery: { variant: "ref", recoveryRef: "workflow_missing" },
-  });
-  const late = lostItem(t);
-  late.state.quiet = true;
-  late.state.runs = [{ run_id: "run-1", quiet: true }];
-  await late.relay({ "item-1": missing, "run-1": missing }, "target_not_found");
-  assert.deepEqual([late.saved.item?.[10], late.saved.receipt], ["workflow_gone", "applied"]);
+// A missing predecessor may hide a run that did not record anything. The retained runs still count.
+test("an owner can accept missing history but cannot override an open run", async (t) => {
+  const item = { state: "incomplete", runs: ["run-1"] } as const;
+  const { state, saved, relay, facts } = lostItem(t);
+  state.reason = "End item-1 even though its workflows may still run and publish";
+  state.operation = "op-1";
+  const ask = (run: Awaited<ReturnType<RelayTargets["inspect"]>>) =>
+    relay({ "item-1": item, "run-1": run }, "target_not_found");
+  assert.equal((await ask(closed()))?.outcome, "workflow_missing");
+  state.payload.expectedRevision = "3";
+  assert.equal((await relay({ "item-1": { state: "open" } }, "target_not_found"))?.state, "pending");
+  assert.equal((await ask({ state: "open" }))?.state, "pending");
+  assert.equal(saved.item, undefined);
+  assert.equal((await ask(closed()))?.state, "delivered");
+  assert.equal(saved.item?.[10], "workflow_end_unproven:op-1");
+  assert.equal(JSON.parse(facts[0]?.body.statement ?? "{}").workflowEndUnproven, true);
+  assert.equal(facts[1]?.body.statement, "Failed. Reason: workflow_end_unproven.");
 });
 
 // Why: only the owner's cancel of the whole item may end it, and only when the workflow is gone.

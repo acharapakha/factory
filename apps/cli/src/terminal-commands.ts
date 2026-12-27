@@ -8,7 +8,7 @@ import type { Outcome, Verb } from "./index.ts";
 import { startVerb } from "./intake.ts";
 import { listVerb } from "./list-verb.ts";
 import { itemOfApproval, openApprovals } from "./open-approvals.ts";
-import { commandLine, PROGRAM } from "./program.ts";
+import { commandLine, missingWorkflowCommand, PROGRAM } from "./program.ts";
 import { ID } from "./receipt-store.ts";
 import type { Review } from "./review-text.ts";
 import { returnsOf, sendBackVerb } from "./send-back.ts";
@@ -433,6 +433,8 @@ function cancelVerb(commands: Commands): Verb {
               call,
             ),
         });
+        if (outcome.status === "declined" && outcome.reason === "workflow_missing")
+          return { ...outcome, recoveryCommand: missingWorkflowCommand(scope.project, id, revision) };
         if ((outcome.status === "declined" || outcome.status === "refused") && outcome.code === "stale_revision") {
           const current = await readStatus(commands, scope.project, id);
           const why = "The item has changed since you saw it. Nothing was cancelled.";

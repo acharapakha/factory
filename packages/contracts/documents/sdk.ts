@@ -80,7 +80,12 @@ import {
   validateSendBackApproval,
   validateWithdrawApproval,
 } from "../generated/validators/human-desk.js";
-import { validateSubmitIntake, validateTicketQueue, validateTicketQueueInput } from "../generated/validators/intake.js";
+import {
+  validateSubmitIntake,
+  validateTicketQueue,
+  validateTicketQueueInput,
+  validateTicketText,
+} from "../generated/validators/intake.js";
 import {
   validateCapabilities,
   validateCreateProjectRequest,
@@ -214,6 +219,18 @@ export function createClient(options: ClientOptions) {
         undefined,
         undefined,
         { schemaId: "urn:factory:intake:TicketQueue:1" },
+      );
+    },
+    async getTicket(id: string, call?: CallOptions) {
+      return request(
+        `/v1/projects/${segment(projectId)}/tickets/${segment(id)}`,
+        "GET",
+        200,
+        validateTicketText,
+        call,
+        (result) => result.key === id,
+        undefined,
+        { schemaId: "urn:factory:intake:TicketText:1", noStore: true },
       );
     },
     async listWork(filters: WorkListInput = {}, call?: CallOptions) {

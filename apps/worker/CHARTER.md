@@ -53,7 +53,7 @@ Owns the process of the control worker: its settings, its connections, and the b
 | `TEMPORAL_ADDRESS`                                                       | Default `127.0.0.1:7233`                                                                                                            |
 | `PGHOST`, `PGPORT`, `PGDATABASE`, `FACTORY_SECRETS_ROOT`                 | The database, and the folder with its password                                                                                      |
 | `FACTORY_DATA_ROOT`                                                      | The runner's data folder                                                                                                            |
-| `FACTORY_HOST_ID`                                                        | This machine, as the runner names it. A project that was set up for another one is refused                                          |
+| `FACTORY_HOST_ID`                                                        | This machine, as the runner names it. Each release profile needs a pool on this machine                                             |
 | `FACTORY_INSTANCE_ID`, `FACTORY_WORKFLOW_BUILD`, `FACTORY_SANDBOX_IMAGE` | As the project was set up. Another build or image is refused                                                                        |
 | `FACTORY_CRITICAL_PATHS`                                                 | A JSON list of path patterns whose change always waits for the owner. Default none                                                  |
 | `FACTORY_SCANNER`                                                        | The program that looks for secrets in a joined change, as the runner has it                                                         |
