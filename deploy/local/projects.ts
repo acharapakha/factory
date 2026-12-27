@@ -1,5 +1,6 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
+import { validateProjectName } from "../../packages/contracts/src/index.ts";
 import { githubRepository, parseProjectFileWithLaunch } from "../../packages/features/projects/src/api/index.ts";
 import { isAllowedHost } from "../../packages/features/projects/src/switches.ts";
 
@@ -48,11 +49,44 @@ function readProjectFile(file: string, legacy: boolean, notices?: string[]): str
   }
 }
 
+type ConflictField = "name" | "repository" | "team" | "projectId" | "profileId";
+
+export class ProjectConflict extends Error {
+  readonly field: ConflictField;
+  readonly file: string;
+  readonly earlier: string;
+
+  constructor(field: ConflictField, file: string, earlier: string) {
+    const descriptions = {
+      name: "same project name",
+      repository: "configuration.repos names the same repository",
+      team: "allowedTeamIds overlap in one Linear organization",
+      projectId: "projectId",
+      profileId: "profileId has different provider, model, effort or modelClass",
+    };
+    super(`${file} conflicts with ${earlier}: ${descriptions[field]}.`);
+    this.field = field;
+    this.file = file;
+    this.earlier = earlier;
+  }
+}
+
+export function projectFileProblem(error: unknown, destination: string) {
+  if (error instanceof ProjectConflict) {
+    if (error.field === "name") return "name_in_use";
+    if (error.file !== destination && error.earlier !== destination) return "project_files_invalid";
+    if (error.field === "repository") return "repository_in_use";
+    if (error.field === "team") return "team_in_use";
+  }
+  return "project_files_invalid";
+}
+
 /** Read the legacy project first, then the named project files in filename order. */
 export function readProjects(
   home: string,
   defaults: Parameters<typeof parseProjectFileWithLaunch>[1],
   legacyAllowedHosts = "",
+  draft?: { file: string; name: string },
 ) {
   privateFolder(home);
   const legacy = join(home, "project.yaml");
@@ -65,6 +99,17 @@ export function readProjects(
     }
   }
 
+  // Check every file, including those skipped at startup. The draft already counts against legacy permissions.
+  if (draft && !validateProjectName(draft.name)) throw new Error("Invalid project name.");
+  const destination = draft && join(folder, `${draft.name}.yaml`);
+  if (draft && destination) {
+    const prior = files.find(({ label }) => label.toLowerCase() === draft.name);
+    if (prior) throw new ProjectConflict("name", draft.file, prior.file);
+    if (lstatSync(destination, { throwIfNoEntry: false })) throw new ProjectConflict("name", draft.file, destination);
+    const next = files.findIndex(({ file }) => file !== legacy && file > destination);
+    files.splice(next < 0 ? files.length : next, 0, { file: destination, label: draft.name });
+  }
+
   const ids = new Map<string, string>();
   const repositories = new Map<string, string>();
   const teams = new Map<string, string>();
@@ -72,16 +117,14 @@ export function readProjects(
   const notices: string[] = [];
   const projects = files.map(({ file, label }) => {
     const single = file === legacy && files.length === 1;
-    const text = readProjectFile(file, single, notices);
+    const source = draft && file === destination ? draft.file : file;
+    const text = readProjectFile(source, single, notices);
     const parsed = parseProjectFileWithLaunch(text, defaults);
     if (!parsed.ok) throw new Error(`${file}, line ${parsed.error.line}: ${parsed.error.code}`);
     const { project, launch } = parsed.value;
-    const conflict = (field: string, earlier: string) => {
-      throw new Error(`${file} conflicts with ${earlier}: ${field}.`);
-    };
-    const unique = (seen: Map<string, string>, key: string, field: string) => {
+    const unique = (seen: Map<string, string>, key: string, field: ConflictField) => {
       const earlier = seen.get(key);
-      if (earlier && earlier !== file) conflict(field, earlier);
+      if (earlier && earlier !== file) throw new ProjectConflict(field, file, earlier);
       seen.set(key, file);
     };
     unique(ids, project.projectId, "projectId");
@@ -92,11 +135,7 @@ export function readProjects(
         hostname,
         repo: { owner, name },
       } = remote;
-      unique(
-        repositories,
-        `${hostname}/${owner}/${name}`.toLowerCase(),
-        "configuration.repos names the same repository",
-      );
+      unique(repositories, `${hostname}/${owner}/${name}`.toLowerCase(), "repository");
     }
     // Setup uses the first work-source binding. Its organization ID also survives a change of Linear address.
     const tracker = project.configuration.connectors.find(({ port }) => port === "work-source");
@@ -105,14 +144,12 @@ export function readProjects(
         tracker.connectorInstanceId,
       )?.[1];
       if (!organization) throw new Error(`${file}: configuration.connectors must name a Linear organization.`);
-      for (const team of project.allowedTeamIds)
-        unique(teams, JSON.stringify([organization, team]), "allowedTeamIds overlap in one Linear organization");
+      for (const team of project.allowedTeamIds) unique(teams, JSON.stringify([organization, team]), "team");
     }
     for (const [id, { provider, model, effort, modelClass }] of Object.entries(project.profiles)) {
       const definition = JSON.stringify([provider, model, effort, modelClass]);
       const earlier = profiles.get(id);
-      if (earlier && earlier.definition !== definition)
-        conflict("profileId has different provider, model, effort or modelClass", earlier.file);
+      if (earlier && earlier.definition !== definition) throw new ProjectConflict("profileId", file, earlier.file);
       profiles.set(id, { file, definition });
     }
 
@@ -126,7 +163,7 @@ export function readProjects(
     }
     // Setup opens this file again. Never serve a different set of switches than the one we checked.
     const checkFile = () => {
-      if (text !== readProjectFile(file, single)) throw new Error(`${file} changed during startup. Start again.`);
+      if (text !== readProjectFile(source, single)) throw new Error(`${file} changed during startup. Start again.`);
     };
     return { file, label, project, ...launch, allowedHosts, checkFile };
   });
