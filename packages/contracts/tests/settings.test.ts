@@ -7,7 +7,6 @@ import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { parse } from "yaml";
 import { settingsCheck } from "../scripts/generate.ts";
 import {
   compareDurations,
@@ -232,13 +231,6 @@ test("PolicyWidenDelta types its values by the target key", () => {
   const other = rejected("PolicyWidenDelta", "not-widenable");
   assert.ok(isRecord(other));
   assert.equal(notWidenable, other.targetKey);
-});
-
-test("the pending delegation setting requires owner step-up when published", () => {
-  const catalogue: unknown = parse(readFileSync(join(PACKAGE, "settings/keys.yaml"), "utf8"));
-  assert.ok(isRecord(catalogue) && Array.isArray(catalogue.keys));
-  const delegation = catalogue.keys.filter(isRecord).find((entry) => entry.key === "project.delegation");
-  assert.equal(delegation?.widen_gate, "t3");
 });
 
 // Why: these attributes are design decisions the generated metadata must carry exactly; a slip would

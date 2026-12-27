@@ -181,7 +181,6 @@ const bound = second.replace(
 const withAgy = bound.replace("codex, model: test", "agy, model: gemini-test");
 const invalid = /model or its effort isn't valid/;
 for (const [name, text, reason] of [
-  ["delegation setting", `${review}\n  project.delegation: { enabled: true }`, /Remove project.delegation.*helpers/],
   [
     "money limit",
     `${review}\n  spend.hard_cap: { variant: money, limit: { amount: "1", currency: EUR } }`,

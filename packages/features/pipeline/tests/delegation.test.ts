@@ -5,7 +5,7 @@ import { aFence } from "@acharapakha/factory-testkit";
 import { ApplicationFailure } from "@temporalio/workflow";
 import { readHelperResult } from "../src/activities/index.ts";
 import type { Fakes } from "./contract-checks.ts";
-import { ANOTHER_RUNTIME, AT, DIGEST, type Item, Lab, PROJECT, SETTINGS, stage, task, withHelpers } from "./harness.ts";
+import { ANOTHER_RUNTIME, AT, DIGEST, type Item, Lab, PROJECT, stage, task } from "./harness.ts";
 
 let lab: Lab;
 before(async () => {
@@ -239,17 +239,34 @@ test("a stage limit alone does not schedule delegation", async () => {
   });
 });
 
-test("replay without a helper marker starts no implementation timer", async () => {
-  await lab.item({ stagePlans: { implement: stage(task("writer")) } }, {}, async (item) => {
-    await item.result();
-    const history = await lab.env.client.workflow.getHandle(`wi/${item.itemId}`).fetchHistory();
-    const payload = history.events
-      ?.map((e) => e.activityTaskCompletedEventAttributes?.result?.payloads?.[0])
-      .find((p) => p?.data && Buffer.from(p.data).toString().includes("snapshotHash"));
-    assert.ok(payload);
-    payload.data = Buffer.from(JSON.stringify(withHelpers(SETTINGS)));
-    await lab.replay(history);
+// Why: a project with helpers also runs tickets that can't have any. Their writer may wait long for its provider.
+test("helpers put no time limit on a writer whose change nobody reviews", async () => {
+  const plan = { helpers: () => true, stagePlans: { implement: stage(task("writer", "held")) } };
+  await lab.item(plan, {}, async (item) => {
+    await item.until("writer", (s) => s.heldTurnSlots === 1);
+    await item.sleep("2 days");
+    await item.finishRun("writer");
+    assert.equal((await item.result()).item.tag, "closed");
   });
+});
+
+test("replay without a helper marker starts no implementation timer", async () => {
+  await lab.item(
+    { stagePlans: { implement: stage(task("writer")), review: stage(task("review")) } },
+    {},
+    async (item) => {
+      await item.result();
+      const history = await lab.env.client.workflow.getHandle(`wi/${item.itemId}`).fetchHistory();
+      const payload = history.events
+        ?.map((e) => e.activityTaskCompletedEventAttributes?.result?.payloads?.[0])
+        .find((p) => p?.data && Buffer.from(p.data).toString().includes("stageRuntimeRef"));
+      assert.ok(payload);
+      const resolved = JSON.parse(Buffer.from(payload.data ?? []).toString());
+      assert.equal(resolved.variant, "resolved");
+      payload.data = Buffer.from(JSON.stringify({ ...resolved, helpers: true }));
+      await lab.replay(history);
+    },
+  );
 });
 
 for (const enabled of [false, true])
@@ -258,7 +275,10 @@ for (const enabled of [false, true])
     const implement = stage({ taskId: task("writer").taskId, roleMode: "default", role: "lead" });
     const plan = {
       helpers: () => enabled || ++calls > 1,
-      stagePlans: { implement: enabled ? { ...implement, timeLimitMs: 3600000 } : implement },
+      stagePlans: {
+        implement: enabled ? { ...implement, timeLimitMs: 3600000 } : implement,
+        review: given.stagePlans.review,
+      },
     };
     await lab.item(plan, { ...ANOTHER_RUNTIME, ...one("default") }, async (item) => {
       await item.until("original writer", (s) => s.heldTurnSlots === 1);
@@ -291,16 +311,20 @@ test("a revocation during the first handover prevents adoption on a replacement 
 
 test("revoking a paused writer after completion cannot transfer its plan", async () => {
   const implement = { ...given.stagePlans.implement, tasks: [task("writer", "held")] };
-  await lab.item({ ...given, stagePlans: { implement } }, { ...ANOTHER_RUNTIME, ...one("default") }, async (item) => {
-    await item.until("original writer", (s) => s.heldTurnSlots === 1);
-    await item.command({ variant: "pause" });
-    await item.finishRun("writer");
-    await item.until("writer done", (s) => s.heldTurnSlots === 0);
-    await revoke(item);
-    await item.command({ variant: "resume" });
-    assert.partialDeepStrictEqual((await item.result()).item, { tag: "failed", reasonRef: "runtime_revoked" });
-    assert.equal((await item.runStarts()).length, 1);
-  });
+  await lab.item(
+    { ...given, stagePlans: { ...given.stagePlans, implement } },
+    { ...ANOTHER_RUNTIME, ...one("default") },
+    async (item) => {
+      await item.until("original writer", (s) => s.heldTurnSlots === 1);
+      await item.command({ variant: "pause" });
+      await item.finishRun("writer");
+      await item.until("writer done", (s) => s.heldTurnSlots === 0);
+      await revoke(item);
+      await item.command({ variant: "resume" });
+      assert.partialDeepStrictEqual((await item.result()).item, { tag: "failed", reasonRef: "runtime_revoked" });
+      assert.equal((await item.runStarts()).length, 1);
+    },
+  );
 });
 
 test("a second revocation while draining still ends the split as revoked", async () => {
@@ -331,7 +355,7 @@ for (const timeLimitMs of [30000, 90000])
         return { itemId, revision: expectedRevision + 1, recordedAt: AT };
       },
     };
-    await lab.item({ ...given, stagePlans: { implement } }, away, async (item) => {
+    await lab.item({ ...given, stagePlans: { ...given.stagePlans, implement } }, away, async (item) => {
       const { runId } = await current(item, true);
       const paused = item.command({ variant: "pause" });
       await blocked.promise;
@@ -347,7 +371,7 @@ for (const timeLimitMs of [30000, 90000])
 for (const timeLimitMs of [30000, 90000])
   test(`the stage alarm at ${timeLimitMs} ms does not cancel a helper twice during slow teardown`, async () => {
     const implement = { ...given.stagePlans.implement, timeLimitMs };
-    await lab.item({ ...given, stagePlans: { implement } }, one("lingers"), async (item) => {
+    await lab.item({ ...given, stagePlans: { ...given.stagePlans, implement } }, one("lingers"), async (item) => {
       const { assignmentId } = await current(item, true);
       assert.ok(assignmentId);
       await item.sleep("3 minutes");

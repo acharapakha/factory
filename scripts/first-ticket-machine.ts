@@ -227,6 +227,10 @@ export async function machine(workType: string, scenario?: Helpers["scenario"]) 
   account();
   approvalCode();
   writeProject(true, workType);
+  if (scenario) {
+    const file = join(at.home, "project.yaml");
+    writeFileSync(file, readFileSync(file, "utf8").replace(/^helpers: false$/m, "helpers: true"));
+  }
 
   const extraFiles: Record<string, string> = scenario ? { "farewell.txt": "Bye\n" } : {};
   await seedRepository({ folder: outside, repo }, { ...extraFiles, "greeting.txt": "Hello\n" }, "sha1");

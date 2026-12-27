@@ -12,7 +12,6 @@ import {
   type SettingsSnapshotResult,
   type ToolCatalogueEntry,
   validateAssemblyRefusal,
-  validateDelegationSettings,
   validateId,
   validateLaunchContent,
   validateSessionAssembly,
@@ -53,6 +52,8 @@ export interface AssemblyHost {
   /** The tools the gateway has a handler for. A run that needs another one is refused. */
   readonly servedTools: readonly string[];
   /** From the item's assignment. After a refusal the writer must work alone. */
+  /** Whether the writers of this project may ask for helpers. */
+  readonly helpers?: boolean;
   delegationRole?(request: AssemblyRequest): Promise<NonNullable<AssemblyInput["delegation"]>["role"]>;
   /** Takes a settings snapshot, or gives the one already stored under this identity. */
   snapshot(
@@ -309,8 +310,7 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
   if (!stageSettings || stageSettings.machineId !== machineId) refuse("Missing stage settings on this host");
   const binding = stageSettings.values["project.bindings.{role}"][role.roleId];
   const original = request.resumeFromDigest === undefined ? undefined : await once(context, request);
-  const delegation = "project.delegation" in values ? values["project.delegation"] : undefined;
-  const delegationEnabled = validateDelegationSettings(delegation) && delegation.enabled;
+  const delegationEnabled = host.helpers === true;
   let assignment: AssemblyInput["delegation"];
   let launchDelegation: LaunchContent["delegation"];
   let delegatedHead: { headRevision: string; journalId?: string } | undefined;

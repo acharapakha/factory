@@ -48,6 +48,8 @@ export interface PipelineOptions {
   readonly readResult?: (digest: Digest) => Promise<Uint8Array | undefined>;
   readonly joinLabels?: (left: Labels, right: Labels) => Labels;
   readonly workTypes?: readonly WorkTypePackEntry[];
+  /** Whether the writers of this project may ask for helpers. */
+  readonly helpers?: boolean;
   /** Whether the agents of this stage change the repository. Those of a review don't. Default: they do. */
   readonly writes?: (workType: string | null | undefined, stageId: string) => boolean;
 }
@@ -83,6 +85,7 @@ export function pipelineActivities({
   hostId,
   readResult,
   workTypes,
+  helpers,
   joinLabels,
   writes = () => true,
 }: PipelineOptions) {
@@ -286,7 +289,7 @@ export function pipelineActivities({
     implementActivity("pipeline.advanceDelegation.v1", (request) => {
       own(request);
       if (!joinLabels || !workTypes) return fail("invalid_request", "Missing delegation bindings");
-      return settle(advanceDelegation(context, workTypes, joinLabels, request));
+      return settle(advanceDelegation(context, workTypes, joinLabels, request, helpers));
     }),
     implementActivity("pipeline.assessStage.v1", (request) => {
       own(request);
