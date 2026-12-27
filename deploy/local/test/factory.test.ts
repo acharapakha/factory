@@ -654,6 +654,11 @@ test("the runner gets no secret, every address is loopback and no port is used t
     programs.map(({ name }) => name),
     ["local stack", "database migration", "project setup", "API", "board", "proxy", "worker", "runner"],
   );
+  const ready = programs.find(({ name }) => name === "proxy")?.ready;
+  assert.ok(ready);
+  assert.ok(!ready.test('{"settings":"refused","runs":0,"closed":0}'));
+  assert.ok(!ready.test('{"settings":"applied","runs":0,"closed":0}'));
+  assert.ok(ready.test('{"settings":"applied","runs":0,"closed":0,"ready":true}'));
   // Only the board may be gone while the others go on.
   assert.deepEqual(
     programs.flatMap(({ name, aside }) => (aside === undefined ? [] : [name])),

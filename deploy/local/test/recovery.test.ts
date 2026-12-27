@@ -207,7 +207,8 @@ case "$*" in
   "volume inspect "*) cat volumes ;;
   "inspect --format "*) if test -f volume; then cat volume; else echo '${compose.volumes["postgres-data"].name}'; fi ;;
   "inspect "*) if test -s inspecting; then cat inspection; else cat containers; fi ;;
-  "run "*) echo '"runs":'; exec sleep 60 ;;
+  "run "*) grep -l stale "$HOME"/.factory/proxy/*.json >> calls
+    echo '{"settings":"applied","runs":0,"closed":0,"ready":true}'; exec sleep 60 ;;
 esac
 `,
   );
@@ -1469,17 +1470,25 @@ test("two named projects admit tickets together and resume without inheriting le
     console.log("Runner ready for " + id + " on host local-29560");
     setInterval(() => {}, 1000);`,
   );
+  // The old first project is gone and the former second now uses settings.json.
+  mkdirSync(at.proxy, { recursive: true });
+  for (const name of ["settings", id(2), id(4)]) writeFileSync(join(at.proxy, `${name}.json`), "stale");
   for (const verb of ["up", "resume"]) {
     if (verb === "resume") put("mounted", "");
     const { calls, text } = await start(verb);
     assert.equal(calls.includes("project setup"), verb === "up");
     assert.equal(read("api").env.FACTORY_PROJECTS, projects.join(","));
+    assert.ok(calls.includes("FACTORY_PROXY_SETTINGS=/settings"));
+    assert.deepEqual(
+      calls.split("\n").filter((line) => line.startsWith(at.proxy)),
+      [],
+    );
     for (const [i, project] of projects.entries()) {
       const runner = read(`runner-${project}`);
       const file = i ? `${project}.json` : "settings.json";
       assert.deepEqual(parseHostSettings(runner).proxy?.hosts, []);
       assert.equal(runner.FACTORY_PROXY_SETTINGS, join(at.proxy, file));
-      assert.ok(calls.includes(`/settings/${file}`));
+      assert.ok(!calls.includes(`/settings/${file}`));
     }
     assert.deepEqual(read("admission").ready, projects, text);
   }
