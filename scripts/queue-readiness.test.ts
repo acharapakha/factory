@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { queueText } from "../apps/cli/src/queue.ts";
-import { queueOf } from "../apps/web/src/page/queue-view.ts";
 import {
   type ReadyTicketQuery,
   readQueue,
@@ -10,7 +9,7 @@ import {
 } from "../packages/features/intake/src/api/index.ts";
 import { ticketEntry as entry, ticketProject as project } from "../packages/features/intake/tests/project.ts";
 
-test("the board, terminal and automatic choice agree on order, circles and renamed local work", async () => {
+test("the terminal and automatic choice agree on order, circles and renamed local work", async () => {
   const identity = (n: number) => ({ key: `EX-${n}`, sourceId: `issue-${n}` });
   const reader: ReadyTicketQuery["reader"] = {
     instanceId: project.connectorInstanceId,
@@ -62,18 +61,7 @@ test("the board, terminal and automatic choice agree on order, circles and renam
     ["issue-9", "OLD-9"],
   ]);
   const list = withQueueWork(raw.value.list, working, raw.value.ids);
-  const board = queueOf(list, "linear", true);
-  const ready = board.ready.map(({ key }) => key);
-  assert.deepEqual(ready, ["EX-6", "EX-7", "EX-8"]);
-  assert.deepEqual(
-    board.waiting.map(({ key, circle }) => [key, circle]),
-    [
-      ["EX-1", []],
-      ["EX-2", ["EX-2", "EX-3"]],
-      ["EX-3", ["EX-2", "EX-3"]],
-      ["EX-4", []],
-    ],
-  );
+  const ready = ["EX-6", "EX-7", "EX-8"];
   const cli = queueText(
     {
       asking: false,
@@ -88,7 +76,7 @@ test("the board, terminal and automatic choice agree on order, circles and renam
   assert.match(cli, /Waiting for other tickets: 4\n {2}EX-1:/);
   assert.deepEqual(
     [...cli.matchAll(/^ {2}(EX-\d+):/gm)].map((match) => match[1]),
-    [...ready, ...board.waiting.map(({ key }) => key)],
+    [...ready, "EX-1", "EX-2", "EX-3", "EX-4"],
   );
 
   const local = new Map([...working.keys()].map((id) => [id, "working"] as const));

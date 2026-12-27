@@ -21,6 +21,7 @@ import { type TestContext, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { detection } from "../../../apps/api/src/bindings/incident-case.ts";
 import { type Program, supervise } from "../supervisor.ts";
+import "../../../packages/testkit/src/leftovers.ts";
 
 /** Only a script that hangs takes this long. A busy computer needs more than five seconds for some. */
 const SCRIPT_MS = 30_000;

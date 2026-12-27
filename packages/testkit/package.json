@@ -8,6 +8,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./isolation-manifest": "./src/isolation-manifest.ts",
+    "./leftovers": "./src/leftovers.ts",
     "./postgres": "./src/postgres.ts",
     "./replay": "./src/replay.ts",
     "./temporal-log": "./src/temporal-log.ts"

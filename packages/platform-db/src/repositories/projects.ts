@@ -92,6 +92,8 @@ interface InventoryProject {
   readonly version: number;
   readonly openWork: boolean;
   readonly openKinds: readonly string[];
+  /** Only for the project asked about: the key of its open ticket, or the ID of work that has none. */
+  readonly ticket?: string;
   /** What the last claim asked for, whether its setup finished or not. */
   readonly setup?: sql.ProjectSetup;
   /** Its setup failed, it was never active and it has no work, so it stands in nobody's way. */
@@ -252,7 +254,7 @@ export function openDirectory(options: Options) {
      * then checks work in a separate statement so it sees their commits. Evaluations count for
      * idle, but only standard projects can be set up. Never return a partial inventory.
      */
-    async inventory(client: ClientPrincipal) {
+    async inventory(client: ClientPrincipal, ticketOf?: ProjectId) {
       if (!validateClientPrincipal(client) || !client.verifiedOwnerChannel) throw new ProvisionError("invalid");
       const ownerKey = principalKey(client.actor);
       if (!ownerKey) throw new ProvisionError("invalid");
@@ -272,13 +274,16 @@ export function openDirectory(options: Options) {
       const projects: InventoryProject[] = [];
       const kinds = new Set<string>();
       for (const projectId of before) {
-        const { standard, tag, version, stored, opened, openKinds } = await scoped(projectId, async (run) => {
+        const { standard, tag, version, stored, opened, openKinds, ticket } = await scoped(projectId, async (run) => {
           await verify(run, projectId, ownerKey, []);
           const [row] = await run(sql.projectRow, projectId);
           if (!row) throw new ProvisionError("not_available");
           const [stored] = await run(sql.storedSetup);
           const opened = (await run(sql.everActive, projectId)).length > 0;
-          return { ...row, stored, opened, openKinds: row.tag === "archived" ? [] : await run(sql.openKinds) };
+          const openKinds = row.tag === "archived" ? [] : await run(sql.openKinds);
+          const [item] = projectId === ticketOf ? await run(openItemId) : [];
+          const ticket = item && ((await openTicket(run))?.ticket.identifier ?? item);
+          return { ...row, stored, opened, openKinds, ticket };
         });
         const failed = tag === "provisioning_failed";
         const step = failed ? stored?.failedStep : undefined;
@@ -289,6 +294,7 @@ export function openDirectory(options: Options) {
             version,
             openWork: openKinds.length > 0,
             openKinds,
+            ...(ticket && { ticket }),
             ...(step && { step }),
             ...(stored && { setup: stored.setup }),
             ...(failed && !opened && !openKinds.length && { unused: true }),

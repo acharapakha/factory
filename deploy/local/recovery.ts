@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { lstatSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { readState } from "../../apps/api/src/bindings/project-requests.ts";
+import { readRequest, readState } from "../../apps/api/src/bindings/project-requests.ts";
 import type { ProjectId } from "../../packages/contracts/src/index.ts";
 import { CONTROL_QUEUE } from "../../packages/contracts/src/temporal.ts";
 import { EFFECT_OPERATION_FINAL } from "../../packages/domain/effects/src/machines/effect_operation.generated.ts";
@@ -292,7 +292,8 @@ type Project = Inventory["projects"][number];
 
 export const finishAddition = "Start the factory once so it can finish or refuse the project request.";
 
-export function additionProblem(home: string) {
+/** `stopped`: nobody goes on with a request, and the next full start puts the earlier settings in force by itself. */
+export function additionProblem(home: string, stopped = false) {
   const folder = join(home, "project-requests");
   try {
     const info = lstatSync(folder, { throwIfNoEntry: false });
@@ -301,6 +302,15 @@ export function additionProblem(home: string) {
     for (const name of readdirSync(folder)) {
       if (!name.endsWith(".state.json")) continue;
       const request = readState(join(folder, name));
+      if (request?.restoring) {
+        if (stopped) continue;
+        const project = readRequest(join(folder, name.replace(".state.", ".request.")))?.name ?? request.projectId;
+        const { code, step } = request.problem ?? {};
+        return (
+          `Project ${project} is going back to its earlier settings, because its change failed (${code}, ${step}). ` +
+          "This is tried again every minute. To go on without it, stop the factory first."
+        );
+      }
       if (!request || request.state === "setting_up" || request.state === "starting")
         return `Unfinished project addition in ${name}. ${finishAddition}`;
     }

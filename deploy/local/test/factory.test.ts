@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { once } from "node:events";
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -45,8 +46,11 @@ import {
 import { type Program, type Projects, type Supervision, supervise } from "../supervisor.ts";
 import { reopen, waitForUpdate } from "../update.ts";
 import { freePorts } from "./free-ports.ts";
+import "../../../packages/testkit/src/leftovers.ts";
 
 const repository = realpathSync(join(import.meta.dirname, "../../.."));
+/** The checkout has no board of its own. */
+const BOARD = { FACTORY_BOARD_APP: join(repository, "scripts/stand-in-board") };
 const PROJECT = "11111111-aaaa-4111-8111-111111111111";
 const machine: Machine = {
   project: {
@@ -1111,6 +1115,7 @@ test("the runner gets no secret, every address is loopback and no port is used t
     NODE_OPTIONS: "canary",
     FACTORY_CLAUDE_PROGRAM: "canary",
     FACTORY_TEST_STAND_INS: "canary",
+    ...BOARD,
   };
   const stack = readStack(config);
   const programs = plan(places("/home/x/.factory"), stack, machine, caller, {
@@ -1210,11 +1215,17 @@ test("runner traces are opt-in and go to the published loopback HTTP port", (t) 
 // Why: two factories on one machine with the same names would remove each other's containers.
 test("another first port moves every address and gives the machine and the proxy names of their own", () => {
   const made = (env: Record<string, string>) =>
-    plan(places("/home/x/.factory"), readStack(config), machine, env, {
-      stackRuns: false,
-      token: "",
-      boardToken: "board-login",
-    });
+    plan(
+      places("/home/x/.factory"),
+      readStack(config),
+      machine,
+      { ...BOARD, ...env },
+      {
+        stackRuns: false,
+        token: "",
+        boardToken: "board-login",
+      },
+    );
   const values = (env: Record<string, string>) => {
     const programs = made(env);
     const of = (name: string) => programs.find((program) => program.name === name);
@@ -1254,7 +1265,7 @@ test("startup revokes only the old board login and reports it once", async (t) =
     const [, web, desk] = list();
     assert.equal(web?.channel, legacy ? "api" : "web");
     const lines: string[] = [];
-    const start = () => startLogins(at, {}, (line) => lines.push(line));
+    const start = () => startLogins(at, BOARD, (line) => lines.push(line));
     await start();
     const [, previous, other, board] = list();
     assert.deepEqual(previous, { ...web, revoked: legacy });
@@ -1274,7 +1285,7 @@ test("only the setup gets the owner's login, and the programs agree on what the 
     places("/home/x/.factory"),
     readStack(config),
     machine,
-    { FACTORY_CODEX_PROGRAM: "/bin/codex" },
+    { FACTORY_CODEX_PROGRAM: "/bin/codex", ...BOARD },
     { stackRuns: false, token: "secret-login", boardToken: "board-login" },
   );
   const holders = programs.filter(({ env, command }) => JSON.stringify([env, command]).includes("secret-login"));
@@ -2136,7 +2147,11 @@ test("the installer refuses links and paths outside the release", async (t) => {
 test("a code comes with a warning as long as the board doesn't run", (t) => {
   const user = home(t);
   assert.equal(factory("secrets", user).status, 0);
-  const code = () => factory("board", user).stdout;
+  const app = join(user, "app");
+  mkdirSync(app);
+  copyFileSync(join(BOARD.FACTORY_BOARD_APP, "factory-client.json"), join(app, "factory-client.json"));
+  writeFileSync(join(app, "main.js"), 'console.log("A stand-in code")');
+  const code = () => factory("board", user, undefined, { FACTORY_BOARD_APP: app }).stdout;
   const warning = /The board doesn't run now\. Enter the code only once pnpm factory:up has named/;
   assert.match(code(), warning);
   const since = execFileSync("ps", ["-o", "lstart=", "-p", String(process.pid)], { encoding: "utf8" }).trim();
@@ -2144,7 +2159,7 @@ test("a code comes with a warning as long as the board doesn't run", (t) => {
     writeFileSync(join(user, ".factory/running.json"), JSON.stringify([{ name, pid: process.pid, since }]));
   runs("board");
   const without = code();
-  assert.match(without, /enter this code: [A-Z0-9]{4}-[A-Z0-9]{4}\n/);
+  assert.match(without, /A stand-in code\n/);
   assert.doesNotMatch(without, warning);
   runs("API");
   assert.match(code(), warning);

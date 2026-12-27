@@ -13,6 +13,7 @@ import { moveBranch, SETTLE_TIME_MS } from "../apps/worker/tests/stand-ins/code-
 import { plan, prepare, startLogins } from "../deploy/local/factory.ts";
 import { type Program, supervise } from "../deploy/local/supervisor.ts";
 import { blockers, waitForUpdate } from "../deploy/local/update.ts";
+import "../packages/testkit/src/leftovers.ts";
 import {
   ACCOUNT,
   codeOf,

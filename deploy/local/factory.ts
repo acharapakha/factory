@@ -52,7 +52,7 @@ import {
   updateSet,
   watchIncident,
 } from "./maintenance.ts";
-import { checkConflicts, ProjectConflict, readProjects } from "./projects.ts";
+import { checkConflicts, type Draft, ProjectConflict, readProjects } from "./projects.ts";
 import { installation, lastProjects, localReport, verifiedStorage } from "./recovery.ts";
 import { type Program, type Projects, supervise } from "./supervisor.ts";
 
@@ -369,6 +369,12 @@ function programs(
       ...setup(first),
       name: "project find",
       command: [node, "apps/api/src/main.ts", "project", "find", request, first.file, projectId],
+      withinMs: 300_000,
+    }),
+    edit: (project: Project, request: string, taken: readonly string[]): Program => ({
+      ...setup(project),
+      name: "project edit",
+      command: [node, "apps/api/src/main.ts", "project", "edit", request, ...taken],
       withinMs: 300_000,
     }),
     api: (projects: readonly Project[], recoveryOnly = false): Program => {
@@ -858,9 +864,27 @@ const portFree = (port: number, host = LOOPBACK) =>
   });
 
 /** A process ID is used again after a while, so the start time belongs to it. */
-const startOf = (pid: number) => ask("ps", ["-o", "lstart=", "-p", String(pid)], pick(process.env, ["PATH"]));
+const startOf = (pid: number, zone?: { TZ: string }) =>
+  ask("ps", ["-o", "lstart=", "-p", String(pid)], { ...pick(process.env, ["PATH"]), ...zone });
+/** For the command of a backup or an update: ps prints local time, and the machine's time zone can change meanwhile. */
+export const commandStart = (pid: number) => startOf(pid, { TZ: "UTC" });
 
-type Started = { readonly name: string; readonly pid: number; readonly since?: string | undefined };
+type Started = {
+  readonly name: string;
+  readonly pid: number;
+  readonly since?: string | undefined;
+  /** The command of a backup or an update. Its whole process group has to end, not only the program that leads it. */
+  readonly group?: true;
+};
+/** Zero and a negative number would ask about other processes. */
+function exists(pid: number, group = false) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return true;
+  try {
+    return process.kill(group ? -pid : pid, 0);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}
 export async function liveLauncher({ name, pid, since }: Started) {
   return name === SELF && !!since && (await startOf(pid)) === since;
 }
@@ -868,17 +892,17 @@ export async function liveLauncher({ name, pid, since }: Started) {
 async function leftOver({ running }: Places, problems?: string[]): Promise<Started[]> {
   if (!existsSync(running)) return [];
   const known: Started[] = JSON.parse(readFileSync(running, "utf8"));
-  const now = await Promise.all(known.map(({ pid }) => startOf(pid)));
-  return known.filter(({ pid, since }, index) => {
+  const now = await Promise.all(known.map(({ pid, group }) => (group ? commandStart(pid) : startOf(pid))));
+  return known.filter((each, index) => {
+    const { pid, since, group } = each;
+    // Its leader has ended, or ps doesn't answer. Nothing may start then, but it could also be another program.
+    if (group && !now[index]) {
+      Object.assign(each, { since: undefined });
+      return exists(pid, true);
+    }
     if (!problems || (now[index] && since)) return since !== undefined && now[index] === since;
     // A failed ps could also mean the process ended. Never suggest killing an unidentified process.
-    if (Number.isSafeInteger(pid) && pid > 0) {
-      try {
-        process.kill(pid, 0);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
-      }
-    }
+    if (!exists(pid)) return false;
     problems.push(`Cannot identify a process of the previous start (PID ${pid} in ${running}).`);
     return false;
   });
@@ -974,7 +998,7 @@ type Found =
   | { readonly missing: string[]; readonly projects: LocalProject[] };
 
 /** Every project file as the programs need it. A draft counts as if it stood at its place already. */
-async function readLocal(at: Places, env: NodeJS.ProcessEnv, draft?: { file: string; name: string }) {
+async function readLocal(at: Places, env: NodeJS.ProcessEnv, draft?: Draft) {
   const defaults = machineDefaults({ image: "none", dataRoot: "/" }, await loadPacks());
   const { projects, notices } = readProjects(at.home, defaults, env.FACTORY_ALLOWED_HOSTS, draft);
   return {
@@ -1129,6 +1153,17 @@ async function problems(at: Places, env: NodeJS.ProcessEnv, docker: boolean, mod
   return found.concat(await previousStart(at, env, mode, docker));
 }
 
+function commandLeft(old: readonly Started[]) {
+  const command = old.find(({ group }) => group);
+  return (
+    command &&
+    `The command of an earlier ${command.name} still runs (process ${command.pid}). ` +
+      `Wait until it has ended${command.since ? `, or stop it with: kill -- -${command.pid}` : `. See what is left of it with: pgrep -lg ${command.pid}`}`
+  );
+}
+/** Names the command of a killed backup or update, if it still runs. */
+export const runningCommand = async (at: Places) => commandLeft(await leftOver(at));
+
 export async function previousStart(at: Places, env: NodeJS.ProcessEnv, mode: StartMode | "stopped", docker = true) {
   const found: string[] = [];
   const own = addresses(env);
@@ -1136,7 +1171,9 @@ export async function previousStart(at: Places, env: NodeJS.ProcessEnv, mode: St
   if (mode === "update") return found;
   const strict = mode === "resume" || mode === "stopped";
   const old = await leftOver(at, strict ? found : undefined);
-  if (old.length > 0) {
+  const command = commandLeft(old);
+  if (command) found.push(command);
+  else if (old.length > 0) {
     // The first of them stops the others in order, if it still runs.
     const first = old.filter(({ name }) => name === SELF);
     found.push(
@@ -1283,7 +1320,9 @@ export async function up(
   };
   if (!continueStartup()) return;
   // A crash can leave a request behind after acknowledging a pause but before finishing teardown.
-  if (temporary && (!existsSync(at.running) || readFileSync(at.running, "utf8") !== "[]"))
+  // The command of a killed backup is no launcher that failed to stop. Whether it still runs is asked below.
+  const stopped = () => JSON.parse(readFileSync(at.running, "utf8")).every(({ group }: Started) => group);
+  if (temporary && (!existsSync(at.running) || !stopped()))
     throw new Refused("The last start did not stop cleanly. Check it before resuming manually.");
   const resume = kind === "resume" || temporary;
   const afterUpdate = kind === "after-update";
@@ -1511,7 +1550,10 @@ async function boardCommand(at: Places, env: NodeJS.ProcessEnv, args: string[]):
  */
 async function lockSettings(at: Places) {
   try {
-    return onlyStart(at);
+    const lock = onlyStart(at);
+    if (!(await leftOver(at)).some(({ group }) => group)) return lock;
+    lock.close();
+    throw new Error("The command of a killed backup or update still runs");
   } catch {
     if ((await leftOver(at)).some(({ name }) => name === "API")) return undefined;
     throw new Refused(

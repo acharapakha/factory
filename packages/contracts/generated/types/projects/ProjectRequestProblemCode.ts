@@ -17,4 +17,7 @@ export type ProjectRequestProblemCode =
   | "project_files_invalid"
   | "factory_outdated"
   | "setup_failed"
-  | "database_unavailable";
+  | "database_unavailable"
+  | "ticket_open"
+  | "project_stopped"
+  | "custom_profiles";

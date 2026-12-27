@@ -214,6 +214,7 @@ test("catalogued routes are callable, with scoped paths, queries and one depreca
     "askDesk",
     "awaitDisposition",
     "cancelWork",
+    "changeProject",
     "closeAttach",
     "composeConfiguration",
     "controlEnrollment",
