@@ -11,6 +11,7 @@ import type { SubmitIntake } from "../types/intake/SubmitIntake.ts";
 import type { TicketList } from "../types/intake/TicketList.ts";
 import type { TicketQueue } from "../types/intake/TicketQueue.ts";
 import type { TicketQueueInput } from "../types/intake/TicketQueueInput.ts";
+import type { TicketText } from "../types/intake/TicketText.ts";
 
 /** A standalone Ajv validator: a type guard that leaves its errors on the function. */
 interface Validator<T> {
@@ -30,3 +31,4 @@ export declare const validateSubmitIntake: Validator<SubmitIntake>;
 export declare const validateTicketList: Validator<TicketList>;
 export declare const validateTicketQueue: Validator<TicketQueue>;
 export declare const validateTicketQueueInput: Validator<TicketQueueInput>;
+export declare const validateTicketText: Validator<TicketText>;

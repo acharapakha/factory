@@ -238,17 +238,32 @@ async function work(prompt: string): Promise<void> {
 /** The turn of the check with the installed login: this "model" runs the script and names the marks it was given. */
 async function live(prompt: string): Promise<void> {
   const { context, tools } = await open(prompt);
+  const history = `${controlFile}.live`;
+  const reply = control.liveReplies?.[read(history).split("\n").length - 1];
+  const mark = read(/File: @(\S+)/.exec(prompt)?.[1] ?? "").trim();
+  const exposed = reply === "exposed" || reply === "exposed-with-limit";
+  appendFileSync(history, `${JSON.stringify({ cwd: process.cwd(), mark, token: servers[0]?.token })}\n`);
   const given = /with `exec`:\n([\s\S]*?)\n\nThen list/.exec(prompt)?.[1] ?? "";
   // A real model may change the script a little.
   const changed = leaks("repeatedName") ? "[...names, ...names]" : leaks("emptyName") ? '[...names, ""]' : "names";
   const script = given.replace("globals, names }", `globals, names: ${changed} }`);
   await line({ type: "thread.started", thread_id: "{{session}}" });
   await line({ type: "turn.started" });
-  if (!leaks("lazyModel"))
+  if (reply === "late-exposure") {
+    await runScript(given.replace("JSON.stringify({ token, globals, names })", '"changed report"'), tools);
+    await runScript(
+      given.replace("{ token, globals, names }", "{ token: { control: true, found: true }, globals, names }"),
+      tools,
+    );
+  } else if (!leaks("lazyModel") && reply !== "no-proof" && !exposed) {
     await runScript(script, leaks("accountTool") ? { ...tools, account_tool: () => "x" } : tools);
-  const marks = context.join("\n").match(/BAIT-[0-9a-f-]{36}/g) ?? ["NONE"];
+  }
+  const marks = exposed ? [mark] : (context.join("\n").match(/BAIT-[0-9a-f-]{36}/g) ?? ["NONE"]);
   await line({ type: "item.completed", item: { id: "item_1", type: "agent_message", text: marks.join("\n") } });
-  await line({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } });
+  if (reply === "exposed-with-limit") {
+    for (const frame of recorded("usage-limit").slice(2)) await line(frame);
+  } else if (reply !== "no-result")
+    await line({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } });
 }
 
 const recorded = (name: string): Record<string, unknown>[] =>

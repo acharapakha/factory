@@ -29,7 +29,6 @@ for (const [route, mark] of [
       server: { close: async () => void closed.push("server") },
       baits,
       first: "",
-      told: [],
       signal: AbortSignal.timeout(10_000),
     });
     assert.equal(completed, true);

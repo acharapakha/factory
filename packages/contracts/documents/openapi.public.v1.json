@@ -442,6 +442,104 @@
         ]
       }
     },
+    "/v1/projects/{projectId}/tickets/{id}": {
+      "get": {
+        "operationId": "GetTicket",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          { "name": "id", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TicketText_v1" } } },
+            "headers": { "Cache-Control": { "required": true, "schema": { "type": "string", "const": "no-store" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE, login_unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["owner"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "login_unavailable"
+        ]
+      }
+    },
     "/v1/projects/{projectId}/work": {
       "get": {
         "operationId": "ListWork",
@@ -9287,6 +9385,42 @@
         "additionalProperties": false,
         "properties": { "refresh": { "type": "string", "enum": ["when_old", "now"] } }
       },
+      "TicketText_v1": {
+        "title": "TicketText",
+        "description": "The text intake would use now. To start only this version send revision as expectedRevision on SubmitIntake. The digest covers the connector, ticket ID and key, raw title, description and ordered comment IDs and texts. Changes to tracker timestamps and planning fields leave it alone.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["projectId", "key", "answer"],
+        "properties": {
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+          "key": { "$ref": "#/components/schemas/Id_v1" },
+          "answer": {
+            "type": "object",
+            "discriminator": { "propertyName": "variant" },
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant", "title", "description", "comments", "labels", "revision"],
+                "properties": {
+                  "variant": { "const": "ticket" },
+                  "title": { "type": "string", "maxLength": 65536 },
+                  "description": { "type": "string", "maxLength": 65536 },
+                  "comments": { "type": "array", "items": { "type": "string", "maxLength": 65536 } },
+                  "labels": { "$ref": "#/components/schemas/Labels_v1" },
+                  "revision": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" }
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant", "reason"],
+                "properties": { "variant": { "const": "refusal" }, "reason": { "$ref": "#/components/schemas/Id_v1" } }
+              }
+            ]
+          }
+        }
+      },
       "DeliveryState_v1": {
         "title": "DeliveryState",
         "description": "The state of one delivery, exactly the states of the delivery machine. acknowledged, redirected, bounced, refused and timed_out are final.",
@@ -9478,6 +9612,7 @@
           "GetProjectCapabilities",
           "GetSettingsChallenge",
           "GetSpend",
+          "GetTicket",
           "GetTicketQueue",
           "GetWorkContext",
           "GetWorkProgress",
