@@ -101,29 +101,26 @@ export function inspect(steps: Steps, rows: readonly Row[]) {
   return rows.length === steps.length ? "ready" : "expand";
 }
 
-async function checkInstalled(
-  client: Client,
-  steps: Steps,
-  role: Role,
-  database: string,
-  read?: (client: Client) => Promise<void>,
-) {
+type Inspection = "candidate" | ((client: Client) => Promise<void>);
+
+async function checkInstalled(client: Client, steps: Steps, role: Role, database: string, read?: Inspection) {
   // Take the lock before the transaction so the snapshot includes any migration we waited for.
   await client.query("select pg_advisory_lock_shared(761478833)");
   await client.query("begin isolation level repeatable read read only");
   await checkRoles(client, role, database);
-  // Only inventory needs to explain a different version before checking its catalog.
+  // Services and exact verification require the whole catalog before reading history.
   if (!read) await checkCatalog(client, steps);
-  const action = inspect(steps, (await client.query(history)).rows);
-  if (read && (action === "expand" || action === "RECOVERY_PLAN_REQUIRED")) return action;
-  if (action !== "ready") throw new Error("Incompatible history");
-  if (read) {
-    await checkCatalog(client, steps);
-    await read(client);
-  }
+  const { rows } = await client.query(history);
+  const action = inspect(steps, rows);
+  if (read && action === "RECOVERY_PLAN_REQUIRED") return action;
+  if (action === "expand" && typeof read === "function") return action;
+  if (action !== "ready" && !(read === "candidate" && action === "expand")) throw new Error("Incompatible history");
+  // A candidate can have steps that the installed build has never run.
+  if (read) await checkCatalog(client, steps.slice(0, rows.length));
+  if (typeof read === "function") await read(client);
   await client.query("commit");
   await client.query("select pg_advisory_unlock_shared(761478833)");
-  return "ready" as const;
+  return action;
 }
 
 export function gate(steps: Steps, role: Service) {
@@ -236,7 +233,7 @@ function notConnected(error: unknown) {
   return "stopped";
 }
 
-export async function verify(steps: Steps, config: Credentials, read?: (client: Client) => Promise<void>) {
+export async function verify(steps: Steps, config: Credentials, read?: Inspection) {
   const role = "factory_migrator";
   try {
     const client = createClient(config, role, await config.password(role));
