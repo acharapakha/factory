@@ -26,73 +26,89 @@ function clip(text: string) {
   return { text: buffer.toString("utf8", 0, buffer.write(text)), cut: true };
 }
 
-/** One scan at a time. Even a dropped message stays in the prefixes checked before the next release. */
-export function liveOutput({ output, receipt }: Prepared, send: (update: OutputUpdate) => void) {
+/**
+ * One scan at a time. Even a dropped message stays in the prefixes checked before the next release.
+ * One turn can run the program twice. What was said and a failed check count for both.
+ */
+export function liveOutput({ output, receipt }: Prepared) {
   const pending: { sequence: number; at: string; text: string; end: number; lineEnd: number }[] = [];
+  let send: ((update: OutputUpdate) => void) | undefined;
+  let failure: Failure | undefined;
   let sequence = 0;
+  // All text so far, directly joined and with a line break after each piece that the program gave.
   let joined = "";
   let lines = "";
-  let bytes = 0;
-  let blocks = "";
-  let stopped = false;
+  let size = 0;
+  let message = "";
   let gap = false;
-  let scanning = false;
   let active: AbortController | undefined;
-  let timer: NodeJS.Timeout | undefined;
 
-  function stop(reason?: Failure) {
-    if (stopped) return;
-    stopped = true;
-    clearTimeout(timer);
+  function stop() {
+    send = undefined;
     active?.abort();
+    active = undefined;
     pending.length = 0;
-    blocks = joined = lines = "";
-    if (reason) send({ state: reason });
+    if (message) sequence++;
+    message = "";
   }
 
-  async function next() {
+  function fail(reason: Failure) {
+    failure = reason;
+    send?.({ state: reason });
+    stop();
+    joined = lines = "";
+  }
+
+  function start(to: (update: OutputUpdate) => void) {
+    send = to;
+    gap = false;
+    if (failure) fail(failure);
+  }
+
+  async function next(controller: AbortController) {
+    if (active !== controller) return;
     const piece = pending.shift();
     if (!piece) {
-      scanning = false;
+      active = undefined;
       return;
     }
     const { end, lineEnd, text, sequence, at } = piece;
-    const controller = new AbortController();
-    active = controller;
     const deadline = performance.now() + 5_000;
-    timer = setTimeout(() => stop("unavailable"), 5_000).unref();
+    const timer = setTimeout(() => {
+      if (active === controller) fail("unavailable");
+    }, 5_000).unref();
     try {
-      const failure =
+      const found =
         (await check(output, joined.slice(0, end), controller.signal)) ??
-        (sequence > 1 ? await check(output, lines.slice(0, lineEnd), controller.signal) : undefined);
-      if (stopped) return;
-      if (performance.now() >= deadline) return stop("unavailable");
-      if (failure) return stop(failure);
-      send({ state: "text", message: { sequence, at, ...clip(text) } });
-      setImmediate(next);
+        (lineEnd > end ? await check(output, lines.slice(0, lineEnd), controller.signal) : undefined);
+      if (active !== controller) return;
+      if (performance.now() >= deadline) return fail("unavailable");
+      if (found) return fail(found);
+      send?.({ state: "text", message: { sequence, at, ...clip(text) } });
+      setImmediate(next, controller);
     } catch {
-      stop("unavailable");
+      if (active === controller) fail("unavailable");
     } finally {
       clearTimeout(timer);
-      active = undefined;
     }
   }
 
   function observe(event: RuntimeEvent<Values>) {
-    if (stopped) return;
+    if (!send || failure) return;
     if (event.type === "assistant.text") {
-      if (typeof event.text !== "string" || !event.text.isWellFormed()) return stop("unavailable");
-      bytes += Buffer.byteLength(event.text);
-      if (bytes + sequence > EXACT_LIMITS.maxInputBytes) return stop("unavailable");
-      blocks += event.text;
+      if (typeof event.text !== "string" || !event.text.isWellFormed()) return fail("unavailable");
+      // Each piece adds at most one line break.
+      size += Buffer.byteLength(event.text) + 1;
+      if (size > EXACT_LIMITS.maxInputBytes) return fail("unavailable");
+      joined += event.text;
+      lines += lines ? `\n${event.text}` : event.text;
+      message += event.text;
       // Claude emits individual content blocks. Codex and Antigravity already wait for completion.
       if (receipt.provider === "claude") return;
     }
-    if (!blocks) return;
-    const text = blocks;
-    blocks = "";
-    joined += text;
-    lines += sequence ? `\n${text}` : text;
+    if (!message) return;
+    const text = message;
+    message = "";
     sequence++;
     if (pending.length >= 8) {
       if (!gap) send({ state: "omitted" });
@@ -100,11 +116,11 @@ export function liveOutput({ output, receipt }: Prepared, send: (update: OutputU
       return;
     }
     pending.push({ sequence, at: new Date().toISOString(), text, end: joined.length, lineEnd: lines.length });
-    if (!scanning) {
-      scanning = true;
-      setImmediate(next);
+    if (!active) {
+      active = new AbortController();
+      setImmediate(next, active);
     }
   }
 
-  return { observe, stop };
+  return { start, observe, stop };
 }

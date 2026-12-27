@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
+import { Worker } from "node:worker_threads";
 import type { ChangeSummary } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
@@ -196,6 +197,57 @@ test("the writer gets one second go when a command fails, and its correction is 
   assert.deepEqual(checks, [{ command: FAILS, end: passed, oldCode: passed }]);
   assert.match(w.f.inputs[1]?.objective.text ?? "", /node --test tests\/missing\.test\.mjs` ended with exit code 1/);
 });
+
+// Why: a credential can be split over both goes, and a second start must not forget that a check failed.
+for (const early of [false, true])
+  test(`the live text of both goes is scanned as one (${early ? "found in the first" : "split over both"})`, async (t) => {
+    const w = writer(t, objective(`- [ ] \`${FAILS}\``));
+    const seen: { state: string; message?: { text: string } }[] = [];
+    let arrived = Promise.withResolvers<void>();
+    const observer = new Worker(
+      `const { parentPort } = require("node:worker_threads");
+       parentPort.on("message", ({ output }) => {
+         parentPort.postMessage("observed");
+         if (output) parentPort.postMessage(output);
+       });`,
+      { eval: true },
+    );
+    t.after(() => observer.terminate());
+    observer.on("message", (value) => {
+      if (value === "observed") return;
+      seen.push(value);
+      arrived.resolve();
+    });
+    w.f.options.observer = observer;
+    const sink = w.f.options.output(w.f.receipt);
+    const finding = { kind: "rule", rule: "example", startLine: 1, startColumn: 1, endLine: 1, endColumn: 2 } as const;
+    w.f.options.output = () => ({
+      ...sink,
+      scanner: {
+        scan: async (bytes) => {
+          const text = Buffer.from(bytes).toString();
+          return { ok: true, value: text.includes(early ? "one half" : "one half, other half") ? [finding] : [] };
+        },
+      },
+    });
+    let goes = 0;
+    w.f.state.turn = async function* () {
+      yield { type: "session.started", nativeSessionId: "native", cliVersion: w.f.pins.cliVersion };
+      const call = { tool: "mcp__factory__record_evidence", callId: `call-${++goes}` };
+      yield { type: "assistant.text", text: goes === 1 ? "one half" : ", other half" };
+      yield { type: "tool.requested", ...call };
+      await arrived.promise;
+      arrived = Promise.withResolvers();
+      yield { type: "tool.completed", ...call, status: "ok" };
+      yield { type: "turn.completed", stopReason: "end" };
+    };
+    await w.finish();
+    assert.equal(goes, 2);
+    assert.deepEqual(
+      seen.map(({ state, message }) => message?.text ?? state),
+      [early ? "withheld" : "one half", "withheld"],
+    );
+  });
 
 // Why: the first commit is finished work. A limit or an outage in the second go must not take it away.
 test("the first commit is kept when the second go doesn't come to an end", async (t) => {

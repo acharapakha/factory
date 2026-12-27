@@ -632,7 +632,8 @@ test("only complete scanned messages reach the live window, clipped at a UTF-8 b
       [2, prefix, true],
     ],
   );
-  assert.deepEqual(scans, ["I will look.", `I will look.${full}`, `I will look.\n${full}`]);
+  // A pattern can start at the beginning of a piece, so each text is also scanned with line breaks.
+  assert.deepEqual(scans, ["I will look.", "I will \nlook.", `I will look.${full}`, `I will \nlook.\n${full}`]);
   assert.doesNotMatch(JSON.stringify(f.updates), /private-call|more/);
   f.finish();
   assert.equal((await running).variant, "completed");
