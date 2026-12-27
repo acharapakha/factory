@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { linearAgentCalls, linearAgentWorkSource, type StatusSync } from "@acharapakha/factory-connectors/linear-agent";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import { type ProjectContext, readProjectSetup } from "@acharapakha/factory-platform-db";
-import type { WorkSource } from "@acharapakha/factory-ports/work-source";
+import type { QueueReader, WorkSource } from "@acharapakha/factory-ports/work-source";
 import type { Repositories } from "./commands.ts";
 import { gateway, StartError } from "./database.ts";
 import type { IntakeSource } from "./intake.ts";
@@ -19,7 +19,8 @@ export interface Tracker {
 /** Reads a project's tickets and says whether its login can. */
 export type TicketReader = IntakeSource["reader"] &
   Partial<StatusSync & Pick<WorkSource, "listWorkflowStates">> &
-  Pick<WorkSource, "health" | "listQueue"> & {
+  Pick<WorkSource, "health" | "listQueue"> &
+  Partial<Pick<QueueReader, "instanceId" | "getIssueFacts">> & {
     stopReads?(): void;
     dispose?(): Promise<void>;
   };
