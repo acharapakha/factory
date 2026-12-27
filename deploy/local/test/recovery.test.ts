@@ -779,7 +779,8 @@ test("backup defers a busy addition before requesting a stop", async (t) => {
   assert.doesNotMatch(readFileSync(join(root, "calls"), "utf8"), /compose down|inventory/);
 });
 
-test("only a finished start clears a frozen update", async (t) => {
+// Why: until admission is open again, the update may go on with exactly the projects that it froze.
+test("no start clears a frozen update, and a finished one clears any other hold", async (t) => {
   const { at, root, start, run, put } = recoveryHome(t);
   const hold = holdPath(at.home);
   mkdirSync(dirname(hold), { mode: 0o700 });
@@ -789,6 +790,9 @@ test("only a finished start clears a frozen update", async (t) => {
   assert.equal(run("up").status, 1);
   assert.equal(readFileSync(hold, "utf8"), update);
   rmSync(join(root, `fail-${PROJECT}`));
+  assert.match((await start("up")).text, /additions stay closed until the update is done or aborted/);
+  assert.equal(readFileSync(hold, "utf8"), update);
+  writePrivate(hold, JSON.stringify({ kind: "backup", since: new Date().toISOString() }));
   await start("up");
   assert.ok(!existsSync(hold));
 });

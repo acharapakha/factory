@@ -142,7 +142,7 @@ function fixture(t: TestContext) {
     if (state?.draftDigest) put(paths.draft, draft);
     return { paths, destination: join(projectsFolder, `${input.name}.yaml`), state: () => readState(paths.state) };
   }
-  function boot(stop = new AbortController(), report = (line: string) => messages.push(line)) {
+  function boot(stop = new AbortController(), report = (line: string) => messages.push(line), until?: number) {
     return additions({
       folder,
       projectsFolder,
@@ -152,6 +152,7 @@ function fixture(t: TestContext) {
       effects,
       report,
       now: () => time,
+      ...(until && { until }),
     });
   }
   return {
@@ -435,6 +436,72 @@ test("a new request reuses the failed ID only for the same repository and team",
   assert.equal(repeat.state()?.projectId, projectId);
   assert.equal(repeat.state()?.state, "ready");
   assert.deepEqual(prior.state(), old);
+});
+
+const repeated = { requestId: "00000000-0000-4000-8000-000000000003", since: "2026-01-02T03:05:05.000Z" };
+
+// Why: the set can change during a long setup or after a crash. Then the new project may not take the others along.
+test("a project that no longer fits stays out with the reason, and the next request takes it up", async (t) => {
+  const f = fixture(t);
+  const prior = await f.request({}, settingUp);
+  f.rows.set(projectId, { lifecycle: "active" });
+  const problem = { code: "passthrough_on", step: "checking" } as const;
+  const { place } = f.effects;
+  f.effects.place = async () => problem;
+  await f.boot().poll();
+  assert.deepEqual(prior.state(), { ...settingUp, state: "refused", problem });
+  assert.deepEqual(f.trace, ["inventory"]);
+  f.effects.place = place;
+  // It is the only word on what the active project works on, so it outlives the week of other refusals.
+  f.advance(8 * 24 * 60 * 60_000);
+  const next = await f.request(repeated);
+  await f.boot().poll();
+  assert.equal(next.state()?.state, "ready");
+  assert.equal(next.state()?.projectId, projectId);
+});
+
+// Why: two active projects would both take the tickets of one team and push to one repository.
+test("an active project without its file keeps its repository and team", async (t) => {
+  const f = fixture(t);
+  const prior = await f.request({}, settingUp);
+  f.rows.set(projectId, { lifecycle: "active" });
+  f.put(prior.destination, "mine");
+  await f.boot().poll();
+  assert.equal(prior.state()?.state, "down");
+  rmSync(prior.destination);
+  const next = await f.request(repeated);
+  await f.boot().poll();
+  assert.equal(next.state()?.projectId, projectId);
+  assert.equal(next.state()?.state, "ready");
+  assert.deepEqual([...f.rows.keys()], [projectId]);
+  // One project is one row in the owner's list.
+  assert.equal(prior.state()?.state, "refused");
+});
+
+// Why: maintenance takes a queue that isn't busy for idle and freezes the set of projects.
+test("the last day finishes the step under way, says that it is busy and takes nothing more", async (t) => {
+  const f = fixture(t);
+  const current = await f.request();
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  f.pause(async (step) => {
+    if (step !== "record") return;
+    entered.resolve();
+    await release.promise;
+  });
+  const queue = f.boot(undefined, undefined, Date.parse(since) + 1000);
+  const running = queue.poll();
+  await entered.promise;
+  const waiting = await f.request(nextRequest);
+  f.advance(1000);
+  assert.deepEqual(queue.status(), { ...closed, busy: true });
+  assert.equal(queue.poll(), running);
+  release.resolve();
+  await running;
+  assert.equal(current.state()?.state, "ready");
+  await queue.poll();
+  assert.deepEqual(queue.status(), closed);
+  assert.equal(waiting.state(), undefined);
 });
 
 test("only refused requests expire after seven days", async (t) => {
