@@ -125,6 +125,8 @@ function indexLinks({ symlinks, directories }: { symlinks: Map<string, string>; 
     links: symlinks,
     byFolded: Map.groupBy(symlinks.keys(), foldPlainPath),
     directories: new Set(directories.map(foldPlainPath)),
+    // A name that isn't plain has no folded form, but a link can still lead through it.
+    unfolded: new Set(directories.filter((path) => !foldPlainPath(path))),
   };
 }
 
@@ -164,7 +166,7 @@ function resolveLink(tree: LinkTree, from: string, changed: ReadonlySet<string>,
 
     const dir = posix.dirname(path);
     const direct = posix.join(dir, target).replace(/\/+$/, "");
-    const combined = posix.join(direct, rest);
+    const combined = posix.join(direct, rest).replace(/\/+$/, "");
     const end = foldPlainPath(combined);
     const link = foldPlainPath(path);
     const loops = (name?: string) => !name || name === end || name.startsWith(`${end}/`);
@@ -186,6 +188,8 @@ function resolveLink(tree: LinkTree, from: string, changed: ReadonlySet<string>,
       const folded = foldPlainPath(prefix);
       if (!folded) {
         valid = false;
+        if (tree.links.has(prefix)) walk(prefix, remaining.slice(i + 1), depth + 1);
+        if (tree.unfolded.has(prefix)) continue;
         break;
       }
       const matches = tree.byFolded.get(folded);

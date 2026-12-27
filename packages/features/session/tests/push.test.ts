@@ -26,6 +26,10 @@ function gitInput(cwd: string, input: string, ...args: string[]) {
       LC_ALL: "C",
       GIT_CONFIG_NOSYSTEM: "1",
       GIT_CONFIG_GLOBAL: "/dev/null",
+      // After a commit Git would tidy up in the background, while the check reads the same objects.
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "maintenance.auto",
+      GIT_CONFIG_VALUE_0: "false",
       GIT_TERMINAL_PROMPT: "0",
       GIT_AUTHOR_NAME: "Test",
       GIT_AUTHOR_EMAIL: "test@example.org",
@@ -591,6 +595,7 @@ test("a link through docs/here to a file is finite", async (t) => {
 for (const [target, alias, protectedPath] of [
   ["docs/here/alias/policy", "docs/alias", "docs/rules/policy"],
   ["dir/../alias/policy", "alias", "rules/policy"],
+  ["d\uff0fx/../alias/policy", "alias", "rules/policy"],
 ] as const) {
   test(`an unchanged link to ${target} follows the redirected alias`, async (t) => {
     const { commit, input, denied, runPath } = fixture(t);
@@ -598,7 +603,7 @@ for (const [target, alias, protectedPath] of [
     symlinkSync(".", join(runPath, "docs/here"));
     symlinkSync(target, join(runPath, "latest"));
     symlinkSync("safe", join(runPath, alias));
-    const baseRevision = commit({ "dir/file": "ok" });
+    const baseRevision = commit({ "dir/file": "ok", "d\uff0fx/file": "ok" });
     rmSync(join(runPath, alias));
     symlinkSync("rules", join(runPath, alias));
     const request = { ...input(commit({})), baseRevision };
@@ -606,6 +611,18 @@ for (const [target, alias, protectedPath] of [
     if (target.includes("..")) await denied({ ...request, protectedPaths: ["unrelated"] }, "protected_path");
   });
 }
+
+// Why: a folder link often ends with a slash, also when it leads through another link.
+test("redirecting a link below a link with a slash at its end is allowed when nothing protected is reached", async (t) => {
+  const { commit, input, host, runPath } = fixture(t);
+  symlinkSync("alias/sub/", join(runPath, "latest"));
+  symlinkSync("safe1", join(runPath, "alias"));
+  const baseRevision = commit({ "safe1/sub/file": "ok", "safe2/sub/file": "ok" });
+  rmSync(join(runPath, "alias"));
+  symlinkSync("safe2", join(runPath, "alias"));
+  const request = { ...input(commit({})), baseRevision, protectedPaths: ["rules/**"] };
+  assert.ok((await session.checkPush(host, request)).ok);
+});
 
 // Why: replacing a link also changes the links that used to pass through it.
 for (const replacement of ["file", "folder"]) {
