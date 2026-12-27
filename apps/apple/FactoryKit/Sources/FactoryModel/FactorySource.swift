@@ -42,6 +42,8 @@ public protocol FactorySource: Sendable {
   func takes(_ kind: FactoryCommand.Kind) -> Bool
   /// How the factory wants this request confirmed. It can start a question there that ends after some minutes.
   func question(for approval: ApprovalID, digest: Digest) async throws(SourceProblem) -> ApprovalQuestion
+  /// The owner left a confirmation without sending it.
+  func discardQuestion(for approval: ApprovalID) async
   /// Notes the command on this device and sends it, once. What surely never left is refused with `notSent`.
   func send(_ command: FactoryCommand) async throws(AnswerLost) -> CommandAnswer
   /// What became of a command, or nil when the factory gives no receipt for it. This never sends it, and the command
@@ -54,5 +56,6 @@ public protocol FactorySource: Sendable {
   func forget(_ command: FactoryCommand) async -> Bool
 }
 extension FactorySource {
+  public func discardQuestion(for approval: ApprovalID) async {}
   public var takesCommands: Bool { FactoryCommand.Kind.allCases.contains(where: takes) }
 }

@@ -8,7 +8,7 @@ public final class CommandController {
   /// Why this device can't say whether a command from before is waiting. Nothing may be decided then.
   public private(set) var problem: SourceProblem?
   /// The last thing that was done, and when that was learned. It stays after `dismiss`.
-  private(set) var done: (action: FactoryCommand.Action, at: Date)?
+  private(set) var done: (kind: FactoryCommand.Kind, digest: Digest, at: Date)?
   @ObservationIgnored private let source: any FactorySource
   @ObservationIgnored private var dismissal: Task<Void, Never>?
   @ObservationIgnored private let subject: FactoryCommand.Subject?
@@ -62,7 +62,9 @@ public final class CommandController {
     }
   }
   private func settle(_ command: FactoryCommand, _ answer: CommandAnswer) {
-    if state.apply(.answered(command.id, answer)), answer == .done { done = (command.action, .now) }
+    if state.apply(.answered(command.id, answer)), answer == .done, let digest = command.action.digest {
+      done = (command.action.kind, digest, .now)
+    }
   }
   /// The owner has seen elsewhere how this one ended.
   func seen(_ command: FactoryCommand, _ answer: CommandAnswer) {

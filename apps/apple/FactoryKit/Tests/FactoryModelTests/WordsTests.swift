@@ -106,7 +106,7 @@ private struct Cases: Decodable {
 
 @Test func sameReasonsAndTimesAsTheTerminal() {
   for each in Cases.all.reasons {
-    #expect(each.text == "\(reasonText(each.code)) (\(each.code))" || (each.text.contains(each.code) && reasonText(each.code) == unknownReason))
+    #expect(each.text == "\(reasonText(each.code)) (\(each.code))")
   }
   for each in Cases.all.spans { #expect(Clock.span(minutes: each.minutes) == each.text) }
 }
@@ -158,6 +158,11 @@ private struct Cases: Decodable {
       ], evidence: [], change: .none
     ).finalLines
   }
+  let critical = [
+    "MAKE A CRITICAL CHANGE. Nobody but you should approve it:",
+    "  sign_in: It changes a login.", #"    "login.swift""#, #"    "keys.swift""#, "    and 3 more",
+  ]
+  #expect(lines(critical + ["It would also:"]).filter(\.isWarning).map(\.text) == critical)
   let begin = "Do these steps, each at most once:"
   let steps = [
     "1. Push commit 7be24a5a3f60 to the branch \"work/lib-7\" of example/map.",

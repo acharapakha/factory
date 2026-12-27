@@ -203,7 +203,7 @@ private final class Gate: Sendable {
   gate.set { $0.holds = "/commands/" }
   let before = server.questions.count
   await until { server.questions.count > before }
-  #expect(await next.giveUp())
+  #expect(await next.giveUp(found.id, signIn: next.signInID))
   gate.set { $0.holds = nil }
   for _ in 0..<30 {
     #expect(source(next) != nil)
@@ -211,6 +211,29 @@ private final class Gate: Sendable {
   }
   #expect(device.notes.isEmpty)
   #expect(server.questions.filter { $0.head.hasPrefix("POST") }.count == 1)
+}
+
+/// Why: the command or the sign-in can change between a tap and the task it starts.
+@MainActor @Test func stopAskingAppliesOnlyToTheNoticeShown() async throws {
+  let gate = Gate()
+  let server = try await gate.serve()
+  let device = try Device()
+  defer { device.clear() }
+  let session = await device.start()
+  func enter() async { await session.signIn(address: server.address.absoluteString, login: "made-up-1") }
+  await enter()
+  let (first, second) = (FactoryCommand(start), FactoryCommand(nextStart))
+  _ = try? await source(session)?.send(first)
+  _ = try? await source(session)?.send(second)
+  await enter()
+  let old = session.signInID
+  await enter()
+  _ = await session.giveUp(first.id, signIn: old)
+  #expect(device.notes.count == 2)
+  gate.set { ($0.disposition, $0.hasNoReceipt) = ("applied", [second.id.wire]) }
+  await until { if case .unsettled(let command, _) = session.state { command.id == second.id } else { false } }
+  _ = await session.giveUp(first.id, signIn: session.signInID)
+  #expect(device.notes.count == 2)
 }
 
 /// Why: a refusal, or an end that came late, would otherwise be known to nobody.
@@ -315,7 +338,7 @@ private final class Gate: Sendable {
   await session.signIn(address: session.address, login: "bobs")
   if case .unclear(0, 1) = session.state {} else { Issue.record("\(session.state)") }
 
-  #expect(await session.giveUp())
+  #expect(await session.giveUp(nil, signIn: session.signInID))
   let bobs = try #require(source(session))
   #expect(try await bobs.unsettled() == [] && session.ends.isEmpty)
   // Perhaps it is the same person after all, so the same thing is not sent twice.
@@ -325,6 +348,29 @@ private final class Gate: Sendable {
 
   await session.signIn(address: server.address.absoluteString, login: "made-up-2")
   #expect(source(session) != nil && session.ends.count == 1)
+}
+
+/// Why: sign-out can finish while the factory is still answering about an earlier login.
+@MainActor @Test func aLateReceiptCannotTakeOverANoteAfterSignOut() async throws {
+  let gate = Gate()
+  let server = try await gate.serve()
+  let device = try Device()
+  defer { device.clear() }
+  let session = await device.start()
+  let old = SavedCommands(in: device.folder, factory: server.address, project: "proj-1", login: "earlier")
+  let command = FactoryCommand(start)
+  let input = "sha256:" + String(repeating: "a", count: 64)
+  try old.keep(command, input: input)
+  gate.set {
+    $0.sent["alice"] = [command.id.wire: input]
+    ($0.disposition, $0.holds) = ("applied", "/commands/")
+  }
+  async let entering: Void = session.signIn(address: server.address.absoluteString, login: "made-up-1")
+  await until { server.questions.last?.path.contains(command.id.wire) == true }
+  #expect(session.signOut())
+  gate.set { $0.holds = nil }
+  await entering
+  #expect(try old.all().own.map(\.id) == [command.id])
 }
 
 /// Why: a factory that stumbles once must not turn a command of the same person into one of somebody else.
@@ -355,7 +401,7 @@ private final class Gate: Sendable {
   gate.set { $0.people = ["made-up-2": "alice"] }
   let next = await device.start()
   await next.signIn(address: server.address.absoluteString, login: "made-up-2")
-  _ = await next.giveUp()
+  _ = await next.giveUp(nil, signIn: next.signInID)
   try? await Task.sleep(for: .milliseconds(150))
   return next
 }
@@ -371,7 +417,14 @@ private final class Gate: Sendable {
   let open = try #require(source(session))
   #expect(try await open.send(FactoryCommand(start)) == .refused(.earlierUnsettled))
   await until { session.stuck?.action.subject == start.subject }
-  #expect(await session.answerStuck(sendAgain: true))
+  let first = try #require(session.stuck?.id)
+  _ = try await open.send(FactoryCommand(nextStart))
+  await until { session.stuck?.action.subject == nextStart.subject }
+  _ = await session.answerStuck(first, signIn: session.signInID, sendAgain: true)
+  #expect(session.stuck?.action.subject == nextStart.subject && device.notes.count == 2)
+  _ = try await open.send(FactoryCommand(start))
+  await until { session.stuck?.id == first }
+  #expect(await session.answerStuck(try #require(session.stuck?.id), signIn: session.signInID, sendAgain: true))
   #expect(session.stuck == nil && posts() == 2)
   #expect(try await open.noted().others.map(\.command.action) == [.start("LIB-8", seen: nil)])
   _ = try? await open.send(FactoryCommand(start))
@@ -395,7 +448,7 @@ private final class Gate: Sendable {
   await until { session.stuck != nil }
   // The receipt comes after all, between the offer and the answer: the note stays, and its end is shown.
   gate.set { $0.disposition = "applied" }
-  #expect(await session.answerStuck(sendAgain: true))
+  #expect(await session.answerStuck(try #require(session.stuck?.id), signIn: session.signInID, sendAgain: true))
   #expect(device.notes.count == 2)
   await until { session.ends.first?.command.action.subject == start.subject }
   #expect(try await open.send(FactoryCommand(nextStart)) == .refused(.earlierUnsettled))
@@ -482,7 +535,7 @@ private final class Gate: Sendable {
   await signIn()
   _ = try? await source(session)?.send(FactoryCommand(start))
   await signIn()
-  guard case .unsettled = session.state else {
+  guard case .unsettled(let found, _) = session.state else {
     Issue.record("\(session.state)")
     return
   }
@@ -492,7 +545,7 @@ private final class Gate: Sendable {
   #expect(device.notes.count == 1)
   let folder = try #require(device.notes.first).deletingLastPathComponent().path()
   try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder)
-  #expect(await !session.giveUp())
+  #expect(await !session.giveUp(found.id, signIn: session.signInID))
   try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder)
   device.logins.keepsForever.withLock { $0 = false }
   #expect(session.signOut())
@@ -514,7 +567,7 @@ private final class Gate: Sendable {
     Issue.record("\(next.state)")
     return
   }
-  #expect(await next.giveUp())
+  #expect(await next.giveUp(nil, signIn: next.signInID))
   #expect(source(next) != nil && device.notes.count == 1)
 }
 
@@ -622,7 +675,7 @@ private final class Gate: Sendable {
     #expect(below.height > size.height * 0.4)
 
     // Without a notice the screens have it all.
-    #expect(await stuck.answerStuck(sendAgain: false))
+    #expect(await stuck.answerStuck(try #require(stuck.stuck?.id), signIn: stuck.signInID, sendAgain: false))
     #expect(try await look(stuck, .accessibility5, size).1.height == size.height)
 
     // The same for what has ended.

@@ -115,14 +115,15 @@ public struct ApprovalCard: Identifiable, Hashable, Sendable {
   /// What stands beside the last yes, for the page above can be scrolled anywhere: what speaks against it, and then what
   /// is done, where, how and after which checks.
   public var finalLines: [Line] {
+    let texts = lines.map(\.text)
     let critical =
       switch critical {
-      case .critical(let hits): hits.map { "Critical: \($0.reason)" }
+      case .critical(let hits): CardLines.criticalBlock(in: texts) ?? hits.map { "Critical: \($0.reason)" }
       case .unknown: ["Nobody can say whether this is critical."]
       case .notCritical: [String]()
       }
     // The factory's own lines name the branch and the way of the merge. `steps` say less, but always something.
-    let own = CardLines.operations(in: lines.map(\.text))
+    let own = CardLines.operations(in: texts)
     return critical.map { Line(text: $0, isWarning: true) } + warnings
       + (own.isEmpty ? steps.enumerated().map { "\($0 + 1). \($1.inShort)" } : own).map { Line(text: $0, isWarning: false) }
   }
@@ -196,6 +197,12 @@ enum CardLines {
     if let said, Int(said) == count { return nil }
     let says = said.map { "speaks of \(Int($0).map(String.init) ?? $0) changed files" } ?? "doesn't say how many files it changes"
     return "The request \(says), and the change has \(count). Don't approve it before you know why."
+  }
+
+  /// The board shows this separately. The last confirmation needs the whole block, including its indented lines.
+  static func criticalBlock(in lines: [String]) -> [String]? {
+    guard let start = lines.firstIndex(where: { matches(critical, $0) }) else { return nil }
+    return [lines[start]] + lines[start...].dropFirst().prefix { $0.hasPrefix(" ") }
   }
 
   /// Lines below a warning belong to it.
