@@ -114,9 +114,7 @@ export function fixtureHost(t: TestContext, existingRoot?: string) {
     root,
     hostId: "host-one",
     projectId: scope.projectId,
-    profileId: "profile",
-    profile,
-    providerAccountRef: "account",
+    profiles: { profile: { ...profile, provider: "claude", providerAccountRef: "account" } },
     accountKind: "cli_login",
     accountEmails: [email, secondEmail],
     gatewayUrl: "http://127.0.0.1:8080/mcp/v1",
@@ -286,7 +284,7 @@ export function fixtureHost(t: TestContext, existingRoot?: string) {
     },
     repository: async () => ({ path: workspace, hosts: [] }),
     skill: async () => [],
-    readLaunch: async () => ({ receipt, profileId: options.profileId, content: launch }),
+    readLaunch: async () => ({ ...pins, receipt, profileId: "profile", content: launch }),
     readTurn: async (input) => ({ execution: input, content: text }),
     original: async ({ originalAttemptId }) => {
       assert.equal(originalAttemptId, fence.attemptId, "another attempt held the turn");
@@ -333,13 +331,13 @@ export function fixtureHost(t: TestContext, existingRoot?: string) {
     receipt.launchContentDigest = digest({ ...launch });
     const host = await createSessionHost(options);
     const calls = registerActivities(host.activities);
-    async function check(probeGeneration = 1, before = () => {}) {
-      const read = await host.pins();
+    async function check(probeGeneration = 1, profileId = "profile", before = () => {}) {
+      const read = await host.pins(profileId);
       before();
       return calls["session.probe.v1"]({
         ...read,
         projectId: receipt.projectId,
-        profileId: options.profileId,
+        profileId,
         requestId: "probe",
         probeGeneration,
         trigger: probeGeneration === 1 ? "probe_started" : "material_change",

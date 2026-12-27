@@ -15,7 +15,12 @@ import type {
 } from "@acharapakha/factory-contracts";
 import type { AttachView } from "@acharapakha/factory-ports/attach-view";
 import type { ContainerRuntime } from "@acharapakha/factory-ports/container-runtime";
-import type { SessionProfile, WorkerRuntime } from "@acharapakha/factory-ports/worker-runtime";
+import type {
+  SessionHandle,
+  SessionProfile,
+  SessionSpec,
+  WorkerRuntime,
+} from "@acharapakha/factory-ports/worker-runtime";
 import type { Workspace } from "@acharapakha/factory-ports/workspace";
 import type { TurnUsed } from "../../questions.ts";
 import type { OutputHost } from "./output.ts";
@@ -46,14 +51,16 @@ export interface Values {
   capabilities: { runsOn: "host"; resume: boolean };
   probeInput: SessionProbeRequest;
   probeResult: SessionProbeResult;
-  sessionRef: Resume;
+  sessionRef: unknown;
 }
-export interface HostRuntime extends WorkerRuntime<Values> {
+export interface HostRuntime extends Omit<WorkerRuntime<Values>, "resume"> {
+  resume(ref: Resume, spec: SessionSpec<Values>): Promise<SessionHandle<Values>>;
   pins(signal?: AbortSignal): Promise<Pins>;
   /** Required when the runtime advertises resume support. */
   sessionRef?(id: string): Resume;
 }
-export interface LaunchBinding {
+export type ProgramPins = Pick<Pins, "cliVersion" | "cliDigest" | "adapterVersion" | "configDigest">;
+export interface LaunchBinding extends ProgramPins {
   receipt: AssemblyReceipt;
   content: unknown;
   profileId: string;
@@ -69,14 +76,13 @@ export interface SessionHostOptions {
   /** Stable runner ID, unique among hosts using this root. */
   hostId: string;
   projectId: string;
-  profileId: string;
-  profile: SessionProfile;
-  providerAccountRef: string;
+  profiles: Readonly<Record<string, SessionProfile & { provider: string; providerAccountRef: string }>>;
   accountKind: string;
   accountEmails: readonly string[];
   gatewayUrl: string;
   factoryTools: readonly string[];
   createRuntime(options: {
+    provider: string;
     profile: SessionProfile;
     providerAccountRef: string;
     tools: readonly string[];
