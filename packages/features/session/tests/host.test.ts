@@ -210,6 +210,16 @@ test("a host marker read error reaches recovery", async () => {
   await assert.rejects(hostClean(import.meta.filename), { code: "ENOTDIR" });
 });
 
+// A reproduction has a sandbox but no session, so its own marker has to keep the ticket's slot.
+test("a host with an unfinished reproduction is not clean", async (t) => {
+  const { root } = fixtureHost(t);
+  const folder = join(root, "reproductions-mac-1");
+  mkdirSync(folder, { recursive: true });
+  assert.equal(await hostClean(root), true);
+  writeFileSync(join(folder, "run-1"), "");
+  assert.equal(await hostClean(root), false);
+});
+
 // A stop can commit while the host checks the program, before recovery can see the marker.
 test("a fenced launch cannot start a sandbox after the host was judged clean", async (t) => {
   const f = fixtureHost(t);

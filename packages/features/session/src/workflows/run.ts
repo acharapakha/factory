@@ -1554,7 +1554,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     let safe = fenced && !handed && !unknown && !unread.length && told?.type !== PROTECTED_VALUE;
     // Nobody saw a turn to its end that was stopped. One that was lost was recovered, and the result is what followed.
     const whole = !handed && !unknown && !unread.some(({ stopped }) => stopped);
-    // A failed call does not prove the reservation is uncommitted. Control takes back what an ended run still holds.
+    // A failed call does not prove the reservation is uncommitted. Control takes back what an ended run still holds,
+    // once its item has left the stage or ended with nothing outstanding.
     const replacing =
       outcome?.variant === "superseded" && outcome.cause === "failover_decided" && patched(PROFILE_WAITS);
     const reason = !outcome || outcome.variant === "cancelled" ? "interrupted" : "ended";

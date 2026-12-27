@@ -1,7 +1,7 @@
 export { profileCheck } from "../../questions.ts";
 export { parseAccountEmails } from "./accounts.ts";
 export type { HostRuntime, LaunchBinding, Pins, Resume, SessionHostOptions, TurnFacts, Values } from "./bindings.ts";
-export { hostClean } from "./cleanup.ts";
+export { hostClean, REPRODUCTIONS } from "./cleanup.ts";
 export { createSessionHost } from "./host.ts";
 export { type Join, type JoinRequest, joinBase } from "./join.ts";
 export { liveAnswers } from "./live.ts";
