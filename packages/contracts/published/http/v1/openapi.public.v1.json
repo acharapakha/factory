@@ -8388,6 +8388,19 @@
                 }
               }
             }
+          },
+          "504": {
+            "description": "scan_timeout",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
           }
         },
         "x-factory-actors": ["owner"],
@@ -8402,6 +8415,7 @@
           "IDEMPOTENCY_CONFLICT",
           "POLICY_STORE_UNAVAILABLE",
           "quarantined",
+          "scan_timeout",
           "login_unavailable"
         ],
         "x-factory-result": { "$ref": "#/components/schemas/Admission_v1" },

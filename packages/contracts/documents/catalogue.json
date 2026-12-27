@@ -53,7 +53,7 @@
       "family": "bootstrap",
       "name": "BootstrapProblem",
       "major": 1,
-      "digest": "sha256:db4f14e42439c53407f33c369dd4e918bf11b02df75f2b800322093a3956c3eb"
+      "digest": "sha256:7426d4608b80df39042fbac6460adcecaebb1abcd3a2b4cea3a383c4eda322e8"
     },
     "urn:factory:bootstrap:VersionsResponse:1": {
       "family": "bootstrap",
@@ -1423,6 +1423,12 @@
       "major": 1,
       "digest": "sha256:710f464bfd4d8f8af66d7a87408ec1b7901f97fbb4a3bfe46f75ffdec227d1dc"
     },
+    "urn:factory:projects:ChangeProjectCommand:1": {
+      "family": "projects",
+      "name": "ChangeProjectCommand",
+      "major": 1,
+      "digest": "sha256:6d881d4bf1d170d00943b41b066011b101a160b754dd9de2eefb7bcd75b72198"
+    },
     "urn:factory:projects:CreateProjectRequest:1": {
       "family": "projects",
       "name": "CreateProjectRequest",
@@ -1439,7 +1445,7 @@
       "family": "projects",
       "name": "InstanceProjects",
       "major": 1,
-      "digest": "sha256:5ec3785f55a8d1444e33ea7dbd62bb08deaed70ae0333c8bd8fd0608b1cc3e07"
+      "digest": "sha256:e2a6066c3ac7c23d1a8995c3ba74547b7084ab2c27545e14aea3f73029a393d9"
     },
     "urn:factory:projects:NonProjectOperationId:1": {
       "family": "projects",
@@ -1475,7 +1481,7 @@
       "family": "projects",
       "name": "ProjectOperationId",
       "major": 1,
-      "digest": "sha256:d61d919d7080b37bd0903304f508e7abe982863e31346a7eea6b9c9b5cebc786"
+      "digest": "sha256:a8ab7a26e8bc8b76fdc78d78fa5a163d0a4d4b526fd4158fd4643128afe18af3"
     },
     "urn:factory:projects:ProjectRepository:1": {
       "family": "projects",
@@ -6377,6 +6383,8 @@
         "attempt_superseded",
         "MIGRATION_REQUIRED",
         "runtime_revoked",
+        "quarantined",
+        "scan_timeout",
         "login_unavailable"
       ],
       "status": 202,
@@ -6384,6 +6392,34 @@
       "inputSchemaId": "urn:factory:work:CancelWork:1",
       "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
       "inputDigest": "sha256:385aafe3b24aeb47e6d94a03a3355228a138eb3c5252293f2acf123cf43d6fac",
+      "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
+    },
+    {
+      "operationId": "ChangeProject",
+      "draft": true,
+      "method": "POST",
+      "path": "/v1/projects/{projectId}/changes",
+      "actors": ["human_owner"],
+      "scope": "project",
+      "idempotency": "C",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "IDEMPOTENCY_CONFLICT",
+        "stale_revision",
+        "quarantined",
+        "scan_timeout",
+        "login_unavailable"
+      ],
+      "status": 202,
+      "requiresRevision": true,
+      "inputSchemaId": "urn:factory:projects:ChangeProjectCommand:1",
+      "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
+      "inputDigest": "sha256:6d881d4bf1d170d00943b41b066011b101a160b754dd9de2eefb7bcd75b72198",
       "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
     },
     {
@@ -6480,6 +6516,8 @@
         "POLICY_STORE_UNAVAILABLE",
         "IDEMPOTENCY_CONFLICT",
         "stale_revision",
+        "quarantined",
+        "scan_timeout",
         "login_unavailable"
       ],
       "status": 202,
@@ -6555,6 +6593,7 @@
         "IDEMPOTENCY_CONFLICT",
         "POLICY_STORE_UNAVAILABLE",
         "quarantined",
+        "scan_timeout",
         "login_unavailable"
       ],
       "status": 202,
@@ -7410,6 +7449,7 @@
         "POLICY_STORE_UNAVAILABLE",
         "project_required",
         "quarantined",
+        "scan_timeout",
         "login_unavailable"
       ],
       "status": 202,
@@ -7436,6 +7476,8 @@
         "project_required",
         "IDEMPOTENCY_CONFLICT",
         "stale_revision",
+        "quarantined",
+        "scan_timeout",
         "login_unavailable"
       ],
       "status": 202,
@@ -7541,7 +7583,7 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:projects:InstanceProjects:1",
-      "outputDigest": "sha256:5ec3785f55a8d1444e33ea7dbd62bb08deaed70ae0333c8bd8fd0608b1cc3e07"
+      "outputDigest": "sha256:e2a6066c3ac7c23d1a8995c3ba74547b7084ab2c27545e14aea3f73029a393d9"
     },
     {
       "operationId": "ListLeases",
@@ -7762,6 +7804,7 @@
         "POLICY_STORE_UNAVAILABLE",
         "IDEMPOTENCY_CONFLICT",
         "quarantined",
+        "scan_timeout",
         "login_unavailable"
       ],
       "status": 202,
@@ -7790,6 +7833,8 @@
         "attempt_superseded",
         "MIGRATION_REQUIRED",
         "runtime_revoked",
+        "quarantined",
+        "scan_timeout",
         "login_unavailable"
       ],
       "status": 202,
@@ -7841,6 +7886,8 @@
         "project_required",
         "IDEMPOTENCY_CONFLICT",
         "stale_revision",
+        "quarantined",
+        "scan_timeout",
         "login_unavailable"
       ],
       "status": 202,
@@ -7865,6 +7912,7 @@
         "IDEMPOTENCY_CONFLICT",
         "POLICY_STORE_UNAVAILABLE",
         "quarantined",
+        "scan_timeout",
         "login_unavailable"
       ],
       "payloadRevision": true,
@@ -7896,6 +7944,8 @@
         "attempt_superseded",
         "MIGRATION_REQUIRED",
         "runtime_revoked",
+        "quarantined",
+        "scan_timeout",
         "login_unavailable"
       ],
       "status": 202,
@@ -7921,6 +7971,8 @@
         "stale_revision",
         "POLICY_STORE_UNAVAILABLE",
         "project_required",
+        "quarantined",
+        "scan_timeout",
         "login_unavailable"
       ],
       "status": 202,
@@ -7973,6 +8025,7 @@
         "stale_revision",
         "POLICY_STORE_UNAVAILABLE",
         "quarantined",
+        "scan_timeout",
         "login_unavailable"
       ],
       "status": 202,
@@ -7999,6 +8052,8 @@
         "POLICY_STORE_UNAVAILABLE",
         "project_required",
         "unroutable",
+        "quarantined",
+        "scan_timeout",
         "login_unavailable"
       ],
       "status": 202,
@@ -8027,6 +8082,8 @@
         "attempt_superseded",
         "MIGRATION_REQUIRED",
         "runtime_revoked",
+        "quarantined",
+        "scan_timeout",
         "login_unavailable"
       ],
       "status": 202,
@@ -8228,6 +8285,8 @@
         "project_required",
         "IDEMPOTENCY_CONFLICT",
         "stale_revision",
+        "quarantined",
+        "scan_timeout",
         "login_unavailable"
       ],
       "status": 202,

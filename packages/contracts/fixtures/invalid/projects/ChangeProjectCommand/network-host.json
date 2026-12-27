@@ -1,0 +1,7 @@
+{
+  "value": {
+    "effort": "low",
+    "allowedHosts": ["registry.example.org"]
+  },
+  "rejectedBy": "schema"
+}

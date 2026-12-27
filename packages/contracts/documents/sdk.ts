@@ -6,6 +6,7 @@ import type {
   AttachInstructionPayload,
   AttachInteractivePayload,
   CancelWork,
+  ChangeProjectCommand,
   ComposeConfiguration,
   ConversationInput,
   CreateProjectRequest,
@@ -99,6 +100,7 @@ import {
 } from "../generated/validators/intake.js";
 import {
   validateCapabilities,
+  validateChangeProjectCommand,
   validateCreateProjectRequest,
   validateInstanceProjects,
   validateProjectCapabilities,
@@ -1498,6 +1500,38 @@ export function createClient(options: ClientOptions) {
           result.commandId === body.commandId &&
           result.originalSchemaId === body.schemaId &&
           result.operationName === "ControlProjectLifecycle",
+        body,
+        { schemaId: "urn:factory:commands:CommandReceipt:1" },
+      );
+    },
+    async changeProject(
+      body: Command<ChangeProjectCommand, "urn:factory:projects:ChangeProjectCommand:1"> & { expectedRevision: string },
+      call?: CallOptions,
+    ) {
+      if (
+        !body ||
+        Object.keys(body).some(
+          (key) => !["commandId", "schemaId", "expectedRevision", "supersedesCommandId", "payload"].includes(key),
+        ) ||
+        body.schemaId !== "urn:factory:projects:ChangeProjectCommand:1" ||
+        !validateChangeProjectCommand(body.payload) ||
+        !validateCommandId(body.commandId) ||
+        !validateId(body.expectedRevision) ||
+        (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
+        checkRules(body).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        `/v1/projects/${segment(projectId)}/changes`,
+        "POST",
+        202,
+        validateCommandReceipt,
+        call,
+        (result) =>
+          result.commandId === body.commandId &&
+          result.originalSchemaId === body.schemaId &&
+          result.operationName === "ChangeProject",
         body,
         { schemaId: "urn:factory:commands:CommandReceipt:1" },
       );

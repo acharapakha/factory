@@ -3,6 +3,7 @@ import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, unwatchFile, watchFile, writeFileSync } from "node:fs";
+import { Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as pause } from "node:timers/promises";
@@ -10,6 +11,7 @@ import { isDeepStrictEqual } from "node:util";
 import { checkRegister, type Register } from "../../apps/api/src/bindings/incident-case.ts";
 import { isProjectAdditions, type ProjectRequestHold, readHold } from "../../apps/api/src/bindings/project-requests.ts";
 import {
+  commandStart,
   databaseEnv,
   fileProblem,
   folderProblem,
@@ -22,6 +24,7 @@ import {
   Refused,
   readBuild,
   readStack,
+  runningCommand,
   stackState,
   writePrivate,
 } from "./factory.ts";
@@ -34,7 +37,13 @@ const pending = (at: Places) => join(directory(at), "resume");
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const holdFile = (at: Places) => join(at.home, "project-requests", "hold.json");
 type Launcher = Parameters<typeof liveLauncher>[0] & { readonly maintenance?: string };
-const recordedLauncher = (at: Places) => (present(at.running) ? read<readonly Launcher[]>(at.running)[0] : undefined);
+/** The command of a killed backup or update is no launcher. The check of earlier programs names it. */
+function recordedLauncher(at: Places) {
+  const [first] = present(at.running) ? read<readonly Launcher[]>(at.running) : [];
+  return first?.group ? undefined : first;
+}
+/** Holds the command back until it is on record. If this process dies before that, the command never starts. */
+const HELD = 'read -r go <&3 && [ "$go" = go ] || exit 1\nexec 3<&-\nexec "$@"';
 
 // The command owns the lock until exit. Only a drained update leaves the queue closed between commands.
 export function onlyMaintenance(at: Places) {
@@ -77,7 +86,10 @@ export function readAdditionHold(file: string) {
 export async function checkLauncher(at: Places, launcher: Launcher) {
   if (!isDeepStrictEqual(launcher, recordedLauncher(at))) throw new Refused("The running launcher changed.");
   if (!(await liveLauncher(launcher)))
-    throw new Refused("Cannot identify the running launcher. Start or stop the factory cleanly before maintenance.");
+    throw new Refused(
+      (await runningCommand(at)) ??
+        "Cannot identify the running launcher. Start or stop the factory cleanly before maintenance.",
+    );
 }
 
 export async function waitForAdditions(at: Places, kind: ProjectRequestHold["kind"], until: number) {
@@ -386,6 +398,7 @@ async function runLocked(
   env: NodeJS.ProcessEnv,
   command: string[],
   volume: string,
+  kind: "backup" | "update",
   prepare: () => Promise<void>,
 ) {
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
@@ -409,18 +422,35 @@ async function runLocked(
   for (const signal of signals) process.on(signal, stop);
   try {
     await prepare();
-    const [file, ...args] = command;
-    if (interrupted || !file || !incidentClear(at)) throw new Refused("Maintenance interrupted.");
-    const child = spawn(file, args, {
+    if (interrupted || !incidentClear(at)) throw new Refused("Maintenance interrupted.");
+    // A launcher that didn't stop cleanly stays on record, so nothing resumes by itself after it.
+    const before = present(at.running) ? read<readonly Launcher[]>(at.running).filter(({ group }) => !group) : [];
+    const child = spawn("/bin/sh", ["-c", HELD, "held", ...command], {
       env: { ...env, FACTORY_DATA_ROOT: at.data, FACTORY_POSTGRES_VOLUME: volume },
-      stdio: "inherit",
+      stdio: ["inherit", "inherit", "inherit", "pipe"],
       detached: true,
     });
     pid = child.pid;
-    const [code] = await once(child, "exit").catch(() => [null]);
+    const exit = once(child, "exit").catch(() => [null]);
+    const gate = child.stdio[3];
+    if (pid && gate instanceof Socket) {
+      // A stop can end it before it is let go.
+      gate.on("error", () => {});
+      let go = "";
+      try {
+        const since = await commandStart(pid);
+        if (!since) throw new Refused("Cannot identify the maintenance command, so it was not started.");
+        writePrivate(at.running, JSON.stringify([...before, { name: kind, pid, since, group: true }]));
+        go = "go\n";
+      } finally {
+        gate.end(go);
+      }
+    }
+    const [code] = await exit;
     // The foreground command can exit while a helper is still writing.
     if (group(0)) stop();
     while (group(0)) await pause(50);
+    writePrivate(at.running, JSON.stringify(before));
     if (interrupted || code !== 0 || !incidentClear(at)) throw new Refused("Maintenance command failed.");
   } finally {
     unwatch();
@@ -432,6 +462,8 @@ async function runLocked(
 export async function offline(home: Places, input: NodeJS.ProcessEnv, command: string[], kind: "backup" | "update") {
   const { FACTORY_TOKEN: _token, ...settings } = input;
   const backup = kind === "backup";
+  // The shell that holds the command back would take it for an option of its own.
+  if (!command[0] || command[0].startsWith("-")) throw new Refused("Name a program as the maintenance command.");
   using _command = onlyMaintenance(home);
   const { at, env, config, volume, pair } = selected(home, settings, "deploy/local");
   if (!pair || !config || !volume) throw new Refused("No managed installation.");
@@ -465,7 +497,7 @@ export async function offline(home: Places, input: NodeJS.ProcessEnv, command: s
     requireClear(at);
   }
   using _lock = launcher ? await pauseRunning(at, pair, launcher.maintenance) : undefined;
-  await runLocked(at, env, command, volume, async () => {
+  await runLocked(at, env, command, volume, kind, async () => {
     await stopped(at, env);
     if (launcher && !isDeepStrictEqual(files.toSorted(), (await projectFiles(at, env)).toSorted()))
       throw new Refused("The project files changed during backup.");
