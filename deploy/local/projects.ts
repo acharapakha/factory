@@ -18,7 +18,7 @@ function privateFolder(path: string, optional = false): boolean {
   return true;
 }
 
-function readPrivateFile(file: string): string {
+function readProjectFile(file: string, legacy: boolean, notices?: string[]): string {
   const problem = `${file} must be a real file of yours with mode 0600.`;
   // Open the file itself, then check the descriptor before reading. A pipe must not hold up the check.
   let fd: number;
@@ -29,7 +29,12 @@ function readPrivateFile(file: string): string {
   }
   try {
     const info = fstatSync(fd);
-    if (!info.isFile() || info.uid !== process.getuid?.() || (info.mode & 0o7777) !== 0o600) throw new Error(problem);
+    const mode = info.mode & 0o7777;
+    if (!info.isFile() || info.uid !== process.getuid?.()) throw new Error(problem);
+    if (mode !== 0o600) {
+      if (!legacy || (mode & ~0o044) !== 0o600) throw new Error(problem);
+      notices?.push(`Warning: Others may read ${file}. Run: chmod 600 '${file}'`);
+    }
     if (info.size > MAX_FILE) throw new Error(`${file} is larger than 64 KiB.`);
     const text = readFileSync(fd);
     if (text.length > MAX_FILE) throw new Error(`${file} is larger than 64 KiB.`);
@@ -66,7 +71,8 @@ export function readProjects(
   const profiles = new Map<string, { file: string; definition: string }>();
   const notices: string[] = [];
   const projects = files.map(({ file, label }) => {
-    const text = readPrivateFile(file);
+    const single = file === legacy && files.length === 1;
+    const text = readProjectFile(file, single, notices);
     const parsed = parseProjectFileWithLaunch(text, defaults);
     if (!parsed.ok) throw new Error(`${file}, line ${parsed.error.line}: ${parsed.error.code}`);
     const { project, launch } = parsed.value;
@@ -102,11 +108,11 @@ export function readProjects(
       for (const team of project.allowedTeamIds)
         unique(teams, JSON.stringify([organization, team]), "allowedTeamIds overlap in one Linear organization");
     }
-    for (const [id, { provider, model, effort }] of Object.entries(project.profiles)) {
-      const definition = JSON.stringify([provider, model, effort]);
+    for (const [id, { provider, model, effort, modelClass }] of Object.entries(project.profiles)) {
+      const definition = JSON.stringify([provider, model, effort, modelClass]);
       const earlier = profiles.get(id);
       if (earlier && earlier.definition !== definition)
-        conflict("profileId has different provider, model or effort", earlier.file);
+        conflict("profileId has different provider, model, effort or modelClass", earlier.file);
       profiles.set(id, { file, definition });
     }
 
@@ -115,11 +121,12 @@ export function readProjects(
       allowedHosts = legacyAllowedHosts.split(",").flatMap((host) => host.trim() || []);
       if (!allowedHosts.every(isAllowedHost))
         throw new Error(`${file}: FACTORY_ALLOWED_HOSTS contains an invalid hostname.`);
-      if (allowedHosts.length) notices.push(`${file} inherits its allowed hosts from FACTORY_ALLOWED_HOSTS.`);
+      if (!single && allowedHosts.length)
+        notices.push(`${file} inherits its allowed hosts from FACTORY_ALLOWED_HOSTS.`);
     }
     // Setup opens this file again. Never serve a different set of switches than the one we checked.
     const checkFile = () => {
-      if (text !== readPrivateFile(file)) throw new Error(`${file} changed during startup. Start again.`);
+      if (text !== readProjectFile(file, single)) throw new Error(`${file} changed during startup. Start again.`);
     };
     return { file, label, project, ...launch, allowedHosts, checkFile };
   });

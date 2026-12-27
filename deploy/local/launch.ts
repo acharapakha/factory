@@ -31,7 +31,7 @@ function inventory({ command: [file, ...args], cwd, env }: Program): Promise<Map
   });
 }
 
-function compatible(projects: readonly LocalProject[]) {
+export function compatible(projects: readonly LocalProject[]) {
   if (projects.some((p) => p.approvalCode !== projects[0]?.approvalCode))
     throw new Error("Set the same approvalCode in every project that will run.");
   if (projects.length > 1 && projects.some((p) => p.passthrough))
@@ -83,19 +83,19 @@ export function launch(
   };
 
   const services: ProgramStage = async ({ satOut }) => {
-    if (restored) {
-      compatible(selected);
-      check(selected);
-    } else {
-      selected = selected.filter((p) => !satOut.includes(name("project setup", p)));
+    if (!restored) {
+      const completed = selected.filter((p) => !satOut.includes(name("project setup", p)));
+      if (selected.length && !completed.length) throw new Error("No project completed setup.");
+      selected = completed;
       await binding.save(selected);
     }
     for (const project of selected) project.checkFile();
-    const api = jobs.api(selected);
+    const recoveryOnly = satOut.includes("recovery check");
+    const api = jobs.api(selected, recoveryOnly);
     const start = [rehearse({ ...api, env: { ...api.env, FACTORY_BOOT_ID: bootId, FACTORY_READINESS_FILE: file } })];
     if (!selected[0]) return start;
     start.push(rehearse(jobs.board(selected[0])));
-    if (satOut.includes("recovery check")) return start;
+    if (recoveryOnly) return start;
     const proxy = jobs.proxy;
     if (restored) {
       const [docker, run, ...args] = proxy.command;
@@ -105,31 +105,50 @@ export function launch(
     return start;
   };
 
-  const workers: ProgramStage = ({ satOut }) =>
-    satOut.includes("recovery check")
-      ? []
-      : selected.map(
-          (p): Program => ({
-            ...rehearse(jobs.worker(p)),
-            name: name("worker", p),
-            maySitOut: several ? "continue" : true,
-          }),
-        );
   const withWorker = ({ ready }: StartupProgress) =>
     selected.filter((p) => ready.some((r) => r.name === name("worker", p)));
-  const runner: ProgramStage = (progress) => {
-    const hosts = restored && !several ? selected : withWorker(progress);
-    if (!hosts.length || progress.satOut.includes("recovery check")) return [];
-    return [rehearse({ ...jobs.runner(hosts), maySitOut: restored ? "continue" : true })];
-  };
+  const runnerFirst = restored && !several;
+  const start =
+    (role: "worker" | "runner"): ProgramStage =>
+    (progress) => {
+      if (progress.satOut.includes("recovery check")) return [];
+      const hosts = role === "runner" && !runnerFirst ? withWorker(progress) : selected;
+      return hosts.map(
+        (p): Program =>
+          rehearse({
+            ...jobs[role](p),
+            name: name(role, p),
+            ...(several && { project: p.projectId }),
+            maySitOut: several || (role === "runner" && restored) ? "continue" : true,
+          }),
+      );
+    };
+  const workers = start("worker");
+  const runner = start("runner");
+  let ready: string[] = [];
   const admit: ProgramStage = (progress) => {
-    const line = progress.ready.find((r) => r.name === "runner")?.line;
-    const ids = /^Runner ready for (.+) on host \S+$/.exec(line ?? "")?.[1]?.split(", ") ?? [];
-    const ready = withWorker(progress)
-      .map((p) => p.projectId)
-      .filter((id) => ids.includes(id));
+    ready = withWorker(progress)
+      .filter((p) =>
+        progress.ready.some(
+          (r) => r.name === name("runner", p) && r.line === `Runner ready for ${p.projectId} on host ${jobs.hostId}`,
+        ),
+      )
+      .map((p) => p.projectId);
     publish(ready);
     return [];
+  };
+  const onProjectFailure = (id: string) => {
+    selected = selected.filter((p) => p.projectId !== id);
+    ready = ready.filter((other) => other !== id);
+    publish(ready);
+    // Exit 75 leaves a project selected for recovery, even when it cannot admit new work.
+    return selected.length > 0;
+  };
+  const status = () => {
+    if (!several || ready.length === projects.length) return "The factory runs";
+    const skipped = projects.map((p) => p.projectId).filter((id) => !ready.includes(id));
+    const message = ready.length ? "The factory runs" : "The factory runs for reads and recovery";
+    return `${message}. Projects not serving: ${skipped.join(", ")}`;
   };
   const programs = [
     ...(restored
@@ -137,8 +156,8 @@ export function launch(
       : [...jobs.stack.map(rehearse), rehearse(jobs.migration), setup]),
     services,
     // Keep the original single-project recovery order. With several projects, exclude workers of another build first.
-    ...(restored && !several ? [runner, workers] : [workers, runner]),
+    ...(runnerFirst ? [runner, workers] : [workers, runner]),
     admit,
   ];
-  return { programs, clear, apiOnly: () => !selected.length };
+  return { programs, clear, onProjectFailure, status, apiOnly: () => !selected.length };
 }

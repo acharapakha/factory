@@ -59,7 +59,7 @@ test("only the legacy file with an absent list inherits hosts", (t) => {
     single.projects.map(({ approvalCode, passthrough, criticalPaths }) => [approvalCode, passthrough, criticalPaths]),
     [[false, true, ["infra/**"]]],
   );
-  assert.match(single.notices.join("\n"), /project\.yaml inherits .*FACTORY_ALLOWED_HOSTS/);
+  assert.deepEqual(single.notices, []);
   assert.throws(() => readProjects(home, defaults, "https://hidden.example"), {
     message: /project\.yaml: FACTORY_ALLOWED_HOSTS contains an invalid hostname\.$/,
   });
@@ -103,11 +103,7 @@ for (const [description, field, second] of [
   ["team", "allowedTeamIds", file(2).replace("team2", "team1").replace("org:address", "org:new-address")],
   ["profile model", "profileId", file(2).replace("model: claude-test", "model: claude-other")],
   ["profile effort", "profileId", file(2).replace("effort: high", "effort: low")],
-  [
-    "derived review profile",
-    "profileId",
-    file(2).replace("profileId: main", "profileId: main-review").replace("effort: high", "effort: low"),
-  ],
+  ["derived review profile", "profileId", file(2).replace("profileId: main", "profileId: main-review")],
 ] as const) {
   test(`name both files on a ${description} conflict`, (t) => {
     const { home, folder, write } = installation(t);
@@ -129,11 +125,19 @@ test("project discovery requires private real folders and files", (t) => {
   assert.throws(() => readProjects(home, defaults), /real folder.*0700/);
   chmodSync(home, 0o700);
   chmodSync(legacy, 0o644);
+  const { projects, notices } = readProjects(home, defaults);
+  assert.ok(notices[0]?.includes(`chmod 600 '${legacy}'`));
+  projects[0]?.checkFile();
+  chmodSync(legacy, 0o666);
   assert.throws(() => readProjects(home, defaults), /project\.yaml must be a real file.*0600/);
   chmodSync(legacy, 0o600);
   mkdirSync(folder, { mode: 0o755 });
   assert.throws(() => readProjects(home, defaults), /projects must be a real folder.*0700/);
   chmodSync(folder, 0o700);
+  const named = write("projects/named.yaml", file(2));
+  chmodSync(named, 0o644);
+  assert.throws(() => readProjects(home, defaults), /named\.yaml must be a real file.*0600/);
+  chmodSync(named, 0o600);
   const link = join(folder, "link.yaml");
   symlinkSync(legacy, link);
   assert.throws(() => readProjects(home, defaults), /link\.yaml must be a real file.*0600/);

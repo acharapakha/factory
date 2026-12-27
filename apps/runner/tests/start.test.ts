@@ -87,6 +87,7 @@ async function startBeside(
   made: Parameters<typeof machine>[1],
   projects = [PROJECT],
   broken = false,
+  separate = false,
 ) {
   const { env, data } = machine(t, made);
   if (broken) {
@@ -101,6 +102,11 @@ async function startBeside(
     reports.push(`${projectId}=${passed.length}`);
     return true;
   });
+  if (separate) {
+    const host = { profileId: "main", model: "test", effort: "low", extraProfiles: {}, allowedHosts: [] };
+    env.FACTORY_PROJECT_HOSTS = JSON.stringify(Object.fromEntries(projects.map((id) => [id, host])));
+    for (const key of ["FACTORY_PROFILE_ID", "FACTORY_CLAUDE_MODEL", "FACTORY_CLAUDE_EFFORT"]) delete env[key];
+  }
   const child = spawn(process.execPath, ["src/main.ts"], {
     cwd: new URL("../", import.meta.url),
     env: { ...env, FACTORY_PROJECTS: projects.join(","), FACTORY_RUNNER_URL: url },
@@ -314,4 +320,10 @@ exec '${env.FACTORY_CLAUDE_PROGRAM}' "$@"
     { ...hosts, [second]: { ...host, allowedHosts: ["a.example,b.example"] } },
   ])
     assert.equal(run(invalid), "Runner stopped: Invalid FACTORY_PROJECT_HOSTS\n");
+});
+
+test("when every project fails its program check the last line explains how to fix it", async (t) => {
+  const { code, last } = await startBeside(t, () => false, { loggedOut: true }, [PROJECT, second], false, true);
+  assert.equal(code, 1, last);
+  assert.match(last, /Runner stopped: .*Claude is not logged in/);
 });

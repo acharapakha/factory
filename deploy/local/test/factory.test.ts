@@ -261,6 +261,21 @@ test("a timeout still fails startup when the stopped worker exits 75", async (t)
   assert.deepEqual(noted, ["start worker"]);
 });
 
+test("a project timeout stops its partner and allows the next project to start", async (t) => {
+  const { result, reported, noted } = await run(
+    t,
+    (log) => [
+      { ...lasting("worker", log), project: "one" },
+      { ...lasting("runner", log), project: "one", ready: /^never$/, withinMs: 300 },
+      { ...lasting("next", log), project: "two" },
+    ],
+    { onProjectFailure: (id) => id === "one" },
+  );
+  assert.equal(result, "stopped");
+  assert.ok(reported.some((line) => line.includes("runner was not ready in 0.3 s")));
+  assert.ok(noted.includes("stop worker") && noted.includes("start next"));
+});
+
 // Why: a planner that fails still has to clear readiness and stop the programs it relied on.
 test("a throwing stage runs the stopping hook and tears down earlier programs", async (t) => {
   let log: string;

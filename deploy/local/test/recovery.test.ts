@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
+  chmodSync,
   copyFileSync,
   existsSync,
   mkdirSync,
@@ -17,7 +18,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { parseHosts, parseRunnerConfig } from "../../../apps/runner/src/bindings/runner.ts";
+import { parseHostSettings, parseRunnerConfig } from "../../../apps/runner/src/bindings/runner.ts";
 import { places } from "../factory.ts";
 
 const repository = realpathSync(join(import.meta.dirname, "../../.."));
@@ -228,7 +229,7 @@ esac
   const snapshot = (changes: object) => ({ state: "complete", projects: [{ ...project, ...changes }] });
   putJson("inventory", snapshot({}));
   putJson("temporal", {});
-  async function start(verb: string) {
+  async function start(verb: string, crash = false) {
     put("calls", "");
     const child = spawn(process.execPath, command(verb), { cwd: root, env, timeout: 15_000 });
     let text = "";
@@ -239,11 +240,16 @@ esac
       text += chunk;
       if (String(chunk).includes("The factory runs")) {
         put("admission", readFileSync(join(at.home, "readiness.json"), "utf8"));
-        child.kill("SIGINT");
+        if (crash) put("crash", "");
+        else child.kill("SIGINT");
+      }
+      if (crash && !existsSync(file("last")) && String(chunk).includes("partner stopped")) {
+        put("survivors", readFileSync(join(at.home, "readiness.json"), "utf8"));
+        put("last", "");
       }
     });
     const [code] = await once(child, "close");
-    assert.equal(code, 0, text);
+    assert.equal(code, crash ? 1 : 0, text);
     assert.match(text, /The factory runs/);
     return { text, calls: readFileSync(file("calls"), "utf8") };
   }
@@ -317,13 +323,14 @@ test("resume checks the saved installation and starts only the existing services
 
 // Why: even a plausible answer is incomplete if the inspection failed. The owner can still see the board.
 test("a failed check leaves owner access and withholds the runner and worker", async (t) => {
-  const { start, put, putJson } = recoveryHome(t);
+  const { start, put, putJson, read } = recoveryHome(t);
   await start("up");
   put("mounted", "");
   put("fail", "Database inventory stopped. The database schema is newer than this build.");
   const { text } = await start("resume");
   assert.match(text, /Waiting: .*schema is newer.*Recovery check: incomplete.*Starting API.*Starting board/s);
   assert.match(text, /The factory runs without its proxy, runner and worker/);
+  for (const key of ["FACTORY_RUNNER_PORT", "FACTORY_MCP_PORT"]) assert.equal(read("api").env[key], undefined);
   assert.doesNotMatch(text, /Starting (runner|worker)/);
   putJson("temporal", { [`proj-${PROJECT}`]: "missing_namespace" });
   const missing = await start("resume");
@@ -617,6 +624,7 @@ test("only a project with setup, worker and registered host is admitted", async 
   const { at, start, put, putJson, projectFile, read, run } = recoveryHome(t);
   projectFile(2);
   projectFile(3);
+  projectFile(6);
   projectFile(
     4,
     (text) =>
@@ -629,31 +637,38 @@ test("only a project with setup, worker and registered host is admitted", async 
   put(`fail-${id(2)}`, "");
   put(
     "apps/worker/src/main.ts",
-    `if(process.env.FACTORY_PROJECTS === "${id(3)}") process.exit(75);
+    `if(process.env.FACTORY_PROJECTS === "${id(6)}") process.exit(1);
+    if(process.env.FACTORY_PROJECTS === "${id(3)}") process.exit(75);
     ${capture('"worker-" + process.env.FACTORY_PROJECTS', "Worker ready here")}`,
   );
-  put("apps/runner/src/main.ts", capture('"runner"', `Runner ready for ${id(4)} on host local-29560`));
+  put(
+    "apps/runner/src/main.ts",
+    `
+    if (process.env.FACTORY_PROJECTS === "${PROJECT}") {
+      writeFileSync(process.env.FACTORY_PROXY_SETTINGS, '{"version":1,"runs":[{}]}');
+      process.exit(1);
+    }
+    ${capture('"runner"', `Runner ready for ${id(4)} on host local-29560`)}`,
+  );
   const { calls, text } = await start("up");
-  assert.match(calls, /migrate\nproject inventory\n(project setup\n){4}/);
+  assert.match(calls, /migrate\nproject inventory\n(project setup\n){5}/);
   assert.ok(text.includes(`repo4: ${id(4)}`) && text.includes(`${id(5)} has no project file`));
   assert.match(text, /inherits .*FACTORY_ALLOWED_HOSTS/);
-  for (const name of ["API", "board", "proxy", "runner"]) assert.equal(text.split(`Starting ${name}\n`).length, 2);
+  assert.ok(text.includes(`Projects not serving: ${[PROJECT, id(2), id(3), id(6)].join(", ")}`), text);
+  for (const name of ["API", "board", "proxy"]) assert.equal(text.split(`Starting ${name}\n`).length, 2);
+  assert.ok(!text.includes(`Starting runner ${id(6)}`));
+  assert.deepEqual(JSON.parse(readFileSync(join(at.proxy, "settings.json"), "utf8")).runs, []);
   const { env, initial } = read("api");
-  assert.equal(env.FACTORY_PROJECTS, [PROJECT, id(3), id(4)].join(","));
+  assert.equal(env.FACTORY_PROJECTS, [PROJECT, id(3), id(4), id(6)].join(","));
   assert.equal(env.FACTORY_TOKEN, undefined);
   const runner = read("runner");
-  assert.equal(runner.FACTORY_PROJECTS, [PROJECT, id(4)].join(","));
-  assert.equal(runner.FACTORY_ALLOWED_HOSTS, undefined);
+  assert.deepEqual(parseRunnerConfig(runner).projectIds, [id(4)]);
   assert.equal(runner.FACTORY_TOKEN, undefined);
   assert.equal(runner.PGHOST, undefined);
-  const hosts = parseHosts(runner, parseRunnerConfig(runner));
-  assert.ok("projects" in hosts);
-  assert.deepEqual([...hosts.projects.keys()], [PROJECT, id(4)]);
-  const [first, other] = hosts.projects.values();
-  assert.deepEqual(first?.proxy?.hosts, ["legacy.example.org"]);
-  assert.deepEqual(other?.proxy?.hosts, ["docs.example.org"]);
-  assert.equal(other?.profileId, "other");
-  assert.equal(other?.claude.model, "other-model");
+  const other = parseHostSettings(runner);
+  assert.deepEqual(other.proxy?.hosts, ["docs.example.org"]);
+  assert.equal(other.profileId, "other");
+  assert.equal(other.claude.model, "other-model");
   for (const n of [1, 4]) {
     const worker = read(`worker-${id(n)}`);
     assert.equal(worker.FACTORY_HOST_ID, runner.FACTORY_HOST_ID);
@@ -701,19 +716,39 @@ test("a single project keeps its runner settings and messages with a fresh boot 
   put("apps/runner/src/main.ts", capture('"runner"', `Runner ready for ${PROJECT} on host local-29560`));
   const { text } = await start("up");
   assert.doesNotMatch(text, /inherits|factory: 1111|Starting project inventory/);
-  assert.match(text, /Starting worker\n.*Starting runner\n.*The factory runs\./s);
+  const order = (out: string) =>
+    out
+      .split("\n")
+      .filter((line) => /^(Starting|Stopping) /.test(line))
+      .join("\n");
+  const services = "Starting API\nStarting board\nStarting proxy";
+  const shutdown = "Stopping proxy\nStopping board\nStopping API";
+  assert.equal(
+    order(text),
+    `Starting local stack\nStarting database migration\nStarting project setup\n${services}\nStarting worker\nStarting runner\nStopping runner\nStopping worker\n${shutdown}`,
+  );
+  const message =
+    "The factory runs. API: http://127.0.0.1:29560. Stop it with Ctrl-C.\nBoard: http://factory.localhost:29563. A new browser needs a code. Get one with: pnpm factory:board\n";
+  assert.ok(text.includes(message), text);
   assert.equal(read("runner").FACTORY_ALLOWED_HOSTS, "legacy.example.org");
   assert.equal(read("runner").FACTORY_PROJECT_HOSTS, undefined);
   const first = read("admission");
   assert.deepEqual(first.ready, [PROJECT]);
   put("mounted", "");
-  await start("resume");
+  const resumed = await start("resume");
+  assert.ok(
+    order(resumed.text).endsWith(
+      `Starting recovery check\n${services}\nStarting runner\nStarting worker\nStopping worker\nStopping runner\n${shutdown}`,
+    ),
+    resumed.text,
+  );
+  assert.ok(resumed.text.includes(message), resumed.text);
   const second = read("admission");
   assert.deepEqual(second.ready, [PROJECT]);
   assert.notEqual(first.bootId, second.bootId);
 });
 
-// Both registrations in the runner's line count, including after a restart without setup.
+// Each runner has its own proxy settings file, including after a restart without setup.
 test("two named projects admit tickets together and resume without inheriting legacy hosts", async (t) => {
   const { at, start, put, projectFile, putJson, read, snapshot } = recoveryHome(t);
   rmSync(join(at.home, "project.yaml"));
@@ -724,19 +759,141 @@ test("two named projects admit tickets together and resume without inheriting le
     state: "complete",
     projects: projects.flatMap((projectId) => snapshot({ projectId }).projects),
   });
-  put("apps/runner/src/main.ts", capture('"runner"', `Runner ready for ${projects.join(", ")} on host local-29560`));
+  put(
+    "apps/runner/src/main.ts",
+    `
+    import { writeFileSync } from "node:fs";
+    const id = process.env.FACTORY_PROJECTS;
+    writeFileSync("runner-" + id, JSON.stringify(process.env));
+    console.log("Runner ready for " + id + " on host local-29560");
+    setInterval(() => {}, 1000);`,
+  );
   for (const verb of ["up", "resume"]) {
     if (verb === "resume") put("mounted", "");
     const { calls, text } = await start(verb);
     assert.equal(calls.includes("project setup"), verb === "up");
     assert.equal(read("api").env.FACTORY_PROJECTS, projects.join(","));
-    const runner = read("runner");
-    const hosts = parseHosts(runner, parseRunnerConfig(runner));
-    assert.ok("projects" in hosts);
-    assert.deepEqual(
-      Array.from(hosts.projects.values(), (h) => h.proxy?.hosts),
-      [[], []],
-    );
+    for (const [i, project] of projects.entries()) {
+      const runner = read(`runner-${project}`);
+      const file = i ? `${project}.json` : "settings.json";
+      assert.deepEqual(parseHostSettings(runner).proxy?.hosts, []);
+      assert.equal(runner.FACTORY_PROXY_SETTINGS, join(at.proxy, file));
+      assert.ok(calls.includes(`/settings/${file}`));
+    }
     assert.deepEqual(read("admission").ready, projects, text);
   }
+});
+
+test("a failed setup of every project preserves the previous installation", async (t) => {
+  const { at, start, put, projectFile, run } = recoveryHome(t);
+  projectFile(2);
+  await start("up");
+  const saved = () => readFileSync(join(at.home, "installation.json"), "utf8");
+  const before = saved();
+  for (const n of [1, 2]) put(`fail-${id(n)}`, "");
+  const result = run("up");
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /No project completed setup/);
+  assert.doesNotMatch(result.stdout, /Starting API/);
+  assert.equal(saved(), before);
+});
+
+test("project checks refuse before a login, key change or stack start, even with Docker available", (t) => {
+  const { at, projectFile, run } = recoveryHome(t);
+  projectFile(1, (text) => text.replace("approvalCode: false", "approvalCode: true"));
+  const file = join(at.home, "project.yaml");
+  for (const verb of ["up", "resume"]) {
+    const result = run(verb);
+    assert.equal(result.status, 1);
+    assert.ok(
+      result.stderr.endsWith(`Or approve with a plain yes: write the line approvalCode: false into ${file}.\n`),
+      result.stderr,
+    );
+    assert.equal(result.stdout, "");
+    assert.ok(!existsSync(join(at.runner, "key")));
+  }
+});
+
+test("resume checks the saved projects before changing the runner key", async (t) => {
+  const { at, projectFile, start, run, put } = recoveryHome(t);
+  projectFile(
+    2,
+    (text) => `${text}\nprofiles:\n  second: { provider: codex, model: test, effort: low, modelClass: review }\n`,
+  );
+  const account = join(at.runner, "account");
+  writeFileSync(account, "claude: owner@example.com\ncodex: worker@example.com");
+  await start("up");
+  put("mounted", "");
+  const key = () => readFileSync(join(at.runner, "key"), "utf8");
+  const before = key();
+  writeFileSync(account, "owner@example.com");
+  const result = run("resume");
+  assert.match(result.stderr, /one e-mail address per provider/);
+  assert.doesNotMatch(result.stdout, /Starting /);
+  assert.equal(key(), before);
+});
+
+test("a broken single project still lists the account problem first", (t) => {
+  const { at, projectFile, run } = recoveryHome(t);
+  projectFile(1, () => "[");
+  chmodSync(join(at.runner, "account"), 0o644);
+  const { status, stderr } = run("up");
+  assert.equal(status, 1);
+  assert.match(stderr, /Only you may read .*runner\/account.*\n {2}- .*project\.yaml can't be read: see line 1\./);
+});
+
+test("a legacy file needing enrollment does not hide a broken named project", (t) => {
+  const { projectFile, run } = recoveryHome(t);
+  projectFile(1, (text) => text.replace("approvalCode: false", "approvalCode: true"));
+  projectFile(2, () => "[");
+  assert.match(run("up").stderr, /repo2\.yaml, line/);
+});
+
+test("a readable legacy project starts with a warning and keeps the single worker opt-out", async (t) => {
+  const { at, start, put } = recoveryHome(t);
+  const path = join(at.home, "project.yaml");
+  chmodSync(path, 0o644);
+  put("apps/worker/src/main.ts", "process.exit(75)");
+  const { text } = await start("up");
+  assert.ok(text.includes(`chmod 600 '${path}'`), text);
+  assert.match(text, /The factory runs without its worker, for the reason above\. API:/);
+  assert.doesNotMatch(text, /Starting runner/);
+});
+
+test("another build keeps the board available when the last runner fails", async (t) => {
+  const { start, projectFile, put, read } = recoveryHome(t);
+  projectFile(2);
+  put("apps/runner/src/main.ts", "process.exit(1)");
+  for (const all of [false, true]) {
+    put(
+      "apps/worker/src/main.ts",
+      `if (${all} || process.env.FACTORY_PROJECTS === "${PROJECT}") process.exit(75);
+      console.log("Worker ready here"); setInterval(() => {}, 1000)`,
+    );
+    const { text } = await start("up");
+    assert.match(text, /The factory runs for reads and recovery/);
+    assert.match(text, /Board: http/);
+    assert.deepEqual(read("admission").ready, []);
+    assert.equal(text.includes("Starting runner"), !all);
+  }
+});
+
+test("a worker or runner crash stops its partner and withdraws only their project until the last one fails", async (t) => {
+  const { start, projectFile, put, read } = recoveryHome(t);
+  projectFile(2);
+  const program = (role: string) => `
+    import { existsSync } from "node:fs";
+    const id = process.env.FACTORY_PROJECTS;
+    process.on("SIGTERM", () => { console.log("partner stopped"); process.exit(); });
+    setInterval(() => {
+      if (id === "${PROJECT}" && "${role}" === "worker" && existsSync("crash")) process.exit(1);
+      if (id !== "${PROJECT}" && "${role}" === "runner" && existsSync("last")) process.exit(2);
+    }, 20);
+    console.log("${role === "worker" ? "Worker" : "Runner"} ready for " + id + " on host local-29560");`;
+  for (const role of ["worker", "runner"]) put(`apps/${role}/src/main.ts`, program(role));
+  const { text } = await start("up", true);
+  assert.deepEqual(read("admission").ready, [PROJECT, id(2)]);
+  assert.deepEqual(read("survivors").ready, [id(2)]);
+  assert.deepEqual(read("stop").ready, []);
+  assert.ok(text.includes(`runner ${id(2)} ended with exit code 2`), text);
 });

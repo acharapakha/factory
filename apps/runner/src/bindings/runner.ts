@@ -285,6 +285,7 @@ export async function hostRegistrations(
   checks?: CheckReports,
 ) {
   const registrations = [];
+  let failure: string | undefined;
   const recover = "Check access to the project's host folder and Docker, then stop the factory and start it again.";
   for (const projectId of config.projectIds) {
     try {
@@ -301,15 +302,16 @@ export async function hostRegistrations(
     } catch (error) {
       if (error instanceof ProgramCheckFailed) {
         if (!("projects" in settings)) throw await runnerStopped(settings.live, config.projectIds, error.message);
+        failure ??= error.message;
         report(`Runner skipped project ${projectId}. ${error.message}`);
         continue;
       }
       if (!(error instanceof Error && "type" in error && error.type === "host_recovery_failed")) throw error;
+      failure = `No project host could recover. ${recover}`;
       report(`Runner skipped project ${projectId} because its host could not recover. ${recover}`);
     }
   }
-  if (!registrations.length)
-    throw await runnerStopped(settings.live, config.projectIds, `No project host could recover. ${recover}`);
+  if (!registrations.length) throw await runnerStopped(settings.live, config.projectIds, failure ?? recover);
   return registrations;
 }
 
@@ -321,7 +323,7 @@ export async function runRunner(
   ready: (line: string) => void,
   workers = runWorkers,
 ) {
-  // The launcher gives each additional host three more minutes to check its programs.
+  // Allow each additional host three more minutes to check its programs.
   const deadline = performance.now() + 300_000 + 180_000 * (config.projectIds.length - 1);
   const checks = await checkReports(settings.live, config.projectIds, report);
   const clear = () => Promise.all(Array.from(checks.values(), (check) => check.clear()));

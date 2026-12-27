@@ -78,6 +78,14 @@ const WATCHED = new Map([
   ["apps/worker/src/bindings/service.ts", ["criticalPaths", "passthrough"]],
   ["apps/worker/src/bindings/worker.ts", ["criticalPaths", "passthrough", "programsMayApprove"]],
   [
+    "deploy/local/launch.ts",
+    ["FACTORY_BOOT_ID", "FACTORY_READINESS_FILE", "approvalCode", "compatible", "passthrough", "publish", "ready"],
+  ],
+  [
+    "deploy/local/projects.ts",
+    ["approvalCode", "checkFile", "criticalPaths", "launch", "parseProjectFileWithLaunch", "passthrough"],
+  ],
+  [
     "deploy/local/factory.ts",
     [
       ...["FACTORY_APPROVAL_CODE", "FACTORY_CRITICAL_PATHS", "FACTORY_PASSTHROUGH", "FACTORY_PROJECTS"],

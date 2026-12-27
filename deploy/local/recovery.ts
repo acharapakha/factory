@@ -454,15 +454,13 @@ export function resumeChecks(
   rehearse: (program: Program) => Program,
 ): (Program | ProgramStage)[] {
   const [stack] = programs.stack;
-  const runner = programs.runner(projects);
   const check: Program = {
     name: "recovery check",
     command: [process.execPath, import.meta.filename],
     cwd: repository,
     env: {
       ...programs.migration.env,
-      TEMPORAL_ADDRESS: runner.env.TEMPORAL_ADDRESS ?? "",
-      FACTORY_PROJECTS: runner.env.FACTORY_PROJECTS ?? "",
+      ...programs.temporal(projects),
     },
     maySitOut: "continue",
     withinMs: 180_000,
