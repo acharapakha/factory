@@ -206,7 +206,7 @@ for (const [name, text, reason] of [
   ["empty binding beside profiles", bound.replace("[main]", "[]").replace("[second]", "[]"), /one profile/],
   ["wrong model class", bound.replace("modelClass: review", "modelClass: coding"), /model class/],
   ["unknown profile", bound.replace("[second]", "[missing]"), /unknown profile/],
-  ["long chain", bound.replace("[main]", "[main, main]"), /one profile/],
+  ["repeated profile", bound.replace("[main]", "[main, main]"), /more than once/],
   ["inactive role", bound.replace("validator:", "researcher:"), /inactive role/],
   [
     "distinction from an inactive role",

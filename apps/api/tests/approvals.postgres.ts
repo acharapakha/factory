@@ -214,6 +214,11 @@ async function open(
   });
   t.after(() => db.close());
 
+  await admin.query("insert into public.projects values ($1,1,2,1),($2,2,2,1),($3,3,2,1) on conflict do nothing", [
+    p1,
+    p2,
+    INSTANCE,
+  ]);
   const enrol = async (actor: { instanceId: string; actorId: string; kind: string }, projects: string[]) => {
     const { instanceId, kind, actorId } = actor;
     const key = digest({ instanceId, kind, actorId }).slice(7);
@@ -1247,8 +1252,7 @@ test("a program's yes is judged again in the moment it is stored", async (t) => 
       () => "approved",
       (error: unknown) => error,
     );
-    for (let waits = false; !waits; )
-      waits = (await admin.query("select 1 from pg_locks where not granted")).rows.length > 0;
+    await waiting(admin, 1);
     const { rowCount } = await admin.query(change, [name === "stopping" ? asked.itemId : asked.approvalId]);
     assert.equal(rowCount, 1);
     await admin.query("commit");
@@ -1401,8 +1405,7 @@ test("the owner takes an approval back until its first step is sent", async (t) 
     () => "taken back",
     (error: unknown) => error,
   );
-  for (let waits = false; !waits; )
-    waits = (await admin.query("select 1 from pg_locks where not granted")).rows.length > 0;
+  await waiting(admin, 1);
   await admin.query("commit");
   assert.ok(refused("stale_revision")(await late));
   assert.equal(await state(sent), "approved");

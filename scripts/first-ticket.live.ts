@@ -37,6 +37,7 @@ function codeOf(seed: Buffer): string {
 }
 
 /** When the worker is killed. After the push is the hardest moment: it went out, and nothing here knows. */
+// biome-ignore lint/suspicious/noUndeclaredEnvVars: This live proof runs directly.
 const moment = process.env.FIRST_TICKET_WORKER_DIES ?? "after the push";
 /**
  * With one of the moments a second agent reads the change before the owner is asked. It is the one with a join, because
@@ -63,6 +64,7 @@ async function machine(workType: string) {
   const docker = (...args: string[]) =>
     execFileSync("docker", args, { cwd: inRepository("deploy/local"), env, encoding: "utf8" });
   const image = docker("image", "inspect", "sandbox-base:local", "--format", "{{index .RepoDigests 0}}").trim();
+  // biome-ignore lint/suspicious/noUndeclaredEnvVars: This live proof uses the Docker endpoint of its caller.
   const dockerSocket = /^unix:\/\/(.*)$/.exec(process.env.DOCKER_HOST ?? "")?.[1] ?? "/var/run/docker.sock";
   const scanner = (await node("packages/platform/scan/scripts/fetch-gitleaks.ts")).trim();
   const project = readProject(at);
@@ -93,6 +95,7 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
   const output: string[] = [];
   const report = (line: string) => {
     output.push(line);
+    // biome-ignore lint/suspicious/noUndeclaredEnvVars: This live proof runs directly.
     if (process.env.FIRST_TICKET_LOG) console.error(`${new Date().toISOString()} ${line}`);
   };
   const started = new Set<string>();

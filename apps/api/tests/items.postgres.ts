@@ -8,7 +8,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { type TestContext, test } from "node:test";
-import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { githubReadGuide } from "@acharapakha/factory-connectors/github";
@@ -2049,22 +2048,28 @@ test("a waiting start checks readiness under the start lock", async (t) => {
 
 // Why: activation must wait for a start that already checked its release and is still storing the intake.
 test("release activation cannot overtake a start that checked its release", async (t) => {
-  const { context, start } = await setup(t);
+  const { context, projectId, start } = await setup(t);
   const operator = await operatorClient();
   try {
     await operator.query("begin");
-    await operator.query("lock table public.intakes in share mode");
+    await operator.query(`set local app.project_id='${projectId}'`);
+    // The same try of the ticket stops this start at its insert. A table lock would also stop those of other test files.
+    await operator.query(
+      `insert into public.intakes values
+       ($1,'held','tracker:workspace-1','id-EX-1',1,'held','task','{}','{}',null,null,now())`,
+      [projectId],
+    );
     const started = start("first");
     await waiting(operator, 1);
     const refused = assert.rejects(
       recordRuntimeRelease(context, { workflowId: "next-release", effectSeq: 0 }, aRelease({ releaseId: "second" })),
       /Changing the active release while items are open/,
     );
-    // Keep both promise rejections observable after releasing the test's table lock.
+    // Keep both promise rejections observable after releasing the start.
     const outcomes = Promise.all([started, refused]);
     void outcomes.catch(() => {});
     await waiting(operator, 2);
-    await operator.query("commit");
+    await operator.query("rollback");
     assert.equal((await outcomes)[0].disposition, "applied");
   } finally {
     await operator.end();
@@ -2243,7 +2248,7 @@ test("the owner sees the writer's choices while idle and the selected option in 
   );
   assert.doesNotMatch(cli("status", itemId), /talk item-writer/);
   // Fill the wire text limit. The answer cites an option without repeating its text.
-  const remaining = 65536 - Buffer.byteLength(options.join("") + "Keep it");
+  const remaining = 65536 - Buffer.byteLength(`${options.join("")}Keep it`);
   await asOwner("update public.messages set body=jsonb_set(body,'{body,value,data,text}',to_jsonb(repeat('x',$1)))", [
     remaining,
   ]);

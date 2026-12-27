@@ -248,14 +248,21 @@ const ROWS: readonly Row[] = [
 ];
 /** The run has to wait for its own limits here. */
 const ENDLESS: readonly Row[] = [
-  // Clearing up proves nothing, so its failure stops nothing, and it has a limit on every way out.
+  // Every step has a limit. Only the host must confirm that its session is gone.
   ...(
     ["scheduling.release.v1", "session.teardown.v1", "messaging.scanMailbox.v1", "context.recordSummary.v1"] as const
-  ).flatMap((name): Row[] => [
-    [`${name} failing at the end`, [fails(name, "for good", atEnd)], IN_TIME],
-    [`${name} without an end`, [fails(name, "for ever", atEnd)], IN_TIME],
-    [`${name} without an end after a cancel`, [...turn(["lost"]), fails(name, "for ever", atEnd)], WITHOUT],
-  ]),
+  ).flatMap((name): Row[] => {
+    const end = name === "session.teardown.v1" ? UNPROVEN : IN_TIME;
+    return [
+      [`${name} failing at the end`, [fails(name, "for good", atEnd)], end],
+      [`${name} without an end`, [fails(name, "for ever", atEnd)], end],
+      [
+        `${name} without an end after a cancel`,
+        [...turn(["lost"]), fails(name, "for ever", atEnd)],
+        end === UNPROVEN ? end : WITHOUT,
+      ],
+    ];
+  }),
   [
     "a call that fails, and a release without an end",
     [fails("messaging.present.v1"), fails("scheduling.release.v1", "for ever", atEnd)],
