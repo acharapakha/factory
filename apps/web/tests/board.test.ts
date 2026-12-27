@@ -78,6 +78,7 @@ async function setup(t: TestContext, withQueue = false) {
   };
   return {
     port,
+    apiUrl,
     address: `http://factory.localhost:${port}`,
     folder: env.FACTORY_BOARD_ROOT,
     start,
@@ -216,6 +217,69 @@ test("only the page itself, opened with a one-time code, gets the project's data
   assert.match(String(left.headers["set-cookie"]), new RegExp(`^board-${port}=; .*Path=/; Max-Age=0$`));
   assert.equal((await read(signedIn)).status, 401);
   assert.equal((await read(other)).status, 200);
+});
+
+// The login can expire between reading the items and reading the inbox, a mark or the change.
+test("a refusal on any factory read reaches the page and invalidates the shared board", {
+  timeout: 60_000,
+}, async (t) => {
+  const { port, address, apiUrl, start, newCode } = await setup(t);
+  let deny = /\/inbox$/;
+  let unavailable = false;
+  const held = Promise.withResolvers<ServerResponse>();
+  let holdBoard = false;
+  const proxy = createHttpServer(({ url, headers }, response) => {
+    const path = new URL(url ?? "/", apiUrl);
+    if (holdBoard && path.pathname.endsWith("/work")) return held.resolve(response);
+    if (deny.test(path.pathname)) {
+      if (unavailable) return response.writeHead(500).end();
+      delete headers.authorization;
+    }
+    request(path, { headers: { ...headers, host: path.host } }, (reply) => {
+      response.writeHead(reply.statusCode ?? 500, reply.headers);
+      reply.pipe(response);
+    }).end();
+  }).listen(0, "127.0.0.1");
+  t.after(() => proxy.close());
+  await once(proxy, "listening");
+  const at = proxy.address();
+  assert.ok(at && typeof at === "object");
+  await start({ FACTORY_API_URL: `http://127.0.0.1:${at.port}` });
+  const own = { Host: `factory.localhost:${port}`, "Sec-Fetch-Site": "same-origin" };
+  const login = { ...own, Origin: address, "Content-Type": "application/json" };
+  const entered = await send(port, "POST", "/login", login, JSON.stringify({ code: newCode() }));
+  const Cookie = entered.headers["set-cookie"]?.[0]?.split(";")[0] ?? "";
+  const read = (path: string) =>
+    send(port, "GET", `/data/${path}`, { ...own, Cookie, "X-Board-Key": JSON.parse(entered.body).key });
+  for (const [part, path] of [
+    [/\/work$/, "board"],
+    [/\/inbox$/, "board"],
+    [/\/mark$/, "board"],
+    [/\/approvals\/appr-2$/, "approvals/appr-2"],
+    [/\/evidence\//, "approvals/appr-2"],
+    [/\/spend$/, "usage/item-2"],
+    [/\/tickets$/, "queue"],
+  ] as const) {
+    deny = part;
+    if (path !== "board") assert.equal((await read("board")).status, 200);
+    const { status, body } = await read(path);
+    assert.deepEqual([status, JSON.parse(body)], [502, { problem: "login_refused" }], part.source);
+    // A reload starts with the board. Even a partial board must wait for the refused read.
+    unavailable = true;
+    const reload = await read("board");
+    assert.equal(reload.status, 502, part.source);
+    assert.deepEqual(JSON.parse(reload.body), { problem: "login_refused" });
+    unavailable = false;
+  }
+  // A concurrent board read is shared with other tabs. Cancel it at the factory, too.
+  deny = /\/spend$/;
+  holdBoard = true;
+  const reading = read("board");
+  const pending = await held.promise;
+  const closed = once(pending, "close");
+  assert.equal((await read("usage/item-2")).status, 502);
+  assert.deepEqual(JSON.parse((await reading).body), { problem: "login_refused" });
+  await closed;
 });
 
 // Why: a slow factory would get slower with every open tab, if each of them started a question of its own.
@@ -426,6 +490,28 @@ test("a 401 from the board, usage, approval or queue returns the page to sign-in
   }
 });
 
+test("a refused queue or item read leaves only the login notice and sign-out", async (t) => {
+  const { board, page } = await opened(t, true);
+  for (const path of ["queue", "usage/item-2", "approvals/appr-2"]) {
+    await page.goto(board.address);
+    await page.getByLabel("One-time code").fill(board.newCode());
+    await page.keyboard.press("Enter");
+    const refresh = page.getByRole("button", { name: "Ask Linear now" });
+    await refresh.waitFor();
+    const route = path === "queue" ? /\/data\/queue(\/now)?$/ : `**/data/${path}`;
+    await page.route(route, (request) => request.fulfill({ status: 502, json: { problem: "login_refused" } }));
+    if (path === "queue") await refresh.click();
+    else await page.getByRole("link", { name: "EX-2 Drop the old audit columns" }).click();
+    await page.getByText("The factory no longer accepts the board's login.").waitFor();
+    assert.doesNotMatch(await page.locator("body").innerText(), /proj-1|EX-|Drop the old|Agent time|approval/i);
+    assert.equal(await page.locator("a, pre").count(), 0);
+    assert.equal(await page.title(), "Factory board");
+    await page.getByRole("button", { name: "Sign out" }).click();
+    await page.getByLabel("One-time code").waitFor();
+    await page.unroute(route);
+  }
+});
+
 test("the header signs out from the board and an item, keeping the address", async (t) => {
   const { board, page, context } = await opened(t);
   await page.goto(board.address);
@@ -558,8 +644,8 @@ test("the page shows what waits for the owner, and says so when it no longer kno
   await page.getByText("No approval waits for you.").waitFor();
   await board.answers("revoked");
   await page.getByText("The factory no longer accepts the board's login.").waitFor();
-  await page.getByText("None was waiting then. Whether one waits now is unknown.").waitFor();
-  assert.equal(await page.getByText("No approval waits for you.").count(), 0);
+  assert.equal(await page.locator("header, section").count(), 0);
+  assert.ok(await page.getByRole("button", { name: "Sign out" }).isVisible());
   await clean();
 });
 
@@ -792,7 +878,9 @@ test("an item shows the exact change its approval is about, and no command once 
   await board.answers("usual");
   await copy.waitFor();
   await board.answers("revoked");
-  await page.getByText("Whether this still waits is unknown at the moment").waitFor();
+  await page.getByText("The factory no longer accepts the board's login.").waitFor();
+  assert.equal(await page.getByText("The exact change").count(), 0);
+  assert.equal(await page.getByText("Drop the old audit columns").count(), 0);
   assert.equal(await copy.count(), 0);
 
   // A run that was stopped can go on. Both commands are there, but only as long as that is known.
@@ -807,8 +895,8 @@ test("an item shows the exact change its approval is about, and no command once 
   await copy.press("Enter");
   await page.getByText("Copied.").waitFor();
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), await resume?.textContent());
-  await board.answers("revoked");
-  await page.getByText("The factory no longer accepts the board's login.").waitFor();
+  await board.answers("no-work-list");
+  await page.getByText(/^The factory stopped answering/).waitFor();
   assert.equal(await page.getByText("its work so far is lost.").count(), 1);
   assert.deepEqual([await resume?.count(), await cancel?.count()], [0, 0]);
 
@@ -1240,14 +1328,14 @@ test("the theme switch changes between Solarized dark and Paper, survives a relo
   // Also check the sticky warning banner in Paper and Solarized dark.
   await page.setViewportSize({ width: 1280, height: 900 });
   expecting502 = true;
-  await board.answers("revoked");
-  await page.getByText("The factory no longer accepts the board's login.").waitFor();
+  await board.answers("no-work-list");
+  await page.getByText(/^The factory stopped answering/).waitFor();
   await checkA11yAndContrast("stale banner paper");
   await darkOption.click();
   await checkA11yAndContrast("stale banner solarized-dark");
   await paperOption.click();
   await board.answers("usual");
-  await page.getByText("The factory no longer accepts the board's login.").waitFor({ state: "detached" });
+  await page.getByText(/^The factory stopped answering/).waitFor({ state: "detached" });
   expecting502 = false;
 
   // Reload while holding the React bundle: first paint (HTML + /theme.js + CSS) must already be Paper, with no flash.

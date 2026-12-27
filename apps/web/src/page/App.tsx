@@ -261,12 +261,21 @@ interface ShownProps {
   readonly onRefreshQueue: () => void;
   readonly now: number;
 }
-function Shown({ board, problem, itemId, approvals, usage, queue, onRefreshQueue, now, signOut }: ShownProps) {
+function SignOut({ signOut }: { readonly signOut: BoardController["signOut"] }) {
   const [leaving, setLeaving] = useState<"idle" | "sending" | "failed">("idle");
   async function leave() {
     setLeaving("sending");
     if (!(await signOut())) setLeaving("failed");
   }
+  return (
+    <>
+      <Button label="Sign out" onClick={leave} isLoading={leaving === "sending"} />
+      {leaving === "failed" && <p role="alert">Couldn’t confirm sign-out. Try again.</p>}
+    </>
+  );
+}
+
+function Shown({ board, problem, itemId, approvals, usage, queue, onRefreshQueue, now, signOut }: ShownProps) {
   const fresh = problem === undefined && now - Date.parse(board.asOf) < FRESH_MS;
   const open = waiting(board).length;
   // Whoever comes back to the board goes on where they left it.
@@ -293,8 +302,7 @@ function Shown({ board, problem, itemId, approvals, usage, queue, onRefreshQueue
           As of <time dateTime={board.asOf}>{clock(board.asOf)}</time>
         </p>
         <ThemeSwitch />
-        <Button label="Sign out" onClick={leave} isLoading={leaving === "sending"} />
-        {leaving === "failed" && <p role="alert">Couldn’t confirm sign-out. Try again.</p>}
+        <SignOut signOut={signOut} />
       </header>
       <main>
         {!fresh && (
@@ -361,7 +369,11 @@ export function App({ controller }: { readonly controller: BoardController }) {
             title="The state of the factory is unknown"
             description={PROBLEMS[connection.problem]}
           />
-          <Button label="Load the page again" onClick={() => location.reload()} />
+          {connection.problem === "login_refused" ? (
+            <SignOut signOut={controller.signOut} />
+          ) : (
+            <Button label="Load the page again" onClick={() => location.reload()} />
+          )}
         </Alone>
       );
     case "shown":
