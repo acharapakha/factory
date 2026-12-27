@@ -75,7 +75,10 @@ const WATCHED = new Map([
   ["packages/features/session/src/activities/host/push.ts", ["leadsToOne", "protectedPaths", "unnamed", "unsafeLink"]],
   ["packages/features/projects/src/api/index.ts", ["approvalCode", "criticalPathsOf", "passthrough", "passthroughOf"]],
   ["apps/api/src/bindings/approvals.ts", ["approvalCode", "owner", "passthrough", "ready"]],
-  ["apps/api/src/bindings/items.ts", ["approvalCode", "approving", "owner", "passthrough", "programReach", "ready"]],
+  [
+    "apps/api/src/bindings/items.ts",
+    ["approvalCode", "approving", "owner", "passthrough", "programReach", "ready", "served"],
+  ],
   ["apps/api/src/bindings/serve.ts", ["approvalCode", "approvalNeedsCode", "passthrough", "programsMayApprove"]],
   [
     "apps/worker/src/bindings/shipping.ts",
@@ -94,7 +97,16 @@ const WATCHED = new Map([
   ["apps/worker/src/bindings/worker.ts", ["criticalPaths", "passthrough", "programsMayApprove"]],
   [
     "deploy/local/launch.ts",
-    ["FACTORY_BOOT_ID", "FACTORY_READINESS_FILE", "approvalCode", "compatible", "passthrough", "publish", "ready"],
+    [
+      "FACTORY_BOOT_ID",
+      "FACTORY_READINESS_FILE",
+      "approvalCode",
+      "compatible",
+      "passthrough",
+      "publish",
+      "ready",
+      "served",
+    ],
   ],
   [
     "deploy/local/projects.ts",
