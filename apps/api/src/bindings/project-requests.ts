@@ -51,6 +51,8 @@ export type ProjectRequestProblem = {
   step: NonNullable<InstanceProjects["projects"][number]["problem"]>["step"];
   code: ProjectRequestProblemCode;
   subject?: string;
+  /** The project that `subject` names. Never sent: the API names it only to a login that can open this project. */
+  subjectId?: ProjectId;
   matches?: readonly Team[];
 };
 
@@ -153,12 +155,19 @@ function isRequest(value: unknown): value is ProjectRequest {
   );
 }
 
+/** An ID that is none stays, so that the contract refuses the problem. */
+function withoutId(problem: unknown): unknown {
+  if (typeof problem !== "object" || problem === null || !("subjectId" in problem)) return problem;
+  const { subjectId, ...rest } = problem;
+  return uuid(subjectId) ? rest : problem;
+}
+
 /** Whether the contract lets a client see this. One bad row would make it refuse the whole list. */
-function listed(row: Readonly<Record<string, unknown>>): boolean {
+function listed({ problem, ...row }: Readonly<Record<string, unknown>>): boolean {
   const request = { name: "name", repository: "owner/repository", linearTeam: "team" };
   return validateContract("urn:factory:projects:InstanceProjects:1", {
     acceptsProjects: true,
-    projects: [{ ...request, ...row }],
+    projects: [{ ...request, ...row, ...(problem !== undefined && { problem: withoutId(problem) }) }],
   }).ok;
 }
 

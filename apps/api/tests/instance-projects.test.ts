@@ -71,7 +71,7 @@ const SERVICE = `
   }, instanceProjects({
     owner: async () => person.actor, readiness, folder: process.env.FACTORY_PROJECT_REQUESTS,
     ownsInstance: async (who) => ("actor" in who ? who.actor : who).actorId === person.actor.actorId,
-    listProjects: async () => readiness.served().filter((id) => id !== process.env.HIDDEN),
+    listProjects: async () => process.env.VISIBLE?.split(",") ?? readiness.served().filter((id) => id !== process.env.HIDDEN),
   }));
   console.log("http://127.0.0.1:" + server.address().port);
 `;
@@ -325,18 +325,26 @@ test("a project the caller can't open isn't named", async (t) => {
 });
 
 test("a refusal names the project in the way only to a login that can open it", async (t) => {
-  for (const [hidden, subject] of [
-    ["", "docs"],
-    [second, undefined],
+  // The second project isn't served, as after it was archived. The login's own list decides, not the launcher's.
+  for (const [visible, subject] of [
+    [[first, second], "docs"],
+    [[first], undefined],
   ] as const) {
-    const { ask, as, publish, progress } = await setup(t, { HIDDEN: hidden });
-    publish({ open: true }, { served: [first, second] });
+    const { ask, as, progress } = await setup(t, { VISIBLE: visible.join() });
     await ask("chat", { name: "site" });
-    const problem = { step: "checking", code: "repository_in_use", subject: "docs" };
-    progress("site", { projectId: randomUUID(), state: "refused", problem });
-    const [refused] = row(await as("chat").listInstanceProjects(), "site");
-    assert.equal(refused?.problem?.code, "repository_in_use");
-    assert.equal(refused?.problem?.subject, subject);
+    const refuse = async (problem: object) => {
+      progress("site", { projectId: randomUUID(), state: "refused", problem: { step: "checking", ...problem } });
+      return row(await as("chat").listInstanceProjects(), "site")[0]?.problem;
+    };
+    for (const code of ["repository_in_use", "team_in_use"]) {
+      const answer = await refuse({ code, subject: "docs", subjectId: second });
+      assert.deepEqual(answer, { step: "checking", code, ...(subject && { subject }) });
+      // Whose name it is isn't known, so nobody gets it.
+      assert.deepEqual(await refuse({ code, subject: "docs" }), { step: "checking", code });
+    }
+    const taken = { step: "checking", code: "name_in_use", subject: "site" };
+    assert.deepEqual(await refuse({ ...taken, subject: "docs", subjectId: second }), taken);
+    assert.equal(await refuse({ code: "team_in_use", subject: "docs", subjectId: "no ID" }), undefined);
   }
 });
 
@@ -367,7 +375,7 @@ test("a refusal gives its reason, and a file that can't be read gives nothing aw
   const { ask, as, folder, files, progress, publish } = await setup(t);
   await ask("chat");
   const refusal = { step: "checking", code: "team_in_use", subject: "factory" };
-  progress("docs", { projectId: second, state: "refused", problem: refusal });
+  progress("docs", { projectId: second, state: "refused", problem: { ...refusal, subjectId: first } });
   const [refused] = row(await as("chat").listInstanceProjects(), "docs");
   assert.deepEqual([refused?.state, refused?.problem, refused?.projectId], ["refused", refusal, undefined]);
   // Shortly before the launcher says that it starts, the project is served: the earlier wait is over.
