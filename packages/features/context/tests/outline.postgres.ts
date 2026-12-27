@@ -6,6 +6,7 @@ import { contextActivities } from "@acharapakha/factory-features/context/activit
 import {
   bindBatch,
   commitTurn,
+  fenceAttempt,
   readLedger,
   readRunEvidence,
   recordActivity,
@@ -46,11 +47,12 @@ async function checkpoint(
   { context }: LiveProject,
   move: ReturnType<typeof moves>,
   { logicalTurn, fence }: Run,
+  turnOutcome: "continue" | "result" = "result",
   wipCommit?: string,
 ) {
   await move("admitting", { type: "admit_requested", inputAvailable: true, paused: false, ownerInput: false });
   await move("in_turn", { type: "turn_reserved", turn: logicalTurn });
-  const batchId = `batch-${logicalTurn.logicalTurnSeq}`;
+  const batchId = `batch-${fence.runId}-${logicalTurn.logicalTurnSeq}`;
   await bindBatch(
     context,
     { logicalTurn, fence },
@@ -64,7 +66,21 @@ async function checkpoint(
     command,
     {
       labels: clean,
-      ...(wipCommit ? {} : { resultRef: command.journalRef }),
+      ...(turnOutcome === "result" && { resultRef: command.journalRef }),
+      ...(turnOutcome === "result" &&
+        wipCommit && {
+          summary: {
+            repository: "repo",
+            baseRevision: base,
+            headRevision: wipCommit,
+            truncated: false,
+            files: [],
+            diffRef: "diff",
+            diffDigest: digest("diff"),
+            commitCount: 1,
+            labels: clean,
+          },
+        }),
       completion: {
         variant: "completed",
         logicalTurn,
@@ -76,31 +92,33 @@ async function checkpoint(
         stagedRequests: [],
         failureObservations: [],
         stopReason: "end",
-        ...(wipCommit ? { turnOutcome: "continue", wipCommit } : { turnOutcome: "result" }),
+        turnOutcome,
+        ...(wipCommit && { wipCommit }),
       },
     },
     testChannelRules,
   );
-  const covered = (await readLedger(context, 0, 100)).at(-1)?.position;
-  await move("idle", { type: "turn_committed", outcome: wipCommit ? "continue" : "result" });
-  return { resultRef: command.journalRef, covered };
+  await move("idle", { type: "turn_committed", outcome: turnOutcome });
+  return command.journalRef;
 }
+
+const base = "a".repeat(40);
+const commit = "b".repeat(40);
 
 const refused = (code: string) => (error: unknown) =>
   error instanceof ApplicationFailure && error.nonRetryable === true && error.type === code;
 
-test("concurrent completions and replay keep one item fact at the original coverage with all source labels", async (t) => {
+test("concurrent completions and replay keep one fact with only the item labels and no discarded commit", async (t) => {
   const project = await openProject(t);
   const { projectId, context } = project;
-  const run = await startRun(project, "writer");
+  const run = await startRun(project, "writer", { baseRevision: base });
   const { runId, assignmentId, itemId, fence } = run;
   const move = moves(project, runId);
   await move("provisioning", { type: "slots_granted" });
-  const commit = "b".repeat(40);
   await move("idle", { type: "sandbox_ready" });
-  await checkpoint(project, move, run, commit);
+  await checkpoint(project, move, run, "continue", commit);
   const logicalTurn = await reserveTurn(context, { projectId, assignmentId, fence, requestId: "second" }, testRunRules);
-  const { resultRef, covered } = await checkpoint(project, move, { ...run, logicalTurn });
+  const resultRef = await checkpoint(project, move, { ...run, logicalTurn });
   await move("completed", { type: "task_result_submitted" });
   await recordActivity(
     context,
@@ -134,15 +152,15 @@ test("concurrent completions and replay keep one item fact at the original cover
   assert.deepEqual(await contextActivities({ context, build: "another" })["context.recordSummary.v1"](request), first);
 
   const reader = await startRun(project, "next", { item: "writer" });
-  const { entries, runs } = await readRunEvidence(context, reader.fence, (value) => ({ value, labels: value.labels }));
+  const { entries } = await readRunEvidence(context, reader.fence, (value) => ({ value, labels: value.labels }));
   assert.equal(entries.length, 1);
   const [entry] = entries;
   assert.equal(entry?.id, summaryId);
   assert.deepEqual(entry?.producer, project.actor);
   assert.equal(entry?.provenanceRef, summaryId);
   assert.deepEqual(entry?.labels, {
-    untrusted: true,
-    uSources: ["assignment", "run"],
+    untrusted: false,
+    uSources: [],
     sensitive: true,
     sSources: ["item"],
   });
@@ -150,24 +168,67 @@ test("concurrent completions and replay keep one item fact at the original cover
     variant: "fact",
     factType: "run.outline",
     subjectId: runId,
-    statement: `Writer completed in 2 turns. Last recorded commit: ${commit}.`,
+    statement: "Run completed in 2 turns.",
     evidence: [],
   });
-  assert.deepEqual(
-    runs.find((r) => r.runId === runId),
-    {
-      runId,
-      itemId,
-      assignmentId,
-      traversalId: "traversal-writer",
-      role: "lead",
-      beganAt: 1,
-      turns: 2,
-      coversThrough: covered,
-      commit,
-      reviewedHead: null,
-    },
+});
+
+test("a result with a stored head names the commit without guessing a role", async (t) => {
+  const project = await openProject(t);
+  const { projectId, context } = project;
+  const run = await startRun(project, "build", { baseRevision: base });
+  const { runId } = run;
+  const move = moves(project, runId);
+  await move("provisioning", { type: "slots_granted" });
+  await move("idle", { type: "sandbox_ready" });
+  const resultRef = await checkpoint(project, move, run, "result", commit);
+  await move("completed", { type: "task_result_submitted" });
+  const call = contextActivities({ context, build: "worker" })["context.recordSummary.v1"];
+  await call({ projectId, runId, outcome: { variant: "completed", runId, resultRef } });
+  assert.equal(
+    (await readLedger(context, 0, 100)).at(-1)?.body.statement,
+    `Run completed in 1 turn. Last recorded commit: ${commit}.`,
   );
+});
+
+test("a superseded run reports only the last committed workspace head", async (t) => {
+  const project = await openProject(t);
+  const { projectId, context } = project;
+  const call = contextActivities({ context, build: "worker" })["context.recordSummary.v1"];
+  for (const reset of [false, true]) {
+    const run = await startRun(project, reset ? "reset" : "kept", { baseRevision: base });
+    const { runId, assignmentId, fence } = run;
+    const move = moves(project, runId);
+    await move("provisioning", { type: "slots_granted" });
+    await move("idle", { type: "sandbox_ready" });
+    await checkpoint(project, move, run, "continue", commit);
+    if (reset) {
+      const logicalTurn = await reserveTurn(
+        context,
+        { projectId, assignmentId, fence, requestId: "reset" },
+        testRunRules,
+      );
+      await checkpoint(project, move, { ...run, logicalTurn }, "continue");
+    }
+    await move("superseded", { type: "successor_started" });
+    await fenceAttempt(context, { projectId, runId, variant: "successor", requestId: runId }, testRunRules);
+    await assert.rejects(
+      call({ projectId, runId, outcome: { variant: "superseded", runId, cause: "failover_decided" } }),
+      refused("invalid_request"),
+    );
+    await call({
+      projectId,
+      runId,
+      outcome: { variant: "superseded", runId, cause: "successor_started", successorRunId: aFence().runId },
+    });
+    const statement = (await readLedger(context, 0, 100)).at(-1)?.body.statement;
+    assert.equal(
+      statement,
+      reset
+        ? "Run superseded in 2 turns. Reason: successor_started."
+        : `Run superseded in 1 turn. Reason: successor_started. Last recorded commit: ${commit}.`,
+    );
+  }
 });
 
 test("a completed reviewer names the head under review without a verdict", async (t) => {
@@ -179,28 +240,25 @@ test("a completed reviewer names the head under review without a verdict", async
   const move = moves(project, runId);
   await move("provisioning", { type: "slots_granted" });
   await move("idle", { type: "sandbox_ready" });
-  const { resultRef } = await checkpoint(project, move, run);
+  const resultRef = await checkpoint(project, move, run);
   await move("completed", { type: "task_result_submitted" });
   const call = contextActivities({ context, build: "worker" })["context.recordSummary.v1"];
   await call({ projectId, runId, outcome: { variant: "completed", runId, resultRef } });
   const reader = await startRun(project, "next", { item: "review" });
-  const { entries, runs } = await readRunEvidence(context, reader.fence, (value) => ({ value, labels: value.labels }));
-  assert.equal(entries[0]?.body.statement, `Reviewer completed in 1 turn. Head under review: ${head}.`);
-  const review = runs.find((r) => r.runId === runId);
-  assert.equal(review?.role, "validator");
-  assert.equal(review?.reviewedHead, head);
-  assert.equal(review?.commit, null);
+  const evidence = await readRunEvidence(context, reader.fence, (value) => ({ value, labels: value.labels }));
+  assert.equal(evidence.entries[0]?.body.statement, `Reviewer completed in 1 turn. Head under review: ${head}.`);
+  assert.ok(!("runs" in evidence));
 });
 
-test("runs without committed turns keep start order and coverage even when outlines arrive in reverse order", async (t) => {
+test("outlines reject contradictory causes and use the failure reason that storage can prove", async (t) => {
   const project = await openProject(t);
   const { projectId, context } = project;
   const call = contextActivities({ context, build: "worker" })["context.recordSummary.v1"];
-  const a = await startRun(project, "z");
+  const a = await startRun(project, "original");
   const first = moves(project, a.runId);
   await first("suspended", { type: "binding_exhausted" });
   await first("superseded", { type: "failover_decided" });
-  const b = await startRun(project, "a", { item: "z" });
+  const b = await startRun(project, "failover", { item: "original" });
   const second = moves(project, b.runId);
   await second("provisioning", { type: "slots_granted" });
   const request = {
@@ -211,33 +269,33 @@ test("runs without committed turns keep start order and coverage even when outli
   await assert.rejects(call(request), refused("invalid_request"));
   // Control records a broader failure than the workflow returns.
   await second("failed", { type: "provision_failed" });
+  await assert.rejects(
+    call({ ...request, outcome: { ...request.outcome, cause: "recovery_exhausted" } }),
+    refused("invalid_request"),
+  );
   await call(request);
   await assert.rejects(
     call({ ...request, outcome: { ...request.outcome, cause: "provision_failed" } }),
     refused("IDEMPOTENCY_CONFLICT"),
+  );
+  await assert.rejects(
+    call({
+      projectId,
+      runId: a.runId,
+      outcome: { variant: "superseded", runId: a.runId, cause: "successor_started", successorRunId: b.runId },
+    }),
+    refused("invalid_request"),
   );
   await call({
     projectId,
     runId: a.runId,
     outcome: { variant: "superseded", runId: a.runId, cause: "failover_decided" },
   });
-  const reader = await startRun(project, "next", { item: "z" });
-  await moves(project, reader.runId)("provisioning", { type: "slots_granted" });
-  const { entries, runs } = await readRunEvidence(context, reader.fence, (value) => ({ value, labels: value.labels }));
-  assert.deepEqual(
-    runs.map((r) => [r.runId, r.beganAt, r.coversThrough, r.turns]),
-    [
-      [a.runId, 1, 1, 0],
-      [b.runId, 3, 3, 0],
-      [reader.runId, 7, 7, 0],
-    ],
-  );
+  const reader = await startRun(project, "next", { item: "original" });
+  const { entries } = await readRunEvidence(context, reader.fence, (value) => ({ value, labels: value.labels }));
   assert.deepEqual(
     entries.map((e) => e.body.statement),
-    [
-      "Writer failed in 0 turns. Reason: auth_isolation_unsupported.",
-      "Writer superseded in 0 turns. Reason: failover_decided.",
-    ],
+    ["Run failed in 0 turns. Reason: provision_failed.", "Run superseded in 0 turns. Reason: failover_decided."],
   );
 });
 

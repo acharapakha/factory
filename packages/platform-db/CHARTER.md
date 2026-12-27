@@ -209,7 +209,7 @@ Transactions use the five-second lock timeout. Retry the whole activity on a loc
 
 ### Run evidence
 
-`item_evidence(text, integer)` returns the entries and artifacts of one item in the open project, with bodies and labels. An item holds 5,000 of them, including citations. Past that the tool check receives a null snapshot so it can refuse access. Without a check, a read gets a final `invalid_request`. Ticket text, findings and turn content are refused before they pass the limit. An agent's records stop at 4,500, so that the item's own facts and its next turns still fit.
+`item_evidence(text, integer)` returns the entries and artifacts of one item in the open project, with bodies and labels. An item holds 5,000 of them, including citations. Past that the tool check receives a null snapshot so it can refuse access. Without a check, a read gets a final `invalid_request`. Ticket text, findings and turn content stop at 4,900 so the factory can still record transitions and outlines. An agent's records stop at 4,500, so that the item's own facts and its next turns still fit.
 
 - `readRunEvidence(ctx, fence, select, check?)` gives the feature everything stored for the run's own item. It raises the run's labels to those `select` returns and answers after the commit.
 - `recordRunEvidence(ctx, fence, input, servingBuild, derive, check)` appends an agent's record to its open turn. The key comes from the turn and the call. A repeat gets the stored answer and other content gets `conflict`.
@@ -219,9 +219,7 @@ Transactions use the five-second lock timeout. Retry the whole activity on a loc
 
 These take the fence, then the turn, then the project label lock. Tool calls use the supplied `check` under the label lock before selection, counting mail or looking up a receipt. A new recording checks again in its write transaction.
 
-`RunEvidence.runs` lists all linked runs of the item across traversals, including those without an outline, in ascending order of their first run fact (`beganAt`). Each `RunMetadata` gives the launch role (`lead`, `validator` or `researcher`, null before launch), head under review, committed turn count, last recorded commit and the last committed logical turn's `coversThrough`. With no committed turn, coverage is the run's first position. Missing historical positions are null.
-
-`recordRunOutline(context, request, servingBuild, describe)` claims `summary/<runId>` at sequence zero with the entire request. A new recording checks the stored end under a shared fence lock, joins context labels under the label lock, then asks the feature for the statement. The `run.outline` fact names the run as subject and belongs to the linked item, with run, assignment and item contexts. Before a link exists it belongs only to the run. The receipt and fact commit together. An identical retry returns the saved fact ID and a changed request conflicts.
+`recordRunOutline(context, request, servingBuild, describe)` claims `summary/<runId>` at sequence zero with the entire request. A new recording checks the stored end under a shared fence lock. It gives the feature the confirmed outcome and, for a linked run, the role identified by the launch, head under review, committed turn count and last committed turn's workspace head. For a completed run only the stored head revision counts. The `run.outline` fact names the run as subject and belongs to the item with only the item's context and labels. Before a link exists it belongs only to the run. The receipt and fact commit together. An identical retry returns the saved fact ID and a changed request conflicts.
 
 ### Releases and capacity
 

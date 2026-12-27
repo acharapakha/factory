@@ -12,7 +12,7 @@ import { binding, labelSources } from "../statements/channel.ts";
 import { byItem } from "../statements/citations.ts";
 import * as items from "../statements/items.ts";
 import * as sql from "../statements/run-evidence.ts";
-import { readRun, runResult, shareFence } from "../statements/runs.ts";
+import { shareFence } from "../statements/runs.ts";
 import { sentBack } from "../statements/ship.ts";
 import type { Tx } from "../transaction.ts";
 import { recordActivityWith, repository } from "./activity.ts";
@@ -21,6 +21,8 @@ import { conflict, invalid, superseded } from "./refusal.ts";
 import { assertFence, execution, json, key, reserved } from "./runs.ts";
 
 const maxItemEvidence = 5000;
+// Leave space for run outlines, item transitions and the final item outline.
+const maxForText = 4900;
 /** An agent stops earlier, so its records can't take the room of the item's own facts and the next turns. */
 const maxForRecord = 4500;
 
@@ -30,7 +32,6 @@ export interface RunEvidence {
   readonly producer: C.ActorRef;
   readonly run: { readonly runId: C.RunId; readonly itemId: C.ItemId; readonly assignmentId: C.AssignmentId };
   readonly item: items.Item;
-  readonly runs: readonly sql.RunMetadata[];
   readonly entries: readonly sql.StoredEntry[];
   readonly artifacts: readonly sql.StoredArtifact[];
   readonly citations: readonly C.Citation[];
@@ -51,8 +52,7 @@ async function contentWithin(tx: Tx, itemId: C.ItemId, limit: number) {
   return found.content;
 }
 
-async function runLabels(tx: Tx, runId: C.RunId) {
-  const held = await tx.query(labelSources, runId);
+function joinedLabels(held: readonly C.Labels[]) {
   const uSources = sortSet([...new Set(held.flatMap((l) => l.uSources))]);
   const sSources = sortSet([...new Set(held.flatMap((l) => l.sSources))]);
   return { untrusted: uSources.length > 0, sensitive: sSources.length > 0, uSources, sSources };
@@ -70,7 +70,7 @@ async function evidence(
   const [run] = await tx.query(sql.boundRun, runId);
   if (!run) superseded();
   // This takes the project's label lock, so no label or content can be added until the end of the transaction.
-  const labels = await runLabels(tx, runId);
+  const labels = joinedLabels(await tx.query(labelSources, runId));
   const [item] = await tx.query(items.item, run.itemId);
   if (!item) throw new Error("Missing item");
   const within = await contentWithin(tx, run.itemId, limit);
@@ -86,7 +86,6 @@ async function evidence(
     run: { runId, ...run },
     item,
     ...content,
-    runs: await tx.query(sql.runMetadata, run.itemId, null),
     citations: await tx.query(byItem, run.itemId),
     labels,
   };
@@ -123,23 +122,34 @@ export function readRunEvidence<T>(
 
 const activity = recordActivityWith((tx, project) => ({
   async finished({ runId, outcome }: C.RecordSummaryRequest) {
-    await tx.query(shareFence, runId);
-    const [run] = await tx.query(readRun, runId);
-    // The workflow can distinguish authentication isolation failures that the transition records as provision_failed.
-    if (
-      !run ||
-      run.state.tag !== outcome.variant ||
-      (outcome.variant === "completed" && (await tx.query(runResult, runId))[0] !== outcome.resultRef)
-    )
-      invalid("The outcome does not match the stored run");
-    const labels = await runLabels(tx, runId);
-    const [linked] = await tx.query(sql.runMetadata, null, runId);
-    return { linked, labels };
+    const [run] = await tx.query(shareFence, runId);
+    if (!run || run.state.tag !== outcome.variant) invalid("The outcome does not match the stored run");
+    let stored = outcome;
+    if (outcome.variant === "failed" && run.state.tag === "failed") {
+      // The workflow can distinguish a failure that the transition records only as provision_failed.
+      const { reason } = run.state;
+      if (
+        outcome.cause !== reason &&
+        !(reason === "provision_failed" && outcome.cause === "auth_isolation_unsupported")
+      )
+        invalid("The failure does not match the stored run");
+      stored = { ...outcome, cause: reason };
+    }
+    if (outcome.variant === "superseded") {
+      const cause = run.reason === "successor" ? "successor_started" : "failover_decided";
+      if (outcome.cause !== cause) invalid("The supersession does not match the stored run");
+    }
+    const [linked] = await tx.query(sql.runMetadata, runId, outcome.variant === "completed");
+    if (outcome.variant === "completed" && linked?.resultRef !== outcome.resultRef)
+      invalid("The result does not match the stored run");
+    const aggregate = linked ? { kind: "item", id: linked.itemId } : { kind: "run", id: runId };
+    const labels = joinedLabels(await tx.query(linked ? sql.itemLabels : labelSources, aggregate.id));
+    return { aggregate, labels, outcome: stored, metadata: linked?.metadata };
   },
   async hasRoom(itemId: C.ItemId) {
-    if (!(await contentWithin(tx, itemId, maxItemEvidence - 1))) invalid("the item has too many records");
+    if (!(await contentWithin(tx, itemId, maxForText - 1))) invalid("the item has too many records");
   },
-  async open(ctx: ProjectContext, turn: C.LogicalTurn, fence: C.Fence, most = maxItemEvidence, check?: Check) {
+  async open(ctx: ProjectContext, turn: C.LogicalTurn, fence: C.Fence, most = maxForText, check?: Check) {
     await reserved(tx, project, turn, fence, { shared: true });
     const stored = await evidence(ctx, tx, fence.runId, check, most - 1);
     if (stored.run.assignmentId !== turn.assignmentId) superseded();
@@ -167,7 +177,7 @@ export async function recordRunOutline(
     request.projectId !== ctx.projectId
   )
     invalid("run summary");
-  const { projectId, runId, outcome } = request;
+  const { projectId, runId } = request;
   const result = await activity(
     ctx,
     {
@@ -177,16 +187,15 @@ export async function recordRunOutline(
       input: json(request),
     },
     async ({ area, labelCursor }) => {
-      const { linked, labels } = await area.finished(request);
+      const { aggregate, labels, outcome, metadata } = await area.finished(request);
       const eventId = `outline-${digestOf(["run.outline", projectId, runId]).slice(7)}`;
-      const run = { kind: "run", id: runId };
       return {
         result: { summaryId: eventId },
         entries: [
           {
             eventId,
-            contexts: linked ? contextsOf(linked) : [run],
-            aggregate: linked ? { kind: "item", id: linked.itemId } : run,
+            contexts: [aggregate],
+            aggregate,
             labels,
             inputs: [],
             labelCursor: await labelCursor(),
@@ -204,7 +213,7 @@ export async function recordRunOutline(
               variant: "fact",
               factType: "run.outline",
               subjectId: runId,
-              statement: describe(outcome, linked),
+              statement: describe(outcome, metadata),
               evidence: [],
             },
           },

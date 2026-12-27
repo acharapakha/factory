@@ -7,7 +7,7 @@ import {
 } from "@acharapakha/factory-platform-db";
 import { ApplicationFailure } from "@temporalio/activity";
 
-const names = { lead: "Writer", validator: "Reviewer", researcher: "Researcher" };
+const names = { validator: "Reviewer", researcher: "Researcher" };
 
 // A result reference names a journal. Neither the journal nor the reviewer's verdict belongs in the outline.
 function outline(outcome: RunOutcome, run: RunMetadata | undefined) {

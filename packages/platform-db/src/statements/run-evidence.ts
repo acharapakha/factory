@@ -102,15 +102,17 @@ export const unread = declare<[string], number>(
   (r) => counter(r.n),
 );
 
-/** One linked run, even when it left no outline or never got a session. Positions are in the project feed. */
+export const itemLabels = declare<[string], C.Labels>(
+  "callback",
+  "select value from jsonb_array_elements(public.item_labels($1))",
+  (r) => {
+    if (!C.validateLabels(r.value)) throw new Error("Invalid item labels");
+    return r.value;
+  },
+);
+
 export interface RunMetadata {
-  readonly runId: C.RunId;
-  readonly itemId: C.ItemId;
-  readonly assignmentId: C.AssignmentId;
-  readonly traversalId: string;
-  readonly beganAt: number | null;
-  readonly coversThrough: number | null;
-  readonly role: "lead" | "validator" | "researcher" | null;
+  readonly role: "validator" | "researcher" | null;
   readonly turns: number;
   readonly commit: string | null;
   readonly reviewedHead: string | null;
@@ -121,52 +123,51 @@ function revision(value: unknown) {
   throw new Error("Invalid stored revision");
 }
 
-// Read one run for recording or the whole item for briefing. A resumed run can have several sessions.
-// A turn can record a commit before the result turn. Abandoned and reserved turns cover nothing.
-export const runMetadata = declare<[string | null, string | null], RunMetadata>(
+// Only the last committed turn counts. For a completed run use the head saved with the change summary.
+// Choose the session ID before reading the view so the lookup uses its project and session key.
+export const runMetadata = declare<
+  [string, boolean],
+  { itemId: C.ItemId; resultRef: string | null; metadata: RunMetadata }
+>(
   "callback",
-  `select r.run_id,r.item_id,r.assignment_id,r.traversal_id,public.run_began_at(r.run_id) as began_at,
-    s.role,s.reviewed_head,t.turns,t.covered,t.last_commit
+  `select r.item_id, s.role, s.reviewed_head, coalesce(t.turns,0) as turns,
+     case when $2 then r.head_revision else t.checkpoint->'completion'->>'wipCommit' end as last_commit,
+     case when t.checkpoint->'outcome'->>'turnOutcome'='result' then t.checkpoint->'outcome'->>'resultRef' end as result_ref
    from public.runs r
    left join lateral (
      select case when v.launch_content ? 'review' then 'validator'
-                 when v.launch_content ? 'research' then 'researcher' else 'lead' end as role,
+                 when v.launch_content ? 'research' then 'researcher' end as role,
        case when v.launch_content ? 'review' then v.launch_content->'workspace'->>'baseRevision' end as reviewed_head
-     from public.session_assemblies a join public.visible_launch_content v using(project_id,session_id)
-     where a.project_id=r.project_id and a.run_id=r.run_id order by a.generation desc limit 1
+     from public.visible_launch_content v
+     where v.project_id=r.project_id and v.session_id=(
+       select a.session_id from public.session_assemblies a
+       where a.project_id=r.project_id and a.run_id=r.run_id order by a.generation desc limit 1
+     ) limit 1
    ) s on true
-   cross join lateral (
-     select count(*) as turns,
-       (array_agg(checkpoint->>'coversThrough' order by logical_turn_seq desc))[1] as covered,
-       (array_agg(checkpoint->'completion'->>'wipCommit' order by logical_turn_seq desc)
-         filter (where checkpoint->'completion' ? 'wipCommit'))[1] as last_commit
+   left join lateral (
+     select count(*) over () as turns, checkpoint
      from public.turns where project_id=r.project_id and assignment_id=r.assignment_id
        and run_id=r.run_id and checkpoint is not null
-   ) t
-   where r.item_id=$1 or r.run_id=$2 order by began_at nulls first,r.run_id`,
+     order by logical_turn_seq desc limit 1
+   ) t on true
+   where r.run_id=$1`,
   (row) => {
-    const { run_id: runId, item_id: itemId, assignment_id: assignmentId, traversal_id: traversalId, role } = row;
+    const { item_id: itemId, result_ref: resultRef, role } = row;
     if (
-      !C.validateRunId(runId) ||
       !C.validateItemId(itemId) ||
-      !C.validateAssignmentId(assignmentId) ||
-      !C.validateId(traversalId) ||
-      (role !== null && role !== "lead" && role !== "validator" && role !== "researcher")
+      (resultRef !== null && !C.validateId(resultRef)) ||
+      (role !== null && role !== "validator" && role !== "researcher")
     )
       throw new Error("Invalid stored run");
-    const beganAt = row.began_at === null ? null : counter(row.began_at);
-    const turns = counter(row.turns);
     return {
-      runId,
       itemId,
-      assignmentId,
-      traversalId,
-      role,
-      beganAt,
-      turns,
-      coversThrough: turns === 0 ? beganAt : row.covered === null ? null : counter(row.covered),
-      commit: revision(row.last_commit),
-      reviewedHead: revision(row.reviewed_head),
+      resultRef,
+      metadata: {
+        role,
+        turns: counter(row.turns),
+        commit: revision(row.last_commit),
+        reviewedHead: revision(row.reviewed_head),
+      },
     };
   },
 );

@@ -4,6 +4,7 @@ import { declare } from "./declare.ts";
 
 export type Bump = "new_attempt" | "stop" | "successor" | C.FenceReason;
 interface Held {
+  state: StoredRunState;
   fence: C.Fence;
   reason: Bump;
   terminal: boolean;
@@ -84,6 +85,7 @@ function decodeFence(row: Readonly<Record<string, unknown>>): Held {
     reason,
     terminal,
     active: attempt_id !== null,
+    state,
     ended: hasEnded(state),
   };
 }
@@ -127,13 +129,13 @@ export interface ReservedTurn {
   logicalTurn: C.LogicalTurn;
   fence: C.Fence;
 }
-export const readRun = declare<[string], Held & { state: StoredRunState; revision: number; turn: ReservedTurn | null }>(
+export const readRun = declare<[string], Held & { revision: number; turn: ReservedTurn | null }>(
   "callback",
   `select f.*,t.assignment_id,t.logical_turn_seq,t.generation as turn_generation,t.attempt_id as turn_attempt
  from public.run_fences f left join public.turns t on t.project_id=f.project_id and t.run_id=f.run_id and t.reserved
  where f.run_id=$1`,
   (r) => {
-    const base = { ...decodeFence(r), state: runState(r.run_state), revision: counter(r.revision) };
+    const base = { ...decodeFence(r), revision: counter(r.revision) };
     if (r.assignment_id === null) return { ...base, turn: null };
     const logicalTurn = {
       projectId: r.project_id,

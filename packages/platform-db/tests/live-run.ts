@@ -125,6 +125,7 @@ export async function startRun(
     item = name,
     traversal = name,
     expiresAt = later(),
+    baseRevision,
     reviews,
     diffDigest = digest("diff"),
     provider = "local",
@@ -136,6 +137,7 @@ export async function startRun(
     expiresAt?: string;
     /** The commit under review, for a run that reviews. */
     reviews?: string;
+    baseRevision?: string;
     /** The change under review. */
     diffDigest?: Digest;
     provider?: string;
@@ -204,6 +206,7 @@ export async function startRun(
     sandboxImageDigest: assembly.sandboxImageDigest,
     skills: [],
     rules: "rules",
+    ...(baseRevision && { workspace: { repository: "repo", baseRevision } }),
     ...(reviews !== undefined && {
       workspace: { repository: "repo", baseRevision: reviews },
       review: { baseRevision: "c".repeat(40), diffDigest, journalId: `journal-${"d".repeat(64)}` },
