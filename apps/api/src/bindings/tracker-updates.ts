@@ -175,7 +175,8 @@ export function trackerDelivery(
       permission.teamIds.includes(source.teamId) &&
       (!teamsInProject || (source.connectorInstanceId === connector && teamsInProject.includes(source.teamId)));
     for (const warning of await settleDisabledUpdates(context, enabled)) warn(projectId, warning.itemId, warning);
-    if (!setup || setup.project.connectorInstanceId !== permission?.connectorInstanceId) return;
+    if (!permission) return "settled";
+    if (!setup || setup.project.connectorInstanceId !== permission.connectorInstanceId) return;
     const current = async () =>
       (await db.resolveScope(principal, projectId)).ok &&
       (await isProjectActive(context)) &&
@@ -221,7 +222,7 @@ export function trackerDelivery(
     let minutes = 1;
     while (!signal.aborted) {
       try {
-        await scan(projectId, retries);
+        if ((await scan(projectId, retries)) === "settled") return;
         minutes = 1;
       } catch {
         if (signal.aborted) return;

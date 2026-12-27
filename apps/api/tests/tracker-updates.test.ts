@@ -55,8 +55,9 @@ test("switching off a team, the last permission or the tracker settles only disa
   const settled = ["waiting superseded", "claimed needs_owner"];
   assert.deepEqual(await events(t, "partial", logged), [...settled, "scan", "scan", "scan", "disposed", "closed"]);
   assert.deepEqual(await events(t, "unavailable", logged), [...settled, "closed"]);
-  for (const mode of ["disabled", "removed"])
-    assert.deepEqual(await events(t, mode, logged), [...settled, "enabled superseded", "closed"]);
+  assert.deepEqual(await events(t, "removed", logged), [...settled, "enabled superseded", "closed"]);
+  // With no permission, retry while inactive and stop after the first successful settlement.
+  assert.deepEqual(await events(t, "disabled", logged), ["wait 1", ...settled, "enabled superseded", "closed"]);
 });
 
 test("only authorized changes are sent, restart reads back and shutdown waits for the active write", async (t) => {

@@ -320,15 +320,25 @@ export const outstandingTrackerUpdates = declare<[], TrackerUpdate>(
   },
 );
 
+const switchedOff =
+  "(tracker_updates.reason='status_updates_off' or starts_with(tracker_updates.reason,'status_updates_off_'))";
 export const queueTrackerUpdate = declare<[string, string, string, TrackerStatus, string], boolean>(
   "callback",
-  `insert into public.tracker_updates(project_id,item_id,intake_id,desired,expected_state_id,state,claims)
-   values ($1,$2,$3,$4,$5,'pending',0)
-   on conflict (project_id,item_id,desired) do update set expected_state_id=excluded.expected_state_id,
-     target_state_id=null,state='pending',reason=null,claims=0,confirmation=null
-   where tracker_updates.state='superseded' and not starts_with(coalesce(tracker_updates.reason,''),'status_updates_off')
-   returning true`,
-  () => true,
+  `with queued as (
+     insert into public.tracker_updates(project_id,item_id,intake_id,desired,expected_state_id,state,claims)
+     values ($1,$2,$3,$4,$5,'pending',0)
+     on conflict (project_id,item_id,desired) do update set expected_state_id=excluded.expected_state_id,
+       target_state_id=null,state='pending',reason=null,claims=0,confirmation=null
+     where tracker_updates.state='superseded' and ${switchedOff} is not true
+     returning true as queued
+   )
+   select * from queued
+   union all select false from public.tracker_updates
+   where project_id=$1 and item_id=$2 and desired=$4 and state='superseded' and ${switchedOff}`,
+  ({ queued }) => {
+    if (typeof queued !== "boolean") throw new Error("Invalid tracker queue result");
+    return queued;
+  },
 );
 // The project start lock orders confirmations. Take the version before reading the external ticket.
 const trackerVersion = "select coalesce(max(confirmation),0) as version from public.tracker_updates";

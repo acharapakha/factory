@@ -29,8 +29,9 @@ async function reconcile(
   if (update) await tx.query(sql.supersedeTrackerUpdates, source.itemId, update.state);
   if (!desired || previous === desired) return;
   const queued = await tx.query(sql.queueTrackerUpdate, project, source.itemId, intakeId, desired, expectedStateId);
+  if (queued.length !== 1) invalid("Tracker update was not queued");
   // A switched-off update stays superseded even when its team is enabled again.
-  if (!queued.length) return;
+  if (!queued[0]) return;
   return {
     ...source,
     desired,

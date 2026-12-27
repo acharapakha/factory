@@ -26,6 +26,7 @@ const update = (issueId: string, fields: Partial<database.TrackerUpdate> = {}): 
 
 const mode = process.env.MODE;
 let pass = 0;
+let active = mode !== "disabled";
 mock.timers.enable({ apis: ["Date"], now: Date.now() });
 const stopped = Promise.withResolvers<void>();
 const stop = () => process.emit("SIGTERM", "SIGTERM");
@@ -47,7 +48,8 @@ mock.module("node:timers/promises", {
       if (ms < 60_000) return timers.setTimeout(ms);
       if (cancelled) return;
       mock.timers.tick(ms);
-      if (mode === "retry") record(`wait ${ms / 60_000}`);
+      if (mode === "retry" || mode === "disabled") record(`wait ${ms / 60_000}`);
+      active = true;
       if (pass >= (mode === "retry" ? 9 : mode === "isolated" ? 92 : 3)) stop();
       await timers.setImmediate();
     },
@@ -78,7 +80,7 @@ mock.module("@acharapakha/factory-platform-db", {
       resolveScope: async () => ({ ok: true, value: { projectId } }),
       close: () => record("closed"),
     }),
-    isProjectActive: async () => true,
+    isProjectActive: async () => active,
     readProjectSetup: async () => ({
       digest: "setup",
       snapshot: { values: { "project.bindings.{role}": {} } },
@@ -89,6 +91,7 @@ mock.module("@acharapakha/factory-platform-db", {
     }),
     settleTrackerUpdates: async (...args: Parameters<typeof database.settleTrackerUpdates>) => {
       pass++;
+      if (mode === "disabled") setImmediate(stop);
       if (pass !== 1 || !["disabled", "partial", "removed", "unavailable"].includes(mode ?? "")) return [];
       const warnings = [];
       for (const row of [
