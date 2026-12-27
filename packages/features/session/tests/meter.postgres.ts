@@ -181,7 +181,7 @@ test("a missing report blocks a money cap until non-launch is proven, and a real
   const { logicalTurn, fence } = prior.request;
   await abandonTurn(
     project.context,
-    { logicalTurn, fence, event: "fresh_rehydration", notLaunched: true },
+    { logicalTurn, fence, event: "nothing_presented", notLaunched: true },
     testRunRules,
   );
   const next = await turn(project, "next", money("1"));

@@ -9,7 +9,7 @@ import * as db from "@acharapakha/factory-platform-db";
 import { resolveTestSettings } from "@acharapakha/factory-testkit";
 import { ApplicationFailure } from "@temporalio/activity";
 import { head, lost, openDatabase, type Project, project, steps, untrusted } from "./control-lab.ts";
-import { at, Lab } from "./harness.ts";
+import { at, fixture, Lab } from "./harness.ts";
 
 const races = Number(process.env.CONTROL_RACES ?? 50);
 const lab = new Lab();
@@ -72,7 +72,7 @@ test("a run fences, reserves, takes a turn, commits it once and ends", async () 
 });
 
 // The control lab redelivers every request. Its provider has no price, so only a token limit lets it start.
-for (const mode of ["tokens", "missing", "money"] as const)
+for (const mode of ["tokens", "missing", "money", "outage"] as const)
   test(`a stored limit checks each turn once (${mode})`, async () => {
     const p = await project(database);
     const { snapshot, start, executions, fakes } = p.f;
@@ -96,6 +96,25 @@ for (const mode of ["tokens", "missing", "money"] as const)
     snapshot.snapshotRef = saved.snapshotRef;
     snapshot.snapshotHash = saved.snapshotHash;
     snapshot.values["spend.hard_cap"] = cap;
+    if (mode === "outage") {
+      // The check failed before storage. A later run of the same item must still be able to work.
+      const earlier = {
+        start: { ...start, runId: fixture().start.runId },
+        fakes: {
+          ...fakes,
+          "session.meterTurn.v1": async () => {
+            throw new Error("storage unavailable");
+          },
+        },
+      };
+      await assert.rejects(lab.run(earlier), endedBy("spend_unknown"));
+      assert.equal(executions.length, 0);
+      assert.deepEqual(await p.rows("select decision from public.turn_meter"), []);
+      assert.deepEqual((await db.readTogether(p.context, (read) => read.projectSpendRows())).attempts, []);
+      assert.equal((await lab.run(p.f)).result.variant, "completed");
+      assert.equal(executions.length, 1);
+      return;
+    }
     fakes["session.runTurn.v1"] = async (input) => {
       executions.push(input);
       if (mode === "tokens")

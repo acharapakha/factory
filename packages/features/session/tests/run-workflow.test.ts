@@ -9,6 +9,7 @@ import type {
   RunOutcome,
   TurnExecution,
 } from "@acharapakha/factory-contracts";
+import { validateSettingsSnapshotResult } from "@acharapakha/factory-contracts";
 import { Context } from "@temporalio/activity";
 import { Worker } from "@temporalio/worker";
 import { ApplicationFailure, CancelledFailure } from "@temporalio/workflow";
@@ -444,6 +445,9 @@ test("metering retries are bounded and use the effective turn snapshot", async (
   assert.deepEqual(f.admissions, Array(3).fill(f.admissions[0]));
   assert.equal(f.executions.length, 0);
   assert.equal(f.abandonments.length, 1);
+  // Without a stored decision, the abandonment alone must rule out a missing report.
+  assert.equal(f.abandonments[0]?.event, "nothing_presented");
+  assert.equal(f.abandonments[0]?.notLaunched, true);
   assert.equal(f.releases.length, 2);
   assert.deepEqual(states(f).slice(-2), ["recovering", "failed"]);
 });
@@ -468,6 +472,7 @@ test("a failure before input releases the old allowance on recovery", async () =
     logicalTurn,
   });
   assert.equal((await lab.run(f)).result.variant, "completed");
+  assert.equal(f.abandonments[0]?.event, "nothing_presented");
   assert.equal(f.abandonments[0]?.notLaunched, true);
   assert.deepEqual(f.abandonments[0]?.fence, f.admissions[0]?.fence);
 });
@@ -3232,6 +3237,26 @@ function recording(name: string) {
     .split("\n")
     .map((line): Record<string, unknown> => JSON.parse(line));
 }
+
+// The old worker went straight from presentation to execution even with a cap in both snapshots.
+test("replays a capped run recorded before turn metering", async () => {
+  const events = recording("run-before-isolated-summary");
+  let capped = 0;
+  for (const event of events) {
+    const completed = event.activityTaskCompletedEventAttributes as
+      | { result?: { payloads: { data: string }[] } }
+      | undefined;
+    const payload = completed?.result?.payloads[0];
+    if (!payload?.data) continue;
+    const snapshot: unknown = JSON.parse(Buffer.from(payload.data, "base64").toString());
+    if (!validateSettingsSnapshotResult(snapshot)) continue;
+    snapshot.values["spend.hard_cap"] = { variant: "tokens", limit: 1 };
+    payload.data = Buffer.from(JSON.stringify(snapshot)).toString("base64");
+    capped++;
+  }
+  assert.equal(capped, 2);
+  await Worker.runReplayHistory({ workflowBundle: lab.bundle }, { events }, "run/recorded");
+});
 
 // Why: before the bounded wait, a timeout went straight to failover. That decision must still replay.
 test("replays a journal timeout recorded before bounded recovery", async () => {

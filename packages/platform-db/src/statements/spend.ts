@@ -90,7 +90,9 @@ export const spendRows = `select a.*,m.decided_at,
  join public.items_projection i using(project_id,item_id)
  left join public.turn_meter m on (m.project_id,m.run_id,m.generation,m.logical_turn_seq)=
    (a.project_id,a.run_id,a.generation,a.logical_turn_seq)
- where a.new_input_tokens is not null or m.decision is null or (m.decision='allow' and m.not_launched is not true)`;
+ where a.new_input_tokens is not null
+   or (m.decision is null and a.abandon_reason is distinct from 'nothing_presented')
+   or (m.decision='allow' and m.not_launched is not true)`;
 
 export const spendAttempts = declare<[], SpendAttempt>(
   "callback",

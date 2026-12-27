@@ -52,6 +52,19 @@ test("a move after a push tells the owner to review the pull request", () => {
   assert.equal(boardReasonText("base_moved_after_push"), words);
 });
 
+// Setup refuses a changed project file while a ticket is open. Each new start has its own spending record.
+test("spending stops explain when the owner can apply a higher limit", () => {
+  const words = reasonText("spend_limit");
+  assert.match(words, /factory spend.*no tickets are open.*higher limit.*start the ticket again/i);
+  assert.equal(boardReasonText("spend_limit"), words);
+});
+
+test("an unknown cost distinguishes missing reports from missing prices", () => {
+  const words = reasonText("spend_unknown");
+  assert.match(words, /factory spend.*missing.*start the ticket again.*price.*token limit/i);
+  assert.equal(boardReasonText("spend_unknown"), words);
+});
+
 // Why: the owner needs to know which part of the run the factory could not check.
 test("a journal outage explains the missing end of the last turn", () => {
   const words = reasonText("journal_unread");

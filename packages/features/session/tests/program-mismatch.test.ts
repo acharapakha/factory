@@ -36,6 +36,7 @@ for (const [reason, submissionPhase, type, detail] of [
       return true;
     });
     assert.equal(turns, 1);
+    assert.equal(f.abandonments[0]?.event === "nothing_presented", submissionPhase === "before_input");
     assert.equal(f.transitions.at(-1)?.toState, "failed");
     assert.ok(f.releases.length);
     const { events } = await lab.handle(f).fetchHistory();

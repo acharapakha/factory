@@ -57,9 +57,7 @@ export const admission = declare<[string, number, string, number, string], Admis
 // until there is proof of non-launch. A real report always counts, even before metering.
 export const earlierUsage = declare<[string], AttemptUsage>(
   "callback",
-  `select * from (${spendRows}) a where item_id=$1 and
-   (decided_at is not null or new_input_tokens is not null
-    or (not pending and abandon_reason is distinct from 'nothing_presented'))`,
+  `select * from (${spendRows}) a where item_id=$1 and (decided_at is not null or not pending)`,
   decodeAttempt,
 );
 

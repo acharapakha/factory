@@ -23,6 +23,7 @@ import { accountOf, quotaActivities, sameAccount } from "./quota.ts";
 import { type Completion, Turn } from "./turn.ts";
 
 const ACCOUNT_QUOTA = "account-quota";
+const METER_TURN = "meter-turn";
 const REPORTED_QUOTA_RESET = "reported-quota-reset";
 const MAX_QUOTA_RETRIES = 3;
 const PROFILE_WAITS = "finite-profile-waits";
@@ -318,10 +319,9 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     requireValid(turn);
     await account();
     const { turn: logicalTurn, fence } = turn.state;
-    const notLaunched = turn.notLaunched && settings?.values["spend.hard_cap"].variant !== "off";
-    // A stop can arrive before admission has written a row. In that case the abandonment itself
-    // must show that nothing reached the agent, or resume would wait for a report that cannot exist.
-    const event = notLaunched && reason === "stop_or_cancel" ? "nothing_presented" : reason;
+    // Admission may never have written a row. The turn itself must then prove non-launch.
+    const notLaunched = turn.notLaunched && patched(METER_TURN);
+    const event = notLaunched ? "nothing_presented" : reason;
     const disposition = await io.abandonTurn({
       logicalTurn,
       fence,
@@ -1123,7 +1123,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     }
     await boundaryIO.observe(settings, true);
     if (interrupted()) return;
-    if (settings.values["spend.hard_cap"].variant !== "off") {
+    if (settings.values["spend.hard_cap"].variant !== "off" && patched(METER_TURN)) {
       const { logicalTurn, fence } = invocation;
       let decision: wire.TurnMeterResult["decision"];
       try {
