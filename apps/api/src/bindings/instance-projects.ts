@@ -280,6 +280,10 @@ export function instanceProjects({
 
   const list: Binding[1] = async (caller): Promise<InstanceProjects | undefined> => {
     if (!(await mayAsk(caller))) return undefined;
+    // The launcher publishes a project before its request says so. Read later, a request would be ahead of what runs.
+    const entries = folder
+      ? entriesIn(folder).filter(({ request }) => request.instanceId === caller.actor.instanceId)
+      : [];
     const publication = readiness.publication();
     // Asked second, so that a project served in between isn't taken for one the caller can't open.
     const visible = await listProjects(caller);
@@ -287,9 +291,6 @@ export function instanceProjects({
     // Without the launcher's word nothing is known to run. Only a launcher that is gone explains that by itself.
     if (!publication && because !== "launcher_gone") throw unavailable();
     const current = publication ?? nothing;
-    const entries = folder
-      ? entriesIn(folder).filter(({ request }) => request.instanceId === caller.actor.instanceId)
-      : [];
     // The chats act for the owner, who therefore sees what each of them asked for. A chat sees only its own requests.
     const shown = ({ request }: Entry) => !isChat(caller) || request.principalScopeId === caller.principalScopeId;
     const projects = joined(entries, current.served).flatMap(({ id, entry }): Row[] => {

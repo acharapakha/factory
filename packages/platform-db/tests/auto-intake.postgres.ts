@@ -202,12 +202,25 @@ test("a drain that wins the start lock excludes a waiting automatic caller", asy
 });
 
 test("a project stop ahead of an automatic caller closes the project before admission", async (t) => {
-  const { enable, race, auto, context, projectId, options, owner, command, gate } = await setup(t);
+  const { enable, race, auto, context, projectId, options, owner, command, gate, asOwner } = await setup(t);
   await enable();
   const password = process.env.FACTORY_MIGRATOR_PASSWORD;
   assert.ok(password);
   const directory = openDirectory({ ...options, password: { revealText: () => password } });
   t.after(() => directory.close());
+  // Only who owns the installation too may stop a project.
+  const instance = "00000000-0000-4000-8000-000000000000";
+  const key = digest({ ...owner.actor }).slice(7);
+  await gate.query("insert into public.projects values ($1,3,2,1) on conflict do nothing", [instance]);
+  const grant = "insert into public.project_grants values (decode($1,'hex'),$2,1,1,1) on conflict do nothing";
+  // The other tests share this owner and database.
+  if ((await gate.query(grant, [key, instance])).rowCount)
+    t.after(() =>
+      asOwner("delete from public.project_grants where principal_id=decode($1,'hex') and target_project_id=$2", [
+        key,
+        instance,
+      ]),
+    );
   const [row] = (await gate.query("select version from public.projects where id=$1", [projectId])).rows;
   const request = {
     ...command("ControlProjectLifecycle"),
