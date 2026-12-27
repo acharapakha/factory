@@ -86,7 +86,7 @@ type Project = { projectId: ProjectId; lifecycle: string; effects: { state: stri
 >;
 
 /** Also used after stopping the old API. A start on a build without drains can race even the last read. */
-export async function blockers(at: Places, stack: Stack, served: readonly string[]) {
+export async function blockers(at: Places, stack: Stack, served: readonly string[], history: readonly string[] = []) {
   const { stdout } = await run(process.execPath, ["apps/migrate/src/main.ts", "inventory"], {
     env: databaseEnv(at, stack),
     ...limits,
@@ -98,6 +98,8 @@ export async function blockers(at: Places, stack: Stack, served: readonly string
   const { state, projects }: { state: string; projects: Project[] } = JSON.parse(stdout);
   if (state !== "complete" || !served.every((id) => projects.some((p) => p.projectId === id)))
     throw new Refused("The installed inventory is incomplete.");
+  if (history.some((id) => !projects.some((p) => p.projectId === id && p.lifecycle === "archived")))
+    throw new Refused("A project served only for history is not archived.");
   const found: string[] = [];
   for (const project of projects) {
     const { projectId } = project;
@@ -186,6 +188,7 @@ async function main(env: NodeJS.ProcessEnv) {
   if (command.length) return offline(home, env, command, "update");
   const projects = await servedProjects(home, env);
   let owner: Owner | undefined;
+  const history: string[] = [];
   if (action === "abort" || action === "drain") {
     requireClear(home);
     owner = { baseUrl: `http://127.0.0.1:${addresses(env).api}`, token: env.FACTORY_TOKEN ?? "" };
@@ -196,9 +199,17 @@ async function main(env: NodeJS.ProcessEnv) {
           `Expected were: ${projects.join(", ")}. If only an archived or suspended project is missing, run this again ` +
           `with FACTORY_PROJECTS=${authorizedChoices.join(",")}. Otherwise use the login of an owner who sees all.`,
       );
+    // Archived files keep their history visible but have no writable admission gate.
+    for (const projectId of projects) {
+      const { operations } = await createClient({ ...owner, projectId }).getProjectCapabilities(call);
+      if (!operations.includes("DrainAdmission") && operations.includes("GetAdmission")) history.push(projectId);
+    }
     if (action === "abort") {
       requireClear(home);
-      await reopen(owner, projects);
+      await reopen(
+        owner,
+        projects.filter((id) => !history.includes(id)),
+      );
       requireClear(home);
       console.log("Admission is open.");
       return;
@@ -223,10 +234,10 @@ async function main(env: NodeJS.ProcessEnv) {
   const stack = readStack(config);
   await waitForUpdate(
     owner,
-    projects,
+    projects.filter((id) => !history.includes(id)),
     () => {
       if (managed) verifiedStorage(at, managed, settings, "running");
-      return blockers(at, stack, projects);
+      return blockers(at, stack, projects, history);
     },
     action === "stopped" ? 0 : hour,
     home,

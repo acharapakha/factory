@@ -1,3 +1,4 @@
+import { deviceLogins } from "@acharapakha/factory-connectors/client-auth-file";
 import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import { validateSettingsKey } from "@acharapakha/factory-contracts";
 import { readProjectSetting } from "@acharapakha/factory-features/projects/api";
@@ -5,7 +6,6 @@ import { loadPacks } from "@acharapakha/factory-platform/packs";
 import { ProvisionError, readiness } from "@acharapakha/factory-platform-db";
 import { openDirectory } from "@acharapakha/factory-platform-db/provision";
 import { databaseLogin, openDatabase } from "./database.ts";
-import { clientAuth, logins } from "./logins.ts";
 
 /**
  * Every message is fixed text, a setting's name or a line number. Nothing quotes a file, a login or a driver.
@@ -24,7 +24,8 @@ export function setting(env: Env, name: string, fallback?: string): string {
 /** The person at this terminal, by the same login their clients use. */
 export async function ownerLogin(env: Env) {
   const token = setting(env, "FACTORY_TOKEN");
-  const login = await clientAuth(token).authenticate();
+  const logins = deviceLogins(env.FACTORY_LOGIN_ROOT ?? "", fileSecretStore);
+  const login = await logins.clientAuth(token).authenticate();
   if (!login.ok) {
     // Throws when the folder or the store is the reason, or nobody has logged in yet.
     await logins.list();

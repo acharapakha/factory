@@ -39,9 +39,20 @@ export async function openItems(
     throw new StartError("The logins in FACTORY_LOGIN_ROOT can't be read");
   });
   // A standalone program login may name its one project through the switch alone.
-  const projects = new Set<string>(
-    env.FACTORY_PROJECTS === undefined && passthrough ? [passthrough] : parseRunnerProjects(env.FACTORY_PROJECTS),
+  const archived = new Set(
+    env.FACTORY_ARCHIVED_PROJECTS === undefined ? [] : parseRunnerProjects(env.FACTORY_ARCHIVED_PROJECTS),
   );
+  const projects = new Set<string>(
+    env.FACTORY_PROJECTS === undefined && (passthrough || archived.size)
+      ? passthrough
+        ? [passthrough]
+        : []
+      : parseRunnerProjects(env.FACTORY_PROJECTS),
+  );
+  for (const id of archived) {
+    if (projects.has(id)) throw new StartError("An archived project cannot also be served for starts.");
+    projects.add(id);
+  }
   const data = env.FACTORY_DATA_ROOT;
   if (data !== undefined && !isAbsolute(data)) throw new StartError("FACTORY_DATA_ROOT must be an absolute folder.");
   const checks = await openChecks(env, login.password);
@@ -61,10 +72,12 @@ export async function openItems(
       return (await database.listProjects(caller)).filter((id) => projects.has(id));
     },
   };
-  const source = await projectSource(tracker, db, env).catch(async (error: unknown) => {
+  const configuredSource = await projectSource(tracker, db, env).catch(async (error: unknown) => {
     await close();
     throw error;
   });
+  const source: typeof configuredSource = async (context) =>
+    archived.has(context.projectId) ? undefined : configuredSource(context);
   // Only approvals and a program's own receipts go through this.
   const approving = programReach(db, owner, passthrough, ready);
   const files = data === undefined ? undefined : fsArtifactStore({ root: join(data, "artifacts") });
@@ -98,6 +111,10 @@ export async function openItems(
   ];
   // Clients choose among these. A project has no stored name, so its ID stands in for one.
   const visibleProjects: VisibleProjects = async (caller) =>
-    (await approving.listProjects(caller)).map((projectId) => ({ projectId, name: `project-${projectId}` }));
+    (await approving.listProjects(caller)).map((projectId) => ({
+      projectId,
+      name: `project-${projectId}`,
+      archived: archived.has(projectId),
+    }));
   return { bindings, checks, checked, visibleProjects, close };
 }

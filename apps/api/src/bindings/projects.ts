@@ -327,6 +327,7 @@ const refusals: Record<SetupRefused["code"], string> = {
   model_profile: "The profile ID, its model or its effort isn't valid.",
 };
 const provisions: Record<Exclude<ProvisionError["code"], "ticket_open" | "fixed_part" | "loosened">, string> = {
+  archive_blocked: "The project still has outstanding work or bindings.",
   invalid: "The project or its identities aren't valid.",
   busy: "Another project setup is running. Wait until it ends.",
   lock_lost: "Setup lost its lock with the database connection and stopped. Run the same command again.",
@@ -452,8 +453,9 @@ export async function projectCommand(
   const [verb, file] = args;
   if (verb === "settings") return (file === "add" ? addPath : projectSettings)(args.slice(1), env);
   if ((verb === "inventory" || verb === "idle") && args.length === 1) return projectOperator(verb, env);
-  if (verb === "archive" || verb === "delete")
-    throw new SetupProblem("Archiving or deleting a project isn't supported yet.");
+  if (verb === "archive")
+    throw new SetupProblem("Use node deploy/local/factory.ts project archive <project UUID> with the factory stopped.");
+  if (verb === "delete") throw new SetupProblem("Deleting a project isn't supported.");
   if ((verb !== "setup" && verb !== "check") || !file || args.length !== 2)
     throw new SetupProblem(
       `Use: project setup <file>, project check <file>, project inventory, project idle or ${settingsUsage}`,

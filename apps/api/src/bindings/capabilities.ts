@@ -7,7 +7,7 @@ import type {
 import type { HttpOperation } from "@acharapakha/factory-contracts/operations";
 import type { Binding } from "./http.ts";
 
-type Project = Pick<ProjectCapabilities, "projectId" | "name">;
+type Project = Pick<ProjectCapabilities, "projectId" | "name"> & { archived?: boolean };
 export type VisibleProjects = (caller: ClientPrincipal) => readonly Project[] | Promise<readonly Project[]>;
 
 export function capabilityBindings(
@@ -37,7 +37,7 @@ export function capabilityBindings(
             name: project.name,
             versions: versions(),
             operations: registered
-              .filter(({ scope }) => scope === "project")
+              .filter(({ scope, method }) => scope === "project" && (!project.archived || method === "GET"))
               .map(({ operationId }) => operationId)
               .sort(),
             channels: [],

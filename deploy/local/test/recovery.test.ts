@@ -900,8 +900,14 @@ test("stopped without init inspects work but refuses a command on the live stack
 
 // The supervisor gives the reopen step only the API settings, even with a custom Compose project.
 test("an incident during the last drain read or abort discovery prevents success", async (t) => {
-  const { root, env, put, path, start } = await managedHome(t);
+  const { root, env, put, path, start, projectFile, putJson, snapshot } = await managedHome(t);
   await start("up");
+  projectFile(2);
+  const installed = snapshot({});
+  const [active] = installed.projects;
+  assert.ok(active);
+  installed.projects.push({ ...active, projectId: id(2), lifecycle: "archived" });
+  putJson("inventory", installed);
   put("mounted", "db");
   const register = path("register.json");
   const clear = readFileSync(register, "utf8");
@@ -914,9 +920,26 @@ test("an incident during the last drain read or abort discovery prevents success
     if (request.url === "/v1/capabilities") {
       if (incident === "discovery") writeFileSync(register, open);
       return response.end(
-        JSON.stringify({ versions: { bootstrap: 1, families: [] }, authorizedChoices: [PROJECT], operations: [] }),
+        JSON.stringify({
+          versions: { bootstrap: 1, families: [] },
+          authorizedChoices: [PROJECT, id(2)],
+          operations: [],
+        }),
       );
     }
+    const archived = request.url?.includes(id(2));
+    if (request.url?.endsWith("/capabilities")) {
+      return response.end(
+        JSON.stringify({
+          projectId: archived ? id(2) : PROJECT,
+          name: "test",
+          versions: { bootstrap: 1, families: [] },
+          operations: archived ? ["GetAdmission"] : ["DrainAdmission", "GetAdmission"],
+          channels: [],
+        }),
+      );
+    }
+    assert.ok(!archived, "The archived project has no writable admission gate");
     if (request.method === "POST") {
       closed = incident === "drain";
       return response.destroy();
@@ -1394,6 +1417,7 @@ test("archived projects leave only the read API", async (t) => {
   assert.match(text, /Starting API/);
   assert.doesNotMatch(text, /Starting (board|worker|runner|proxy|project setup)/);
   const { env } = read("api");
+  assert.equal(env.FACTORY_ARCHIVED_PROJECTS, [PROJECT, id(2)].join(","));
   for (const key of ["FACTORY_PROJECTS", "FACTORY_RUNNER_PORT", "FACTORY_MCP_PORT", "FACTORY_APPROVAL_CODE"])
     assert.equal(env[key], undefined);
   assert.deepEqual(read("admission").ready, []);

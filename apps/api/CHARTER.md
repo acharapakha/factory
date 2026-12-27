@@ -50,7 +50,7 @@ A new start and a ticket preview require an active project that is ready. Set `F
 
 A repeat gets its receipt even after admission closes. A new start checks before asking the tracker and under the start lock. An unready project declines with `unroutable` and `project_not_ready`. If the project is already inactive or is archived during the tracker read, the API returns HTTP `unroutable` without writing. If it is suspended during the read, the start transaction can still store a declined receipt. History, cancellation and commands to recover receipts stay available.
 
-Set `PGHOST` to serve items and `FACTORY_PROJECTS` to the comma-separated list of distinct lowercase project UUIDs served by this installation. The API lists and serves only those projects the caller can open from that list. Grants elsewhere give no access. `PGHOST`, `PGPORT`, `PGDATABASE` and `FACTORY_SECRETS_ROOT` must name a working database, as for the factory tools, or the process does not start. Without `PGHOST` these operations are refused.
+Set `PGHOST` to serve items and `FACTORY_PROJECTS` to the comma-separated list of distinct lowercase project UUIDs served by this installation. The launcher separately passes archived IDs with project files in `FACTORY_ARCHIVED_PROJECTS`. These offer reads only and never open a tracker. The API lists and serves only projects the caller can open from those two lists. Grants elsewhere give no access. `PGHOST`, `PGPORT`, `PGDATABASE` and `FACTORY_SECRETS_ROOT` must name a working database, as for the factory tools, or the process does not start. Without `PGHOST` these operations are refused.
 
 Serving items also requires `FACTORY_INSTANCE_ID` for the gateway, the scanner, runner key and all account addresses listed under Factory tools, even when the tool server is off. After authorizing the target and before replaying or writing, the handler checks the serialized command and path parameters and their decoded strings and names for protected values, the caller's bearer and its digest, and secret patterns. This covers owner remarks too. A match or input limit gives `quarantined`. A timeout gives retryable `scan_timeout`. Other scanner failures give retryable `POLICY_STORE_UNAVAILABLE`. These refusals create no receipt. A closed connection cancels the scan.
 
@@ -147,6 +147,8 @@ The setup can't know which recovery codes an approval has used, so a used one st
 ### Project change confirmation
 
 The local operator shows the project UUID, change, revision and command ID before asking for six hidden digits in an interactive terminal. Project changes always require an enrolled authenticator, including when a merge takes a plain yes. They share the installation owner's spent codes and lockout with approvals. A confirmation expires after five minutes.
+
+The launcher calls `archiveCommand` in the process holding its exclusive start lock after checking that no earlier programs remain. A repeat with the same project and command ID recovers the receipt without spending another code.
 
 ### Project setup
 

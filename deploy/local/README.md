@@ -202,7 +202,7 @@ If the check fails, keep the old build running. Even on success, check outstandi
 
 ## Drain for an update
 
-Keep the installed checkout as your working directory. Use the same environment as at startup and an owner login in `FACTORY_TOKEN`. The update commands cover the projects in `FACTORY_PROJECTS`, defaulting to the project files. If the running API serves fewer projects than have files, such as after archiving one, the command names the served ones and how to continue. A start ignores this variable: it serves the project files.
+Keep the installed checkout as your working directory. Use the same environment as at startup and an owner login in `FACTORY_TOKEN`. The update commands cover the projects in `FACTORY_PROJECTS`, defaulting to the project files. If the running API serves fewer projects than have files, such as after suspending one, the command names the served ones and how to continue. A start ignores this variable: it serves the project files.
 
 1. After checking the candidate, run `node "$candidate/deploy/local/update.ts" drain`. The owner must see every configured project. Each project's admission read must confirm that new starts are closed. Existing work can continue. If a project's revision changes during inspection, the command checks all work again. If admission is open, it stops. It waits up to an hour for project setup, open items, deliveries, approvals, effects, runs, turns, host cleanup and running workflows. A timeout leaves the old build running and starts closed.
 2. For the first update from a build with inventory but no admission commands, use `legacy` in place of `drain`. Start no tickets during this update. A build without inventory can't be checked this way: first update it to one that has the command and adds no migration steps. Never use this as a fallback for an unavailable admission read.
@@ -274,6 +274,18 @@ Give a relative path, or end it with `/**` for a subtree. The addition is perman
 While the factory is being started, updated or backed up, `settings add` refuses and changes nothing.
 
 If you lose the answer, repeat the same command with `--command-id <id>` to recover the receipt. A saved change needs no new code. If the change never committed, review it again and use a fresh code. Use `settings history` or `settings explain` in place of `settings add` and omit the path to inspect the setting.
+
+## Archive a project permanently
+
+Stop the factory and leave the migrated database running. Use the owner's terminal login and the UUID from `project inventory`.
+
+```sh
+node deploy/local/factory.ts project archive "$projectId"
+```
+
+Check the UUID and version before entering your six-digit authenticator code. If work or a binding blocks archive, the command lists its kind and ID. To recover a lost answer, repeat the command with `--command-id <id>` using the ID printed before the prompt.
+
+The UUID can never be reactivated or reused. Keep its project file to read earlier tickets and diffs with `--project <UUID>` after the next start. The launcher skips setup and starts no worker or runner for it.
 
 ## Check stored projects
 

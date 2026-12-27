@@ -1,0 +1,80 @@
+import { validateId } from "@acharapakha/factory-contracts";
+import { live } from "../directory.ts";
+import { declare } from "./declare.ts";
+import { OPEN_WORK } from "./releases.ts";
+
+// A verified call can still have applied=unknown. Otherwise require proof of no effect,
+// including for steps that were in flight when the operation ended. A late success
+// stays on the broker attempt even when a probe had already released the invocation.
+const settled = `case
+  when o.state='planned' then s.receipt @> '{"tag":"proposed","attempts":0,"applied":"not_applied"}'
+  when s.receipt->>'tag'='verified' then s.receipt->>'how' in ('probe','owner_adopted')
+  when o.state='complete' then false
+  else s.receipt->>'applied'='not_applied' and not calls.succeeded and (
+    s.receipt->>'tag' in ('proposed','authorized','denied')
+    or (s.receipt->>'tag' in ('needs_owner','abandoned')
+        and s.receipt->>'cause' in ('retry_budget_spent','absent_past_budget')))
+end`;
+
+const openApproval = "state not in ('denied','voided','expired','consumed')";
+
+// A gate can reject an item after planning but before even requesting approval.
+// A dispatch that never left can reset the receipt counter, so also check the broker's
+// attempt history and even released invocations.
+const unsent = `o.state='planned' and o.body->'attempts'='[]'::jsonb
+  and exists(select from public.items_projection p where p.item_id=o.proposal->'scope'->>'itemId'
+    and p.status in ('failed','closed','cancelled'))
+  and not exists(select from public.approvals where item_id=o.proposal->'scope'->>'itemId' and ${openApproval})
+  and not exists(select from public.step_invocations i where i.operation_id=o.operation_id)`;
+
+// The proposal names every expected step. Match by ordinal as well as ID so neither
+// a missing row nor a substitute can pass. A missing JSON field must fail the proof.
+const unresolved = `select o.operation_id from public.operations o
+ cross join lateral (
+   select count(*) as total, bool_and((
+     s.ordinal>=0 and s.step_id=o.proposal->'steps'->s.ordinal->>'stepId'
+     and s.step_id=o.body->'plan'->'steps'->s.ordinal->>'stepKey'
+     and s.receipt=o.body->'plan'->'steps'->s.ordinal->'receipt'
+     and s.receipt->>'stepKey'=s.step_id
+     and s.receipt->>'applied' in ('not_applied','unknown')
+     and s.receipt->'attempts' between '0'::jsonb and to_jsonb(calls.attempts)
+     and ${settled}
+   ) is true) as proven
+   from public.steps s
+   cross join lateral (
+     select count(*) as attempts,count(*) filter (where a ? 'receipt')>0 as succeeded
+     from jsonb_array_elements(case when jsonb_typeof(o.body->'attempts')='array' then o.body->'attempts' end) a
+     where a->'request'->>'stepId'=s.step_id
+   ) calls
+   where s.operation_id=o.operation_id
+ ) evidence
+ where (
+   (o.state in ('complete','refused','superseded_by_route','abandoned','compensated') or (${unsent}))
+   and o.body->'plan'->>'tag'=o.state and jsonb_typeof(o.body->'attempts')='array'
+   and evidence.total>0 and evidence.proven
+   and evidence.total=case when jsonb_typeof(o.proposal->'steps')='array' then jsonb_array_length(o.proposal->'steps') end
+   and evidence.total=case when jsonb_typeof(o.body->'plan'->'steps')='array' then jsonb_array_length(o.body->'plan'->'steps') end
+ ) is not true`;
+
+const kinds = ["item", "intake", "run", "dispatch", "approval", "invocation", "operation", "binding"] as const;
+
+/** Run after locking the project. Only connector bindings live outside its tenant scope. */
+export const blockers = declare<[], { kind: (typeof kinds)[number]; id: string }>(
+  "private",
+  `select case when intake_id is null then 'item' else 'intake' end as kind,coalesce(intake_id,item_id) as id
+     from (${OPEN_WORK}) work
+   union all select 'run',run_id from public.run_fences
+     where coalesce(run_state->>'tag','') not in ('completed','failed','superseded','cancelled')
+   union all select 'dispatch',id::text from public.outbox where kind=1 and state=1
+   union all select 'approval',approval_id from public.approvals where ${openApproval}
+   union all select 'invocation',attempt_ref from public.step_invocations where state not in ('released','consumed')
+   union all select 'operation',operation_id from (${unresolved}) effects
+   union all select 'binding',encode(connector_instance_id,'hex') from public.connector_bindings
+     where target_project_id=current_setting('app.project_id')::uuid and state=${live}
+   order by kind,id`,
+  (row) => {
+    const kind = kinds.find((k) => k === row.kind);
+    if (!kind || !validateId(row.id)) throw new Error("Invalid archive blocker");
+    return { kind, id: row.id };
+  },
+);

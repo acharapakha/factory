@@ -1240,18 +1240,40 @@ export async function runProject(
     args[0] === "settings" &&
     args[1] === "add" &&
     (args.length === 5 || (args.length === 7 && args[5] === "--command-id"));
-  if (!settings && !add && (args.length !== 1 || (args[0] !== "inventory" && args[0] !== "idle")))
+  const archive = args[0] === "archive";
+  if (!settings && !add && !archive && (args.length !== 1 || (args[0] !== "inventory" && args[0] !== "idle")))
     throw new Error(
-      "Use factory.ts project inventory, idle, settings explain|history <project UUID> <settings key> or settings add <project UUID> policy.protected_paths <path> [--command-id <id>].",
+      "Use factory.ts project inventory, idle, archive <project UUID> [--command-id <id>], settings explain|history <project UUID> <settings key> or settings add <project UUID> policy.protected_paths <path> [--command-id <id>].",
     );
   const problem = folderProblem(at.home);
   if (problem) throw new Error(problem);
   const { FACTORY_TOKEN, ...stackEnv } = env;
   if (!FACTORY_TOKEN) throw new Error("Set FACTORY_TOKEN to the owner's terminal login.");
-  using _held = add ? await lockSettings(at) : undefined;
+  using _held = archive ? onlyStart(at) : add ? await lockSettings(at) : undefined;
+  if (archive) {
+    const found = await previousStart(at, stackEnv, "stopped");
+    if (found.length) throw new Refused(`Stop the factory before archiving. ${found.join("\n")}`);
+  }
   const config = await compose(selected(at, stackEnv).env, "config", "--format", "json");
   if (!config) throw new Error("Could not read the local stack's settings.");
   const stack = readStack(config);
+  if (archive) {
+    // The process that writes the archive also holds the lock, even if the terminal disconnects.
+    const { archiveCommand } = await import("../../apps/api/src/bindings/project-archive.ts");
+    const { setupMessage } = await import("../../apps/api/src/bindings/projects.ts");
+    try {
+      console.log(
+        await archiveCommand(args.slice(1), {
+          ...databaseEnv(at, stack),
+          FACTORY_LOGIN_ROOT: at.logins,
+          FACTORY_TOKEN,
+        }),
+      );
+      return 0;
+    } catch (error) {
+      throw new Refused(setupMessage(error));
+    }
+  }
   const defaults =
     args[1] === "explain" || add
       ? { FACTORY_DATA_ROOT: at.data, FACTORY_SANDBOX_IMAGE: (await sandboxImage(stackEnv, true)).image }

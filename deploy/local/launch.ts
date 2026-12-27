@@ -59,6 +59,7 @@ export function launch(
   const several = projects.length > 1;
   const name = (job: string, p: LocalProject) => (several ? `${job} ${p.projectId}` : job);
   let selected = restored ?? projects;
+  let archived: readonly LocalProject[] = [];
   /** Projects that should serve after this start. Admission stays closed unless every one of them can. */
   let expected = selected.length;
   let reopened = false;
@@ -67,6 +68,7 @@ export function launch(
     for (const [id, state] of states)
       if (state === "active" && !projects.some((p) => p.projectId === id))
         say(`Project ${id} has no project file. It cannot start tickets.`);
+    archived = projects.filter((p) => states.get(p.projectId) === "archived");
     selected = projects.filter((p) => {
       if (several) say(`${p.label}: ${p.projectId}`);
       const state = states.get(p.projectId);
@@ -94,11 +96,18 @@ export function launch(
       selected = completed;
       await binding.save(selected);
     }
-    for (const project of selected) project.checkFile();
+    if (restored && restored.length < projects.length) {
+      const states = await inventory(rehearse(jobs.inventory));
+      archived = projects.filter((p) => states.get(p.projectId) === "archived");
+    }
+    for (const project of [...selected, ...archived]) project.checkFile();
     const recoveryOnly = satOut.includes("recovery check");
     const api = jobs.api(selected, recoveryOnly);
     const start = afterUpdate && selected.length ? [rehearse(jobs.close(selected))] : [];
-    start.push(rehearse({ ...api, env: { ...api.env, FACTORY_BOOT_ID: bootId, FACTORY_READINESS_FILE: file } }));
+    const history = archived.length ? { FACTORY_ARCHIVED_PROJECTS: archived.map((p) => p.projectId).join(",") } : {};
+    start.push(
+      rehearse({ ...api, env: { ...api.env, ...history, FACTORY_BOOT_ID: bootId, FACTORY_READINESS_FILE: file } }),
+    );
     if (!selected[0]) return start;
     start.push(rehearse(jobs.board(selected[0])));
     if (recoveryOnly) return start;
@@ -147,7 +156,7 @@ export function launch(
   const reopen: ProgramStage = () => {
     if (!expected || ready.length !== expected) return [];
     reopened = true;
-    return [rehearse(jobs.reopen(selected))];
+    return [rehearse(jobs.reopen([...selected, ...archived]))];
   };
   // A previous selection may have left a stopped container with the old mount.
   const mounted: ProgramStage = () => {
