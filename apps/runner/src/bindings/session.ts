@@ -65,53 +65,65 @@ export async function runnerStopped(live: HostSettings["live"], projectIds: read
   return new Error(why);
 }
 
-/** Send replacements in order. A retry or a late ready callback must never restore a withdrawn pass. */
+/** Loopback runners share the host's monotonic clock, even across a process restart. */
 export async function checkReports(
   live: HostSettings["live"],
   ids: readonly ProjectId[],
   report: (line: string) => void,
 ) {
+  const runnerStart = Number(process.hrtime.bigint() / 1000n);
   const key = await runnerKey(live.keyFile);
   function project(projectId: ProjectId) {
     const passed = new Map<string, Digest>();
-    let pending = Promise.resolve(true);
-    // Only the connected worker waits for confirmation. Withdrawals and shutdown get one short retry.
-    async function send(deadline = Infinity) {
-      const starting = Number.isFinite(deadline);
-      for (let attempt = 1; ; attempt++) {
-        const remaining = deadline - performance.now();
-        if (remaining <= 0 || (starting && !passed.size)) break;
-        const pins = [...passed.values()];
+    let sequence = 0;
+    let connected = false;
+    let pending = new AbortController();
+    let timer: NodeJS.Timeout | undefined;
+    function replace(pins: Digest[], stopping = false) {
+      clearTimeout(timer);
+      pending.abort();
+      pending = new AbortController();
+      const { signal } = pending;
+      const answers = liveAnswers({ url: live.url, key, projectId, signal, timeoutMs: stopping ? 1_000 : 10_000 });
+      let confirmed: boolean | undefined;
+      async function send() {
         try {
-          const timeoutMs = Math.min(1_000, Math.ceil(remaining));
-          const answers = liveAnswers({ url: live.url, key, projectId, timeoutMs });
-          await answers.checked({ projectId, passed: pins });
-          // A probe can withdraw a pass while the answer is on its way.
-          if (!starting || (performance.now() < deadline && pins.length === passed.size)) return true;
+          await answers.checked({ projectId, runnerStart, sequence: ++sequence, passed: pins });
+          if (signal.aborted || stopping) return;
+          if (!confirmed && connected)
+            report(
+              pins.length
+                ? `API confirmed program checks for ${projectId}: ${pins.length} passed.`
+                : `No program checks remain for ${projectId}. New tickets are closed.`,
+            );
+          confirmed = true;
+          // An API restart loses its in-memory passes.
+          if (pins.length) timer = setTimeout(send, 60_000).unref();
         } catch {
-          // Retry with the current passes. Never log the API response.
+          if (signal.aborted || stopping) return;
+          if (confirmed !== false) report(`Waiting for the API to confirm program checks for ${projectId}. Retrying.`);
+          confirmed = false;
+          timer = setTimeout(send, 5_000).unref();
         }
-        if (!starting && attempt === 2) break;
-        const wait = Math.min(starting ? 1_000 : 100, deadline - performance.now());
-        if (wait <= 0) break;
-        await pause(wait);
       }
-      report(
-        starting
-          ? `The API did not confirm program checks for ${projectId}. New tickets are blocked. Restart the factory when the API is available.`
-          : `Could not withdraw program checks for ${projectId}. Check the API connection.`,
-      );
-      return false;
+      return send();
     }
-    function publish(deadline?: number) {
-      pending = pending.then(() => send(deadline));
-      return pending;
-    }
-    function clear() {
-      passed.clear();
-      return publish();
-    }
-    return { passed, publish, clear };
+    // Withdraw the previous runner's checks before probing. Never publish partial probe results.
+    void replace([]);
+    return {
+      passed,
+      connect() {
+        connected = true;
+        void replace([...passed.values()]);
+      },
+      invalidate(id: string) {
+        if (passed.delete(id) && connected) void replace([...passed.values()]);
+      },
+      stop() {
+        connected = false;
+        return replace([], true);
+      },
+    };
   }
   return new Map(ids.map((id) => [id, project(id)]));
 }
@@ -190,7 +202,7 @@ export async function openSessionHost(
     projectId,
     profiles,
     onInvalidated(id) {
-      if (passed.delete(id)) void reports?.publish();
+      reports?.invalidate(id);
     },
     accountKind: "cli_login",
     accountEmails: accounts.value,

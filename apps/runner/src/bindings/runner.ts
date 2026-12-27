@@ -278,11 +278,11 @@ const calls = Object.keys(declared)
   .filter((name) => declared[name].execution === "host");
 
 /** One unversioned host worker per recovered project on `run.<hostId>`, with no workflows. */
-export async function hostRegistrations(
+async function hostRegistrations(
   config: RunnerShellConfig,
   settings: Hosts,
   report: (line: string) => void,
-  checks?: CheckReports,
+  checks: CheckReports,
 ) {
   const registrations = [];
   let failure: string | undefined;
@@ -321,26 +321,24 @@ export async function runRunner(
   settings: Hosts,
   report: (line: string) => void,
   ready: (line: string) => void,
-  workers = runWorkers,
 ) {
-  // Allow each additional host three more minutes to check its programs.
-  const deadline = performance.now() + 300_000 + 180_000 * (config.projectIds.length - 1);
   const checks = await checkReports(settings.live, config.projectIds, report);
-  const clear = () => Promise.all(Array.from(checks.values(), (check) => check.clear()));
-  let stopped = false;
+  let stopping: Promise<unknown> | undefined;
+  const stop = () => (stopping ??= Promise.all(Array.from(checks.values(), (check) => check.stop())));
   try {
-    await clear();
     const registrations = await hostRegistrations(config, settings, report, checks);
     const served = registrations.map(({ projectId }) => projectId);
-    await workers(config.temporalAddress, { namespaceMode: config.namespaceMode, registrations }, async () => {
-      const until = Math.min(deadline, performance.now() + 30_000);
-      const confirmed = await Promise.all(served.map((id) => checks.get(id)?.publish(until)));
-      // The launcher needs the whole line to admit tickets. Keep the workers running for open work.
-      const suffix = confirmed.every(Boolean) ? "" : ", checks not confirmed";
-      if (!stopped) ready(`Runner ready for ${served.join(", ")} on host ${config.hostId}${suffix}`);
+    await runWorkers(config.temporalAddress, { namespaceMode: config.namespaceMode, registrations }, () => {
+      // The SDK starts draining on the signal. Withdraw now, even while open work is finishing.
+      if (stopping) return;
+      process.once("SIGINT", stop);
+      process.once("SIGTERM", stop);
+      ready(`Runner ready for ${served.join(", ")} on host ${config.hostId}`);
+      for (const id of served) checks.get(id)?.connect();
     });
   } finally {
-    stopped = true;
-    await clear();
+    process.off("SIGINT", stop);
+    process.off("SIGTERM", stop);
+    await stop();
   }
 }

@@ -1272,15 +1272,24 @@ for (const [writer, reviewer, type] of [
       const start = (commandId) => submit(caller, { commandId, schemaId: "urn:factory:intake:SubmitIntake:1",
         payload: { ticketRef: "EX-6", workType: "ticket_with_review" } }, { projectId });
       try {
+        const report = (runnerStart, sequence, passed) => live.checked({ projectId, runnerStart, sequence, passed });
+        const all = checks.map(([, check]) => check);
+        const blocked = async (commandId, profile) =>
+          assert.equal((await start(commandId)).decline.recovery.recoveryRef, "profile_not_checked:" + profile);
+        await blocked("before", writer);
         if (explicit) {
-          assert.equal((await start("before")).decline.recovery.recoveryRef, "profile_not_checked:" + writer);
-          const others = checks.filter(([id]) => id !== reviewer).map(([, check]) => check);
-          await live.checked({ projectId, passed: others });
-          assert.equal((await start("partial")).decline.recovery.recoveryRef, "profile_not_checked:" + reviewer);
-          await live.checked({ projectId, passed: checks.map(([, check]) => check) });
+          await report(1, 1, checks.filter(([id]) => id !== reviewer).map(([, check]) => check));
+          await blocked("partial", reviewer);
         }
+        await report(1, 3, []);
+        await report(1, 2, all);
+        await blocked("withdrawn", writer);
+        await report(2, 1, []);
+        await report(1, 4, all);
+        await blocked("restarted", writer);
+        await report(2, 2, all);
         assert.equal((await start("ready")).disposition, "applied");
-        await live.checked({ projectId, passed: [] });
+        await report(2, 3, []);
         assert.equal((await start("repeat")).resultingRef.kind, "running_item");
       } finally {
         await server.close();

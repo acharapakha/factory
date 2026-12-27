@@ -46,7 +46,13 @@ export async function openItems(
   if (data !== undefined && !isAbsolute(data)) throw new StartError("FACTORY_DATA_ROOT must be an absolute folder.");
   const checks = await openChecks(env, login.password);
   const passed = new Map<ProjectId, ReadonlySet<Digest>>();
-  const checked: NonNullable<HostQuestions["checked"]> = async ({ projectId, passed: pins }) => {
+  // An aborted request can still reach us after a withdrawal or a runner restart.
+  const latest = new Map<ProjectId, { runnerStart: number; sequence: number }>();
+  const checked: NonNullable<HostQuestions["checked"]> = async ({ projectId, runnerStart, sequence, passed: pins }) => {
+    const last = latest.get(projectId);
+    if (last && (runnerStart < last.runnerStart || (runnerStart === last.runnerStart && sequence <= last.sequence)))
+      return true;
+    latest.set(projectId, { runnerStart, sequence });
     passed.set(projectId, new Set(pins));
     return true;
   };

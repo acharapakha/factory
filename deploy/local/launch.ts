@@ -113,6 +113,8 @@ export function launch(
 
   const withWorker = ({ ready }: StartupProgress) =>
     selected.filter((p) => ready.some((r) => r.name === name("worker", p)));
+  // For the startup message only. Intake checks the API's current passes on every new ticket.
+  const confirmed = new Set<string>();
   const runnerFirst = restored && !several;
   const start =
     (role: "worker" | "runner"): ProgramStage =>
@@ -124,6 +126,12 @@ export function launch(
           rehearse({
             ...jobs[role](p),
             name: name(role, p),
+            ...(role === "runner" && {
+              onLine(line: string) {
+                if (line.startsWith(`API confirmed program checks for ${p.projectId}: `)) confirmed.add(p.projectId);
+                if (line.startsWith(`No program checks remain for ${p.projectId}.`)) confirmed.delete(p.projectId);
+              },
+            }),
             ...(several && { project: p.projectId }),
             maySitOut: several || (role === "runner" && restored) ? "continue" : true,
           }),
@@ -162,10 +170,13 @@ export function launch(
     return selected.length > 0;
   };
   const status = () => {
-    if (!several || ready.length === projects.length) return "The factory runs";
     const skipped = projects.map((p) => p.projectId).filter((id) => !ready.includes(id));
-    const message = ready.length ? "The factory runs" : "The factory runs for reads and recovery";
-    return `${message}. Projects not serving: ${skipped.join(", ")}`;
+    const waiting = ready.filter((id) => !confirmed.has(id));
+    let message = ready.length ? "The factory runs" : "The factory runs for reads and recovery";
+    if (skipped.length) message += `. Projects not serving: ${skipped.join(", ")}`;
+    if (waiting.length)
+      message += `. New tickets for ${waiting.join(", ")} are closed until the API confirms program checks`;
+    return message;
   };
   const programs = [
     ...(restored
