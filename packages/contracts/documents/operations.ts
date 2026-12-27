@@ -282,6 +282,7 @@ export const operations = [
     path: "/v1/projects/{projectId}/runs/{id}/attach",
     scope: "project",
     status: 200,
+    noStore: true,
     input: null,
   },
   {
@@ -457,6 +458,15 @@ export const operations = [
     input: null,
   },
   {
+    operationId: "GetRunActivity",
+    method: "GET",
+    path: "/v1/projects/{projectId}/runs/{id}/activity",
+    scope: "project",
+    status: 200,
+    noStore: true,
+    input: null,
+  },
+  {
     operationId: "GetSettingsChallenge",
     method: "GET",
     path: "/v1/projects/{projectId}/settings/challenges/{challengeId}",
@@ -478,6 +488,7 @@ export const operations = [
     path: "/v1/projects/{projectId}/tickets/{id}",
     scope: "project",
     status: 200,
+    noStore: true,
     input: null,
   },
   {
@@ -534,11 +545,21 @@ export const operations = [
     input: null,
   },
   {
+    operationId: "GetWorkTiming",
+    method: "GET",
+    path: "/v1/projects/{projectId}/work/{id}/timing",
+    scope: "project",
+    status: 200,
+    noStore: true,
+    input: null,
+  },
+  {
     operationId: "GetWriterConversation",
     method: "GET",
     path: "/v1/projects/{projectId}/work/{id}/talk/thread",
     scope: "project",
     status: 200,
+    noStore: true,
     input: null,
   },
   {

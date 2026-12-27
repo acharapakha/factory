@@ -348,6 +348,7 @@ export type { FinalCheck } from "./types/security/FinalCheck.ts";
 export type { ReleaseReceipt } from "./types/security/ReleaseReceipt.ts";
 export type { StepTarget } from "./types/security/StepTarget.ts";
 export type { SubmitApprovalDecision } from "./types/security/SubmitApprovalDecision.ts";
+export type { ActivityRow } from "./types/session/ActivityRow.ts";
 export type { AssemblyReceipt } from "./types/session/AssemblyReceipt.ts";
 export type { AssemblyRefusal } from "./types/session/AssemblyRefusal.ts";
 export type { AssemblyRequest } from "./types/session/AssemblyRequest.ts";
@@ -367,6 +368,7 @@ export type { ProvisionDisposition } from "./types/session/ProvisionDisposition.
 export type { QuotaPollRequest } from "./types/session/QuotaPollRequest.ts";
 export type { ReadTurnRequest } from "./types/session/ReadTurnRequest.ts";
 export type { ReviewAnswer } from "./types/session/ReviewAnswer.ts";
+export type { RunActivity } from "./types/session/RunActivity.ts";
 export type { RunCommandSignal } from "./types/session/RunCommandSignal.ts";
 export type { RunFence } from "./types/session/RunFence.ts";
 export type { RunOutcome } from "./types/session/RunOutcome.ts";
@@ -520,6 +522,7 @@ export type { WorkReason } from "./types/work/WorkReason.ts";
 export type { WorkResult } from "./types/work/WorkResult.ts";
 export type { WorkReview } from "./types/work/WorkReview.ts";
 export type { WorkStatus } from "./types/work/WorkStatus.ts";
+export type { WorkTiming } from "./types/work/WorkTiming.ts";
 export {
   validateAttachChangedEvent,
   validateAttachClosePayload,
@@ -913,6 +916,7 @@ export {
   validateSubmitApprovalDecision,
 } from "./validators/security.js";
 export {
+  validateActivityRow,
   validateAssemblyReceipt,
   validateAssemblyRefusal,
   validateAssemblyRequest,
@@ -932,6 +936,7 @@ export {
   validateQuotaPollRequest,
   validateReadTurnRequest,
   validateReviewAnswer,
+  validateRunActivity,
   validateRunCommandSignal,
   validateRunFence,
   validateRunOutcome,
@@ -1101,4 +1106,5 @@ export {
   validateWorkResult,
   validateWorkReview,
   validateWorkStatus,
+  validateWorkTiming,
 } from "./validators/work.js";

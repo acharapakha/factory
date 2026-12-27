@@ -1,0 +1,184 @@
+import assert from "node:assert/strict";
+import { type TestContext, test } from "node:test";
+import { Worker } from "node:worker_threads";
+import type { TurnObservation } from "../src/activities/host/index.ts";
+import { execution, fixtureHost, hash, raw, turn } from "./host-fixture.ts";
+
+function watching(t: TestContext, mode?: "broken" | "crash" | "pending" | "resume") {
+  const f = fixtureHost(t);
+  const worker = new Worker(new URL("./turn-observer.ts", import.meta.url), { workerData: mode });
+  t.after(async () => {
+    await worker.terminate();
+  });
+  f.options.observer = worker;
+  const seen: TurnObservation[] = [];
+  const done = Promise.withResolvers<void>();
+  worker.on("message", (update: TurnObservation | string) => {
+    if (typeof update === "string") return;
+    seen.push(update);
+    if (mode === "broken") {
+      if (seen.length === 3) done.resolve();
+    } else if (update.timing && update.logicalTurn.logicalTurnSeq === (mode === "resume" ? 2 : 1)) done.resolve();
+  });
+  worker.once("exit", () => done.resolve());
+  const start = { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion } as const;
+  async function ready() {
+    const host = await f.open();
+    worker.ref();
+    await host.ready();
+    return host;
+  }
+  return { ...f, seen, start, done: done.promise, ready };
+}
+
+const tool = "mcp__factory__record_evidence";
+const timeout = 15_000;
+
+// A replay must not restart observation. Only the exact tools of this execution may have names.
+test("a writer reports only mapped activity and one timing sample per execution", { timeout }, async (t) => {
+  const f = watching(t, "resume");
+  let now = 100;
+  t.mock.method(performance, "now", () => now);
+  f.state.turn = async function* () {
+    now += 10;
+    yield f.start;
+    yield { type: "assistant.text", text: raw };
+    yield { type: "tool.requested", tool, callId: raw };
+    now += 30;
+    yield { type: "tool.completed", tool, callId: raw, status: "ok" };
+    yield { type: "turn.completed", stopReason: "waiting" };
+  };
+  const host = await f.ready();
+  const result = await host.run(execution);
+  assert.deepEqual(await host.run(execution), result);
+  f.state.turn = async function* () {
+    yield { type: "turn.limit", kind: "rate", resetsAt: null, detail: raw };
+  };
+  await host.run({ ...execution, logicalTurn: turn(2) });
+  await host.end();
+  await f.done;
+  const startedAtMs = f.seen[0]?.startedAtMs;
+  assert.ok(startedAtMs && startedAtMs <= Date.now());
+  const base = { logicalTurn: execution.logicalTurn, fence: execution.fence, role: "writer", startedAtMs };
+  assert.deepEqual(f.seen[0], { ...base, rows: [] });
+  assert.deepEqual(f.seen[4]?.timing, {
+    startMs: startedAtMs + 10,
+    endMs: startedAtMs + 40,
+    toolMs: 30,
+    callCount: 1,
+    incomplete: false,
+  });
+  assert.deepEqual(
+    f.seen.flatMap(({ rows }) => rows.map((r) => [r.sequence, r.tool, r.status])),
+    [
+      [1, null, "working"],
+      [2, "record_evidence", "working"],
+      [3, "record_evidence", "finished"],
+      [4, null, "finished"],
+      [1, null, "limit"],
+    ],
+  );
+  assert.doesNotMatch(JSON.stringify(f.seen), /private|objective|batch|turnContentDigest/);
+  assert.deepEqual(
+    f.seen.map((u) => u.logicalTurn.logicalTurnSeq),
+    [1, 1, 1, 1, 1, 2, 2],
+  );
+});
+
+// The reviewer can report an attempt to use a writer's tool before the connector refuses it.
+test("a broken review stream closes an unnamed disabled tool", { timeout }, async (t) => {
+  const f = watching(t);
+  f.launch.workspace = { repository: "repo", baseRevision: "1".repeat(40) };
+  f.launch.review = { baseRevision: "2".repeat(40), diffDigest: hash("diff"), journalId: `journal-${"3".repeat(64)}` };
+  f.state.turn = async function* () {
+    yield f.start;
+    yield { type: "tool.requested", tool, callId: raw };
+    throw new Error(raw);
+  };
+  const host = await f.ready();
+  await assert.rejects(host.run(execution), { type: "turn_lost" });
+  await f.done;
+  assert.ok(f.seen.every((u) => u.role === "reviewer"));
+  assert.deepEqual(
+    f.seen.at(-1)?.rows.map((r) => [r.call, r.tool, r.status]),
+    [
+      [1, null, "interrupted"],
+      [null, null, "interrupted"],
+    ],
+  );
+  assert.equal(f.seen.at(-1)?.timing?.incomplete, true);
+});
+
+test("a runtime that fails before returning a handle still ends observation", { timeout }, async (t) => {
+  const f = watching(t);
+  const { createRuntime } = f.options;
+  f.options.createRuntime = (options) => ({
+    ...createRuntime(options),
+    start: async () => {
+      throw new Error(raw);
+    },
+  });
+  const host = await f.ready();
+  await assert.rejects(host.run(execution), { type: "turn_lost" });
+  await f.done;
+  assert.equal(f.seen.at(-1)?.rows[0]?.status, "interrupted");
+  assert.equal(f.seen.at(-1)?.timing?.incomplete, true);
+});
+
+// Wait until the observer has thrown, rejected and finally blocked its thread before finishing the turn.
+test("a blocked observer cannot hold the turn or its cleanup", { timeout }, async (t) => {
+  const f = watching(t, "broken");
+  f.state.turn = async function* () {
+    yield f.start;
+    yield { type: "tool.requested", tool, callId: raw };
+    await f.done;
+    yield { type: "tool.completed", tool, callId: raw, status: "ok" };
+    yield { type: "assistant.text", text: raw };
+    yield { type: "turn.completed", stopReason: "end" };
+  };
+  const host = await f.ready();
+  assert.equal((await host.run(execution)).variant, "completed");
+  assert.equal(f.seen.length, 3);
+  assert.deepEqual(f.released, [raw]);
+  assert.deepEqual(f.errors, []);
+  assert.ok(f.steps.includes("workspace"));
+});
+
+test("pending callbacks cannot fill the mailbox past its bound or crowd out final timing", { timeout }, async (t) => {
+  const f = watching(t, "pending");
+  f.state.turn = async function* () {
+    yield f.start;
+    for (let i = 0; i < 150; i++) {
+      const callId = String(i);
+      yield { type: "tool.requested", tool, callId };
+      yield { type: "tool.completed", tool, callId, status: "ok" };
+    }
+    yield { type: "turn.completed", stopReason: "end" };
+  };
+  const host = await f.ready();
+  assert.equal((await host.run(execution)).variant, "completed");
+  await f.done;
+  assert.equal(f.seen.length, 200);
+  assert.equal(f.seen.at(-1)?.timing?.callCount, 150);
+});
+
+// Why: an uncaught error of a worker is thrown in the host when nobody listens for it.
+for (const mode of ["crash", undefined] as const)
+  test(`an observer that ${mode ? "crashed" : "was ended"} cannot fail a turn`, { timeout }, async (t) => {
+    const f = watching(t, mode);
+    const { observer } = f.options;
+    assert.ok(observer);
+    // events.once would listen for the error, too, and hide that the host does not.
+    const gone = new Promise((resolve) => observer.once("exit", resolve));
+    if (!mode) await observer.terminate();
+    f.state.turn = async function* () {
+      yield f.start;
+      await gone;
+      yield { type: "assistant.text", text: raw };
+      yield { type: "turn.completed", stopReason: "end" };
+    };
+    const host = await f.ready();
+    assert.equal((await host.run(execution)).variant, "completed");
+    assert.deepEqual(f.released, [raw]);
+    assert.deepEqual(f.errors, []);
+  });

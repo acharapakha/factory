@@ -4,6 +4,7 @@ import { getEventListeners } from "node:events";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
+import watch from "../fixtures/clients/watch.json" with { type: "json" };
 import spend from "../fixtures/valid/usage/ProjectSpend/estimate.json" with { type: "json" };
 import research from "../fixtures/valid/work/WorkResult/brief.json" with { type: "json" };
 import waiting from "../fixtures/valid/work/WorkStatus/waiting.json" with { type: "json" };
@@ -244,6 +245,7 @@ test("catalogued routes are callable, with scoped paths, queries and one depreca
     "getProjectCapabilities",
     "getProjectSpend",
     "getResult",
+    "getRunActivity",
     "getSettingsChallenge",
     "getSpend",
     "getTicket",
@@ -256,6 +258,7 @@ test("catalogued routes are callable, with scoped paths, queries and one depreca
     "getWorkStatus",
     "getWriterConversation",
     "getWriterTalk",
+    "getWorkTiming",
     "humanReport",
     "issueApprovalChallenge",
     "issueInstanceSettingsChallenge",
@@ -283,6 +286,7 @@ test("catalogued routes are callable, with scoped paths, queries and one depreca
     "uploadEnrollmentSecret",
     "verifyInstanceSettingsChallenge",
     "verifySettingsChallenge",
+    "watchRunActivity",
     "withdrawApproval",
   ]);
   const headers = { Deprecation: "@1800000000", Sunset: "Fri, 01 Jan 2027 00:00:00 GMT" };
@@ -538,6 +542,211 @@ test("aborting as an accepted receipt arrives leaves no listener", async (t) => 
   replies(t, Response.json(fixture("commands/CommandReceipt/accepted-pending"), { headers: { Deprecation: "@1" } }));
   await assert.rejects(client.awaitDisposition("cmd-1"), { name: "AbortError" });
   assert.equal(getEventListeners(signal, "abort").length, 0);
+});
+
+const uncached = (value: unknown) => Response.json(value, { headers: { "Cache-Control": "no-store" } });
+
+test("activity snapshots carry silence, gaps and replacement until access is denied", async (t) => {
+  const { silence, gap, replacement, denial } = watch;
+  const snapshots = [watch.beforeAttempt, silence, gap, watch.overlap, replacement];
+  const requests = replies(
+    t,
+    ...snapshots.map(uncached),
+    Response.json(denial, { status: 404, headers: { "Content-Type": "application/problem+json" } }),
+  );
+  const client = sdk.createClient(options);
+  for (const snapshot of snapshots) assert.deepEqual(await client.getRunActivity("run-1"), snapshot);
+  assert.equal(requests[0]?.url, `${baseUrl}/v1/projects/proj-1/runs/run-1/activity`);
+  assert.equal(requests[0]?.cache, "no-store");
+  await assert.rejects(client.getRunActivity("run-1"), { name: "ApiError", problem: denial });
+});
+
+test("activity rejects another run, cacheable answers, extra text and oversized windows", async (t) => {
+  const { gap } = watch;
+  const row = gap.rows[1];
+  assert.ok(row);
+  const invalid = [
+    { ...gap, projectId: "other" },
+    { ...gap, rows: Array.from({ length: 201 }, (_, i) => ({ ...row, sequence: i + 1 })) },
+    { ...gap, role: "private text" },
+    { ...gap, asOf: undefined },
+    { ...gap, attemptId: null },
+    { ...gap, rows: [{ ...row, call: null }] },
+    { ...gap, rows: [{ ...row, phase: "turn", tool: null }] },
+    { ...gap, rows: [{ ...row, phase: "turn", call: null }] },
+    { ...gap, rows: [{ ...row, call: 2 }] },
+    { ...gap, rows: [{ ...row, tool: "private/path" }] },
+    { ...gap, rows: [{ ...row, call: 0 }] },
+    ...["role", "turn", "phase", "status", "callId"].map((key) => ({ ...gap, rows: [{ ...row, [key]: "private" }] })),
+  ];
+  const rejected = [Response.json(gap), ...invalid.map(uncached)];
+  replies(t, uncached(gap), ...rejected);
+  const client = sdk.createClient(options);
+  await assert.rejects(client.getRunActivity("other"), /Invalid response target/);
+  for (const _ of rejected) await assert.rejects(client.getRunActivity("run-1"), /Invalid API response/);
+});
+
+function capabilities(operations = ["GetRunActivity"]) {
+  return Response.json({ ...fixture("projects/ProjectCapabilities/no-bindings"), operations });
+}
+
+function header({ rows: _, ...snapshot }: { rows: unknown[] }) {
+  return { kind: "snapshot", snapshot };
+}
+
+async function nextPoll(t: TestContext, stream: AsyncGenerator<sdk.ActivityEvent, void>) {
+  const next = stream.next();
+  t.mock.timers.tick(1_000);
+  return (await next).value;
+}
+
+// Even a silent poll updates the clock. An overlapping window must never repeat an action.
+test("watch replays the window, reports gaps and starts over on the next turn", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { beforeAttempt, gap, betweenTurns, overlap } = watch;
+  const finished = { ...gap, freshness: "finished" };
+  const ended = { ...betweenTurns, phase: "completed" };
+  const requests = replies(
+    t,
+    capabilities(),
+    ...[beforeAttempt, gap, finished, betweenTurns, overlap, ended].map(uncached),
+  );
+  const stream = sdk.createClient(options).watchRunActivity("run-1");
+  assert.deepEqual((await stream.next()).value, header(beforeAttempt));
+  assert.equal(requests[0]?.url, `${baseUrl}/v1/projects/proj-1/capabilities`);
+  const pending = stream.next();
+  t.mock.timers.tick(999);
+  assert.equal(requests.length, 2);
+  t.mock.timers.tick(1);
+  assert.deepEqual((await pending).value, header(gap));
+  assert.deepEqual((await stream.next()).value, { kind: "row", row: gap.rows[0] });
+  assert.deepEqual((await stream.next()).value, { kind: "gap", after: 1, before: 3 });
+  assert.deepEqual((await stream.next()).value, { kind: "row", row: gap.rows[1] });
+  assert.deepEqual(await nextPoll(t, stream), header(finished));
+  assert.deepEqual(await nextPoll(t, stream), header(betweenTurns));
+  assert.deepEqual(await nextPoll(t, stream), header(overlap));
+  assert.deepEqual((await stream.next()).value, { kind: "gap", after: 0, before: 2 });
+  for (const row of overlap.rows) assert.deepEqual((await stream.next()).value, { kind: "row", row });
+  assert.deepEqual(await nextPoll(t, stream), { kind: "end", reason: "ended" });
+  assert.ok((await stream.next()).done);
+});
+
+test("watch marks a break in observation when the same producer recovers", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const first = { ...watch.gap, rows: watch.gap.rows.slice(0, 1) };
+  const resumed = {
+    ...watch.gap,
+    asOf: "2026-01-02T03:04:51.000Z",
+    rows: [...first.rows, { ...watch.gap.rows[1], sequence: 2 }],
+  };
+  replies(t, capabilities(), ...[first, watch.stale, resumed].map(uncached));
+  const stream = sdk.createClient(options).watchRunActivity("run-1");
+  assert.deepEqual((await stream.next()).value, header(first));
+  assert.deepEqual((await stream.next()).value, { kind: "row", row: first.rows[0] });
+  assert.deepEqual(await nextPoll(t, stream), header(watch.stale));
+  assert.deepEqual(await nextPoll(t, stream), header(resumed));
+  assert.deepEqual((await stream.next()).value, { kind: "gap", after: 1, before: 2 });
+  assert.deepEqual((await stream.next()).value, { kind: "row", row: resumed.rows[1] });
+  await stream.return();
+});
+
+for (const field of ["generation", "attemptId"] as const) {
+  test(`watch closes before displaying a changed ${field}`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const changed = { ...watch.gap, [field]: watch.replacement[field] };
+    replies(t, capabilities(), uncached(watch.silence), uncached(changed));
+    const stream = sdk.createClient(options).watchRunActivity("run-1");
+    assert.deepEqual((await stream.next()).value, header(watch.silence));
+    assert.deepEqual(await nextPoll(t, stream), { kind: "end", reason: "replaced" });
+    assert.ok((await stream.next()).done);
+  });
+}
+
+test("watch skips an unavailable operation and ends on lost access", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const denied = Response.json(watch.denial, { status: 404, headers: { "Content-Type": "application/problem+json" } });
+  const requests = replies(t, capabilities([]), capabilities(), uncached(watch.silence), denied);
+  const client = sdk.createClient(options);
+  const unavailable = client.watchRunActivity("run-1");
+  assert.deepEqual((await unavailable.next()).value, { kind: "end", reason: "unavailable" });
+  assert.ok((await unavailable.next()).done);
+  assert.equal(requests.length, 1);
+  const stream = client.watchRunActivity("run-1");
+  assert.deepEqual((await stream.next()).value, header(watch.silence));
+  assert.deepEqual(await nextPoll(t, stream), { kind: "end", reason: "denied" });
+  assert.ok((await stream.next()).done);
+});
+
+test("watch applies the read deadline to stalled activity and cancels during discovery", async (t) => {
+  const controller = new AbortController();
+  const opening = Promise.withResolvers<AbortSignal>();
+  let requests = 0;
+  t.mock.method(globalThis, "fetch", async (_input: unknown, init: RequestInit) => {
+    if (++requests === 1) return capabilities();
+    assert.ok(init.signal);
+    if (requests === 3) opening.resolve(init.signal);
+    return new Promise<Response>((_, reject) => {
+      const timer = setTimeout(() => reject(new Error("still waiting")), 500);
+      init.signal?.addEventListener(
+        "abort",
+        () => {
+          clearTimeout(timer);
+          reject(init.signal?.reason);
+        },
+        { once: true },
+      );
+    });
+  });
+  const client = sdk.createClient(options);
+  const stalled = client.watchRunActivity("run-1", { timeoutMs: 20 });
+  assert.deepEqual((await stalled.next()).value, { kind: "end", reason: "timeout" });
+  assert.ok((await stalled.next()).done);
+  const pending = client.watchRunActivity("run-1", { signal: controller.signal }).next();
+  const request = await opening.promise;
+  controller.abort();
+  assert.ok(request.aborted);
+  assert.deepEqual((await pending).value, { kind: "end", reason: "cancelled" });
+  assert.equal(requests, 3);
+});
+
+test("cancelling the client interrupts the delay and discards buffered rows", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const controller = new AbortController();
+  const requests = replies(t, capabilities(), uncached(watch.silence), capabilities(), uncached(watch.gap));
+  const client = sdk.createClient({ ...options, signal: controller.signal });
+  const quiet = client.watchRunActivity("run-1");
+  const busy = client.watchRunActivity("run-1");
+  await quiet.next();
+  const pending = quiet.next();
+  await busy.next();
+  controller.abort();
+  assert.deepEqual((await pending).value, { kind: "end", reason: "cancelled" });
+  assert.deepEqual((await busy.next()).value, { kind: "end", reason: "cancelled" });
+  assert.equal(requests.length, 4);
+});
+
+test("work timing distinguishes missing measurements and binds the item", async (t) => {
+  const missing = fixture("work/WorkTiming/unrecorded");
+  const complete = fixture("work/WorkTiming/complete");
+  const snapshots = [missing, complete, watch.running, watch.failed];
+  replies(t, ...snapshots.map(uncached), uncached(complete));
+  const client = sdk.createClient(options);
+  for (const snapshot of snapshots) assert.deepEqual(await client.getWorkTiming("item-1"), snapshot);
+  await assert.rejects(client.getWorkTiming("other"), /Invalid response target/);
+});
+
+test("timing requires the same snapshot's status, bounds and consistent measurements", async (t) => {
+  const { running, failed } = watch;
+  const invalid = [
+    ...["status", "startedAt", "endedAt"].map((key) => ({ ...running, [key]: undefined })),
+    { ...failed, toolCalls: 1 },
+    { ...failed, coverage: "complete" },
+    { ...failed, buckets: [{ kind: "tool", ms: null }] },
+    { ...failed, buckets: [] },
+  ];
+  replies(t, ...invalid.map(uncached));
+  const client = sdk.createClient(options);
+  for (const _ of invalid) await assert.rejects(client.getWorkTiming("item-1"), /Invalid API response/);
 });
 
 // Why: a successful attach response must protect the grant, bind the run and display only its canonical command.

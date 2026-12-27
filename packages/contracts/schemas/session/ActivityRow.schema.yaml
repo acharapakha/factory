@@ -1,0 +1,27 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:ActivityRow:1
+title: ActivityRow
+description: >-
+  One observation of an executed turn. Sequence starts at one for each turn. The elapsed time and
+  number of calls are cumulative for that turn. A null tool on a tool row means an unknown tool.
+type: object
+additionalProperties: false
+required: [sequence, elapsedMs, phase, tool, status, call, callCount]
+properties:
+  sequence: { type: integer, minimum: 1, maximum: 9007199254740991 }
+  elapsedMs: { type: integer, minimum: 0, maximum: 9007199254740991 }
+  phase: { type: string, enum: [turn, tool] }
+  tool:
+    description: >-
+      A short name from the tools enabled for this turn. Known names are read_file, write_file,
+      edit_file, search, run, evidence_read, get_work_context, pipeline_read and record_evidence.
+      Always null on turn rows.
+    type: [string, "null"]
+    pattern: ^[a-z][a-z_]{0,63}$
+  status: { type: string, enum: [working, finished, denied, error, limit, interrupted] }
+  call:
+    description: Number assigned at call start within the turn, repeated at completion. Null on turn rows.
+    type: [integer, "null"]
+    minimum: 1
+    maximum: 9007199254740991
+  callCount: { type: integer, minimum: 0, maximum: 9007199254740991 }

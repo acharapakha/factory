@@ -20,6 +20,7 @@ import { failed, failure, lossOf } from "./failures.ts";
 import { finish, keepMirror } from "./finish.ts";
 import { journal, readJournal } from "./journal.ts";
 import { removeMirrors } from "./mirrors.ts";
+import { observations } from "./observer.ts";
 import { type Checks, type Prepared, prepare } from "./prepare.ts";
 import { hash, privateParent, Refusal, read, replace, requireHost } from "./private.ts";
 import { checks } from "./probe.ts";
@@ -29,6 +30,7 @@ import { attemptUsage, recoverUsage } from "./used.ts";
 export async function createSessionHost(options: SessionHostOptions) {
   const host = { ...options };
   const { root } = host;
+  const observe = host.observer && observations(host.observer);
   let active: Prepared | undefined;
   let executing: AbortController | undefined;
   /** Settles once the running turn has its last record, before it is cleared away. */
@@ -159,7 +161,7 @@ export async function createSessionHost(options: SessionHostOptions) {
       await p.bound(fence, signal);
       if (p.resources.state === "binding_token") p.resources.move("bound");
       p.resources.move("start");
-      const events = await execute(host, p, request, text, signal, usage);
+      const events = await execute(host, p, request, text, signal, usage, observe);
       // A call can outlive the program that made it, and what its output shows decides about the turn.
       await p.tools.endCalls();
       interrupted(signal);

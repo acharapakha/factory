@@ -38,6 +38,11 @@ const MESSAGES = new Map<string, string>([
   ["client_unconfigured", "Set FACTORY_API_URL to the API address."],
   ["spend_unavailable", "This factory does not offer a cost report. Update the factory to see estimated costs."],
   ["operation_unavailable", "This operation is unavailable in the selected project."],
+  ["viewer_ended", "The viewer ended unexpectedly."],
+  [
+    "viewer_unavailable",
+    "Run attach from a factory checkout with tmux installed and an xterm, screen or tmux terminal.",
+  ],
   ["receipt_store_unavailable", "The local receipt store is unavailable."],
   ["receipt_mismatch", "The receipt does not match the stored command."],
   ["result_unavailable", "The stored research brief could not be verified. Nothing was shown."],

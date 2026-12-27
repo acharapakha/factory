@@ -12,13 +12,14 @@ import { logins } from "./logins.ts";
 import { programReach } from "./program-reach.ts";
 import { type OpenTracker, projectSource } from "./project-source.ts";
 import { resultBindings } from "./result.ts";
-import { parseRunnerProjects } from "./runner.ts";
+import { parseRunnerProjects, runnerSettings } from "./runner.ts";
 import { openChecks } from "./scan.ts";
 import { spendBindings } from "./spend.ts";
 import { readApprovalCode } from "./step-up.ts";
 import { stepBindings } from "./steps.ts";
 import { talkBindings } from "./talk.ts";
 import { ticketBindings } from "./tickets.ts";
+import { watchBindings } from "./watch.ts";
 import { workBindings } from "./work.ts";
 
 const servingBuild = "api";
@@ -46,6 +47,7 @@ export async function openItems(
     passed.set(projectId, new Set(pins));
     return true;
   };
+  const runner = runnerSettings(env);
   const { db: database, close } = await openDatabase(login, 8);
   // An update drains the listed projects. A grant elsewhere must never let a start bypass it.
   const db: Pick<typeof database, "resolveScope" | "listProjects"> = {
@@ -70,6 +72,7 @@ export async function openItems(
     ...intakeBindings({ db, servingBuild, source, passed }),
     ...workBindings(db, servingBuild),
     ...talkBindings(db, servingBuild),
+    ...(runner ? watchBindings(db, runner) : []),
     ...spendBindings(db),
     ...stepBindings(db, servingBuild),
     ...commandBindings(approving),
@@ -93,6 +96,10 @@ export async function openItems(
   ];
   // Clients choose among these. A project has no stored name, so its ID stands in for one.
   const visibleProjects: VisibleProjects = async (caller) =>
-    (await approving.listProjects(caller)).map((projectId) => ({ projectId, name: `project-${projectId}` }));
-  return { bindings, checks, checked, visibleProjects, close };
+    (await approving.listProjects(caller)).map((projectId) => ({
+      projectId,
+      name: `project-${projectId}`,
+      unavailable: runner && !runner.projectIds.includes(projectId) ? ["GetRunActivity"] : [],
+    }));
+  return { bindings, checks, checked, runner, visibleProjects, close };
 }

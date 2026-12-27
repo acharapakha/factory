@@ -225,12 +225,13 @@ export async function hostRegistrations(
   settings: HostSettings,
   report: (line: string) => void,
   checks?: CheckReports,
+  lifetime?: AsyncDisposableStack,
 ) {
   const registrations = [];
   const recover = "Check access to the project's host folder and Docker, then stop the factory and start it again.";
   for (const projectId of config.projectIds) {
     try {
-      const activities = await openSessionHost(settings, projectId, config.hostId, report, checks);
+      const activities = await openSessionHost(settings, projectId, config.hostId, report, checks, lifetime);
       registrations.push({
         role: "host",
         projectId,
@@ -260,12 +261,13 @@ export async function runRunner(
 ) {
   // The local launcher waits five minutes for the ready line, including all the program checks.
   const deadline = performance.now() + 300_000;
+  await using lifetime = new AsyncDisposableStack();
   const checks = await checkReports(settings.live, config.projectIds, report);
   const clear = () => Promise.all(Array.from(checks.values(), (check) => check.clear()));
   let stopped = false;
   try {
     await clear();
-    const registrations = await hostRegistrations(config, settings, report, checks);
+    const registrations = await hostRegistrations(config, settings, report, checks, lifetime);
     const served = registrations.map(({ projectId }) => projectId);
     await workers(config.temporalAddress, { namespaceMode: config.namespaceMode, registrations }, async () => {
       await Promise.all(served.map((id) => checks.get(id)?.publish(deadline)));

@@ -180,6 +180,18 @@ operations:
       [unauthenticated, invalid_request, access_denied, unsupported_version, client_too_old, POLICY_STORE_UNAVAILABLE]
     status: 200
     outputSchemaId: urn:factory:work:WorkResult:1
+  - operationId: GetWorkTiming
+    description: Check that GetProjectCapabilities lists GetWorkTiming before requesting it.
+    method: GET
+    path: /v1/projects/{projectId}/work/{id}/timing
+    actors: [owner]
+    scope: project
+    idempotency: R
+    problems:
+      [unauthenticated, invalid_request, access_denied, unsupported_version, client_too_old, POLICY_STORE_UNAVAILABLE]
+    status: 200
+    outputSchemaId: urn:factory:work:WorkTiming:1
+    noStore: true
 
   - operationId: GetWorkContext
     method: GET
@@ -897,6 +909,19 @@ operations:
     requiresRevision: true
     inputSchemaId: urn:factory:human-desk:HumanReportRequest:1
     outputSchemaId: urn:factory:commands:CommandReceipt:1
+
+  - operationId: GetRunActivity
+    description: Check that GetProjectCapabilities lists GetRunActivity before requesting it.
+    method: GET
+    path: /v1/projects/{projectId}/runs/{id}/activity
+    actors: [owner]
+    scope: project
+    idempotency: R
+    problems:
+      [unauthenticated, invalid_request, access_denied, unsupported_version, client_too_old, POLICY_STORE_UNAVAILABLE]
+    status: 200
+    outputSchemaId: urn:factory:session:RunActivity:1
+    noStore: true
 
   - operationId: GetAttachInstructions
     method: GET

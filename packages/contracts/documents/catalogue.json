@@ -1427,7 +1427,7 @@
       "family": "projects",
       "name": "ProjectOperationId",
       "major": 1,
-      "digest": "sha256:74402b90e81272c1f142345cfd5ca28a6cb9bfc23cf358db7617903e41c7330f"
+      "digest": "sha256:2c25cddd8ff0271f3154b9886f72ef47b5bb89b95024a0ab6176dc4678c7cb2a"
     },
     "urn:factory:publication:Publication:1": {
       "family": "publication",
@@ -2101,6 +2101,12 @@
       "major": 1,
       "digest": "sha256:4d5a3351ee1dccce1706ce19c3dc9d3a43f5c3c1e7ac992b1c14478310113a7e"
     },
+    "urn:factory:session:ActivityRow:1": {
+      "family": "session",
+      "name": "ActivityRow",
+      "major": 1,
+      "digest": "sha256:4b646d78bdc151e946943b120cda9eb1f6816cd7f9942dc805287f4c00ecc56a"
+    },
     "urn:factory:session:AssemblyReceipt:1": {
       "family": "session",
       "name": "AssemblyReceipt",
@@ -2214,6 +2220,12 @@
       "name": "ReviewAnswer",
       "major": 1,
       "digest": "sha256:4677f881678c09f186512ca2fb532629464acd4f7126b01d73c7111a188c9e09"
+    },
+    "urn:factory:session:RunActivity:1": {
+      "family": "session",
+      "name": "RunActivity",
+      "major": 1,
+      "digest": "sha256:083f30e319b63e23051f9d9d12e1c625159b6f25817cfdae27afab973bd9099f"
     },
     "urn:factory:session:RunCommandSignal:1": {
       "family": "session",
@@ -3132,6 +3144,12 @@
       "name": "WorkStatus",
       "major": 1,
       "digest": "sha256:1b8d9649f1bd9aa499287b3d5540126fb82c7a9497805aeb110c974f3d1877cd"
+    },
+    "urn:factory:work:WorkTiming:1": {
+      "family": "work",
+      "name": "WorkTiming",
+      "major": 1,
+      "digest": "sha256:dd8c3ff5d6b0f4d3a4f1ceafd92f8513b4b54e11d9be1e120ecd3c71c532c5d1"
     }
   },
   "declarations": [
@@ -6806,6 +6824,28 @@
       "outputDigest": "sha256:b199193f9ec498ad3ba48a6c57967c7da124dd418e14ffa65862625be0cf790e"
     },
     {
+      "operationId": "GetRunActivity",
+      "description": "Check that GetProjectCapabilities lists GetRunActivity before requesting it.",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/runs/{id}/activity",
+      "actors": ["owner"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:session:RunActivity:1",
+      "noStore": true,
+      "outputDigest": "sha256:083f30e319b63e23051f9d9d12e1c625159b6f25817cfdae27afab973bd9099f"
+    },
+    {
       "operationId": "GetSettingsChallenge",
       "draft": true,
       "method": "GET",
@@ -7003,6 +7043,28 @@
       "status": 200,
       "outputSchemaId": "urn:factory:work:WorkStatus:1",
       "outputDigest": "sha256:1b8d9649f1bd9aa499287b3d5540126fb82c7a9497805aeb110c974f3d1877cd"
+    },
+    {
+      "operationId": "GetWorkTiming",
+      "description": "Check that GetProjectCapabilities lists GetWorkTiming before requesting it.",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/work/{id}/timing",
+      "actors": ["owner"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:work:WorkTiming:1",
+      "noStore": true,
+      "outputDigest": "sha256:dd8c3ff5d6b0f4d3a4f1ceafd92f8513b4b54e11d9be1e120ecd3c71c532c5d1"
     },
     {
       "operationId": "GetWriterConversation",
@@ -7795,6 +7857,7 @@
   ],
   "rules": [
     "accepted-revision-labels",
+    "activity-row",
     "adoption-from-staged",
     "adoption-keeps-request",
     "approval-kind",
@@ -7898,6 +7961,7 @@
     "retirement-decision",
     "retirement-representations-bound",
     "review-workspace",
+    "run-activity",
     "run-start-bound",
     "run-transition-bound",
     "run-transition-source",
@@ -7940,6 +8004,7 @@
     "work-predicates-cover",
     "work-refs-resolve",
     "work-result-bound",
-    "work-status"
+    "work-status",
+    "work-timing"
   ]
 }
