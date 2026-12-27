@@ -176,7 +176,13 @@ export function renderSdk(rows: readonly Operation[], schemas: readonly Authored
       }
     }
     const hasBody = o.inputSchemaId !== undefined && o.method !== "GET";
-    if (o.inputSchemaId && hasBody) {
+    if (o.inputSchemaId && o.plainJson) {
+      const input = guard(o.inputSchemaId);
+      use("../generated/index.ts", `type ${input}`);
+      params.push(`body:${input}`);
+      checks.push(`!validate${input}(body)`);
+      if (o.operationId === "RequestProject") bindings.push("result.requestId === body.requestId");
+    } else if (o.inputSchemaId && hasBody) {
       const template = envelope(o);
       const input = guard(o.inputSchemaId);
       use("../src/generics.ts", `type ${template}`);

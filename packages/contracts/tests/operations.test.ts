@@ -15,9 +15,11 @@ test("exports route metadata for every served HTTP operation", () => {
     })),
   );
   assert.deepEqual(
-    operations.flatMap(({ operationId, input }) =>
-      input && "schemaId" in input ? [[operationId, input.schemaId]] : [],
-    ),
+    operations.flatMap<[string, string]>((operation) => {
+      const { operationId, input } = operation;
+      if ("jsonBodySchemaId" in operation) return [[operationId, operation.jsonBodySchemaId]];
+      return input && "schemaId" in input ? [[operationId, input.schemaId]] : [];
+    }),
     catalogue.operations.flatMap((operation) =>
       "inputSchemaId" in operation ? [[operation.operationId, operation.inputSchemaId]] : [],
     ),
