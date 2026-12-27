@@ -50,7 +50,8 @@ export interface Values {
 }
 export interface HostRuntime extends WorkerRuntime<Values> {
   pins(): Promise<Pins>;
-  sessionRef(id: string): Resume;
+  /** Required when the runtime advertises resume support. */
+  sessionRef?(id: string): Resume;
 }
 export interface LaunchBinding {
   receipt: AssemblyReceipt;
@@ -118,7 +119,7 @@ export interface SessionHostOptions {
       contain(reason: Parameters<OutputHost["contain"]>[0] | "secret_detected"): Promise<void>;
     };
   facts(execution: TurnExecution): Promise<TurnFacts>;
-  used(usage: TurnUsed): Promise<true>;
+  used(usage: TurnUsed, signal: AbortSignal): Promise<true>;
   policy(
     execution: TurnExecution,
     head: string,

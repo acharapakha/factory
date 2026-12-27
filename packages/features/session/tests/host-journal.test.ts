@@ -239,6 +239,46 @@ if (process.send) {
     assert.deepEqual(sent, []);
   });
 
+  test("a failed usage acknowledgement keeps the report and the sealed turn for retry", {
+    timeout: 5_000,
+  }, async (t) => {
+    const f = fixtureHost(t);
+    const sent: unknown[] = [];
+    const signals: AbortSignal[] = [];
+    const acknowledgement = Promise.withResolvers<true>();
+    t.after(() => acknowledgement.resolve(true));
+    f.options.used = (used, signal) => {
+      sent.push(used);
+      signals.push(signal);
+      return acknowledgement.promise;
+    };
+    f.state.turn = async function* () {
+      yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
+      yield measurement;
+      yield terminal;
+    };
+    const host = await f.open();
+    await host.ready();
+    const result = await host.run(execution);
+    assert.equal(result.variant, "completed");
+    assert.equal(signals[0]?.aborted, true);
+    assert.deepEqual(f.errors, ["usage_store_failed"]);
+    assert.equal((await fs.readdir(spool(f))).length, 1);
+    assert.deepEqual(await host.run(execution), result);
+    assert.equal(sent.length, 1);
+    assert.deepEqual(sent[0], counts);
+
+    f.options.used = async (used) => {
+      sent.push(used);
+      return true;
+    };
+    const restarted = await f.open(false);
+    await restarted.retryUsage();
+    assert.deepEqual(await restarted.run(execution), result);
+    assert.deepEqual(sent, [counts, counts]);
+    assert.deepEqual(await fs.readdir(spool(f)), []);
+  });
+
   const { inputTokens, cachedTokens, outputTokens, ...event } = measurement;
   const invalidCounts = {
     "missing cached input": { ...event, inputTokens, outputTokens },
@@ -254,10 +294,9 @@ if (process.send) {
       const sent: unknown[] = [];
       const reached = Promise.withResolvers<void>();
       const stopped = Promise.withResolvers<void>();
-      f.options.used = (used) => {
+      f.options.used = async (used) => {
         sent.push(used);
-        // Finished turns and cleanup do not wait for the control store.
-        return invalid ? Promise.resolve(true) : new Promise(() => {});
+        return true;
       };
       f.state.interrupted = stopped.resolve;
       f.state.turn = async function* () {

@@ -34,17 +34,26 @@ function add(used: TurnUsed, { inputTokens, cachedTokens, outputTokens }: Report
 const pending = ({ root, hostId }: UsageHost) => join(root, "usage", "pending", hostId);
 const record = /^journal-[a-f0-9]{64}\.json$/;
 const partial = /^journal-[a-f0-9]{64}\.json\.[a-f0-9-]{36}\.partial$/;
+const acknowledgementMs = 2_000;
 
 async function remove(host: UsageHost, file: string, code = "usage_recovery_failed") {
   await fs.rm(file, { force: true }).catch(() => host.report(code));
 }
 
 async function send(host: UsageHost, file: string, used: TurnUsed) {
+  const stop = new AbortController();
+  const late = Promise.withResolvers<never>();
+  const timer = setTimeout(() => {
+    stop.abort();
+    late.reject(new Error("usage_store_timeout"));
+  }, acknowledgementMs);
   try {
-    await host.used(used);
+    await Promise.race([host.used(used, stop.signal), late.promise]);
   } catch (error) {
     host.report("usage_store_failed");
     if (!(error instanceof Refusal)) return false;
+  } finally {
+    clearTimeout(timer);
   }
   await remove(host, file);
   return true;
@@ -140,8 +149,8 @@ export function attemptUsage(host: UsageHost, { fence, logicalTurn }: TurnExecut
       }
       reported = true;
     },
-    publish() {
-      if (reported && total) void send(host, file, total);
+    async publish() {
+      if (reported && total) await send(host, file, total);
     },
   };
 }

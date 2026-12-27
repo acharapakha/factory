@@ -112,7 +112,10 @@ export async function execute(
       switch (event.type) {
         case "session.started": {
           requireHost(event.cliVersion === p.ready.cliVersion, "version_mismatch");
-          sessions?.set(receipt.sessionId, runtime.sessionRef(event.nativeSessionId));
+          if (sessions) {
+            requireHost(runtime.sessionRef, "runtime_configuration_invalid");
+            sessions.set(receipt.sessionId, runtime.sessionRef(event.nativeSessionId));
+          }
           take(host.view.append(p.view, { sequence: input.sequence, phase: "running" }), "view_failed");
           break;
         }
@@ -157,10 +160,11 @@ export async function execute(
     );
     return { end, quota, lastMessage: said.join("") };
   } finally {
-    usage.publish();
+    const published = usage.publish();
     signal.removeEventListener("abort", stop);
     await stopping;
     await resources.step("handle_close_failed", () => handle.close());
     await resources.step("run_folder_failed", () => rm(runDir, { force: true, recursive: true }));
+    await published;
   }
 }

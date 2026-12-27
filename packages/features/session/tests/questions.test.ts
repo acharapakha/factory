@@ -108,6 +108,12 @@ test("the host sends what a turn used as numbers alone", async (t) => {
   assert.deepEqual(got, [used]);
 });
 
+test("the usage sender honours the host's deadline signal", async (t) => {
+  const { live, asked } = await open(t);
+  await assert.rejects(live.used(used, AbortSignal.abort()), { message: "no_live_answer" });
+  assert.deepEqual(asked, []);
+});
+
 test("usage rejects counts past the storage limit and distinguishes permanent refusals from outages", async (t) => {
   const { live, asked } = await open(t, {
     used: async ({ turn }) => {
