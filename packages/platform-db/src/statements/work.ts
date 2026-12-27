@@ -38,7 +38,7 @@ export const pendingDeliveries = (humanSteps: boolean) => `
       or (contract='urn:factory:pipeline:BoundIntakeSignal:1' and exists(
         select from public.intakes i where i.item_id=o.target_ref and i.intake_id=o.dedupe_key
           and (${unsent} or i.record->>'disposition'='dismissed')))
-      or (contract in ('urn:factory:human-desk:HumanStepClosedSignal:1','urn:factory:pipeline:PipelineApprovalResolved:1','urn:factory:pipeline:BoundIntakeSignal:1')
+      or (contract in ('urn:factory:human-desk:HumanStepClosedSignal:1','urn:factory:pipeline:PipelineApprovalResolved:1','urn:factory:pipeline:BoundIntakeSignal:1','urn:factory:pipeline:DirectionReceived:1')
         and exists(select from public.items_projection p where p.item_id=o.target_ref and p.status in ('closed','failed','cancelled')))
     )) is not true`;
 export const deliveries = pendingDeliveries(true);

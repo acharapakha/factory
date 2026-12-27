@@ -140,6 +140,7 @@ test("operator inventory waits for starts and checks every stored project", asyn
   await db.query(
     `insert into public.outbox(project_id,id,kind,dedupe_key,target_ref,contract,payload,state,created_at,next_try,attempt_count)
      values ($1,gen_random_uuid(),1,'close','other','urn:factory:human-desk:HumanStepClosedSignal:1','{}',3,now(),now(),1),
+            ($1,gen_random_uuid(),1,'choice','other','urn:factory:pipeline:DirectionReceived:1','{}',3,now(),now(),1),
             ($1,gen_random_uuid(),1,'report','step','urn:factory:human-desk:HumanReportRef:1','{}',3,now(),now(),1)`,
     [active],
   );
