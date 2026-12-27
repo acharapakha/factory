@@ -7,6 +7,7 @@ import { workText } from "../apps/cli/src/status-text.ts";
 import { span } from "../apps/cli/src/usage-text.ts";
 import { CRITICAL, FILES, fileCountPoint, HARMLESS, warningsIn } from "../apps/web/src/page/card-lines.ts";
 import { looks } from "../apps/web/src/page/view.ts";
+import words from "./client-words/en.json" with { type: "json" };
 
 type Facts = Parameters<typeof workText>[0];
 type Task = Extract<Facts["work"]["tasks"], { variant: "known" }>["items"][number];
@@ -32,7 +33,7 @@ interface Case {
   readonly openApprovals: number | null;
 }
 
-function facts(known: Case): Facts {
+export function statusFacts(known: Case): Facts {
   const ids = {
     projectId: "project" as Facts["work"]["projectId"],
     itemId: "item" as Facts["work"]["itemId"],
@@ -94,21 +95,15 @@ interface Said {
   readonly offers: readonly string[];
 }
 function said(known: Case): Said {
-  const clock = Date.now;
-  Date.now = () => NOW;
-  try {
-    const [now = "", next = "", ...more] = workText(facts(known)).split("\n");
-    if (!next.startsWith("Next: ")) throw new Error(`The terminal's second line is not what comes next: ${next}`);
-    const offers = ["resume", "cancel"].filter((verb) =>
-      more.some(
-        (line) =>
-          line.startsWith("  ") && line.endsWith(verb === "cancel" ? " cancel item --revision 1" : " resume item"),
-      ),
-    );
-    return { now, next: next.slice("Next: ".length), offers };
-  } finally {
-    Date.now = clock;
-  }
+  const [now = "", next = "", ...more] = workText(statusFacts(known), NOW).split("\n");
+  if (!next.startsWith("Next: ")) throw new Error(`The terminal's second line is not what comes next: ${next}`);
+  const offers = ["resume", "cancel"].filter((verb) =>
+    more.some(
+      (line) =>
+        line.startsWith("  ") && line.endsWith(verb === "cancel" ? " cancel item --revision 1" : " resume item"),
+    ),
+  );
+  return { now, next: next.slice("Next: ".length), offers };
 }
 
 const STAGES = { implement: "implement", validate: "validate", review: "review", other: "{stage}" };
@@ -276,7 +271,7 @@ const pattern = ({ source, flags }: RegExp) => {
   return literal(source.replaceAll("\\d", "[0-9]").replaceAll("\\w", "[A-Za-z0-9_]"));
 };
 
-const NOBODY = " Nobody has to do anything now.";
+const NOBODY = words.status.nobody;
 /** A sentence with a name in the place of each value. */
 function template(text: string): string {
   return text

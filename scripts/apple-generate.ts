@@ -22,6 +22,7 @@ async function sync(write: boolean): Promise<string[]> {
   const english = readFileSync(join(import.meta.dirname, "client-words/en.json"), "utf8");
   check("apps/cli/src/generated/en.json", english);
   check("apps/web/src/page/generated/en.json", english);
+  check("apps/web/src/page/status-sentence.ts", readFileSync(join(ROOT, "apps/cli/src/status-sentence.ts"), "utf8"));
 
   // The Apple generator imports the terminal and board. Load them only after their copies are current.
   if (!write && stale.length) return stale;
