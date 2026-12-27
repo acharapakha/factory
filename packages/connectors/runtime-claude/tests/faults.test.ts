@@ -9,8 +9,9 @@ import { type RuntimeEvent, RuntimeFault, type SessionHandle } from "@acharapakh
 import { alive, type Control, type Installed, input, install, TOKEN, until } from "./fake.ts";
 
 let fake: Installed;
+let withdrawals = 0;
 beforeEach(() => {
-  fake = install();
+  fake = install(() => withdrawals++);
 });
 afterEach(() => {
   for (const pid of fake.children()) if (alive(pid)) process.kill(pid, "SIGKILL");
@@ -95,7 +96,9 @@ describe("a call of a tool that isn't in the list", () => {
   // Why: the tool may have run on this machine, so neither this turn nor the check can be trusted.
   for (const [name, control, detail] of withdrawn)
     test(`answered ${name}: the turn fails and the pass is gone`, async () => {
+      const before = withdrawals;
       assert.equal(await play({ scenario: "host_tool", ...control }), detail);
+      assert.equal(withdrawals, before + 1);
       assert.deepEqual(await fake.runtime.health(), { status: "unavailable", checkId: "claude.check_missing" });
       await assert.rejects(fake.runtime.start(fake.spec), refusal("check_missing"));
       const id = fake.launches().at(-1)?.args.at(-1) ?? "";

@@ -161,9 +161,13 @@ const SERVICE = `
     }]);
     const clientAuth = (token) =>
       people[token] ? { authenticate: async () => ({ ok: true, value: people[token] }) } : fileLogins(token);
+    let decisionScans = 0;
     const checks = scan && { protectedValues:["protected-command"],scanner:{
       async scan(bytes) {
-        return Buffer.from(bytes).toString().includes("Fix")
+        const text = Buffer.from(bytes).toString();
+        if (text.includes("retry-decision") && ++decisionScans === 2)
+          return {ok:false,error:{kind:"workspace-failed",code:"private"}};
+        return text.includes("Fix")
           ? {ok:false,error:{kind:"timeout",limitMs:1}}
           : {ok:true,value:[]};
       }
@@ -901,6 +905,22 @@ test("approval checks follow the right to answer and a note can time out", async
   await assert.rejects(sendBack(asked, { token, note: "Fix this" }), refused("scan_timeout"));
   await assert.rejects(decide(asked, { token, decision: "deny", note: "Fix this" }), refused("scan_timeout"));
   await challenge(asked, token);
+
+  const harmlessApproval = await ask("checked-delegation", false, ["test"], undefined, harmless);
+  const delegated = { token: "other-program", commandId: "retry-decision" };
+  const stale = { ...delegated, commandId, expectedDigest: digest("another change") };
+  await assert.rejects(decide(harmlessApproval, stale), refused("quarantined"));
+  const receipt = await decide(harmlessApproval, delegated);
+  assert.equal(receipt.disposition, "applied");
+  await assert.rejects(decide(harmlessApproval, delegated), (error) => {
+    assert.ok(error instanceof ApiError, String(error));
+    assert.equal(error.problem.code, "POLICY_STORE_UNAVAILABLE");
+    assert.equal(error.problem.retryable, true);
+    assert.equal(error.problem.title, "The service could not read or save its records");
+    assert.doesNotMatch(JSON.stringify(error.problem), /private/);
+    return true;
+  });
+  assert.deepEqual(await decide(harmlessApproval, delegated), receipt);
 });
 
 // Why: this login answers in the owner's place. It may do that only for what no rule calls critical, it must reach nothing

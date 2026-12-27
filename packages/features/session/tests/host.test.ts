@@ -123,6 +123,8 @@ test("a check that passes reports nothing", async (t) => {
 for (const field of ["cliDigest", "configDigest", "cliVersion", "expectedTools"] as const)
   test(`a change to ${field} withdraws the pass`, async (t) => {
     const f = fixtureHost(t);
+    const withdrawn: string[] = [];
+    f.options.onInvalidated = (id) => withdrawn.push(id);
     const a = await f.open();
     if (field === "expectedTools") f.pins.expectedTools.pop();
     else if (field === "cliVersion") f.pins.cliVersion = "2.2";
@@ -130,16 +132,38 @@ for (const field of ["cliDigest", "configDigest", "cliVersion", "expectedTools"]
     const answer = await a.calls["session.provision.v1"](f.receipt);
     assert.equal(answer.variant, "provision_failed");
     assert.equal(f.sandboxes.length, 0);
+    assert.deepEqual(withdrawn, ["profile"]);
     if (field !== "expectedTools") assert.equal((await a.check(2)).outcome, "isolated");
   });
+
+// A connector can lose its pass even when the program file hasn't changed.
+test("a host tool takes back the profile's check", async (t) => {
+  const f = fixtureHost(t);
+  const withdrawn: string[] = [];
+  f.options.onInvalidated = (id) => withdrawn.push(id);
+  const create = f.options.createRuntime;
+  let answered: () => void = () => assert.fail("no runtime");
+  f.options.createRuntime = (options) => {
+    answered = options.onHostTool;
+    return create(options);
+  };
+  const a = await f.open();
+  answered();
+  assert.deepEqual(withdrawn, ["profile"]);
+  const result = await a.calls["session.provision.v1"](f.receipt);
+  assert.equal(result.variant === "provision_failed" && result.failingCheck, "check_missing");
+});
 
 // A failed or inconclusive check cannot leave a previous pass usable.
 for (const check of ["failed", "inconclusive", "timeout", "isolated"] as const)
   test(`no evidence for ${check} blocks preparation`, async (t) => {
     const f = fixtureHost(t);
+    const withdrawn: string[] = [];
+    f.options.onInvalidated = (id) => withdrawn.push(id);
     const a = await f.open();
     f.state.check = check;
     assert.notEqual((await a.check(2)).outcome, "isolated");
+    assert.deepEqual(withdrawn, ["profile"]);
     assert.equal((await a.calls["session.provision.v1"](f.receipt)).variant, "provision_failed");
   });
 

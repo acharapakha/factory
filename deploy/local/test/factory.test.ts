@@ -1303,7 +1303,7 @@ test("the build's name changes with every file that Git doesn't ignore, and only
   const git = (...args: string[]) =>
     execFileSync("git", ["-C", folder, "-c", "user.name=x", "-c", "user.email=x@example.com", ...args]);
   const write = (name: string, text: string) => writeFileSync(join(folder, name), text);
-  const build = () => readBuild(process.env, folder);
+  const build = async () => (await readBuild(process.env, folder))?.build;
   git("init", "--quiet");
   write(".gitignore", "*.log\n");
   write("code.ts", "1");

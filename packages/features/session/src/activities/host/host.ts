@@ -64,6 +64,7 @@ export async function createSessionHost(options: SessionHostOptions) {
         providerAccountRef,
         tools,
         checkFolder,
+        onHostTool: () => profiles.get(profileId)?.withdraw(),
         runToken: async (fence, signal) => {
           requireHost(active?.check.profileId === profileId && executing, "token_unbound");
           return active.runToken(fence, AbortSignal.any([signal, executing.signal]));

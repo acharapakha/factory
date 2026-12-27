@@ -27,10 +27,16 @@ async function readProject(client: Client, projectId: string) {
   if (scope.rows[0]?.id !== projectId) throw new Error("Project scope unavailable");
 
   const work = await client.query(`${OPEN_WORK} order by item_id`);
+  // Temporal can still be finishing a workflow after its last database write.
+  const finalPhases = "('completed','failed','superseded','cancelled')";
+  const ended = await client.query(`select item_id as id, true as item from public.items_projection
+    where status in ('failed','closed','cancelled')
+    union all select run_id, false from public.run_fences where run_state->>'tag' in ${finalPhases}
+    order by id`);
   // A run has a fence before it has an assembly linking it to an item.
   const runs = await client.query(`select f.run_id,r.item_id,f.revision,f.run_state->>'tag' as phase
     from public.run_fences f left join public.runs r using(project_id,run_id)
-    where coalesce(f.run_state->>'tag','') not in ('completed','failed','superseded','cancelled')
+    where coalesce(f.run_state->>'tag','') not in ${finalPhases}
     order by f.run_id`);
   // Include new starts and leased rows. The relay's problem list omits the first minute.
   const deliveries = await client.query(`select id,kind,state,target_ref,contract,failure_code,delivery_outcome
@@ -54,11 +60,11 @@ async function readProject(client: Client, projectId: string) {
     ) pending using(operation_id)
     where state not in ('complete','refused','compensated','superseded_by_route','abandoned') or tags is not null
     order by operation_id`);
-  return { work, runs, deliveries, turns, approvals, effects };
+  return { work, ended, runs, deliveries, turns, approvals, effects };
 }
 
 function project(projectId: string, entry: Record<string, unknown>, data: Awaited<ReturnType<typeof readProject>>) {
-  const { work, runs, deliveries, turns, approvals, effects } = data;
+  const { work, ended, runs, deliveries, turns, approvals, effects } = data;
   const intakes: { intakeId: string; itemId: string }[] = [];
   const items: { itemId: string; status: ItemState; revision: number }[] = [];
   for (const row of work.rows) {
@@ -75,6 +81,8 @@ function project(projectId: string, entry: Record<string, unknown>, data: Awaite
     lifecycle: projectRow.decode(entry).tag,
     intakes,
     items,
+    endedItemIds: ended.rows.filter((r) => r.item).map((r) => id(r.id)),
+    endedRunIds: ended.rows.filter((r) => !r.item).map((r) => id(r.id)),
     runs: runs.rows.map((r) => ({
       runId: id(r.run_id),
       itemId: optionalId(r.item_id),
