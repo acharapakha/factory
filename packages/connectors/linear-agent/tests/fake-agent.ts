@@ -539,6 +539,8 @@ export async function openFake(canaries: WorkSourceSecretCanaries, complete = fa
       });
     },
     setFault(fault) {
+      // Clearing the simulated limit means its advertised minute has elapsed.
+      if (fake.fault === "rate_limited") fake.clock += 60_000;
       fake.fault = fault;
     },
     dispose: () => source.dispose(),

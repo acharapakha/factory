@@ -42,8 +42,11 @@ export async function openItems(
     passed.set(projectId, new Set(pins));
     return true;
   };
-  const source = await projectSource(tracker);
   const { db, close } = await openDatabase(login, 8);
+  const source = await projectSource(tracker, db, env).catch(async (error: unknown) => {
+    await close();
+    throw error;
+  });
   // Only approvals and a program's own receipts go through this.
   const approving = programReach(db, owner, passthrough);
   const files = data === undefined ? undefined : fsArtifactStore({ root: join(data, "artifacts") });
