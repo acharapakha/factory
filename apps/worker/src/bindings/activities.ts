@@ -154,8 +154,8 @@ export function controlActivities(options: ControlOptions): readonly Implemented
         context,
         hostId: machineId,
         packs: loaded,
-        writerProvider: (itemId, traversalId) =>
-          readTogether(context, (read) => resolver.writerProvider(itemId, traversalId, read)),
+        writers: (itemId, traversalId) =>
+          readTogether(context, async (read) => (await resolver.reviewed(itemId, traversalId, read))?.writers),
       }),
     ),
     recordAssembly({
@@ -195,6 +195,7 @@ export function controlActivities(options: ControlOptions): readonly Implemented
         closeApprovals: (itemId) => closeItemApprovals(context, itemId),
         isAccepted: acceptedLookup(context),
         readResult: journalFiles(options).readResult,
+        workTypes,
         writes,
       }),
     ),

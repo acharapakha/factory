@@ -2,7 +2,13 @@ import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
 import { validateItemId, validateSettingsSnapshot } from "@acharapakha/factory-contracts";
 import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
-import { aFence, aLogicalTurn, resolveTestSettings, testRunRules } from "@acharapakha/factory-testkit";
+import {
+  aFence,
+  aLogicalTurn,
+  resolveTestSettings,
+  testChannelRules,
+  testRunRules,
+} from "@acharapakha/factory-testkit";
 import { DatabaseError, Pool } from "pg";
 import {
   abandonTurn,
@@ -17,6 +23,7 @@ import {
   recordSettingsLayer,
   recordSnapshot,
   relayOnce,
+  stageDelegation,
 } from "../src/index.ts";
 
 const projectId = "10000000-0000-4000-8000-000000000001";
@@ -53,6 +60,63 @@ async function session(
   assert.ok(scope.ok);
   return scope.value;
 }
+
+test("a delegation with a lone surrogate is a final refusal before storage", async (t) => {
+  const ctx = await session(t, () => assert.fail("Invalid plan reached storage"));
+  const request = { logicalTurn: aLogicalTurn({ projectId }), fence: aFence() };
+  for (const part of [
+    { objective: "Check \ud800", paths: ["src"] },
+    { objective: "Check", paths: ["src/\udc00"] },
+  ]) {
+    const proposal = { plan: { parts: [part] }, admissionRef: "admitted" };
+    await assert.rejects(stageDelegation(ctx, request, proposal, testChannelRules), {
+      code: "invalid_request",
+      final: true,
+    });
+  }
+});
+
+// A resumed writer can retry its tool call. Only the live attempt may recover the original slot.
+test("a delegation follows its reserved turn across native adoption", async (t) => {
+  const logicalTurn = aLogicalTurn({ projectId });
+  const first = aFence();
+  const fence = aFence({ generation: 2, attemptId: "next" });
+  const plan = { parts: [{ objective: "Check", paths: ["src"] }] };
+  const request = {
+    requestIdentity: { logicalTurn, publicationSlot: 3 },
+    inputDigest: digest(plan),
+    proposalRef: "original",
+    originatingFence: first,
+    adoptedFences: [],
+    state: "staged",
+  };
+  const current = { run_id: fence.runId, generation: "2", attempt_id: fence.attemptId };
+  const ctx = await session(t, (sql) => {
+    if (sql.includes("from public.run_fences"))
+      return [
+        {
+          ...current,
+          prior_attempt_id: fence.attemptId,
+          reason: "new_attempt",
+          terminal: false,
+          run_state: { tag: "idle", runId: fence.runId },
+        },
+      ];
+    if (sql.includes("from public.turns"))
+      return [
+        { ...current, reserved: true, abandon_reason: null, checkpoint: null, sealed: null, lineage: [first, fence] },
+      ];
+    if (sql.includes("from public.staged_messages")) return [{ request, tool: "delegate" }];
+    throw new Error("Unexpected write");
+  });
+  const proposal = { plan, admissionRef: "admitted" };
+  await assert.rejects(
+    stageDelegation(ctx, { logicalTurn, fence: first }, proposal, testChannelRules),
+    /attempt_superseded/,
+  );
+  const retry = await stageDelegation(ctx, { logicalTurn, fence }, proposal, testChannelRules);
+  assert.deepEqual(retry, { ...request, adoptedFences: [fence] });
+});
 
 // A contradictory abandonment must be refused regardless of which attempt currently holds the fence.
 test("only nothing presented can mark a turn as never launched", async (t) => {

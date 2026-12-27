@@ -312,6 +312,8 @@ async function setUp(file: string, env: Env, { namespace, copy, mergeRule, track
 }
 
 const fileProblems: Record<string, string> = {
+  delegation_unavailable:
+    "Remove project.delegation. This version cannot finish a writer's turn and run its helpers yet.",
   expected_positive_usd: "Set the spending limit to an amount in USD greater than zero.",
   expected_positive_fraction: "Set each spending warning to a number greater than zero.",
   project_secrets:
