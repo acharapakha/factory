@@ -216,14 +216,14 @@ const stopped = { state: "down", log: "destination" };
 // The closed queue says that a restart is needed.
 const retry = {
   state: "setting_up",
-  steps: ["setup", "inventory", "place compare"],
+  steps: ["checkSet", "setup", "inventory", "place compare"],
 };
 const create = { state: "ready", steps: commit.slice(1) };
 const observe = { state: "ready", steps: recover };
 const failed = refused("storage_root");
 const unclaimed = refused("checking");
 // The last launcher may have ended before the setup began. If this one leaves no row either, it has failed.
-const begun = { ...unclaimed, steps: ["setup", "inventory", "place compare"] };
+const begun = { ...unclaimed, steps: ["checkSet", "setup", "inventory", "place compare"] };
 // A setup left in provisioning would hold up updates and recovery.
 const givenUp = { ...unclaimed, steps: ["abandon"] };
 const takenAndGivenUp = { ...taken, steps: ["abandon"] };
