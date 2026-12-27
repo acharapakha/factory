@@ -90,7 +90,7 @@ test("the service stops and names the setting its tool server or its runner addr
 test("startup names unusable scan settings without printing their values", (t) => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "factory-scan-")));
   t.after(() => rmSync(root, { recursive: true }));
-  for (const name of ["runner", "postgres"]) mkdirSync(join(root, name), { mode: 0o700 });
+  for (const name of ["runner", "postgres", "logins"]) mkdirSync(join(root, name), { mode: 0o700 });
   writeFileSync(join(root, "postgres/factory_app"), "password", { mode: 0o600 });
   const scanner = execFileSync(process.execPath, ["../../packages/platform/scan/scripts/fetch-gitleaks.ts"], {
     cwd: new URL("../", import.meta.url),
@@ -104,21 +104,41 @@ test("startup names unusable scan settings without printing their values", (t) =
     FACTORY_ACCOUNT_FILE: join(root, "account"),
   };
   const key = join(root, "runner/key");
-  writeFileSync(key, "synthetic-key", { mode: 0o600 });
   writeFileSync(env.FACTORY_ACCOUNT_FILE, "a@b.co\n", { mode: 0o600 });
+  const items = {
+    FACTORY_MCP_PORT: undefined,
+    PGHOST: "127.0.0.1",
+    PGPORT: "1",
+    FACTORY_LOGIN_ROOT: join(root, "logins"),
+  };
+  for (const mode of [env, { ...env, ...items }]) {
+    const [status, out, said] = start(mode);
+    assert.deepEqual([status, out], [1, ""]);
+    assert.match(String(said), /runner\/key is not available/);
+  }
+  writeFileSync(key, "synthetic-key", { mode: 0o600 });
   for (const [change, why] of [
     [{ FACTORY_ACCOUNT_FILE: undefined }, /FACTORY_ACCOUNT_FILE/],
     [{ FACTORY_ACCOUNT_FILE: "account" }, /FACTORY_ACCOUNT_FILE/],
     [{ FACTORY_SECRETS_ROOT: "relative" }, /FACTORY_SECRETS_ROOT/],
     [{}, /FACTORY_ACCOUNT_FILE.*at least 8 bytes/],
   ] as const) {
-    const [status, , said] = start({ ...env, ...change });
-    assert.equal(status, 1);
+    const [status, out, said] = start({ ...env, ...change });
+    assert.deepEqual([status, out], [1, ""]);
     assert.match(String(said), why);
     assert.doesNotMatch(String(said), /a@b.co/);
   }
   writeFileSync(key, "tiny");
   assert.match(String(start(env)[2]), /runner\/key.*at least 8 bytes/);
+  writeFileSync(key, "synthetic-key");
+  for (const [change, why] of [
+    [{ FACTORY_SCANNER: undefined }, /FACTORY_SCANNER is not available/],
+    [{ FACTORY_ACCOUNT_FILE: undefined }, /FACTORY_ACCOUNT_FILE/],
+  ] as const) {
+    const [status, out, said] = start({ ...env, ...items, ...change });
+    assert.deepEqual([status, out], [1, ""]);
+    assert.match(String(said), why);
+  }
 });
 
 // Why: one short address in a longer file would cause every tool call to fail its exact scan.
