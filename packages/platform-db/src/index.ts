@@ -56,6 +56,7 @@ export {
 } from "./repositories/intakes.ts";
 export { readItem, readStageOutputs, readWork, recordItemTransition } from "./repositories/items.ts";
 export { readMailbox, readPresentation, redirectDelivery, scanMailbox } from "./repositories/mailbox.ts";
+export { type MeterRequest, recordTurnAdmission } from "./repositories/meter.ts";
 export type { Intent } from "./repositories/outbox.ts";
 export {
   hasOpenItems,

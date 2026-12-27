@@ -230,7 +230,7 @@ export interface AttemptUsage extends Pick<TurnUsage, "runId" | "generation" | "
 }
 
 /** Each replacement may spend again. Taking over a completed journal executes nothing. */
-export const attemptRows = `select r.project_id,r.item_id,r.traversal_id,t.run_id,g.generation,t.logical_turn_seq,
+export const attemptRows = `select r.project_id,r.item_id,r.traversal_id,t.run_id,g.generation,t.logical_turn_seq,t.abandon_reason,
    t.reserved and t.generation=g.generation as reserved,
    a.assembly->>'provider' as provider,v.launch_content->>'model' as model,
    u.new_input_tokens,u.cached_input_tokens,u.output_tokens,d.cache_write_tokens,d.received_at

@@ -107,6 +107,7 @@ test("no package entry opens a transaction", () => {
     "recordSnapshot",
     "recordStageRuntime",
     "recordTranscript",
+    "recordTurnAdmission",
     "recordTurnObjective",
     "recordTurnUsage",
     "redirectDelivery",

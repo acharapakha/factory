@@ -176,7 +176,7 @@ It moves only the stored clock. Used codes stay used, a lock keeps its remaining
 
 ### Run storage
 
-The statement allowlist also includes `runs`, `assemblies`, `spend` and `channel`. Control passes the domain functions to the repository. The database opens no connection to a host. Control authenticates the workflow cause and host results, verifies admission and runtime selection, and supplies sealed journals and authorized publication inputs. It receives no SQL capability.
+The statement allowlist also includes `runs`, `assemblies`, `meter`, `spend` and `channel`. Control passes the domain functions to the repository. The database opens no connection to a host. Control authenticates the workflow cause and host results, verifies admission and runtime selection, and supplies sealed journals and authorized publication inputs. It receives no SQL capability.
 
 A final refusal is a `StorageRefusal`. Its `code` is `invalid_request`, `attempt_superseded`, `stale_revision`, `runtime_revoked` or `IDEMPOTENCY_CONFLICT`. Retry a `TransactionError` whole.
 
@@ -185,6 +185,7 @@ A final refusal is a `StorageRefusal`. Its `code` is `invalid_request`, `attempt
 - `recordAssembly(ctx, request, decision)` binds the run to the active traversal, assignment and provider. It refuses a release that was revoked meanwhile, under the label lock. Supply a refusal or the original `{ assembly, content, snapshotId }` from the session builder. Native adoption stores a separate receipt. `readLaunchBinding(ctx, fence)` returns the live attempt's `{ receipt, assembly, content, request }`. A resumed assembly names the current attempt there, and the receipt keeps the stored digest. `readLaunchContent(ctx, receipt)` rechecks the exact receipt.
 - `bindRunToken(ctx, request, expiresAt)` uses the authenticated hash and expiry. `lookupRunToken(hash)` of the opened repositories finds the binding before a project is known. Then resolve its project and call `checkRunTokenBinding(ctx, request)`, which answers `bound`, `unbound` or `attempt_superseded` and changes nothing. The two lookup roles call `auth.lookup_run_token(bytea)`. The global routing table holds only the hash, identifiers, generation, assembly digest and times. Neither role can read it directly.
 - `readRunAdmission(ctx, request)` locks the fence for share, rejects an invalid token before waiting on policy, then reads the live token and project denials in one statement before returning the assembly and denials.
+- `recordTurnAdmission(ctx, request, decide)` takes a transaction advisory lock on the project and item before checking the live fence and unsealed reservation. It gives control the pinned model, the cap from the requested settings snapshot and earlier usage of this item. It records the decision once per invocation. A retry under that reservation must name the same snapshot.
 - `readPresentation(ctx, { logicalTurn, fence })` gives what the live attempt was given to run in its turn: batch, objective, content digest and the staged requests that earlier turns left.
 - `readRunSettings(ctx, fence)` gives a live attempt's item and the resolved settings its session was built with.
 - `recordTranscript(ctx, receipt, id, artifactId, retainedUntil)` records the scanned artifact. `readChangeSummary(ctx, itemId, headRevision)` uses the scoped view.
