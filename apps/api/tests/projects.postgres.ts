@@ -2291,7 +2291,18 @@ echo '{"services":{"postgres":{"environment":{"POSTGRES_DB":"factory"},"ports":[
     first.child.stdin.end(`${code()}\n`);
   }
   assert.match((await first.ended).output, /approval rejected/);
-  assert.match((await attempt()).output, /approval rejected/);
+  const waiting = (await attempt()).output;
+  assert.match(waiting, /approval rejected/);
+  assert.doesNotMatch(waiting, /settled yet/);
+  // Waiting may not help with this one, so the refusal has to say it.
+  await within(
+    projectId,
+    `insert into public.intakes values
+       ('${projectId}','start','tracker','ticket',1,'finished','task','{"disposition":"dismissed"}','{}',null,null,now());
+     insert into public.tracker_updates values ('${projectId}','finished','start','completed','old','new','verifying',null,1,null)`,
+  );
+  assert.match((await attempt()).output, /tracker_update finished\..*can't be settled yet/);
+  await within(projectId, "delete from public.tracker_updates; delete from public.intakes");
   assert.equal(await lifecycle(projectId), 2);
   await within(projectId, "update public.approvals set state='denied'");
   const next = start(args, { env, terminal: true });

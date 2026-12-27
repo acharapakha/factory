@@ -4,8 +4,6 @@ import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { ProvisionError } from "@acharapakha/factory-platform-db";
-import { setupMessage } from "../src/bindings/projects.ts";
 import { PROGRAM_LIMIT_MS } from "./fixtures/programs.ts";
 
 function command(args: string[], env: Record<string, string> = {}) {
@@ -61,14 +59,6 @@ test("the project command names what is missing and refuses what it can't do", (
 });
 
 // A read covers the entire installation. Reject a program or revoked device before opening the database.
-// Waiting doesn't help with these, so the refusal has to say it.
-test("a refused archive names what remains and which of it can't be settled yet", () => {
-  const message = (subject: string) => setupMessage(new ProvisionError("archive_blocked", subject));
-  for (const kind of ["operation", "turn", "tracker_update"])
-    assert.match(message(`${kind} a1`), new RegExp(`${kind} a1\\..*can't be settled yet`));
-  assert.doesNotMatch(message("item a1, run r1"), /settled yet/);
-});
-
 test("project commands require a current direct owner login", (t) => {
   const { env, token, login } = loggedIn(t);
   const delegated = login("create", "bot", "--via", "bridge");
