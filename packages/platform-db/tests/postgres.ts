@@ -203,7 +203,8 @@ test("fresh install and reboot through the app and service logins", async (t) =>
   // An existing pool must survive the upgrade without acquiring a made-up quota reading.
   assert.equal(await installBefore("quota_accounts", config), "ready");
   assert.equal((await client.query("select to_regclass('public.quota_accounts') as quota")).rows[0]?.quota, null);
-  const { owner, ctx, other } = await freshProjects(t, "quota-upgrade");
+  const project = await freshProjects(t, "quota-upgrade");
+  const { owner, ctx, other } = project;
   const pool = await recordCapacityPool(ctx, {
     ...subscription,
     poolId: "pool",
@@ -212,9 +213,44 @@ test("fresh install and reboot through the app and service logins", async (t) =>
     totalSlots: 1,
     updatedAt: measured,
   });
+  // The old schema has stage outputs but no record of claims.
+  assert.equal((await client.query("select to_regclass('public.stage_turns') as turns")).rows[0]?.turns, null);
+  await owner.query(`set app.project_id='${ctx.projectId}'`);
+  await owner.query(
+    `insert into public.items_projection values
+     ($1,'same','task','closed',0,'{"variant":"stable"}',null,'[{"stageId":"write","traversalId":"old"}]',4,'end')`,
+    [ctx.projectId],
+  );
+  await recordActivity(ctx, activity, async (ops) => ({
+    result: true,
+    artifacts: [{ ...artifact, labelCursor: await ops.labelCursor() }],
+  }));
+  await owner.query("insert into public.stage_outputs values ($1,'same','old','code','proof',null)", [ctx.projectId]);
+  const item = stageItem(project, "same");
+  const ended = await readItem(ctx, "same");
+  assert.equal(ended?.status, "closed");
   assert.equal(run().status, 0);
   assert.deepEqual(await readCapacityPools(ctx, "profile"), [pool]);
   assert.equal(await readQuotaAccount(ctx, subscription), undefined);
+  assert.deepEqual(await readItem(ctx, "same"), ended);
+  assert.deepEqual(await readStageOutputs(ctx, "same"), [
+    { outputId: "code", outputRef: "proof", traversalId: "old", headRevision: null },
+  ]);
+  assert.deepEqual(await listStageTurns(ctx, "agent"), []);
+  assert.deepEqual(await listStageTurns(ctx, "delivery"), []);
+  await assert.rejects(item.take("old", "late"), { code: "stale_revision" });
+  // Model rework that discarded the old route. Only the output still reserves this traversal ID.
+  await owner.query("update public.items_projection set status='running',route='[]' where item_id='same'");
+  await assert.rejects(item.enter(5, "old", "agent"), /Invalid traversal/);
+  for (const table of [
+    "stage_outputs",
+    "items_projection",
+    "artifacts",
+    "content_nodes",
+    "provenance_records",
+    "activity_results",
+  ])
+    await owner.query(`delete from public.${table} where project_id=$1`, [ctx.projectId]);
   // The inventory below counts every project.
   for (const { projectId } of [ctx, other]) {
     await owner.query(`set app.project_id='${projectId}'`);
@@ -6115,6 +6151,7 @@ function stageItem({ ctx, who }: Awaited<ReturnType<typeof freshProjects>>, id: 
     fromState: TransitionRecordRequest["fromState"],
     toState: TransitionRecordRequest["toState"],
     { enter, ...change }: Parameters<typeof recordItemTransition>[2] = {},
+    stageEvidence?: TransitionRecordRequest["stageEvidence"],
   ) => {
     const eventId = `${itemId}-${effectSeq}`;
     return recordItemTransition(
@@ -6127,8 +6164,11 @@ function stageItem({ ctx, who }: Awaited<ReturnType<typeof freshProjects>>, id: 
         expectedRevision: effectSeq - 1,
         fromState,
         toState,
-        ...(toState === "stopping" || toState === "cancelled" ? { commandKey } : { causation: observation.causation }),
+        ...(toState === "stopping" || toState === "cancelled" || fromState === "paused"
+          ? { commandKey }
+          : { causation: observation.causation }),
         ...(enter && { enteredStage: enter }),
+        ...(stageEvidence && { stageEvidence }),
       },
       change,
       {
@@ -6146,7 +6186,7 @@ function stageItem({ ctx, who }: Awaited<ReturnType<typeof freshProjects>>, id: 
       ...(cap !== undefined && { edge: { edgeId: "return", cap } }),
     });
   const take = (traversalId: string, claimId: string) => takeStageTurn(ctx, { itemId, traversalId, claimId });
-  return { move, enter, take };
+  return { itemId, move, enter, take };
 }
 
 // Two workers can race for a traversal. Holding it must leave every other item free to run.
@@ -6165,6 +6205,9 @@ test("stage turns grant one claimant per traversal, including across retries and
     ),
     ["granted", "waiting"],
   );
+  await b.move(2, "running", "paused");
+  assert.equal(await b.take("first", "one"), "waiting");
+  await b.move(3, "paused", "running");
   assert.equal(await b.take("first", "two"), "granted");
   assert.deepEqual(await listStageTurns(other, "agent"), []);
   await a.move(2, "running", "paused");
@@ -6197,7 +6240,6 @@ test("stage turns hand off atomically and queue returns before new work in arriv
   assert.equal(await a.take("second", "one"), "granted");
   await a.enter(3, "again", "agent", 1);
   await b.enter(2, "retry", "agent");
-  await a.enter(3, "again", "agent", 1);
   assert.deepEqual(await listStageTurns(ctx, "delivery"), []);
   assert.deepEqual(await listStageTurns(ctx, "agent"), [
     { itemId: "a", traversalId: "again", sequence: 5, returned: true, held: false },
@@ -6206,17 +6248,64 @@ test("stage turns hand off atomically and queue returns before new work in arriv
   ]);
   await assert.rejects(a.enter(4, "second", "delivery"), /Invalid traversal/);
   assert.equal(await a.take("again", "two"), "granted");
+  await a.enter(3, "again", "agent", 1);
+  assert.equal(await a.take("again", "one"), "waiting");
+  assert.equal(await a.take("again", "two"), "granted");
+});
+
+// A stage without a turn ends the previous claim. Closing a delivery must preserve its release time.
+test("stage turns release on unqueued entry and only once across delivery and closure", async (t) => {
+  const project = await freshProjects(t, "release-turn");
+  const { ctx, owner } = project;
+  const a = stageItem(project, "a");
+  await a.enter(1, "first", "agent");
+  assert.equal(await a.take("first", "one"), "granted");
+  await a.move(2, "running", "running", { enter: { stageId: "check", traversalId: "review" } });
+  assert.deepEqual(await listStageTurns(ctx, "agent"), []);
+  await a.enter(3, "last", "delivery");
+  assert.equal(await a.take("last", "two"), "granted");
+  await a.move(
+    4,
+    "running",
+    "delivered",
+    {},
+    {
+      projectId: ctx.projectId,
+      itemId: a.itemId,
+      stageId: "publish",
+      traversalId: "last",
+      assessmentRef: "passed",
+      outputs: [],
+      checkpoints: [],
+    },
+  );
+  assert.deepEqual(await listStageTurns(ctx, "delivery"), []);
+  await owner.query(`set app.project_id='${ctx.projectId}'`);
+  const released = async () =>
+    (await owner.query("select released_at::text from public.stage_turns where traversal_id='last'")).rows[0]
+      ?.released_at;
+  const at = await released();
+  assert.ok(at);
+  await a.move(5, "delivered", "closed");
+  assert.equal(await released(), at);
+  assert.deepEqual(await listStageTurns(ctx, "delivery"), []);
 });
 
 // A stop must leave the delivery occupied until the workflow records the end of its outstanding effects.
 test("stage turns stay held through stopping and release once on cancellation", async (t) => {
   const project = await freshProjects(t, "cancel-turn");
   const a = stageItem(project, "a");
+  const b = stageItem(project, "b");
   await a.enter(1, "last", "delivery");
+  await b.enter(1, "queued", "delivery");
   assert.equal(await a.take("last", "one"), "granted");
+  await b.move(2, "running", "stopping");
+  await assert.rejects(b.take("queued", "two"), /stale_revision/);
   await a.move(2, "running", "stopping");
   await assert.rejects(a.take("last", "one"), /stale_revision/);
-  assert.equal((await listStageTurns(project.ctx, "delivery"))[0]?.held, true);
+  assert.deepEqual(await listStageTurns(project.ctx, "delivery"), [
+    { itemId: "a", traversalId: "last", sequence: 1, returned: false, held: true },
+  ]);
   const cancel = () => a.move(3, "stopping", "cancelled");
   assert.deepEqual(await cancel(), await cancel());
   assert.deepEqual(await listStageTurns(project.ctx, "delivery"), []);

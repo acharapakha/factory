@@ -216,8 +216,10 @@ export const stageTurns = declare<
   { itemId: string; traversalId: string; sequence: number; returned: boolean; held: boolean }
 >(
   "callback",
-  `select item_id,traversal_id,sequence,returned,claim_id is not null as held from public.stage_turns
-   where kind=$1 and active order by returned desc,sequence`,
+  `select item_id,traversal_id,sequence,returned,claim_id is not null as held
+   from public.stage_turns t join public.items_projection i using(project_id,item_id)
+   where t.kind=$1 and t.active and (t.claim_id is not null or i.status <> 'stopping')
+   order by returned desc,sequence`,
   ({ item_id: itemId, traversal_id: traversalId, sequence, returned, held }) => {
     if (!validateId(itemId) || !validateId(traversalId) || typeof returned !== "boolean" || typeof held !== "boolean")
       throw new Error("Invalid stage turn");
