@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { lstat, mkdir, readFile, realpath, rm } from "node:fs/promises";
+import { lstat, mkdir, open, realpath, rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { LoginError } from "@acharapakha/factory-connectors/client-auth-file";
 import { githubCodeHost } from "@acharapakha/factory-connectors/github";
@@ -54,10 +54,28 @@ export { WorkOpen } from "./project-operator.ts";
 
 const MAX_FILE = 64 * 1024;
 
+/** One byte more than a project file may have shows that it is too large, so the rest is never read. */
+async function readStart(path: string): Promise<Uint8Array> {
+  const file = await open(path);
+  try {
+    const buffer = new Uint8Array(MAX_FILE + 1);
+    let length = 0;
+    // One read may give less than asked for. Only an empty one is the end.
+    while (length < buffer.length) {
+      const { bytesRead } = await file.read(buffer, length, buffer.length - length);
+      if (bytesRead === 0) break;
+      length += bytesRead;
+    }
+    return buffer.subarray(0, length);
+  } finally {
+    await file.close();
+  }
+}
+
 async function readProjectFile(path: string): Promise<string> {
   try {
-    const text = await readFile(path);
-    if (text.length <= MAX_FILE) return new TextDecoder("utf-8", { fatal: true }).decode(text);
+    const bytes = await readStart(path);
+    if (bytes.length <= MAX_FILE) return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch {
     throw new SetupProblem("Can't read the project file as UTF-8 text.");
   }
