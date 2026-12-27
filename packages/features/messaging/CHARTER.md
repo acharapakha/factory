@@ -39,7 +39,7 @@ Intake stores the ticket text. A return from shipping names either a citation of
 - `messaging.scanMailbox.v1` settles what an abandoned turn left and answers empty. It refuses if a message is waiting, because no turn can be given one yet.
 - `messaging.resolveWait.v1`, `messaging.redirect.v1` and `messaging.publishOwner.v1` refuse with `invalid_request`.
 
-A direct owner remark is quoted in the next objective of the addressed writer. Its citation stays out of general evidence reads. Registering the objective binds the remark to that turn. A checkpoint makes it received, an abandoned turn leaves it pending for another try and a cancelled item ends delivery.
+A direct owner remark is quoted in the next objective of the addressed writer. Its citation stays out of general evidence reads. Registering the objective binds the remark to that turn. A checkpoint makes it received, an abandoned turn leaves it pending for another try and a cancelled item ends delivery. After a provider switch, the replacement writer on the same assignment and traversal receives pending remarks. The conversation keeps the original addressee.
 
 A final refusal is not retried. A database or file store outage is.
 

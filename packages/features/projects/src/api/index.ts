@@ -6,7 +6,13 @@ import {
   validateSettingsPatchForProject,
 } from "@acharapakha/factory-contracts";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
-import { type ResolutionInputs, type RoleBindingMap, resolve } from "@acharapakha/factory-domain/settings";
+import {
+  type ModelProfileMap,
+  type ResolutionInputs,
+  type RoleBindingMap,
+  resolve,
+  validateBindingChains,
+} from "@acharapakha/factory-domain/settings";
 import { isMap, isNode, isScalar } from "yaml";
 import { profilesKey, readProfiles } from "../profiles.ts";
 import { mapping, readProjectYaml } from "../project-yaml.ts";
@@ -50,6 +56,31 @@ const fields = [
   "passthrough",
 ];
 const bindingsKey = "project.bindings.{role}";
+
+/** Apply the setup rule again with only the profiles that passed on this runner. */
+export function checkActiveBindings(
+  choices: { bindings: RoleBindingMap; profiles: ModelProfileMap },
+  requiredRoles: readonly string[],
+  refusalFor: (id: string, provider: string | undefined) => string | undefined,
+) {
+  const bindings: RoleBindingMap = {};
+  let firstRefusal: string | undefined;
+  for (const role of requiredRoles) {
+    const binding = choices.bindings[role];
+    if (!binding) return `one_profile:${role}`;
+    let refusal: string | undefined;
+    const chain = binding.chain.filter((id) => {
+      const error = refusalFor(id, choices.profiles[id]?.provider);
+      refusal ??= error;
+      return !error;
+    });
+    if (!chain.length) return refusal ?? `one_profile:${role}`;
+    firstRefusal ??= refusal;
+    bindings[role] = { ...binding, chain };
+  }
+  const checked = validateBindingChains({ bindings, profiles: choices.profiles, requiredRoles });
+  if (!checked.ok) return firstRefusal ?? checked.error.code.toLowerCase();
+}
 
 export function parseProjectFile(text: string, defaults: ResolutionInputs) {
   const read = readProjectYaml(text);
@@ -125,9 +156,8 @@ export function parseProjectFile(text: string, defaults: ResolutionInputs) {
     for (const [role, binding] of declared) {
       const path = ["settings", bindingsKey, role];
       if (!roles.has(role)) return fail("inactive_role", ...path);
-      if (binding?.chain.length !== 1) return fail("one_profile", ...path);
-      const [id] = binding.chain;
-      if (!id || !Object.hasOwn(profiles, id)) return fail("unknown_profile", ...path);
+      if (!binding?.chain.length) return fail("one_profile", ...path);
+      if (binding.chain.some((id) => !Object.hasOwn(profiles, id))) return fail("unknown_profile", ...path);
       if (binding.distinct_provider_from && !roles.has(binding.distinct_provider_from))
         return fail("inactive_role", ...path);
       bindings[role] = binding;
@@ -158,6 +188,7 @@ export function parseProjectFile(text: string, defaults: ResolutionInputs) {
     const reason = after.error[0];
     if (reason?.code === "binding_invalid") {
       const { error } = reason;
+      if (error.code === "DUPLICATE_PROFILE") return fail("repeated_profile", "settings", bindingsKey, error.role);
       if (error.code === "EMPTY_ACTIVE_BINDING") return fail(`missing_${error.role}_binding`, "settings", bindingsKey);
       return fail(error.code.toLowerCase(), "settings", bindingsKey, ...("role" in error ? [error.role] : []));
     }

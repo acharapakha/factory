@@ -232,18 +232,20 @@ export function buildWorkItemStart(
     const tasks = [];
     if (!gates.includes("ship_gate")) {
       const { choices } = project;
-      let id = profileId;
+      const chain = choices?.bindings[primaryRole]?.chain;
       let selected: string = provider;
       if (choices) {
-        const chain = choices.bindings[primaryRole]?.chain;
-        if (chain?.length !== 1 || !chain[0]) return err(`one_profile:${primaryRole}`);
-        id = chain[0];
-        const profile = choices.profiles[id];
-        if (!profile || (profile.provider !== "claude" && profile.provider !== "codex"))
-          return err(`unknown_profile:${id}`);
-        selected = profile.provider;
+        if (!chain?.length) return err(`one_profile:${primaryRole}`);
+        for (const id of chain) {
+          const profile = choices.profiles[id];
+          if (!profile || (profile.provider !== "claude" && profile.provider !== "codex"))
+            return err(`unknown_profile:${id}`);
+          if (chain.length === 1) selected = profile.provider;
+        }
       }
-      tasks.push({ taskId, provider: selected, profileId: id, roleMode: "default" as const });
+      const choice =
+        chain && chain.length > 1 ? { role: primaryRole } : { provider: selected, profileId: chain?.[0] ?? profileId };
+      tasks.push({ taskId, ...choice, roleMode: "default" as const });
     }
     const limit = primaryRole === "validator" ? { timeLimitMs: REVIEW_LIMIT_MS } : {};
     plans.push([stageId, { gates, tasks, ...limit }] as const);

@@ -3,26 +3,30 @@ import { byItem } from "./citations.ts";
 import { counter } from "./core.ts";
 import { declare } from "./declare.ts";
 
+const writing = (run: "r.run_id" | "replacement.run_id") => `exists(
+ select from public.session_assemblies a join public.visible_launch_content v using(project_id,session_id)
+ where a.run_id=${run} and v.launch_content->>'writer'='true' and v.launch_content->'review' is null)`;
+
 // A stop can be resumed. The same fence bump on exit from an error leaves no turn to receive a remark.
-const writers = `select r.run_id,r.assignment_id from public.runs r
+const writers = (includeHandoff: boolean) => `select r.run_id,r.assignment_id from public.runs r
  join public.items_projection i using(project_id,item_id)
  join public.run_fences f using(project_id,run_id)
  where r.item_id=$1 and i.status in ('running','paused') and i.route->-1->>'traversalId'=r.traversal_id
  and not f.terminal and case
-   when f.run_state->>'tag' in ('completed','failed','cancelled','superseded') then false
+   when f.run_state->>'tag'='superseded' then ${includeHandoff ? "f.reason='stop'" : "false"}
+   when f.run_state->>'tag' in ('completed','failed','cancelled') then false
    when f.run_state->>'tag'='stopping' and f.run_state->'interrupt'->>'kind' is distinct from 'stop' then false
    when f.attempt_id is not null then true
    else f.reason='stop' and f.run_state->>'tag' in ('stopped','stopping')
  end
  and not exists(select from public.runs newer where newer.assignment_id=r.assignment_id
    and newer.item_id=r.item_id and public.run_began_at(newer.run_id)>public.run_began_at(r.run_id))
- and exists(select from public.session_assemblies a join public.visible_launch_content v using(project_id,session_id)
-   where a.run_id=r.run_id and v.launch_content->>'writer'='true' and v.launch_content->'review' is null)
+ and ${writing("r.run_id")}
  and not exists(select from public.turns t where t.run_id=r.run_id and t.checkpoint->'outcome'->>'turnOutcome'='result')`;
 
 export const writer = declare<[string], { runId: C.RunId; assignmentId: C.AssignmentId }>(
   "callback",
-  writers,
+  writers(false),
   ({ run_id: runId, assignment_id: assignmentId }) => {
     if (!C.validateRunId(runId) || !C.validateAssignmentId(assignmentId)) throw new Error("Invalid writer");
     return { runId, assignmentId };
@@ -34,16 +38,24 @@ type Remark = C.WriterTalk["entries"][number] & { sequence: number; digest: C.Di
     | { kind: "answer"; askId: string; optionId: string }
   );
 
+// Keep the original addressee. Only a new writer on the same pass can take over after a fenced failover.
+const addressed = (run: "$1" | "w.run_id") => `(m.run_id=${run} or exists(
+ select from public.runs prior join public.run_fences f using(project_id,run_id)
+ join public.runs replacement using(project_id,item_id,assignment_id,traversal_id)
+ where prior.run_id=m.run_id and f.run_state->>'tag'='superseded' and f.reason='stop'
+ and replacement.run_id=${run} and public.run_began_at(replacement.run_id)>public.run_began_at(prior.run_id)
+ and ${writing("replacement.run_id")}))`;
+
 export const remarks = declare<[string], Remark>(
   "callback",
-  `with writers as (${writers})
+  `with writers as (${writers(true)})
  select m.project_id,m.item_id,m.citation_id,m.run_id,m.sequence,c.body,a.ask_id,a.option_id,a.run_id as asker,
  case when t.checkpoint_id is not null then 'received'
  when w.run_id is not null then 'pending'
  else 'cancelled' end as state
- from public.owner_remarks m left join writers w using(run_id,assignment_id)
- left join public.turns t using(project_id,run_id,assignment_id,logical_turn_seq)
- left join public.visible_citations c using(project_id,item_id,citation_id)
+ from public.owner_remarks m left join public.visible_citations c using(project_id,item_id,citation_id)
+ left join public.turns t using(project_id,assignment_id,logical_turn_seq)
+ left join writers w on ${addressed("w.run_id")}
  left join public.asks a on a.project_id=m.project_id and a.answer_id=m.citation_id
  where m.item_id=$1 order by m.sequence`,
   (row) => {
@@ -73,13 +85,13 @@ export const post = declare<[string, string, string, number, string, string], vo
 export const pending = declare<[string], C.Citation>(
   "callback",
   `select c.body from public.owner_remarks m join public.visible_citations c using(project_id,item_id,citation_id)
-   where run_id=$1 and not exists(select from public.turns t where t.assignment_id=m.assignment_id
+   where ${addressed("$1")} and not exists(select from public.turns t where t.assignment_id=m.assignment_id
    and t.logical_turn_seq=m.logical_turn_seq and t.checkpoint_id is not null) order by m.sequence`,
   byItem.decode,
 );
 export const bindRemarks = declare<[string, string, number, readonly string[]], string>(
   "callback",
-  `update public.owner_remarks m set logical_turn_seq=$3 where run_id=$1 and assignment_id=$2 and citation_id=any($4)
+  `update public.owner_remarks m set logical_turn_seq=$3 where ${addressed("$1")} and assignment_id=$2 and citation_id=any($4)
  and (logical_turn_seq is null or exists(select from public.turns t where t.assignment_id=m.assignment_id
    and t.logical_turn_seq=m.logical_turn_seq and t.abandon_reason is not null))
  returning citation_id`,
@@ -87,7 +99,7 @@ export const bindRemarks = declare<[string, string, number, readonly string[]], 
 );
 export const waiting = declare<[string, number], boolean>(
   "callback",
-  `select from public.owner_remarks m where run_id=$1 and logical_turn_seq is distinct from $2
+  `select from public.owner_remarks m where ${addressed("$1")} and logical_turn_seq is distinct from $2
  and not exists(select from public.turns t where t.assignment_id=m.assignment_id
   and t.logical_turn_seq=m.logical_turn_seq and t.checkpoint_id is not null) limit 1`,
   () => true,

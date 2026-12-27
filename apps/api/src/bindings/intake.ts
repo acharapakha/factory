@@ -11,6 +11,7 @@ import {
 } from "@acharapakha/factory-contracts";
 import type { Digest } from "@acharapakha/factory-contracts/digest";
 import { buildWorkItemStart, chooseWorkType, readTicket } from "@acharapakha/factory-features/intake/api";
+import { checkActiveBindings } from "@acharapakha/factory-features/projects/api";
 import { profileCheck } from "@acharapakha/factory-features/session/api";
 import {
   declineCommand,
@@ -58,24 +59,30 @@ function refusal(reason: string, code: ProblemCode = "invalid_request"): NonNull
 /** Only new work needs a pass. A duplicate still names its original item after a runner restart. */
 function checkStart(
   start: ReturnType<typeof buildWorkItemStart>,
+  choices: NonNullable<IntakeSource["project"]["choices"]>,
+  workType: WorkTypePackEntry,
   manifest: RuntimeManifest,
   passed: ReadonlySet<Digest> | undefined,
 ): ReturnType<typeof buildWorkItemStart> {
   if (!start.ok) return start;
-  for (const { provider, profileId } of Object.values(start.value.stagePlans).flatMap(({ tasks }) => tasks)) {
+  function refusalFor(profileId: string, provider: string | undefined) {
     const pinned = manifest.profiles.find((p) => p.profileId === profileId && p.provider === provider);
-    if (!pinned) return { ok: false, error: `profile_missing:${profileId}` };
+    if (!pinned) return `profile_missing:${profileId}`;
     const { adapter, cli } = pinned;
     const check = profileCheck(profileId, {
-      provider,
+      provider: pinned.provider,
       adapterVersion: adapter.version,
       configDigest: adapter.digest,
       cliVersion: cli.version,
       cliDigest: cli.digest,
     });
-    if (!passed?.has(check)) return { ok: false, error: `profile_not_checked:${profileId}` };
+    if (!passed?.has(check)) return `profile_not_checked:${profileId}`;
   }
-  return start;
+  const roles = workType.stageBindings.flatMap(({ stageId, primaryRole }) =>
+    start.value.stagePlans[stageId]?.tasks.length ? [primaryRole] : [],
+  );
+  const error = checkActiveBindings(choices, roles, refusalFor);
+  return error ? { ok: false, error } : start;
 }
 
 /** Starts a ticket. The receipt is stored with the start, and the relay hands the start to the workflow. */
@@ -181,7 +188,9 @@ export function intakeBindings({ db, servingBuild, source, passed }: Options): r
                 ticket.value,
                 tryNumber,
               );
-              return project.choices ? checkStart(start, release.manifest, passed?.get(context.projectId)) : start;
+              return project.choices
+                ? checkStart(start, project.choices, chosen.value, release.manifest, passed?.get(context.projectId))
+                : start;
             },
             (reason) => refusal(reason, reason === "ticket_changed" ? "stale_revision" : "invalid_request"),
           ),

@@ -195,7 +195,10 @@ export const REASONS = new Map<string, string>([
   ["systemic_redesign", "The change needs a new design."],
   ["still_active", "The problem still exists."],
   ["cleared_false_positive", "The problem turned out to be none."],
-  ["run_needs_another_provider", "The run had to change its provider, which is not supported yet."],
+  [
+    "run_needs_another_provider",
+    "The run stopped because no other provider could take over or the item reached its limit of automatic switches.",
+  ],
   [
     "run_not_resumed",
     "The stopped run could not go on, because no new sandbox could be set up for it. Check that the factory runs with its runner, then start the ticket again.",

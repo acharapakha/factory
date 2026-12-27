@@ -3135,7 +3135,7 @@
   },
   {
    "code": "run_needs_another_provider",
-   "text": "The run had to change its provider, which is not supported yet. (run_needs_another_provider)"
+   "text": "The run stopped because no other provider could take over or the item reached its limit of automatic switches. (run_needs_another_provider)"
   },
   {
    "code": "run_not_resumed",
