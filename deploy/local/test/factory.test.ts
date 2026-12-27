@@ -1095,8 +1095,15 @@ test("the runner gets no secret, every address is loopback and no port is used t
     programs.map(({ name }) => name),
     ["local stack", "database migration", "project setup", "API", "board", "proxy", "worker", "runner"],
   );
-  const ready = programs.find(({ name }) => name === "proxy")?.ready;
-  assert.ok(ready);
+  const { ready, command } = programs.find(({ name }) => name === "proxy") ?? {};
+  assert.ok(ready && command);
+  // On Linux the sandbox's user may write in the runs' workspaces. A proxy that was broken into must not.
+  const profile = JSON.parse(
+    readFileSync(new URL("../../../images/sandbox-base/profile.json", import.meta.url), "utf8"),
+  );
+  const user = command[command.indexOf("--user") + 1] ?? "";
+  assert.match(user, /^[1-9]\d*:[1-9]\d*$/);
+  assert.notEqual(user, profile.user);
   assert.ok(!ready.test('{"settings":"refused","runs":0,"closed":0}'));
   assert.ok(!ready.test('{"settings":"applied","runs":0,"closed":0}'));
   assert.ok(ready.test('{"settings":"applied","runs":0,"closed":0,"ready":true}'));
