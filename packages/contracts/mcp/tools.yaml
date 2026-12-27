@@ -433,3 +433,17 @@ tools:
     reach: [local]
     effects: [release]
     failures: [access_denied, attempt_superseded, POLICY_STORE_UNAVAILABLE, IDEMPOTENCY_CONFLICT]
+  - name: delegate
+    version: 1.0.0
+    inputSchemaId: urn:factory:tools:DelegateInput:1
+    outputSchemaId: urn:factory:tools:StagedDelegation:1
+    owner: pipeline
+    requiredScope: work.delegate
+    actors: [run]
+    audience: run
+    idempotency: [T]
+    labels: [L, D]
+    reach: [local, project_inert]
+    effects: []
+    failures:
+      [invalid_request, access_denied, attempt_superseded, quarantined, POLICY_STORE_UNAVAILABLE, IDEMPOTENCY_CONFLICT]

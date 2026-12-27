@@ -1,4 +1,12 @@
-import type { Id, PolicyKey, SettingsValues } from "@acharapakha/factory-contracts";
+import {
+  foldLiteralRoot,
+  foldPath,
+  foldPlainPath,
+  type Id,
+  type PolicyKey,
+  type SettingsValues,
+  unsupportedGlobSyntax,
+} from "@acharapakha/factory-contracts";
 
 /** The resolved values of every policy key (the security and policy keys of the settings catalogue), as a settings snapshot holds them. */
 export type PolicyValues = Pick<SettingsValues, Exclude<PolicyKey, "policy.widen.{ruleId}">>;
@@ -43,47 +51,11 @@ export function compile(values: PolicyValues, floor: HardDenyFloor): CompiledPol
 export type ProtectedHit =
   { readonly path: string; readonly rule: string } | { readonly path: string; readonly unnormalized: true };
 
-/** Split a plain repo-relative path into segments, or undefined if not plain (empty, ill-formed, `\`, NUL, `.`, `..`, empty segment). */
-function plainSegments(path: string): readonly string[] | undefined {
-  if (path === "" || !path.isWellFormed() || path.includes("\\") || path.includes("\u0000")) return undefined;
-  const segments = path.split("/");
-  return segments.every((s) => s !== "" && s !== "." && s !== "..") ? segments : undefined;
-}
-
-/** Glob syntax beyond `*`, `**` and `?` (including extglobs), or edge whitespace: a rule using it cannot be matched as written. */
-const UNSUPPORTED = /[[\]{}!]|[@+*?]\(|^\s|\s$/;
-
-/**
- * One spelling for every equivalent one: compatibility normalization (fullwidth and other compatibility forms,
- * composed and decomposed accents) and Unicode full case folding (including sharp s / capital sharp S and Greek
- * final sigma). Locale-independent and idempotent; only makes more paths match, so it can only widen protection.
- */
-function fold(s: string): string {
-  return s.normalize("NFKC").toLowerCase().toUpperCase().toLowerCase().replaceAll("\u03c2", "\u03c3").normalize("NFKC");
-}
-
-/**
- * Fold a plain relative path or rule, failing closed (returning undefined) if either the raw or folded form is
- * not plain or if normalization changes segment boundaries (e.g. fullwidth solidus `／` or `℀` introducing `/`).
- */
-function foldPlain(raw: string): string | undefined {
-  const rawSegments = plainSegments(raw);
-  if (rawSegments === undefined) return undefined;
-  const folded = fold(raw);
-  const foldedSegments = plainSegments(folded);
-  if (foldedSegments === undefined || foldedSegments.length !== rawSegments.length) return undefined;
-  return folded;
-}
-
 /** An operator may add a literal path or a subtree. Check the spelling the matcher will see too. */
 export function newProtectedPath(path: string, effective: readonly string[]): boolean {
-  if (typeof path !== "string") return false;
-  const plain = path.endsWith("/**") ? path.slice(0, -3) : path;
-  const folded = foldPlain(plain);
-  const invalid = (s: string) => UNSUPPORTED.test(s) || /^[a-z]:|[*?\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/iu.test(s);
-  if (folded === undefined || invalid(plain) || invalid(folded)) return false;
-  const rule = fold(path);
-  return !effective.some((held) => fold(held) === rule);
+  if (typeof path !== "string" || foldLiteralRoot(path) === undefined) return false;
+  const rule = foldPath(path);
+  return !effective.some((held) => foldPath(held) === rule);
 }
 
 type Token =
@@ -105,8 +77,8 @@ interface CompiledRule {
  * relative glob, changes segment boundaries under normalization, or uses unsupported syntax.
  */
 function compileRule(written: string): CompiledRule | undefined {
-  const folded = foldPlain(written);
-  if (folded === undefined || UNSUPPORTED.test(written) || UNSUPPORTED.test(folded)) return undefined;
+  const folded = foldPlainPath(written);
+  if (folded === undefined || unsupportedGlobSyntax(written) || unsupportedGlobSyntax(folded)) return undefined;
   return tokenize(folded);
 }
 
@@ -153,14 +125,14 @@ interface PreparedPath {
 }
 
 function preparePath(raw: string): PreparedPath | undefined {
-  const folded = foldPlain(raw);
+  const folded = foldPlainPath(raw);
   if (folded === undefined) return undefined;
   const chars = [...folded];
   const spans: number[] = [];
   let idx = 0;
   let aligned = true;
   for (const cp of [...raw.normalize("NFC")]) {
-    const piece = [...fold(cp)];
+    const piece = [...foldPath(cp)];
     if (idx + piece.length > chars.length || piece.some((c, k) => chars[idx + k] !== c)) {
       aligned = false;
       break;
@@ -266,7 +238,7 @@ export function matchProtected(paths: readonly string[], rules: readonly string[
  * whether the spelling is plain; matching stays exact.
  */
 function scopeTokens(glob: string): readonly Token[] | undefined {
-  if (foldPlain(glob) === undefined || UNSUPPORTED.test(glob)) return undefined;
+  if (foldPlainPath(glob) === undefined || unsupportedGlobSyntax(glob)) return undefined;
   if (glob.split("/").some((s) => s !== "**" && s.includes("**"))) return undefined;
   return tokenize(glob.endsWith("/**") ? `${glob}/*` : glob).tokens;
 }
@@ -278,7 +250,7 @@ export function outsideScope(paths: readonly string[], scope: readonly string[])
     return tokens === undefined ? [] : [tokens];
   });
   return paths.filter((path) => {
-    if (foldPlain(path) === undefined) return true;
+    if (foldPlainPath(path) === undefined) return true;
     const chars = [...path];
     return !globs.some((tokens) => matchTokens(tokens, chars));
   });

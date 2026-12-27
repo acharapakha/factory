@@ -225,12 +225,15 @@ async function setup(t: TestContext, profiles: readonly string[], strict = false
   const digests = Object.fromEntries(
     release.manifest.components.filter((c) => c.kind === "work_type_pack").map((c) => [c.family, c.digest]),
   );
-  const writer: { provider: string | undefined } = { provider: "claude" };
+  const writer: { provider: string | undefined; helpers?: string[] } = { provider: "claude" };
   const call = schedulingActivities({
     context,
     hostId: "mac",
     packs: { ...loaded, digests },
-    writerProvider: async () => writer.provider,
+    writers: async () =>
+      writer.provider
+        ? { providers: [writer.provider, ...(writer.helpers ?? [])], delegated: !!writer.helpers }
+        : undefined,
   });
   const workerStatus: WorkerStatus = {
     projectId,
@@ -378,6 +381,20 @@ test("review prefers a different provider in pinned order and falls back only to
   assert.equal((await choose(review)).variant, "no_eligible_profile");
   await attempt("one", 2);
   await assert.rejects(choose(review), type("attempt_superseded"));
+});
+
+// A second profile or a retry on the same provider is still a review by a contributor.
+test("a split change excludes all its writers even with a permissive review binding", async (t) => {
+  const { call, choice, review, attempt, pool, writer } = await setup(t, ["main", "other"]);
+  await attempt("one");
+  await pool("other");
+  const choose = call["scheduling.chooseProfile.v1"];
+  writer.helpers = ["claude"];
+  assert.equal((await choose(review)).variant, "selected");
+  assert.equal((await choose({ ...choice, profileId: "main", provider: "claude" })).variant, "no_eligible_profile");
+  writer.helpers = ["codex"];
+  assert.equal((await choose(review)).variant, "no_eligible_profile");
+  assert.equal((await choose({ ...choice, profileId: "other", provider: "codex" })).variant, "no_eligible_profile");
 });
 
 // An exact retry is still subject to the separation rule, even when the runner can start the writer's program.

@@ -343,7 +343,11 @@ test("a review is assembled for the finished change, without a tool, and not at 
     journalId: `journal-${"c".repeat(64)}`,
   };
   const head = "b".repeat(40);
-  current.reviewed = { writerProvider: "claude", workspace: { repository: "repo", baseRevision: head }, review };
+  current.reviewed = {
+    writers: { providers: ["claude"], delegated: false },
+    workspace: { repository: "repo", baseRevision: head },
+    review,
+  };
   const receipt = assembled(await assemble(await attempt("session")));
   const content = verifyLaunchContent(receipt, files.get(receipt.launchContentDigest));
   assert.ok(content);
@@ -366,6 +370,11 @@ test("a review is assembled for the finished change, without a tool, and not at 
   const known = (code: string) =>
     verifyReviewAnswer(content, { ...JSON.parse(example ?? ""), answer: "ask_owner", reasons: [reason(code)] });
   assert.equal([...new Set([...codes, "unsure"])].filter(known).length, 8);
+  current.reviewed.writers = { providers: ["codex", "claude"], delegated: true };
+  assert.deepEqual(await assemble(await attempt("contributor")), {
+    refused: true,
+    errors: [{ variant: "provider_independence_unproven", role: "lead" }],
+  });
 });
 
 // A tool the gateway drops in silence, or one the host's check doesn't expect, would leave the agent without it.
@@ -457,7 +466,7 @@ test("assembly rechecks the pinned review binding against the finished change", 
     strict: true,
   });
   current.reviewed = {
-    writerProvider: "claude",
+    writers: { providers: ["claude"], delegated: false },
     workspace: { repository: "repo", baseRevision: "b".repeat(40) },
     review: {
       baseRevision: workspace.baseRevision,
@@ -470,7 +479,7 @@ test("assembly rechecks the pinned review binding against the finished change", 
     errors: [{ variant: "provider_independence_unproven", role: "lead" }],
   });
   assert.equal(files.size, 0);
-  current.reviewed.writerProvider = "codex";
+  current.reviewed.writers = { providers: ["codex"], delegated: false };
   assembled(await assemble(await attempt("different")));
 });
 
@@ -561,6 +570,7 @@ test("a code researcher commits one sealed brief with its source and labels", as
   await source("c".repeat(40));
   await assert.rejects(commit(), { type: "invalid_request" });
   await source(workspace.baseRevision);
+  await asOwner("update public.items_projection set status='paused' where item_id=$1", [itemId]);
   const done = await commit();
   bytes = Buffer.alloc(0);
   assert.deepEqual(await commit(), done);

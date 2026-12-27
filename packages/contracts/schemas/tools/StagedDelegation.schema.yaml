@@ -1,0 +1,11 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:tools:StagedDelegation:1
+title: StagedDelegation
+description: A request staged for this turn. Only a final result publishes it for a decision.
+type: object
+additionalProperties: false
+required: [requestIdentity, disposition, next]
+properties:
+  requestIdentity: { $ref: "urn:factory:common:RequestIdentity:1" }
+  disposition: { const: staged }
+  next: { type: string, minLength: 1, maxLength: 512 }

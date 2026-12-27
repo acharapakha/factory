@@ -10,6 +10,7 @@ export const MODE_GUARD_REASON =
 
 /** What exists only to work the mark out, to pass it on, to refuse by it or to read the switches. Any change counts. */
 const GUARDED = [
+  "packages/contracts/src/policy/paths.ts",
   "packages/domain/policy/machines/approval.machine.json",
   "packages/domain/policy/src/machines/approval.generated.ts",
   "packages/domain/policy/src/approval.ts",
