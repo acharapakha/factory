@@ -38,9 +38,6 @@
   color: var(--color-text-secondary);
   border-style: dashed;
 }
-.queue .card {
-  scroll-margin-top: 90px;
-}
 .card:target {
   outline: 3px solid var(--color-border-control);
   outline-offset: 2px;

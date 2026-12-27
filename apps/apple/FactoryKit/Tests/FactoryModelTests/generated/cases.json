@@ -437,8 +437,10 @@
     ]
    },
    "now": "The agent has a question.",
-   "next": "somebody has to answer it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {
@@ -453,8 +455,10 @@
     ]
    },
    "now": "The agent asks for permission.",
-   "next": "somebody has to give or refuse it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {
@@ -610,8 +614,10 @@
     ]
    },
    "now": "The agent has a question.",
-   "next": "somebody has to answer it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {
@@ -626,8 +632,10 @@
     ]
    },
    "now": "The agent asks for permission.",
-   "next": "somebody has to give or refuse it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {
@@ -783,8 +791,10 @@
     ]
    },
    "now": "The agent has a question.",
-   "next": "somebody has to answer it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {
@@ -799,8 +809,10 @@
     ]
    },
    "now": "The agent asks for permission.",
-   "next": "somebody has to give or refuse it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {
@@ -956,8 +968,10 @@
     ]
    },
    "now": "The agent has a question.",
-   "next": "somebody has to answer it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {
@@ -972,8 +986,10 @@
     ]
    },
    "now": "The agent asks for permission.",
-   "next": "somebody has to give or refuse it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {
@@ -1165,10 +1181,10 @@
   {
    "facts": {
     "status": "failed",
-    "endReason": "something_new",
+    "endReason": "no_route",
     "openApprovals": 0
    },
-   "now": "Failed. something_new",
+   "now": "Failed. The plan has no way on from this result. (no_route)",
    "next": "nothing more happens with this item. A new start of the ticket makes a new one.",
    "offers": []
   },
@@ -1184,10 +1200,10 @@
   {
    "facts": {
     "status": "cancelled",
-    "endReason": "something_new",
+    "endReason": "no_route",
     "openApprovals": 0
    },
-   "now": "Cancelled. something_new",
+   "now": "Cancelled. The plan has no way on from this result. (no_route)",
    "next": "nothing more happens with this item. A new start of the ticket makes a new one.",
    "offers": []
   },
@@ -1636,8 +1652,10 @@
     ]
    },
    "now": "The agent has a question.",
-   "next": "somebody has to answer it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {
@@ -1652,8 +1670,10 @@
     ]
    },
    "now": "The agent asks for permission.",
-   "next": "somebody has to give or refuse it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {
@@ -1809,8 +1829,10 @@
     ]
    },
    "now": "The agent has a question.",
-   "next": "somebody has to answer it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {
@@ -1825,8 +1847,10 @@
     ]
    },
    "now": "The agent asks for permission.",
-   "next": "somebody has to give or refuse it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {
@@ -1982,8 +2006,10 @@
     ]
    },
    "now": "The agent has a question.",
-   "next": "somebody has to answer it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {
@@ -1998,8 +2024,10 @@
     ]
    },
    "now": "The agent asks for permission.",
-   "next": "somebody has to give or refuse it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {
@@ -2155,8 +2183,10 @@
     ]
    },
    "now": "The agent has a question.",
-   "next": "somebody has to answer it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {
@@ -2171,8 +2201,10 @@
     ]
    },
    "now": "The agent asks for permission.",
-   "next": "somebody has to give or refuse it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {
@@ -2364,10 +2396,10 @@
   {
    "facts": {
     "status": "failed",
-    "endReason": "something_new",
+    "endReason": "no_route",
     "openApprovals": null
    },
-   "now": "Failed. something_new",
+   "now": "Failed. The plan has no way on from this result. (no_route)",
    "next": "nothing more happens with this item. A new start of the ticket makes a new one.",
    "offers": []
   },
@@ -2383,10 +2415,10 @@
   {
    "facts": {
     "status": "cancelled",
-    "endReason": "something_new",
+    "endReason": "no_route",
     "openApprovals": null
    },
-   "now": "Cancelled. something_new",
+   "now": "Cancelled. The plan has no way on from this result. (no_route)",
    "next": "nothing more happens with this item. A new start of the ticket makes a new one.",
    "offers": []
   },
@@ -2710,8 +2742,10 @@
     ]
    },
    "now": "The agent has a question.",
-   "next": "somebody has to answer it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {
@@ -3302,12 +3336,32 @@
    "text": "The plan for the work was not usable. (plan_rejected_x)"
   },
   {
-   "code": "not_known",
-   "text": "not_known"
-  },
-  {
    "code": "ci_failed:unit",
    "text": "CI failed. Nothing was merged. (ci_failed:unit)"
+  },
+  {
+   "code": "invalid_request",
+   "text": "The request is invalid. (invalid_request)"
+  },
+  {
+   "code": "unroutable",
+   "text": "The request has no eligible route. (unroutable)"
+  },
+  {
+   "code": "quarantined",
+   "text": "Remove credentials, key-like examples and repeated encoding. Try again with plain text. (quarantined)"
+  },
+  {
+   "code": "scan_timeout",
+   "text": "The secret scan timed out. Try again. (scan_timeout)"
+  },
+  {
+   "code": "IDEMPOTENCY_CONFLICT",
+   "text": "This command ID was already used for something else. Run the command again with a new --command-id, or without one. (IDEMPOTENCY_CONFLICT)"
+  },
+  {
+   "code": "ambiguous_uncertain",
+   "text": "Linear gave no answer. Nothing was started. (ambiguous_uncertain)"
   }
  ],
  "changes": [
@@ -3367,11 +3421,18 @@
    "binaryFiles": 0
   },
   {
-   "bytes": "ZGlmZiAtLWdpdCBhL2IucG5nIGIvYi5wbmcKR0lUIGJpbmFyeSBwYXRjaApsaXRlcmFsIDMKS2NtWlF6VQoKbGl0ZXJhbCAwCkhjbVY/ZDAwMDAxCgpkaWZmIC0tZ2l0IGEvYyBiL2MKK2MK",
+   "bytes": "ZGlmZiAtLWdpdCBhL2IucG5nIGIvYi5wbmcKbmV3IGZpbGUgbW9kZSAxMDA2NDQKaW5kZXggMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMC4uZGViYWVjZDI0MzhjYjA4OGZiZjVmNDc0MGM1YjQxNmEwZWFlY2ViY2QzMmRhOWJhNDM4MjgxMzFhNjMwMGE3MgpHSVQgYmluYXJ5IHBhdGNoCmxpdGVyYWwgMwpLY21aUWJPYWNHX0NqaTYlCgpsaXRlcmFsIDAKSGNtVj9kMDAwMDEKCmRpZmYgLS1naXQgYS9jIGIvYwpuZXcgZmlsZSBtb2RlIDEwMDY0NAppbmRleCAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwLi4yYWJlMTA3ZTNiMWI2MThlZmFmYTBkZjVlNWYxMTE4ZTViZjg2Njk0ZWI4YzE4NTc0MWU2Nzc5NWFlMzE0YWE0Ci0tLSAvZGV2L251bGwKKysrIGIvYwpAQCAtMCwwICsxIEBACitjCg==",
    "lines": [
     "diff --git a/b.png b/b.png",
+    "new file mode 100644",
+    "index 0000000000000000000000000000000000000000000000000000000000000000..debaecd2438cb088fbf5f4740c5b416a0eaecebcd32da9ba43828131a6300a72",
     "BINARY FILE: Git takes this file as binary. ITS CONTENT IS NOT SHOWN.",
     "diff --git a/c b/c",
+    "new file mode 100644",
+    "index 0000000000000000000000000000000000000000000000000000000000000000..2abe107e3b1b618efafa0df5e5f1118e5bf86694eb8c185741e67795ae314aa4",
+    "--- /dev/null",
+    "+++ b/c",
+    "@@ -0,0 +1 @@",
     "+c"
    ],
    "writtenOut": 0,

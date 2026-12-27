@@ -173,14 +173,19 @@ const ASKED: readonly Asked[] = [
   { number: 3, hits: [] },
 ];
 
-/** What a reader has to see through: hidden signs, a byte that is no text, and a file that has no lines. */
+const INDEX = `index ${"a".repeat(40)}..${"b".repeat(40)} 100644`;
+/**
+ * What a reader has to see through: hidden signs, a byte that is no text, and a file that has no lines. All of them are
+ * whole and as Git writes them, for an app lets nobody approve a change that it can't read to the end.
+ */
 const TRICKY = Buffer.concat([
   Buffer.from(
     [
       "diff --git a/db/2.sql b/db/2.sql",
+      INDEX,
       "--- a/db/2.sql",
       "+++ b/db/2.sql",
-      "@@ -1,2 +1,2 @@",
+      "@@ -1,2 +1,4 @@",
       "-select 1;",
       "+drop table audit_old; -- \u202eelbat a ton\u200b",
       `+${"a long line without an end ".repeat(12)}`,
@@ -189,13 +194,17 @@ const TRICKY = Buffer.concat([
     ].join("\n"),
   ),
   Buffer.from([0xff, 0x0a]),
-  Buffer.from("diff --git a/logo.png b/logo.png\nGIT binary patch\nliteral 3\nabc\n"),
+  Buffer.from(
+    "diff --git a/logo.png b/logo.png\nindex 489ce0f857e7634a0eb9f328265a3e91fad49f61..8352675d67aed6625ece79af41c27fdb4ee2e867 100644\nGIT binary patch\nliteral 3\nKcmZQzWC8#H2LJ>B\n\nliteral 3\nKcmd1LNdW)?i~&FZ\n\n",
+  ),
 ]);
 /** More lines than a page shows. */
 const LONG = Buffer.from(
-  `diff --git a/names.txt b/names.txt\n@@ -0,0 +1,6000 @@\n${Array.from({ length: 6_000 }, (_, index) => `+name ${index + 1}\n`).join("")}`,
+  `diff --git a/names.txt b/names.txt\n${INDEX}\n--- a/names.txt\n+++ b/names.txt\n@@ -0,0 +1,5997 @@\n${Array.from({ length: 5_997 }, (_, index) => `+name ${index + 1}\n`).join("")}`,
 );
-const REPLACED = Buffer.from("diff --git a/db/2.sql b/db/2.sql\n@@ -1 +1 @@\n-select 1;\n+drop table invoices;\n");
+const REPLACED = Buffer.from(
+  `diff --git a/db/2.sql b/db/2.sql\n${INDEX}\n--- a/db/2.sql\n+++ b/db/2.sql\n@@ -1 +1 @@\n-select 1;\n+drop table invoices;\n`,
+);
 const changeOf = (number: number, scenario: string) =>
   number !== 2 ? LONG : scenario === "changed" ? REPLACED : TRICKY;
 /** The words of a real card, at a real card's length. The two changes differ only in what they are about. */

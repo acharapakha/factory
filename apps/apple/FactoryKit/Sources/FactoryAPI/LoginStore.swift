@@ -26,7 +26,7 @@ public struct KeychainLogins: LoginStore {
   private let service: String
   private let calls: Calls
 
-  /// `service` names the app.
+  /// `service` names the app. Without a team there is no such Keychain, so nothing is ever in it.
   public init(service: String) { self.init(service: service, calls: Calls()) }
   init(service: String, calls: Calls) {
     self.service = service
@@ -43,7 +43,7 @@ public struct KeychainLogins: LoginStore {
     var found: CFTypeRef?
     let query = item(factory).merging([kSecReturnData: true, kSecMatchLimit: kSecMatchLimitOne]) { $1 }
     let status = calls.read(query as CFDictionary, &found)
-    if status == errSecItemNotFound { return nil }
+    if status == errSecItemNotFound || status == errSecMissingEntitlement { return nil }
     guard status == errSecSuccess, let data = found as? Data else { throw Failure(status: status) }
     return String(decoding: data, as: UTF8.self)
   }
@@ -58,6 +58,6 @@ public struct KeychainLogins: LoginStore {
   }
   public func forget(_ factory: URL) throws {
     let status = calls.delete(item(factory) as CFDictionary)
-    if status != errSecSuccess && status != errSecItemNotFound { throw Failure(status: status) }
+    if ![errSecSuccess, errSecItemNotFound, errSecMissingEntitlement].contains(status) { throw Failure(status: status) }
   }
 }
