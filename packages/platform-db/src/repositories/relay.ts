@@ -7,6 +7,7 @@ import {
   validateOwnerCommand,
   validateOwnerCommandDisposition,
 } from "@acharapakha/factory-contracts";
+import { acceptMissingReason } from "@acharapakha/factory-contracts/words";
 import type { ProjectContext } from "../bindings.ts";
 import { type OutboxDispatchEventType, outboxDispatchStep } from "../machines/outbox_dispatch.generated.ts";
 import { outboxWakeStep } from "../machines/outbox_wake.generated.ts";
@@ -15,7 +16,6 @@ import * as sql from "../statements/relay.ts";
 import { TransactionError, type Tx } from "../transaction.ts";
 import { repository } from "./activity.ts";
 import {
-  acceptMissingReason,
   confirmLost,
   endLost,
   holdLost,

@@ -1,9 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { ApiError } from "@acharapakha/factory-contracts/sdk";
-import { quoted } from "./change-text.ts";
+import { PROGRAM, quoted } from "@acharapakha/factory-contracts/words";
 import { type Client, type createCommands, receiptOutcome } from "./commands.ts";
 import type { Verb } from "./index.ts";
-import { PROGRAM } from "./program.ts";
 import { ID } from "./receipt-store.ts";
 
 type Commands = ReturnType<typeof createCommands>;

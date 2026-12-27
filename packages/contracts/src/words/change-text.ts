@@ -33,10 +33,10 @@ function written(line: Uint8Array): { readonly text: string; readonly changed: b
     const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(line);
     return text.search(UNSEEN) < 0 ? { text, changed: false } : { text: `!${plain(double(text))}`, changed: true };
   } catch {
-    const text = double(Buffer.from(line).toString("latin1")).replace(
-      /[\x80-\xff]/g,
-      (byte) => `\\x{${byte.charCodeAt(0).toString(16)}}`,
-    );
+    // No Buffer, since a browser may use this too, and no "latin1" decoder, since it changes 0x80 to 0x9f.
+    const text = Array.from(line, (byte) =>
+      byte < 0x80 ? double(String.fromCharCode(byte)) : `\\x{${byte.toString(16)}}`,
+    ).join("");
     return { text: `!${plain(text)}`, changed: true };
   }
 }

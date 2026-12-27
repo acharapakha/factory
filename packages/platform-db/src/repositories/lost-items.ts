@@ -30,8 +30,6 @@ export const GONE_WHILE_SHIPPING = "workflow_gone_while_shipping";
 export const WORKFLOW_END_UNPROVEN = "workflow_end_unproven";
 /** Why a cancel is declined when the server cannot account for all workflows. */
 export const WORKFLOW_MISSING = "workflow_missing";
-export const acceptMissingReason = (itemId: string) =>
-  `End ${itemId} even though its workflows may still run and publish`;
 
 export type WorkflowTarget =
   | { readonly kind: "work_item"; readonly itemId: string }

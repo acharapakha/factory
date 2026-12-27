@@ -1,16 +1,24 @@
 // The apps for Mac and iPhone say what the terminal says. This writes the terminal's own words as Swift, and cases that
 // the Swift code has to answer like the terminal. The terminal's code is asked, never copied.
-import { changeText } from "../apps/cli/src/change-text.ts";
 import { ticketPreviewRefusal } from "../apps/cli/src/preview-refusal.ts";
-import { missingWorkflowCommand } from "../apps/cli/src/program.ts";
-import { FAMILIES, REASONS, reasonText } from "../apps/cli/src/reason-text.ts";
 import { refusalMessage } from "../apps/cli/src/refusal-message.ts";
 import { workText } from "../apps/cli/src/status-text.ts";
-import { span } from "../apps/cli/src/usage-text.ts";
-import { CRITICAL, FILES, fileCountPoint, HARMLESS, warningsIn } from "../apps/web/src/page/card-lines.ts";
-import { FAILURES } from "../apps/web/src/page/queue-view.ts";
-import { looks } from "../apps/web/src/page/view.ts";
-import words from "./client-words/en.json" with { type: "json" };
+import words from "../packages/contracts/src/words/en.json" with { type: "json" };
+import {
+  CRITICAL,
+  changeText,
+  FAILURES,
+  FAMILIES,
+  FILES,
+  fileCountPoint,
+  HARMLESS,
+  looks,
+  missingWorkflowCommand,
+  REASONS,
+  reasonText,
+  span,
+  warningsIn,
+} from "../packages/contracts/src/words/index.ts";
 
 type Facts = Parameters<typeof workText>[0];
 type Task = Extract<Facts["work"]["tasks"], { variant: "known" }>["items"][number];
