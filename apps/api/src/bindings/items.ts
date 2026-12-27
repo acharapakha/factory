@@ -1,6 +1,7 @@
 import { isAbsolute, join } from "node:path";
 import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
-import type { ProjectId } from "@acharapakha/factory-contracts";
+import type { Digest, ProjectId } from "@acharapakha/factory-contracts";
+import type { HostQuestions } from "@acharapakha/factory-features/session/api";
 import { approvalBindings } from "./approvals.ts";
 import type { VisibleProjects } from "./capabilities.ts";
 import { commandBindings } from "./commands.ts";
@@ -36,12 +37,17 @@ export async function openItems(
   const data = env.FACTORY_DATA_ROOT;
   if (data !== undefined && !isAbsolute(data)) throw new StartError("FACTORY_DATA_ROOT must be an absolute folder.");
   const checks = await openChecks(env);
+  const passed = new Map<ProjectId, ReadonlySet<Digest>>();
+  const checked: NonNullable<HostQuestions["checked"]> = async ({ projectId, passed: pins }) => {
+    passed.set(projectId, new Set(pins));
+    return true;
+  };
   const source = await projectSource(tracker);
   const { db, close } = await openDatabase(login, 8);
   // Only approvals and a program's own receipts go through this.
   const approving = programReach(db, owner, passthrough, ready);
   const bindings = [
-    ...intakeBindings({ db, servingBuild, source, ready }),
+    ...intakeBindings({ db, servingBuild, source, ready, passed }),
     ...workBindings(db, servingBuild),
     ...spendBindings(db),
     ...commandBindings(approving),
@@ -63,5 +69,5 @@ export async function openItems(
   // Clients choose among these. A project has no stored name, so its ID stands in for one.
   const visibleProjects: VisibleProjects = async (caller) =>
     (await approving.listProjects(caller)).map((projectId) => ({ projectId, name: `project-${projectId}` }));
-  return { bindings, checks, visibleProjects, close };
+  return { bindings, checks, checked, visibleProjects, close };
 }

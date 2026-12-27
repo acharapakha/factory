@@ -5,12 +5,19 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, write
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { hostRegistrations, parseHostSettings, parseRunnerConfig } from "../apps/runner/src/bindings/runner.ts";
-import { openSessionHost } from "../apps/runner/src/bindings/session.ts";
-import { ACCOUNT, KEY, machine, PROJECT } from "../apps/runner/tests/machine.ts";
-import { fsArtifactStore } from "../packages/connectors/artifacts-fs/src/index.ts";
-import { canonicalJson, digest, digestBytes, type JsonValue } from "../packages/contracts/src/digest.ts";
 import {
+  hostRegistrations,
+  parseHostSettings,
+  parseRunnerConfig,
+  runRunner,
+} from "../apps/runner/src/bindings/runner.ts";
+import { openSessionHost } from "../apps/runner/src/bindings/session.ts";
+import { ACCOUNT, KEY, machine, PROJECT, runnerAnswers } from "../apps/runner/tests/machine.ts";
+import { fsArtifactStore } from "../packages/connectors/artifacts-fs/src/index.ts";
+import { claudeRuntime } from "../packages/connectors/runtime-claude/src/index.ts";
+import { canonicalJson, digestBytes, type JsonValue } from "../packages/contracts/src/digest.ts";
+import {
+  type ActivityHandler,
   type LaunchContent,
   registerActivities,
   type SessionAssembly,
@@ -21,6 +28,8 @@ import {
   validateItemId,
   validateLogicalTurn,
 } from "../packages/contracts/src/index.ts";
+import { SERVED_TOOLS } from "../packages/features/projects/src/api/index.ts";
+import { WORKSPACE_TOOL_NAMES } from "../packages/features/session/src/activities/host/index.ts";
 import { type HostQuestions, serveHostQuestions } from "../packages/features/session/src/api/index.ts";
 import { StorageRefusal } from "../packages/platform-db/src/index.ts";
 
@@ -36,15 +45,19 @@ async function run(
   t: TestContext,
   says: string,
   {
-    release = "",
-    version = "2.1.356",
+    release,
+    version,
+    programVersion,
     ...change
-  }: Partial<HostQuestions> & { release?: string; version?: string } = {},
+  }: Partial<HostQuestions> & {
+    release?: string;
+    version?: string;
+    programVersion?: string;
+  } = {},
 ) {
-  const { env, data, home } = machine(t, { says });
+  const { env, data, home } = machine(t, { says, ...(programVersion && { version: programVersion }) });
   writeFileSync(join(home, "account"), `claude: ${ACCOUNT}\ncodex: ${secondAccount}\n`);
   const program = env.FACTORY_CLAUDE_PROGRAM ?? "";
-  const cliDigest = digestBytes(Buffer.from(release || readFileSync(program)));
   // An image can have another ID than the digest it is named by.
   const named = docker("image", "inspect", "sandbox-base:local", "--format", "{{index .RepoDigests 0}}");
   const image = named.slice(named.indexOf("@") + 1);
@@ -76,11 +89,22 @@ async function run(
     rules: "Use the tools.",
     workspace: { repository: "sample", baseRevision: git("rev-parse", "HEAD") },
   };
-  const component = (kind: string) => ({
+  const { adapterVersion, configDigest, cliVersion, cliDigest } = await claudeRuntime({
+    program,
+    profile: launch,
+    tools: [
+      ...SERVED_TOOLS.map((name) => `mcp__factory__${name}`),
+      ...WORKSPACE_TOOL_NAMES.map((name) => `mcp__sandbox__${name}`),
+    ],
+    checkFolder: home,
+    runToken: async () => assert.fail("only reading the release"),
+  }).pins();
+  const releaseDigest = release ? digestBytes(Buffer.from(release)) : cliDigest;
+  const component = (kind: string, version: string, digest: SessionAssembly["cliDigest"]) => ({
     kind,
     family: kind,
-    version: kind === "cli" ? version : "1",
-    digest: kind === "cli" ? cliDigest : digest([kind]),
+    version,
+    digest,
     sourceRevision: "source",
     provenanceRef: "provenance",
     contractRefs: [],
@@ -95,13 +119,17 @@ async function run(
     runtimeManifestRef: "runtime",
     machineId: "machine",
     itemManifestRef: "manifest",
-    resolvedComponents: ["sandbox_image", "cli", "adapter"].map(component),
+    resolvedComponents: [
+      component("sandbox_image", "1", image),
+      component("cli", version ?? cliVersion, releaseDigest),
+      component("adapter", adapterVersion, configDigest),
+    ],
     toolSchemaRefs: [],
     toolDigests: [],
     skillDigests: [],
-    sandboxImageDigest: digest(["sandbox_image"]),
-    cliDigest,
-    adapterDigest: digest(["adapter"]),
+    sandboxImageDigest: image,
+    cliDigest: releaseDigest,
+    adapterDigest: configDigest,
     contractVersions: {},
     policyRevision: "policy",
     authorityCeilingRef: "ceiling",
@@ -162,7 +190,7 @@ async function run(
   let newest = calls;
   const launches = () => (existsSync(join(home, "launches")) ? readFileSync(join(home, "launches"), "utf8") : "");
   const ready = await calls["session.provision.v1"](receipt);
-  if (!release && version === "2.1.356") assert.equal(ready.variant, "ready", JSON.stringify(ready));
+  if (!release && version === undefined) assert.equal(ready.variant, "ready", JSON.stringify(ready));
   t.after(async () => {
     const { runId } = fence;
     // The one that "crashed" lives on in this process. It only has to close its server.
@@ -262,7 +290,7 @@ test("a program that changed since the check or the release does not start, and 
   appendFileSync(updated.program, "// newer\n");
   await assert.rejects(updated.calls["session.runTurn.v1"](updated.execution), lost);
   // A small program that starts the real one stays the same file when the real one is updated.
-  const behind = await run(t, '"finished"');
+  const behind = await run(t, '"finished"', { programVersion: "2.1.355" });
   writeFileSync(join(dirname(behind.program), "control.json"), JSON.stringify({ version: "2.1.357", leaks: [] }));
   await assert.rejects(behind.calls["session.runTurn.v1"](behind.execution), lost);
   const released = await run(t, '"finished"', { release: "another version" });
@@ -287,6 +315,69 @@ test("what a crash left is removed also after the sandbox image was updated", as
 });
 
 const second = "22222222-aaaa-4111-8111-111111111111";
+
+// A single explicit role still needs a pass. A reporting outage must be visible and leave the worker running.
+test("reports retry before readiness and log a persistent failure even for one profile", async (t) => {
+  const { env } = machine(t);
+  const counts: number[] = [];
+  const lines: string[] = [];
+  env.FACTORY_RUNNER_URL = await runnerAnswers(t, [PROJECT], assert.fail, async ({ passed }) => {
+    counts.push(passed.length);
+    if (counts.length === 1 || passed.length) throw new Error("busy");
+    return true;
+  });
+  const log = (line: string) => lines.push(line);
+  await runRunner(parseRunnerConfig(env), parseHostSettings(env), log, log, async (_, _config, connected) => {
+    assert.deepEqual(counts, [0, 0]);
+    await connected?.();
+    assert.deepEqual(counts, [0, 0, 1, 1]);
+    assert.match(lines[0] ?? "", /Could not report program checks/);
+    assert.match(lines[1] ?? "", /Runner ready/);
+  });
+  assert.deepEqual(counts, [0, 0, 1, 1, 0]);
+});
+
+// Exercise the registered worker and the API together. A replacement probe invalidates only its own earlier pass.
+test("the API loses one pass on a new probe and the remaining pass on shutdown", { timeout: 30_000 }, async (t) => {
+  const { env } = machine(t);
+  const reports: (readonly string[])[] = [];
+  const withdrawn = Promise.withResolvers<void>();
+  env.FACTORY_RUNNER_URL = await runnerAnswers(t, [PROJECT], assert.fail, async ({ passed }) => {
+    reports.push(passed);
+    if (passed.length === 1) withdrawn.resolve();
+    return true;
+  });
+  env.FACTORY_PROFILES = JSON.stringify({
+    reviewer: { provider: "claude", model: env.FACTORY_CLAUDE_MODEL, effort: "low", modelClass: "review" },
+  });
+  const ignore = () => {};
+  await runRunner(parseRunnerConfig(env), parseHostSettings(env), ignore, ignore, async (_, config, connected) => {
+    assert.deepEqual(reports, [[]]);
+    await connected?.();
+    const [worker] = config.registrations;
+    assert.ok(worker);
+    const probe = registerActivities(worker.activities)["session.probe.v1"] as ActivityHandler<"session.probe.v1">;
+    const changed = `sha256:${"1".repeat(64)}` as const;
+    await probe({
+      projectId: worker.projectId,
+      requestId: "again",
+      profileId: "reviewer",
+      provider: "claude",
+      cliDigest: changed,
+      configDigest: changed,
+      adapterVersion: "1",
+      cliVersion: "1",
+      expectedTools: ["other"],
+      probeGeneration: 2,
+      trigger: "material_change",
+    });
+    await withdrawn.promise;
+  });
+  // The runner checks the extra profile first, then the primary one.
+  const both = reports[1];
+  assert.ok(both && new Set(both).size === 2);
+  assert.deepEqual(reports, [[], both, [both[1]], []]);
+});
 
 // Why: both workers answer the same activity names. Only the host of the registered project may answer its calls.
 test("each project has its own host activities", async (t) => {

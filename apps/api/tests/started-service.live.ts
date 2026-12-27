@@ -194,10 +194,15 @@ test("commands with protected values or secret patterns leave no receipt without
   const refusal = await factory("cancel", itemId, "Fix double encoding like %252520 in query string");
   assert.match(refusal.output, /Remove credentials.*encoding/);
   assert.doesNotMatch(refusal.output, /252520/);
+  const wrapped = Buffer.from("synthetic-runner-key")
+    .toString("base64")
+    .replace(/(.{8})/g, "$1\n");
   for (const reason of [
+    "Fix double encoding like %252520 in query string",
     "owner@example.invalid",
     "OTHER@Example.invalid",
     "synthetic-runner-key",
+    wrapped,
     `ya29.${"x".repeat(32)}`,
   ]) {
     await assert.rejects(
@@ -205,7 +210,10 @@ test("commands with protected values or secret patterns leave no receipt without
       (error) =>
         error instanceof ApiError &&
         error.problem.code === "quarantined" &&
-        /Remove credentials/.test(error.problem.title),
+        error.problem.title ===
+          "Remove credentials, key-like examples and repeated encoding. Try again with plain text." &&
+        !error.problem.retryable &&
+        !JSON.stringify(error.problem).includes(JSON.stringify(reason).slice(1, -1)),
     );
   }
   assert.equal((await cancel("finished")).disposition, "accepted");

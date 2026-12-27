@@ -47,11 +47,11 @@ export async function openProjectDatabase(env: Env, closing: AsyncDisposableStac
   const service = await database("factory_app");
   const operator = await database("factory_migrator");
   const ready = readiness("factory_app");
-  closing.defer(ready.close);
+  closing.defer(() => ready.close().catch(() => {}));
   if (!(await ready.selfCheck(service)))
     throw new SetupProblem("The database isn't reachable, or its schema isn't current. Run the migrations first.");
   const directory = openDirectory({ ...operator, max: 1, ready });
-  closing.defer(directory.close);
+  closing.defer(() => directory.close().catch(() => {}));
   return { directory, service: { ...service, max: 1, ready } };
 }
 
@@ -69,6 +69,6 @@ export async function projectOperator(verb: "inventory" | "idle", env: Env): Pro
 
   // The directory also checks evaluations, which don't appear in the list of standard projects.
   const warning = "This check closes nothing. Close admission separately before relying on the result.";
-  if (!result.idle) throw new WorkOpen(`Work is still open. ${warning}`);
+  if (!result.idle) throw new WorkOpen(`Work is still open (${result.openKinds.join(", ")}). ${warning}`);
   return `The factory was idle at the time of the check. ${warning}`;
 }

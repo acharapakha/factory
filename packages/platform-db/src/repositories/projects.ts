@@ -107,6 +107,7 @@ interface InventoryProject {
   readonly lifecycle: ProjectTag;
   readonly version: number;
   readonly openWork: boolean;
+  readonly openKinds: readonly string[];
 }
 
 /** The parts of a setup that finished tickets still point to, and the run slot that belongs to the profile. */
@@ -144,13 +145,12 @@ export function openDirectory(options: Options) {
   }
 
   /** Directory operations run before the callback, because a callback can't run these statements. */
-  async function locked<T>(projectId: string, change: (run: Tx["query"]) => Promise<T>): Promise<T> {
+  async function scoped<T>(projectId: string, change: (run: Tx["query"]) => Promise<T>): Promise<T> {
     let refusal: unknown;
     try {
       return await transact(
         projectId,
         async (run) => {
-          await run(sql.lockDirectory);
           const result = await change(run).catch((error: unknown) => {
             refusal = error;
             throw error;
@@ -162,6 +162,13 @@ export function openDirectory(options: Options) {
     } catch (error) {
       throw refusal instanceof ProvisionError ? refusal : error;
     }
+  }
+
+  function locked<T>(projectId: string, change: (run: Tx["query"]) => Promise<T>) {
+    return scoped(projectId, async (run) => {
+      await run(sql.lockDirectory);
+      return change(run);
+    });
   }
 
   return {
@@ -178,23 +185,32 @@ export function openDirectory(options: Options) {
       if (!ownerKey) throw new ProvisionError("invalid");
 
       // A new installation has no owner grant until the first claim.
-      const ids = () => locked("", (run) => run(sql.projectEntries));
+      const ids = () =>
+        locked("", async (run) => {
+          const entries = await run(sql.projectEntries);
+          if (!entries.length && (await run(sql.installationClaimed))[0]) {
+            if ((await run(sql.foreignOwner, ownerKey, instanceProject))[0]) throw new ProvisionError("not_owner");
+            if (!(await run(sql.liveGrant, ownerKey, instanceProject, grantKind.owner))[0])
+              throw new ProvisionError("identity_closed");
+          }
+          return entries;
+        });
       const before = await ids();
       const projects: InventoryProject[] = [];
-      let idle = true;
+      const kinds = new Set<string>();
       for (const projectId of before) {
-        const { standard, tag, version, openWork } = await locked(projectId, async (run) => {
+        const { standard, tag, version, openKinds } = await scoped(projectId, async (run) => {
+          await verify(run, projectId, ownerKey, []);
           const [row] = await run(sql.projectRow, projectId);
           if (!row) throw new ProvisionError("not_available");
-          await verify(run, projectId, ownerKey, []);
-          return { ...row, openWork: (await run(hasOpenItem)).length > 0 };
+          return { ...row, openKinds: await run(sql.openKinds) };
         });
-        if (standard) projects.push({ projectId, lifecycle: tag, version, openWork });
-        if (openWork) idle = false;
+        if (standard) projects.push({ projectId, lifecycle: tag, version, openWork: openKinds.length > 0, openKinds });
+        for (const kind of openKinds) kinds.add(kind);
       }
       // A setup may have added a scope between transactions.
       if (!isDeepStrictEqual(before, await ids())) throw new ProvisionError("busy");
-      return { projects, idle };
+      return { projects, idle: kinds.size === 0, openKinds: [...kinds] };
     },
 
     /**

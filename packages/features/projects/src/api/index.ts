@@ -4,17 +4,11 @@ import {
   validateProjectConfiguration,
   validateProjectId,
   validateSettingsPatchForProject,
-  validateSettingsPatchForUser,
 } from "@acharapakha/factory-contracts";
-import { digest } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
-import {
-  type ModelProfileMap,
-  type ResolutionInputs,
-  type RoleBindingMap,
-  resolve,
-} from "@acharapakha/factory-domain/settings";
+import { type ResolutionInputs, type RoleBindingMap, resolve } from "@acharapakha/factory-domain/settings";
 import { isMap, isNode, isScalar } from "yaml";
+import { profilesKey, readProfiles } from "../profiles.ts";
 import { mapping, readProjectYaml } from "../project-yaml.ts";
 import { gatedChanges } from "../store.ts";
 import { criticalPathsOf, passthroughOf } from "../switches.ts";
@@ -23,6 +17,7 @@ export {
   githubRepository,
   machineDefaults,
   type Packs,
+  ProgramFailure,
   type ReleaseChange,
   type RuntimeFacts,
   repositoryPath,
@@ -55,11 +50,6 @@ const fields = [
   "passthrough",
 ];
 const bindingsKey = "project.bindings.{role}";
-const profilesKey = "user.model_profiles.{id}";
-
-function reviewProfileId(id: string) {
-  return id.length <= 57 ? `${id}-review` : `review-${digest(id).slice(7, 39)}`;
-}
 
 export function parseProjectFile(text: string, defaults: ResolutionInputs) {
   const read = readProjectYaml(text);
@@ -85,32 +75,13 @@ export function parseProjectFile(text: string, defaults: ResolutionInputs) {
   }
   const input: unknown = doc.toJS();
   if (!mapping(input)) return fail("expected_project");
-  const { projectId, provider, profileId, model, effort, workType, allowedTeamIds, configuration } = input;
+  const { projectId, provider, workType, allowedTeamIds, configuration } = input;
   // The start of the factory reads these three lines each time. The project stores nothing of them, so they can change.
   const { settings = {}, approvalCode = true } = input;
-  // Setup stores only the primary profile. Older files may name roles without choosing a profile.
-  const reviewId =
-    workType === "ticket_with_review" && typeof profileId === "string" ? reviewProfileId(profileId) : undefined;
-  if (input.profiles !== undefined) {
-    if (!mapping(input.profiles)) return fail("unsupported_profiles", "profiles");
-    if (reviewId && Object.hasOwn(input.profiles, reviewId))
-      return fail("reserved_review_profile", "profiles", reviewId);
-    if (Object.keys(input.profiles).length) return fail("unsupported_profiles", "profiles");
-  }
-  const explicit = mapping(settings) ? settings[bindingsKey] : undefined;
-  if (explicit !== undefined) {
-    const empty = (entry: unknown) => mapping(entry) && Array.isArray(entry.chain) && !entry.chain.length;
-    if (!mapping(explicit) || !Object.values(explicit).every(empty))
-      return fail("unsupported_profiles", "settings", bindingsKey);
-  }
   for (const key of Object.keys(input)) if (!fields.includes(key)) return fail("unknown_key", key);
   // The contract allows any text without spaces. The database knows a project by this exact form only.
   if (!validateProjectId(projectId) || !UUID.test(projectId)) return fail("invalid_project", "projectId");
   if (provider !== "claude") return fail("unsupported_provider", "provider");
-  if (!validateId(profileId) || !validateSettingsPatchForUser({ [profilesKey]: { [profileId]: null } }))
-    return fail("invalid_profile", "profileId");
-  if (!validateId(model)) return fail("invalid_model", "model");
-  if (!validateId(effort) || !/^[a-z][a-z0-9_-]{0,63}$/.test(effort)) return fail("invalid_effort", "effort");
   if (!validateId(workType)) return fail("invalid_work_type", "workType");
   if (typeof approvalCode !== "boolean") return fail("invalid_approval_code", "approvalCode");
   const passthrough = passthroughOf(input);
@@ -134,18 +105,48 @@ export function parseProjectFile(text: string, defaults: ResolutionInputs) {
   const before = resolve(defaults);
   if (!before.ok) return fail("invalid_defaults");
   const patch = { ...settings, [key]: configuration.configId };
-  const primary = { provider, model, effort, modelClass: "coding" } as const;
-  const profiles: ModelProfileMap = { [profileId]: primary };
-  const bindings: RoleBindingMap = { lead: { chain: [profileId] } };
-  if (reviewId) {
-    profiles[reviewId] = { ...primary, modelClass: "review" };
-    bindings.validator = { chain: [reviewId] };
+  const work = defaults.pack.workTypes?.find(({ definition }) => definition.typeId === workType);
+  const roles = new Set<string>(work?.stageBindings.map((stage) => stage.primaryRole));
+  const parsed = readProfiles(input, work && roles.has("validator"));
+  if (!parsed.ok) return fail(parsed.error.code, ...parsed.error.path);
+  const { profileId, primary, profiles, review, reviewId, extraIds } = parsed.value;
+  const profileLines: Record<string, number> = {};
+  for (const id of extraIds) {
+    if (!defaults.pack.roles?.some((role) => role.modelClass === profiles[id]?.modelClass))
+      return fail("invalid_model_class", "profiles", id);
+    profileLines[id] = line("profiles", id);
   }
+  const declared = Object.entries(settings[bindingsKey] ?? {});
+  const legacy = !extraIds.length && declared.every(([, entry]) => entry?.chain.length === 0);
+  const explicit = !legacy && declared.length > 0;
+  const bindings: RoleBindingMap = {};
+  if (explicit) {
+    if (!work) return err({ code: "unknown_work_type", line: line("workType"), workType });
+    for (const [role, binding] of declared) {
+      const path = ["settings", bindingsKey, role];
+      if (!roles.has(role)) return fail("inactive_role", ...path);
+      if (binding?.chain.length !== 1) return fail("one_profile", ...path);
+      const [id] = binding.chain;
+      if (!id || !Object.hasOwn(profiles, id)) return fail("unknown_profile", ...path);
+      if (binding.distinct_provider_from && !roles.has(binding.distinct_provider_from))
+        return fail("inactive_role", ...path);
+      bindings[role] = binding;
+    }
+  } else {
+    bindings.lead = { chain: [profileId] };
+    if (review) bindings.validator = { chain: [reviewId] };
+  }
+  // Check generated defaults, but store only the owner's choices. Unused profiles do not select a reviewer.
+  if (explicit) patch[bindingsKey] = bindings;
   const prior = defaults.layers?.user;
   const values = { ...prior?.values, [profilesKey]: { ...prior?.values[profilesKey], ...profiles } };
   const user = { revision: 1, ...prior, values };
   const project = { revision: 1, values: { ...patch, [bindingsKey]: bindings } };
-  const after = resolve({ ...defaults, layers: { ...defaults.layers, user, project } });
+  const after = resolve({
+    ...defaults,
+    ...(!legacy && { requiredRoles: [...roles] }),
+    layers: { ...defaults.layers, user, project },
+  });
   function location(k: string) {
     if (k === key) return ["configuration", "configId"];
     const widen = "policy.widen.{ruleId}";
@@ -155,6 +156,11 @@ export function parseProjectFile(text: string, defaults: ResolutionInputs) {
   }
   if (!after.ok) {
     const reason = after.error[0];
+    if (reason?.code === "binding_invalid") {
+      const { error } = reason;
+      if (error.code === "EMPTY_ACTIVE_BINDING") return fail(`missing_${error.role}_binding`, "settings", bindingsKey);
+      return fail(error.code.toLowerCase(), "settings", bindingsKey, ...("role" in error ? [error.role] : []));
+    }
     return fail(
       reason?.code ?? "invalid_settings",
       ...(reason && "key" in reason ? location(reason.key) : ["settings"]),
@@ -169,8 +175,12 @@ export function parseProjectFile(text: string, defaults: ResolutionInputs) {
     provider: "claude" as const,
     profileId,
     /** What the profile runs. It belongs to the owner's settings, so it is not part of the project's own. */
-    model: { model, effort },
+    model: { model: primary.model, effort: primary.effort },
     profiles,
+    profileLines,
+    legacy,
+    explicit,
+    storedProfiles: legacy ? { [profileId]: primary } : profiles,
     profileRevision: after.value.provenance[profilesKey][profileId]?.revision,
     bindings,
     workType,

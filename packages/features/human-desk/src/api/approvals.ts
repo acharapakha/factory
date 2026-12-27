@@ -82,7 +82,7 @@ export interface Caller {
   readonly projectId: ProjectId;
 }
 interface Command<T> {
-  check?(text?: string): Promise<void>;
+  check?(): Promise<void>;
   readonly commandId: CommandId;
   readonly schemaId: string;
   readonly expectedRevision?: string;
@@ -540,7 +540,9 @@ export function approvalApi(deps: ApprovalApiDeps) {
         const { expectedDigest, decision, note } = payload;
         // A program can only say yes. Its no, its words and an answer to the owner's question count for nothing.
         if (!owner && (decision !== "approve" || note !== undefined || code)) return err("access_denied");
-        if (owner) await command.check?.(note);
+        // A program may read a critical card but has no right to decide it. Storage checks again at the write.
+        if (!owner && !(await readTogether(ctx, (read) => programMay(read, stored)))) return err("access_denied");
+        await command.check?.();
         const { request, identity, resultingRef } = commandOf(caller, DECIDE, approvalId, command);
         // A repeated command gets its first answer and spends no second code.
         const itemId = itemOf(stored);
@@ -559,9 +561,6 @@ export function approvalApi(deps: ApprovalApiDeps) {
 
         let evidence: Awaited<ReturnType<StepUp["verify"]>> | undefined;
         if (!owner) {
-          // A program may read a critical card but has no right to decide it. Storage checks again at the write.
-          if (!(await readTogether(ctx, (read) => programMay(read, stored)))) return err("access_denied");
-          await command.check?.();
           if (!(await card(ctx, stored)).shown) return err("stale_revision");
         } else if (decision === "approve") {
           if (!code) return err("invalid_request");
@@ -646,7 +645,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
         const { principal } = caller;
         const { commandId, payload } = command;
         const { expectedDigest, note } = payload;
-        await command.check?.(note);
+        await command.check?.();
         const { request, identity, resultingRef } = commandOf(caller, SEND_BACK, approvalId, command);
         const itemId = itemOf(stored);
         const said = reason(ctx, principal, itemId, note);

@@ -13,7 +13,7 @@ import fs from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { type TestContext, test } from "node:test";
 import { setImmediate, setTimeout } from "node:timers/promises";
-import { validateAssemblyReceipt, validateJournalRequest } from "@acharapakha/factory-contracts";
+import { validateAssemblyReceipt, validateFence, validateJournalRequest } from "@acharapakha/factory-contracts";
 import { canonicalJson } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { RuntimeFault } from "@acharapakha/factory-ports/worker-runtime";
@@ -87,7 +87,7 @@ for (const [name, state, code] of causes)
     const { pinsFault, ...rest } = state;
     Object.assign(f.state, rest);
     // The installed program goes away after the request was built.
-    const answer = await a.check(1, () => Object.assign(f.state, { pinsFault }));
+    const answer = await a.check(1, "profile", () => Object.assign(f.state, { pinsFault }));
     assert.notEqual(answer.outcome, "isolated");
     assert.deepEqual(f.errors, [code]);
     assert.match(f.advice[0] ?? "", /start again/i);
@@ -123,6 +123,8 @@ test("a check that passes reports nothing", async (t) => {
 for (const field of ["cliDigest", "configDigest", "cliVersion", "expectedTools"] as const)
   test(`a change to ${field} withdraws the pass`, async (t) => {
     const f = fixtureHost(t);
+    const withdrawn: string[] = [];
+    f.options.onInvalidated = (id) => withdrawn.push(id);
     const a = await f.open();
     if (field === "expectedTools") f.pins.expectedTools.pop();
     else if (field === "cliVersion") f.pins.cliVersion = "2.2";
@@ -130,16 +132,38 @@ for (const field of ["cliDigest", "configDigest", "cliVersion", "expectedTools"]
     const answer = await a.calls["session.provision.v1"](f.receipt);
     assert.equal(answer.variant, "provision_failed");
     assert.equal(f.sandboxes.length, 0);
+    assert.deepEqual(withdrawn, ["profile"]);
     if (field !== "expectedTools") assert.equal((await a.check(2)).outcome, "isolated");
   });
+
+// A connector can lose its pass even when the program file hasn't changed.
+test("a host tool takes back the profile's check", async (t) => {
+  const f = fixtureHost(t);
+  const withdrawn: string[] = [];
+  f.options.onInvalidated = (id) => withdrawn.push(id);
+  const create = f.options.createRuntime;
+  let answered: () => void = () => assert.fail("no runtime");
+  f.options.createRuntime = (options) => {
+    answered = options.onHostTool;
+    return create(options);
+  };
+  const a = await f.open();
+  answered();
+  assert.deepEqual(withdrawn, ["profile"]);
+  const result = await a.calls["session.provision.v1"](f.receipt);
+  assert.equal(result.variant === "provision_failed" && result.failingCheck, "check_missing");
+});
 
 // A failed or inconclusive check cannot leave a previous pass usable.
 for (const check of ["failed", "inconclusive", "timeout", "isolated"] as const)
   test(`no evidence for ${check} blocks preparation`, async (t) => {
     const f = fixtureHost(t);
+    const withdrawn: string[] = [];
+    f.options.onInvalidated = (id) => withdrawn.push(id);
     const a = await f.open();
     f.state.check = check;
     assert.notEqual((await a.check(2)).outcome, "isolated");
+    assert.deepEqual(withdrawn, ["profile"]);
     assert.equal((await a.calls["session.provision.v1"](f.receipt)).variant, "provision_failed");
   });
 
@@ -179,6 +203,121 @@ for (const [call, code] of [
     assert.equal(f.advice[at], "no room");
     assert.equal(f.errors.lastIndexOf(code), at);
   });
+
+// A valid check of the installed program does not authorize an assembly for another release.
+test("every program pin must match the release before a sandbox is made", async (t) => {
+  const f = fixtureHost(t);
+  const read = f.options.readLaunch;
+  let changed: Record<string, string> = {};
+  f.options.readLaunch = async (receipt) => ({ ...(await read(receipt)), ...changed });
+  const a = await f.open();
+  for (const field of ["cliVersion", "cliDigest", "adapterVersion", "configDigest"]) {
+    changed = { [field]: field.endsWith("Digest") ? hash("other") : "other" };
+    const result = await a.calls["session.provision.v1"](f.receipt);
+    assert.equal(result.variant === "provision_failed" && result.failingCheck, "program_changed", field);
+  }
+  assert.deepEqual(f.sandboxes, []);
+});
+
+// Two profile pools still have just one host, and a failed check of one can't withdraw the other's pass.
+test("the assembly selects Codex even when Claude is unavailable", async (t) => {
+  const f = fixtureHost(t);
+  const codex = fixtureHost(t);
+  const profile = { model: "test-model", effort: "high" };
+  const providerAccountRef = "other-login";
+  f.options.profiles = { ...f.options.profiles, second: { ...profile, provider: "codex", providerAccountRef } };
+  const create = f.options.createRuntime;
+  codex.pins.provider = "codex";
+  codex.pins.configDigest = hash("codex");
+  f.options.createRuntime = (options) =>
+    options.provider === "claude"
+      ? create(options)
+      : {
+          ...codex.options.createRuntime(options),
+          provider: "codex",
+          capabilities: () => ({ runsOn: "host", resume: false }),
+        };
+  Object.assign(f.launch, profile);
+  f.receipt.provider = "codex";
+  const read = f.options.readLaunch;
+  let profileId = "second";
+  f.options.readLaunch = async (receipt) => ({ ...(await read(receipt)), ...codex.pins, profileId, receipt });
+  const a = await f.open(false);
+  assert.equal((await a.check(1, "second")).outcome, "isolated");
+  f.state.check = "timeout";
+  assert.equal((await a.check()).outcome, "timeout");
+  const poll = a.calls["session.pollQuota.v1"];
+  const query = { projectId: scope.projectId, provider: "codex", providerAccountRef };
+  assert.equal((await poll(query)).variant, "unavailable");
+  await assert.rejects(poll({ ...query, providerAccountRef: "account" }), /access_denied/);
+  const provision = a.calls["session.provision.v1"];
+  assert.equal((await provision({ ...f.receipt, provider: "claude" })).variant, "provision_failed");
+  profileId = "unknown";
+  assert.equal((await provision(f.receipt)).variant, "provision_failed");
+  profileId = "second";
+  assert.equal((await a.ready()).nativeResume, false);
+  const other = { ...f.receipt, runId: "another", provider: "claude" };
+  assert.ok(validateAssemblyReceipt(other));
+  const result = await provision(other);
+  assert.equal(result.variant === "provision_failed" && result.failingCheck, "host_busy");
+  assert.equal((await a.run(execution)).variant, "completed");
+  assert.deepEqual(
+    codex.specs.map((s) => s.profile),
+    [profile],
+  );
+  assert.deepEqual(f.specs, []);
+  assert.deepEqual(
+    f.sandboxes.map((s) => s.provider),
+    ["codex", "codex"],
+  );
+});
+
+// Even identical configurations can have different check outcomes.
+test("a second profile on the same login cannot borrow a pass", async (t) => {
+  const f = fixtureHost(t);
+  const configured = f.options.profiles.profile;
+  assert.ok(configured);
+  f.options.profiles = { profile: configured, other: configured };
+  const read = f.options.readLaunch;
+  let profileId = "other";
+  f.options.readLaunch = async (receipt) => ({ ...(await read(receipt)), profileId });
+  const a = await f.open();
+  f.state.check = "timeout";
+  assert.equal((await a.check(1, "other")).outcome, "timeout");
+  const result = await a.calls["session.provision.v1"](f.receipt);
+  assert.equal(result.variant === "provision_failed" && result.failingCheck, "check_missing");
+  profileId = "profile";
+  await a.ready();
+  await a.end();
+});
+
+test("native resume stays with the profile that started the session", async (t) => {
+  const f = fixtureHost(t);
+  const configured = f.options.profiles.profile;
+  assert.ok(configured);
+  f.options.profiles = { profile: configured, other: configured };
+  const read = f.options.readLaunch;
+  let profileId = "profile";
+  f.options.readLaunch = async (receipt) => ({ ...(await read(receipt)), profileId });
+  const a = await f.open();
+  assert.equal((await a.check(1, "other")).outcome, "isolated");
+
+  for (const [sequence, selected, resumes] of [
+    [1, "profile", 0],
+    [2, "other", 0],
+    [3, "profile", 1],
+  ] as const) {
+    profileId = selected;
+    const fence = { ...execution.fence, attemptId: `attempt-${sequence}`, generation: sequence };
+    assert.ok(validateFence(fence));
+    Object.assign(f.receipt, fence);
+    assert.equal((await a.ready()).nativeResume, true);
+    assert.equal((await a.run({ ...execution, fence, logicalTurn: turn(sequence) })).variant, "completed");
+    await a.end();
+    assert.equal(f.specs.length, sequence);
+    assert.equal(f.steps.filter((step) => step === "resume").length, resumes, selected);
+  }
+});
 
 // The workflow cannot substitute any part of the authenticated receipt or its pinned content.
 test("receipt fields and launch bytes are all pinned", async (t) => {
@@ -298,7 +437,7 @@ test("the host refuses a runtime that promises resume without a session referenc
     const { sessionRef: _sessionRef, ...runtime } = createRuntime(options);
     return runtime;
   };
-  await assert.rejects(f.open(false), { type: "runtime_configuration_invalid" });
+  await assert.rejects((await f.open(false)).check(), { type: "runtime_configuration_invalid" });
 });
 
 test("a fresh-only runtime starts each turn without a native reference", async (t) => {
@@ -623,7 +762,7 @@ test("quota unavailable never starts Claude, rate limit keeps its own dispositio
   await a.ready();
   const result = await a.run(execution);
   assert.equal(result.variant, "limit_hit");
-  assert.equal(result.quotaObservation?.providerAccountRef, f.options.providerAccountRef);
+  assert.equal(result.quotaObservation?.providerAccountRef, f.options.profiles.profile?.providerAccountRef);
   assert.ok(!JSON.stringify(result).includes(raw));
   await a.end();
 });

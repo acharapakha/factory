@@ -8,6 +8,7 @@ imports:
   - connector-github
   - connector-linear-agent
   - connector-runtime-claude
+  - connector-runtime-codex
   - connector-secrets-file
   - connector-stepup-local
   - connector-workspace-clone
@@ -51,7 +52,7 @@ A repeat gets its receipt even after admission closes. A new start checks before
 
 Set `PGHOST` to serve items. Then `PGHOST`, `PGPORT`, `PGDATABASE` and `FACTORY_SECRETS_ROOT` must name a working database, as for the factory tools, or the process does not start. Without `PGHOST` these operations are refused.
 
-Serving items also requires the scanner, runner key and all account addresses listed under Factory tools, even when the tool server is off. After authorizing the target and before writing, the handler calls the request's check. The whole command and path parameters are checked against the protected values, the caller's bearer and its digest. The pattern scanner checks command IDs, reasons, notes, and the run IDs and revisions queued for work control. A refusal gives `quarantined` with advice on rewriting the text. A timeout gives retryable `scan_timeout`. Neither stores a receipt. A closed connection cancels the scan.
+Serving items also requires the scanner, runner key and all account addresses listed under Factory tools, even when the tool server is off. After authorizing the target and before replaying or writing, the handler checks the serialized command and path parameters and their decoded strings and names for protected values, the caller's bearer and its digest, and secret patterns. A match or input limit gives `quarantined`. A timeout gives retryable `scan_timeout`. Other scanner failures give retryable `POLICY_STORE_UNAVAILABLE`. These refusals create no receipt. A closed connection cancels the scan.
 
 - `GetTicket` asks the tracker for the current text and revision of one ticket, or the reason intake cannot read it. Only the owner in person can ask. The answer must never be cached.
 - `SubmitIntake` checks an optional `expectedRevision` against the same read it stores. An invalid digest gets `invalid_request` without a receipt. A change gets a stored `stale_revision` with reason `ticket_changed`. It starts one of the two implemented ticket types. It uses the project file's work type when the owner leaves the choice out and refuses a choice that drops the project's validator (`review_weakened`). Other types are refused with `unsupported_work_type`. The service checks that the loaded ticket and core packs match the project's active release (`work_type_release_mismatch`) before it reads the ticket, and checks the release again under the start lock. A duplicate start of an open ticket with another work type is declined with `work_type_mismatch:<itemId>`. A repeat of the command answers from storage. While the tracker gives no answer (a limit, a timeout, an outage), nothing is stored and the caller can repeat the command. Until something supplies a project's setup, each start is declined with `project_not_set_up`.
@@ -81,7 +82,7 @@ While the database is down every tool call is refused. The service connects agai
 
 The runner has no database. Set `FACTORY_RUNNER_PORT` to answer its questions about live runs at `http://127.0.0.1:<port>`. Without it there is no such address. It needs `FACTORY_INSTANCE_ID`, the `PG` settings and `postgres/factory_app` as above, and `runner/key` in `FACTORY_SECRETS_ROOT`. Set `FACTORY_PROJECTS` to the comma-separated list of distinct lowercase project UUIDs the runner serves. If the gateway cannot open a listed project, the API names that ID and stops before announcing readiness. The runner sends that key with every question. Use a new one at each start.
 
-The address stores one thing, what a turn used, as numbers with the run's ID. Everything else it only reads: is a token bound to the live attempt, what was a lost attempt told to run, what must a push respect, and which messages has a turn staged. While the database is down there is no answer, and the runner then doesn't go on.
+The address stores what a turn used as numbers with the run's ID. It keeps the runner's latest set of passed profile checks in memory per project. Restart the runner after restarting the API to supply those checks again. Its other questions only read from the database: is a token bound to the live attempt, what was a lost attempt told to run, what must a push respect, and which messages has a turn staged. While the database is down there is no answer, and the runner then doesn't go on.
 
 ### Local device logins
 
@@ -153,10 +154,11 @@ node apps/api/src/main.ts project setup project.yaml
 | `TEMPORAL_ADDRESS` (`127.0.0.1:7233`)     | Where the project's namespace is registered.                                                                       |
 | `FACTORY_DATA_ROOT`                       | Absolute folder with mode 0700 for artifacts and repository copies.                                                |
 | `FACTORY_INSTANCE_ID`                     | Names the instance. Its `worker` and `gateway` get access to the project.                                          |
-| `FACTORY_HOST_ID`                         | The same as the runner's. The project gets one run slot on this machine.                                           |
+| `FACTORY_HOST_ID`                         | The same as the runner's. Each profile gets one run slot on this machine.                                          |
 | `FACTORY_WORKFLOW_BUILD`                  | The same as the worker's. The release names this build.                                                            |
 | `FACTORY_ACCOUNT_FILE`                    | One Claude address or one `provider: address` line per provider. Setup refuses a match in files or history.        |
-| `FACTORY_CLAUDE_PROGRAM`                  | The installed program. It is asked for its version only.                                                           |
+| `FACTORY_CLAUDE_PROGRAM`                  | The installed Claude program. Setup asks for its version only.                                                     |
+| `FACTORY_CODEX_PROGRAM`                   | Absolute path required for a Codex profile. Setup asks for the version and bundled model list.                     |
 | `FACTORY_SANDBOX_IMAGE`                   | `<name>@sha256:<digest>`.                                                                                          |
 | `FACTORY_LINEAR_PLUGIN`                   | The folder of the Claude plugin with Linear. Needed when the file names a `work-source` connector.                 |
 
@@ -164,10 +166,21 @@ In the file, a GitHub repository has the `codeHostInstanceId` `github:gh:<hostna
 
 A `work-source` connector has the `connectorInstanceId` `linear:agent:<organization ID>:<organization name>`. Before a project opens, its login is asked for the organization and every team. An active project isn't asked again.
 
-`project check <file>` says whether the file is well formed and names a work type that can run. It needs no login, no database and no network. Both commands refuse additional profiles and nonempty role chains at the line that declares them, before checking the primary Claude profile with the runtime.
+`project check <file>` says whether the file is well formed and names a work type that can run. It needs no login, no database and no network. It checks the model and effort syntax of every profile with its connector. An optional `profiles` map adds named Claude or Codex profiles with `provider`, `model`, `effort` and `modelClass`. A choice in `settings` under `project.bindings.{role}` needs a one-profile `chain` for each active role.
 
-While tickets are open, a project keeps the release they started with, also when Claude, the image or the factory changed, or when Claude tells no version. The command then succeeds, writes nothing and says what is different, what still works and how to go back.
+Setup requires an account address for each provider. When no ticket is open, setup skips an unreadable profile only if no role uses it. The warning names the profile and how to check the program. Without choices, every stage with an agent uses the primary Claude profile. To choose separately for implementation and review, give each role one profile of the appropriate model class. For example, with `ticket_with_review`, primary profile `main` and an additional Codex profile `second` of class `review`:
+
+```yaml
+settings:
+  "project.bindings.{role}":
+    lead: { chain: [main] }
+    validator: { chain: [second] }
+```
+
+A new ticket with choices requires the selected profiles in the active release and matching runner checks. A refusal names the profile in `profile_missing:<id>` or `profile_not_checked:<id>`. The runner checks again before launch. A review added at ticket start to a project without validation uses the primary Claude profile.
+
+While tickets are open, a project keeps the release they started with, also when a program, the image or the factory changed, or when a program cannot confirm its settings. The command then succeeds, writes nothing and says what is different, what still works and how to go back.
 
 The owner applies the project file. Its `workType` sets the project's rule, and a start cannot select a type below it. A changed file is taken while no ticket is open, for example with another `workType` or other settings. The project is closed until the setup has finished. While a ticket is open, the change is refused and the answer names that ticket. Once a ticket was started, `configuration` and `profileId` are fixed, and a file that loosens a protection, also by leaving out a stricter value, is refused. Another `projectId` makes a new project. Stop the services before the change: a worker and a runner read the setup only at their start.
 
-A failed step is named, and the same command repeats it. A second run changes nothing. The output holds fixed text, setting names, line numbers and the project ID. The command loads its parts only when it runs, so the service itself never holds the operator's functions or a Temporal client.
+A failed step is named, and the same command repeats it. A second run changes nothing. The output holds fixed text, setting names, line numbers and project, profile and ticket IDs. The command loads its parts only when it runs, so the service itself never holds the operator's functions or a Temporal client.

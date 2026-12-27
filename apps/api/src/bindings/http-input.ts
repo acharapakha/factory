@@ -3,7 +3,7 @@ import { checkRules, validateContract, validateId } from "@acharapakha/factory-c
 import type { HttpOperation } from "@acharapakha/factory-contracts/operations";
 
 type Params = Readonly<Record<string, string>>;
-type Input = { readonly value: unknown; readonly commandId?: string };
+type Input = { readonly value: unknown };
 
 export interface StepUp {
   readonly challengeId: string;
@@ -88,7 +88,7 @@ function decodeCommand(
   if (!object(payload) || input.targets.some((name) => payload[name] !== params[name])) return;
   if (input.matchCommandId && payload.commandId !== value.commandId) return;
   if (checkRules(value, context).length > 0) return;
-  return { value, commandId: value.commandId };
+  return { value };
 }
 
 function readBody(request: IncomingMessage, timeout: number): Promise<Buffer | undefined> {

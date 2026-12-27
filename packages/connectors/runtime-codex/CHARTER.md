@@ -60,7 +60,7 @@ An exposed route ends the check with a failed verdict. Otherwise a named cause e
 
 `host_session` of `platform-host-program` is the life of one turn. Only a result, no open tool call and exit code 0 together complete it. The program has five seconds to end after its result; an exit that had to be forced is a failure. A stop first interrupts, then kills the whole process group, and is reported as an interruption whatever the exit code.
 
-The output doesn't tell whether a tool outside the two servers ran. A call of a name that the check saw refused is recorded as denied. Any other name, and any line that only a tool of the host makes, ends the turn with `host_tool_answered` and takes the pass back.
+The output doesn't tell whether a tool outside the two servers ran. A call of a name that the check saw refused is recorded as denied. Any other name, and any line that only a tool of the host makes, ends the turn with `host_tool_answered` and takes the pass back. The optional `onHostTool` callback notifies the host then.
 
 ## Tokens
 

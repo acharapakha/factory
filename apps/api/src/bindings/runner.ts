@@ -1,4 +1,4 @@
-import { hostStore, serveHostQuestions } from "@acharapakha/factory-features/session/api";
+import { type HostQuestions, hostStore, serveHostQuestions } from "@acharapakha/factory-features/session/api";
 import { databaseLogin, gateway, openDatabase, optionalPort, StartError } from "./database.ts";
 import { parseRunnerProjects } from "./readiness.ts";
 import { runnerKey } from "./scan.ts";
@@ -8,7 +8,7 @@ import { runnerKey } from "./scan.ts";
  * `runner/key`. Without `FACTORY_RUNNER_PORT` there is no such address. Its connections are its own, so many tool
  * calls of agents can't hold up the check of a live run.
  */
-export async function startRunnerAnswers(env: NodeJS.ProcessEnv) {
+export async function startRunnerAnswers(env: NodeJS.ProcessEnv, checked?: HostQuestions["checked"]) {
   const port = optionalPort(env, "FACTORY_RUNNER_PORT");
   if (port === undefined) return undefined;
   const projectIds = parseRunnerProjects(env.FACTORY_PROJECTS);
@@ -22,7 +22,12 @@ export async function startRunnerAnswers(env: NodeJS.ProcessEnv) {
           `The API cannot open project ${projectId}. Check FACTORY_PROJECTS and the project's setup.`,
         );
     }
-    const stores = new Map(projectIds.map((projectId) => [projectId, hostStore({ db, principal, projectId })]));
+    const stores = new Map(
+      projectIds.map((projectId) => [
+        projectId,
+        { ...hostStore({ db, principal, projectId }), ...(checked && { checked }) },
+      ]),
+    );
     const server = await serveHostQuestions(stores, key, port);
     return {
       url: server.url,
