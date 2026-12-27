@@ -16,7 +16,8 @@
     "./packs": "./packs/src/index.ts",
     "./scan": "./scan/src/index.ts",
     "./scan/engine": "./scan/src/engine.ts",
-    "./temporal": "./temporal/src/index.ts"
+    "./temporal": "./temporal/src/index.ts",
+    "./temporal/heartbeat": "./temporal/src/heartbeat.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",

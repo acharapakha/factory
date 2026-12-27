@@ -2,8 +2,52 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { approvalScopeDigest, digest, type JsonValue, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
 import { type ChecksSummary, host_unreadable } from "@acharapakha/factory-ports/code-host";
+import { temporalLog } from "@acharapakha/factory-testkit/temporal-log";
+import { MockActivityEnvironment } from "@temporalio/testing";
 import { brokerActivities, readFailedMerge } from "../src/activities/index.ts";
 import { base, fixture, head, old } from "./fakes.ts";
+
+// A slow lock or push must not look like a lost worker, even when the host gives no progress reports.
+test("dispatch keeps heartbeating through a slow reservation and push and stops on return", async (t) => {
+  const f = fixture();
+  await f.ready();
+  const activity = new MockActivityEnvironment(
+    { heartbeatTimeoutMs: 30_000, startToCloseTimeoutMs: 60_000 },
+    { logger: temporalLog },
+  );
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  let beats = 0;
+  activity.on("heartbeat", () => beats++);
+  function wait() {
+    const before = beats;
+    t.mock.timers.tick(14_000);
+    assert.ok(beats > before);
+  }
+  f.store.afterCommit = async () => {
+    assert.ok(beats > 0);
+    wait();
+  };
+  const push = f.host.pushBranch;
+  f.host.pushBranch = async (input) => {
+    for (let i = 0; i < 3; i++) wait();
+    return push(input);
+  };
+  assert.equal((await activity.run(f.dispatch, f.request())).receiptState, "observed");
+  assert.equal(f.sends.length, 1);
+  const finished = beats;
+  t.mock.timers.tick(30_000);
+  assert.equal(beats, finished);
+});
+
+test("a dispatch scheduled before heartbeat timeouts sends no heartbeat", async () => {
+  const f = fixture();
+  await f.ready();
+  const activity = new MockActivityEnvironment({}, { logger: temporalLog });
+  let beats = 0;
+  activity.on("heartbeat", () => beats++);
+  assert.equal((await activity.run(f.dispatch, f.request())).receiptState, "observed");
+  assert.equal(beats, 0);
+});
 
 // A single owner decision must cover the exact rendered change through a verified merge.
 test("push, open, wait, merge and verify with one invocation per step", async () => {
