@@ -3,6 +3,16 @@ export { FAILURES, failureText, looks, type State } from "./board.ts";
 export { CRITICAL, FILES, fileCountPoint, filesNamed, HARMLESS, warningsIn } from "./card-lines.ts";
 export { type ChangeText, changeText, quoted } from "./change-text.ts";
 export { commandLine, missingWorkflowCommand, PROGRAM } from "./program.ts";
+export {
+  OLDER_FACTORY,
+  PROJECTS_FOR_OWNER,
+  projectClosed,
+  projectLook,
+  projectRefusal,
+  projectStartQuestion,
+  projectStopQuestion,
+  projectText,
+} from "./project-text.ts";
 export { acceptMissingReason, FAMILIES, REASONS, reasonText } from "./reason-text.ts";
 export {
   agentTask,

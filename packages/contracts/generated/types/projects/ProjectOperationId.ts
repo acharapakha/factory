@@ -6,6 +6,7 @@ export type ProjectOperationId =
   | "AnswerAsk"
   | "AskDesk"
   | "CancelWork"
+  | "ChangeProject"
   | "CloseAttach"
   | "ComposeConfiguration"
   | "ControlEnrollment"

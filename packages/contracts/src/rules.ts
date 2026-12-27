@@ -4,6 +4,10 @@
 
 import { type RegisteredSchemaId, SCHEMA_VALIDATORS } from "../documents/schema-validators.ts";
 import type { StagedRequest } from "../generated/types/messaging/StagedRequest.ts";
+import type { InstanceProjectState } from "../generated/types/projects/InstanceProjectState.ts";
+import type { InstanceProjects } from "../generated/types/projects/InstanceProjects.ts";
+import type { ProjectRequestProblemCode } from "../generated/types/projects/ProjectRequestProblemCode.ts";
+import type { RequestProjectResult } from "../generated/types/projects/RequestProjectResult.ts";
 import type { UsageEntry } from "../generated/types/usage/UsageEntry.ts";
 import { validateAttachViewResponse } from "../generated/validators/attach.js";
 import { buildAttachCommand } from "./attach.ts";
@@ -3190,6 +3194,103 @@ function pointer(key: string): string {
 
 const INSTANCE_PROJECTS_SCHEMA = "urn:factory:projects:InstanceProjects:1";
 
+/** Newer values are allowed on the wire. A rule below that depends on a value applies only to these. */
+const PROJECT_STATES: ReadonlySet<unknown> = new Set<InstanceProjectState>([
+  "checking",
+  "setting_up",
+  "starting",
+  "ready",
+  "down",
+  "paused",
+  "refused",
+  "archived",
+]);
+export const PROJECT_PROBLEMS: ReadonlySet<unknown> = new Set<ProjectRequestProblemCode>([
+  "repository_not_found",
+  "repository_empty",
+  "no_push_access",
+  "github_login",
+  "linear_login",
+  "team_not_found",
+  "team_ambiguous",
+  "team_in_use",
+  "repository_in_use",
+  "name_in_use",
+  "too_many_projects",
+  "passthrough_on",
+  "project_files_invalid",
+  "factory_outdated",
+  "setup_failed",
+  "database_unavailable",
+  "ticket_open",
+  "project_stopped",
+  "custom_profiles",
+]);
+
+/** Every field of an answer that may grow, down to its values. A field that the schema gains is missing here until it is added. */
+type Fields<T> = T extends string | number | boolean
+  ? true
+  : T extends readonly (infer Item)[]
+    ? Fields<Item>
+    : { readonly [Key in keyof T]-?: Fields<NonNullable<T[Key]>> };
+type FieldTree = true | { readonly [key: string]: FieldTree };
+const team = { key: true, name: true } as const;
+const GROWING_ANSWERS = {
+  [INSTANCE_PROJECTS_SCHEMA]: {
+    acceptsProjects: true,
+    closedBecause: true,
+    projects: {
+      name: true,
+      projectId: true,
+      revision: true,
+      requestId: true,
+      changeOf: true,
+      repository: true,
+      linearTeam: true,
+      state: true,
+      since: true,
+      found: {
+        repository: true,
+        account: true,
+        baseBranch: true,
+        team,
+        profile: true,
+        model: true,
+        effort: true,
+        workType: true,
+        allowedHosts: true,
+        skippedPaths: true,
+      },
+      problem: { step: true, code: true, subject: true, ticket: true, matches: team },
+    },
+  } satisfies Fields<InstanceProjects>,
+  "urn:factory:projects:RequestProjectResult:1": {
+    requestId: true,
+    name: true,
+    state: true,
+    since: true,
+  } satisfies Fields<RequestProjectResult>,
+} as const;
+
+/** The value without what this version doesn't know. No rule can say what a newer field means. */
+function knownFields(value: unknown, fields: FieldTree): unknown {
+  if (fields === true) return value;
+  if (Array.isArray(value)) return value.map((item) => knownFields(item, fields));
+  if (!isRecord(value)) return value;
+  return Object.fromEntries(
+    Object.entries(fields).flatMap(([key, inner]) =>
+      Object.hasOwn(value, key) ? [[key, knownFields(value[key], inner)]] : [],
+    ),
+  );
+}
+
+function growingAnswer(value: unknown, schemaId: string | undefined): FieldTree {
+  const isList = () =>
+    isRecord(value) && typeof value.acceptsProjects === "boolean" && SCHEMA_VALIDATORS[INSTANCE_PROJECTS_SCHEMA](value);
+  const id = schemaId ?? (isList() ? INSTANCE_PROJECTS_SCHEMA : "");
+  return Object.entries(GROWING_ANSWERS).find(([growing]) => growing === id)?.[1] ?? true;
+}
+
 function instanceProjectRules(
   node: Readonly<Record<string, unknown>>,
   path: string,
@@ -3205,8 +3306,8 @@ function instanceProjectRules(
     if (!isRecord(project)) continue;
     const at = `${path}/projects/${i}`;
     rowPaths?.add(at);
-    const { state, projectId, requestId, repository, linearTeam, found, problem } = project;
-    const needsId = state !== "checking" && state !== "refused";
+    const { state, projectId, requestId, changeOf, repository, linearTeam, found, problem } = project;
+    const needsId = PROJECT_STATES.has(state) && state !== "checking" && state !== "refused";
     if ((needsId && typeof projectId !== "string") || (typeof projectId === "string" && !uuid(projectId)))
       fail(`${at}/projectId`, "Expected a project UUID");
     for (const field of ["projectId", "requestId"] as const) {
@@ -3221,8 +3322,23 @@ function instanceProjectRules(
       state === "refused" ||
       state === "setting_up" ||
       [requestId, found, repository, linearTeam].some((value) => value !== undefined);
-    if (request && (repository === undefined || linearTeam === undefined))
-      fail(at, "A request must include the submitted repository and team");
+    // A request to change a project names neither: the project's file knows its teams only by their IDs.
+    const named = [repository, linearTeam].filter((value) => value !== undefined).length;
+    // Once a change has ended, its ID stays on the project without them.
+    const ended = named === 0 && found === undefined && !["checking", "refused", "setting_up"].includes(String(state));
+    if (changeOf === undefined ? request && named !== 2 && !ended : named > 0 || found !== undefined)
+      fail(at, "A request must include both the submitted repository and team, or only changeOf for a change");
+    // A state that this version doesn't know may have a project's ID or none.
+    const going = ["checking", "setting_up", "starting"].includes(String(state));
+    const over = ["ready", "down", "paused", "archived"].includes(String(state));
+    if (
+      changeOf !== undefined &&
+      (over || (projectId === undefined ? going : state === "refused" || changeOf !== projectId))
+    )
+      fail(
+        `${at}/changeOf`,
+        "Only a change under way, on its project's row, or a refused one without projectId has it",
+      );
 
     const problemPath = `${at}/problem`;
     if (!isRecord(problem)) {
@@ -3230,7 +3346,10 @@ function instanceProjectRules(
       continue;
     }
     const { code, step, subject, matches } = problem;
+    const known = PROJECT_PROBLEMS.has(code);
     if (
+      known &&
+      PROJECT_STATES.has(state) &&
       !(
         (state === "refused" && code !== "database_unavailable") ||
         (state === "setting_up" && code === "database_unavailable") ||
@@ -3248,7 +3367,7 @@ function instanceProjectRules(
       );
       if (!Array.isArray(matches) || keys.size < 2 || keys.size !== matches.length)
         fail(`${problemPath}/matches`, "Give at least two matches with distinct team keys");
-    } else if (matches !== undefined && code !== "team_not_found") {
+    } else if (known && matches !== undefined && code !== "team_not_found") {
       fail(`${problemPath}/matches`, "Only team lookup problems can include matches");
     }
   }
@@ -3269,7 +3388,8 @@ function instanceProjectRules(
  * their owner's shape, and any list whose entries are all references; and a project ID by its `projectId` field: one value never spans
  * two projects, wherever in it (ancestor, sibling, array) the project IDs sit.
  */
-export function checkRules(value: unknown, context: RuleContext = {}): RuleViolation[] {
+export function checkRules(given: unknown, context: RuleContext = {}): RuleViolation[] {
+  const value = knownFields(given, growingAnswer(given, context.schemaId));
   const out: RuleViolation[] = [];
   const instanceCitations = new Set<string>();
   const instanceProjectRows = context.projectId === undefined ? new Set<string>() : undefined;

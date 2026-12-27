@@ -120,7 +120,7 @@ test("an empty home is told everything it lacks, and once it has it the factory 
 
   // A stack that someone started stays, also after the factory's stop.
   await stack("up");
-  // The factory works without a board, too, even in a checkout that still has apps/web.
+  // The factory works without a board, too.
   const before = said.length;
   const stopAgain = await started();
   await stopAgain();

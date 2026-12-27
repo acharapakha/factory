@@ -6,36 +6,66 @@ import type { Verb } from "./index.ts";
 export const REQUEST_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const isId = (given: unknown): given is string | undefined =>
   given === undefined || (typeof given === "string" && REQUEST_ID.test(given));
+const text = (given: unknown) => (typeof given === "string" ? given : undefined);
+const string = { type: "string" } as const;
+const CHANGE = "[--team <Linear team>]... [--model <model>] [--effort <effort>] [--work-type <type>]";
 
 /** What is done with whole projects. Each further action is a case here, once the server offers it. */
 export function projectVerb(commands: ReturnType<typeof createCommands>): Verb {
   return {
     name: "project",
-    summary:
-      "List or control projects with project list, project stop <name>, project start <name> or project add <owner>/<repository> --team <Linear team> [--name <name>]. Add --request-id <id> only to repeat a request whose outcome was pending or unknown.",
-    options: { team: { type: "string" }, name: { type: "string" }, "request-id": { type: "string" } },
-    async run({ args, project, options: { team, name, "request-id": requestId } }) {
-      const [action, ...rest] = args;
-      if (action === "list" && !rest.length && [team, name, requestId].every((given) => given === undefined))
-        return commands.projects();
-      const [repository] = rest;
-      if (
-        (action === "start" || action === "stop") &&
-        rest.length === 1 &&
-        repository &&
-        [team, name, requestId].every((given) => given === undefined)
-      )
-        return commands.controlProject(action, repository, project);
-      if (action === "add" && repository && rest.length === 1 && typeof team === "string" && isId(requestId))
-        return commands.addProject({
-          repository,
-          linearTeam: team,
-          ...(typeof name === "string" && { name }),
-          requestId,
+    summary: `List or control projects with project list, project stop <name>, project start <name>, project change <name> ${CHANGE} or project add <owner>/<repository> --team <Linear team> [--name <name>]. Add --request-id <id> only to repeat a request to add a project whose outcome was pending or unknown.`,
+    options: {
+      team: { type: "string", multiple: true },
+      name: string,
+      "request-id": string,
+      model: string,
+      effort: string,
+      "work-type": string,
+      "allowed-host": { type: "string", multiple: true },
+      passthrough: { type: "boolean" },
+    },
+    async run({ args, project, options }) {
+      const [action, target, ...rest] = args;
+      const everywhere = ["json", "help", "project"];
+      const given = Object.keys(options).filter((name) => !everywhere.includes(name));
+      const only = (...names: string[]) => !rest.length && given.every((name) => names.includes(name));
+      const teams = Array.isArray(options.team) ? options.team.map(String) : [];
+      const requestId = options["request-id"];
+      if (action === "list" && !target && only()) return commands.projects();
+      if ((action === "start" || action === "stop") && target && only())
+        return commands.controlProject(action, target, project);
+      if (action === "change" && target && (options["allowed-host"] || options.passthrough !== undefined))
+        return {
+          status: "refused",
+          code: "owner_file_only",
+          sentence:
+            "Network hosts and passthrough can't be changed here. The owner edits them in the project's file on the factory's computer. They count from the next start of the factory.",
+        };
+      if (action === "change" && target && given.length && only("team", "model", "effort", "work-type")) {
+        const [model, effort, workType] = [text(options.model), text(options.effort), text(options["work-type"])];
+        return commands.changeProject(target, project, {
+          ...(teams.length && { linearTeams: teams }),
+          ...(model !== undefined && { model }),
+          ...(effort !== undefined && { effort }),
+          ...(workType !== undefined && { workType }),
         });
+      }
+      const [linearTeam] = teams;
+      if (
+        action === "add" &&
+        target &&
+        linearTeam &&
+        teams.length === 1 &&
+        isId(requestId) &&
+        only("team", "name", "request-id")
+      ) {
+        const name = text(options.name);
+        return commands.addProject({ repository: target, linearTeam, ...(name !== undefined && { name }), requestId });
+      }
       return {
         status: "usage",
-        message: `use ${PROGRAM} project list, project stop|start <name>, or project add <owner>/<repository> --team <Linear team> [--name <name>] [--request-id <id>]`,
+        message: `use ${PROGRAM} project list, project stop|start <name>, project change <name> ${CHANGE}, or project add <owner>/<repository> --team <Linear team> [--name <name>] [--request-id <id>]`,
       };
     },
   };

@@ -1,7 +1,6 @@
 // The command line may import no feature, so only here can its words meet the reasons of the workflow.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { commandFor } from "../apps/web/src/page/commands.ts";
 import { acceptMissingReason, missingWorkflowCommand, reasonText } from "../packages/contracts/src/words/index.ts";
 import { END_REASONS } from "../packages/features/pipeline/src/workflows/index.ts";
 import { WORK_TYPE_MISMATCH } from "../packages/platform-db/src/repositories/intakes.ts";
@@ -74,7 +73,6 @@ test("the end of an item without a workflow has words, and names the operation t
   assert.match(reasonText(WORKFLOW_MISSING), /server and namespace.*may still run/);
   const expected = `node apps/cli/src/main.ts --project p cancel i "${acceptMissingReason("i")}" --revision 2`;
   assert.equal(missingWorkflowCommand("p", "i", "2"), expected);
-  assert.equal(commandFor("p", "cancel", "i", "2", true), expected);
   assert.match(reasonText(`${WORKFLOW_END_UNPROVEN}:operation-1`), /may still.*repository.*operation-1/);
   assert.match(reasonText(`${GONE_WHILE_SHIPPING}:operation-1`), /may be merged.*operation-1/);
 });

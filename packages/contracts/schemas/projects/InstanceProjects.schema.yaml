@@ -1,39 +1,47 @@
 $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:projects:InstanceProjects:1
 title: InstanceProjects
-$comment: "lifecycle: draft."
-description: Projects and requests to add projects on this instance.
+description: Projects of this instance, with the requests to add or change one.
 type: object
-additionalProperties: false
+x-factory-open: true
 required: [acceptsProjects, projects]
 properties:
   acceptsProjects: { type: boolean }
   closedBecause:
     description: The reason additions are closed when acceptsProjects is false.
     type: string
+    x-factory-open: true
     enum: [maintenance, restart_needed, launcher_gone]
   projects:
     type: array
     items:
+      description: >-
+        A project, or a request. projectId names the project that the row stands for. changeOf names the project that a
+        request wants to change. It is there exactly when the row's state is that of such a request, under way or refused.
+        On the project's own row it equals projectId. A refused change is a row of its own, without projectId. A row with
+        changeOf has neither repository nor linearTeam. A request to add a project has both.
       type: object
-      additionalProperties: false
+      x-factory-open: true
       required: [name, state]
       properties:
         name: { $ref: "urn:factory:projects:ProjectName:1" }
         projectId: { $ref: "urn:factory:common:ProjectId:1" }
         revision: { $ref: "urn:factory:common:Id:1" }
         requestId:
-          description: The client-generated request ID, visible only to the caller who submitted it.
+          description: >-
+            The client-generated ID of the latest request, visible only to the caller who submitted it. For a change it is
+            the ID of the command.
           type: string
           format: uuid
-        # These are the submitted values, even when discovery returns another spelling.
+        changeOf: { $ref: "urn:factory:common:ProjectId:1" }
+        # The submitted values, even when discovery returns another spelling.
         repository: { $ref: "urn:factory:projects:ProjectRepository:1" }
         linearTeam: { $ref: "urn:factory:projects:ProjectTeamName:1" }
         state: { $ref: "urn:factory:projects:InstanceProjectState:1" }
         since: { $ref: "urn:factory:common:Instant:1" }
         found:
           type: object
-          additionalProperties: false
+          x-factory-open: true
           required:
             [repository, account, baseBranch, team, profile, model, effort, workType, allowedHosts, skippedPaths]
           properties:
@@ -52,12 +60,13 @@ properties:
               items: { type: string, maxLength: 1024, pattern: '^(?!\s{1,1024}$)[^\p{Cc}\p{Cs}\p{Zl}\p{Zp}]{1,1024}$' }
         problem:
           type: object
-          additionalProperties: false
+          x-factory-open: true
           required: [step, code]
           properties:
             step:
               description: Checking, or the setup step where the problem occurred.
               type: string
+              x-factory-open: true
               enum:
                 [
                   checking,

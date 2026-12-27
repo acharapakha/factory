@@ -53,7 +53,7 @@
       "family": "bootstrap",
       "name": "BootstrapProblem",
       "major": 1,
-      "digest": "sha256:db4f14e42439c53407f33c369dd4e918bf11b02df75f2b800322093a3956c3eb"
+      "digest": "sha256:7426d4608b80df39042fbac6460adcecaebb1abcd3a2b4cea3a383c4eda322e8"
     },
     "urn:factory:bootstrap:VersionsResponse:1": {
       "family": "bootstrap",
@@ -1417,6 +1417,12 @@
       "major": 1,
       "digest": "sha256:710f464bfd4d8f8af66d7a87408ec1b7901f97fbb4a3bfe46f75ffdec227d1dc"
     },
+    "urn:factory:projects:ChangeProjectCommand:1": {
+      "family": "projects",
+      "name": "ChangeProjectCommand",
+      "major": 1,
+      "digest": "sha256:6d881d4bf1d170d00943b41b066011b101a160b754dd9de2eefb7bcd75b72198"
+    },
     "urn:factory:projects:CreateProjectRequest:1": {
       "family": "projects",
       "name": "CreateProjectRequest",
@@ -1427,13 +1433,13 @@
       "family": "projects",
       "name": "InstanceProjectState",
       "major": 1,
-      "digest": "sha256:8f5d8804a3c1220c1c543e52334e9805ab4ab214eb7a132d3fc17da0307395e4"
+      "digest": "sha256:50d0f5ebdc951b4ee79e8921078de2d0059c1c9bd3295b8814edc96b287ccecd"
     },
     "urn:factory:projects:InstanceProjects:1": {
       "family": "projects",
       "name": "InstanceProjects",
       "major": 1,
-      "digest": "sha256:5ec3785f55a8d1444e33ea7dbd62bb08deaed70ae0333c8bd8fd0608b1cc3e07"
+      "digest": "sha256:b44fe50d65d3c1fdf5f0811a0d38edd99f0ac525dc5c9b122cf85367019651c2"
     },
     "urn:factory:projects:NonProjectOperationId:1": {
       "family": "projects",
@@ -1469,43 +1475,43 @@
       "family": "projects",
       "name": "ProjectOperationId",
       "major": 1,
-      "digest": "sha256:d9e5de4bfe090ff47d41edb4e08018e87b0d3770535e13e43f1a263416360048"
+      "digest": "sha256:fbe423e48551845ba31ab4c3e02de499b849af8824a60111a0e636c0d116d7f6"
     },
     "urn:factory:projects:ProjectRepository:1": {
       "family": "projects",
       "name": "ProjectRepository",
       "major": 1,
-      "digest": "sha256:f4974d139944a81b3e964df3b7e06282611ed8c10c66785df540f0e75db879f2"
+      "digest": "sha256:594bb3ef068c83cf753a5a866d11cea4c98478223dfa004164850a9dddb4e2b5"
     },
     "urn:factory:projects:ProjectRequestProblemCode:1": {
       "family": "projects",
       "name": "ProjectRequestProblemCode",
       "major": 1,
-      "digest": "sha256:965eaeba58abdbc02ca67f8d5b9be755210602ede534dc42e53ff81e383b29a1"
+      "digest": "sha256:c160bcd6b613569e8d099bae5f07938b41018760ea00ec4f1c79384d913fa2b0"
     },
     "urn:factory:projects:ProjectTeamMatch:1": {
       "family": "projects",
       "name": "ProjectTeamMatch",
       "major": 1,
-      "digest": "sha256:756ac3b3e6fefc998c5400a6274b177ac72b5bcbf1899132f09abff91c548231"
+      "digest": "sha256:f6d40fb71ffa46bc8c13fd99210c88be60d7b329594241ef6736cd22c274c485"
     },
     "urn:factory:projects:ProjectTeamName:1": {
       "family": "projects",
       "name": "ProjectTeamName",
       "major": 1,
-      "digest": "sha256:3b101cb1b07f212f20eadfb09f9bf5770775b908c1a3a99ef969edd142c26de8"
+      "digest": "sha256:01eca2a5039909560528532d4014bfe6a814e74cda3c978caa7a40cf70456df7"
     },
     "urn:factory:projects:RequestProjectInput:1": {
       "family": "projects",
       "name": "RequestProjectInput",
       "major": 1,
-      "digest": "sha256:bab86749830c6ef4b9acb4c25b820dbbd885051c70326b14b2e2be3bc956e6ab"
+      "digest": "sha256:efdfe5b930ad98b895155b1cfc0e104bf5462e9aa23f036104ad74ccbaafa277"
     },
     "urn:factory:projects:RequestProjectResult:1": {
       "family": "projects",
       "name": "RequestProjectResult",
       "major": 1,
-      "digest": "sha256:84681649dce87588e388444475604acf0f73700a450e9039dfc9e24bba10e450"
+      "digest": "sha256:bba561d9c51a87d06da5350b902c23f2be7c55a913d04a613a8812cea674824f"
     },
     "urn:factory:publication:Publication:1": {
       "family": "publication",
@@ -6399,6 +6405,8 @@
         "attempt_superseded",
         "MIGRATION_REQUIRED",
         "runtime_revoked",
+        "quarantined",
+        "scan_timeout",
         "login_unavailable"
       ],
       "status": 202,
@@ -6406,6 +6414,34 @@
       "inputSchemaId": "urn:factory:work:CancelWork:1",
       "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
       "inputDigest": "sha256:385aafe3b24aeb47e6d94a03a3355228a138eb3c5252293f2acf123cf43d6fac",
+      "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
+    },
+    {
+      "operationId": "ChangeProject",
+      "draft": true,
+      "method": "POST",
+      "path": "/v1/projects/{projectId}/changes",
+      "actors": ["human_owner"],
+      "scope": "project",
+      "idempotency": "C",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "IDEMPOTENCY_CONFLICT",
+        "stale_revision",
+        "quarantined",
+        "scan_timeout",
+        "login_unavailable"
+      ],
+      "status": 202,
+      "requiresRevision": true,
+      "inputSchemaId": "urn:factory:projects:ChangeProjectCommand:1",
+      "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
+      "inputDigest": "sha256:6d881d4bf1d170d00943b41b066011b101a160b754dd9de2eefb7bcd75b72198",
       "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
     },
     {
@@ -6502,6 +6538,8 @@
         "POLICY_STORE_UNAVAILABLE",
         "IDEMPOTENCY_CONFLICT",
         "stale_revision",
+        "quarantined",
+        "scan_timeout",
         "login_unavailable"
       ],
       "status": 202,
@@ -6577,6 +6615,7 @@
         "IDEMPOTENCY_CONFLICT",
         "POLICY_STORE_UNAVAILABLE",
         "quarantined",
+        "scan_timeout",
         "login_unavailable"
       ],
       "status": 202,
@@ -7456,6 +7495,7 @@
         "POLICY_STORE_UNAVAILABLE",
         "project_required",
         "quarantined",
+        "scan_timeout",
         "login_unavailable"
       ],
       "status": 202,
@@ -7482,6 +7522,8 @@
         "project_required",
         "IDEMPOTENCY_CONFLICT",
         "stale_revision",
+        "quarantined",
+        "scan_timeout",
         "login_unavailable"
       ],
       "status": 202,
@@ -7570,7 +7612,6 @@
     },
     {
       "operationId": "ListInstanceProjects",
-      "draft": true,
       "method": "GET",
       "path": "/v1/instance/projects",
       "actors": ["human_owner", "chat"],
@@ -7587,7 +7628,7 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:projects:InstanceProjects:1",
-      "outputDigest": "sha256:5ec3785f55a8d1444e33ea7dbd62bb08deaed70ae0333c8bd8fd0608b1cc3e07"
+      "outputDigest": "sha256:b44fe50d65d3c1fdf5f0811a0d38edd99f0ac525dc5c9b122cf85367019651c2"
     },
     {
       "operationId": "ListLeases",
@@ -7792,7 +7833,6 @@
     },
     {
       "operationId": "RequestProject",
-      "draft": true,
       "plainJson": true,
       "method": "POST",
       "path": "/v1/instance/project-requests",
@@ -7808,13 +7848,14 @@
         "POLICY_STORE_UNAVAILABLE",
         "IDEMPOTENCY_CONFLICT",
         "quarantined",
+        "scan_timeout",
         "login_unavailable"
       ],
       "status": 202,
       "inputSchemaId": "urn:factory:projects:RequestProjectInput:1",
       "outputSchemaId": "urn:factory:projects:RequestProjectResult:1",
-      "inputDigest": "sha256:bab86749830c6ef4b9acb4c25b820dbbd885051c70326b14b2e2be3bc956e6ab",
-      "outputDigest": "sha256:84681649dce87588e388444475604acf0f73700a450e9039dfc9e24bba10e450"
+      "inputDigest": "sha256:efdfe5b930ad98b895155b1cfc0e104bf5462e9aa23f036104ad74ccbaafa277",
+      "outputDigest": "sha256:bba561d9c51a87d06da5350b902c23f2be7c55a913d04a613a8812cea674824f"
     },
     {
       "operationId": "ResumeWork",
@@ -7836,6 +7877,8 @@
         "attempt_superseded",
         "MIGRATION_REQUIRED",
         "runtime_revoked",
+        "quarantined",
+        "scan_timeout",
         "login_unavailable"
       ],
       "status": 202,
@@ -7887,6 +7930,8 @@
         "project_required",
         "IDEMPOTENCY_CONFLICT",
         "stale_revision",
+        "quarantined",
+        "scan_timeout",
         "login_unavailable"
       ],
       "status": 202,
@@ -7915,6 +7960,8 @@
         "attempt_superseded",
         "MIGRATION_REQUIRED",
         "runtime_revoked",
+        "quarantined",
+        "scan_timeout",
         "login_unavailable"
       ],
       "status": 202,
@@ -7940,6 +7987,8 @@
         "stale_revision",
         "POLICY_STORE_UNAVAILABLE",
         "project_required",
+        "quarantined",
+        "scan_timeout",
         "login_unavailable"
       ],
       "status": 202,
@@ -7992,6 +8041,7 @@
         "stale_revision",
         "POLICY_STORE_UNAVAILABLE",
         "quarantined",
+        "scan_timeout",
         "login_unavailable"
       ],
       "status": 202,
@@ -8018,6 +8068,8 @@
         "POLICY_STORE_UNAVAILABLE",
         "project_required",
         "unroutable",
+        "quarantined",
+        "scan_timeout",
         "login_unavailable"
       ],
       "status": 202,
@@ -8046,6 +8098,8 @@
         "attempt_superseded",
         "MIGRATION_REQUIRED",
         "runtime_revoked",
+        "quarantined",
+        "scan_timeout",
         "login_unavailable"
       ],
       "status": 202,
@@ -8247,6 +8301,8 @@
         "project_required",
         "IDEMPOTENCY_CONFLICT",
         "stale_revision",
+        "quarantined",
+        "scan_timeout",
         "login_unavailable"
       ],
       "status": 202,

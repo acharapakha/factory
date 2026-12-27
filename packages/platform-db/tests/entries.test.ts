@@ -27,6 +27,7 @@ test("no package entry opens a transaction", () => {
     "WORK_TYPE_RELEASE_MISMATCH",
     "abandonTurn",
     "acceptCommand",
+    "acceptCommandAfter",
     "admitCapacitySlot",
     "advanceTrackerUpdate",
     "bindBatch",

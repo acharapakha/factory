@@ -1,5 +1,6 @@
 import type { ErrorObject } from "ajv";
 import type { Capabilities } from "../types/projects/Capabilities.ts";
+import type { ChangeProjectCommand } from "../types/projects/ChangeProjectCommand.ts";
 import type { CreateProjectRequest } from "../types/projects/CreateProjectRequest.ts";
 import type { InstanceProjectState } from "../types/projects/InstanceProjectState.ts";
 import type { InstanceProjects } from "../types/projects/InstanceProjects.ts";
@@ -23,6 +24,7 @@ interface Validator<T> {
 }
 
 export declare const validateCapabilities: Validator<Capabilities>;
+export declare const validateChangeProjectCommand: Validator<ChangeProjectCommand>;
 export declare const validateCreateProjectRequest: Validator<CreateProjectRequest>;
 export declare const validateInstanceProjectState: Validator<InstanceProjectState>;
 export declare const validateInstanceProjects: Validator<InstanceProjects>;
