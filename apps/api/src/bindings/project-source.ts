@@ -39,17 +39,22 @@ function linearServer(folder: string) {
  * Linear through the installed Claude program and the plugin that carries the owner's integration. A project with
  * another tracker has no reader.
  */
-export function linearTracker(env: NodeJS.ProcessEnv): OpenTracker {
+export function linearAgentSettings(env: NodeJS.ProcessEnv) {
   const { FACTORY_CLAUDE_PROGRAM: executable, FACTORY_LINEAR_PLUGIN: pluginDir } = env;
-  if (!executable || !pluginDir) return () => undefined;
+  if (!executable || !pluginDir) return;
   const server = linearServer(pluginDir);
   const { name: plugin } = JSON.parse(readFileSync(join(pluginDir, ".claude-plugin/plugin.json"), "utf8"));
   if (!server || typeof plugin !== "string")
     throw new StartError("FACTORY_LINEAR_PLUGIN must be the folder of a Claude plugin with Linear's server");
+  return { executable, pluginDir, plugin, server };
+}
+
+export function linearTracker(env: NodeJS.ProcessEnv): OpenTracker {
+  const agent = linearAgentSettings(env);
+  if (!agent) return () => undefined;
   return ({ connectorInstanceId, allowedTeamIds }, calls) => {
     const [, id, slug] = LINEAR.exec(connectorInstanceId) ?? [];
     if (!id || !slug) return undefined;
-    const agent = { executable, pluginDir, plugin, server };
     return linearAgentWorkSource({
       instanceId: connectorInstanceId,
       organization: { id, slug },
