@@ -80,6 +80,11 @@ export async function prepare(
   const { scope, operationId } = resources;
   try {
     await resources.save();
+    // The token is not bound yet, but control can already tell if recovery stopped this attempt.
+    const token = randomBytes(32).toString("base64url");
+    const tokenHash = hash(token);
+    const bindingStatus = () => host.binding({ projectId, fence: { ...fence }, assemblyDigest, tokenHash });
+    requireHost((await bindingStatus()) !== "attempt_superseded", "attempt_superseded");
     await privateParent(join(root, "turns"));
     const network = made(
       host,
@@ -122,8 +127,6 @@ export async function prepare(
     if (resources.plan.workspace === "isolated_clone") await author(box);
     resources.move("materialize");
     await resources.issued();
-    const token = randomBytes(32).toString("base64url");
-    const tokenHash = hash(token);
     resources.move("issue");
     const sink = host.output(structuredClone(receipt));
     /** Aborted once an output held a protected value. The agent has it, so the turn ends as failed for good. */
@@ -185,7 +188,7 @@ export async function prepare(
     } satisfies ProvisionDisposition;
     async function bindingOf(presented: Fence) {
       requireHost(isCurrent(fence, presented), "attempt_superseded");
-      const status = await host.binding({ projectId, fence: { ...fence }, assemblyDigest, tokenHash });
+      const status = await bindingStatus();
       requireHost(status === "bound", status === "attempt_superseded" ? "attempt_superseded" : "token_unbound");
     }
     async function unchanged(signal: AbortSignal) {
