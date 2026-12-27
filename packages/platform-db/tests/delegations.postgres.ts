@@ -3,7 +3,14 @@ import { test } from "node:test";
 import type { RequestIdentity } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import * as db from "@acharapakha/factory-platform-db";
-import { clean, type LiveProject, openOwner, openProject, startRun } from "@acharapakha/factory-platform-db/live-run";
+import {
+  clean,
+  type LiveProject,
+  openOwner,
+  openProject,
+  startRun,
+  untrusted,
+} from "@acharapakha/factory-platform-db/live-run";
 import { aTurnCommit, testChannelRules as rules } from "@acharapakha/factory-testkit";
 
 const baseRevision = "a".repeat(40);
@@ -45,7 +52,11 @@ async function writer(project: LiveProject, name: string) {
   const stage = (value = plan) => db.stageDelegation(ctx, input, { plan: value, admissionRef: "admitted" }, rules);
   const journalId = `journal-${digest(name).slice(7)}`;
   const final = { itemId, traversalId: "traversal-first", runId, headRevision, journalId };
-  const commit = (stagedRequests: RequestIdentity[], change = false, fail = false) => {
+  const commit = (
+    stagedRequests: RequestIdentity[],
+    change = false,
+    { fail = false, labels = clean, diff = "diff" } = {},
+  ) => {
     const command = aTurnCommit({
       ...input,
       batchId,
@@ -80,9 +91,9 @@ async function writer(project: LiveProject, name: string) {
             truncated: false,
             files: [],
             diffRef: "diff",
-            diffDigest: digest("diff"),
+            diffDigest: digest(diff),
             commitCount: 1,
-            labels: clean,
+            labels,
           },
         }),
         ...(fail && { intents: [{ kind: "wake", topic: "", eventId: "" }] }),
@@ -117,7 +128,7 @@ test("only the selected plan appears with the writer's checkpoint, without posti
   await assert.rejects(stage({ ...plan, parts: plan.parts.slice(1) }), /IDEMPOTENCY_CONFLICT/);
   const selected = [staged.requestIdentity];
   assert.equal(await read(), null);
-  await assert.rejects(commit(selected, true, true), /invalid/i);
+  await assert.rejects(commit(selected, true, { fail: true }), /invalid/i);
   assert.equal(await read(), null);
   const saved = await commit(selected, true);
   assert.deepEqual(saved.postedMessageIds, []);
@@ -129,8 +140,20 @@ test("only the selected plan appears with the writer's checkpoint, without posti
   assert.deepEqual(published.plan, plan);
   assert.deepEqual(published.head, { headRevision, journalId: final.journalId });
   await assert.rejects(stage(), /attempt_superseded/);
-  const other = await openProject(t);
-  assert.equal(await db.readTogether(other.context, (r) => r.delegation(final.runId)), null);
+  const { logicalTurn, publicationSlot } = staged.requestIdentity;
+  const direct = (scope: LiveProject) =>
+    scope.asOwner("select public.published_delegation($1,$2,$3) as plan", [
+      logicalTurn.assignmentId,
+      logicalTurn.logicalTurnSeq,
+      publicationSlot,
+    ]);
+  assert.deepEqual(await direct(project), [{ plan }]);
+  assert.deepEqual(await direct(await openProject(t)), [{ plan: null }]);
+  // Forced row security alone would pass the foreign read even if the routine lost its own scope check.
+  const [routine] = await project.asOwner(
+    "select prosrc from pg_proc where oid='public.published_delegation(text,bigint,bigint)'::regprocedure",
+  );
+  assert.match(String(routine?.prosrc), /p\.project_id\s*=\s*current_setting\('app\.project_id'\)::uuid/);
   const omitted = await writer(project, "omitted");
   await omitted.stage();
   await omitted.commit([]);
@@ -166,6 +189,36 @@ test("an owner remark turns the selected request into an abandoned slot", async 
   ]);
 });
 
+test("a pause accepts finished work on the same traversal but refuses a new session", async (t) => {
+  const project = await openProject(t);
+  const { context: ctx, asOwner } = project;
+  const planner = await writer(project, "planner");
+  const staged = await planner.stage();
+  await asOwner("update public.items_projection set status='paused'");
+  await planner.commit([staged.requestIdentity]);
+  await planner.complete();
+  const request = await planner.read();
+  assert.ok(request);
+  assert.deepEqual(await db.recordDelegationDecision(ctx, request, accepted), accepted);
+  await assert.rejects(writer(project, "early"), { code: "stale_revision", final: true });
+  await asOwner("update public.items_projection set status='running'");
+  const helper = await writer(project, "helper");
+  await asOwner("update public.items_projection set status='paused'");
+  await helper.commit([], true);
+  await helper.complete();
+  await db.recordDelegationEnd(ctx, request, 0, { outcome: "done", reportRef: "report" });
+  assert.equal((await planner.read())?.ends.length, 1);
+});
+
+test("a writer that finishes a plan after its traversal ends gets a final stale refusal", async (t) => {
+  const project = await openProject(t);
+  const { stage, commit, read } = await writer(project, "late");
+  const staged = await stage();
+  await project.asOwner('update public.items_projection set route=\'[{"stageId":"build","traversalId":"next"}]\'');
+  await assert.rejects(commit([staged.requestIdentity]), { code: "stale_revision", final: true });
+  assert.equal(await read(), null);
+});
+
 test("decision retries keep the first answer and parts finish once in plan order", async (t) => {
   const project = await openProject(t);
   const { context: ctx } = project;
@@ -199,6 +252,29 @@ test("decision retries keep the first answer and parts finish once in plan order
   assert.deepEqual(await db.recordDelegationDecision(ctx, second, refused), refused);
   assert.deepEqual(await db.recordDelegationDecision(ctx, second, accepted), refused);
   await assert.rejects(db.recordDelegationEnd(ctx, second, 0, end), /invalid_request/);
+});
+
+test("a closing writer can keep the helper's head with joined labels and exact turn replays", async (t) => {
+  const project = await openProject(t);
+  const { context: ctx } = project;
+  const helper = await writer(project, "helper");
+  const first = { labels: untrusted("helper") };
+  const original = await helper.commit([], true, first);
+  const closing = await writer(project, "closing");
+  const last = { labels: { ...untrusted("writer"), sensitive: true, sSources: ["report"] } };
+  await assert.rejects(closing.commit([], true, { ...last, diff: "changed" }), /IDEMPOTENCY_CONFLICT/);
+  const saved = await closing.commit([], true, last);
+  const { itemId, runId, journalId } = closing.final;
+  const labels = rules.joinLabels(first.labels, last.labels);
+  assert.deepEqual((await db.readChangeSummary(ctx, itemId, headRevision))?.labels, labels);
+  assert.deepEqual(await helper.commit([], true, first), original);
+  await helper.complete();
+  assert.deepEqual(await closing.commit([], true, last), saved);
+  await assert.rejects(closing.commit([], true, { labels }), /IDEMPOTENCY_CONFLICT/);
+  await assert.rejects(closing.commit([]), /IDEMPOTENCY_CONFLICT/);
+  await closing.complete();
+  await project.asOwner("update public.items_projection set status='paused'");
+  assert.deepEqual(await db.recordStageFinal(ctx, closing.final), { runId, headRevision, journalId });
 });
 
 test("one completed non-delegating run wins the pass even when two runs have the same head", async (t) => {

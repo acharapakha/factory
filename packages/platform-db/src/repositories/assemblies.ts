@@ -4,12 +4,13 @@ import { digest, sortSet, verifyLaunchContent } from "@acharapakha/factory-contr
 import type { ProjectContext } from "../bindings.ts";
 import * as sql from "../statements/assemblies.ts";
 import * as releases from "../statements/releases.ts";
+import type { StoredTurn } from "../statements/runs.ts";
 import { runSnapshot, tokenAndPolicy } from "../statements/settings.ts";
 import type { Tx } from "../transaction.ts";
 import { repository } from "./activity.ts";
 import { labelCursor } from "./evidence.ts";
 import { conflict, invalid, revoked, stale, superseded } from "./refusal.ts";
-import { assertFence, bytes, execution, isLive, json } from "./runs.ts";
+import { assertFence, bytes, execution, isLive, json, type LabelRules } from "./runs.ts";
 import { checkedLayer } from "./settings.ts";
 
 type Assembly = { assembly: C.SessionAssembly; content: C.LaunchContent; snapshotId: string };
@@ -89,7 +90,7 @@ export async function recordAssembly(
     }
     const [manifest] = await tx.query(sql.activeItem, itemId, traversalId);
     // A traversal the item has left never becomes active again. Another manifest needs a new selection.
-    if (manifest === undefined) superseded("STALE_TRAVERSAL");
+    if (manifest === undefined) stale("STALE_TRAVERSAL");
     if ("assembly" in data && manifest !== data.assembly.itemManifestRef) stale("item manifest");
     const identity = [fence.runId, itemId, traversalId, assignmentId, provider] as const;
     await tx.query(sql.saveRun, projectId, ...identity);
@@ -262,27 +263,58 @@ async function newest(tx: Tx, lineage: C.Fence[]) {
   }
   return invalid("the turn has no assembly");
 }
-const summaryFields = ({ itemId }: { itemId: string }, summary: C.ChangeSummary) =>
-  [itemId, summary.headRevision, bytes(digest(json(summary)))] as const;
-/** A repeated commit must bring the summary that was stored with it. */
-export async function assertSameSummary(tx: Tx, lineage: C.Fence[], summary: C.ChangeSummary) {
-  const { request } = await newest(tx, lineage);
-  if (!(await tx.query(sql.sameSummary, ...summaryFields(request, summary)))[0]) conflict();
+/** Compare the turn's own summary even if a later writer raised the labels on this head. */
+export async function assertSameSummary(tx: Tx, turn: StoredTurn, summary?: C.ChangeSummary) {
+  const hash = summary ? digest(json(summary)) : null;
+  if (!turn.committed) conflict();
+  if (turn.committed.summaryDigest !== undefined) {
+    if (turn.committed.summaryDigest !== hash) conflict();
+  } else if (summary && hash && !turn.committed.outcome.restart) {
+    // Older checkpoints shared the immutable digest of the head.
+    const { request } = await newest(tx, turn.lineage);
+    if (!(await tx.query(sql.sameSummary, request.itemId, summary.headRevision, bytes(hash)))[0]) conflict();
+  }
 }
-/** A commit of an item has one summary for ever. */
-export async function insertChangeSummary(tx: Tx, project: string, itemId: string, summary: C.ChangeSummary) {
-  const fields = summaryFields({ itemId }, summary);
-  if (
-    !(await tx.query(sql.insertSummary, project, ...fields, JSON.stringify(summary)))[0] &&
-    !(await tx.query(sql.sameSummary, ...fields))[0]
-  )
-    conflict();
+/** Only a checkpoint holding the label lock can add sources to an existing summary. */
+export async function insertChangeSummary(
+  tx: Tx,
+  project: string,
+  itemId: string,
+  summary: C.ChangeSummary,
+  joinLabels?: LabelRules["joinLabels"],
+) {
+  const hash = digest(json(summary));
+  const fields = [itemId, summary.headRevision, bytes(hash)] as const;
+  if ((await tx.query(sql.insertSummary, project, ...fields, JSON.stringify(summary)))[0]) return hash;
+  if ((await tx.query(sql.sameSummary, ...fields))[0]) return hash;
+  if (!joinLabels) conflict();
+  const [stored] = await tx.query(sql.summary, itemId, summary.headRevision);
+  if (!stored || !isDeepStrictEqual(stored, { ...summary, labels: stored.labels })) conflict();
+  const labels = joinLabels(stored.labels, summary.labels);
+  if (!isDeepStrictEqual(labels, stored.labels)) {
+    const joined = { ...stored, labels };
+    const updated = await tx.query(
+      sql.raiseSummaryLabels,
+      itemId,
+      summary.headRevision,
+      bytes(digest(json(joined))),
+      JSON.stringify(joined),
+    );
+    if (!updated[0]) conflict();
+  }
+  return hash;
 }
 /**
  * Part of the turn's commit, so work that was given up leaves no summary behind. It locks the item, so the caller
  * takes the label lock first.
  */
-export async function saveChangeSummary(tx: Tx, project: string, lineage: C.Fence[], summary: C.ChangeSummary) {
+export async function saveChangeSummary(
+  tx: Tx,
+  project: string,
+  lineage: C.Fence[],
+  summary: C.ChangeSummary,
+  rules: LabelRules,
+) {
   const { request, content } = await newest(tx, lineage);
   if (
     !content.workspace ||
@@ -291,11 +323,12 @@ export async function saveChangeSummary(tx: Tx, project: string, lineage: C.Fenc
     !(await tx.query(sql.summaryItem, request.itemId, request.traversalId))[0]
   )
     stale("STALE_BASE");
-  await insertChangeSummary(tx, project, request.itemId, summary);
+  const hash = await insertChangeSummary(tx, project, request.itemId, summary, rules.joinLabels);
   const [first] = lineage;
   if (!first) invalid("the turn has no assembly");
   // The stage check finds the work of a run by its head. It counts only from the commit on.
   await tx.query(sql.saveHead, first.runId, summary.headRevision);
+  return hash;
 }
 export async function readChangeSummary(ctx: ProjectContext, itemId: string, headRevision: string) {
   if (!C.validateItemId(itemId) || !C.validateId(headRevision)) invalid("summary identity");

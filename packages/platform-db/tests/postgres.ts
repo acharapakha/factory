@@ -5264,10 +5264,10 @@ test("assemblies pin run identity, launch content and per-head change summaries"
   const reject = { refused: true, errors: [{ variant: "invalid_input" }] } satisfies Parameters<
     typeof session.recordAssembly
   >[2];
-  await assert.rejects(
-    session.recordAssembly(ctx, { ...request, fence, traversalId: "absent" }, reject),
-    /STALE_TRAVERSAL/,
-  );
+  await assert.rejects(session.recordAssembly(ctx, { ...request, fence, traversalId: "absent" }, reject), {
+    code: "stale_revision",
+    final: true,
+  });
   await assert.rejects(
     session.recordAssembly(ctx, { ...request, fence, assignmentId: first.turn.assignmentId }, reject),
     /IDEMPOTENCY_CONFLICT/,

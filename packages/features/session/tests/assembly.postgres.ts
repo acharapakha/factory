@@ -570,6 +570,7 @@ test("a code researcher commits one sealed brief with its source and labels", as
   await source("c".repeat(40));
   await assert.rejects(commit(), { type: "invalid_request" });
   await source(workspace.baseRevision);
+  await asOwner("update public.items_projection set status='paused' where item_id=$1", [itemId]);
   const done = await commit();
   bytes = Buffer.alloc(0);
   assert.deepEqual(await commit(), done);

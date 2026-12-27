@@ -54,6 +54,21 @@ async function session(
   return scope.value;
 }
 
+test("a delegation with a lone surrogate is a final refusal before storage", async (t) => {
+  const ctx = await session(t, () => assert.fail("Invalid plan reached storage"));
+  const request = { logicalTurn: aLogicalTurn({ projectId }), fence: aFence() };
+  for (const part of [
+    { objective: "Check \ud800", paths: ["src"] },
+    { objective: "Check", paths: ["src/\udc00"] },
+  ]) {
+    const proposal = { plan: { parts: [part] }, admissionRef: "admitted" };
+    await assert.rejects(stageDelegation(ctx, request, proposal, testChannelRules), {
+      code: "invalid_request",
+      final: true,
+    });
+  }
+});
+
 // A resumed writer can retry its tool call. Only the live attempt may recover the original slot.
 test("a delegation follows its reserved turn across native adoption", async (t) => {
   const logicalTurn = aLogicalTurn({ projectId });

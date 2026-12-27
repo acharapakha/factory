@@ -3,7 +3,7 @@ import * as C from "@acharapakha/factory-contracts";
 import { canonicalJson, digest, sortSet, verifyReviewAnswer } from "@acharapakha/factory-contracts/digest";
 import type { Result } from "@acharapakha/factory-contracts/kernel";
 import type { ProjectContext } from "../bindings.ts";
-import { activeItem, result as assemblyOf, launchOf } from "../statements/assemblies.ts";
+import { result as assemblyOf, currentTraversal, launchOf } from "../statements/assemblies.ts";
 import * as sql from "../statements/channel.ts";
 import { head } from "../statements/core.ts";
 import { type Head, savePlan } from "../statements/delegations.ts";
@@ -15,7 +15,7 @@ import { type AfterPositions, priorAnswer, recordActivityWith, rejectNul, reposi
 import { assertSameSummary, saveChangeSummary } from "./assemblies.ts";
 import type { Artifact, LedgerEntry } from "./evidence.ts";
 import type { Intent } from "./outbox.ts";
-import { conflict, invalid, superseded } from "./refusal.ts";
+import { conflict, invalid, stale, superseded } from "./refusal.ts";
 import type { LabelRules, TurnRules } from "./runs.ts";
 import { assertFence, bytes, execution, joinedLabels, json, key, reserved } from "./runs.ts";
 
@@ -238,7 +238,11 @@ export async function stageDelegation(
   channel: StageRules,
 ) {
   const { plan, admissionRef } = structuredClone(value);
-  if (!C.validateDelegateInput(plan)) invalid("Invalid delegation");
+  if (
+    !C.validateDelegateInput(plan) ||
+    plan.parts.some(({ objective, paths }) => !objective.isWellFormed() || paths.some((path) => !path.isWellFormed()))
+  )
+    invalid("Invalid delegation");
   rejectNul(plan);
   const inputDigest = digest(json(plan));
   return stage(ctx, input, { tool: "delegate", inputDigest, proposalRef: inputDigest, admissionRef }, channel, plan);
@@ -448,7 +452,7 @@ async function checkpoint(
   if (!row || row.reason || !equal(row.fence, fence)) superseded();
   if (row.committed) {
     if (row.committed.digest !== hash) conflict();
-    if (data.summary && !row.committed.outcome.restart) await assertSameSummary(tx, row.lineage, data.summary);
+    await assertSameSummary(tx, row, data.summary);
     return { disposition: row.committed.disposition, replay: true };
   }
   const next = channel.logicalTurnTransition(
@@ -487,6 +491,7 @@ async function checkpoint(
   const delegation = slots.find((s) => s.tool === "delegate")?.request.requestIdentity;
   const messages = command.stagedRequestIds.filter((id) => !equal(id, delegation));
   let delegationHead: Head | undefined;
+  let summaryDigest: C.Digest | null = null;
   if (data.completion.turnOutcome === "result") {
     // Use the launch that produced the result even when another attempt adopted the seal.
     const [launch] = await tx.query(launchOf, ...execution(data.completion.fence));
@@ -503,14 +508,17 @@ async function checkpoint(
       const { resultRef: _, ...rest } = outcome;
       outcome = { ...rest, turnOutcome: "continue", restart: true };
     }
-    if (data.summary && !outcome.restart) await saveChangeSummary(tx, t.projectId, row.lineage, data.summary);
+    if (data.summary)
+      summaryDigest = outcome.restart
+        ? digest(json(data.summary))
+        : await saveChangeSummary(tx, t.projectId, row.lineage, data.summary, channel);
     if (outcome.turnOutcome === "result" && messages.length < command.stagedRequestIds.length) {
       if (!launch?.writer || !launch.workspace || launch.review || launch.research || data.review || data.research)
         invalid("Only a writer can delegate");
       if (!data.summary) {
         const [assembly] = await tx.query(assemblyOf, ...execution(data.completion.fence));
-        if (!assembly || !(await tx.query(activeItem, assembly.request.itemId, assembly.request.traversalId)).length)
-          superseded("STALE_TRAVERSAL");
+        if (!assembly || !(await tx.query(currentTraversal, assembly.request.itemId, assembly.request.traversalId))[0])
+          stale("STALE_TRAVERSAL");
       }
       const { continueFrom, start, baseRevision } = launch.workspace;
       delegationHead = data.summary
@@ -530,7 +538,7 @@ async function checkpoint(
         launch.workspace?.baseRevision !== brief.sourceRevision
       )
         invalid("The result does not match the research launch");
-      if (!(await tx.query(activeItem, brief.itemId, brief.traversalId)).length) superseded("STALE_TRAVERSAL");
+      if (!(await tx.query(currentTraversal, brief.itemId, brief.traversalId))[0]) stale("STALE_TRAVERSAL");
     }
   }
   // A continuation abandons the delegation, including when mail arrived after the seal.
@@ -578,6 +586,7 @@ async function checkpoint(
         disposition,
         outcome,
         review: data.review,
+        summaryDigest,
         delegationHead,
         resultDigest: data.research?.resultDigest,
         coversThrough,
@@ -712,10 +721,9 @@ export async function commitTurn(
   if (!checked)
     await repository(ctx).run(async (tx) => {
       await assertFence(tx, command.fence);
-      if (!data.summary) return;
       const [row] = await tx.query(turns.shareTurn, ...key(command.logicalTurn));
       if (!row) superseded();
-      if (!row.committed?.outcome.restart) await assertSameSummary(tx, row.lineage, data.summary);
+      await assertSameSummary(tx, row, data.summary);
     });
   return dispositionOf(stored, command);
 }

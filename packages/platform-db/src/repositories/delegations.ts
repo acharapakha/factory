@@ -2,7 +2,7 @@ import { isDeepStrictEqual as equal } from "node:util";
 import * as C from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import type { ProjectContext } from "../bindings.ts";
-import { activeItem } from "../statements/assemblies.ts";
+import { currentTraversal } from "../statements/assemblies.ts";
 import * as sql from "../statements/delegations.ts";
 import type { Tx } from "../transaction.ts";
 import { repository } from "./activity.ts";
@@ -56,7 +56,7 @@ async function record(ctx: ProjectContext, input: Origin, position: number, valu
       if (!equal(prior, body)) conflict();
       return prior;
     }
-    if (!saved.completed || !(await tx.query(activeItem, saved.itemId, saved.traversalId)).length) stale();
+    if (!saved.completed || !(await tx.query(currentTraversal, saved.itemId, saved.traversalId))[0]) stale();
     if ((await tx.query(sql.append, ...slot(identity), position, JSON.stringify(body)))[0]) return body;
     // A concurrent insert won. Read its committed answer in a fresh statement.
     const winner = (await tx.query(sql.steps, ...slot(identity)))[position];
@@ -92,7 +92,7 @@ export async function recordStageFinal(
   return repository(ctx).run(async (tx) => {
     let [saved] = await tx.query(sql.stageFinal, itemId, traversalId);
     if (!saved) {
-      if (!(await tx.query(activeItem, itemId, traversalId)).length) stale();
+      if (!(await tx.query(currentTraversal, itemId, traversalId))[0]) stale();
       await tx.query(sql.saveFinal, itemId, traversalId, runId, headRevision, journalId);
       [saved] = await tx.query(sql.stageFinal, itemId, traversalId);
     }

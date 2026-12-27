@@ -10,7 +10,8 @@ begin
  return (select p.plan from public.delegation_plans p
  join public.staged_messages s using(project_id,assignment_id,logical_turn_seq,publication_slot)
  join public.turns t using(project_id,assignment_id,logical_turn_seq)
- where p.assignment_id=$1 and p.logical_turn_seq=$2 and p.publication_slot=$3
+ where p.project_id=current_setting('app.project_id')::uuid
+ and p.assignment_id=$1 and p.logical_turn_seq=$2 and p.publication_slot=$3
  and s.tool='delegate' and s.request->>'state'='posted' and s.request->>'dispositionRef'=t.checkpoint_id
  and t.checkpoint->'outcome'->>'turnOutcome'='result');
 end;`;
@@ -43,10 +44,13 @@ export const delegations: Expansion = {
     ),
   },
   sql: [
+    "GRANT UPDATE (body, summary_digest) ON public.change_summaries TO factory_app",
     `CREATE FUNCTION public.published_delegation(${args}) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$${published}$$`,
     `GRANT EXECUTE ON FUNCTION public.published_delegation(${args}) TO factory_app`,
   ],
   facts: [
+    ["grant", "column", "public", "change_summaries", "body", "factory_app", "UPDATE"],
+    ["grant", "column", "public", "change_summaries", "summary_digest", "factory_app", "UPDATE"],
     ["routine", "public", "published_delegation", args, "jsonb", published],
     ["grant", "function", "public", "published_delegation", args, "factory_app", "EXECUTE"],
   ],
