@@ -17,11 +17,8 @@ name: ci
 #              run the port's conformance suite and the sandbox protections on this runner's Docker Engine and AppArmor
 #   prepare ── live-path (programs, packages, stack or images changed): the whole factory, with stand-ins for the
 #              model, the code host and the tracker
-#   Only when apps/apple, the HTTP contract or this file changed:
-#   prepare ── apple-shared-tests, apple-shared-release (the Swift code that both apps share)
-#   prepare ── mac-build, mac-tests
-#   prepare ── ios-build ──┬── ios-ui-tests
-#                          └── ios-behavior-tests
+#   prepare ── mac / (mac.yml, only when the Mac app, the shared Swift code or the HTTP contract changed)
+#   prepare ── ios / (ios.yml, only when the iPhone app or the shared Swift code changed)
 #   on main only: ci-ok ── release / <each publishable package> (publishes the tarball this
 #   run built and smoke-tested, when its version is not on npm yet)
 #                                          all of them ── ci-ok (the one required check)
@@ -53,7 +50,9 @@ jobs:
       images: ${{ steps.changes.outputs.images }}
       container-runtime: ${{ steps.changes.outputs.container-runtime }}
       live-path: ${{ steps.changes.outputs.live-path }}
-      apple: ${{ steps.changes.outputs.apple }}
+      mac: ${{ steps.changes.outputs.mac }}
+      mac-app: ${{ steps.changes.outputs.mac-app }}
+      ios: ${{ steps.changes.outputs.ios }}
       isolation: ${{ steps.isolation.outputs.required }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -104,7 +103,15 @@ jobs:
           job live-path 'apps/(ap[^p]|a[^p]|[^a])|deploy/local/|images/|packages/|scripts/(factory-up|first-ticket|runner-session)'
           # What the apps take from the TypeScript code is held up to date by a test in the lint job.
           # The fixtures are those that the Swift tests read. scripts/apple-generate.test.ts holds the two together.
-          job apple 'apps/apple/|packages/contracts/(published/http|fixtures/valid/(commands/CommandReceipt|human-desk/(ApprovalMark|ApprovalView|DeskBody|DeskEvidence|DeskPage)|intake/(TicketQueue|TicketText)|usage/SpendRollup|work/(WorkList|WorkReview|WorkStatus)))/' '\.github/workflows/ci\.yml$'
+          job mac 'apps/apple/(FactoryKit/|Mac/|Factory\.xcodeproj/|scripts/|tokens\.json$)|packages/contracts/(published/http|fixtures/valid/(commands/CommandReceipt|human-desk/(ApprovalMark|ApprovalView|DeskBody|DeskEvidence|DeskPage)|intake/(TicketQueue|TicketText)|usage/SpendRollup|work/(WorkList|WorkReview|WorkStatus)))/' '\.github/workflows/mac\.yml$'
+          # The generated words change with many contracts, and the shared tests prove them. In a pull request they start
+          # neither app: the simulator alone takes minutes. On main they do.
+          if [ -z "$BEFORE" ]; then
+            grep -zv '^apps/apple/FactoryKit/[A-Za-z]*/[A-Za-z]*/generated/\(Words\.swift\|cases\.json\)$' "$RUNNER_TEMP/changed" > "$RUNNER_TEMP/changed-apps" || [ $? -eq 1 ]
+            mv "$RUNNER_TEMP/changed-apps" "$RUNNER_TEMP/changed"
+          fi
+          job mac-app 'apps/apple/(FactoryKit/|Mac/|Factory\.xcodeproj/|tokens\.json$)' '\.github/workflows/mac\.yml$'
+          job ios 'apps/apple/(FactoryKit/|Phone/|PhoneUITests/|scripts/|Factory\.xcodeproj/|tokens\.json$)' '\.github/workflows/ios\.yml$'
 
   audit:
     runs-on: ubuntu-latest
@@ -352,158 +359,17 @@ jobs:
           TEST: ${{ matrix.test }}
         run: node --test "scripts/${TEST}.live.ts"
 
-  apple-shared-tests:
-    # The Swift code that the Mac and the iOS app share. Nothing in these jobs is signed, and no login is used.
+  mac:
     needs: prepare
-    if: needs.prepare.outputs.apple == 'true'
-    runs-on: xcode-27
-    timeout-minutes: 12
-    defaults:
-      run:
-        working-directory: apps/apple
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: swift test --package-path FactoryKit
+    if: needs.prepare.outputs.mac == 'true'
+    uses: $/.github/workflows/mac.yml
+    with:
+      app: ${{ needs.prepare.outputs.mac-app == 'true' }}
 
-  apple-shared-release:
-    # A release has no made-up factory. Its code and the tests have to build without it.
+  ios:
     needs: prepare
-    if: needs.prepare.outputs.apple == 'true'
-    runs-on: xcode-27
-    timeout-minutes: 12
-    defaults:
-      run:
-        working-directory: apps/apple
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: swift build --package-path FactoryKit -c release --build-tests -Xswiftc -enable-testing
-      # With the same flags, or everything is compiled a second time.
-      - name: Lay out 500 tickets within the time limit
-        run: >-
-          swift test --package-path FactoryKit -c release --skip-build -Xswiftc -enable-testing
-          --filter stress500Tickets1500DependenciesMeetsBudget
-
-  mac-build:
-    needs: prepare
-    if: needs.prepare.outputs.apple == 'true'
-    runs-on: xcode-27
-    timeout-minutes: 12
-    defaults:
-      run:
-        working-directory: apps/apple
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: xcodebuild build -quiet -project Factory.xcodeproj -scheme FactoryMac -destination platform=macOS
-
-  mac-tests:
-    # The screens of the Mac app, drawn in windows that never open.
-    needs: prepare
-    if: needs.prepare.outputs.apple == 'true'
-    runs-on: xcode-27
-    timeout-minutes: 12
-    defaults:
-      run:
-        working-directory: apps/apple
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: swift test --package-path Mac
-
-  ios-build:
-    # Compiles the app and its tests once for the two jobs below.
-    needs: prepare
-    if: needs.prepare.outputs.apple == 'true'
-    runs-on: xcode-27
-    timeout-minutes: 12
-    defaults:
-      run:
-        working-directory: apps/apple
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: >-
-          xcodebuild build-for-testing -quiet -project Factory.xcodeproj -scheme FactoryPhone
-          -destination "generic/platform=iOS Simulator" ARCHS=arm64 -derivedDataPath "$RUNNER_TEMP/ios"
-      # Packed, since an artifact doesn't keep the right to run a program.
-      - run: tar -czf "$RUNNER_TEMP/ios-build.tar.gz" -C "$RUNNER_TEMP/ios/Build" Products
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ios-build
-          path: ${{ runner.temp }}/ios-build.tar.gz
-          if-no-files-found: error
-          retention-days: 1
-
-  ios-ui-tests:
-    # Taps through the app as a person does. The approval with a code takes as long as all other tests together, so it
-    # has a machine of its own. A new test runs with the others. The scheme's shared tests belong to apple-shared-tests.
-    # Each test has a limit, so one that hangs is named.
-    name: ios-ui-tests (${{ matrix.screens }})
-    needs: [prepare, ios-build]
-    if: needs.prepare.outputs.apple == 'true'
-    runs-on: xcode-27
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - screens: approval with a code
-            tests: -only-testing:PhoneUITests/PhoneUITests/testCodeConfirmsTheDisplayedMergeAndBothMenusLeadBackToIt
-          - screens: all others
-            tests: -only-testing:PhoneUITests -skip-testing:PhoneUITests/PhoneUITests/testCodeConfirmsTheDisplayedMergeAndBothMenusLeadBackToIt
-    steps:
-      # A starting simulator takes the whole machine: beside it, this download took up to four minutes.
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: ios-build
-      - run: tar -xzf ios-build.tar.gz
-      - name: Start a simulator
-        run: |
-          phone=$(xcrun simctl create ci "iPhone 17")
-          echo "PHONE=$phone" >> "$GITHUB_ENV"
-          xcrun simctl bootstatus "$phone" -b
-        timeout-minutes: 8
-      # Parallel tests would run on a copy of the simulator, which has to start as well.
-      - name: Tap through the app
-        run: >-
-          xcodebuild test-without-building -xctestrun Products/*.xctestrun
-          -destination "id=$PHONE" -parallel-testing-enabled NO
-          -test-timeouts-enabled YES -maximum-test-execution-time-allowance 300 ${{ matrix.tests }}
-        timeout-minutes: 12
-
-  ios-behavior-tests:
-    # The app's own checks of its screens and state, run inside the app.
-    needs: [prepare, ios-build]
-    if: needs.prepare.outputs.apple == 'true'
-    runs-on: xcode-27
-    timeout-minutes: 18
-    steps:
-      # A starting simulator takes the whole machine: beside it, this download took up to four minutes.
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: ios-build
-      - run: tar -xzf ios-build.tar.gz
-      - name: Start a simulator
-        run: |
-          phone=$(xcrun simctl create ci "iPhone 17")
-          echo "PHONE=$phone" >> "$GITHUB_ENV"
-          xcrun simctl bootstatus "$phone" -b
-        timeout-minutes: 8
-      - name: Run the checks inside the app
-        run: |
-          set -o pipefail
-          xcrun simctl install "$PHONE" Products/Debug-iphonesimulator/FactoryPhone.app
-          xcrun simctl launch --console "$PHONE" com.example.factory.phone -runTests | tee phone-tests.log
-          checks=$(grep -c '^RUN ' phone-tests.log)
-          grep -Fx "PhoneBehaviorTests: $checks/$checks passed" phone-tests.log
-        timeout-minutes: 5
+    if: needs.prepare.outputs.ios == 'true'
+    uses: $/.github/workflows/ios.yml
 
   package:
     needs: prepare
@@ -535,13 +401,8 @@ jobs:
         images,
         container-runtime,
         live-path,
-        apple-shared-tests,
-        apple-shared-release,
-        mac-build,
-        mac-tests,
-        ios-build,
-        ios-ui-tests,
-        ios-behavior-tests,
+        mac,
+        ios,
         package,
       ]
     runs-on: ubuntu-latest
@@ -561,7 +422,7 @@ jobs:
           node scripts/isolation.ts gate "$ISOLATION_REQUIRED" "$ISOLATION_RESULT"
           # A job that depends on the changed files ran if prepare said "true", and was skipped only if it said "false".
           echo "$NEEDS" | jq -e '. as $needs
-            | {"local-stack": "local-stack", "launcher-tests": "local-stack", "trace-storage": "local-stack", images: "images", "container-runtime": "container-runtime", "live-path": "live-path", "apple-shared-tests": "apple", "apple-shared-release": "apple", "mac-build": "apple", "mac-tests": "apple", "ios-build": "apple", "ios-ui-tests": "apple", "ios-behavior-tests": "apple"}
+            | {"local-stack": "local-stack", "launcher-tests": "local-stack", "trace-storage": "local-stack", images: "images", "container-runtime": "container-runtime", "live-path": "live-path", mac: "mac", ios: "ios"}
             | to_entries
             | map(select($needs[.key].result != {"true": "success", "false": "skipped"}[$needs.prepare.outputs[.value] // ""]) | .key)
             | if . == [] then true else error("not run as prepare asked: \(join(", "))") end' > /dev/null
