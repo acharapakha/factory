@@ -25,6 +25,7 @@ import { readProfiles, type WorkerProfiles } from "../../packages/features/proje
 import { mapping, readProjectYaml } from "../../packages/features/projects/src/project-yaml.ts";
 import { criticalPathsOf, passthroughOf } from "../../packages/features/projects/src/switches.ts";
 import { parseAccountEmails } from "../../packages/features/session/src/activities/host/accounts.ts";
+import { startLimitMs } from "../../packages/features/session/src/activities/host/start-limit.ts";
 import { acceptPause, cancelResume, requireClear, restartRequested, selected, watchIncident } from "./maintenance.ts";
 import { installation, localReport, startup } from "./recovery.ts";
 import { type Program, supervise } from "./supervisor.ts";
@@ -186,7 +187,8 @@ export function plan(
     const needed = providers.has(id);
     const path = needed
       ? env[name]?.trim() || installed(env, id) || join(dirname(machine.claudeProgram), id)
-      : env[name];
+      : // An owner without Antigravity never hears of it, even with a variable left over.
+        id === "codex" && env[name];
     return path ? [{ name, path, needed }] : [];
   });
   const paths = (list: typeof programs) => Object.fromEntries(list.map(({ name, path }) => [name, path]));
@@ -385,8 +387,7 @@ export function plan(
       ready: /^Runner ready /,
       // While a ticket is open and Claude can't be used, the owner can still see, decide and cancel.
       maySitOut: true,
-      // It first checks the Claude program, which can take three minutes.
-      withinMs: 300_000,
+      withinMs: startLimitMs(1 + Object.keys(extraProfiles).length),
     },
     // The supervisor skips the rest of the plan when the worker or runner sits out.
     ...(afterUpdate ? [reopen] : []),

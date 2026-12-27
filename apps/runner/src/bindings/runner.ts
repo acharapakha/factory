@@ -7,6 +7,7 @@ import {
   validateSettingsPatchForUser,
 } from "@acharapakha/factory-contracts";
 import { type ActivityName, activities as declared } from "@acharapakha/factory-contracts/temporal";
+import { startLimitMs } from "@acharapakha/factory-features/session/activities/host";
 import {
   assertNamespaceMode,
   NAMESPACE_MODE_PER_PROJECT,
@@ -260,8 +261,9 @@ export async function runRunner(
   ready: (line: string) => void,
   workers = runWorkers,
 ) {
-  // The local launcher waits five minutes for the ready line, including all the program checks.
-  const deadline = performance.now() + 300_000;
+  // The local launcher waits as long for the ready line.
+  const checked = config.projectIds.length * Object.keys(settings.profiles).length;
+  const deadline = performance.now() + startLimitMs(checked);
   const checks = await checkReports(settings.live, config.projectIds, report);
   const clear = () => Promise.all(Array.from(checks.values(), (check) => check.clear()));
   let stopped = false;

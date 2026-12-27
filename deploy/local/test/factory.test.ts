@@ -1097,7 +1097,7 @@ const reviewWithCodex = () =>
     .concat("\nprofiles:\n  second: { provider: codex, model: test, effort: low, modelClass: review }\n");
 
 // Why: the runner needs the same profiles as setup, even when YAML quoting or a generated ID matters.
-test("only the runner gets the normalized project profiles and its startup limit stays at five minutes", async (t) => {
+test("only the runner gets the normalized project profiles and has time to check each of them", async (t) => {
   const user = home(t);
   const at = places(user);
   const text = reviewWithCodex();
@@ -1136,13 +1136,22 @@ test("only the runner gets the normalized project profiles and its startup limit
   assert.equal(host.codexProgram, chosen);
   assert.equal(programs.find(({ name }) => name === "project setup")?.env.FACTORY_CODEX_PROGRAM, host.codexProgram);
   assert.equal(start(caller).find(({ name }) => name === "runner")?.env.FACTORY_CODEX_PROGRAM, join(user, "codex"));
-  assert.equal(runner.withinMs, 300_000);
+  // Why: each check may take three minutes, one after the other. A slow one must not keep the others from starting.
+  const limit = (list: typeof programs) => list.find(({ name }) => name === "runner")?.withinMs;
+  assert.equal(Object.keys(project.extraProfiles).length, 2);
+  assert.equal(limit(programs), 660_000);
+  const alone = { ...local, project: { ...project, extraProfiles: {} } };
+  assert.equal(
+    limit(plan(at, readStack(config), alone, caller, { stackRuns: true, token: "secret", boardToken: "board" })),
+    300_000,
+  );
   const missing = start({ PATH: bin });
   for (const program of ["project setup", "runner"])
     assert.equal(missing.find(({ name }) => name === program)?.env.FACTORY_CODEX_PROGRAM, join(bin, "codex"));
   // Why: an owner without this provider never hears of it, also when its program is installed.
   writeFileSync(join(user, "agy"), "");
-  assert.ok(!JSON.stringify(start(caller)).includes("FACTORY_AGY_PROGRAM"));
+  const leftOver = { ...caller, FACTORY_AGY_PROGRAM: join(user, "agy") };
+  assert.ok(!JSON.stringify(start(leftOver)).includes("FACTORY_AGY_PROGRAM"));
   writeFileSync(join(user, "project.yaml"), text.replace("codex, model: test", "agy, model: gemini-test"));
   const withAgy = readProject(at);
   assert.ok(!Array.isArray(withAgy), String(withAgy));
