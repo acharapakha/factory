@@ -1,4 +1,5 @@
 import { admissionVerb } from "./admission.ts";
+import { attachVerb } from "./attach.ts";
 import { guideVerb } from "./guide.ts";
 import { commandVerb, createCommands, createRegistry } from "./index.ts";
 import { projectVerb } from "./project.ts";
@@ -12,7 +13,13 @@ export function factoryRegistry(...options: Parameters<typeof createCommands>) {
   const registry = createRegistry();
   const commands = createCommands(...options);
   const verbs = [guideVerb(), commandVerb(commands), projectVerb(commands), admissionVerb(commands)];
-  verbs.push(queueVerb(commands), waitingVerb(commands), spendVerb(commands), ...terminalVerbs(commands));
+  verbs.push(
+    attachVerb(commands),
+    queueVerb(commands),
+    waitingVerb(commands),
+    spendVerb(commands),
+    ...terminalVerbs(commands),
+  );
   for (const verb of verbs) registry.add(verb);
   return registry;
 }

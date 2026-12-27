@@ -15,6 +15,7 @@ import * as items from "../statements/items.ts";
 import { bindRemarks, pending } from "../statements/remarks.ts";
 import * as sql from "../statements/run-evidence.ts";
 import { contentKey, maxItemEvidence } from "../statements/run-evidence.ts";
+import { shareFence } from "../statements/runs.ts";
 import * as ship from "../statements/ship.ts";
 import type { Tx } from "../transaction.ts";
 import { priorAnswer, recordActivityWith, repository } from "./activity.ts";
@@ -31,6 +32,8 @@ import { type Artifact, raise } from "./evidence.ts";
 import { conflict, invalid, superseded } from "./refusal.ts";
 import { assertFence, execution, json, key, reserved } from "./runs.ts";
 
+// Leave space for run outlines, item transitions and the final item outline.
+const maxForText = 4900;
 /** An agent stops earlier, so its records can't take the room of the item's own facts and the next turns. */
 const maxForRecord = 4500;
 
@@ -62,6 +65,12 @@ async function contentWithin(tx: Tx, itemId: C.ItemId, limit: number) {
   return found.content;
 }
 
+function joinedLabels(held: readonly C.Labels[]) {
+  const uSources = sortSet([...new Set(held.flatMap((l) => l.uSources))]);
+  const sSources = sortSet([...new Set(held.flatMap((l) => l.sSources))]);
+  return { untrusted: uSources.length > 0, sensitive: sSources.length > 0, uSources, sSources };
+}
+
 // The stored run names the item and assignment. A caller supplies just its fence.
 async function evidence(
   ctx: ProjectContext,
@@ -75,10 +84,7 @@ async function evidence(
   const [run] = await tx.query(sql.boundRun, runId);
   if (!run) superseded();
   // This takes the project's label lock, so no label or content can be added until the end of the transaction.
-  const held = await tx.query(labelSources, runId);
-  const uSources = sortSet([...new Set(held.flatMap((l) => l.uSources))]);
-  const sSources = sortSet([...new Set(held.flatMap((l) => l.sSources))]);
-  const labels = { untrusted: uSources.length > 0, sensitive: sSources.length > 0, uSources, sSources };
+  const labels = joinedLabels(await tx.query(labelSources, runId));
   const [item] = await tx.query(items.item, run.itemId);
   if (!item) throw new Error("Missing item");
   const within = await contentWithin(tx, run.itemId, limit);
@@ -221,6 +227,31 @@ export function readRunEvidence<T>(
 }
 
 const activity = recordActivityWith((tx, project) => ({
+  async finished({ runId, outcome }: C.RecordSummaryRequest) {
+    const [run] = await tx.query(shareFence, runId);
+    if (!run || run.state.tag !== outcome.variant) invalid("The outcome does not match the stored run");
+    let stored = outcome;
+    if (outcome.variant === "failed" && run.state.tag === "failed") {
+      // The workflow can distinguish a failure that the transition records only as provision_failed.
+      const { reason } = run.state;
+      if (
+        outcome.cause !== reason &&
+        !(reason === "provision_failed" && outcome.cause === "auth_isolation_unsupported")
+      )
+        invalid("The failure does not match the stored run");
+      stored = { ...outcome, cause: reason };
+    }
+    if (outcome.variant === "superseded") {
+      const cause = run.reason === "successor" ? "successor_started" : "failover_decided";
+      if (outcome.cause !== cause) invalid("The supersession does not match the stored run");
+    }
+    const [linked] = await tx.query(sql.runMetadata, runId, outcome.variant === "completed");
+    if (outcome.variant === "completed" && linked?.resultRef !== outcome.resultRef)
+      invalid("The result does not match the stored run");
+    const aggregate = linked ? { kind: "item", id: linked.itemId } : { kind: "run", id: runId };
+    const labels = joinedLabels(await tx.query(linked ? sql.itemLabels : labelSources, aggregate.id));
+    return { aggregate, labels, outcome: stored, metadata: linked?.metadata };
+  },
   async bind(
     request: C.BatchRequest,
     batch: C.BoundBatch,
@@ -250,6 +281,67 @@ const contextsOf = ({ runId, assignmentId, itemId }: RunEvidence["run"]) =>
     { kind: "assignment", id: assignmentId },
     { kind: "item", id: itemId },
   ] as const satisfies readonly { kind: string; id: string }[];
+
+/** The receipt and the fact share a transaction. A replay never recomputes the outline. */
+export async function recordRunOutline(
+  ctx: ProjectContext,
+  input: C.RecordSummaryRequest,
+  servingBuild: string,
+  describe: (outcome: C.RunOutcome, run: sql.RunMetadata | undefined) => string,
+): Promise<C.RecordSummaryResult> {
+  const request = structuredClone(input);
+  if (
+    !C.validateContract("urn:factory:context:RecordSummaryRequest:1", request).ok ||
+    request.projectId !== ctx.projectId
+  )
+    invalid("run summary");
+  const { projectId, runId } = request;
+  const result = await activity(
+    ctx,
+    {
+      workflowId: `summary/${runId}`,
+      effectSeq: 0,
+      operation: "context.recordSummary.v1",
+      input: json(request),
+    },
+    async ({ area, labelCursor }) => {
+      const { aggregate, labels, outcome, metadata } = await area.finished(request);
+      const eventId = `outline-${digestOf(["run.outline", projectId, runId]).slice(7)}`;
+      return {
+        result: { summaryId: eventId },
+        entries: [
+          {
+            eventId,
+            contexts: [aggregate],
+            aggregate,
+            labels,
+            inputs: [],
+            labelCursor: await labelCursor(),
+            provenance: {
+              provenanceId: eventId,
+              sourceKind: "control",
+              producer: repository(ctx).actor,
+              parentRefs: [],
+              observedAt: new Date().toISOString(),
+              labels,
+            },
+            servingBuild,
+            causation: { variant: "request", requestId: eventId, correlationId: runId },
+            body: {
+              variant: "fact",
+              factType: "run.outline",
+              subjectId: runId,
+              statement: describe(outcome, metadata),
+              evidence: [],
+            },
+          },
+        ],
+      };
+    },
+  );
+  if (!C.validateRecordSummaryResult(result)) throw new Error("Invalid stored run summary");
+  return result;
+}
 
 function contentOf(
   { run }: RunEvidence,
@@ -420,7 +512,7 @@ export async function recordTurnObjective(
   const base = { batchId: `batch-${key}`, logicalTurn, objectiveRef: artifactId, possiblySeen, refused: [] };
   let written = false;
   const stored = await activity(ctx, objectiveIdentity(logicalTurn), async ({ area, labelCursor }) => {
-    const sources = await area.open(ctx, logicalTurn, fence, maxItemEvidence, false);
+    const sources = await area.open(ctx, logicalTurn, fence, maxForText, false);
     if (remarkIds.length || deliveryIds.length) await area.requireWriter(fence, sources.run);
     const derived = derive(sources);
     if (withheld(sources, derived.labels)) invalid("Unsafe turn content");
@@ -471,7 +563,7 @@ export async function itemText(tx: Tx, value: ItemText, cursor: number): Promise
   )
     invalid("item text");
   const aggregate = { kind: "item", id: itemId };
-  if (!(await contentWithin(tx, itemId, maxItemEvidence - 1))) invalid("the item has too many records");
+  if (!(await contentWithin(tx, itemId, maxForText - 1))) invalid("the item has too many records");
   return {
     ...text,
     contexts: [aggregate],
