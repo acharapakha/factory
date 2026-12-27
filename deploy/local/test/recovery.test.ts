@@ -64,6 +64,7 @@ function recoveryHome(t: TestContext) {
     copyFileSync(join(import.meta.dirname, "..", name), file(`deploy/local/${name}`));
   for (const path of [
     "apps/api/src/bindings/incident-case.ts",
+    "apps/api/src/bindings/project-requests.ts",
     "packages/features",
     "packages/contracts",
     "packages/domain",
@@ -896,6 +897,195 @@ test("stopped without init inspects work but refuses a command on the live stack
   const copy = local("update", "stopped", "echo", "copied");
   assert.doesNotMatch(copy.stdout, /copied/);
   assert.match(copy.stderr, /No managed installation/);
+});
+
+const holdPath = (home: string) => join(home, "project-requests", "hold.json");
+
+async function newHold(home: string, previous?: string) {
+  const file = holdPath(home);
+  const until = Date.now() + 5000;
+  while (Date.now() < until) {
+    if (existsSync(file)) {
+      const { since } = JSON.parse(readFileSync(file, "utf8"));
+      if (typeof since === "string" && since !== previous) return since;
+    }
+    await pause(25);
+  }
+  assert.fail("Maintenance did not publish its hold.");
+}
+
+test("drain waits for its hold, freezes a just-added project, and abort releases the hold", async (t) => {
+  const { at, root, env, start, local, put, putJson, snapshot, projectFile } = await managedHome(t);
+  await start("up");
+  put("mounted", "db");
+  const readiness = join(at.home, "readiness.json");
+  const hold = holdPath(at.home);
+  const expired = "2020-01-01T00:00:00.000Z";
+  mkdirSync(dirname(hold), { mode: 0o700 });
+  writePrivate(hold, JSON.stringify({ kind: "update", since: expired, projects: [PROJECT] }));
+  const closed = new Set<string>();
+  const projects = [PROJECT, id(2)];
+  let discovered = false;
+  const server = createServer(async (request, response) => {
+    response.setHeader("content-type", "application/json");
+    if (request.url === "/v1/capabilities") {
+      discovered = true;
+      return response.end(
+        JSON.stringify({ versions: { bootstrap: 1, families: [] }, authorizedChoices: projects, operations: [] }),
+      );
+    }
+    const projectId = request.url?.split("/")[3] ?? "";
+    if (request.method === "POST") {
+      let body = "";
+      for await (const chunk of request) body += chunk;
+      if (JSON.parse(body).payload.draining) closed.add(projectId);
+      else closed.delete(projectId);
+      return response.destroy();
+    }
+    response.end(
+      JSON.stringify({
+        projectId,
+        mode: "manual",
+        maxOpen: 1,
+        revision: 1,
+        draining: closed.has(projectId),
+        activeItemIds: [],
+      }),
+    );
+  });
+  t.after(() => server.close());
+  await once(server.listen(0, "127.0.0.1"), "listening");
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const update = (action: string) => {
+    const child = spawn(process.execPath, ["deploy/local/update.ts", action], {
+      cwd: root,
+      env: { ...env, FACTORY_PORT: String(address.port), FACTORY_TOKEN: "owner" },
+      timeout: 10_000,
+    });
+    let stderr = "";
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+    });
+    return once(child, "close").then(([code]) => ({ code, stderr }));
+  };
+
+  writePrivate(at.running, JSON.stringify([{ name: "factory:up", pid: process.pid, since: "today" }]));
+  const publish = (holdSince: string, busy: boolean) =>
+    writePrivate(readiness, JSON.stringify({ additions: { open: false, holdSince, busy } }));
+  publish(expired, false);
+  const draining = update("drain");
+  const since = await newHold(at.home, expired);
+  await pause(350);
+  assert.equal(discovered, false, "a stale acknowledgement must not allow enumeration");
+  publish(since, true);
+  await pause(350);
+  assert.equal(discovered, false, "a busy acknowledgement must not allow enumeration");
+  projectFile(2);
+  putJson("inventory", {
+    state: "complete",
+    projects: [...snapshot({}).projects, ...snapshot({ projectId: id(2) }).projects],
+  });
+  publish(since, false);
+  assert.deepEqual(await draining, { code: 0, stderr: "" });
+  assert.deepEqual(closed, new Set(projects));
+  const frozen = JSON.parse(readFileSync(hold, "utf8"));
+  assert.deepEqual(frozen.projects, projects);
+
+  writePrivate(at.running, "[]");
+  projectFile(3);
+  const settled = [...snapshot({}).projects, ...snapshot({ projectId: id(2) }).projects];
+  putJson("inventory", { state: "complete", projects: [...settled, ...snapshot({ projectId: id(3) }).projects] });
+  for (const result of [local("update", "stopped"), local("update", "stopped", "echo", "copied")]) {
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /frozen update set/);
+    assert.doesNotMatch(result.stdout, /copied/);
+  }
+  rmSync(join(at.home, "projects/repo3.yaml"));
+  putJson("inventory", { state: "complete", projects: settled });
+  writePrivate(hold, JSON.stringify({ ...frozen, since: expired }));
+  assert.match(local("update", "stopped").stderr, /update hold expired/);
+  writePrivate(hold, JSON.stringify(frozen));
+  assert.deepEqual(await update("abort"), { code: 0, stderr: "" });
+  assert.equal(existsSync(hold), false);
+  assert.equal(closed.size, 0);
+
+  // A pre-additions launcher has no acknowledgement to send.
+  writePrivate(at.running, JSON.stringify([{ name: "factory:up", pid: process.pid, since: "today" }]));
+  writePrivate(readiness, JSON.stringify({ ready: projects }));
+  assert.deepEqual(await update("drain"), { code: 0, stderr: "" });
+});
+
+test("backup defers a busy addition before requesting a stop", async (t) => {
+  const { at, root, env, start, path, put, healthy } = await managedHome(t);
+  await start("up");
+  put("partial", healthy);
+  put("mounted", "db");
+  put("calls", "");
+  const maintenance = randomUUID();
+  const running = JSON.stringify([{ name: "factory:up", pid: process.pid, since: "today", maintenance }]);
+  writePrivate(at.running, running);
+  const readiness = join(at.home, "readiness.json");
+  writePrivate(readiness, JSON.stringify({ additions: { open: true } }));
+  const child = spawn(process.execPath, ["deploy/local/maintenance.ts", "backup", "echo", "copied"], {
+    cwd: root,
+    env,
+    timeout: 8000,
+  });
+  let stderr = "";
+  child.stderr.on("data", (chunk) => {
+    stderr += chunk;
+  });
+  const done = once(child, "close");
+  const holdSince = await newHold(at.home);
+  writePrivate(readiness, JSON.stringify({ additions: { open: false, holdSince, busy: true } }));
+  assert.deepEqual(await done, [1, null]);
+  assert.match(stderr, /Backup deferred: a project addition is running/);
+  assert.equal(readFileSync(at.running, "utf8"), running);
+  assert.equal(existsSync(path(maintenance)), false);
+  assert.equal(existsSync(path("resume")), false);
+  assert.equal(existsSync(holdPath(at.home)), false);
+  assert.doesNotMatch(readFileSync(join(root, "calls"), "utf8"), /compose down|inventory/);
+});
+
+test("a new launcher clears an abandoned backup hold and keeps an update hold", async (t) => {
+  const { at, start } = recoveryHome(t);
+  const hold = holdPath(at.home);
+  mkdirSync(dirname(hold), { mode: 0o700 });
+  const since = new Date().toISOString();
+  writePrivate(hold, JSON.stringify({ kind: "backup", since }));
+  await start("up");
+  assert.ok(!existsSync(hold));
+  const update = JSON.stringify({ kind: "update", since, projects: [PROJECT] });
+  writePrivate(hold, update);
+  await start("up");
+  assert.equal(readFileSync(hold, "utf8"), update);
+});
+
+test("only a failed project without work may lack its Temporal namespace", async (t) => {
+  const { start, local, check, put, putJson, snapshot } = await managedHome(t);
+  await start("up");
+  const failed = id(2);
+  putJson("temporal", { [`proj-${failed}`]: "missing_namespace" });
+  for (const [changes, allowed] of [
+    [{ lifecycle: "provisioning_failed" }, true],
+    [{ lifecycle: "provisioning_failed", endedItemIds: ["ended-ticket"] }, false],
+    [{ lifecycle: "active" }, false],
+  ] as const) {
+    putJson("inventory", {
+      state: "complete",
+      projects: [...snapshot({}).projects, ...snapshot({ projectId: failed, ...changes }).projects],
+    });
+    put("mounted", "db");
+    const updated = local("update", "stopped");
+    put("mounted", "");
+    const backup = local("maintenance", "backup", "echo", "copied");
+    const recovery = check();
+    assert.equal(updated.status, allowed ? 0 : 1, updated.stderr);
+    assert.equal(backup.status, allowed ? 0 : 1, backup.stderr);
+    assert.match(recovery.stdout, allowed ? /Recovery check: consistent/ : /namespace .* is missing.*divergent/s);
+    if (!allowed) for (const result of [updated, backup]) assert.match(result.stderr, /Cannot inspect workflows/);
+  }
 });
 
 // The supervisor gives the reopen step only the API settings, even with a custom Compose project.

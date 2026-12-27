@@ -28,7 +28,15 @@ import { criticalPathsOf, passthroughOf } from "../../packages/features/projects
 import { parseAccountEmails } from "../../packages/features/session/src/activities/host/accounts.ts";
 import { loadPacks } from "../../packages/platform/packs/src/index.ts";
 import { compatible, launch } from "./launch.ts";
-import { acceptPause, cancelResume, requireClear, restartRequested, selected, watchIncident } from "./maintenance.ts";
+import {
+  acceptPause,
+  cancelResume,
+  clearAdditionHold,
+  requireClear,
+  restartRequested,
+  selected,
+  watchIncident,
+} from "./maintenance.ts";
 import { readProjects } from "./projects.ts";
 import { installation, localReport } from "./recovery.ts";
 import { type Program, supervise } from "./supervisor.ts";
@@ -1060,6 +1068,7 @@ export async function up(
   // Without a private home there is nothing to hold, and this start ends before it changes anything.
   const homeProblem = folderProblem(at.home);
   using _held = homeProblem === undefined ? onlyStart(at) : undefined;
+  if (_held) clearAdditionHold(at, "backup");
   const choice = selected(at, env);
   at = choice.at;
   env = choice.env;

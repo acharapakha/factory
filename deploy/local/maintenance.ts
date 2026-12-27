@@ -8,10 +8,13 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as pause } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { checkRegister, type Register } from "../../apps/api/src/bindings/incident-case.ts";
+import { type ProjectRequestHold, readHold } from "../../apps/api/src/bindings/project-requests.ts";
+import { validateProjectId } from "../../packages/contracts/src/index.ts";
 import {
   fileProblem,
   folderProblem,
   liveLauncher,
+  localProjects,
   onlyStart,
   type Places,
   places,
@@ -28,6 +31,109 @@ const directory = (at: Places) => join(at.home, "maintenance");
 const present = (path: string) => lstatSync(path, { throwIfNoEntry: false }) !== undefined;
 const pending = (at: Places) => join(directory(at), "resume");
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
+const holdFile = (at: Places) => join(at.home, "project-requests", "hold.json");
+const holdLifetime = 2 * 60 * 60 * 1000;
+type Launcher = Parameters<typeof liveLauncher>[0] & { readonly maintenance?: string };
+const recordedLauncher = (at: Places) => (present(at.running) ? read<readonly Launcher[]>(at.running)[0] : undefined);
+
+/** A crashed command cannot keep admission closed indefinitely. Keep its file for the stopped check. */
+export function readAdditionHold(file: string) {
+  const hold = readHold(file);
+  if (!hold) return;
+  const age = Date.now() - Date.parse(hold.since);
+  return age >= 0 && age < holdLifetime ? hold : undefined;
+}
+
+function editHold<T>(at: Places, edit: (file: string) => T): T {
+  const problem = folderProblem(at.home);
+  if (problem) throw new Refused(problem);
+  using lock = new DatabaseSync(join(at.home, "additions.lock"), { timeout: 1000 });
+  lock.exec("BEGIN EXCLUSIVE");
+  return edit(holdFile(at));
+}
+
+export function beginAdditionHold(at: Places, kind: ProjectRequestHold["kind"]) {
+  const since = new Date().toISOString();
+  editHold(at, (file) => {
+    if (kind === "backup" && readHold(file)?.kind === "update")
+      throw new Refused("An update holds the project set. Abort the update before taking a running backup.");
+    if (readAdditionHold(file)) throw new Refused("Project additions are already held for maintenance.");
+    mkdirSync(join(at.home, "project-requests"), { mode: 0o700, recursive: true });
+    writePrivate(file, JSON.stringify({ kind, since }));
+  });
+  const check = () => {
+    requireClear(at);
+    if (readAdditionHold(holdFile(at))?.since !== since) throw new Refused("The project additions hold ended.");
+  };
+  return {
+    check,
+    async wait(until: number) {
+      const readiness = join(at.home, "readiness.json");
+      const additions = () => (present(readiness) ? read<{ additions?: unknown }>(readiness).additions : undefined);
+      const launcher = recordedLauncher(at);
+      if (!launcher || additions() === undefined) return; // A launcher from before project additions.
+      if (!(await liveLauncher(launcher))) {
+        try {
+          process.kill(launcher.pid, 0);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ESRCH") return;
+        }
+        throw new Refused("Cannot identify the running launcher.");
+      }
+      for (;;) {
+        check();
+        if (!isDeepStrictEqual(launcher, recordedLauncher(at))) throw new Refused("The running launcher changed.");
+        const status = additions();
+        if (status === undefined) throw new Refused("The launcher stopped reporting project additions.");
+        if (
+          status &&
+          typeof status === "object" &&
+          "open" in status &&
+          status.open === false &&
+          "holdSince" in status &&
+          status.holdSince === since
+        ) {
+          if (!("busy" in status) || status.busy === false) return;
+          if (kind === "backup" && status.busy === true)
+            throw new Refused("Backup deferred: a project addition is running.");
+        }
+        const remaining = until - Date.now();
+        if (remaining <= 0) throw new Refused("Timed out waiting for the project additions queue.");
+        await pause(Math.min(250, remaining));
+      }
+    },
+    freeze(projects: readonly string[]) {
+      editHold(at, (file) => {
+        check();
+        if (!projects.every(validateProjectId) || new Set(projects).size !== projects.length)
+          throw new Refused("Invalid project IDs in the maintenance set.");
+        writePrivate(file, JSON.stringify({ kind, since, projects }));
+      });
+    },
+    [Symbol.dispose]() {
+      clearAdditionHold(at, kind, since);
+    },
+  };
+}
+
+export function clearAdditionHold(at: Places, kind: ProjectRequestHold["kind"], since?: string) {
+  if (!present(holdFile(at))) return;
+  editHold(at, (file) => {
+    const hold = readHold(file);
+    if (hold?.kind === kind && (since === undefined || hold.since === since)) rmSync(file);
+  });
+}
+
+export async function stoppedProjectFiles(at: Places, env: NodeJS.ProcessEnv) {
+  const projects = (await localProjects(at, env)).map(({ projectId }) => projectId);
+  const hold = readHold(holdFile(at));
+  if (hold?.kind === "update") {
+    if (!isDeepStrictEqual(hold.projects?.toSorted(), projects.toSorted()))
+      throw new Refused("The project files differ from the frozen update set. Run drain again before updating.");
+    if (!readAdditionHold(holdFile(at))) throw new Refused("The update hold expired. Run drain again before updating.");
+  }
+  return projects;
+}
 
 type Pair = {
   installation: string;
@@ -247,8 +353,8 @@ export function restartRequested(at: Places, pair: Pair) {
   return true;
 }
 
-async function pauseRunning(at: Places, pair: Pair, id: string) {
-  if (!uuid.test(id)) throw new Refused("Cannot identify the running launcher.");
+async function pauseRunning(at: Places, pair: Pair, id: string | undefined) {
+  if (!id || !uuid.test(id)) throw new Refused("Cannot identify the running launcher.");
   const request = join(directory(at), id);
   if (present(pending(at))) throw new Refused("A maintenance stop is already pending.");
   writeFileSync(request, JSON.stringify(pair), { flag: "wx", mode: 0o600, flush: true });
@@ -327,8 +433,17 @@ export async function offline(home: Places, input: NodeJS.ProcessEnv, command: s
   const { at, env, config, volume, pair } = selected(home, settings, "deploy/local");
   if (!pair || !config || !volume) throw new Refused("No managed installation.");
   if (backup && present(pending(at))) throw new Refused("Resume the previous maintenance stop first.");
+  const launcher = backup ? recordedLauncher(at) : undefined;
+  if (launcher && !(await liveLauncher(launcher))) throw new Refused("Cannot identify the running launcher.");
+  using _offline = launcher ? undefined : onlyStart(at);
+  using hold = launcher ? beginAdditionHold(at, "backup") : undefined;
+  await hold?.wait(Date.now() + 5000);
   const { blockers, servedProjects, waitForUpdate } = await import("./update.ts");
-  const projects = await servedProjects(at, env);
+  const files = backup
+    ? (await localProjects(at, env)).map(({ projectId }) => projectId)
+    : await stoppedProjectFiles(at, env);
+  hold?.freeze(files);
+  const projects = await servedProjects(at, env, files);
   const stack = readStack(config);
   const idle = async () => {
     const found = await blockers(at, stack, projects);
@@ -344,13 +459,12 @@ export async function offline(home: Places, input: NodeJS.ProcessEnv, command: s
     )
       throw new Refused("Backup requires the clean checkout of the last successful setup.");
   };
-  const known = backup && present(at.running) ? JSON.parse(readFileSync(at.running, "utf8")) : [];
-  if (known.length) {
-    if (!(await liveLauncher(known[0]))) throw new Refused("Cannot identify the running launcher.");
+  if (launcher) {
     await verify(verifiedStorage(at, config, env, "running"));
     await idle();
+    hold?.check();
   }
-  using _lock = known.length ? await pauseRunning(at, pair, known[0].maintenance) : onlyStart(at);
+  using _lock = launcher ? await pauseRunning(at, pair, launcher.maintenance) : undefined;
   await runLocked(at, env, command, volume, async () => {
     await stopped(at, env);
     if (selected(home, settings, "deploy/local").config !== config) throw new Refused("The installation changed.");

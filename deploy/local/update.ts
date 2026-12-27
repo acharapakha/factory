@@ -21,8 +21,15 @@ import {
   readStack,
   type Stack,
 } from "./factory.ts";
-import { offline, requireClear, selected } from "./maintenance.ts";
-import { verifiedStorage } from "./recovery.ts";
+import {
+  beginAdditionHold,
+  clearAdditionHold,
+  offline,
+  requireClear,
+  selected,
+  stoppedProjectFiles,
+} from "./maintenance.ts";
+import { failedWithoutWork, verifiedStorage } from "./recovery.ts";
 
 const run = promisify(execFile);
 const hour = 3_600_000;
@@ -81,7 +88,7 @@ async function admission(owner: Owner, projects: readonly string[], draining: bo
 
 const outstanding = ["intakes", "items", "runs", "deliveries", "turns", "approvals", "effects"] as const;
 type Project = { projectId: ProjectId; lifecycle: string; effects: { state: string; stepTags: unknown[] }[] } & Record<
-  (typeof outstanding)[number],
+  (typeof outstanding)[number] | "stepIds" | "endedItemIds" | "endedRunIds" | "endedStepIds",
   unknown[]
 >;
 
@@ -122,6 +129,11 @@ export async function blockers(at: Places, stack: Stack, served: readonly string
     limit: { signal, deadline: Date.now() + 30_000 },
   });
   for (const project of inspected) {
+    if (
+      project.state === "missing_namespace" &&
+      projects.some((row) => row.projectId === project.projectId && failedWithoutWork(row))
+    )
+      continue;
     if (project.state !== "registered") throw new Refused(`Cannot inspect workflows for ${project.projectId}.`);
     if (project.running.length) found.push(`${project.projectId} running workflows: ${project.running.length}`);
   }
@@ -135,12 +147,17 @@ export async function waitForUpdate(
   inspect: () => Promise<string[]>,
   withinMs = hour,
   home?: Places,
+  checkHold?: () => void,
 ) {
   const end = Date.now() + withinMs;
-  if (home) requireClear(home);
+  const check = () => {
+    if (home) requireClear(home);
+    checkHold?.();
+  };
+  check();
   let gates = owner ? await change(owner, projects, true) : [];
   for (;;) {
-    if (home) requireClear(home);
+    check();
     const active = gates.flatMap((gate) => gate.activeItemIds);
     let pending = active.length ? active : await inspect();
     if (!pending.length && owner) {
@@ -154,7 +171,7 @@ export async function waitForUpdate(
       pending = gates.flatMap((gate) => gate.activeItemIds);
     }
     if (!pending.length) {
-      if (home) requireClear(home);
+      check();
       return;
     }
     const remaining = end - Date.now();
@@ -166,8 +183,8 @@ export async function waitForUpdate(
 }
 
 /** The installed API can serve fewer projects than have files. Name them in FACTORY_PROJECTS then. */
-export async function servedProjects(at: Places, env: NodeJS.ProcessEnv) {
-  const local = (await localProjects(at, env)).map(({ projectId }) => projectId);
+export async function servedProjects(at: Places, env: NodeJS.ProcessEnv, files?: readonly string[]) {
+  const local = files ?? (await localProjects(at, env)).map(({ projectId }) => projectId);
   const projects = env.FACTORY_PROJECTS?.split(",").map((id) => id.trim()) ?? local;
   if (
     !projects.some((id) => local.includes(id)) ||
@@ -184,7 +201,22 @@ async function main(env: NodeJS.ProcessEnv) {
     throw new Refused("Usage: update.ts drain|legacy|stopped [COMMAND [ARG...]]|abort");
   const home = places();
   if (command.length) return offline(home, env, command, "update");
-  const projects = await servedProjects(home, env);
+  using _held = action === "stopped" ? onlyStart(home) : undefined;
+  const until = Date.now() + hour;
+  if (action === "drain") requireClear(home);
+  const hold = action === "drain" ? beginAdditionHold(home, "update") : undefined;
+  let draining = false;
+  using _release = {
+    [Symbol.dispose]: () => {
+      if (!draining) hold?.[Symbol.dispose]();
+    },
+  };
+  await hold?.wait(until);
+  const files =
+    action === "stopped"
+      ? await stoppedProjectFiles(home, env)
+      : hold && (await localProjects(home, env)).map(({ projectId }) => projectId);
+  const projects = await servedProjects(home, env, files);
   let owner: Owner | undefined;
   if (action === "abort" || action === "drain") {
     requireClear(home);
@@ -200,11 +232,11 @@ async function main(env: NodeJS.ProcessEnv) {
       requireClear(home);
       await reopen(owner, projects);
       requireClear(home);
+      clearAdditionHold(home, "update");
       console.log("Admission is open.");
       return;
     }
   }
-  using _held = action === "stopped" ? onlyStart(home) : undefined;
   const { at, env: chosen, config: managed } = selected(home, env, "deploy/local");
   if (action === "stopped") {
     const found = await previousStart(at, env, "stopped");
@@ -221,6 +253,8 @@ async function main(env: NodeJS.ProcessEnv) {
       })
     ).stdout;
   const stack = readStack(config);
+  if (hold && files) hold.freeze(files);
+  draining = true;
   await waitForUpdate(
     owner,
     projects,
@@ -228,8 +262,9 @@ async function main(env: NodeJS.ProcessEnv) {
       if (managed) verifiedStorage(at, managed, settings, "running");
       return blockers(at, stack, projects);
     },
-    action === "stopped" ? 0 : hour,
+    action === "stopped" ? 0 : Math.max(0, until - Date.now()),
     home,
+    hold?.check,
   );
 }
 

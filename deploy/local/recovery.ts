@@ -249,6 +249,32 @@ export function installation(
 type Inventory = Extract<Awaited<ReturnType<ReturnType<typeof migrationPlan>["inventory"]>>, { state: string }>;
 type Project = Inventory["projects"][number];
 
+const workLists = [
+  "intakes",
+  "items",
+  "stepIds",
+  "runs",
+  "deliveries",
+  "turns",
+  "approvals",
+  "effects",
+  "endedItemIds",
+  "endedRunIds",
+  "endedStepIds",
+] as const;
+
+export function failedWithoutWork(
+  project: { lifecycle: string } & Partial<Record<(typeof workLists)[number], unknown>>,
+) {
+  return (
+    project.lifecycle === "provisioning_failed" &&
+    workLists.every((key) => {
+      const rows = project[key];
+      return Array.isArray(rows) && rows.length === 0;
+    })
+  );
+}
+
 function inventory(env: NodeJS.ProcessEnv): Promise<Inventory | string> {
   return new Promise((resolve) => {
     const options = { cwd: repository, env, timeout: 30_000, killSignal: "SIGKILL" as const, maxBuffer: 1 << 24 };
@@ -353,7 +379,7 @@ async function compare(snapshot: Inventory, address: string, projectId: string) 
     }
     if (!result) continue;
     if (result.state === "missing_namespace") {
-      blocked.push(`${id} namespace ${result.namespace} is missing`);
+      if (!failedWithoutWork(project)) blocked.push(`${id} namespace ${result.namespace} is missing`);
       continue;
     }
     for (const { route, target, presence } of result.workflows) {
