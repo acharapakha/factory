@@ -11,6 +11,7 @@ test("replayed workflow history carries the binding hash and no bearer, login, p
   t.after(() => lab.env.teardown());
   const f = fixture();
   const host = fixtureHost(t);
+  host.options.hostId = "host";
   const provider = "claude";
   f.start.provider = provider;
   host.options.binding = async (request) => (isDeepStrictEqual(request, host.state.bound) ? "bound" : "unbound");

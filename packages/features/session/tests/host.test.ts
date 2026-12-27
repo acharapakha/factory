@@ -761,6 +761,43 @@ for (const reader of ["stop", "recovery"] as const)
     assert.equal(found.phase, reader === "stop" ? "lost" : "completed");
   });
 
+test("a poll uses only a checked account and discards a different account's reply", async (t) => {
+  const f = fixtureHost(t);
+  const create = f.options.createRuntime;
+  const query = { projectId: scope.projectId, provider: "claude", providerAccountRef: "account" };
+  const polled: string[] = [];
+  f.options.createRuntime = (options) => ({
+    ...create(options),
+    async pollQuota(account) {
+      polled.push(account);
+      if (polled.length === 2) throw new Error(raw);
+      return {
+        variant: "observed",
+        observedAt: new Date().toISOString(),
+        provider: "claude",
+        providerAccountRef: polled.length === 1 ? account : "other",
+        origin: "rpc",
+        windows: [{ kind: "week", unit: "percent", remaining: 75, limitReached: false }],
+        measurementQuality: "reported",
+        evidenceRef: "poll",
+      };
+    },
+  });
+  const a = await f.open(false);
+  const poll = a.calls["session.pollQuota.v1"];
+  assert.equal((await poll(query)).variant, "unavailable");
+  assert.deepEqual(polled, []);
+  assert.equal((await a.check()).outcome, "isolated");
+  const reading = await poll(query);
+  assert.ok(reading.variant === "observed" && reading.windows[0]?.remaining === 75);
+  assert.equal((await poll(query)).variant, "unavailable");
+  assert.equal((await poll(query)).variant, "unavailable");
+  f.pins.configDigest = hash("changed");
+  assert.equal((await poll(query)).variant, "unavailable");
+  assert.deepEqual(polled, ["account", "account", "account"]);
+  assert.deepEqual(f.sandboxes, []);
+});
+
 // A quota poll is independent of both a run and a login, while a provider limit is a normal result.
 test("quota unavailable never starts Claude, rate limit keeps its own disposition", async (t) => {
   const f = fixtureHost(t);

@@ -68,11 +68,13 @@ export function fixture(runId: string = crypto.randomUUID(), project: string = p
   assert.ok(wire.validateSettingsSnapshotResult(snapshot));
   for (const ref of [snapshot.snapshotRef, ...snapshot.layerRevisionRefs]) ref.projectId = start.projectId;
   snapshot.effectiveScope.projectId = start.projectId;
+  snapshot.effectiveScope.machineId = "host";
   const transitions: wire.RunTransitionRequest[] = [];
   const releases: wire.SlotRelease[] = [];
   const executions: wire.TurnExecution[] = [];
   const abandonments: wire.TurnAbandonRequest[] = [];
   const commits: wire.TurnCommit[] = [];
+  const reports: wire.QuotaTurn[] = [];
   let objective = "work";
   let generation = 0,
     seq = 0,
@@ -99,6 +101,9 @@ export function fixture(runId: string = crypto.randomUUID(), project: string = p
       last = { runId: i.runId, attemptId, generation: ++generation };
       return last;
     },
+    "session.workerStatus.v1": async (input) => ({ ...input, profiles: [] }),
+    "usage.recordQuotaTurn.v1": async (turn) => ({ variant: "accepted", revision: reports.push(turn) }),
+    "usage.observe.v1": async () => ({ variant: "accepted", revision: 1 }),
     "session.pollQuota.v1": async ({ provider, providerAccountRef }) => ({
       variant: "observed",
       provider,
@@ -259,7 +264,7 @@ export function fixture(runId: string = crypto.randomUUID(), project: string = p
   } satisfies Partial<AllActivities>;
   const hooks: { committing?: () => Promise<void>; transition?: (i: wire.RunTransitionRequest) => Promise<void> } = {};
   const fakes: { -readonly [N in keyof AllActivities]?: AllActivities[N] } = activities;
-  return { start, snapshot, fakes, hooks, transitions, executions, commits, abandonments, releases };
+  return { start, snapshot, fakes, hooks, transitions, executions, commits, abandonments, releases, reports };
 }
 
 /**
@@ -294,7 +299,7 @@ export class Lab {
   }
   stopHost!: () => void;
   async run(
-    f: { start: wire.RunStart; fakes: Partial<AllActivities>; legacyChoice?: boolean },
+    f: { start: wire.RunStart; fakes: Partial<AllActivities>; legacyChoice?: boolean; replayEachTask?: boolean },
     act?: () => Promise<void>,
     pollHost?: string,
   ) {
@@ -314,6 +319,7 @@ export class Lab {
       activities: fakes("control"),
       taskQueue: CONTROL_QUEUE,
       workflowBundle: this.bundle,
+      ...(f.replayEachTask && { maxCachedWorkflows: 0 }),
     });
     const host = await Worker.create({ ...options, activities: fakes("host"), taskQueue: hostQueue("host") });
     const workflowId = `run/${f.start.runId}`;
