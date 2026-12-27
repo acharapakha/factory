@@ -9,7 +9,7 @@ name: ci
 #   security (zizmor workflow scan, real-binary scanner tests, full-range diff secret scan; runs at once)
 #   prepare ── isolation (required PostgreSQL and NATS proofs)
 #   prepare ── local-stack (stack, migration or workflow changes)
-#   prepare ── launcher-tests (same changes as local-stack: start, stop, resume, backup and update of a local factory)
+#   prepare ── launcher-tests / <part> (same changes as local-stack: start, stop, resume, backup and update of a local factory)
 #   prepare ── trace-storage (same changes as local-stack: expiry, purge and overload of the local traces)
 #   prepare ── images (only when images/, the proxy, the Docker connector, the workspace tools, their ports, their toolchain inputs or this file changed):
 #              build the sandbox image, start it with its container profile and check it from inside
@@ -235,11 +235,16 @@ jobs:
 
   launcher-tests:
     # The launcher's own tests, with stand-ins for Docker and the services. They take minutes, so they run beside
-    # local-stack instead of holding it up.
+    # local-stack instead of holding it up. scripts/launcher-parts.test.ts holds the parts to the script and the files.
+    name: launcher-tests (${{ matrix.part }})
     needs: prepare
     if: needs.prepare.outputs.local-stack == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [launcher, stops, recovery]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -247,7 +252,9 @@ jobs:
       - uses: $/.github/actions/setup
         with:
           mode: restore
-      - run: node --test deploy/local/test/factory.test.ts deploy/local/test/projects.test.ts deploy/local/test/project-requests.test.ts deploy/local/test/recovery.test.ts deploy/local/test/stack.test.ts deploy/local/test/bootstrap.test.ts deploy/local/test/compose-rendered.test.ts deploy/local/test/trace-gate.test.mjs
+      - run: deploy/local/test/launcher.sh "$PART"
+        env:
+          PART: ${{ matrix.part }}
         timeout-minutes: 5
 
   trace-storage:

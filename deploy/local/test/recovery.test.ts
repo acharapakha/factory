@@ -21,7 +21,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { type TestContext, test } from "node:test";
+import { after, type TestContext, test } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
 import { detection } from "../../../apps/api/src/bindings/incident-case.ts";
 import { parseHostSettings, parseRunnerConfig } from "../../../apps/runner/src/bindings/runner.ts";
@@ -37,6 +37,10 @@ const config = execFileSync("docker", ["compose", "-f", "deploy/local/compose.ya
   cwd: repository,
   encoding: "utf8",
 });
+
+// Each test starts Node many times with the same modules. Without a cache they are compiled anew each time.
+const compiled = mkdtempSync(join(tmpdir(), "factory-recovery-compiled-"));
+after(() => rmSync(compiled, { recursive: true, force: true }));
 
 // A disposable checkout runs the real launcher and supervisor. Only the programs they call are stand-ins.
 function recoveryHome(t: TestContext) {
@@ -214,6 +218,7 @@ esac
   const env = {
     PATH: `${root}/bin:/bin:/usr/bin`,
     HOME: user,
+    NODE_COMPILE_CACHE: compiled,
     FACTORY_SANDBOX_IMAGE: IMAGE,
     FACTORY_LINEAR_PLUGIN: "/plugin",
     FACTORY_PORT: "29560",

@@ -8,5 +8,6 @@ test("changing only the project request binding runs its launcher test", () => {
   assert.ok(selector && new RegExp(`^(${selector})`).test("apps/api/src/bindings/project-requests.ts"));
   const launcher = ci.split("\n  launcher-tests:")[1]?.split("\n  trace-storage:")[0] ?? "";
   assert.match(launcher, /needs\.prepare\.outputs\.local-stack == 'true'/);
-  assert.match(launcher, /node --test .*deploy\/local\/test\/project-requests\.test\.ts/);
+  // It runs every file of its folder. launcher-parts.test.ts proves that.
+  assert.match(launcher, /- run: deploy\/local\/test\/launcher\.sh /);
 });
