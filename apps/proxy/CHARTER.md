@@ -42,11 +42,13 @@ Not supported, and refused: plain HTTP, other ports, addresses in place of names
 }
 ```
 
-- When `FACTORY_PROXY_SETTINGS` is a folder, the proxy reads every regular `settings.json` and `<project-uuid>.json` file in it and refuses symbolic links and any other name. An invalid, unreadable or removed file withdraws only its runs and closes its open connections.
-- Replace the file with a rename. The proxy looks at it before each new connection and twice a second. A connection that is no longer allowed is closed. A file that is missing or has anything unknown in it allows nothing.
+- The owner controls the folder and mounts it read-only. Node opens entries by path, so the owner must keep the folder and its parents stable. Replacing a folder with a link during a scan is outside this boundary.
+- A directory at startup selects folder mode. Otherwise the path names a single file, which may be created later. Changing the kind of path grants nothing. Folder mode reads only regular `settings.json` and lowercase `<project-uuid>.json` files and refuses symbolic links.
+- A file loses its grants if it exceeds 1 MiB, becomes invalid or unreadable, or disappears. The whole folder is refused above 64 settings files, 4 MiB of settings or 128 entries including temporary files. Repeating a token digest and address grants nothing for that pair.
+- Replace files by rename. The proxy checks twice a second and uses the last snapshot for new connections. It closes a tunnel within a second if its original file stops allowing it, even if another file allows it.
 - The container gets `HTTPS_PROXY=http://<token>@<proxyAddress>:8080`. The token is the user name and the password is empty.
 - Each finished or refused connection is one JSON line on standard output with `host`, `sent`, `received` and `answer`. No header, content or token is logged. Any client chooses the host name in a refused line, so treat that name as untrusted text.
-- `{"settings":"applied","runs":1,"closed":2}` follows changed settings, once every connection that they no longer allow is closed. `refused` in place of `applied` means the file could not be used.
+- `{"settings":"applied","runs":1,"closed":2}` follows changed settings, once every connection that they no longer allow is closed. `refused` in place of `applied` means some settings could not be used. Only a successful initial load after the listener binds includes `"ready":true`.
 - Refusals before the tunnel opens carry the answer in `X-Proxy-Answer`: `no_run` (407), `host_not_listed` and `private_address` (403), `not_connect` (405), `name_not_found` (502), `too_many` (503). Later ones close the connection.
 
 The proxy runs as a container, because a run's network has no way to the host. It needs no image of its own. Create the settings folder first and mount the folder, not the file:
@@ -56,7 +58,7 @@ docker run --detach --user 10001:10001 --read-only --cap-drop ALL --security-opt
   --sysctl net.ipv4.ip_forward=0 --memory 256m --pids-limit 64 \
   --mount type=bind,src="$PWD/apps/proxy",dst=/app,readonly \
   --mount type=bind,src=/path/to/settings,dst=/settings,readonly \
-  --env FACTORY_PROXY_SETTINGS=/settings/settings.json \
+  --env FACTORY_PROXY_SETTINGS=/settings \
   node:26-trixie-slim node /app/src/main.ts
 ```
 

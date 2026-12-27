@@ -2,7 +2,7 @@
 // the outside goes to a local listener that keeps what it got.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { connect, createServer, type Socket } from "node:net";
@@ -73,6 +73,7 @@ const projectFile = "00000000-0000-4000-8000-000000000002.json";
 async function setup(
   t: TestContext,
   options: {
+    beforeStart?: string;
     second?: boolean;
     singleFile?: boolean;
     settingsPath?: (folder: string) => string;
@@ -113,7 +114,7 @@ async function setup(
     [
       "--input-type=module",
       "--eval",
-      program,
+      (options.beforeStart ?? "") + program,
       JSON.stringify({
         settingsFile,
         addresses,
@@ -125,12 +126,15 @@ async function setup(
   );
   const messages: Message[] = [];
   const waiting = new Set<() => void>();
+  const closed = once(child, "close");
+  child.on("exit", () => {
+    for (const check of waiting) check();
+  });
   child.on("message", (message: Message) => {
     messages.push(message);
     for (const check of waiting) check();
   });
   t.after(async () => {
-    const closed = once(child, "close");
     child.kill();
     await closed;
     for (const socket of reached) socket.destroy();
@@ -139,13 +143,19 @@ async function setup(
   });
 
   /** The first value that `find` gives, from what has been reported or will be. */
-  const reported = <T>(find: () => T | undefined) =>
-    new Promise<T>((done) => {
+  const reported = <T>(find: () => T | undefined, ms = 1_000) =>
+    new Promise<T>((done, reject) => {
+      const timeout = setTimeout(() => {
+        waiting.delete(check);
+        reject(new Error("Proxy report timed out"));
+      }, ms);
       const check = () => {
         const found = find();
-        if (found === undefined) return;
+        if (found === undefined && child.exitCode === null && child.signalCode === null) return;
+        clearTimeout(timeout);
         waiting.delete(check);
-        done(found);
+        if (found === undefined) reject(new Error("Proxy exited"));
+        else done(found);
       };
       waiting.add(check);
       check();
@@ -163,7 +173,16 @@ async function setup(
         .slice(after)
         .find((entry) => Object.entries(part).every(([key, value]) => entry[key] === value)),
     );
-  const port = await reported(() => messages.find((message) => message.port !== undefined)?.port);
+  const changed = (change: () => void) => {
+    const mark = lines().length;
+    change();
+    return reported(() =>
+      lines()
+        .slice(mark)
+        .find(({ settings }) => settings !== undefined),
+    );
+  };
+  const port = await reported(() => messages.find((message) => message.port !== undefined)?.port, 10_000);
   const resolved = () => messages.flatMap((message) => message.resolved ?? []);
   const dialled = () => messages.flatMap((message) => message.dialled ?? []);
 
@@ -184,7 +203,7 @@ async function setup(
     await once(socket, "data");
     return socket;
   }
-  return { ask, tunnel, write, folder, answers, line, lines, dialled, resolved, reached, port };
+  return { changed, child, ask, tunnel, write, folder, answers, line, lines, dialled, resolved, reached, port };
 }
 
 /** The greeting with one more extension, all lengths corrected. */
@@ -220,7 +239,7 @@ test("a listed host is reached with the bytes unchanged, and only host, size and
   assert.deepEqual(await answers(1), ["done"]);
   assert.deepEqual(dialled(), [publicAddress]);
   assert.deepEqual(lines(), [
-    { settings: "applied", runs: 1, closed: 0 },
+    { settings: "applied", runs: 1, closed: 0, ready: true },
     { host, sent: sent.length, received: sent.length, answer: "done" },
   ]);
 });
@@ -350,7 +369,7 @@ test("taking a host off the list closes its open connections, and the log says s
 
 // Why: a typing mistake must close the way out, not keep or widen the old one.
 test("settings that can't be read allow nothing", async (t) => {
-  const { tunnel, write, line, ask } = await setup(t);
+  const { tunnel, write, line, ask, changed } = await setup(t);
   const socket = await tunnel();
   const closed = once(socket, "close");
   write("{");
@@ -366,9 +385,9 @@ test("settings that can't be read allow nothing", async (t) => {
     [run([host], { proxyAddress: "" })],
     [run([host], { hosts: host })],
   ]) {
-    write([run([host])]);
+    await changed(() => write([run([host])]));
     assert.equal((await ask()).status, 200);
-    write(bad);
+    await changed(() => write(bad));
     assert.equal((await ask()).status, 407, JSON.stringify(bad));
   }
 });
@@ -445,7 +464,7 @@ test("a greeting may span at most 16 TLS records", async (t) => {
 
 // Why: one runner's broken, half-written, foreign or unreadable file must withdraw only its own runs and close only its tunnels.
 test("a broken, half-written, unreadable or foreign project file closes only its own tunnels", async (t) => {
-  const { ask, tunnel, write, folder, line, lines } = await setup(t, { second: true });
+  const { ask, tunnel, write, folder, line, lines, changed } = await setup(t, { second: true });
   const peer = await tunnel();
   const victim = await tunnel("other:");
   const target = join(folder, projectFile);
@@ -461,27 +480,29 @@ test("a broken, half-written, unreadable or foreign project file closes only its
   assert.equal((await ask()).status, 200);
 
   // Foreign JSON content is refused for that project only.
-  write('{"projectId":"00000000-0000-4000-8000-000000000002"}', projectFile);
+  await changed(() => write('{"projectId":"00000000-0000-4000-8000-000000000002"}', projectFile));
   assert.equal((await ask(undefined, "other:")).status, 407);
   assert.equal((await ask()).status, 200);
 
   // Restoring the project file reopens it.
-  write([run([host], { tokenSha256: sha256("other") })], projectFile);
+  await changed(() => write([run([host], { tokenSha256: sha256("other") })], projectFile));
   assert.equal((await ask(undefined, "other:")).status, 200);
 
   // Unreadable permissions (when non-root) and a non-regular entry both withdraw only that project.
   if (process.getuid?.() !== 0) {
-    chmodSync(target, 0o000);
+    await changed(() => chmodSync(target, 0o000));
     try {
       assert.equal((await ask(undefined, "other:")).status, 407);
       assert.equal((await ask()).status, 200);
     } finally {
-      chmodSync(target, 0o600);
+      await changed(() => chmodSync(target, 0o600));
     }
     assert.equal((await ask(undefined, "other:")).status, 200);
   }
-  unlinkSync(target);
-  mkdirSync(target);
+  await changed(() => {
+    unlinkSync(target);
+    mkdirSync(target);
+  });
   assert.equal((await ask(undefined, "other:")).status, 407);
   assert.equal(peer.destroyed, false);
   assert.equal((await ask()).status, 200);
@@ -501,9 +522,11 @@ test("a new project file opens its host within a second, and removing it closes 
 
   const closed = once(added, "close");
   const beforeRemove = lines().length;
+  const removed = Date.now();
   unlinkSync(join(folder, projectFile));
   await line({ settings: "applied", runs: 1, closed: 1 }, beforeRemove);
   await closed;
+  assert.ok(Date.now() - removed < 1_000, "removal took at least a second");
   assert.equal((await ask(undefined, "added:")).status, 407);
   assert.equal(peer.destroyed, false);
   assert.equal((await ask()).status, 200);
@@ -543,7 +566,7 @@ test("symbolic links and names that aren't a project's file are refused", async 
       return link;
     },
   });
-  await linked.line({ settings: "refused", runs: 0, closed: 0 });
+  assert.equal((await linked.line({ settings: "refused", runs: 0, closed: 0 })).ready, undefined);
   assert.equal((await linked.ask()).status, 407);
 });
 
@@ -562,7 +585,113 @@ test("a single settings file created after start is applied when written and ref
 
   const outsideFile = join(away, "settings.json");
   writeFileSync(outsideFile, JSON.stringify({ version: 1, runs: [run([host])] }));
+  const before = lines().length;
   unlinkSync(join(folder, "settings.json"));
   symlinkSync(outsideFile, join(folder, "settings.json"));
+  await line({ settings: "refused" }, before);
   assert.equal((await ask()).status, 407);
+});
+
+// A move must not transfer a live tunnel, even if a new connection would be allowed.
+test("moving a run to another file closes its old tunnel", async (t) => {
+  const { folder, tunnel, ask, changed } = await setup(t);
+  const closed = once(await tunnel(), "close");
+  const report = await changed(() => renameSync(join(folder, "settings.json"), join(folder, projectFile)));
+  assert.equal(report.closed, 1);
+  await closed;
+  assert.equal((await ask()).status, 200);
+});
+
+// File order must never choose between two host lists for the same login and network.
+test("a duplicate run in two files loses both lists and its tunnel", async (t) => {
+  const { write, tunnel, ask, line, lines } = await setup(t);
+  const closed = once(await tunnel(), "close");
+  const mark = lines().length;
+  write([run(["other.example.org"]), run([host], { tokenSha256: sha256("peer") })], projectFile);
+  assert.equal((await line({ settings: "refused", closed: 1 }, mark)).runs, 1);
+  assert.equal((await ask()).status, 407);
+  assert.equal((await ask("other.example.org:443")).status, 407);
+  assert.equal((await ask(undefined, "peer:")).status, 200);
+  await closed;
+});
+
+for (const singleFile of [true, false]) {
+  test(`replacing the settings ${singleFile ? "file" : "folder"} with the other kind withdraws access`, async (t) => {
+    const { ask, folder, tunnel, line, lines } = await setup(t, { singleFile });
+    const closed = once(await tunnel(), "close");
+    const mark = lines().length;
+    const file = join(folder, "settings.json");
+    const data = JSON.stringify({ version: 1, runs: [run([host])] });
+    if (singleFile) {
+      unlinkSync(file);
+      mkdirSync(file);
+      writeFileSync(join(file, "settings.json"), data);
+    } else {
+      rmSync(folder, { recursive: true });
+      writeFileSync(folder, data);
+    }
+    assert.equal((await line({ settings: "refused", closed: 1 }, mark)).runs, 0);
+    assert.equal((await ask()).status, 407);
+    await closed;
+  });
+}
+
+// A partial scan could miss a duplicate in the last file.
+for (const [limit, count, size] of [
+  ["64 files", 63, 24],
+  ["4 MiB", 3, 1 << 20],
+  ["128 entries", 127, 0],
+] as const) {
+  test(`the proxy refuses a folder when adding a file exceeds ${limit}`, async (t) => {
+    const data = '{"version":1,"runs":[]}'.padEnd(size);
+    const { ask, write, changed } = await setup(t, {
+      settingsPath: (folder) => {
+        for (let i = 0; i < count; i++) writeFileSync(join(folder, size ? `${randomUUID()}.json` : randomUUID()), data);
+        return folder;
+      },
+    });
+    assert.equal((await ask()).status, 200);
+    assert.equal((await changed(() => write(data, projectFile))).runs, 0);
+    assert.equal((await ask()).status, 407);
+  });
+}
+
+test("missing reports time out and a stopped child ends the wait", async (t) => {
+  const { child, line } = await setup(t);
+  await assert.rejects(line({ runs: 23 }), /timed out/);
+  const stopped = line({ runs: 23 });
+  child.kill();
+  await assert.rejects(stopped, /exited/);
+});
+
+// Simulate growth between fstat and read. An unbounded read would consume a complete valid document.
+test("a file that outgrows its measured size is refused", async (t) => {
+  const { ask } = await setup(t, {
+    beforeStart: `
+    import fs from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
+    const stat = fs.fstatSync;
+    fs.fstatSync = (...args) => { const info = stat(...args); info.size--; return info; };
+    syncBuiltinESMExports();`,
+  });
+  assert.equal((await ask()).status, 407);
+});
+
+// Trigger one poll before CONNECT and count file reads in the child.
+test("unchanged settings are read once across polls and unknown connections", async (t) => {
+  const { ask, answers } = await setup(t, {
+    beforeStart: `
+    import fs from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
+    const observe = (method) => {
+      const call = fs[method];
+      fs[method] = (...args) => { process.send({entry:{answer:method}}); return call(...args); };
+      syncBuiltinESMExports();
+    };
+    observe("readSync");
+    observe("readFileSync");
+    globalThis.setInterval = (poll) => { poll(); observe("openSync"); };`,
+  });
+  assert.equal((await ask(undefined, "unknown:")).status, 407);
+  assert.deepEqual(await answers(2), ["readSync", "no_run"]);
 });
