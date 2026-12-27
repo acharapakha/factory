@@ -6,8 +6,8 @@ import { ID } from "./receipt-store.ts";
 
 type Step = Awaited<ReturnType<Client["getHumanStepDetails"]>>;
 
-function diagnosis(check: Step["view"]["lastObservation"]) {
-  switch (check?.variant) {
+function diagnosis(check: NonNullable<Step["view"]["lastObservation"]>) {
+  switch (check.variant) {
     case "met":
       return "Read access confirmed.";
     case "unavailable":
@@ -27,20 +27,11 @@ function diagnosis(check: Step["view"]["lastObservation"]) {
           }
         })
         .join(" ");
-    default:
-      return "Checking GitHub access.";
   }
 }
 
 export function stepText(step: Step, canReport: boolean) {
-  const { stepId, projectId } = step.view;
-  const lines = [instructionsText(step)];
-  if (canReport && step.view.state === "with_human" && step.view.lastObservation?.variant !== "met")
-    lines.push(
-      "You can report done, failed or unsure. Only a check can confirm access.",
-      commandLine(projectId, "steps", "report", stepId, "done", "--revision", step.revision),
-    );
-  return [...lines, ...history(step.view)].join("\n");
+  return [...instructionLines(step, canReport), ...history(step.view)].join("\n");
 }
 
 function history({ projectId, stepId, reports }: Step["view"]) {
@@ -51,28 +42,35 @@ function history({ projectId, stepId, reports }: Step["view"]) {
   return lines;
 }
 
-function instructionsText({ view, latestNotice }: Step) {
-  const { stepId, state, instructions, nextCheckAt, lastObservation } = view;
-  if (state === "cancelled") return `Step ${stepId} was cancelled.`;
-  if (state === "done") return `Step ${stepId} is done. Read access confirmed.`;
-  if (state === "preparing") return `Checking GitHub access for step ${stepId}.`;
+function instructionLines({ view, latestNotice, revision }: Step, canReport: boolean) {
+  const { projectId, stepId, state, instructions, nextCheckAt, lastObservation, reports } = view;
+  if (state === "cancelled") return [`Step ${stepId} was cancelled.`];
+  if (state === "done") return [`Step ${stepId} is done. Read access confirmed.`];
+  if (state === "preparing") return [`Checking GitHub access for step ${stepId}.`];
   const statusLines = [
     ...(latestNotice ? [`Last notice: ${latestNotice.notice} at ${latestNotice.sentAt}`] : []),
-    ...(lastObservation ? [diagnosis(lastObservation)] : []),
+    ...(lastObservation ? [`Last check: ${diagnosis(lastObservation)}`] : []),
     ...(nextCheckAt ? [`Next check: ${nextCheckAt}`] : []),
   ];
-  if (state === "reported")
-    return [`Report received for step ${stepId}. Checking GitHub access next.`, ...statusLines].join("\n");
-  if (state === "verifying") return [`Checking GitHub access for step ${stepId}.`, ...statusLines].join("\n");
-  const lines = [
-    `Step ${stepId}`,
-    ...(latestNotice ? [`Last notice: ${latestNotice.notice} at ${latestNotice.sentAt}`] : []),
-    diagnosis(lastObservation),
-    ...(nextCheckAt ? [`Next check: ${nextCheckAt}`] : []),
-  ];
-  if (!instructions || lastObservation?.variant === "met") return lines.join("\n");
+  if (state === "verifying")
+    return [`Waiting for GitHub read access to be confirmed for step ${stepId}.`, ...statusLines];
+
+  // Reports arrive newest first. Even an accepted report can still show the check that prompted it.
+  const [report] = reports.items;
+  if (
+    state === "with_human" &&
+    (report?.disposition === "pending" || report?.disposition === "accepted") &&
+    (!lastObservation || lastObservation.observedAt <= report.receivedAt)
+  )
+    return [
+      `Report recorded for step ${stepId}. The next check will show whether the account has read access.`,
+      ...statusLines,
+    ];
+  const lines = [`Step ${stepId}`, ...statusLines];
+  if (state !== "with_human" || !instructions || lastObservation?.variant === "met") return lines;
+  if (!lastObservation) lines.push("Checking GitHub access.");
   const { goal, agentReason, whyHuman, environment, actions, success, failureModes, reportBack } = instructions;
-  return [
+  const guide = [
     goal,
     agentReason,
     whyHuman,
@@ -82,7 +80,13 @@ function instructionsText({ view, latestNotice }: Step) {
     ...success,
     ...failureModes.map((f) => `${f.symptom}: ${f.meaning} ${f.next}`),
     reportBack,
-  ].join("\n");
+  ];
+  if (canReport)
+    guide.push(
+      "You can report done, failed or unsure. Only a check can confirm access.",
+      commandLine(projectId, "steps", "report", stepId, "done", "--revision", revision),
+    );
+  return guide;
 }
 
 export function stepsVerb(commands: ReturnType<typeof createCommands>): Verb {
