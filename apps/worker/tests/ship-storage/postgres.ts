@@ -961,6 +961,11 @@ async function abandonedMerge(t: TestContext) {
         // A late match contradicts the earlier absence.
         f.host.probeMerge = match;
         assert.equal(await f.recover(f.desk), "needs_owner");
+        // Also when the connector no longer takes an absence as proof.
+        const { manifest } = f.host;
+        f.host.manifest = () => manifest().map((effect) => ({ ...effect, absenceAuthoritativeAfter: "never" }));
+        assert.equal(await f.recover(f.desk), "needs_owner");
+        f.host.manifest = manifest;
       }
       f.host.probeMerge = unmerged;
       const spies = (["probeRef", "probePr"] as const).map((name) => t.mock.method(f.host, name));
