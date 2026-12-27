@@ -17,6 +17,7 @@ import { refusalMessage } from "../apps/cli/src/refusal-message.ts";
 import { toolClient } from "../apps/cli/tests/tool-client.ts";
 import { seedRepository } from "../apps/worker/tests/stand-ins/code-host.ts";
 import { addresses } from "../deploy/local/factory.ts";
+import "../packages/testkit/src/leftovers.ts";
 import {
   codeOf,
   emptyHome,

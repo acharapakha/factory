@@ -125,8 +125,8 @@ export function clearAdditionHold(at: Places) {
   if (readHold(file)) rmSync(file);
 }
 
-export async function projectFiles(at: Places, env: NodeJS.ProcessEnv, stopped = false) {
-  const problem = additionProblem(at.home);
+export async function projectFiles(at: Places, env: NodeJS.ProcessEnv, stopped = false, offline = stopped) {
+  const problem = additionProblem(at.home, offline);
   if (problem) throw new Refused(problem);
   const projects = (await localProjects(at, env)).map(({ projectId }) => projectId);
   if (!projects.every((id) => uuid.test(id)) || new Set(projects).size !== projects.length)
@@ -439,7 +439,7 @@ export async function offline(home: Places, input: NodeJS.ProcessEnv, command: s
   const launcher = backup ? await waitForAdditions(at, "backup", Date.now() + 5000) : undefined;
   using _offline = launcher ? undefined : onlyStart(at);
   const { blockers, servedProjects, waitForUpdate } = await import("./update.ts");
-  const files = await projectFiles(at, env, !backup);
+  const files = await projectFiles(at, env, !backup, !launcher);
   const projects = servedProjects(at, env, files);
   const stack = readStack(config);
   const idle = async () => {

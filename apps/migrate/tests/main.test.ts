@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { text } from "node:stream/consumers";
 import { type TestContext, test } from "node:test";
+import "@acharapakha/factory-testkit/leftovers";
 
 // Not spawnSync: the server that the program talks to runs in this process.
 async function migrate(env: Record<string, string>, ...args: string[]) {

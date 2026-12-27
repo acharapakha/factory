@@ -5,6 +5,7 @@ import { connect, createServer } from "node:net";
 import { createInterface } from "node:readline";
 import { type TestContext, test } from "node:test";
 import { PROGRAM_LIMIT_MS } from "./fixtures/programs.ts";
+import "@acharapakha/factory-testkit/leftovers";
 
 const cwd = new URL("../", import.meta.url);
 

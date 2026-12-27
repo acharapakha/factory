@@ -34,6 +34,7 @@ import { StartError } from "./database.ts";
 import { operatorError } from "./logins.ts";
 import { addPath } from "./project-add.ts";
 import { controlProject } from "./project-control.ts";
+import { editProject, editUsage } from "./project-edit.ts";
 import { type Discovery, findProject, findUsage } from "./project-find.ts";
 import {
   abandonProject,
@@ -485,15 +486,17 @@ export async function projectCommand(
   const [verb, file] = args;
   if (verb === "control" && file && args.length === 2) return controlProject(file, env);
   if (verb === "find") return findProject(args.slice(1), env, readProjectFile, outside);
+  if (verb === "edit") return editProject(args.slice(1), env, readProjectFile, outside);
   if (verb === "settings") return (file === "add" ? addPath : projectSettings)(args.slice(1), env);
-  if ((verb === "inventory" || verb === "idle") && args.length === 1) return projectOperator(verb, env);
+  if ((verb === "inventory" && args.length <= 2) || (verb === "idle" && args.length === 1))
+    return projectOperator(verb, env, file);
   if (verb === "abandon" && file && args.length === 2) return abandonProject(file, env);
   if (verb === "archive")
     throw new SetupProblem("Use node deploy/local/factory.ts project archive <project UUID> with the factory stopped.");
   if (verb === "delete") throw new SetupProblem("Deleting a project isn't supported.");
   if ((verb !== "setup" && verb !== "check") || !file || args.length !== 2)
     throw new SetupProblem(
-      `Use: project setup <file>, project check <file>, ${findUsage}, project inventory, project idle or ${settingsUsage}`,
+      `Use: project setup <file>, project check <file>, ${findUsage}, ${editUsage}, project inventory [project ID], project idle or ${settingsUsage}`,
     );
   if (verb === "check") {
     const { common, presets, roles, workTypes } = await loadPacks();

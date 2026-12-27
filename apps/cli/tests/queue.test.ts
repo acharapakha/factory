@@ -42,6 +42,8 @@ async function boardQueue(
       queue: () => ({ projectId: "proj-1", source: "tracker", asking: process.env.ASKING === "true",
         answer: { at: new Date().toISOString(), list } }),
     });
+    // The test process is gone, however it ended.
+    process.on("disconnect", () => process.exit());
     process.send(baseUrl);
   `,
     ],

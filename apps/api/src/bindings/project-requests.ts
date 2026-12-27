@@ -14,6 +14,7 @@ import {
 } from "node:fs";
 import { open } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import {
   type ClientPrincipal,
   type Digest,
@@ -33,7 +34,19 @@ import {
 import { digest } from "@acharapakha/factory-contracts/digest";
 
 type RequestIdentity = { instanceId: string; principalScopeId: string; requestId: string };
-export type ProjectRequest = RequestIdentity & { repository: string; linearTeam: string; name: string; since: string };
+type Addition = { repository: string; linearTeam: string };
+/** What the owner wants to be different. Everything that isn't named stays as it is. */
+export type ProjectSettingsChange = {
+  projectId: ProjectId;
+  linearTeams?: readonly string[];
+  model?: string;
+  effort?: string;
+  workType?: string;
+};
+export type ChangeRequest = RequestIdentity & { change: ProjectSettingsChange; name: string; since: string };
+export type AdditionRequest = RequestIdentity & Addition & { name: string; since: string };
+export type ProjectRequest = AdditionRequest | ChangeRequest;
+export const isChange = (request: ProjectRequest): request is ChangeRequest => "change" in request;
 
 type Team = { key: string; name: string };
 export type ProjectRequestFound = {
@@ -56,6 +69,8 @@ export type ProjectRequestProblem = {
   subject?: string;
   /** The project that `subject` names. Never sent: the API names it only to a login that can open this project. */
   subjectId?: ProjectId;
+  /** The tracker's key of the open ticket, never its title. */
+  ticket?: string;
   matches?: readonly Team[];
 };
 
@@ -66,6 +81,10 @@ export type ProjectRequestState = {
   /** `since` of the request that it belongs to. A request whose old files were half removed can come again. */
   requestedAt?: string;
   draftDigest?: Digest;
+  /** A change only: the file as it was. Until the new one is in its place, every start uses this one. */
+  earlierDigest?: Digest;
+  /** A change only: setup of the new file failed, so the earlier one is set up again. `problem` says why. */
+  restoring?: true;
   found?: ProjectRequestFound;
   problem?: ProjectRequestProblem;
 };
@@ -121,6 +140,7 @@ export function requestPaths(folder: string, key: string) {
     request: join(folder, `${key}.request.json`),
     state: join(folder, `${key}.state.json`),
     draft: join(folder, `${key}.draft.yaml`),
+    earlier: join(folder, `${key}.earlier.yaml`),
     found: join(folder, `${key}.found.json`),
   };
 }
@@ -147,14 +167,28 @@ function teamName(value: unknown): value is string {
   return printable(value) && value === value.trim() && Array.from(value).length <= 100;
 }
 
-function isRequest(value: unknown): value is ProjectRequest {
+function isSettingsChange(value: unknown): value is ProjectSettingsChange {
+  if (!fields(value, ["projectId"], ["linearTeams", "model", "effort", "workType"]) || !uuid(value.projectId))
+    return false;
+  const { linearTeams: teams, projectId: _, ...ids } = value;
   return (
-    fields(value, ["instanceId", "principalScopeId", "requestId", "repository", "linearTeam", "name", "since"]) &&
+    Object.keys(value).length > 1 &&
+    Object.values(ids).every((id) => validateId(id)) &&
+    (!("linearTeams" in value) ||
+      (Array.isArray(teams) && teams.length > 0 && teams.every(teamName) && new Set(teams).size === teams.length))
+  );
+}
+
+function isRequest(value: unknown): value is ProjectRequest {
+  const identity = ["instanceId", "principalScopeId", "requestId", "name", "since"];
+  if (!fields(value, identity, ["repository", "linearTeam", "change"])) return false;
+  return (
+    ("change" in value
+      ? fields(value, [...identity, "change"]) && isSettingsChange(value.change)
+      : repositoryName(value.repository) !== undefined && teamName(value.linearTeam)) &&
     validateId(value.instanceId) &&
     validateId(value.principalScopeId) &&
     uuid(value.requestId) &&
-    repositoryName(value.repository) !== undefined &&
-    teamName(value.linearTeam) &&
     validateProjectName(value.name) &&
     validateInstant(value.since)
   );
@@ -187,20 +221,34 @@ export function isProjectRequestProblem(value: unknown): value is ProjectRequest
 
 function isState(value: unknown): value is ProjectRequestState {
   return (
-    fields(value, ["state", "projectId", "since"], ["requestedAt", "draftDigest", "found", "problem"]) &&
+    fields(
+      value,
+      ["state", "projectId", "since"],
+      ["requestedAt", "draftDigest", "earlierDigest", "restoring", "found", "problem"],
+    ) &&
     (!("requestedAt" in value) || validateInstant(value.requestedAt)) &&
     states.some((state) => state === value.state) &&
     uuid(value.projectId) &&
     (!("draftDigest" in value) || validateDigest(value.draftDigest)) &&
-    (value.state === "checking" || value.state === "refused" || "draftDigest" in value) &&
-    listed(
-      Object.fromEntries(Object.entries(value).filter(([field]) => field !== "draftDigest" && field !== "requestedAt")),
-    )
+    (!("earlierDigest" in value) || validateDigest(value.earlierDigest)) &&
+    (!("restoring" in value) || (value.restoring === true && value.state === "setting_up" && "problem" in value)) &&
+    ((value.state !== "setting_up" && value.state !== "starting") || "draftDigest" in value) &&
+    listed({
+      ...Object.fromEntries(
+        Object.entries(value).filter(
+          ([field]) => !["draftDigest", "earlierDigest", "restoring", "requestedAt"].includes(field),
+        ),
+      ),
+      // No client sees this problem until the request is refused with it.
+      ...(value.restoring === true && { state: "refused" }),
+    })
   );
 }
 
-/** The state if it belongs to this request, and not to an expired one with the same ID. */
-export function stateFor({ since }: ProjectRequest, state: ProjectRequestState | undefined) {
+/** The state if it belongs to this request, and not to an expired one with the same ID or to another project. */
+export function stateFor(request: ProjectRequest, state: ProjectRequestState | undefined) {
+  const { since } = request;
+  if (isChange(request) && state?.projectId !== request.change.projectId) return undefined;
   return state?.requestedAt === undefined || state.requestedAt === since ? state : undefined;
 }
 
@@ -339,12 +387,14 @@ export async function store(folder: string, request: ProjectRequest) {
   const current = readRequest(file);
   if (!current) throw new Error("Project request vanished after publication.");
   syncFolder(folder);
-  const same =
-    current.repository === candidate.repository &&
-    current.linearTeam === candidate.linearTeam &&
-    current.name === candidate.name;
+  const same = sameRequest(current, candidate);
   const status = stored ? "stored" : same ? "existing" : "conflict";
   return { status, request: current };
+}
+
+/** Whether both ask for the same. When it was asked doesn't count. */
+export function sameRequest({ since: _a, ...one }: ProjectRequest, { since: _b, ...other }: ProjectRequest) {
+  return isDeepStrictEqual(one, other);
 }
 
 async function publish(file: string, text: string, key: string) {

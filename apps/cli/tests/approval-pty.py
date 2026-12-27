@@ -3,11 +3,14 @@
 import os
 import pty
 import select
+import signal
 import subprocess
 import sys
 import termios
 import time
 
+# The test stops this helper when it runs out of time. Then the command below has to end too.
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
 answer = sys.stdin.buffer.read()
 master, slave = pty.openpty()
 saved = termios.tcgetattr(slave)
