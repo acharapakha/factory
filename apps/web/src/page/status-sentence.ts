@@ -1,0 +1,217 @@
+// Edit this file in apps/cli/src and run node scripts/apple-generate.ts to update the board.
+import type { createClient } from "@acharapakha/factory-contracts/sdk";
+import words from "./generated/en.json" with { type: "json" };
+import { reasonText } from "./reason-text.ts";
+
+type Client = ReturnType<typeof createClient>;
+export type Work = Awaited<ReturnType<Client["getWorkStatus"]>>;
+export type Reason = Awaited<ReturnType<Client["getWorkReason"]>>;
+export type Progress = Awaited<ReturnType<Client["getWorkProgress"]>>;
+
+interface Facts {
+  readonly work: Work;
+  readonly reason: Partial<Reason>;
+  /** Empty for a server from before this read. */
+  readonly progress: Partial<Progress>;
+  /** Null when the inbox can't tell whether an approval is open. */
+  readonly openApprovals: number | null;
+  /** Whether the writer asked the owner something. Null when it can't be read, absent when the client doesn't ask. */
+  readonly openQuestion?: boolean | null | undefined;
+  /** What the owner has to do before the ticket can start. */
+  readonly step?: string | undefined;
+}
+
+interface Sentence {
+  readonly now: string;
+  readonly next: string;
+  /** A stopped run can also be ended. The client decides how to offer each action. */
+  readonly action?: "resume" | "end" | "cancel" | "talk" | "direction" | "workflow_missing";
+}
+
+const { now, next, stages, checks } = words.status;
+export const minute = (instant: string) => `${new Date(instant).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+export const isMerged = ({ pullRequest }: Partial<Progress>) =>
+  pullRequest?.variant === "known" && pullRequest.mergeRevision !== undefined;
+
+// Substitute only once. A value from a newer server can itself look like a placeholder.
+function fill(template: string, values: Readonly<Record<string, string>>): string {
+  return template.replace(/\{(\w+)\}/g, (_, name: string) => values[name] ?? "");
+}
+
+function missingCheck(reason: string | undefined): string {
+  if (reason === undefined) return "";
+  const [code, ...name] = reason.split(":");
+  switch (code) {
+    case "ci_never_started":
+      return checks.neverStarted;
+    case "ci_check_missing":
+      return fill(checks.missing, { names: name.length ? `: ${name.join(":")}` : "" });
+    case "ci_only_skipped":
+      return checks.onlySkipped;
+    default:
+      return fill(checks.other, { reason });
+  }
+}
+
+/** What the item waits for outside the factory's own work. */
+function waiting({ reason: { ciWaitUntil }, progress }: Facts, at: number, nobody: string): Sentence | undefined {
+  const { waitsFor, pullRequest } = progress;
+  const over = ciWaitUntil !== undefined && Date.parse(ciWaitUntil) <= at;
+  const time = ciWaitUntil === undefined ? "" : minute(ciWaitUntil);
+  const until = time ? fill(words.status.until, { time }) : "";
+  const inTime = time ? fill(words.status.by, { time }) : words.status.inTime;
+  const { kind, reason } = waitsFor ?? {};
+  switch (kind) {
+    case "run_slot":
+      return { now: now.slot, next: fill(next.slot, { nobody }) };
+    case "checks": {
+      if (over) break;
+      const [code, ...failed] = reason?.split(":") ?? [];
+      if (code === "ci_failed")
+        return {
+          now: fill(now.checkFailed, { names: failed.length ? `: ${failed.join(", ")}` : "" }),
+          next: fill(next.checkFailed, { until }),
+          action: "end",
+        };
+      return {
+        now: fill(now.checks, { detail: missingCheck(reason) }),
+        next: fill(next.checks, { nobody, inTime }),
+      };
+    }
+    case "code_host":
+      if (over) break;
+      return { now: now.codeHost, next: fill(next.codeHost, { until, nobody }) };
+    case undefined:
+    case "resume": // The stopped run says it below.
+      break;
+    default:
+      return { now: fill(now.otherWait, { kind }), next: next.otherWait };
+  }
+  if (isMerged(progress) || ciWaitUntil === undefined) return undefined;
+  if (over) return { now: fill(now.waitOver, { time }), next: next.waitOver };
+  // Only an older server can't say which of the two it is.
+  return pullRequest ? undefined : { now: now.shippingWait, next: fill(next.shippingWait, { nobody, inTime }) };
+}
+
+const NEEDS_SOMEBODY = ["awaiting_input", "awaiting_approval", "stopped"];
+
+/** A run that needs a person comes first, then one that is at work. */
+export function agentTask({ tasks }: Work) {
+  const rows = tasks.variant === "known" ? tasks.items : [];
+  return (
+    rows.find(({ run }) => run !== undefined && NEEDS_SOMEBODY.includes(run.phase)) ??
+    rows.find(({ state }) => state === "running") ??
+    rows.find(({ state }) => state.startsWith("waiting_")) ??
+    rows.at(-1)
+  );
+}
+
+function agent(item: Work, stage: string, nobody: string): Sentence {
+  const step = stage === "implement" || stage === "validate" || stage === "review" ? stages[stage] : stages.other;
+  const work = fill(step.work, { stage });
+  const then = step.next + nobody;
+  const task = agentTask(item);
+  if (!task) return { now: fill(now.noAgent, { work }), next: fill(next.noAgent, { nobody }) };
+  switch (task.run?.phase) {
+    case "requested":
+    case "admitting":
+    case "provisioning":
+    case "attached":
+      return { now: fill(now.preparing, { work }), next: fill(next.preparing, { nobody }) };
+    case "idle":
+    case "in_turn":
+      return { now: fill(now.working, { work }), next: then };
+    case "recovering":
+      return { now: fill(now.interrupted, { work }), next: fill(next.interrupted, { nobody }) };
+    case "awaiting_input":
+      return { now: now.question, next: next.noAnswer, action: "end" };
+    case "awaiting_approval":
+      return { now: now.permission, next: next.noAnswer, action: "end" };
+    case "completed":
+      if (stage === "brief") return { now: now.brief, next: next.brief, action: "direction" };
+      return { now: fill(now.finished, { work }), next: then };
+    case "stopping":
+      return { now: fill(now.runStopping, { work }), next: next.runStopping };
+    case "stopped":
+      return { now: fill(now.stopped, { work }), next: next.stopped, action: "resume" };
+    case "cancelled":
+    case "failed":
+    case "superseded":
+      return { now: fill(now.ended, { work }), next: fill(next.ended, { nobody }) };
+    default:
+      return { now: fill(now.unknownPhase, { work }), next: next.unknown };
+  }
+}
+
+function running(facts: Facts, at: number, nobody: string): Sentence {
+  const wait = waiting(facts, at, nobody);
+  if (wait) return wait;
+  if (isMerged(facts.progress)) return { now: now.merged, next: fill(next.merged, { nobody }) };
+  if (facts.openApprovals) return { now: now.approval, next: next.approval };
+  const stage = facts.work.stage?.stageId;
+  if (stage === undefined) return { now: now.noStage, next: next.noStage };
+  if (stage === "ship") return { now: now.ship, next: fill(next.ship, { nobody }) };
+  return agent(facts.work, stage, nobody);
+}
+
+/** A worker that is off records nothing. After this long it is more likely off than busy. */
+export const lateStart = ({ lastTransitionAt }: Work, at: number) =>
+  lastTransitionAt !== undefined && at - Date.parse(lastTransitionAt) >= 5 * 60_000;
+
+const ENDED = ["delivered", "closed", "failed", "cancelled"];
+
+/** What happens now, and what comes next or who has to act, at the given time in milliseconds. */
+export function statusSentence(facts: Facts, at: number): Sentence {
+  const {
+    work: { status, lastTransitionAt },
+    progress,
+    reason: { endReason },
+  } = facts;
+  if (progress.waitsFor?.kind === "workflow_missing")
+    return { now: reasonText("workflow_missing"), next: next.workflowMissing, action: "workflow_missing" };
+  const nobody = facts.openApprovals === 0 && facts.openQuestion !== null ? words.status.nobody : "";
+  if (facts.openQuestion && !ENDED.includes(status)) {
+    const { run, work } = words.status.pauses;
+    const pause = progress.waitsFor?.kind === "resume" ? run : status === "paused" ? work : "";
+    return { now: fill(now.writerQuestion, { pause }), next: next.writerQuestion, action: "talk" };
+  }
+  if (status === "received" && facts.step) return { now: now.startStep, next: facts.step };
+  switch (status) {
+    case "received":
+    case "triaging":
+    case "ready":
+      if (!lateStart(facts.work, at))
+        return { now: now.begins, next: fill(next.begins, { nobody: lastTransitionAt === undefined ? "" : nobody }) };
+      return status === "received"
+        ? { now: now.receivedLate, next: next.receivedLate, action: "cancel" }
+        : { now: now.begins, next: next.beginsLate };
+    case "awaiting_type":
+      return { now: now.noType, next: next.noType };
+    case "running":
+      return running(facts, at, nobody);
+    case "paused":
+      return { now: now.paused, next: next.paused, action: "resume" };
+    case "parked_migration":
+    case "parked_runtime":
+      return { now: now.parked, next: next.parked };
+    case "stopping":
+      return { now: now.stopping, next: fill(next.stopping, { nobody }) };
+    case "delivered":
+    case "closed":
+      if (endReason?.split(":")[0] === "workflow_end_unproven")
+        return { now: fill(now.unproven, { reason: reasonText(endReason) }), next: next.unproven };
+      return { now: isMerged(progress) ? now.deliveredMerged : now.delivered, next: next.delivered };
+    case "failed":
+    case "cancelled":
+      return {
+        now: fill(status === "failed" ? now.failed : now.cancelled, {
+          reason: endReason === undefined ? words.status.unknownReason : reasonText(endReason),
+        }),
+        next: next.endedItem,
+      };
+    case "unknown":
+      return { now: now.unknown, next: next.unknown };
+    default:
+      return { now: fill(now.other, { status }), next: next.unknown };
+  }
+}

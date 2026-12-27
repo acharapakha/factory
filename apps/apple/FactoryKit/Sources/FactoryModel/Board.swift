@@ -25,7 +25,34 @@ public struct Board: Hashable, Sendable {
   public var nobodyIsNeeded: Bool {
     knowsAllApprovals && approvals.isEmpty && needsYou.isEmpty && unknown.isEmpty
   }
+  /// Requests that stand alone, because their item is not shown here or they have none. The others belong to their item.
+  public let loneApprovals: [ApprovalSummary]
+  /// How many things need the owner. Every screen shows this number, and the board has a card for each: an item with all
+  /// that it asks is one thing.
+  public var needsYouCount: Int {
+    items.count { !$0.approvals.isEmpty } + loneApprovals.count + needsYou.count + unknown.count
+  }
   public func item(_ id: ItemID?) -> WorkItem? { items.first { $0.id == id } }
+
+  /// The items after whose end the factory lets another ticket start. It has at most one of a project open at a time.
+  public var openWork: [WorkItem] {
+    items.filter { item in
+      switch item.record.facts.state {
+      case .known(.closed), .known(.failed), .known(.cancelled): false
+      default: true
+      }
+    }
+  }
+  /// Why work on this ticket can't begin, or nil. It takes both answers as they are: whether a start is offered now is
+  /// what `CommandController.startHold` says.
+  public func hold(on ticket: TicketQueue.Ticket) -> StartHold? {
+    let before = ticket.dependsOn.filter(\.holdsUp).map(\.key)
+    let open = openWork
+    if ticket.isStarted { return .started }
+    if !ticket.isReady || !before.isEmpty { return .waitsFor(before) }
+    return open.isEmpty ? nil : .openWork(open)
+  }
+  public func canStart(_ ticket: TicketQueue.Ticket) -> Bool { hold(on: ticket) == nil }
 
   /// `approvals` is nil when the inbox could not be read, and `knowsAllApprovals` false when only a part was.
   public init(
@@ -41,15 +68,17 @@ public struct Board: Hashable, Sendable {
     // A request of an item that ends or has ended is only not cleared away yet.
     let waiting = (approvals ?? []).filter { $0.item.map { !over.contains($0) } ?? true }.sorted(by: Self.isMoreUrgent)
     self.approvals = waiting
+    let shown = Set(records.map(\.id))
+    loneApprovals = waiting.filter { $0.item.map { !shown.contains($0) } ?? true }
     let byItem = Dictionary(grouping: waiting, by: \.item)
     let items = records.map { record in
       let own = byItem[record.id] ?? []
       let count = own.isEmpty && !known ? nil : own.count
       var status = ItemStatus(record.facts, openApprovals: count, askedAt: own.map(\.askedAt).min(), at: asOf)
-      if record.facts.waitsFor?.kind.word == "workflow_missing", let revision = record.revision {
+      if record.facts.waitsFor?.kind.word == "workflow_missing", let revision = record.version?.revision {
         let ids = ["project": project, "item": record.id.rawValue, "revision": revision]
         // Each value is going straight into a shell command.
-        if ids.values.allSatisfy({ $0.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}/) != nil }) {
+        if ids.values.allSatisfy(isID) {
           status.recoveryCommand = ItemStatus.fill(Words.missingWorkflowCommand, ids)
         }
       }
@@ -76,6 +105,31 @@ public struct Board: Hashable, Sendable {
   private static func isMoreUrgent(_ a: ApprovalSummary, _ b: ApprovalSummary) -> Bool {
     let (harmlessA, harmlessB) = (a.critical == .notCritical, b.critical == .notCritical)
     return harmlessA == harmlessB ? a.askedAt < b.askedAt : harmlessB
+  }
+}
+
+/// Why the start of a ticket is not offered.
+public enum StartHold: Hashable, Sendable {
+  /// The board or the queue is not read yet, or is old.
+  case notCurrent
+  /// The tracker gave no answer at the last question, or its last answer is old.
+  case trackerSilent(TicketQueue.Failure?)
+  /// The newest answer doesn't hold the ticket.
+  case notListed
+  case started
+  /// Empty when the tracker doesn't name what the ticket waits for.
+  case waitsFor([TicketKey])
+  case openWork([WorkItem])
+
+  static func now(
+    _ key: TicketKey, _ board: ScreenState<Board>, _ queue: ScreenState<TicketQueue>, at now: Date
+  ) -> StartHold? {
+    guard board.isFresh(at: now), queue.isFresh(at: now), let board = board.value, let queue = queue.value else {
+      return .notCurrent
+    }
+    guard queue.failure == nil, let answer = queue.answer, now.timeIntervalSince(answer.at) <= TicketQueue.freshFor
+    else { return .trackerSilent(queue.failure) }
+    return answer.tickets.first { $0.key == key }.map(board.hold) ?? .notListed
   }
 }
 

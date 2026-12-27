@@ -13,12 +13,15 @@ extension ItemStatus {
     let filled = values.merging(["nobody": openApprovals == 0 ? Words.nobody : ""]) { value, _ in value }
     self.init(
       attention: attention,
-      now: Self.fill(sentence.now, filled),
+      now: Self.fill(Self.unnamed.reduce(sentence.now) { $0.replacing($1, with: "") }, filled),
       next: Self.fill(sentence.next, filled),
       since: askedAt ?? facts.lastChange,
       offers: sentence.offers
     )
   }
+
+  /// Where the terminal names a word that it doesn't know. That tells the owner nothing.
+  private static let unnamed = [": {value}", " Reason: {reason}."]
 
   /// Puts each value in once. A value is somebody else's text and may itself look like a name in brackets.
   static func fill(_ template: String, _ values: [String: String]) -> String {
@@ -88,10 +91,11 @@ extension ItemStatus {
     let parts = reason?.split(separator: ":", omittingEmptySubsequences: false).map(String.init) ?? []
     switch facts.waitsFor?.kind {
     case .known(.runSlot): return ("slot", .waiting, [:])
+    case .known(.checks) where isOver, .known(.codeHost) where isOver: break
     case .known(.checks) where parts.first == "ci_failed":
       let names = parts.dropFirst()
       values["names"] = names.joined(separator: ", ")
-      return ("checkFailed\(names.isEmpty ? "" : ".named")\(until)", isOver ? .stuck : .needsYou, values)
+      return ("checkFailed\(names.isEmpty ? "" : ".named")\(until)", .needsYou, values)
     case .known(.checks):
       let named = parts.dropFirst().joined(separator: ":")
       values["names"] = named
@@ -123,6 +127,8 @@ extension ItemStatus {
     let task =
       tasks.first { $0.phase.map(needsSomebody.contains) ?? false } ?? tasks.first { $0.state == "running" }
       ?? tasks.first { $0.state.hasPrefix("waiting_") } ?? tasks.last
+    // The owner chooses the direction of the research.
+    if stage == "brief", task?.phase == .known(.completed) { return ("brief", .needsYou, [:]) }
     let (does, attention): (String, Attention) =
       switch task?.phase {
       case nil: task == nil ? ("none", .waiting) : ("unknown", .unknown)
@@ -145,10 +151,11 @@ extension ItemStatus {
   }
 }
 
-/// What a stored reason means for the owner. The code itself is always shown with it.
+/// What a stored reason means for the owner. The terminal shows the code with it, and this doesn't.
 public func reasonText(_ code: String) -> String {
   let start = code.split(separator: ":", omittingEmptySubsequences: false).first.map(String.init) ?? code
   let text =
     Words.reasons[code] ?? Words.reasons[start] ?? Words.reasonFamilies.first { code.hasPrefix($0.start) }?.text
-  return text.map { "\($0) (\(code))" } ?? code
+  return text ?? unknownReason
 }
+let unknownReason = "The reason given is not one that this app knows."

@@ -233,6 +233,7 @@ export function terminalFixture(scenario: string) {
     "received-before",
     "run-stopped",
     "one-asks",
+    "one-asks-permission",
     "agent-at-work",
     "agent-not-there",
     "reviewing",
@@ -291,6 +292,10 @@ export function terminalFixture(scenario: string) {
           "received-before": { status: "received", stage: undefined, tasks: none, lastTransitionAt: undefined },
           "run-stopped": { ...stage("implement"), tasks: tasks({ runId: "run-1", phase: "stopped" }) },
           "one-asks": { ...stage("implement"), tasks: tasks(run, { runId: "run-2", phase: "awaiting_input" }) },
+          "one-asks-permission": {
+            ...stage("implement"),
+            tasks: tasks(run, { runId: "run-2", phase: "awaiting_approval" }),
+          },
           "agent-not-there": { ...stage("implement"), tasks: none },
           "agent-at-work": {
             revision: "3",

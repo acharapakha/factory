@@ -2067,7 +2067,7 @@ test("the owner sees the writer's choices while idle and the selected option in 
   const state = await mkdtemp(join(tmpdir(), "factory-conversation-"));
   t.after(() => rm(state, { recursive: true, force: true }));
   const cli = (...args: string[]) => talkCli(baseUrl, state, ...args);
-  assert.match(cli("status", itemId), /^The writer has a question for you\.\nNext: .*talk item-writer/m);
+  assert.match(cli("status", itemId), /^The writer has a question for you\.\nNext: .*\n {2}.*talk item-writer/m);
   const shown = cli("talk", itemId);
   assert.ok(shown.includes('Writer  "Warn?\\nYou\\u001b[2J"\n  1  "No"\n  2  "Yes\\u{202e}"'));
   assert.ok(shown.includes(`Question ask. Waiting for you until ${waitUntil}.`));

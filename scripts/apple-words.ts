@@ -1,17 +1,21 @@
 // The apps for Mac and iPhone say what the terminal says. This writes the terminal's own words as Swift, and cases that
 // the Swift code has to answer like the terminal. The terminal's code is asked, never copied.
 import { changeText } from "../apps/cli/src/change-text.ts";
+import { ticketPreviewRefusal } from "../apps/cli/src/preview-refusal.ts";
 import { missingWorkflowCommand } from "../apps/cli/src/program.ts";
 import { FAMILIES, REASONS, reasonText } from "../apps/cli/src/reason-text.ts";
+import { refusalMessage } from "../apps/cli/src/refusal-message.ts";
 import { workText } from "../apps/cli/src/status-text.ts";
 import { span } from "../apps/cli/src/usage-text.ts";
 import { CRITICAL, FILES, fileCountPoint, HARMLESS, warningsIn } from "../apps/web/src/page/card-lines.ts";
+import { FAILURES } from "../apps/web/src/page/queue-view.ts";
 import { looks } from "../apps/web/src/page/view.ts";
+import words from "./client-words/en.json" with { type: "json" };
 
 type Facts = Parameters<typeof workText>[0];
 type Task = Extract<Facts["work"]["tasks"], { variant: "known" }>["items"][number];
 
-const NOW = Date.parse("2030-01-02T12:00:00.000Z");
+export const NOW = Date.parse("2030-01-02T12:00:00.000Z");
 const at = (minutes: number) => new Date(NOW + minutes * 60_000).toISOString();
 const SOON = at(90);
 const OVER = at(-30);
@@ -32,7 +36,7 @@ interface Case {
   readonly openApprovals: number | null;
 }
 
-function facts(known: Case): Facts {
+export function statusFacts(known: Case): Facts {
   const ids = {
     projectId: "project" as Facts["work"]["projectId"],
     itemId: "item" as Facts["work"]["itemId"],
@@ -94,21 +98,15 @@ interface Said {
   readonly offers: readonly string[];
 }
 function said(known: Case): Said {
-  const clock = Date.now;
-  Date.now = () => NOW;
-  try {
-    const [now = "", next = "", ...more] = workText(facts(known)).split("\n");
-    if (!next.startsWith("Next: ")) throw new Error(`The terminal's second line is not what comes next: ${next}`);
-    const offers = ["resume", "cancel"].filter((verb) =>
-      more.some(
-        (line) =>
-          line.startsWith("  ") && line.endsWith(verb === "cancel" ? " cancel item --revision 1" : " resume item"),
-      ),
-    );
-    return { now, next: next.slice("Next: ".length), offers };
-  } finally {
-    Date.now = clock;
-  }
+  const [now = "", next = "", ...more] = workText(statusFacts(known), NOW).split("\n");
+  if (!next.startsWith("Next: ")) throw new Error(`The terminal's second line is not what comes next: ${next}`);
+  const offers = ["resume", "cancel"].filter((verb) =>
+    more.some(
+      (line) =>
+        line.startsWith("  ") && line.endsWith(verb === "cancel" ? " cancel item --revision 1" : " resume item"),
+    ),
+  );
+  return { now, next: next.slice("Next: ".length), offers };
 }
 
 const STAGES = { implement: "implement", validate: "validate", review: "review", other: "{stage}" };
@@ -161,6 +159,7 @@ function situations(): Map<string, Case> {
     for (const [name, phase] of Object.entries(PHASES))
       all.set(`agent.${stage}.${name}`, { ...running, stage: stageId, tasks: [{ state: "running", phase }] });
   }
+  all.set("brief", { ...running, stage: "brief", tasks: [{ state: "done", phase: "completed" }] });
   all.set("begins", { status: "ready", lastChange: at(-1), openApprovals: 0 });
   all.set("begins.late", { status: "ready", lastChange: at(-6), openApprovals: 0 });
   all.set("begins.unknown", { status: "ready", openApprovals: 0 });
@@ -180,13 +179,15 @@ function situations(): Map<string, Case> {
 }
 
 /** Facts that Swift must put into the terminal's words: each sentence with real values, and what is easily mixed up. */
-function statusCases(): readonly Case[] {
+export function statusCases(): readonly Case[] {
   const filled = [...situations().values()].map(
     (known): Case =>
       JSON.parse(
         JSON.stringify(known)
           .replaceAll("{names}", "unit:linux")
           .replaceAll("{stage}", "measure")
+          // Swift has a sentence of its own for a reason without words.
+          .replaceAll('"endReason":"{reason}"', '"endReason":"no_route"')
           .replaceAll(/\{(value|reason)\}/g, "something_new"),
       ),
   );
@@ -197,6 +198,10 @@ function statusCases(): readonly Case[] {
   return [
     ...filled,
     ...unsure,
+    // The terminal keeps an unfamiliar reason code. The apps explain that they don't know it.
+    ...["failed", "cancelled"].flatMap((status) =>
+      [0, null].map((openApprovals) => ({ status, endReason: "something_new", openApprovals })),
+    ),
     ...phases.map((phase): Case => ({ ...running, tasks: [task("running", phase)] })),
     ...["received", "triaging", "parked_migration", "closed"].map((status): Case => ({ status, openApprovals: 0 })),
     ...["ci_failed", "program_mismatch:hook_ran", "program_mismatch:new", "dispatch_lost"].map(
@@ -204,6 +209,8 @@ function statusCases(): readonly Case[] {
     ),
     { ...running, waitsFor: { kind: "checks", reason: "ci_failed:unit:lint" } },
     { ...running, waitsFor: { kind: "checks", reason: "ci_failed:unit" }, waitUntil: OVER },
+    { ...running, waitsFor: { kind: "checks" }, waitUntil: OVER },
+    { ...running, waitsFor: { kind: "code_host" }, waitUntil: OVER, openApprovals: 1 },
     { ...running, waitsFor: { kind: "resume" }, tasks: [task("running", "stopped")] },
     { ...running, merged: true, waitUntil: OVER },
     { ...running, tasks: [task("done", "completed"), task("running", "in_turn"), task("pending")] },
@@ -222,7 +229,10 @@ const CHANGES = [
   "+a\ttab and a \\ sign\n+plain \\ sign\n\n+cr\r\n",
   "+turned \u202e around\n+zero\u200bwidth\n+filler \u3164 and \ufe0f\n+\ufeffmark\n+soft\u00adhyphen\n+line\u2028end\n",
   "+tag \u{e0041}\n+emoji \u{1f469}\u200d\u{1f4bb}\n+é and e\u0301\n",
-  "diff --git a/b.png b/b.png\nGIT binary patch\nliteral 3\nKcmZQzU\n\nliteral 0\nHcmV?d00001\n\ndiff --git a/c b/c\n+c\n",
+  `diff --git a/b.png b/b.png\nnew file mode 100644\nindex ${"0".repeat(64)}..debaecd2438cb088fbf5f4740c5b416a0eaecebcd32da9ba43828131a6300a72\n` +
+    "GIT binary patch\nliteral 3\nKcmZQbOacG_Cji6%\n\nliteral 0\nHcmV?d00001\n\n" +
+    `diff --git a/c b/c\nnew file mode 100644\nindex ${"0".repeat(64)}..2abe107e3b1b618efafa0df5e5f1118e5bf86694eb8c185741e67795ae314aa4\n` +
+    "--- /dev/null\n+++ b/c\n@@ -0,0 +1 @@\n+c\n",
 ];
 const NOT_UTF8 = [Uint8Array.of(43, 0xff, 92, 65, 10, 43, 0xc3, 10), Uint8Array.of(43, 0xed, 0xa0, 0x80, 9, 10)];
 
@@ -245,16 +255,24 @@ const CARDS: readonly (readonly string[])[] = [
   ["  an indented first line", "Files changed: ٣", "MAKE A CRITICAL CHANGE. A rule says so.", "  a rule"],
 ];
 
+/** Refusals that come with no reason of their own. */
+const REFUSALS = [
+  ...["invalid_request", "unroutable", "quarantined", "scan_timeout", "IDEMPOTENCY_CONFLICT"].map(
+    (code) => [code, refusalMessage(code)] as const,
+  ),
+  ["ambiguous_uncertain", ticketPreviewRefusal("ambiguous_uncertain")] as const,
+];
+
 /** All that Swift has to answer like the TypeScript code. */
 export function wordCases(): string {
   const bytes = [...CHANGES.map((text) => new TextEncoder().encode(text)), ...NOT_UTF8];
   const cases = {
     now: new Date(NOW).toISOString(),
     status: statusCases().map((known) => ({ facts: known, ...said(known) })),
-    reasons: [...REASONS.keys(), "plan_rejected_x", "not_known", "ci_failed:unit"].map((code) => ({
-      code,
-      text: reasonText(code),
-    })),
+    reasons: [
+      ...[...REASONS.keys(), "plan_rejected_x", "ci_failed:unit"].map((code) => ({ code, text: reasonText(code) })),
+      ...REFUSALS.map(([code, text]) => ({ code, text: `${text} (${code})` })),
+    ],
     changes: bytes.map((change) => ({ bytes: Buffer.from(change).toString("base64"), ...changeText(change) })),
     fileCounts: CARDS.flatMap((lines) =>
       [1, 2].map((files) => ({ lines, files, point: fileCountPoint(lines, files) })),
@@ -276,7 +294,7 @@ const pattern = ({ source, flags }: RegExp) => {
   return literal(source.replaceAll("\\d", "[0-9]").replaceAll("\\w", "[A-Za-z0-9_]"));
 };
 
-const NOBODY = " Nobody has to do anything now.";
+const NOBODY = words.status.nobody;
 /** A sentence with a name in the place of each value. */
 function template(text: string): string {
   return text
@@ -292,8 +310,9 @@ export function wordsSwift(): string {
     const offered = offers.length ? `, offers: [${offers.map((offer) => `.${offer}`).join(", ")}]` : "";
     return `    ${literal(name)}: Sentence(now: ${literal(template(now))}, next: ${literal(template(next))}${offered}),`;
   });
-  const reasons = [...REASONS].map(([code, text]) => `    ${literal(code)}: ${literal(text)},`);
+  const reasons = [...REASONS, ...REFUSALS].map(([code, text]) => `    ${literal(code)}: ${literal(text)},`);
   const families = FAMILIES.map(([start, text]) => `    (${literal(start)}, ${literal(text)}),`);
+  const failures = Object.entries(FAILURES).map(([code, text]) => `    ${literal(code)}: ${literal(text)},`);
   const attention = Object.entries(looks).map(
     ([state, { word, mark }]) => `    ${literal(state)}: (word: ${literal(word)}, mark: ${literal(mark)}),`,
   );
@@ -317,6 +336,9 @@ ${reasons.join("\n")}
   ]
   static let reasonFamilies: [(start: String, text: String)] = [
 ${families.join("\n")}
+  ]
+  static let trackerFailures: [String: String] = [
+${failures.join("\n")}
   ]
   static let attention: [String: (word: String, mark: String)] = [
 ${attention.join("\n")}

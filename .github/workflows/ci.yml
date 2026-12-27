@@ -99,7 +99,7 @@ jobs:
           job live-path 'apps/(ap[^p]|a[^p]|[^a])|deploy/local/|images/|packages/|scripts/(factory-up|first-ticket|runner-session|runner-reproduction)'
           # What the apps take from the TypeScript code is held up to date by a test in the lint job.
           # The fixtures are those that the Swift tests read. scripts/apple-generate.test.ts holds the two together.
-          job apple 'apps/apple/|packages/contracts/(published/http|fixtures/valid/(human-desk/(ApprovalMark|ApprovalView|DeskBody|DeskEvidence|DeskPage)|intake/TicketQueue|usage/SpendRollup|work/(WorkList|WorkReview)))/' '\.github/workflows/ci\.yml$'
+          job apple 'apps/apple/|packages/contracts/(published/http|fixtures/valid/(commands/CommandReceipt|human-desk/(ApprovalMark|ApprovalView|DeskBody|DeskEvidence|DeskPage)|intake/(TicketQueue|TicketText)|usage/SpendRollup|work/(WorkList|WorkReview|WorkStatus)))/' '\.github/workflows/ci\.yml$'
 
   audit:
     runs-on: ubuntu-latest
@@ -347,11 +347,45 @@ jobs:
           persist-credentials: false
       - run: xcodebuild -version
       - run: swift test --package-path FactoryKit
+      # A release has no made-up factory. Its code and the tests have to build without it.
+      - run: swift build --package-path FactoryKit -c release --build-tests -Xswiftc -enable-testing
+      - run: swift test -c release --package-path FactoryKit --filter stress500Tickets1500DependenciesMeetsBudget
       - run: xcodebuild build -quiet -project Factory.xcodeproj -scheme FactoryMac -destination platform=macOS
-      # Builds the app for iPhone and runs the same tests there.
+      # The screens of the Mac app, drawn in windows that never open.
+      - run: swift test --package-path Mac
+
+  apple-phone:
+    # A job of its own: on this runner the simulator alone needs minutes to start, and each test up to one and a half.
+    needs: prepare
+    if: needs.prepare.outputs.apple == 'true'
+    runs-on: xcode-27
+    timeout-minutes: 35
+    defaults:
+      run:
+        working-directory: apps/apple
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Run the package tests and the phone's own checks on the same device.
       - run: |
+          set -eo pipefail
           phone=$(xcrun simctl create ci "iPhone 17")
-          xcodebuild test -quiet -project Factory.xcodeproj -scheme FactoryPhone -destination "id=$phone"
+          # It starts while the code compiles. Parallel tests would run on a copy, which has to start as well.
+          xcrun simctl boot "$phone"
+          derived="$RUNNER_TEMP/FactoryPhone"
+          xcodebuild test -quiet -jobs 4 -project Factory.xcodeproj \
+            -scheme FactoryPhone -destination "id=$phone" \
+            -parallel-testing-enabled NO -derivedDataPath "$derived"
+          xcrun simctl bootstatus "$phone" -b
+          xcrun simctl install "$phone" \
+            "$derived/Build/Products/Debug-iphonesimulator/FactoryPhone.app"
+          xcrun simctl launch --console "$phone" \
+            com.example.factory.phone -runTests |
+            tee "$RUNNER_TEMP/phone-tests.log"
+          checks=$(grep -c '^RUN ' "$RUNNER_TEMP/phone-tests.log")
+          grep -Fx "PhoneBehaviorTests: $checks/$checks passed" "$RUNNER_TEMP/phone-tests.log"
+        timeout-minutes: 30
 
   package:
     needs: prepare
@@ -383,6 +417,7 @@ jobs:
         container-runtime,
         live-path,
         apple,
+        apple-phone,
         package,
       ]
     runs-on: ubuntu-latest
@@ -402,7 +437,7 @@ jobs:
           node scripts/isolation.ts gate "$ISOLATION_REQUIRED" "$ISOLATION_RESULT"
           # A job that depends on the changed files ran if prepare said "true", and was skipped only if it said "false".
           echo "$NEEDS" | jq -e '. as $needs
-            | {"local-stack": "local-stack", "trace-storage": "local-stack", images: "images", "container-runtime": "container-runtime", "live-path": "live-path", apple: "apple"}
+            | {"local-stack": "local-stack", "trace-storage": "local-stack", images: "images", "container-runtime": "container-runtime", "live-path": "live-path", apple: "apple", "apple-phone": "apple"}
             | to_entries
             | map(select($needs[.key].result != {"true": "success", "false": "skipped"}[$needs.prepare.outputs[.value] // ""]) | .key)
             | if . == [] then true else error("not run as prepare asked: \(join(", "))") end' > /dev/null

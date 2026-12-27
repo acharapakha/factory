@@ -23,6 +23,8 @@ export const HARMLESS: readonly (readonly [RegExp, RegExp?])[] = [
   [/^Do these steps, each at most once:$/],
   [/^1\. Push commit |^2\. (Open a|Update) pull request |^3\. Merge it into /],
   [/^Checks before the merge: /],
+  // Good news among the warnings teaches to skip them. Every other state of the checks is one.
+  [/^Checks now: passed\.$/],
   [/^The ticket's code and address were searched for in all of this and in every added line, and not found\.$/],
   [/^No fixed rule calls this change critical\. /],
 ];

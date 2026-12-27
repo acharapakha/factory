@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { setImmediate as flush } from "node:timers/promises";
 import { build } from "vite";
 import { createBoardController, type ReadResult, scenarioSource } from "../src/page/client.ts";
+import { evaluateQueue, inProgressText, queueOf } from "../src/page/view.ts";
 import {
   BASE_NOW,
   DIGEST_A,
@@ -59,12 +60,32 @@ test("controller handles sign-in, wrong codes, and discards a late read after si
   await flush();
   await clock.tick(10_000);
   for (const snapshot of snapshots) {
-    assert.deepEqual(snapshot.connection, { state: "signed_out" });
+    assert.deepEqual(snapshot.connection, { state: "signed_out", ended: true });
     assert.equal(snapshot.queue.queue, undefined);
   }
 
   controller.stop();
   assert.equal(clock.pendingCount, 0);
+});
+
+test("sign-out waits for confirmation and clears the project without losing the item address", async (t) => {
+  const source = scenarioSource({ initial: { board: sampleBoard() } });
+  const controller = createBoardController(source, fakeClock());
+  t.after(() => controller.stop());
+  controller.setItemId("item-1");
+  controller.start();
+  await flush();
+  const failure = t.mock.method(source, "endSession", async () => false);
+  assert.equal(await controller.signOut(), false);
+  assert.equal(controller.getSnapshot().connection.state, "shown");
+  failure.mock.restore();
+  assert.equal(await controller.signOut(), true);
+  assert.deepEqual(controller.getSnapshot().connection, { state: "signed_out", ended: true });
+  assert.equal(controller.getSnapshot().itemId, "item-1");
+  assert.deepEqual(await source.read({ kind: "board" }, new AbortController().signal), {
+    ok: false,
+    problem: "signed_out",
+  });
 });
 
 // A rejected detail read must invalidate the whole session, including another read already in flight.
@@ -408,4 +429,193 @@ test("production page bundle omits scenarioSource", async () => {
   );
   const js = chunks.map((chunk) => chunk.code).join("\n");
   assert.equal(js.includes("signInCode"), false);
+});
+
+// The board may return first when the page wakes up. The tracker timestamp is still young.
+test("a fresh board cannot renew the queue after two minutes out of sight", async (t) => {
+  const clock = fakeClock();
+  const held = Promise.withResolvers<ReadResult<"queue">>();
+  const queue = sampleQueue();
+  const source = scenarioSource({
+    initial: { board: sampleBoard(), queue },
+    intercept: async ({ kind }) => (kind === "queue" && clock.now() > BASE_NOW ? held.promise : undefined),
+  });
+  const controller = createBoardController(source, clock);
+  t.after(() => controller.stop());
+  function page() {
+    const { connection, queue, now } = controller.getSnapshot();
+    assert.equal(connection.state, "shown");
+    assert.ok(Date.parse(connection.board.asOf) > now - 60_000);
+    assert.ok(queue.queue);
+    return evaluateQueue(queue.queue, { boardFresh: true, readAt: queue.readAt, failed: queue.failed, now });
+  }
+  controller.start();
+  await flush();
+  assert.equal(page()?.ready[0]?.state, "ready");
+  controller.setVisible(false);
+  clock.jump(120_000);
+  const at = new Date(clock.now()).toISOString();
+  source.update({ board: sampleBoard({ asOf: at }) }, false);
+  controller.setVisible(true);
+  await flush();
+  assert.equal(page()?.ready[0]?.state, "was_ready");
+  assert.equal(page()?.current, false);
+  held.resolve({ ok: true, value: queue, at });
+  await flush();
+  assert.equal(page()?.ready[0]?.state, "ready");
+});
+
+const refused = { ok: false, problem: "login_refused" } as const;
+
+function checkRefusal(controller: ReturnType<typeof createBoardController>) {
+  const snapshot = controller.getSnapshot();
+  assert.deepEqual(snapshot.connection, { state: "failed", problem: "login_refused" });
+  assert.equal(snapshot.itemId, undefined);
+  assert.deepEqual(snapshot.approvals, {});
+  assert.deepEqual(snapshot.usage, { state: "loading" });
+  assert.deepEqual(snapshot.queue, { failed: false, refreshing: false });
+}
+
+test("a late board answer cannot clear a refused queue login", async (t) => {
+  const held = Promise.withResolvers<ReadResult<"board">>();
+  const board = sampleBoard();
+  const queue = sampleQueue();
+  let hold = false;
+  let pending: AbortSignal | undefined;
+  const source = scenarioSource({
+    initial: { board, queue },
+    intercept: async ({ kind }, signal) => {
+      if (kind !== "board" || !hold) return;
+      hold = false;
+      pending = signal;
+      return held.promise;
+    },
+  });
+  const controller = createBoardController(source, fakeClock());
+  t.after(() => controller.stop());
+  controller.start();
+  await flush();
+  assert.equal(controller.getSnapshot().queue.queue, queue);
+  hold = true;
+  source.update({ queue: refused });
+  await flush();
+  checkRefusal(controller);
+  assert.ok(pending?.aborted);
+  held.resolve({ ok: true, value: board, at: board.asOf });
+  await flush();
+  checkRefusal(controller);
+  // Why: the queue isn't asked on the page of an item, and opening one made an old board look current again.
+  controller.setItemId("item-1");
+  const fresh = sampleBoard({ revision2: "2" });
+  source.update({ board: fresh, queue: { ok: false, problem: "no_answer" } }, "board");
+  await flush();
+  checkRefusal(controller);
+  controller.stop();
+  controller.start();
+  await flush();
+  checkRefusal(controller);
+  source.update({ queue }, "queue");
+  await flush();
+  assert.deepEqual(controller.getSnapshot().connection, { state: "shown", board: fresh });
+  assert.equal(controller.getSnapshot().itemId, "item-1");
+});
+
+test("a board login refusal drops an open item, its change and usage, and still allows sign-out", async (t) => {
+  const clock = fakeClock();
+  const source = scenarioSource({
+    initial: {
+      board: sampleBoard(),
+      approvals: { "appr-2": sampleApprovalDetail() },
+      usage: { "item-2": sampleUsage },
+    },
+  });
+  const controller = createBoardController(source, clock);
+  t.after(() => controller.stop());
+  controller.setItemId("item-2");
+  controller.start();
+  await flush();
+  assert.equal(Object.values(controller.getSnapshot().approvals)[0]?.state, "read");
+  assert.equal(controller.getSnapshot().usage.state, "read");
+  source.update({ board: refused });
+  await flush();
+  checkRefusal(controller);
+  source.update({ board: { ok: false, problem: "no_answer" } }, false);
+  await clock.tick(5_000);
+  checkRefusal(controller);
+  assert.equal(await controller.signOut(), true);
+  assert.deepEqual(controller.getSnapshot().connection, { state: "signed_out", ended: true });
+});
+
+for (const kind of ["approval", "usage"] as const) {
+  test(`a login refused on ${kind} cancels the other read and recovers even if the item is gone`, async (t) => {
+    const clock = fakeClock();
+    let pending: AbortSignal | undefined;
+    const source = scenarioSource({
+      initial: { board: sampleBoard(), approvals: { "appr-2": refused }, usage: { "item-2": refused } },
+      intercept: async (query, signal) => {
+        if (query.kind === "board" || query.kind === kind) return;
+        pending = signal;
+        return new Promise(() => {});
+      },
+    });
+    const controller = createBoardController(source, clock);
+    t.after(() => controller.stop());
+    controller.setItemId("item-2");
+    controller.start();
+    await flush();
+    checkRefusal(controller);
+    assert.ok(pending?.aborted);
+    controller.setItemId(undefined);
+    source.update({ board: refused }, false);
+    await clock.tick(5_000);
+    checkRefusal(controller);
+    const board = { ...sampleBoard({ approvals: [] }), items: [] };
+    const missing = { ok: false, problem: "no_answer" } as const;
+    source.update({ board, approvals: { "appr-2": missing }, usage: { "item-2": missing } }, false);
+    await clock.tick(5_000);
+    assert.deepEqual(controller.getSnapshot().connection, { state: "shown", board });
+  });
+}
+
+test("a complete list with only healthy started tickets has no tickets left to do", () => {
+  const { answer } = sampleQueue();
+  assert.ok(answer);
+  const tickets = answer.list.tickets.map((ticket) => ({ ...ticket, state: "started" as const }));
+  const view = queueOf({ ...answer.list, tickets }, "linear", true);
+  assert.equal(view.empty, true);
+  assert.equal(view.inProgress, 2);
+  assert.equal(queueOf({ ...answer.list, tickets, complete: false }, "linear", true).empty, false);
+});
+
+test("started tickets with unresolved dependencies need attention and cannot be started again", () => {
+  const { answer } = sampleQueue();
+  assert.ok(answer);
+  for (const state of ["open", "cancelled", "unknown"] as const) {
+    const tickets = answer.list.tickets.map((ticket, i) => ({
+      ...ticket,
+      state: "started" as const,
+      ready: false,
+      dependsOn: [{ key: state === "open" ? (i ? "EX-31" : "EX-33") : "EX-41", state }],
+    }));
+    const view = queueOf({ ...answer.list, tickets }, "linear", true);
+    assert.deepEqual(
+      view.startedIssues.map(({ key, state }) => [key, state]),
+      [
+        ["EX-31", "look"],
+        ["EX-33", "look"],
+      ],
+    );
+    assert.equal(view.ready.length, 0);
+    assert.equal(view.empty, false);
+    assert.equal(view.inProgress, 2);
+    if (state === "open") assert.deepEqual(view.startedIssues[0]?.circle, ["EX-31", "EX-33"]);
+    else assert.equal(view.startedIssues[0]?.blockers[0]?.state, "look");
+  }
+});
+
+test("an incomplete or missing queue cannot give an exact zero in progress", () => {
+  const { answer } = sampleQueue();
+  assert.ok(answer);
+  assert.equal(inProgressText(undefined), "unknown");
+  assert.equal(inProgressText(queueOf({ ...answer.list, complete: false }, "linear", true)), "0 or more");
 });
