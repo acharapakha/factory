@@ -184,7 +184,11 @@ try {
         API: ["api"],
         worker: ["worker"],
       };
-      const own = ["local stack", "database migration", "board", "proxy", "runner"];
+      // These reach nothing but the factory's own database and services.
+      const own = [
+        ...["local stack", "database migration", "project inventory", "close admission", "reopen admission"],
+        ...["board", "proxy", "runner"],
+      ];
       // biome-ignore lint/suspicious/noUndeclaredEnvVars: The live proof sets this for its child process.
       const build = process.env.FIRST_TICKET_BUILD;
       const other = build && "FACTORY_WORKFLOW_BUILD" in program.env ? { FACTORY_WORKFLOW_BUILD: build } : {};

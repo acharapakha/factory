@@ -119,7 +119,11 @@ async function machine(t: TestContext) {
 type Machine = Awaited<ReturnType<typeof machine>>;
 type Tool = Awaited<ReturnType<Machine["tool"]>>;
 
-const last = (lines: readonly string[]) => lines.slice(-60).join("\n");
+const last = (lines: readonly string[]) =>
+  lines
+    .filter((line) => !line.startsWith("[local stack]"))
+    .slice(-60)
+    .join("\n");
 
 /** The chat looks again until the project is ready, as the tool tells it to. */
 const isReady = (tool: Tool, { said }: Machine) =>
