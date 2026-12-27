@@ -672,6 +672,14 @@ export const operations = [
     },
   },
   {
+    operationId: "ListInstanceProjects",
+    method: "GET",
+    path: "/v1/instance/projects",
+    scope: "instance",
+    status: 200,
+    input: null,
+  },
+  {
     operationId: "ListLeases",
     method: "GET",
     path: "/v1/projects/{projectId}/leases",
@@ -817,6 +825,14 @@ export const operations = [
       targets: [],
       matchCommandId: false,
     },
+  },
+  {
+    operationId: "RequestProject",
+    method: "POST",
+    path: "/v1/instance/project-requests",
+    scope: "instance",
+    status: 202,
+    input: { kind: "json", schemaId: "urn:factory:projects:RequestProjectInput:1" },
   },
   {
     operationId: "ResumeWork",

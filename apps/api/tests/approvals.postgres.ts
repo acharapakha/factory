@@ -142,6 +142,7 @@ const SERVICE = `
   import { approvalBindings } from "./src/bindings/approvals.ts";
   import { commandBindings } from "./src/bindings/commands.ts";
   import { OperationProblem, startHttp } from "./src/bindings/http.ts";
+  import { servedProjects } from "./src/bindings/items.ts";
   import { projectReadiness } from "./src/bindings/readiness.ts";
   import { programReach } from "./src/bindings/program-reach.ts";
   import { workBindings } from "./src/bindings/work.ts";
@@ -151,10 +152,14 @@ const SERVICE = `
       ...address, password: { revealText: () => password }, max: 8, ready: { open: true },
     });
     // As src/bindings/items.ts does it: only approvals and receipts open the project with the mode on for a program.
-    const ready = projectReadiness(process.env, passthrough);
-    const approving = programReach(repositories, owner, passthrough, ready);
+    const { served, ready } = projectReadiness(process.env, passthrough);
+    const db = servedProjects(repositories, served);
+    const approving = programReach(db, owner, passthrough, ready);
     const bindings = [...approvalBindings({
-      repositories: approving,
+      repositories: {
+        resolveScope: (caller, ref) =>
+          ref === "_instance" ? repositories.resolveScope(caller, ref) : approving.resolveScope(caller, ref),
+      },
       owner,
       ready,
       approvalCode,
@@ -162,7 +167,7 @@ const SERVICE = `
       credentials: async () => ({ seed: Buffer.from(seed, "hex"), recoveryHashes }),
       files: fsArtifactStore({ root: fileRoot }),
       servingBuild: "build",
-    }), ...commandBindings(approving), ...workBindings(repositories, "build")].map(([id, handler]) => [id, async (...call) => {
+    }), ...commandBindings(approving), ...workBindings(db, "build")].map(([id, handler]) => [id, async (...call) => {
       try {
         return await handler(...call);
       } catch (error) {
@@ -209,6 +214,11 @@ async function open(
   });
   t.after(() => db.close());
 
+  await admin.query("insert into public.projects values ($1,1,2,1),($2,2,2,1),($3,3,2,1) on conflict do nothing", [
+    p1,
+    p2,
+    INSTANCE,
+  ]);
   const enrol = async (actor: { instanceId: string; actorId: string; kind: string }, projects: string[]) => {
     const { instanceId, kind, actorId } = actor;
     const key = digest({ instanceId, kind, actorId }).slice(7);
@@ -235,7 +245,11 @@ async function open(
   const files = fsArtifactStore({ root: fileRoot });
   const child = spawn(process.execPath, ["--input-type=module", "--eval", SERVICE], {
     cwd: new URL("../", import.meta.url),
-    env: { FACTORY_LOGIN_ROOT: loginRoot, FACTORY_PROJECTS: passthrough ?? p1, ...settings },
+    env: {
+      FACTORY_LOGIN_ROOT: loginRoot,
+      FACTORY_PROJECTS: passthrough ?? (approvalCode ? `${p1},${p2}` : p1),
+      ...settings,
+    },
     stdio: ["ignore", "pipe", "pipe", "ipc"],
   });
   const closed = once(child, "close");
@@ -910,7 +924,7 @@ test("the card of a joined change says why it is asked again and names both stat
   const cardOf = async (name: string, result: object, joined?: object) => {
     const { id, itemId, approvalId } = await ask(name);
     await keepShipRecord(ctx, "joined", `join.1.${id}`, async () => ({
-      body: { result, ...(joined && { joined }) },
+      body: { request: { traversalId: `pass-${id}`, number: 1 }, result, ...(joined && { joined }) },
       subjectId: itemId,
     }));
     return (await as("owner").getApproval(approvalId)).consequences.approve.split("\n");
@@ -923,9 +937,9 @@ test("the card of a joined change says why it is asked again and names both stat
     `  now:    ${base}`,
   ]);
   assert.ok(card.some((line) => line.startsWith("Nothing that the agent tried or tested was run again")));
-  // A join of another commit says nothing about this one. A damaged record hides what the owner must know.
+  // The earlier commit is stale. A damaged record hides what the owner must know.
   const other = await cardOf("other-join", { ...result, headRevision: previousBase }, { previousBase });
-  assert.ok(!other.some((line) => line.includes("has moved")));
+  assert.match(other.join("\n"), /has since been joined/);
   assert.match((await cardOf("damaged-join", result)).join("\n"), /the join with the target branch cannot be read/);
 });
 
@@ -1046,8 +1060,8 @@ test("a program with its own login approves what is not critical, and nothing el
   assert.equal(await state(owners), "approved");
 });
 
-// Why: a reviewer is an agent, too. Its yes must approve nothing, and without its yes the mode must work as it did.
-test("what a reviewer said changes nothing about who may approve", async (t) => {
+// Why: a mark from an assessment that never bound the review cannot authorize a program, even after a good answer.
+test("a review cannot be attached to an earlier approval", async (t) => {
   const { admin, as, ask, ctx, decide, state, signals } = await open(t, { approvalCode: false, passthrough: p1 });
   const asOwner = async (sql: string, values: unknown[]) => (await admin.query(sql, values)).rows;
   for (const said of ["approve", "ask_owner", "nothing"])
@@ -1100,14 +1114,13 @@ test("what a reviewer said changes nothing about who may approve", async (t) => 
       );
       const { approvalId, scopeDigest } = asked;
       assert.deepEqual(await asked.request(), { approvalId, scopeDigest, state: "pending" });
-      // A program approves by the fixed rules alone, and what a reviewer said is no part of that.
+      // The approval has no evidence of this pass. Even a favourable answer cannot repair it.
       await assert.rejects(as("program").getWorkReview(asked.itemId), refused("access_denied"));
       assert.deepEqual([await state(asked), await signals(asked)], ["pending", []]);
       const { actions } = await as("program").getApproval(asked.approvalId);
-      assert.equal(actions.length, rule === "harmless" ? 1 : 0);
-      if (rule === "critical") await assert.rejects(decide(asked, { token: "program" }), refused("access_denied"));
-      else await decide(asked, { token: "program" });
-      assert.equal(await state(asked), rule === "harmless" ? "approved" : "pending");
+      assert.equal(actions.length, 0);
+      await assert.rejects(decide(asked, { token: "program" }), refused("access_denied"));
+      assert.equal(await state(asked), "pending");
     }
 });
 
@@ -1132,6 +1145,8 @@ test("a project that loses readiness needs the owner's code even for a pending q
   assert.equal(await state(asked), "pending");
   await decide(asked, { stepUp: { challengeId, proof: recoveryCode() } });
   assert.equal(await state(asked), "approved");
+  publish([], undefined, []);
+  await assert.rejects(as("owner").getApproval(asked.approvalId), refused("access_denied"));
 });
 
 // A decision can wait on storage long after its caller and proof were checked.
@@ -1158,7 +1173,9 @@ test("a waiting approval cannot use a yes or a program after readiness is lost",
 
 // The owner still sees this project's history, but only another project has a file.
 test("an unconfigured project cannot inherit plain confirmation from the configured one", async (t) => {
-  const { ask, as } = await open(t, { approvalCode: false, env: { FACTORY_PROJECTS: p2 } });
+  const { env, publish } = boot(t);
+  publish([p2], undefined, [p1, p2]);
+  const { ask, as } = await open(t, { approvalCode: false, env: { ...env, FACTORY_PROJECTS: p2 } });
   const { approvalId, scopeDigest } = await ask("no-file");
   const owner = as("owner");
   const commandId = randomUUID();
@@ -1235,8 +1252,7 @@ test("a program's yes is judged again in the moment it is stored", async (t) => 
       () => "approved",
       (error: unknown) => error,
     );
-    for (let waits = false; !waits; )
-      waits = (await admin.query("select 1 from pg_locks where not granted")).rows.length > 0;
+    await waiting(admin, 1);
     const { rowCount } = await admin.query(change, [name === "stopping" ? asked.itemId : asked.approvalId]);
     assert.equal(rowCount, 1);
     await admin.query("commit");
@@ -1389,8 +1405,7 @@ test("the owner takes an approval back until its first step is sent", async (t) 
     () => "taken back",
     (error: unknown) => error,
   );
-  for (let waits = false; !waits; )
-    waits = (await admin.query("select 1 from pg_locks where not granted")).rows.length > 0;
+  await waiting(admin, 1);
   await admin.query("commit");
   assert.ok(refused("stale_revision")(await late));
   assert.equal(await state(sent), "approved");

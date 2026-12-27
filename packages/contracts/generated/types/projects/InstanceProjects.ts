@@ -1,0 +1,71 @@
+import type { Id } from "../common/Id.ts";
+import type { Instant } from "../common/Instant.ts";
+import type { ProjectId } from "../common/ProjectId.ts";
+import type { InstanceProjectState } from "../projects/InstanceProjectState.ts";
+import type { ProjectName } from "../projects/ProjectName.ts";
+import type { ProjectRepository } from "../projects/ProjectRepository.ts";
+import type { ProjectRequestProblemCode } from "../projects/ProjectRequestProblemCode.ts";
+import type { ProjectTeamMatch } from "../projects/ProjectTeamMatch.ts";
+import type { ProjectTeamName } from "../projects/ProjectTeamName.ts";
+import type { GitBranchName } from "../tools/GitBranchName.ts";
+
+/**
+ * Projects and requests to add projects on this instance.
+ */
+export interface InstanceProjects {
+  acceptsProjects: boolean;
+  /**
+   * The reason additions are closed when acceptsProjects is false.
+   */
+  closedBecause?: "maintenance" | "restart_needed" | "launcher_gone";
+  projects: {
+    name: ProjectName;
+    projectId?: ProjectId;
+    /**
+     * The client-generated request ID, visible only to the caller who submitted it.
+     */
+    requestId?: string;
+    repository?: ProjectRepository;
+    linearTeam?: ProjectTeamName;
+    state: InstanceProjectState;
+    since?: Instant;
+    found?: {
+      repository: ProjectRepository;
+      account: string;
+      baseBranch: GitBranchName;
+      team: ProjectTeamMatch;
+      profile: Id;
+      model: Id;
+      effort: Id;
+      workType: Id;
+      /**
+       * @maxItems 0
+       */
+      allowedHosts: string[];
+      /**
+       * Protective path patterns from the source project that were omitted.
+       */
+      skippedPaths: string[];
+    };
+    problem?: {
+      /**
+       * Checking, or the setup step where the problem occurred.
+       */
+      step:
+        | "checking"
+        | "temporal_route"
+        | "nats_account"
+        | "storage_root"
+        | "knowledge_index"
+        | "repository_copy"
+        | "ticket_tracker"
+        | "settings"
+        | "runtime_release"
+        | "capacity"
+        | "access";
+      code: ProjectRequestProblemCode;
+      subject?: ProjectName;
+      matches?: ProjectTeamMatch[];
+    };
+  }[];
+}
