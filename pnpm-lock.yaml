@@ -270,6 +270,15 @@ importers:
         specifier: workspace:*
         version: link:../../packages/platform
 
+  apps/viewer:
+    dependencies:
+      '@acharapakha/factory-connectors':
+        specifier: workspace:*
+        version: link:../../packages/connectors
+      '@acharapakha/factory-contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
+
   apps/web:
     dependencies:
       '@acharapakha/factory-contracts':

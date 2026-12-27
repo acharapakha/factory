@@ -66,6 +66,8 @@ export type Outcome =
 export interface Verb {
   readonly name: string;
   readonly summary: string;
+  /** Argument syntax for a command that does not take the usual options. */
+  readonly usage?: string;
   readonly options?: Readonly<Record<string, { readonly type: "string" | "boolean" }>>;
   run(call: {
     readonly args: readonly string[];
@@ -171,9 +173,10 @@ export function createRegistry(): { add(verb: Verb): void; run(argv: readonly st
 
   const usage = (verb: Verb): string => {
     const options = Object.entries(verb.options ?? {}).map(
-      ([name, { type }]) => ` [--${name}${type === "string" ? " <value>" : ""}]`,
+      ([name, { type }]) => `[--${name}${type === "string" ? " <value>" : ""}]`,
     );
-    return `Usage: ${PROGRAM} [--project <id>] ${verb.name}${options.join("")} [--json]\n${verb.summary}`;
+    const args = verb.usage ?? [...options, "[--json]"].join(" ");
+    return `Usage: ${PROGRAM} [--project <id>] ${verb.name} ${args}\n${verb.summary}`;
   };
 
   return {
