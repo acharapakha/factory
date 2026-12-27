@@ -37,6 +37,7 @@ import {
   validateSessionAssembly,
 } from "@acharapakha/factory-contracts";
 import { approvalScopeDigest, digest, digestBytes, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
+import { createClient } from "@acharapakha/factory-contracts/sdk";
 import { gatewayStore } from "@acharapakha/factory-features/gateway/api";
 import { settleDisabledUpdates } from "@acharapakha/factory-features/intake/api";
 import {
@@ -1252,6 +1253,69 @@ test("a stop overtakes a tracker read, refuses a ticket that started first, and 
   assert.deepEqual(await waiting(), [{ contract: "urn:factory:pipeline:OwnerCommand:1" }]);
   assert.partialDeepStrictEqual(control("resume", "deliver"), { state: "ready", receipt: { disposition: "applied" } });
   assert.equal((await waiting()).length, 1, "the worker still has it to deliver");
+});
+
+// Why: clients keep one login and one API for days. A new project must open to them, and a stopped one keeps its history.
+test("a login made before a project opens it without a restart, also while it is stopped", async (t) => {
+  const first = project("before");
+  await first.run();
+  const board = (await deviceLogins(logins, fileSecretStore).create("board", undefined, "web"))();
+  const folder = realpathSync(mkdtempSync(join(root, "publication-")));
+  const env = {
+    ...apiEnvironment(first.projectId),
+    FACTORY_PROJECT_REQUESTS: folder,
+    FACTORY_BOOT_ID: crypto.randomUUID(),
+    FACTORY_READINESS_FILE: join(folder, "ready"),
+  };
+  const publish = (served: string[], ready = served) =>
+    writeFileSync(
+      env.FACTORY_READINESS_FILE,
+      JSON.stringify({ bootId: env.FACTORY_BOOT_ID, served, ready, additions: { open: true } }),
+      { mode: 0o600 },
+    );
+  publish([first.projectId]);
+  const api = spawn(process.execPath, ["src/main.ts"], { cwd: new URL("../", import.meta.url), env });
+  t.after(async () => {
+    const closed = once(api, "close");
+    if (api.exitCode === null && api.kill()) await closed;
+  });
+  let output = "";
+  for (const stream of [api.stdout, api.stderr])
+    stream.setEncoding("utf8").on("data", (text: string) => {
+      output += text;
+    });
+  while (!/^Listening on /m.test(output)) {
+    assert.equal(api.exitCode, null, output);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  const baseUrl = /^Listening on (\S+)$/m.exec(output)?.[1] ?? "";
+  const client = (projectId?: ProjectId) =>
+    createClient({ baseUrl, token: board, ...(projectId !== undefined && { projectId }) });
+
+  const added = project("after");
+  await added.run();
+  publish([first.projectId, added.projectId]);
+  const read = async () => {
+    const { projects } = await client().listInstanceProjects();
+    const { authorizedChoices } = await client().getCapabilities();
+    const own = client(added.projectId);
+    const { operations } = await own.getProjectCapabilities();
+    const { items } = await own.listWork({});
+    const { entries } = await own.getInbox({});
+    const state = projects.find(({ projectId }) => projectId === added.projectId)?.state;
+    return {
+      state,
+      choice: authorizedChoices.includes(added.projectId),
+      stops: operations.includes("ControlProjectLifecycle"),
+      items,
+      entries,
+    };
+  };
+  const readable = { choice: true, stops: true, items: [], entries: [] };
+  assert.deepEqual(await read(), { state: "ready", ...readable });
+  await operator.query("update public.projects set lifecycle=3 where id=$1", [added.projectId]);
+  publish([first.projectId, added.projectId], [first.projectId]);
+  assert.deepEqual(await read(), { state: "paused", ...readable });
 });
 
 // Why: a ticket that was read under the earlier file must not start with settings that the project no longer has.
