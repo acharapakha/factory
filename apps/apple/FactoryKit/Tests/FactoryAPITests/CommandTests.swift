@@ -74,6 +74,8 @@ private final class Desk: Sendable {
     var receipts: [String: Data] = [:]
     var losesReplies = false
     var losesCommands = false
+    var wrongInput = false
+    var refusal: String?
     /// The item and the queue as they are now.
     var (revision, run, phase) = ("rev-3", "run-1", "stopped")
     var queue: Data?
@@ -100,14 +102,33 @@ private final class Desk: Sendable {
         let id = String(question.path.split(separator: "/").last ?? "")
         return world.withLock { $0.receipts[id] }.map { .init(body: $0) } ?? problem("access_denied", 404)
       }
+      if question.path.hasSuffix("/question") {
+        let issued = """
+          {"projectId":"proj-1","approvalId":"appr-1","challengeId":"one","method":"totp",
+           "expiresAt":"2026-01-02T03:04:05.000Z","state":"issued"}
+          """
+        return .init(body: Data(issued.utf8))
+      }
       guard let sent = question.json, let id = sent["commandId"] as? String, let schema = sent["schemaId"] as? String else {
         return nil
       }
+      if !question.path.hasSuffix("/challenges"), let code = world.withLock({ $0.refusal }) { return problem(code, 400) }
+      let operation = String(schema.split(separator: ":")[3])
+      guard let payload = (sent["payload"] as? NSDictionary)?.mutableCopy() as? NSMutableDictionary else { return nil }
+      let target = payload["ticketRef"] as? String ?? String(question.path.split(separator: "/")[4])
+      let conditions = NSMutableDictionary()
+      if operation != "SubmitIntake" { conditions["expectedRevision"] = sent["expectedRevision"] ?? NSNull() }
+      if operation == "CancelWork" {
+        conditions["reason"] = payload["reason"]
+        payload["reason"] = nil
+      }
+      let input: NSDictionary = ["operationName": operation, "target": target, "preconditions": conditions, "payload": payload]
+      guard let bytes = try? JSONSerialization.data(withJSONObject: input, options: [.sortedKeys, .withoutEscapingSlashes]) else { return nil }
       let receipt = try? example(
         "commands/CommandReceipt/applied",
         [
-          "projectId": "proj-1", "commandId": id, "operationName": String(schema.split(separator: ":")[3]),
-          "originalSchemaId": schema,
+          "projectId": "proj-1", "commandId": id, "operationName": operation, "originalSchemaId": schema,
+          "normalizedInputDigest": world.withLock { $0.wrongInput } ? digest.rawValue : HTTPSource.digest(bytes),
         ])
       return world.withLock { world in
         world.noted.append(folder.files.count)
@@ -214,6 +235,62 @@ extension LocalServer {
   #expect(server.commands.isEmpty && desk.folder.files.isEmpty)
   #expect(try await said(queue()) == .done)
   #expect(server.questions.filter { $0.path.hasSuffix("/tickets") }.allSatisfy { $0.target.contains("refresh=now") })
+}
+
+/// Why: a receipt for a different decision can have the same ID, operation and schema.
+@Test func aDifferentInputSettlesNothingEvenAfterRestart() async throws {
+  let desk = Desk()
+  let server = try await desk.serve()
+  desk.world.withLock { $0.wrongInput = true }
+  let source = try connect(server.address, desk.folder.url)
+  await #expect(throws: SourceProblem.noAnswer) { try await source.question(for: "appr-1", digest: digest) }
+  let command = FactoryCommand(.reject("appr-1", digest: digest, reason: "No"))
+  await #expect(throws: AnswerLost.self) { try await source.send(command) }
+  let next = try connect(server.address, desk.folder.url)
+  let found = try #require(try await next.unsettled().first)
+  await #expect(throws: SourceProblem.noAnswer) { try await next.outcome(of: found) }
+  #expect(desk.folder.files.count == 1)
+  #expect(await next.forget(found))
+  #expect(await next.asked.isEmpty)
+}
+
+/// Why: a confirmation that was closed must leave no proof for a later approval.
+@Test func aDiscardedQuestionCannotBeUsed() async throws {
+  let desk = Desk()
+  let server = try await desk.serve()
+  let source = try connect(server.address, desk.folder.url)
+  _ = try await source.question(for: "appr-1", digest: digest)
+  await source.discardQuestion(for: "appr-1")
+  let command = FactoryCommand(.approve("appr-1", digest: digest, code: "123456"))
+  #expect(try await source.send(command) == .refused(.confirmationOver))
+  #expect(server.commands.count == 1)
+}
+
+/// Why: a direct refusal has no receipt. Neither private input nor unrecognized server text belongs in its note.
+@Test func aRefusalSurvivesUntilItIsRead() async throws {
+  let desk = Desk()
+  let server = try await desk.serve()
+  let source = try connect(server.address, desk.folder.url)
+  let refusals: [(String, Refusal)] = [
+    ("invalid_request", .wrongCode), ("access_denied", .notAllowed), ("private-words", .other(code: "unknown")),
+  ]
+  for (code, expected) in refusals {
+    desk.world.withLock { $0.refusal = code }
+    #expect(try await source.question(for: "appr-1", digest: digest) == .code)
+    let command = FactoryCommand(.approve("appr-1", digest: digest, code: "secret-code"))
+    guard case .refused = try await source.send(command) else {
+      Issue.record("Expected refusal")
+      return
+    }
+    let text = String(decoding: try Data(contentsOf: #require(desk.folder.files.first)), as: UTF8.self)
+    #expect(!text.contains("secret-code") && !text.contains("private-words"))
+    let next = try connect(server.address, desk.folder.url)
+    let found = try #require(try await next.unsettled().first)
+    let before = server.questions.count
+    #expect(try await next.outcome(of: found) == .refused(expected))
+    #expect(server.questions.count == before)
+    #expect(await next.forget(found) && desk.folder.files.isEmpty)
+  }
 }
 
 /// Why: an owner who presses again after a lost answer, or starts the app again, must not decide twice.
@@ -427,7 +504,8 @@ extension LocalServer {
       guard let id = question.json?["commandId"] as? String,
         let whole = try? example(
           "commands/CommandReceipt/applied",
-          ["projectId": "proj-1", "commandId": id, "operationName": "SubmitIntake", "originalSchemaId": "urn:factory:intake:SubmitIntake:1"]
+          ["projectId": "proj-1", "commandId": id, "operationName": "SubmitIntake", "originalSchemaId": "urn:factory:intake:SubmitIntake:1",
+           "normalizedInputDigest": "sha256:0e39a0e358f4ccded8993e6a42a5327c503ad926ed8d7ae2438d8235fd741938"]
             .merging(change) { $1 }),
         var receipt = try? JSONSerialization.jsonObject(with: whole) as? [String: Any]
       else { return nil }

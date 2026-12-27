@@ -33,6 +33,8 @@ extension FactoryCommand.Kind {
 }
 
 extension HTTPSource {
+  public func discardQuestion(for id: ApprovalID) async { confirmations[id] = nil }
+
   /// Asks a factory for its projects and what each of them offers.
   static func discover(_ transport: Transport) async throws(SourceProblem) -> [FactoryProject] {
     func isOurs(_ versions: Wire.VersionsResponse) -> Bool {
@@ -64,7 +66,10 @@ extension HTTPSource {
       projectId: project, id: id.rawValue, command: command, payload: .init(expectedDigest: digest.rawValue))
     switch await transport.send(begin) {
     case .receipt(let receipt):
-      guard isSound(receipt, command, begin.operation, begin.body.schemaId), receipt.disposition == .known(.applied) else { throw .noAnswer }
+      let input = Input(
+        operationName: begin.operation, target: id.rawValue, preconditions: ["expectedRevision": nil], payload: begin.body.payload)
+      guard let digest = input.digest, isSound(receipt, command, begin.operation, begin.body.schemaId, digest),
+        receipt.disposition == .known(.applied) else { throw .noAnswer }
     case .refused(let code): throw ["access_denied", "stale_revision"].contains(code) ? .gone : .noAnswer
     case .notSent(let problem): throw problem
     case .lost: throw .noAnswer
@@ -110,9 +115,12 @@ extension HTTPSource {
     let answer: CommandAnswer
     switch await ready.go() {
     case .receipt(let receipt):
-      guard let said = await self.answer(receipt, to: command) else { throw AnswerLost() }
+      guard let said = await self.answer(receipt, to: command, input: ready.input) else { throw AnswerLost() }
       answer = said
-    case .refused(let code): answer = .refused(await refusal(code, of: command.action))
+    case .refused(let code):
+      // There will be no receipt. Keep the refusal even if the app leaves during the next read.
+      try? saved.keep(command, input: ready.input, refusal: code)
+      answer = .refused(await refusal(code, of: command.action))
     case .notSent(let problem):
       // Nothing was sent, so there is nothing to ask about later.
       _ = forget(command)
@@ -124,10 +132,16 @@ extension HTTPSource {
   }
 
   public func outcome(of command: FactoryCommand) async throws(SourceProblem) -> CommandAnswer? {
-    asked[command.id] = .now
     if let end = ended[command.id] { return end }
+    guard let note = try saved?.details(of: command) else { return nil }
+    if let code = note.refusal {
+      let why = await refusal(code, of: command.action, restored: true)
+      ended[command.id] = .refused(why)
+      return .refused(why)
+    }
+    asked[command.id] = .now
     guard let receipt = try await receipt(of: command) else { return nil }
-    guard let answer = await answer(receipt, to: command) else { throw .noAnswer }
+    guard let answer = await answer(receipt, to: command, input: note.input) else { throw .noAnswer }
     if answer != .accepted { ended[command.id] = answer }
     return answer
   }
@@ -146,6 +160,7 @@ extension HTTPSource {
   }
   public func forget(_ command: FactoryCommand) -> Bool {
     guard (try? saved?.remove(command)) != nil else { return false }
+    asked[command.id] = nil
     ended[command.id] = nil
     return true
   }
@@ -157,8 +172,8 @@ extension HTTPSource {
   /// What was noted with an earlier login belongs to this one, too, when the factory shows it a receipt for exactly
   /// what was sent. Nil when it doesn't.
   func claim(_ command: FactoryCommand, input: String) async throws(SourceProblem) -> CommandAnswer? {
-    guard let receipt = try await receipt(of: command), receipt.normalizedInputDigest == input,
-      let answer = await answer(receipt, to: command)
+    guard let receipt = try await receipt(of: command),
+      let answer = await answer(receipt, to: command, input: input)
     else { return nil }
     do { try saved?.keep(command, input: input) } catch { throw .loginUnavailable }
     if answer != .accepted { ended[command.id] = answer }
@@ -194,6 +209,12 @@ extension HTTPSource {
     let target: String
     let preconditions: [String: String?]
     let payload: Payload
+
+    var digest: String? {
+      let encoder = JSONEncoder()
+      encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+      return (try? encoder.encode(self)).map(HTTPSource.digest)
+    }
   }
 
   private func prepared(_ command: FactoryCommand) async -> Result<Ready, NotReady> {
@@ -202,14 +223,12 @@ extension HTTPSource {
       _ write: Write<Payload>, on target: String, _ preconditions: [String: String?], stored: Payload? = nil,
       confirmed: Transport.Confirmed? = nil
     ) -> Result<Ready, NotReady> {
-      let encoder = JSONEncoder()
-      encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
       let input = Input(
         operationName: write.operation, target: target, preconditions: preconditions,
         payload: stored ?? write.body.payload)
-      guard let bytes = try? encoder.encode(input) else { return .failure(NotReady(why: .notSent(.noAnswer))) }
+      guard let digest = input.digest else { return .failure(NotReady(why: .notSent(.noAnswer))) }
       return .success(
-        Ready(input: Self.digest(bytes)) { [transport] in await transport.send(write, confirmed: confirmed) })
+        Ready(input: digest) { [transport] in await transport.send(write, confirmed: confirmed) })
     }
     let noRevision = ["expectedRevision": String?.none]
     switch command.action {
@@ -290,10 +309,10 @@ extension HTTPSource {
   /// Whether a receipt is about this command and keeps the contract's rule: it holds a decline exactly when it is
   /// declined, names no result then, and names one when it is applied.
   private func isSound(
-    _ receipt: Wire.CommandReceipt, _ command: UUID, _ operation: String, _ schema: String
+    _ receipt: Wire.CommandReceipt, _ command: UUID, _ operation: String, _ schema: String, _ input: String
   ) -> Bool {
-    guard receipt.projectId == project, receipt.commandId == command.wire, receipt.operationName == operation,
-      receipt.originalSchemaId == schema, receipt.actor.instanceId == receipt.instanceId,
+    guard receipt.normalizedInputDigest == input, receipt.projectId == project, receipt.commandId == command.wire,
+      receipt.operationName == operation, receipt.originalSchemaId == schema, receipt.actor.instanceId == receipt.instanceId,
       receipt.resultingRef.map({ $0.projectId == project }) ?? true
     else { return false }
     return switch receipt.disposition {
@@ -304,8 +323,8 @@ extension HTTPSource {
     }
   }
   /// Nil for a receipt that settles nothing.
-  private func answer(_ receipt: Wire.CommandReceipt, to command: FactoryCommand) async -> CommandAnswer? {
-    guard isSound(receipt, command.id, command.action.kind.operations[0], command.action.kind.schema) else { return nil }
+  private func answer(_ receipt: Wire.CommandReceipt, to command: FactoryCommand, input: String) async -> CommandAnswer? {
+    guard isSound(receipt, command.id, command.action.kind.operations[0], command.action.kind.schema, input) else { return nil }
     switch receipt.disposition {
     case .known(.accepted): return .accepted
     case .known(.applied): return .done
@@ -315,13 +334,16 @@ extension HTTPSource {
   }
 
   /// The factory has one code for several things, so it is asked what is so now.
-  private func refusal(_ code: String, of action: FactoryCommand.Action) async -> Refusal {
+  private func refusal(_ code: String, of action: FactoryCommand.Action, restored: Bool = false) async -> Refusal {
     switch (action, code) {
     case (.approve(let id, _, _), "stale_revision"), (.reject(let id, _, _), "stale_revision"):
+      if restored { return .changed }
       let now = try? await transport.ask(Wire.getApproval(projectId: project, id: id.rawValue))
       return now.map { $0.state != .known(.pending) } == true ? .decidedElsewhere : .changed
-    case (.approve(_, _, .some), "invalid_request"), (.approve(_, _, .some), "invalid_code"): return .wrongCode
+    case (.approve(_, _, let proof), "invalid_request"), (.approve(_, _, let proof), "invalid_code"):
+      return restored || proof != nil ? .wrongCode : .other(code: code)
     case (.approve(let id, _, _), "access_denied"):
+      if restored { return .notAllowed }
       let now = try? await transport.ask(Wire.getApprovalQuestion(projectId: project, id: id.rawValue))
       return now.map { $0.state != .known(.issued) } == true ? .confirmationOver : .notAllowed
     case (.resume, "stale_revision"), (.cancel, "stale_revision"): return .notAsShown
