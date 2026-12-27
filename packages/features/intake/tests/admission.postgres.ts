@@ -5,6 +5,7 @@ import { type TestContext, test } from "node:test";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { readItemIntake, readWork, submitIntake } from "@acharapakha/factory-platform-db";
 import { openProject, untrusted } from "@acharapakha/factory-platform-db/live-run";
+import { temporalLog } from "@acharapakha/factory-testkit/temporal-log";
 import { MockActivityEnvironment } from "@temporalio/testing";
 import { type IntakeOptions, intakeActivities } from "../src/activities/index.ts";
 
@@ -158,7 +159,7 @@ test("a second try waits for the update that still runs, and a long one shows th
       return { ok: true, value: { repository: "repo-1", baseRevision: "a".repeat(40) } };
     },
   });
-  const activity = new MockActivityEnvironment();
+  const activity = new MockActivityEnvironment({}, { logger: temporalLog });
   t.mock.timers.enable({ apis: ["setInterval"] });
   const first = assert.rejects(
     activity.run(() => admit()),

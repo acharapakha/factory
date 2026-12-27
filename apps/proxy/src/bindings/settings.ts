@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { isIPv4 } from "node:net";
 
 export interface Run {
+  readonly file: string;
   /** SHA-256 of the run's token. The token itself is never in the settings. */
   readonly tokenSha256: Buffer;
   /** This proxy's own address on the run's network. A connection that arrived elsewhere isn't the run's. */
@@ -18,7 +19,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const hasOnly = (value: Record<string, unknown>, keys: readonly string[]) =>
   Object.keys(value).sort().join() === [...keys].sort().join();
 
-function readRun(value: unknown): Run {
+function readRun(value: unknown, file: string): Run {
   if (!isRecord(value) || !hasOnly(value, ["tokenSha256", "proxyAddress", "hosts"])) throw new Error("run");
   const { tokenSha256, proxyAddress, hosts } = value;
   if (typeof tokenSha256 !== "string" || !/^[a-f0-9]{64}$/.test(tokenSha256)) throw new Error("tokenSha256");
@@ -28,15 +29,15 @@ function readRun(value: unknown): Run {
     if (typeof host !== "string" || !isHostName(host)) throw new Error("hosts");
     return host;
   });
-  return { tokenSha256: Buffer.from(tokenSha256, "hex"), proxyAddress, hosts: new Set(names) };
+  return { file, tokenSha256: Buffer.from(tokenSha256, "hex"), proxyAddress, hosts: new Set(names) };
 }
 
 /** Throws on anything it doesn't know, so a mistake in the settings never opens a way out. */
-export function readSettings(text: string): readonly Run[] {
+export function readSettings(text: string, file: string): readonly Run[] {
   const value: unknown = JSON.parse(text);
   if (!isRecord(value) || !hasOnly(value, ["version", "runs"]) || value.version !== 1 || !Array.isArray(value.runs))
     throw new Error("settings");
-  return value.runs.map(readRun);
+  return value.runs.map((run: unknown) => readRun(run, file));
 }
 
 /** The digest of the token in a proxy login, which has the token as its user name and no password. */

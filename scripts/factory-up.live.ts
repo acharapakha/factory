@@ -52,6 +52,9 @@ test("an empty home is told everything it lacks, and once it has it the factory 
   timeout: 1_500_000,
 }, async (t) => {
   const { user, env, outside, at } = await emptyHome();
+  const { FACTORY_BOARD_APP: realBoard } = process.env;
+  const boardApp = realBoard || inRepository("scripts/stand-in-board");
+  const boardEnv = { ...env, FACTORY_BOARD_APP: boardApp };
   const stack = (command: string) =>
     run(inRepository("deploy/local/stack.sh"), [command], { env, cwd: repository, maxBuffer: 1e8 });
   t.after(() => stack("reset"));
@@ -109,10 +112,10 @@ test("an empty home is told everything it lacks, and once it has it the factory 
 
   const said: string[] = [];
   /** Starts the factory and gives it once it says that it runs. */
-  async function started(build = "") {
+  async function started(build = "", app = join(user, "no-board")) {
     const child = spawn(process.execPath, ["scripts/first-ticket-program.ts", "up"], {
       cwd: repository,
-      env: { ...env, FIRST_TICKET_OUTSIDE: outside, FIRST_TICKET_BUILD: build },
+      env: { ...env, FACTORY_BOARD_APP: app, FIRST_TICKET_OUTSIDE: outside, FIRST_TICKET_BUILD: build },
       stdio: ["ignore", "pipe", "pipe"],
     });
     const closed = once(child, "close");
@@ -124,6 +127,7 @@ test("an empty home is told everything it lacks, and once it has it the factory 
     for (const stream of [child.stdout, child.stderr])
       createInterface({ input: stream }).on("line", (line) => {
         said.push(line);
+        // biome-ignore lint/suspicious/noUndeclaredEnvVars: This live proof runs directly.
         if (process.env.FIRST_TICKET_LOG) console.error(line);
         if (line.startsWith("The factory runs")) ready.resolve();
       });
@@ -140,19 +144,22 @@ test("an empty home is told everything it lacks, and once it has it the factory 
       encoding: "utf8",
     }).trim();
 
-  const stop = await started();
+  const stop = await started("", boardApp);
   const versions = await fetch(`http://127.0.0.1:${env.FACTORY_PORT}/versions`);
   assert.equal(versions.status, 200);
-  // The board, as the owner opens it the first time.
-  const board = `http://127.0.0.1:${Number(env.FACTORY_PORT) + 3}`;
-  const printed = await run(process.execPath, ["deploy/local/factory.ts", "board"], { cwd: repository, env });
-  const code = /[A-Z0-9]{4}-[A-Z0-9]{4}/.exec(printed.stdout)?.[0] ?? assert.fail(printed.stdout);
-  const entered = await askBoard(board, "/login", {}, { code });
-  assert.equal(entered.status, 200);
-  const Cookie = entered.headers["set-cookie"]?.[0]?.split(";")[0] ?? "";
-  const shown = await askBoard(board, "/data/board", { Cookie, "X-Board-Key": JSON.parse(entered.body).key });
-  assert.equal(shown.status, 200, shown.body);
-  assert.deepEqual(JSON.parse(shown.body).items, []);
+  // The board repo also runs this against its built server.
+  const printed = await run(process.execPath, ["deploy/local/factory.ts", "board"], { cwd: repository, env: boardEnv });
+  if (!realBoard) assert.equal(printed.stdout.trim(), `Stand-in code for port ${Number(env.FACTORY_PORT) + 3}`);
+  else {
+    const board = `http://127.0.0.1:${Number(env.FACTORY_PORT) + 3}`;
+    const code = /[A-Z0-9]{4}-[A-Z0-9]{4}/.exec(printed.stdout)?.[0] ?? assert.fail(printed.stdout);
+    const entered = await askBoard(board, "/login", {}, { code });
+    assert.equal(entered.status, 200);
+    const Cookie = entered.headers["set-cookie"]?.[0]?.split(";")[0] ?? "";
+    const shown = await askBoard(board, "/data/board", { Cookie, "X-Board-Key": JSON.parse(entered.body).key });
+    assert.equal(shown.status, 200, shown.body);
+    assert.deepEqual(JSON.parse(shown.body).items, []);
+  }
   const second = await run(process.execPath, ["deploy/local/factory.ts", "up"], { cwd: repository, env }).then(
     () => "started",
     (error: { stderr: string }) => error.stderr,
@@ -165,8 +172,11 @@ test("an empty home is told everything it lacks, and once it has it the factory 
 
   // A stack that someone started stays, also after the factory's stop.
   await stack("up");
+  // Work the tickets below without a board, even in a checkout that still has apps/web.
+  const before = said.length;
   const stopAgain = await started();
   await stopAgain();
+  assert.match(said.slice(before).join("\n"), /cannot check the board/);
   assert.notEqual(running(), "", "the factory stopped a stack that it did not start");
 
   // Claude updates itself, and the owner updates the factory, while a ticket waits for them.

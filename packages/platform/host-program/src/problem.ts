@@ -18,6 +18,9 @@ class Coded extends Error {
 /** A failure or a refusal around the program. */
 export class HostProblem extends Coded {}
 
+/** All resources the handle can retry are gone. Only the owner can check what escaped it. */
+export class Untracked extends HostProblem {}
+
 /** Why the program's output can't be used. */
 export class OutputProblem extends Coded {}
 
@@ -32,8 +35,9 @@ interface Handle<R> {
 }
 
 /** Turns the problems of this package into the faults of a port, and back. `Fault` is the port's error. */
-export function faultsOf(Fault: new (errorClass: ErrorClass, reason: string) => Coded) {
-  const told = (error: unknown) => (error instanceof HostProblem ? new Fault(error.errorClass, error.reason) : error);
+export function faultsOf(Fault: new (errorClass: ErrorClass, reason: string, requiresHostCheck?: boolean) => Coded) {
+  const told = (error: unknown) =>
+    error instanceof HostProblem ? new Fault(error.errorClass, error.reason, error instanceof Untracked) : error;
   /** Does some work, at once or later. A problem of it is thrown as a fault. */
   const outward = <T>(work: () => T): T => {
     try {

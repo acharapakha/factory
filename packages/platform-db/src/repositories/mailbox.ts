@@ -5,8 +5,9 @@ import * as sql from "../statements/channel.ts";
 import { lockFence } from "../statements/runs.ts";
 import type { Tx } from "../transaction.ts";
 import { repository } from "./activity.ts";
-import { saveDelivery } from "./channel.ts";
+import { checkObjectiveReceipt, saveDelivery } from "./channel.ts";
 import { invalid } from "./refusal.ts";
+import { checkLabels, checkRecipient } from "./run-evidence.ts";
 import { key, reserved } from "./runs.ts";
 
 type StagedEnd = "fresh_rehydration" | "regenerated_turn" | "failover_new_run" | "stop_or_cancel";
@@ -63,6 +64,7 @@ export async function scanMailbox(
   if (request.variant === "repair") invalid("repair scans are not supported yet");
   return repository(ctx).run(async (tx) => {
     let assignmentId: string | undefined;
+    const runId = request.variant === "turn_start" ? request.fence.runId : request.runId;
     if (request.variant === "turn_start") {
       await reserved(tx, ctx.projectId, request.logicalTurn, request.fence, { shared: true });
       assignmentId = request.logicalTurn.assignmentId;
@@ -72,10 +74,8 @@ export async function scanMailbox(
       assignmentId = (await tx.query(sql.assignment, request.runId))[0];
     }
     const abandonedStagedRequests = assignmentId ? await settleAbandoned(tx, assignmentId, channel) : [];
-    const mail = assignmentId ? await tx.query(sql.mail, assignmentId, null) : [];
-    const pendingDeliveryIds = mail
-      .filter(({ delivery }) => request.variant === "turn_start" || delivery.resolvedRunId === request.runId)
-      .map(({ delivery }) => delivery.deliveryId);
+    const mail = assignmentId ? await tx.query(sql.mail, assignmentId, null, runId) : [];
+    const pendingDeliveryIds = mail.map(({ delivery }) => delivery.deliveryId);
     return { pendingDeliveryIds, wakeupsReissued: 0, abandonedStagedRequests };
   });
 }
@@ -89,7 +89,7 @@ export async function readMailbox(ctx: ProjectContext, input: C.BatchRequest) {
     await reserved(tx, ctx.projectId, logicalTurn, fence, { shared: true, sealed: true });
     const [binding] = await tx.query(sql.binding, ...key(logicalTurn));
     const order = binding?.batch.variant === "bound" ? binding.batch.deliveryIds : [];
-    const mail = await tx.query(sql.mail, logicalTurn.assignmentId, logicalTurn.logicalTurnSeq);
+    const mail = await tx.query(sql.mail, ...key(logicalTurn), fence.runId);
     return {
       pending: mail.filter(({ delivery }) => delivery.state === "pending"),
       bound: order.map(
@@ -102,7 +102,7 @@ export async function readMailbox(ctx: ProjectContext, input: C.BatchRequest) {
   });
 }
 
-/** What the live attempt was given to run in this turn. A turn with bound messages is refused: none are delivered yet. */
+/** What the live attempt was given to run in this turn. */
 export async function readPresentation(ctx: ProjectContext, input: C.BatchRequest) {
   const request = structuredClone(input);
   if (!C.validateBatchRequest(request)) invalid("turn");
@@ -110,15 +110,18 @@ export async function readPresentation(ctx: ProjectContext, input: C.BatchReques
   return repository(ctx).run(async (tx) => {
     await reserved(tx, ctx.projectId, logicalTurn, fence, { shared: true, sealed: true });
     const [bound] = await tx.query(sql.binding, ...key(logicalTurn));
-    if (bound?.batch.variant !== "objective_only" || !bound.objectiveDigest)
-      invalid("the turn has no stored objective");
+    if (!bound?.objectiveDigest || bound.batch.variant === "empty") invalid("the turn has no stored objective");
     const { batchId, objectiveRef, possiblySeen } = bound.batch;
+    await checkObjectiveReceipt(tx, bound.batch, bound.objectiveDigest, fence);
+    const deliveryIds = bound.batch.variant === "bound" ? bound.batch.deliveryIds : [];
+    await checkLabels(ctx, tx, fence.runId);
+    await checkRecipient(tx, request, deliveryIds);
     const abandoned = await tx.query(sql.abandonedSlots, logicalTurn.assignmentId);
     return {
       batchId,
       objectiveRef,
       possiblySeen,
-      deliveryIds: [],
+      deliveryIds,
       turnContentDigest: bound.objectiveDigest,
       abandonedStagedRequests: abandoned.map((row) => row.request.requestIdentity),
     };

@@ -186,16 +186,23 @@ test("nothing is asked for a caller without the key, from a web page or with ano
 // A valid report cannot succeed on a listener that has nowhere to keep it.
 test("a store without checked refuses even an empty report", async (t) => {
   const { url } = await open(t);
-  assert.equal((await post(`${url}/host/v1/checked`, { projectId: scope.projectId, passed: [] })).status, 400);
+  assert.equal(
+    (await post(`${url}/host/v1/checked`, { projectId: scope.projectId, runnerStart: 1, sequence: 1, passed: [] }))
+      .status,
+    400,
+  );
 });
 
 // Malformed questions must end before the store.
 test("unknown paths, other methods, malformed and oversized questions are refused", async (t) => {
   const { url, asked } = await open(t, { checked: async () => true });
-  const checks = { projectId: scope.projectId, passed: [hash("check")] };
+  const checks = { projectId: scope.projectId, runnerStart: 1, sequence: 1, passed: [hash("check")] };
   for (const wrong of [
     { ...checks, extra: 1 },
     { ...checks, passed: ["invalid"] },
+    { ...checks, runnerStart: 0 },
+    { ...checks, sequence: 1.5 },
+    { projectId: scope.projectId, passed: [] },
     { ...checks, passed: "bad" },
   ])
     assert.equal((await post(`${url}/host/v1/checked`, wrong)).status, 400);
@@ -385,7 +392,7 @@ test("multi-project listener routes same run ID separately, including usage, and
   assert.deepEqual(await live2.turn(execution2), execution2);
   assert.equal(await live1.open({ projectId: p1 }), true);
   assert.equal(await live2.open({ projectId: p2 }), false);
-  assert.equal(await live1.checked({ projectId: p1, passed: [hash("check")] }), true);
+  assert.equal(await live1.checked({ projectId: p1, runnerStart: 1, sequence: 1, passed: [hash("check")] }), true);
   assert.equal(s1.asked.at(-1), "checked");
   // Same runId in both projects routes usage to each project's own store.
   const u1 = { ...used, outputTokens: 20 };
@@ -427,7 +434,7 @@ test("multi-project listener routes same run ID separately, including usage, and
     ["staged", execution2],
     ["ended", { projectId: p2, runIds: [fence.runId] }],
     ["open", { projectId: p2 }],
-    ["checked", { projectId: p2, passed: [] }],
+    ["checked", { projectId: p2, runnerStart: 1, sequence: 1, passed: [] }],
   ] as const)
     assert.equal((await post(`${server.url}/host/v1/projects/${p1}/${question}`, body)).status, 400, question);
   await assert.rejects(live1.binding(bind2), { message: "no_live_answer" });

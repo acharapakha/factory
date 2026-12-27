@@ -214,6 +214,11 @@ async function open(
   });
   t.after(() => db.close());
 
+  await admin.query("insert into public.projects values ($1,1,2,1),($2,2,2,1),($3,3,2,1) on conflict do nothing", [
+    p1,
+    p2,
+    INSTANCE,
+  ]);
   const enrol = async (actor: { instanceId: string; actorId: string; kind: string }, projects: string[]) => {
     const { instanceId, kind, actorId } = actor;
     const key = digest({ instanceId, kind, actorId }).slice(7);
@@ -919,7 +924,7 @@ test("the card of a joined change says why it is asked again and names both stat
   const cardOf = async (name: string, result: object, joined?: object) => {
     const { id, itemId, approvalId } = await ask(name);
     await keepShipRecord(ctx, "joined", `join.1.${id}`, async () => ({
-      body: { result, ...(joined && { joined }) },
+      body: { request: { traversalId: `pass-${id}`, number: 1 }, result, ...(joined && { joined }) },
       subjectId: itemId,
     }));
     return (await as("owner").getApproval(approvalId)).consequences.approve.split("\n");
@@ -932,9 +937,9 @@ test("the card of a joined change says why it is asked again and names both stat
     `  now:    ${base}`,
   ]);
   assert.ok(card.some((line) => line.startsWith("Nothing that the agent tried or tested was run again")));
-  // A join of another commit says nothing about this one. A damaged record hides what the owner must know.
+  // The earlier commit is stale. A damaged record hides what the owner must know.
   const other = await cardOf("other-join", { ...result, headRevision: previousBase }, { previousBase });
-  assert.ok(!other.some((line) => line.includes("has moved")));
+  assert.match(other.join("\n"), /has since been joined/);
   assert.match((await cardOf("damaged-join", result)).join("\n"), /the join with the target branch cannot be read/);
 });
 
@@ -1055,8 +1060,8 @@ test("a program with its own login approves what is not critical, and nothing el
   assert.equal(await state(owners), "approved");
 });
 
-// Why: a reviewer is an agent, too. Its yes must approve nothing, and without its yes the mode must work as it did.
-test("what a reviewer said changes nothing about who may approve", async (t) => {
+// Why: a mark from an assessment that never bound the review cannot authorize a program, even after a good answer.
+test("a review cannot be attached to an earlier approval", async (t) => {
   const { admin, as, ask, ctx, decide, state, signals } = await open(t, { approvalCode: false, passthrough: p1 });
   const asOwner = async (sql: string, values: unknown[]) => (await admin.query(sql, values)).rows;
   for (const said of ["approve", "ask_owner", "nothing"])
@@ -1109,14 +1114,13 @@ test("what a reviewer said changes nothing about who may approve", async (t) => 
       );
       const { approvalId, scopeDigest } = asked;
       assert.deepEqual(await asked.request(), { approvalId, scopeDigest, state: "pending" });
-      // A program approves by the fixed rules alone, and what a reviewer said is no part of that.
+      // The approval has no evidence of this pass. Even a favourable answer cannot repair it.
       await assert.rejects(as("program").getWorkReview(asked.itemId), refused("access_denied"));
       assert.deepEqual([await state(asked), await signals(asked)], ["pending", []]);
       const { actions } = await as("program").getApproval(asked.approvalId);
-      assert.equal(actions.length, rule === "harmless" ? 1 : 0);
-      if (rule === "critical") await assert.rejects(decide(asked, { token: "program" }), refused("access_denied"));
-      else await decide(asked, { token: "program" });
-      assert.equal(await state(asked), rule === "harmless" ? "approved" : "pending");
+      assert.equal(actions.length, 0);
+      await assert.rejects(decide(asked, { token: "program" }), refused("access_denied"));
+      assert.equal(await state(asked), "pending");
     }
 });
 
@@ -1248,8 +1252,7 @@ test("a program's yes is judged again in the moment it is stored", async (t) => 
       () => "approved",
       (error: unknown) => error,
     );
-    for (let waits = false; !waits; )
-      waits = (await admin.query("select 1 from pg_locks where not granted")).rows.length > 0;
+    await waiting(admin, 1);
     const { rowCount } = await admin.query(change, [name === "stopping" ? asked.itemId : asked.approvalId]);
     assert.equal(rowCount, 1);
     await admin.query("commit");
@@ -1402,8 +1405,7 @@ test("the owner takes an approval back until its first step is sent", async (t) 
     () => "taken back",
     (error: unknown) => error,
   );
-  for (let waits = false; !waits; )
-    waits = (await admin.query("select 1 from pg_locks where not granted")).rows.length > 0;
+  await waiting(admin, 1);
   await admin.query("commit");
   assert.ok(refused("stale_revision")(await late));
   assert.equal(await state(sent), "approved");

@@ -114,7 +114,7 @@ function readBody(request: IncomingMessage, timeout: number): Promise<Buffer | u
 }
 
 function readQuery(
-  input: Exclude<HttpOperation["input"], { kind: "command" }>,
+  input: Exclude<HttpOperation["input"], { kind: "command" | "json" }>,
   query: string | undefined,
   params: Params,
 ): Input | undefined {
@@ -154,9 +154,10 @@ export async function readInput(
   if (claimsCaller(request.headers)) return;
   const { expect, "transfer-encoding": encoding, "content-length": length } = request.headers;
   const contentTypes = request.headersDistinct["content-type"];
-  if (route.input?.kind !== "command") {
+  const { input } = route;
+  if (input?.kind !== "command" && input?.kind !== "json") {
     if (expect !== undefined || encoding !== undefined || !/^0*$/.test(length ?? "")) return;
-    return readQuery(route.input, query, params);
+    return readQuery(input, query, params);
   }
   if (
     query !== undefined ||
@@ -187,5 +188,9 @@ export async function readInput(
   if (stepUp && route.operationId === "SubmitApprovalDecision") {
     if (!object(value) || !object(value.payload) || value.payload.decision !== "approve") return;
   }
-  return decodeCommand(route.input, value, params);
+  if (input.kind === "json") {
+    if (validateContract(input.schemaId, value).ok) return { value };
+    return;
+  }
+  return decodeCommand(input, value, params);
 }
