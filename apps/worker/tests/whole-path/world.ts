@@ -12,6 +12,7 @@ import type {
 } from "@acharapakha/factory-contracts";
 import type { ProjectId } from "@acharapakha/factory-contracts/kernel";
 import type { ActivityName } from "@acharapakha/factory-contracts/temporal";
+import type { WorkInterval } from "@acharapakha/factory-platform-db";
 import { ApplicationFailure } from "@temporalio/workflow";
 
 /** A whole Git commit ID made of one repeated character. */
@@ -131,6 +132,7 @@ export class World {
   /** The session of each start of an agent's sandbox. */
   readonly opened: string[] = [];
   readonly runs = new Map<string, RunRow>();
+  readonly intervals: WorkInterval[] = [];
   readonly turns: TurnRow[] = [];
   /** The request that holds the one slot. */
   slot: string | null = null;

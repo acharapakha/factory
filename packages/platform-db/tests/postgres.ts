@@ -4920,6 +4920,7 @@ test("work intervals are project scoped and key ship polls without their outcome
     superseded,
   );
   await assert.rejects(session.recordWorkInterval(ctx, { ...preparation, itemId: other.request.itemId }), superseded);
+  await assert.rejects(session.recordWorkInterval(ctx, { ...preparation, fence }), superseded);
   await assert.rejects(session.recordWorkInterval(ctx, { ...turn, fence }), superseded);
   await assert.rejects(session.recordWorkInterval(ctx, { ...turn, logicalTurnSeq: logicalTurnSeq + 1 }), superseded);
   await assert.rejects(session.recordWorkInterval(ctx, { ...turn, fence: await bump("later") }), superseded);

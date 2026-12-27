@@ -2,12 +2,15 @@ import type {
   Capabilities,
   ClientPrincipal,
   ProjectCapabilities,
+  ProjectOperationId,
   VersionsResponse,
 } from "@acharapakha/factory-contracts";
 import type { HttpOperation } from "@acharapakha/factory-contracts/operations";
 import type { Binding } from "./http.ts";
 
-type Project = Pick<ProjectCapabilities, "projectId" | "name">;
+type Project = Pick<ProjectCapabilities, "projectId" | "name"> & {
+  readonly unavailable?: readonly ProjectOperationId[];
+};
 export type VisibleProjects = (caller: ClientPrincipal) => readonly Project[] | Promise<readonly Project[]>;
 
 export function capabilityBindings(
@@ -39,6 +42,7 @@ export function capabilityBindings(
             operations: registered
               .filter(({ scope }) => scope === "project")
               .map(({ operationId }) => operationId)
+              .filter((id) => !project.unavailable?.includes(id))
               .sort(),
             channels: [],
           };

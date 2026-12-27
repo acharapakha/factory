@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -15,11 +16,13 @@ import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import { validateCommandId, validateItemId, validateRunId } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
+import { liveAnswers } from "@acharapakha/factory-features/session/activities/host";
 import { submitIntake } from "@acharapakha/factory-platform-db";
-import { clean, openProject } from "@acharapakha/factory-platform-db/live-run";
+import { clean, openProject, startRun } from "@acharapakha/factory-platform-db/live-run";
 
 const file = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 const run = promisify(execFile);
+const runnerKey = "synthetic-runner-key".padEnd(43, "-");
 
 async function setup(t: TestContext, settings: (projectId: string) => Readonly<Record<string, string>> = () => ({})) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "factory-started-")));
@@ -30,7 +33,7 @@ async function setup(t: TestContext, settings: (projectId: string) => Readonly<R
   const scanner = await run(process.execPath, [file("../../../packages/platform/scan/scripts/fetch-gitleaks.ts")]);
   for (const folder of ["postgres", "runner"]) mkdirSync(join(home, folder), { mode: 0o700 });
   writeFileSync(join(home, "postgres/factory_app"), project.options.password.revealText(), { mode: 0o600 });
-  writeFileSync(join(home, "runner/key"), "synthetic-runner-key", { mode: 0o600 });
+  writeFileSync(join(home, "runner/key"), runnerKey, { mode: 0o600 });
   writeFileSync(join(home, "account"), "claude: owner@example.invalid\ncodex: other@example.invalid\n", {
     mode: 0o600,
   });
@@ -45,25 +48,41 @@ async function setup(t: TestContext, settings: (projectId: string) => Readonly<R
   };
   const created = await run(process.execPath, [file("../src/main.ts"), "login", "create", "phone"], { env });
   const token = created.stdout.trim();
-  const login = await deviceLogins(logins, fileSecretStore).clientAuth(token, AbortSignal.timeout(5000)).authenticate();
+  const devices = deviceLogins(logins, fileSecretStore);
+  const login = await devices.clientAuth(token, AbortSignal.timeout(5000)).authenticate();
   assert.ok(login.ok);
 
   const { instanceId, kind, actorId } = login.value.actor;
   const key = digest({ instanceId, kind, actorId }).slice(7);
   await project.asOwner("insert into public.principals values (decode($1,'hex'),1,1)", [key]);
-  const grant = (right: number) =>
-    project.asOwner("insert into public.project_grants values (decode($1,'hex'),$2,$3,1,1)", [
-      key,
-      project.projectId,
-      right,
-    ]);
+  const grant = (right: number, target = project.projectId) =>
+    project.asOwner("insert into public.project_grants values (decode($1,'hex'),$2,$3,1,1)", [key, target, right]);
 
-  const service = spawn(process.execPath, [file("../src/main.ts")], { env, stdio: ["ignore", "pipe", "inherit"] });
-  const closed = once(service, "close");
-  t.after(() => service.kill("SIGKILL"));
-  const [line]: unknown[] = await Promise.race([once(createInterface({ input: service.stdout }), "line"), closed]);
-  const address = /^Listening on (http:\S+)$/.exec(String(line))?.[1];
-  assert.ok(address, String(line));
+  if ("FACTORY_RUNNER_PORT" in env) {
+    const gateway = digest({ instanceId: project.projectId, actorId: "gateway", kind: "service" }).slice(7);
+    await project.asOwner("insert into public.principals values (decode($1,'hex'),1,1)", [gateway]);
+    await project.asOwner("insert into public.project_grants values (decode($1,'hex'),$2,2,1,1)", [
+      gateway,
+      project.projectId,
+    ]);
+  }
+  const launch = async () => {
+    const service = spawn(process.execPath, [file("../src/main.ts")], { env, stdio: ["ignore", "pipe", "inherit"] });
+    const closed = once(service, "close");
+    t.after(() => service.kill("SIGKILL"));
+    const [line]: unknown[] = await Promise.race([once(createInterface({ input: service.stdout }), "line"), closed]);
+    const address = /^Listening on (http:\S+)$/.exec(String(line))?.[1];
+    assert.ok(address, String(line));
+
+    const stop = async () => {
+      service.kill("SIGTERM");
+      return closed;
+    };
+    const client = (credential = token, projectId = project.projectId) =>
+      createClient({ baseUrl: address, token: credential, projectId });
+    return { address, owner: client(), client, stop };
+  };
+  const { address, owner, client, stop } = await launch();
 
   /** Runs the terminal program and gives its exit code and everything it printed. */
   const factory = async (...args: string[]) => {
@@ -79,19 +98,14 @@ async function setup(t: TestContext, settings: (projectId: string) => Readonly<R
     const [code]: unknown[] = await once(child, "close");
     return { code, output };
   };
-  const stop = async () => {
-    service.kill("SIGTERM");
-    return closed;
-  };
   /** A login of its own for a program, as the operator makes one. */
   const asProgram = async () => {
     const made = await run(process.execPath, [file("../src/main.ts"), "login", "create", "bot", "--via", "helper"], {
       env,
     });
-    return createClient({ baseUrl: address, token: made.stdout.trim(), projectId: project.projectId });
+    return client(made.stdout.trim());
   };
-  const owner = createClient({ baseUrl: address, token, projectId: project.projectId });
-  return { ...project, grant, factory, owner, asProgram, stop };
+  return { ...project, grant, factory, owner, asProgram, stop, launch, devices, client };
 }
 
 /** Stores an item, as a start with a setup would. */
@@ -171,7 +185,7 @@ test("commands with protected values or secret patterns leave no receipt without
       expectedRevision: "0",
       payload: { target: { variant: "item" }, reason },
     });
-  for (const reason of ["owner@example.invalid", "synthetic-runner-key", "ordinary"]) {
+  for (const reason of ["owner@example.invalid", runnerKey, "ordinary"]) {
     await assert.rejects(
       cancel(reason),
       (error) => error instanceof ApiError && error.problem.code === "access_denied",
@@ -181,14 +195,14 @@ test("commands with protected values or secret patterns leave no receipt without
   const refusal = await factory("cancel", itemId, "Fix double encoding like %252520 in query string");
   assert.match(refusal.output, /Remove credentials.*encoding/);
   assert.doesNotMatch(refusal.output, /252520/);
-  const wrapped = Buffer.from("synthetic-runner-key")
+  const wrapped = Buffer.from(runnerKey)
     .toString("base64")
     .replace(/(.{8})/g, "$1\n");
   for (const reason of [
     "Fix double encoding like %252520 in query string",
     "owner@example.invalid",
     "OTHER@Example.invalid",
-    "synthetic-runner-key",
+    runnerKey,
     wrapped,
     `ya29.${"x".repeat(32)}`,
   ]) {
@@ -329,4 +343,126 @@ test("a program's login opens approvals and no work, and nothing with the mode o
       await assert.rejects(look(), denied, String(look));
     assert.deepEqual(await stop(), [0, null]);
   }
+});
+
+async function watchService(t: TestContext) {
+  const listener = createServer().listen(0, "127.0.0.1");
+  await once(listener, "listening");
+  const address = listener.address();
+  assert.ok(address && typeof address !== "string");
+  await new Promise<void>((resolve) => listener.close(() => resolve()));
+  const project = await setup(t, (id) => ({
+    FACTORY_RUNNER_PORT: String(address.port),
+    FACTORY_INSTANCE_ID: id,
+    FACTORY_PROJECTS: id,
+    FACTORY_APPROVAL_CODE: "false",
+    FACTORY_PASSTHROUGH: id,
+  }));
+  const { projectId, asOwner } = project;
+  const live = liveAnswers({ projectId, key: runnerKey, url: `http://127.0.0.1:${address.port}` });
+  const { fence, logicalTurn, runId, replace } = await startRun(project, "watch");
+  const phase = (tag: string, logicalTurnSeq: number = logicalTurn.logicalTurnSeq) =>
+    asOwner("update public.run_fences set run_state=$2 where run_id=$1", [
+      runId,
+      JSON.stringify({
+        runId,
+        tag,
+        ...(tag === "in_turn" && { turn: { ...logicalTurn, logicalTurnSeq }, attachActive: false }),
+      }),
+    ]);
+  const rows = [
+    { sequence: 1, elapsedMs: 42, phase: "tool", tool: "search", call: 1, callCount: 1, status: "working" } as const,
+  ];
+  const startedAtMs = Date.now();
+  const publish = () => live.activity({ fence, logicalTurn, role: "writer", startedAtMs, batch: 1, rows });
+  return { ...project, phase, publish, rows, startedAtMs, fence, runId, logicalTurn, replace };
+}
+
+// Two viewers can share rows, but closing one login or withdrawing the owner grant takes effect on the next poll.
+test("live activity checks the login and owner grant again for each read", async (t) => {
+  const { owner, asProgram, grant, client, devices, projectId, asOwner, runId, phase, publish, rows, stop } =
+    await watchService(t);
+  const denied = (error: unknown) => error instanceof ApiError && error.problem.code === "access_denied";
+  await phase("in_turn");
+  await grant(2);
+  await assert.rejects(owner.getRunActivity(runId), denied);
+  await grant(1);
+  assert.ok((await owner.getProjectCapabilities()).operations.includes("GetRunActivity"));
+  await assert.rejects(owner.getRunActivity("missing"), denied);
+  const other = await openProject(t);
+  await grant(1, other.projectId);
+  await startRun(other, "watch");
+  const unserved = client(undefined, other.projectId);
+  assert.ok(!(await unserved.getProjectCapabilities()).operations.includes("GetRunActivity"));
+  await assert.rejects(unserved.getRunActivity(runId), denied);
+  const program = await asProgram();
+  const desk = client((await devices.create("desk"))());
+  await publish();
+  await assert.rejects(program.getRunActivity(runId), denied);
+  for (const viewer of [owner, desk]) assert.deepEqual((await viewer.getRunActivity(runId)).rows, rows);
+  await devices.revoke("desk");
+  await assert.rejects(
+    desk.getRunActivity(runId),
+    (error) => error instanceof ApiError && error.problem.code === "unauthenticated",
+  );
+  assert.deepEqual((await owner.getRunActivity(runId)).rows, rows);
+  await asOwner(
+    "update public.project_grants set state=2,revision=revision+1 where target_project_id=$1 and grant_kind=1",
+    [projectId],
+  );
+  await assert.rejects(owner.getRunActivity(runId), denied);
+  assert.deepEqual(await stop(), [0, null]);
+});
+
+// A new process has no observations. A turn held by an old attempt must not lend its rows to the new one.
+test("live activity follows the stored phase and only the current reservation across an API restart", async (t) => {
+  const service = await watchService(t);
+  const { owner, grant, projectId, asOwner, stop, launch } = service;
+  const { phase, runId, logicalTurn, fence, publish, startedAtMs, rows, replace } = service;
+  await grant(1);
+  await asOwner("insert into public.run_fences values ($1,'early',0,null,'none','new_attempt',false,$2,0)", [
+    projectId,
+    JSON.stringify({ runId: "early", tag: "requested" }),
+  ]);
+  assert.equal((await owner.getRunActivity("early")).attemptId, null);
+  const empty = { role: null, startedAt: null, freshness: "absent", rows: [] };
+  const header = { projectId, ...fence };
+  const read = async (viewer = owner) => {
+    const { asOf, ...snapshot } = await viewer.getRunActivity(runId);
+    assert.ok(Date.parse(asOf) >= startedAtMs);
+    return snapshot;
+  };
+  await phase("provisioning");
+  assert.deepEqual(await read(), { ...header, phase: "provisioning", turn: null, ...empty });
+  await phase("in_turn");
+  const current = { ...header, phase: "in_turn", turn: logicalTurn.logicalTurnSeq };
+  await publish();
+  assert.deepEqual(await read(), {
+    ...current,
+    role: "writer",
+    startedAt: new Date(startedAtMs).toISOString(),
+    freshness: "running",
+    rows,
+  });
+  assert.deepEqual(await stop(), [0, null]);
+  const restarted = await launch();
+  assert.deepEqual(await read(restarted.owner), { ...current, ...empty });
+  await publish();
+  assert.deepEqual((await read(restarted.owner)).rows, rows);
+  // The turn can commit before the workflow leaves in_turn.
+  const setReserved = (reserved: boolean) =>
+    asOwner("update public.turns set reserved=$2 where run_id=$1", [runId, reserved]);
+  await setReserved(false);
+  assert.deepEqual(await read(restarted.owner), { ...header, phase: "in_turn", turn: null, ...empty });
+  await setReserved(true);
+  await phase("in_turn", 99);
+  assert.deepEqual(await read(restarted.owner), { ...header, phase: "in_turn", turn: null, ...empty });
+  await phase("idle");
+  assert.deepEqual(await read(restarted.owner), { ...header, phase: "idle", turn: null, ...empty });
+  await phase("in_turn");
+  const next = await replace();
+  assert.deepEqual(await read(restarted.owner), { projectId, ...next, phase: "in_turn", turn: null, ...empty });
+  await phase("completed");
+  assert.deepEqual(await read(restarted.owner), { projectId, ...next, phase: "completed", turn: null, ...empty });
+  assert.deepEqual(await restarted.stop(), [0, null]);
 });
