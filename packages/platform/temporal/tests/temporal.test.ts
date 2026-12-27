@@ -1177,6 +1177,28 @@ describe("inspection", () => {
     }
   });
 
+  // Describe can still see the previous execution while its successor starts.
+  test("inspection reads a continued workflow once more and reports the second status", async (t) => {
+    for (const [second, expected] of [
+      [1, "RUNNING"],
+      [6, "CONTINUED_AS_NEW"],
+    ] as const) {
+      let reads = 0;
+      const { connection } = recordingConnection(({ method }) => {
+        if (method === "describeWorkflowExecution") return described(++reads === 2 ? second : 6);
+        if (method === "getWorkflowExecutionHistory") return { history: { events: [startEvent()] } };
+        return registeredPage(method);
+      });
+      t.mock.method(Connection, "connect", async () => connection);
+      const [report] = await inspectTemporal("test", [request]);
+      assert.equal(report?.state, "registered");
+      const presence = report.workflows[0]?.presence;
+      assert.equal(presence?.state, "open");
+      assert.equal(presence.status, expected);
+      assert.equal(reads, 2);
+    }
+  });
+
   // Why: an open workflow can grow after Describe, but no read can omit the events already counted.
   test("inspection refuses missing, corrupt, truncated or cyclic history", async (t) => {
     for (const fault of ["missing", "corrupt", "short", "cycle", "gap", "child"]) {

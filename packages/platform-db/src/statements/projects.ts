@@ -101,10 +101,11 @@ export const projectEntries = declare<[], ProjectId>(
   },
 );
 
+export const endedPhases = "('completed','failed','superseded','cancelled')";
 // A run has a fence before it has an assembly linking it to an item.
 export const runs = `select f.run_id,r.item_id,f.revision,f.run_state->>'tag' as phase
     from public.run_fences f left join public.runs r using(project_id,run_id)
-    where coalesce(f.run_state->>'tag','') not in ('completed','failed','superseded','cancelled')`;
+    where coalesce(f.run_state->>'tag','') not in ${endedPhases}`;
 // Include new starts and leased rows. The relay's problem list omits the first minute.
 export const deliveries = `select id,kind,state,target_ref,contract,failure_code,delivery_outcome
     from public.outbox where state<>2`;

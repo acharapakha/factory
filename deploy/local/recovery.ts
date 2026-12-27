@@ -1,0 +1,503 @@
+// A restart uses only what a successful setup left behind. Inspection never dispatches work.
+import { execFile, execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import type { ProjectId } from "../../packages/contracts/src/index.ts";
+import { CONTROL_QUEUE } from "../../packages/contracts/src/temporal.ts";
+import { EFFECT_OPERATION_FINAL } from "../../packages/domain/effects/src/machines/effect_operation.generated.ts";
+import { EFFECT_STEP_STATES } from "../../packages/domain/effects/src/machines/effect_step.generated.ts";
+import { APPROVAL_STATES } from "../../packages/domain/policy/src/machines/approval.generated.ts";
+import { RUN_STATES } from "../../packages/domain/runs/src/machines/run.generated.ts";
+import { buildRoute, WORKFLOW_TYPE } from "../../packages/platform/temporal/src/routes.ts";
+import type { migrationPlan } from "../../packages/platform-db/src/migrate.ts";
+import type { Machine, Places, Stack } from "./factory.ts";
+import type { Program, ProgramStage } from "./supervisor.ts";
+
+const digest = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
+const directory = import.meta.dirname;
+const repository = join(directory, "../..");
+
+const phases = [["postgres"], ["temporal"], ["temporal-ui", "nats", "jaeger"], ["trace-gate"]];
+
+interface Compose {
+  name: string;
+  services: Record<
+    string,
+    {
+      image: string;
+      network_mode?: string;
+      networks?: Record<string, unknown>;
+      ports?: { host_ip: string; target: number; protocol: string; published: string }[];
+    }
+  >;
+  networks: Record<string, { name: string }>;
+  volumes: Record<string, { name: string }>;
+}
+
+interface Container {
+  Id: string;
+  Config: { Image: string; Labels: Record<string, string> };
+  State: { Running: boolean; Health?: { Status: string } };
+  HostConfig: { NetworkMode: string };
+  NetworkSettings: { Ports: Record<string, { HostIp: string; HostPort: string }[] | null> | null };
+  Mounts: { Destination: string; Name: string }[];
+}
+
+const pinned = (image: string) => /@sha256:[a-f0-9]{64}$/.test(image);
+
+function checkContainers(config: Compose, containers: Container[], postgres: string, mountedBy: string) {
+  const services = new Map(containers.map((c) => [c.Config.Labels["com.docker.compose.service"], c]));
+  const lasting = phases.flat();
+  for (const name of lasting) {
+    const spec = config.services[name];
+    const c = services.get(name);
+    if (
+      !spec ||
+      !c?.State.Running ||
+      c.State.Health?.Status !== "healthy" ||
+      c.Config.Labels["com.docker.compose.project"] !== config.name
+    )
+      throw new Error(`${name} is missing or unhealthy in the local stack.`);
+    if (!c.Config.Image.endsWith(spec.image.slice(spec.image.lastIndexOf("@"))))
+      throw new Error(`${name} has a different image digest.`);
+    const mode = c.HostConfig.NetworkMode;
+    const modes =
+      spec.network_mode === "service:jaeger"
+        ? [`container:${services.get("jaeger")?.Id}`]
+        : Object.keys(spec.networks ?? {}).map((key) => config.networks[key]?.name);
+    if (mode === "host" || !modes.includes(mode)) throw new Error(`${name} has a different network mode.`);
+    const expected = (spec.ports ?? []).map((p) => `${p.target}/${p.protocol} 127.0.0.1:${p.published}`);
+    const actual = Object.entries(c.NetworkSettings.Ports ?? {}).flatMap(([target, ports]) =>
+      (ports ?? []).map((p) => `${target} ${p.HostIp}:${p.HostPort}`),
+    );
+    if (!isDeepStrictEqual(expected.sort(), actual.sort())) throw new Error(`${name} has different published ports.`);
+    if (name === "postgres") {
+      if (c.Id !== mountedBy) throw new Error("Another container may be using the database volume.");
+      if (!c.Mounts.some((m) => m.Destination === "/var/lib/postgresql" && m.Name === postgres))
+        throw new Error("Postgres is using another volume.");
+    }
+  }
+  if (containers.length !== lasting.length) throw new Error("Unexpected containers in the local stack.");
+}
+
+/** Docker's volume name alone survives removal and recreation. Keep the creation time and ownership as well. */
+function volumes(config: Compose, env: NodeJS.ProcessEnv, state: "save" | "running" | "down") {
+  function docker(...args: string[]) {
+    try {
+      return execFileSync("docker", args, {
+        cwd: directory,
+        env,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+        timeout: 30_000,
+        killSignal: "SIGKILL",
+      }).trim();
+    } catch {
+      throw new Error("Cannot verify the local stack.");
+    }
+  }
+  const names = Object.values(config.volumes).map(({ name }) => name);
+  const postgres = config.volumes["postgres-data"]?.name;
+  if (!postgres) throw new Error("No database volume in the local stack.");
+  const found: { Name: string; CreatedAt: string; Labels: Record<string, string> }[] = JSON.parse(
+    docker("volume", "inspect", ...names),
+  );
+  // A different Compose project can have the volume mounted even when our own stack is down.
+  const mountedBy = docker("ps", "-q", "--no-trunc", "--filter", `volume=${postgres}`);
+  if (state === "running") {
+    const ids = docker("compose", "ps", "-q").split(/\s+/).filter(Boolean);
+    if (!ids.length) throw new Error("The local stack is down.");
+    checkContainers(config, JSON.parse(docker("inspect", "--type", "container", ...ids)), postgres, mountedBy);
+  } else {
+    const id = state === "save" ? docker("compose", "ps", "-q", "postgres") : "";
+    if (mountedBy !== id) throw new Error("Another container may be using the database volume.");
+    if (state === "save") {
+      const mount = '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql"}}{{.Name}}{{end}}{{end}}';
+      if (!id || docker("inspect", "--format", mount, id) !== postgres)
+        throw new Error("Cannot verify the database mount.");
+    }
+  }
+  return names.map((name) => {
+    const volume = found.find((v) => v.Name === name);
+    if (!volume?.CreatedAt || volume.Labels?.["com.docker.compose.project"] !== config.name)
+      throw new Error("Missing or foreign volume in the local stack.");
+    return { name, created: volume.CreatedAt };
+  });
+}
+
+function readRecord(path: string): { settings: string; volumes: unknown; projectId: string } {
+  try {
+    return JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    throw new Error("No readable record of a successful setup.");
+  }
+}
+
+function checkSettings(config: Compose) {
+  for (const spec of Object.values(config.services)) {
+    if (spec.network_mode === "host" || spec.ports?.some(({ host_ip }) => host_ip !== "127.0.0.1"))
+      throw new Error("Local services must stay on loopback.");
+    if (!pinned(spec.image)) throw new Error("Recovery needs images pinned by digest.");
+  }
+}
+
+/** Capture the file before setup reads it. Publish the binding only once setup has succeeded. */
+export function installation(
+  at: Places,
+  config: string,
+  env: NodeJS.ProcessEnv,
+  { machine, commit }: { machine: Machine; commit: string },
+  hostId: string,
+  proxyImage: string,
+  write: (path: string, text: string) => void,
+  unchanged: () => Promise<boolean>,
+) {
+  const resolved: Compose = JSON.parse(config);
+  const path = join(at.home, "installation.json");
+  const { build, project, image } = machine;
+  let projectDigest: string | undefined;
+  try {
+    projectDigest = digest(readFileSync(project.file));
+  } catch {
+    // Setup can still succeed. Defer the warning until it finishes.
+  }
+  const images = Object.fromEntries(Object.entries(resolved.services).map(([name, spec]) => [name, spec.image]));
+  const record = async (state: "save" | "running" | "down") => {
+    const storage = volumes(resolved, env, state);
+    if (!(await unchanged()) || !projectDigest || digest(readFileSync(project.file)) !== projectDigest)
+      throw new Error("The checkout, project file or stack settings changed during startup.");
+    return {
+      commit,
+      build,
+      projectDigest,
+      projectId: project.projectId,
+      hostId,
+      image,
+      proxyImage,
+      images,
+      allowedHosts: digest(env.FACTORY_ALLOWED_HOSTS ?? ""),
+      compose: resolved.name,
+      settings: digest(config),
+      volumes: storage,
+    };
+  };
+  return {
+    async save() {
+      try {
+        write(path, JSON.stringify(await record("save")));
+      } catch {
+        let warning = "Warning: Setup was not recorded. Run up successfully again before using resume.";
+        try {
+          rmSync(path, { force: true });
+        } catch {
+          warning += " The old record could not be removed.";
+        }
+        console.warn(warning);
+      }
+    },
+    async check(running: boolean) {
+      const saved = readRecord(path);
+      checkSettings(resolved);
+      if (![image, proxyImage].every(pinned)) throw new Error("Recovery needs images pinned by digest.");
+      if (!isDeepStrictEqual(saved, await record(running ? "running" : "down")))
+        throw new Error("The build, project, stack or volumes differ from the last successful setup.");
+    },
+  };
+}
+
+type Inventory = Extract<Awaited<ReturnType<ReturnType<typeof migrationPlan>["inventory"]>>, { state: string }>;
+type Project = Inventory["projects"][number];
+
+function inventory(env: NodeJS.ProcessEnv): Promise<Inventory | string> {
+  return new Promise((resolve) => {
+    const options = { cwd: repository, env, timeout: 30_000, killSignal: "SIGKILL" as const, maxBuffer: 1 << 24 };
+    execFile(process.execPath, ["apps/migrate/src/main.ts", "inventory"], options, (error, out, stderr) => {
+      try {
+        // A failed scope still gives the earlier whole projects. Never treat a failing command as complete.
+        const result: Inventory = JSON.parse(out);
+        if (result.state === "incomplete" || (!error && result.state === "complete")) return resolve(result);
+      } catch {
+        // Before it can list projects the inventory prints only its reason.
+      }
+      const reason = stderr
+        .trim()
+        .split("\n")
+        .find((line) => line.startsWith("Database inventory stopped."));
+      resolve(reason ?? "Could not verify the database inventory.");
+    });
+  });
+}
+
+const itemStart = "urn:factory:pipeline:BoundIntakeSignal:1";
+const runStart = "urn:factory:session:RunStart:1";
+const approvalStates = new Set<string>(APPROVAL_STATES);
+const finalOperations = new Set<string>(EFFECT_OPERATION_FINAL);
+const stepStates = new Set<string>(EFFECT_STEP_STATES);
+const runPhases = new Set<string>(RUN_STATES);
+
+function request({ projectId: id, intakes, items, runs }: Project) {
+  // Inventory validates every directory ID before returning a project.
+  const projectId = id as ProjectId;
+  return {
+    projectId,
+    routes: [
+      ...[...intakes, ...items].map(({ itemId }) => buildRoute({ kind: "work_item", projectId, itemId })),
+      ...runs.map(({ runId }) => buildRoute({ kind: "run", projectId, runId })),
+    ],
+  };
+}
+
+async function compare(snapshot: Inventory, address: string, projectId: string) {
+  const { inspectTemporal } = await import("../../packages/platform/temporal/src/inspection.ts");
+  const waiting: string[] = [];
+  const owner: string[] = [];
+  const work: string[] = [];
+  const blocked: string[] = [];
+  if (snapshot.state === "incomplete") {
+    waiting.push("Database inventory incomplete.");
+    for (const unread of snapshot.unread) waiting.push(`${unread.projectId} database ${unread.reason}`);
+  }
+  const requests = snapshot.projects.map(request);
+  if (snapshot.state === "complete" && !requests.some((r) => r.projectId === projectId))
+    blocked.push(`${projectId} is absent from the database`);
+  const results = await inspectTemporal(address, requests, {
+    limit: { deadline: Date.now() + 30_000, signal: AbortSignal.timeout(30_000) },
+  }).catch(() => []);
+  for (const [index, project] of snapshot.projects.entries()) {
+    const routes = requests[index]?.routes ?? [];
+    const { projectId: id, deliveries } = project;
+    if (id === projectId && project.lifecycle !== "active") blocked.push(`${id} is ${project.lifecycle}`);
+    for (const row of deliveries) {
+      const delivery = `${id} ${row.kind} ${row.id} for ${row.target ?? "a wake"}`;
+      if (row.state === "dead") owner.push(`${delivery} is dead`);
+      else work.push(`${delivery} awaits the relay`);
+    }
+    const endedItems = new Set(project.endedItemIds);
+    for (const row of project.approvals) {
+      const approval = `${id} approval ${row.approvalId} is ${row.state}`;
+      if (!approvalStates.has(row.state)) blocked.push(approval);
+      else if (endedItems.has(row.itemId)) owner.push(`${approval} on ended item ${row.itemId}`);
+      else work.push(approval);
+    }
+    // Inventory includes a final operation only for an unsettled step or an unreleased reservation.
+    for (const { operationId, itemId, state, stepTags } of project.effects) {
+      const tags = stepTags.map((tag) => tag ?? "missing tag").join(", ");
+      const pending = tags ? ` (pending steps or reservations: ${tags})` : "";
+      const operation = `${id} operation ${operationId} is ${state}${pending}`;
+      if (stepTags.some((tag) => tag === null || !stepStates.has(tag))) blocked.push(operation);
+      else if (itemId !== null && endedItems.has(itemId)) owner.push(`${operation} on ended item ${itemId}`);
+      else if (finalOperations.has(state) || state === "needs_owner" || stepTags.includes("needs_owner"))
+        owner.push(operation);
+      else work.push(operation);
+    }
+    for (const { runId, phase } of project.runs)
+      if (!runPhases.has(phase)) blocked.push(`${id} run/${runId} has unknown phase ${phase}`);
+    const endedRuns = new Set(project.endedRunIds);
+    for (const row of project.turns) {
+      const turn = `${id} run/${row.runId} (${row.phase}) reserves turn ${row.logicalTurnSeq}`;
+      if (!runPhases.has(row.phase)) blocked.push(turn);
+      else if (endedRuns.has(row.runId)) owner.push(turn);
+      else work.push(turn);
+    }
+    const result = results.find((r) => r.projectId === id);
+    if (!result || result.state === "incomplete") {
+      waiting.push(`${id} Temporal inspection failed`);
+      const seen = new Set(result?.workflows.map((w) => w.route.workflowId));
+      for (const route of routes)
+        if (!seen.has(route.workflowId)) waiting.push(`${id} ${route.workflowId} needs Temporal`);
+    }
+    if (!result) continue;
+    if (result.state === "missing_namespace") {
+      blocked.push(`${id} namespace ${result.namespace} is missing`);
+      continue;
+    }
+    for (const { route, target, presence } of result.workflows) {
+      const name = `${id} ${route.workflowId}`;
+      const start = target.kind === "run" ? runStart : itemStart;
+      const pending = deliveries.some(
+        (d) => d.kind === "dispatch" && d.state === "pending" && d.target === target.id && d.contract === start,
+      );
+      if (
+        presence.state !== "missing" &&
+        (presence.type !== WORKFLOW_TYPE[target.kind] || presence.taskQueue !== route.taskQueue)
+      )
+        blocked.push(`${name} has a different workflow type or queue`);
+      else if (presence.state === "open") {
+        const status = `${name} is ${presence.status}`;
+        if (presence.status === "RUNNING") work.push(`${name} is open`);
+        else if (presence.status === "PAUSED") owner.push(status);
+        else if (presence.status === "CONTINUED_AS_NEW") waiting.push(status);
+        else blocked.push(status);
+      } else if (presence.state === "missing" && pending) work.push(`${name} awaits its start from the relay`);
+      else owner.push(`${name} is ${presence.state}`);
+    }
+    // A workflow can still be cleaning up after storing its end. Only a recorded end explains an extra workflow.
+    const expected = new Set(routes.map((r) => r.workflowId));
+    for (const { workflowId, target, type, taskQueue } of result.running) {
+      const name = `${id} running workflow ${JSON.stringify(workflowId)}`;
+      if (!target || type !== WORKFLOW_TYPE[target.kind] || taskQueue !== CONTROL_QUEUE)
+        blocked.push(`${name} has an unexpected ID, type or queue`);
+      else if (!expected.has(workflowId)) {
+        if (
+          (target.kind === "work_item" && endedItems.has(target.id)) ||
+          (target.kind === "run" && endedRuns.has(target.id))
+        )
+          work.push(`${name} is finishing`);
+        else blocked.push(`${name} is unknown to the database`);
+      }
+    }
+  }
+  return { waiting, owner, work, blocked };
+}
+
+/** A moving item can close between the two systems' answers. Retry one changed snapshot, never a failed read. */
+async function inspectWork(projectId: string, address: string, read: () => Promise<Inventory | string>) {
+  let snapshot = await read();
+  if (typeof snapshot === "string") return { state: "incomplete", serve: false, lines: [`Waiting: ${snapshot}`] };
+  let report = await compare(snapshot, address, projectId);
+  for (let attempt = 0; !report.waiting.length; attempt++) {
+    const next = await read();
+    if (isDeepStrictEqual(snapshot, next)) break;
+    if (typeof next === "string" || next.state !== "complete" || attempt > 0) {
+      report.waiting.push(typeof next === "string" ? next : "Could not confirm a stable database inventory.");
+      break;
+    }
+    snapshot = next;
+    const again = await compare(snapshot, address, projectId);
+    if (again.waiting.length)
+      for (const finding of [...report.owner, ...report.blocked])
+        if (!again.owner.includes(finding) && !again.blocked.includes(finding))
+          again.owner.push(`Earlier check: ${finding}`);
+    report = again;
+  }
+  const { waiting, blocked, owner, work } = report;
+  return {
+    state: waiting.length ? "incomplete" : blocked.length || owner.length ? "divergent" : "consistent",
+    // A guarded cancellation of lost work itself needs the worker's relay.
+    serve: !waiting.length && !blocked.length,
+    lines: [
+      ...waiting.map((line) => `Waiting: ${line}`),
+      ...[...blocked, ...owner].map((line) => `Needs owner: ${line}`),
+      ...work,
+    ],
+  };
+}
+
+async function report(env: NodeJS.ProcessEnv) {
+  console.log("Checking the database and Temporal.");
+  const result = await inspectWork(env.FACTORY_PROJECTS ?? "", env.TEMPORAL_ADDRESS ?? "", () => inventory(env));
+  for (const line of result.lines) console.log(line);
+  console.log(`Recovery check: ${result.state}.`);
+  return result;
+}
+
+/** Usable without the API or a provider login. Never let a different stack answer for this installation. */
+export async function localReport(at: Places, config: string, stack: Stack, env: NodeJS.ProcessEnv) {
+  const saved = readRecord(join(at.home, "installation.json"));
+  const resolved: Compose = JSON.parse(config);
+  checkSettings(resolved);
+  if (saved.settings !== digest(config) || !isDeepStrictEqual(saved.volumes, volumes(resolved, env, "running")))
+    throw new Error("The stack differs from the last successful setup.");
+  return report({
+    PGHOST: "127.0.0.1",
+    PGPORT: String(stack.postgresPort),
+    PGDATABASE: stack.database,
+    FACTORY_SECRETS_ROOT: at.secrets,
+    TEMPORAL_ADDRESS: `127.0.0.1:${stack.temporalPort}`,
+    FACTORY_PROJECTS: saved.projectId,
+  });
+}
+
+/** Bring up the existing services in dependency order. The ordinary dependency graph includes setup jobs. */
+function resumeStack(stack: Program): Program[] {
+  return phases.map(
+    (services): Program => ({
+      name: `resume ${services.join(", ")}`,
+      command: [
+        "docker",
+        "compose",
+        "up",
+        "-d",
+        "--no-deps",
+        "--no-build",
+        "--pull",
+        "never",
+        "--wait",
+        "--wait-timeout",
+        "300",
+        ...services,
+      ],
+      undo: ["docker", "compose", "stop", ...services],
+      env: stack.env,
+      cwd: directory,
+      withinMs: 330_000,
+    }),
+  );
+}
+
+export function startup(
+  programs: Program[],
+  binding: ReturnType<typeof installation>,
+  resume: boolean,
+  rehearse: (program: Program) => Program,
+): (Program | ProgramStage)[] {
+  if (!resume) {
+    const save: ProgramStage = async () => {
+      await binding.save();
+      return [];
+    };
+    return programs.flatMap((p) => (p.name === "project setup" ? [rehearse(p), save] : [rehearse(p)]));
+  }
+  const stack = programs.find((p) => p.name === "local stack");
+  const program = (name: string) => {
+    const found = programs.find((p) => p.name === name);
+    if (!found) throw new Error(`Missing program: ${name}`);
+    return found;
+  };
+  const proxy = program("proxy");
+  const runner = program("runner");
+  const check: Program = {
+    name: "recovery check",
+    command: [process.execPath, import.meta.filename],
+    cwd: repository,
+    env: {
+      ...program("database migration").env,
+      TEMPORAL_ADDRESS: runner.env.TEMPORAL_ADDRESS ?? "",
+      FACTORY_PROJECTS: runner.env.FACTORY_PROJECTS ?? "",
+    },
+    maySitOut: "continue",
+    withinMs: 180_000,
+  };
+  return [
+    ...(stack ? resumeStack(stack).map(rehearse) : []),
+    async () => {
+      if (stack) await binding.check(true);
+      return [rehearse(check)];
+    },
+    rehearse(program("API")),
+    rehearse(program("board")),
+    ({ satOut }) => {
+      if (satOut.includes(check.name)) return [];
+      const [docker, run, ...args] = proxy.command;
+      if (run !== "run") throw new Error("Unrecognized proxy command.");
+      return [
+        rehearse({ ...proxy, command: [docker, run, "--pull=never", ...args] }),
+        rehearse({ ...runner, maySitOut: "continue" }),
+        rehearse(program("worker")),
+      ];
+    },
+  ];
+}
+
+if (import.meta.main) {
+  const result = await report(process.env).catch(() => {
+    console.error("Recovery check: incomplete.");
+    return { serve: false };
+  });
+  if (!result.serve) {
+    console.log("The worker and runner will stay off. Stop and resume again after repair.");
+    process.exitCode = 75;
+  }
+}
