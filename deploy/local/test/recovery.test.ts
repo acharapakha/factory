@@ -165,7 +165,7 @@ case "$*" in
   "compose config --environment") echo COMPOSE_FILE=compose.yaml:overlay.yaml ;;
   "compose config "*) if test "$COMPOSE_FILE" = "compose.yaml:overlay.yaml:$HOME/.factory/maintenance/selection.json"; then cat managed; else cat config; fi ;;
   "compose down")
-    if test -f closing; then kill -TERM "$PPID"; fi
+    if test -f closing; then kill -TERM "$PPID"; sleep 1; fi
     : > mounted; : > partial; : > inspecting ;;
   "compose ps -q postgres") echo db ;;
   "compose ps -q") echo '${containers.map(({ Id }) => Id).join("\n")}' ;;
