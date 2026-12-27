@@ -5141,6 +5141,36 @@
           }
         }
       }
+    },
+    "/schemas/intake/Admission/v1": {
+      "post": {
+        "operationId": "Admission_v1",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Admission_v1" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Admission_v1" } } }
+          }
+        }
+      }
+    },
+    "/schemas/intake/DrainAdmission/v1": {
+      "post": {
+        "operationId": "DrainAdmission_v1",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DrainAdmission_v1" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DrainAdmission_v1" } } }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -7530,6 +7560,25 @@
           "reportId": { "$ref": "#/components/schemas/Id_v1" }
         }
       },
+      "Admission_v1": {
+        "title": "Admission",
+        "description": "The project's admission policy and all occupied places in one snapshot. While draining, new starts are closed. The revision changes with the policy or drain setting, independently of the items.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["projectId", "mode", "maxOpen", "revision", "draining", "activeItemIds"],
+        "properties": {
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+          "mode": { "type": "string", "enum": ["manual", "auto"] },
+          "maxOpen": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
+          "revision": { "type": "integer", "minimum": 0, "maximum": 2147483647 },
+          "draining": { "type": "boolean" },
+          "activeItemIds": {
+            "description": "Every open item, including starts awaiting delivery. An empty list alone cannot establish that the service can shut down.",
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/ItemId_v1" }
+          }
+        }
+      },
       "AdmissionResult_v1": {
         "title": "AdmissionResult",
         "description": "The result of admitting an intake record. held is a reversible precondition (publication barrier, open blocker); refused_depth is a lineage refusal with its extension path. Neither creates an item. A repeated event returns already_admitted with the item it admitted, never a second item.",
@@ -7586,6 +7635,14 @@
             }
           }
         ]
+      },
+      "DrainAdmission_v1": {
+        "title": "DrainAdmission",
+        "description": "Close new starts with true or reopen with false. Existing work, mode and limit stay as they were.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["draining"],
+        "properties": { "draining": { "type": "boolean" } }
       },
       "IngressResult_v1": {
         "title": "IngressResult",

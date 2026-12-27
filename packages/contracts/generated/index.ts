@@ -151,8 +151,10 @@ export type { VerifiedHumanOutcome } from "./types/human-desk/VerifiedHumanOutco
 export type { WithdrawApproval } from "./types/human-desk/WithdrawApproval.ts";
 export type { WithdrawWaiterResult } from "./types/human-desk/WithdrawWaiterResult.ts";
 export type { WriterTalk } from "./types/human-desk/WriterTalk.ts";
+export type { Admission } from "./types/intake/Admission.ts";
 export type { AdmissionAssessment } from "./types/intake/AdmissionAssessment.ts";
 export type { AdmissionResult } from "./types/intake/AdmissionResult.ts";
+export type { DrainAdmission } from "./types/intake/DrainAdmission.ts";
 export type { IngressResult } from "./types/intake/IngressResult.ts";
 export type { IntakeRecord } from "./types/intake/IntakeRecord.ts";
 export type { IntakeRef } from "./types/intake/IntakeRef.ts";
@@ -679,8 +681,10 @@ export {
   validateWriterTalk,
 } from "./validators/human-desk.js";
 export {
+  validateAdmission,
   validateAdmissionAssessment,
   validateAdmissionResult,
+  validateDrainAdmission,
   validateIngressResult,
   validateIntakeRecord,
   validateIntakeRef,

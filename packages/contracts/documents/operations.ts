@@ -191,6 +191,25 @@ export const operations = [
     },
   },
   {
+    operationId: "DrainAdmission",
+    method: "POST",
+    path: "/v1/projects/{projectId}/admission/drain",
+    scope: "project",
+    status: 202,
+    input: {
+      kind: "command",
+      schemaId: "urn:factory:intake:DrainAdmission:1",
+      fields: [
+        { name: "commandId", schemaId: "urn:factory:common:CommandId:1", required: true },
+        { name: "expectedRevision", schemaId: "urn:factory:common:Id:1", required: false },
+        { name: "supersedesCommandId", schemaId: "urn:factory:common:CommandId:1", required: false },
+        { name: "payload", schemaId: "urn:factory:intake:DrainAdmission:1", required: true },
+      ],
+      targets: [],
+      matchCommandId: false,
+    },
+  },
+  {
     operationId: "ForceReleaseLease",
     method: "POST",
     path: "/v1/projects/{projectId}/leases/{leaseId}/force-release",
@@ -208,6 +227,14 @@ export const operations = [
       targets: ["leaseId"],
       matchCommandId: false,
     },
+  },
+  {
+    operationId: "GetAdmission",
+    method: "GET",
+    path: "/v1/projects/{projectId}/admission",
+    scope: "project",
+    status: 200,
+    input: null,
   },
   {
     operationId: "GetApproval",

@@ -12,6 +12,7 @@ import { promisify } from "node:util";
 import { moveBranch, SETTLE_TIME_MS, seedRepository } from "../apps/worker/tests/stand-ins/code-host.ts";
 import { type Machine, plan, prepare, readProject, readStack, startLogins } from "../deploy/local/factory.ts";
 import { type Program, supervise } from "../deploy/local/supervisor.ts";
+import { blockers, waitForUpdate } from "../deploy/local/update.ts";
 import {
   ACCOUNT,
   emptyHome,
@@ -118,23 +119,28 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
     ["database migration", "project setup", "API", "board", "proxy", "worker", "runner"],
   );
   /** What `pnpm factory:up` does with the plan. Gives the process IDs once everything is ready. */
-  async function start() {
+  async function start(update?: "partial" | "full") {
     prepare(at, stack);
     keys.push(readFileSync(join(at.runner, "key"), "utf8"));
     const issued = await startLogins(at, env, report);
     logins.push(issued.token, issued.boardToken);
-    const programs = plan(at, stack, facts, env, { stackRuns: true, ...issued }).map((program) => ({
-      ...program,
-      command: standIns[program.name] ?? program.command,
-      env: {
-        ...program.env,
-        ...(program.name in standIns && { FIRST_TICKET_OUTSIDE: outside }),
-        ...(program.name === "runner" && {
-          FACTORY_TEST_STAND_INS: "allowed",
-          FACTORY_CLAUDE_PROGRAM: facts.claudeProgram,
-        }),
-      },
-    }));
+    const programs = plan(at, stack, facts, env, { stackRuns: true, afterUpdate: !!update, ...issued }).map(
+      (program) => ({
+        ...program,
+        command:
+          update === "partial" && program.name === "runner"
+            ? ([process.execPath, "-e", "process.exit(75)"] as const)
+            : (standIns[program.name] ?? program.command),
+        env: {
+          ...program.env,
+          ...(program.name in standIns && { FIRST_TICKET_OUTSIDE: outside }),
+          ...(program.name === "runner" && {
+            FACTORY_TEST_STAND_INS: "allowed",
+            FACTORY_CLAUDE_PROGRAM: facts.claudeProgram,
+          }),
+        },
+      }),
+    );
     const stop = new AbortController();
     const ready = Promise.withResolvers<void>();
     const pids = new Map<string, number>();
@@ -175,7 +181,20 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
     return existsSync(remote) ? JSON.parse(readFileSync(remote, "utf8")).writes : [];
   };
 
-  const first = await start();
+  // An upgrade from a version without a gate starts with an empty policy table.
+  const gate = async () => {
+    const { code, text } = await factory(["admission", "status", "--json"]);
+    assert.equal(code, 0, text);
+    return JSON.parse(text);
+  };
+  const projects = [project.projectId];
+  const inspect = () => blockers(at, stack, projects);
+  const partial = await start("partial");
+  assert.equal((await gate()).draining, true);
+  assert.equal(await partial.stop(), "stopped");
+  await waitForUpdate(undefined, projects, inspect, 0);
+  const first = await start("full");
+  assert.equal((await gate()).draining, false);
   const intake = await factory(["start", "EX-1", "--json"]);
   const itemId = /item-[0-9a-f]{64}/.exec(intake.text)?.[0];
   assert.ok(itemId, intake.text);
@@ -230,6 +249,11 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
     return approvalIn(JSON.stringify(waiting)) ?? "";
   };
   const firstId = await request("the first approval request");
+  // The update must leave this build running. The owner can still send back and approve while drained.
+  const owner = { baseUrl: `http://127.0.0.1:${env.FACTORY_PORT}`, token };
+  await assert.rejects(waitForUpdate(undefined, projects, inspect, 0), /approvals/);
+  await assert.rejects(waitForUpdate(owner, projects, inspect, 0), new RegExp(itemId));
+  assert.equal((await gate()).draining, true);
   // Were every real change critical, nobody could ever approve for the owner.
   const firstCard = await factory(["approve", firstId, "--full"]);
   assert.match(firstCard.text, /No fixed rule calls this change critical/, firstCard.text);
@@ -266,6 +290,7 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
   assert.equal(existsSync(dying), false, "the worker did not die where it should");
 
   const third = await start();
+  assert.equal((await gate()).draining, true);
   let card = shown.text;
   let read = "";
   if (newMain) {
@@ -359,13 +384,14 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
     assert.equal(Buffer.from(seen.bytes, "base64").toString(), diff);
     assert.equal(seen.diffDigest, `sha256:${createHash("sha256").update(diff).digest("hex")}`);
   }
+  await waitForUpdate(owner, projects, inspect, 60_000);
   assert.equal(await third.stop(), "stopped");
 
   const said = output.join("\n");
   const runTokens = [...new Set(readFileSync(tokens, "utf8").trim().split("\n"))];
   // One run for the killed runner and one after it, or one that both attempts share with a token each.
   assert.ok(runTokens.length >= 2 && runTokens.every((each) => each.length >= 43), "the run tokens were not collected");
-  assert.equal(new Set(keys).size, 3);
+  assert.equal(new Set(keys).size, 4);
   // Storage knows a login and a token by its digest, so a printed digest is a leak, too.
   const digests = [...logins, ...runTokens].flatMap((each) => {
     const digest = createHash("sha256").update(each).digest();

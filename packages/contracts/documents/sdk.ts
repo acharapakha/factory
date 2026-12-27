@@ -10,6 +10,7 @@ import type {
   ConversationInput,
   CreateProjectRequest,
   DiscardDraft,
+  DrainAdmission,
   EnrollmentControl,
   EnrollmentPrepare,
   HumanReportRequest,
@@ -81,6 +82,8 @@ import {
   validateWriterTalk,
 } from "../generated/validators/human-desk.js";
 import {
+  validateAdmission,
+  validateDrainAdmission,
   validateSubmitIntake,
   validateTicketQueue,
   validateTicketQueueInput,
@@ -201,6 +204,48 @@ export function createClient(options: ClientOptions) {
           result.commandId === body.commandId &&
           result.originalSchemaId === body.schemaId &&
           result.operationName === "SubmitIntake",
+        body,
+        { schemaId: "urn:factory:commands:CommandReceipt:1" },
+      );
+    },
+    async getAdmission(call?: CallOptions) {
+      return request(
+        `/v1/projects/${segment(projectId)}/admission`,
+        "GET",
+        200,
+        validateAdmission,
+        call,
+        undefined,
+        undefined,
+        { schemaId: "urn:factory:intake:Admission:1" },
+      );
+    },
+    async drainAdmission(body: Command<DrainAdmission, "urn:factory:intake:DrainAdmission:1">, call?: CallOptions) {
+      if (
+        !body ||
+        Object.keys(body).some(
+          (key) => !["commandId", "schemaId", "expectedRevision", "supersedesCommandId", "payload"].includes(key),
+        ) ||
+        body.schemaId !== "urn:factory:intake:DrainAdmission:1" ||
+        !validateDrainAdmission(body.payload) ||
+        !validateCommandId(body.commandId) ||
+        (body.expectedRevision !== undefined && !validateId(body.expectedRevision)) ||
+        (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
+        checkRules(body).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        `/v1/projects/${segment(projectId)}/admission/drain`,
+        "POST",
+        202,
+        validateCommandReceipt,
+        call,
+        (result) =>
+          result.commandId === body.commandId &&
+          result.originalSchemaId === body.schemaId &&
+          result.operationName === "DrainAdmission" &&
+          (result.resultingRef === undefined || result.resultingRef.schemaId === "urn:factory:intake:Admission:1"),
         body,
         { schemaId: "urn:factory:commands:CommandReceipt:1" },
       );

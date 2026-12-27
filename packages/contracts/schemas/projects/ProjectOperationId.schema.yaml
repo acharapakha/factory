@@ -15,7 +15,9 @@ enum:
   - ControlEnrollment
   - ControlProjectLifecycle
   - DiscardDraft
+  - DrainAdmission
   - ForceReleaseLease
+  - GetAdmission
   - GetApproval
   - GetApprovalChallenge
   - GetApprovalMark

@@ -17,10 +17,11 @@ import type { Tx } from "../transaction.ts";
 import { rejectNul, repository } from "./activity.ts";
 import { enqueueIntent } from "./outbox.ts";
 import { type CommandRequest, disposeCommand } from "./receipts.ts";
+import { invalid } from "./refusal.ts";
 import { runtimeReleaseOf } from "./releases.ts";
 import { json } from "./runs.ts";
 
-export type { Intake, IntakeTicket } from "../statements/intakes.ts";
+export type { AdmissionPolicy, Intake, IntakeTicket } from "../statements/intakes.ts";
 
 /** The states an item never leaves. A delivered item is still observed. */
 const ended = ["failed", "closed", "cancelled"];
@@ -73,8 +74,58 @@ const isRef = (value: object): value is Ref => validateContract("urn:factory:com
 export const over = (item: ReturnType<typeof sql.latestTry.decode> | { status: ItemState }) =>
   item.status === null ? item.record.disposition === "dismissed" || item.undelivered : ended.includes(item.status);
 
-/** The ticket at work in this project, if there is one. */
-export const openTicket = async (query: Tx["query"]) => (await query(sql.openTries)).find((found) => !over(found));
+const activeTries = async (query: Tx["query"]) => (await query(sql.openTries)).filter((found) => !over(found));
+
+/** The oldest ticket at work in this project, if there is one. */
+export const openTicket = async (query: Tx["query"]) => (await activeTries(query))[0];
+
+/** Projects without a policy, including those set up before the table existed, keep their original behaviour. */
+async function policy(tx: Tx): Promise<sql.AdmissionPolicy> {
+  return (await tx.query(sql.admissionPolicy))[0] ?? { mode: "manual", maxOpen: 1, revision: 0, draining: false };
+}
+
+/** Every occupied place, including a start still with the relay. Other work can still prevent shutdown. */
+export function readAdmission(ctx: ProjectContext) {
+  return repository(ctx).snapshot(async (tx) => ({
+    ...(await policy(tx)),
+    activeItemIds: (await activeTries(tx.query)).map(({ itemId }) => itemId),
+  }));
+}
+
+/** The command receipt and the change commit together. Draining and reopening leave the owner's choices alone. */
+export async function changeAdmission(ctx: ProjectContext, request: CommandRequest, resultingRef: Ref) {
+  const { owner, ownerChannel } = repository(ctx);
+  if (!owner || !ownerChannel) invalid("Verified owner required");
+  const command = structuredClone(request);
+  const ref = structuredClone(resultingRef);
+  const { operationName, payload } = command;
+  if (!payload || typeof payload !== "object") invalid("Invalid admission change");
+  return disposeCommand(ctx, command, async (tx) => {
+    await tx.query(sql.lockStarts, ctx.projectId);
+    const current = await policy(tx);
+    let { mode, maxOpen, draining, revision } = current;
+    if (operationName === "DrainAdmission" && "draining" in payload && typeof payload.draining === "boolean") {
+      draining = payload.draining;
+    } else if (
+      operationName === "SetAdmission" &&
+      "mode" in payload &&
+      (payload.mode === "manual" || payload.mode === "auto") &&
+      "maxOpen" in payload &&
+      typeof payload.maxOpen === "number" &&
+      Number.isSafeInteger(payload.maxOpen) &&
+      payload.maxOpen >= 1 &&
+      payload.maxOpen <= 2_147_483_647
+    ) {
+      mode = payload.mode;
+      maxOpen = payload.maxOpen;
+    } else invalid("Invalid admission change");
+    if (current.mode !== mode || current.maxOpen !== maxOpen || current.draining !== draining) {
+      revision++;
+      await tx.query(sql.saveAdmissionPolicy, ctx.projectId, mode, maxOpen, revision, draining);
+    }
+    return { variant: "applied", resultingRef: { ...ref, revision: String(revision) } };
+  });
+}
 
 export function readOpenIntake(ctx: ProjectContext): Promise<sql.Intake | undefined> {
   return repository(ctx).run((tx) => openTicket(tx.query));
@@ -82,20 +133,17 @@ export function readOpenIntake(ctx: ProjectContext): Promise<sql.Intake | undefi
 
 /** The tracker's tickets that the project works on, in one read. Unlike for a start, a delivered item is done here. */
 export async function ticketsAtWork(tx: Tx, connectorInstanceId: string): Promise<ReadonlyMap<string, string>> {
-  const working = (await tx.query(sql.openTries)).filter(
-    (found) =>
-      !over(found) &&
-      found.status !== "delivered" &&
-      found.record.sourceObject.connectorInstanceId === connectorInstanceId,
+  const working = (await activeTries(tx.query)).filter(
+    (found) => found.status !== "delivered" && found.record.sourceObject.connectorInstanceId === connectorInstanceId,
   );
   return new Map(working.map(({ record, ticket }) => [record.sourceObject.sourceObjectId, ticket.identifier]));
 }
 
 /**
- * A project has at most one item at work. The first start stores the ticket, its intake and the start for the relay,
+ * The first start stores the ticket, its intake and the start for the relay,
  * in one transaction. A second start of its ticket with the same work type is stored as a duplicate, and its receipt
  * names the item; one with another work type is refused with the name of the open item.
- * A start of another ticket is refused with the name of the open item, and one made from an earlier setup, too.
+ * At capacity, a start of another ticket is refused with the name of the oldest open item.
  * After the end of an item the next start is a new try with an item ID of its own.
  * `build` makes the start of one try. What it refuses becomes the receipt's refusal.
  */
@@ -116,6 +164,8 @@ export async function submitIntake(
   rejectNul(ticket);
   return disposeCommand(ctx, request, async (tx, key) => {
     await tx.query(sql.lockStarts, projectId);
+    const { draining, maxOpen } = await policy(tx);
+    if (draining) return { variant: "declined", decline: refuse("admission_draining") };
     // Reading the ticket takes a while. The setup can't change any more now, because this holds the project's row.
     if (setupDigest !== undefined && (await tx.query(readSetup))[0]?.digest !== setupDigest)
       return { variant: "declined", decline: refuse(PROJECT_CHANGED) };
@@ -128,16 +178,19 @@ export async function submitIntake(
     const running = last !== undefined && !over(last);
     if (running && last.workType !== workType)
       return { variant: "declined", decline: refuse(`${WORK_TYPE_MISMATCH}:${last.itemId}`) };
-    const open = running ? undefined : await openTicket(tx.query);
-    if (open) return { variant: "declined", decline: refuse(`${OPEN_ITEM}:${open.itemId}`) };
-    if (last && !running) {
-      const [conflict] = await tx.query(
-        sql.trackerStartConflict,
-        connectorInstanceId,
-        sourceObjectId,
-        source.trackerVersion ?? 0,
-      );
-      if (conflict) return { variant: "declined", decline: refuse(conflict) };
+    if (!running) {
+      const active = await activeTries(tx.query);
+      if (active[0] && active.length >= maxOpen)
+        return { variant: "declined", decline: refuse(`${OPEN_ITEM}:${active[0].itemId}`) };
+      if (last) {
+        const [conflict] = await tx.query(
+          sql.trackerStartConflict,
+          connectorInstanceId,
+          sourceObjectId,
+          source.trackerVersion ?? 0,
+        );
+        if (conflict) return { variant: "declined", decline: refuse(conflict) };
+      }
     }
     const tryNumber = (last?.tryNumber ?? 0) + 1;
     const start = running ? undefined : build(tryNumber);

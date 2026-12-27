@@ -14,9 +14,11 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { createServer as httpServer } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { type TestContext, test } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
 import { parseHostSettings, parseRunnerConfig } from "../../../apps/runner/src/bindings/runner.ts";
@@ -35,6 +37,7 @@ import {
   startLogins,
 } from "../factory.ts";
 import { type Program, type Supervision, supervise } from "../supervisor.ts";
+import { reopen, waitForUpdate } from "../update.ts";
 
 const repository = realpathSync(join(import.meta.dirname, "../../.."));
 const PROJECT = "11111111-aaaa-4111-8111-111111111111";
@@ -664,6 +667,7 @@ test("the runner gets no secret, every address is loopback and no port is used t
   const services: Record<string, { ports?: { published: string }[] }> = JSON.parse(config).services;
   const used = Object.values(services).flatMap(({ ports = [] }) => ports.map(({ published }) => published));
   const api = programs.find(({ name }) => name === "API")?.env ?? {};
+  assert.equal(api.FACTORY_PROJECTS, PROJECT);
   const board = programs.find(({ name }) => name === "board")?.env ?? {};
   const ports = [api.FACTORY_API_PORT, api.FACTORY_MCP_PORT, api.FACTORY_RUNNER_PORT, board.FACTORY_BOARD_PORT];
   assert.equal(new Set([...used, ...ports]).size, new Set(used).size + 4);
@@ -768,6 +772,205 @@ test("only the setup gets the owner's login, and the programs agree on what the 
   assert.equal(env("runner").FACTORY_CLAUDE_MODEL, "a-model");
 });
 
+// Why: the first upgrade creates an open policy. Even a brief API start before closing it would admit work.
+test("an update closes all served projects before the API listens and reopens only after the runner", async (t) => {
+  const projects = `${PROJECT},22222222-aaaa-4222-8222-222222222222`;
+  const programs = plan(
+    places(home(t)),
+    readStack(config),
+    machine,
+    { FACTORY_PROJECTS: projects },
+    {
+      stackRuns: true,
+      token: "owner",
+      boardToken: "board",
+      afterUpdate: true,
+    },
+  );
+  const gates = ["close admission", "API", "reopen admission"];
+  for (const name of gates) assert.equal(programs.find((p) => p.name === name)?.env.FACTORY_PROJECTS, projects);
+  const { noted } = await run(t, (log) =>
+    programs.map(({ name, ready, maySitOut }) => {
+      if (name === "worker") return { ...lasting(name, log, "process.exit(75)"), maySitOut: !!maySitOut };
+      if (ready) return lasting(name, log);
+      return step(name, `require("node:fs").appendFileSync(${JSON.stringify(log)}, "${name}\\n")`);
+    }),
+  );
+  assert.ok(noted.indexOf("close admission") >= 0 && noted.indexOf("close admission") < noted.indexOf("start API"));
+  assert.ok(noted.includes("start worker") && !noted.includes("reopen admission"));
+  assert.equal(programs.at(-2)?.name, "runner");
+  assert.equal(programs.at(-1)?.name, "reopen admission");
+  // Discovery, reopen and its read, then rollback and its read, with room for process startup.
+  assert.ok((programs.at(-1)?.withinMs ?? 60_000) > 5 * 15_000);
+});
+
+// Why: a command can take effect even when the reply is lost. A read of just the first project misses the second.
+test("an update drains every project, waits for its items and checks again before stopping", async (t) => {
+  const second = "22222222-aaaa-4222-8222-222222222222";
+  const projects = [PROJECT, second];
+  const closed = new Set<string>();
+  const items: string[] = [];
+  let revision = 1;
+  let refuseClose = false;
+  const server = httpServer(async (request, response) => {
+    const projectId = request.url?.split("/")[3] ?? "";
+    if (request.method === "POST") {
+      let body = "";
+      for await (const chunk of request) body += chunk;
+      if (JSON.parse(body).payload.draining) {
+        if (!refuseClose) closed.add(projectId);
+      } else if (projectId !== second) closed.delete(projectId);
+      response.destroy();
+      return;
+    }
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(
+      JSON.stringify({
+        projectId,
+        mode: "manual",
+        maxOpen: 1,
+        revision: projectId === second ? revision : 1,
+        draining: closed.has(projectId),
+        activeItemIds: projectId === second ? items : [],
+      }),
+    );
+  });
+  server.listen(0, "127.0.0.1");
+  t.after(() => server.close());
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const owner = { baseUrl: `http://127.0.0.1:${address.port}`, token: "owner" };
+  const idle = async () => [];
+  await waitForUpdate(owner, projects, idle, 0);
+  assert.deepEqual(closed, new Set(projects));
+
+  items.push("item-waiting");
+  await assert.rejects(waitForUpdate(owner, projects, idle, 0), /timed out.*item-waiting/);
+  assert.deepEqual(closed, new Set(projects));
+  items.pop();
+
+  // An abort and a new drain during inspection can leave a workflow behind with no open item.
+  let inspections = 0;
+  await waitForUpdate(owner, projects, async () => {
+    if (++inspections === 1) revision += 2;
+    return [];
+  });
+  assert.equal(inspections, 2);
+
+  // Only the first project accepts the reopen command.
+  await assert.rejects(reopen(owner, projects), /remain closed/);
+  assert.deepEqual(closed, new Set(projects));
+
+  // The owner reopens the other project while the update checks for workflows.
+  await assert.rejects(
+    waitForUpdate(
+      owner,
+      projects,
+      async () => {
+        closed.delete(second);
+        return [];
+      },
+      0,
+    ),
+    /is not closed/,
+  );
+
+  closed.add(second);
+  refuseClose = true;
+  await assert.rejects(
+    reopen(owner, projects),
+    /Admission may be open for some projects.*update.ts drain.*update.ts abort/,
+  );
+  assert.deepEqual(closed, new Set([second]));
+});
+
+function installedUpdate(t: TestContext) {
+  const user = home(t);
+  const at = places(join(user, ".factory"));
+  mkdirSync(at.home, { mode: 0o700 });
+  writeFileSync(join(at.home, "project.yaml"), `projectId: ${PROJECT}\nprofileId: main\nmodel: test\neffort: high\n`);
+  mkdirSync(join(user, "deploy/local"), { recursive: true });
+  const docker = (ps: string) =>
+    writeFileSync(
+      join(user, "docker"),
+      `#!/bin/sh
+if [ "$1" = ps ]; then ${ps}; else cat "$HOME/config"; fi
+`,
+      { mode: 0o755 },
+    );
+  docker("exit 0");
+  const stopped = (port = 18791) => {
+    const { status, stderr } = spawnSync(process.execPath, [join(repository, "deploy/local/update.ts"), "stopped"], {
+      cwd: user,
+      env: { HOME: user, PATH: `${user}:/bin:/usr/bin`, FACTORY_PORT: String(port) },
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    assert.equal(status, 1, stderr);
+    return stderr;
+  };
+  return { user, at, docker, stopped };
+}
+
+// Why: a launcher can hold its lock before it binds a port, and its children can outlive it.
+test("stopped refuses a held start lock, surviving process, busy port or leftover proxy", async (t) => {
+  const { user, at, docker, stopped } = installedUpdate(t);
+  {
+    using lock = new DatabaseSync(join(at.home, "start.lock"));
+    lock.exec("BEGIN EXCLUSIVE");
+    assert.match(stopped(), /Another start/);
+    const failed = spawnSync(process.execPath, ["deploy/local/factory.ts", "up", "--after-update"], {
+      env: { HOME: user, PATH: user },
+      encoding: "utf8",
+    });
+    assert.match(failed.stderr, /Admission may be open for some projects.*update.ts drain.*update.ts abort/);
+  }
+  writeFileSync(join(user, "ps"), "#!/bin/sh\necho earlier\n", { mode: 0o755 });
+  writeFileSync(at.running, JSON.stringify([{ name: "worker", pid: process.pid, since: "earlier" }]));
+  assert.match(stopped(), /earlier start still runs.*worker/);
+  writeFileSync(join(user, "ps"), "#!/bin/sh\nexit 1\n");
+  assert.match(stopped(), /Cannot identify a process/);
+  writeFileSync(at.running, "[]");
+  const server = createServer();
+  t.after(() => void server.close());
+  await once(server.listen(18791, "127.0.0.1"), "listening");
+  for (const port of [18791, 18790, 18789]) assert.match(stopped(port), /uses port 18791/);
+  docker("echo old");
+  assert.match(stopped(18792), /proxy's container/);
+  docker("exit 1");
+  assert.match(stopped(18792), /cannot check.*proxy/);
+});
+
+// Why: even a project with no work can still be setting up. A large Compose file must reach inventory too.
+test("stopped reports provisioning from the installed inventory with a large stack configuration", (t) => {
+  const { user, stopped } = installedUpdate(t);
+  writeFileSync(join(user, "config"), config + " ".repeat(1 << 20));
+  mkdirSync(join(user, "apps/migrate/src"), { recursive: true });
+  const project = {
+    projectId: PROJECT,
+    lifecycle: "provisioning",
+    intakes: [],
+    items: [],
+    runs: [],
+    deliveries: [],
+    turns: [],
+    approvals: [],
+    effects: [],
+  };
+  const inventory = { state: "complete", projects: [project] };
+  writeFileSync(join(user, "apps/migrate/src/main.ts"), `console.log(JSON.stringify(${JSON.stringify(inventory)}))`);
+  assert.match(stopped(), new RegExp(`${PROJECT} provisioning`));
+});
+
+// Why: even a build without admission can have a pending delivery after its last visible ticket ended.
+test("the first update refuses outstanding work after stopping the old API", async () => {
+  await assert.rejects(
+    waitForUpdate(undefined, [PROJECT], async () => ["pending delivery"], 0),
+    /pending delivery/,
+  );
+});
+
 // Why: someone else may use a stack that already runs. Even an interrupted start of it would take it down.
 test("a healthy stack is left alone, and an unclear one is not taken for a stopped one", () => {
   const programs = plan(
@@ -778,6 +981,7 @@ test("a healthy stack is left alone, and an unclear one is not taken for a stopp
     { stackRuns: true, token: "t", boardToken: "board-login" },
   );
   assert.equal(programs[0]?.name, "database migration");
+  assert.equal(programs.find(({ name }) => name === "API")?.env.FACTORY_PROJECTS, PROJECT);
 
   const services: Record<string, { healthcheck?: unknown }> = JSON.parse(config).services;
   const lines = Object.keys(services)

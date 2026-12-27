@@ -126,6 +126,7 @@ tables:
   project_setups: { owner: projects, scope: tenant }
   intakes: { owner: intake, scope: tenant }
   tracker_updates: { owner: intake, scope: tenant }
+  admission_policy: { owner: intake, scope: tenant }
 co_writes:
   activity: session.commitTurn
   owner: messaging

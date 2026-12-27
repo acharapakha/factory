@@ -1,0 +1,9 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:intake:DrainAdmission:1
+title: DrainAdmission
+description: Close new starts with true or reopen with false. Existing work, mode and limit stay as they were.
+type: object
+additionalProperties: false
+required: [draining]
+properties:
+  draining: { type: boolean }

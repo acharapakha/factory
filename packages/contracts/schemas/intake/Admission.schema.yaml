@@ -1,0 +1,21 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:intake:Admission:1
+title: Admission
+description: >-
+  The project's admission policy and all occupied places in one snapshot. While draining, new starts are closed.
+  The revision changes with the policy or drain setting, independently of the items.
+type: object
+additionalProperties: false
+required: [projectId, mode, maxOpen, revision, draining, activeItemIds]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  mode: { type: string, enum: [manual, auto] }
+  maxOpen: { type: integer, minimum: 1, maximum: 2147483647 }
+  revision: { type: integer, minimum: 0, maximum: 2147483647 }
+  draining: { type: boolean }
+  activeItemIds:
+    description: >-
+      Every open item, including starts awaiting delivery. An empty list alone cannot establish that the service
+      can shut down.
+    type: array
+    items: { $ref: "urn:factory:common:ItemId:1" }

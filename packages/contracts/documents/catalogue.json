@@ -919,6 +919,12 @@
       "major": 1,
       "digest": "sha256:31f41767b0f552f21b2f8b8aaf638491e70206897fd8f9da65e9a596dd93c617"
     },
+    "urn:factory:intake:Admission:1": {
+      "family": "intake",
+      "name": "Admission",
+      "major": 1,
+      "digest": "sha256:291898d330f65fec0b8f9230c85955ac3f255300979f9117746530e9c0b31988"
+    },
     "urn:factory:intake:AdmissionAssessment:1": {
       "family": "intake",
       "name": "AdmissionAssessment",
@@ -930,6 +936,12 @@
       "name": "AdmissionResult",
       "major": 1,
       "digest": "sha256:5b70da098cc4a077a0201455a37c2abee371c0bb4bc66ade3f3f064534001237"
+    },
+    "urn:factory:intake:DrainAdmission:1": {
+      "family": "intake",
+      "name": "DrainAdmission",
+      "major": 1,
+      "digest": "sha256:5a02822255036a72e2abf8f275981d26334bf709eba5d8a6b36987ec21cbbdf2"
     },
     "urn:factory:intake:IngressResult:1": {
       "family": "intake",
@@ -1385,7 +1397,7 @@
       "family": "projects",
       "name": "ProjectOperationId",
       "major": 1,
-      "digest": "sha256:06018c80ee7396577b329141696528a55cec5ed1557ea65991b73aa6dd04439e"
+      "digest": "sha256:e1995c63fddd132b413a76fcfab5a27af8f53d6a5305f9aba2048d52380a406e"
     },
     "urn:factory:publication:Publication:1": {
       "family": "publication",
@@ -6153,6 +6165,32 @@
       "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
     },
     {
+      "operationId": "DrainAdmission",
+      "method": "POST",
+      "path": "/v1/projects/{projectId}/admission/drain",
+      "actors": ["owner"],
+      "scope": "project",
+      "idempotency": "C",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "IDEMPOTENCY_CONFLICT",
+        "POLICY_STORE_UNAVAILABLE",
+        "quarantined",
+        "login_unavailable"
+      ],
+      "status": 202,
+      "inputSchemaId": "urn:factory:intake:DrainAdmission:1",
+      "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
+      "resultSchemaId": "urn:factory:intake:Admission:1",
+      "inputDigest": "sha256:5a02822255036a72e2abf8f275981d26334bf709eba5d8a6b36987ec21cbbdf2",
+      "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6",
+      "resultDigest": "sha256:291898d330f65fec0b8f9230c85955ac3f255300979f9117746530e9c0b31988"
+    },
+    {
       "operationId": "ForceReleaseLease",
       "method": "POST",
       "path": "/v1/projects/{projectId}/leases/{leaseId}/force-release",
@@ -6177,6 +6215,26 @@
       "inputDigest": "sha256:78d5b43601a98e7a639abe8c89a356da8e6847dded75549d3a76787daa3f8b68",
       "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6",
       "resultDigest": "sha256:6f09ae93f0928e9d024fee7761782fe4530b30af6d57f0def200c80af65e880d"
+    },
+    {
+      "operationId": "GetAdmission",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/admission",
+      "actors": ["reader"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:intake:Admission:1",
+      "outputDigest": "sha256:291898d330f65fec0b8f9230c85955ac3f255300979f9117746530e9c0b31988"
     },
     {
       "operationId": "GetApproval",

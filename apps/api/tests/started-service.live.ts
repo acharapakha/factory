@@ -38,6 +38,7 @@ async function setup(t: TestContext, settings: (projectId: string) => Readonly<R
     ...process.env,
     FACTORY_API_PORT: "0",
     FACTORY_INSTANCE_ID: "local-1",
+    FACTORY_PROJECTS: project.projectId,
     FACTORY_LOGIN_ROOT: logins,
     FACTORY_SECRETS_ROOT: home,
     FACTORY_SCANNER: scanner.stdout.trim(),
@@ -52,10 +53,10 @@ async function setup(t: TestContext, settings: (projectId: string) => Readonly<R
   const { instanceId, kind, actorId } = login.value.actor;
   const key = digest({ instanceId, kind, actorId }).slice(7);
   await project.asOwner("insert into public.principals values (decode($1,'hex'),1,1)", [key]);
-  const grant = (right: number) =>
-    project.asOwner("insert into public.project_grants values (decode($1,'hex'),$2,$3,1,1)", [
+  const grant = (right: number, target = project) =>
+    target.asOwner("insert into public.project_grants values (decode($1,'hex'),$2,$3,1,1)", [
       key,
-      project.projectId,
+      target.projectId,
       right,
     ]);
 
@@ -66,18 +67,30 @@ async function setup(t: TestContext, settings: (projectId: string) => Readonly<R
   const address = /^Listening on (http:\S+)$/.exec(String(line))?.[1];
   assert.ok(address, String(line));
 
-  /** Runs the terminal program and gives its exit code and everything it printed. */
-  const factory = async (...args: string[]) => {
+  const factoryStreams = async (...args: string[]) => {
     const child = spawn(process.execPath, [file("../../cli/src/main.ts"), ...args], {
       env: { PATH: process.env.PATH, FACTORY_API_URL: address, FACTORY_TOKEN: token, FACTORY_STATE_DIR: state },
       stdio: ["ignore", "pipe", "pipe"],
     });
     let output = "";
-    for (const stream of [child.stdout, child.stderr])
-      stream.on("data", (chunk) => {
-        output += String(chunk);
-      });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => {
+      const text = String(chunk);
+      stdout += text;
+      output += text;
+    });
+    child.stderr.on("data", (chunk) => {
+      const text = String(chunk);
+      stderr += text;
+      output += text;
+    });
     const [code]: unknown[] = await once(child, "close");
+    return { code, stdout, stderr, output };
+  };
+  /** Runs the terminal program and gives its exit code and everything it printed. */
+  const factory = async (...args: string[]) => {
+    const { code, output } = await factoryStreams(...args);
     return { code, output };
   };
   const stop = async () => {
@@ -91,8 +104,8 @@ async function setup(t: TestContext, settings: (projectId: string) => Readonly<R
     });
     return createClient({ baseUrl: address, token: made.stdout.trim(), projectId: project.projectId });
   };
-  const owner = createClient({ baseUrl: address, token, projectId: project.projectId });
-  return { ...project, grant, factory, owner, asProgram, stop };
+  const ownerFor = (projectId: string) => createClient({ baseUrl: address, token, projectId });
+  return { ...project, grant, factory, factoryStreams, owner: ownerFor(project.projectId), ownerFor, asProgram, stop };
 }
 
 /** Stores an item, as a start with a setup would. */
@@ -119,12 +132,78 @@ const seedItem = (context: Parameters<typeof submitIntake>[0], itemId: string) =
     () => ({ code: "invalid_request", recovery: { variant: "none" } }),
   );
 
+// Why: an update must drain each served project, and a grant elsewhere must never let a start escape the drain.
+async function separateDrains(t: TestContext) {
+  const first = await openProject(t);
+  const second = await openProject(t);
+  const { grant, owner, ownerFor, factory, stop } = await setup(t, () => ({
+    FACTORY_PROJECTS: `${first.projectId}, ${second.projectId}`,
+  }));
+  await grant(1, first);
+  await grant(1, second);
+  await grant(1);
+  assert.deepEqual((await owner.getCapabilities()).authorizedChoices, [first.projectId, second.projectId].sort());
+  const closed = await factory("--project", first.projectId, "admission", "drain");
+  assert.equal(closed.code, 0, closed.output);
+  assert.equal((await ownerFor(first.projectId).getAdmission()).draining, true);
+  assert.equal((await seedItem(await second.openAsClient(), "item-second")).disposition, "applied");
+  const other = await ownerFor(second.projectId).getAdmission();
+  assert.equal(other.draining, false);
+  assert.deepEqual(other.activeItemIds, ["item-second"]);
+
+  const denied = (error: unknown) => error instanceof ApiError && error.problem.code === "access_denied";
+  await assert.rejects(owner.getAdmission(), denied);
+  const commandId = "elsewhere";
+  assert.ok(validateCommandId(commandId));
+  await assert.rejects(
+    owner.submitIntake({ commandId, schemaId: "urn:factory:intake:SubmitIntake:1", payload: { ticketRef: "EX-1" } }),
+    denied,
+  );
+  assert.deepEqual(await stop(), [0, null]);
+}
+
+// Why: the owner needs the current state after a lost reply. A receipt can predate an abort.
+async function terminalDrain(t: TestContext) {
+  const { grant, projectId, factory, factoryStreams, stop } = await setup(t);
+  await grant(1);
+  const read = async () => {
+    const { code, output } = await factory("admission", "status", "--json");
+    assert.equal(code, 0, output);
+    return JSON.parse(output);
+  };
+  const drain = ["admission", "drain", "--command-id", "close"];
+  const closed = await factoryStreams(...drain, "--json");
+  assert.equal(closed.code, 0, closed.stderr);
+  assert.deepEqual(JSON.parse(closed.stdout), {
+    status: "applied",
+    commandId: "close",
+    project: projectId,
+    result: { kind: "admission", id: projectId },
+  });
+  const initial = { projectId, mode: "manual", maxOpen: 1, activeItemIds: [] };
+  assert.deepEqual(await read(), { ...initial, draining: true, revision: 1 });
+  assert.match((await factory("admission")).output, /Draining.*New starts are closed/);
+  assert.equal((await factory("admission", "abort")).code, 0);
+  const repeated = await factoryStreams(...drain, "--json");
+  assert.equal(repeated.code, 0, repeated.stderr);
+  assert.equal(repeated.stdout, closed.stdout);
+  const lines = ["This command applied a drain.", "Admission is open now."];
+  assert.deepEqual(JSON.parse(repeated.stderr || "null"), { lines });
+  const text = await factoryStreams(...drain);
+  assert.equal(text.code, 0, text.stderr);
+  assert.match(text.stdout, /This command applied a drain\. Admission is open now\./);
+  assert.deepEqual(await read(), { ...initial, draining: false, revision: 2 });
+  assert.deepEqual(await stop(), [0, null]);
+}
+
 // Each service gets its own project, home, login and port.
 describe("started service", { concurrency: 2 }, () => {
   test("the owner starts, sees and cancels work through the terminal program", ownerCommands);
   test("commands with protected values or secret patterns leave no receipt without MCP", protectedValues);
   test("secret patterns in stored command identifiers are quarantined", protectedIdentifiers);
   test("a program's login opens approvals and no work, and nothing with the mode off", programLogin);
+  test("the API serves only FACTORY_PROJECTS and drains each project separately", separateDrains);
+  test("the terminal drains, reads and reopens without changing the manual policy", terminalDrain);
 });
 
 // Why: everything else tests parts. Here one missing connection, such as the list of projects, leaves the owner with a

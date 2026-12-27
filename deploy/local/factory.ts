@@ -32,6 +32,12 @@ const REPOSITORY = realpathSync(join(import.meta.dirname, "../.."));
 const LOOPBACK = "127.0.0.1";
 const SELF = "factory:up";
 
+export class Refused extends Error {}
+
+export const ADMISSION_WARNING =
+  "Admission may be open for some projects. With the API running and FACTORY_TOKEN set for the owner, " +
+  "run node deploy/local/update.ts drain to close admission or node deploy/local/update.ts abort to reopen it.";
+
 /**
  * The factory's four ports and the names that go with them. `FACTORY_PORT` is the first of the ports, for a machine
  * where another program has one. Two factories side by side also need names of their own: a runner removes the
@@ -143,8 +149,8 @@ export function databaseEnv({ secrets }: Places, stack: Stack) {
 }
 
 /**
- * Everything the factory consists of, in the order in which it starts. `token` is a login of the owner. Only the setup
- * of the project gets it. `boardToken` is another one, for the board alone.
+ * Everything the factory consists of, in the order in which it starts. `token` is a login of the owner. Only setup and
+ * the two update steps get it. `boardToken` is another one, for the board alone.
  */
 export function plan(
   at: Places,
@@ -155,7 +161,13 @@ export function plan(
     stackRuns,
     token,
     boardToken,
-  }: { readonly stackRuns: boolean; readonly token: string; readonly boardToken: string },
+    afterUpdate = false,
+  }: {
+    readonly stackRuns: boolean;
+    readonly token: string;
+    readonly boardToken: string;
+    readonly afterUpdate?: boolean;
+  },
 ): Program[] {
   const { logins, proxy, runner, data } = at;
   const cwd = REPOSITORY;
@@ -172,6 +184,30 @@ export function plan(
     ? env.FACTORY_CODEX_PROGRAM?.trim() || installed(env, "codex") || join(dirname(machine.claudeProgram), "codex")
     : env.FACTORY_CODEX_PROGRAM;
   const codexEnv = codex ? { FACTORY_CODEX_PROGRAM: codex } : {};
+  const projects = env.FACTORY_PROJECTS ?? projectId;
+  if (!projects.split(",").some((id) => id.trim() === projectId))
+    throw new Error("FACTORY_PROJECTS must include the project in the project file.");
+  const gate = { ...plain, FACTORY_PROJECTS: projects, FACTORY_TOKEN: token };
+  const close: Program = {
+    name: "close admission",
+    command: [node, "deploy/local/close.ts"],
+    cwd,
+    env: {
+      ...gate,
+      ...database,
+      FACTORY_LOGIN_ROOT: logins,
+      FACTORY_SCANNER: machine.scanner,
+      FACTORY_ACCOUNT_FILE: accountFile(at),
+    },
+  };
+  const reopen: Program = {
+    name: "reopen admission",
+    // Discovery, reopen and rollback (each change followed by a read), up to 15 seconds per call.
+    withinMs: 90_000,
+    command: [node, "deploy/local/update.ts", "abort"],
+    cwd,
+    env: { ...gate, ...pick(env, ["FACTORY_PORT"]) },
+  };
   const mode = {
     FACTORY_APPROVAL_CODE: String(approvalCode),
     FACTORY_PASSTHROUGH: passthrough ? projectId : "false",
@@ -226,6 +262,7 @@ export function plan(
       // The first time it copies the repository.
       withinMs: 900_000,
     },
+    ...(afterUpdate ? [close] : []),
     {
       name: "API",
       command: [node, "apps/api/src/main.ts"],
@@ -239,7 +276,7 @@ export function plan(
         FACTORY_LOGIN_ROOT: logins,
         ...database,
         FACTORY_INSTANCE_ID: INSTANCE_ID,
-        FACTORY_PROJECTS: projectId,
+        FACTORY_PROJECTS: projects,
         FACTORY_MCP_PORT: String(own.tools),
         FACTORY_RUNNER_PORT: String(own.runner),
         FACTORY_SCANNER: machine.scanner,
@@ -345,6 +382,8 @@ export function plan(
       // It first checks the Claude program, which can take three minutes.
       withinMs: 300_000,
     },
+    // The supervisor skips the rest of the plan when the worker or runner sits out.
+    ...(afterUpdate ? [reopen] : []),
   ];
 }
 
@@ -749,10 +788,16 @@ async function problems(at: Places, env: NodeJS.ProcessEnv, docker: boolean, mod
   const lock = join(at.logins, ".writer");
   if (existsSync(lock))
     found.push(`Another login command runs, or one was stopped half-way. If none runs, run: rmdir '${lock}'`);
+  return found.concat(await previousStart(at, env, mode, docker));
+}
+
+export async function previousStart(at: Places, env: NodeJS.ProcessEnv, mode: StartMode | "stopped", docker = true) {
+  const found: string[] = [];
   const own = addresses(env);
   // The installed build still owns its ports, processes and proxy during the update check.
   if (mode === "update") return found;
-  const old = await leftOver(at, mode === "resume" ? found : undefined);
+  const strict = mode === "resume" || mode === "stopped";
+  const old = await leftOver(at, strict ? found : undefined);
   if (old.length > 0) {
     // The first of them stops the others in order, if it still runs.
     const first = old.filter(({ name }) => name === SELF);
@@ -766,7 +811,7 @@ async function problems(at: Places, env: NodeJS.ProcessEnv, docker: boolean, mod
     if (!(await portFree(port)))
       found.push(`Another program uses port ${port}, which the factory needs. Stop it, or set FACTORY_PORT.`);
   const proxy = docker ? await ask("docker", ["ps", "-aq", "--filter", `name=^${own.proxy}$`], forDocker(env)) : "";
-  if (mode === "resume" && proxy === undefined) found.push("Docker cannot check for the proxy of an earlier start.");
+  if (strict && proxy === undefined) found.push("Docker cannot check for the proxy of an earlier start.");
   else if (proxy)
     found.push(`The proxy's container of an earlier start is still there. Remove it with: docker rm -f ${own.proxy}`);
   return found;
@@ -776,12 +821,13 @@ async function problems(at: Places, env: NodeJS.ProcessEnv, docker: boolean, mod
  * Holds the home for the life of this process, so two starts can't get past this line together. The system gives the
  * lock back when the process ends, however it ends. A file that is made and removed would stay after a crash.
  */
-function onlyStart({ home }: Places): DatabaseSync {
+export function onlyStart({ home }: Places): DatabaseSync {
   const lock = new DatabaseSync(join(home, "start.lock"), { timeout: 0 });
   try {
     lock.exec("BEGIN EXCLUSIVE");
   } catch {
-    throw new Error(`Another start of the factory runs, or ${join(home, "start.lock")} can't be used`);
+    lock.close();
+    throw new Refused(`Another start of the factory runs, or ${join(home, "start.lock")} can't be used`);
   }
   return lock;
 }
@@ -855,13 +901,15 @@ export async function up(
   at: Places,
   env: NodeJS.ProcessEnv,
   rehearse: (program: Program) => Program = (program) => program,
-  resume = false,
+  kind: "start" | "after-update" | "resume" = "start",
 ): Promise<void> {
   const say = (line: string) => console.log(line);
   const own = addresses(env);
   // Without a private home there is nothing to hold, and this start ends before it changes anything.
   const homeProblem = folderProblem(at.home);
   using _held = homeProblem === undefined ? onlyStart(at) : undefined;
+  const resume = kind === "resume";
+  const afterUpdate = kind === "after-update";
   const mode = resume ? "resume" : "start";
   const { stack, state, machine, commit, config, settings } = await prerequisites(at, env, mode, homeProblem);
   const unchanged = async () => {
@@ -880,11 +928,12 @@ export async function up(
     const known = await Promise.all(all.map(async (each) => ({ ...each, since: await startOf(each.pid) })));
     writePrivate(at.running, JSON.stringify(known));
   };
+  let ready = false;
   await save([]);
   try {
     await supervise({
       programs: startup(
-        plan(at, stack, machine, env, { stackRuns: state === "up", token, boardToken }),
+        plan(at, stack, machine, env, { stackRuns: state === "up", token, boardToken, afterUpdate }),
         binding,
         resume,
         rehearse,
@@ -893,17 +942,20 @@ export async function up(
       report: say,
       running: save,
       onReady: (without, off) => {
+        ready = true;
         if (off.includes("recovery check")) without = "proxy, runner and worker";
         else if (off.includes("runner")) without = without ? `runner and ${without}` : "runner";
         say(
           `\n${without ? `The factory runs without its ${without}, for the reason above` : "The factory runs"}. ` +
             `API: http://${LOOPBACK}:${own.api}. Stop it with Ctrl-C.\n` +
+            (afterUpdate && without ? "New starts remain closed.\n" : "") +
             (off.includes("board")
               ? "The board is off, for the reason above.\n"
               : `Board: ${boardAddress(own)}. A new browser needs a code. Get one with: pnpm factory:board\n`),
         );
       },
     });
+    if (afterUpdate && !ready) throw new Error("Startup after the update was interrupted.");
     say("The factory is stopped.");
   } finally {
     writePrivate(at.running, "[]");
@@ -954,10 +1006,15 @@ export async function runProject(
 
 if (import.meta.main) {
   const [command, ...rest] = process.argv.slice(2);
+  const afterUpdate = command === "up" && rest.length === 1 && rest[0] === "--after-update";
+  const resume = command === "resume";
   try {
     if (command === "project") process.exitCode = await runProject(rest, places(), process.env);
-    else if (rest.length > 0 || !["up", "resume", "recovery", "secrets", "board"].includes(command ?? ""))
-      throw new Error("Usage: factory.ts up|resume|recovery|secrets|board|project");
+    else if (
+      (!afterUpdate && rest.length > 0) ||
+      !["up", "resume", "recovery", "secrets", "board"].includes(command ?? "")
+    )
+      throw new Error("Usage: factory.ts up [--after-update]|resume|recovery|secrets|board|project");
     else if (command === "secrets") console.log(makeSecrets(places()));
     else if (command === "board") console.log(await boardCode(places(), process.env));
     else if (command === "recovery") {
@@ -970,10 +1027,11 @@ if (import.meta.main) {
       if (!config) throw new Error("Cannot read the stack settings.");
       const result = await localReport(at, config, readStack(config), process.env);
       if (result.state !== "consistent") process.exitCode = 1;
-    } else await up(places(), process.env, undefined, command === "resume");
+    } else await up(places(), process.env, undefined, resume ? "resume" : afterUpdate ? "after-update" : "start");
   } catch (error) {
     if (command === "recovery") console.error("Recovery check: incomplete.");
     console.error(error instanceof Error ? error.message : String(error));
+    if (afterUpdate) console.error(ADMISSION_WARNING);
     process.exitCode = 1;
   }
 }

@@ -1392,6 +1392,208 @@ async function repositories(t: TestContext) {
   return { db, owner };
 }
 
+/** Until this many sessions wait, one behind the other, for the transaction that is open here. */
+async function waitBehind(raw: Client, count: number) {
+  const text = `with recursive behind(pid) as (select pg_backend_pid() union
+    select l.pid from pg_locks l join behind b on b.pid=any(pg_blocking_pids(l.pid)) where not l.granted)
+    select count(*)::int-1 as n from behind`;
+  for (let i = 0; (await raw.query(text)).rows[0]?.n !== count; i++) {
+    assert.ok(i < 400, "The sessions did not wait for each other");
+    await setTimeout(10);
+  }
+}
+
+function ticketStarter(ctx: ProjectContext, builds: number[] = []) {
+  return (commandId: string, sourceObjectId = "ticket-1", refusal?: string) =>
+    submitIntake(
+      ctx,
+      {
+        commandId,
+        operationName: "SubmitIntake",
+        target: sourceObjectId,
+        preconditions: {},
+        payload: { ticketRef: sourceObjectId },
+        originalSchemaId: "urn:factory:intake:SubmitIntake:1",
+        causation: observation.causation,
+        servingBuild: "test",
+      },
+      {
+        connectorInstanceId: "tracker",
+        sourceObjectId,
+        ticket: { identifier: sourceObjectId, objective: { text: "quoted text", labels: marked } },
+        workType: "task",
+      },
+      (tryNumber) => {
+        builds.push(tryNumber);
+        return refusal === undefined
+          ? { ok: true, value: { itemId: `item-${sourceObjectId}-${tryNumber}`, kind: "start" } }
+          : { ok: false, error: refusal };
+      },
+      (reason) => ({ code: "invalid_request", recovery: { variant: "ref", recoveryRef: reason } }),
+    );
+}
+
+// An update must see every start that won the lock, and no later start can slip through while it waits.
+test("a drain and a ticket start take turns, and a replay cannot reopen the project", async (t) => {
+  const { db, owner } = await repositories(t);
+  const projectId = "40000000-0000-4000-8000-0000000000a2";
+  const other = "40000000-0000-4000-8000-0000000000a3";
+  await owner.query("insert into public.projects values ($1,1,2,1),($2,1,2,1)", [projectId, other]);
+  const client = proofChannels("admission-owner");
+  await enrol(owner, client.actor, [
+    [projectId, "owner"],
+    [other, "member"],
+  ]);
+  const scope = await db.resolveScope(client, projectId);
+  const member = await db.resolveScope(client, other);
+  assert.ok(scope.ok && member.ok);
+  const ctx = scope.value;
+  const read = () => session.readAdmission(ctx);
+  const start = ticketStarter(ctx);
+  const change = (commandId: string, payload: { draining: boolean } | { mode: string; maxOpen: number }, at = ctx) => {
+    const operationName = "draining" in payload ? "DrainAdmission" : "SetAdmission";
+    return session.changeAdmission(
+      at,
+      {
+        commandId,
+        operationName,
+        target: at.projectId,
+        payload,
+        preconditions: {},
+        originalSchemaId: `urn:factory:intake:${operationName}:1`,
+        causation: observation.causation,
+        servingBuild: "test",
+      },
+      {
+        projectId: at.projectId,
+        kind: "admission",
+        id: at.projectId,
+        labels: clear,
+        schemaId: "urn:factory:intake:Admission:1",
+        provenanceRef: commandId,
+      },
+    );
+  };
+  const initial = { mode: "manual", maxOpen: 1, revision: 0, draining: false, activeItemIds: [] };
+  assert.deepEqual(await read(), initial);
+  await assert.rejects(change("Member", { draining: true }, member.value), /Verified owner/);
+  const { channel: _, ...unverified } = client;
+  const plain = await db.resolveScope({ ...unverified, verifiedOwnerChannel: false }, projectId);
+  assert.ok(plain.ok);
+  await assert.rejects(change("Unverified", { draining: true }, plain.value), /Verified owner/);
+  await assert.rejects(change("Invalid", { mode: "auto", maxOpen: 0 }), /Invalid admission/);
+  assert.equal(await readReceipt(ctx, { commandId: "Invalid" }), undefined);
+  const race = async (first: () => ReturnType<typeof start>, second: () => ReturnType<typeof start>) => {
+    await owner.query("begin");
+    try {
+      await owner.query("select pg_advisory_xact_lock(hashtextextended($1, 3))", [projectId]);
+      const a = first();
+      await waitBehind(owner, 1);
+      const b = second();
+      await waitBehind(owner, 2);
+      return Promise.all([a, b]);
+    } finally {
+      await owner.query("commit");
+    }
+  };
+  const [closed, refused] = await race(
+    () => change("Close", { draining: true }),
+    () => start("Late"),
+  );
+  assert.equal(closed.resultingRef?.revision, "1");
+  assert.deepEqual(refused.decline?.recovery, { variant: "ref", recoveryRef: "admission_draining" });
+  await change("StillClosed", { draining: true });
+  assert.deepEqual(await read(), { ...initial, draining: true, revision: 1 });
+  assert.deepEqual(await session.readAdmission(member.value), initial);
+  const reopen = () => change("Abort", { draining: false });
+  const opened = await reopen();
+  assert.deepEqual(await read(), { ...initial, revision: 2 });
+  assert.deepEqual(await start("Late"), refused);
+
+  const [started] = await race(
+    () => start("Early"),
+    () => change("Again", { draining: true }),
+  );
+  assert.equal(started.disposition, "applied");
+  assert.deepEqual(await start("Early"), started);
+  assert.deepEqual(await reopen(), opened);
+  const itemId = started.resultingRef?.id;
+  assert.ok(validateItemId(itemId));
+  assert.deepEqual(await read(), { ...initial, draining: true, revision: 3, activeItemIds: [itemId] });
+
+  // Changing the policy does not reopen the gate. The start still waiting for the relay occupies one place.
+  await change("Raise", { mode: "auto", maxOpen: 2 });
+  assert.equal((await start("Blocked", "ticket-2")).disposition, "declined");
+  await change("Open", { draining: false });
+  assert.deepEqual(await read(), { mode: "auto", maxOpen: 2, revision: 5, draining: false, activeItemIds: [itemId] });
+  assert.equal((await start("Second", "ticket-2")).disposition, "applied");
+  const move = { projectId: ctx.projectId, itemId, workflowId: `wi/${itemId}` };
+  const internal = { ...move, causation: observation.causation };
+  await recordItemTransition(
+    ctx,
+    { ...internal, effectSeq: 1, fromState: "received", toState: "running" },
+    {},
+    { ...observation, eventId: "running" },
+  );
+  await recordItemTransition(
+    ctx,
+    { ...internal, effectSeq: 2, fromState: "running", toState: "paused" },
+    {},
+    { ...observation, eventId: "paused" },
+  );
+  assert.equal((await start("Full", "ticket-3")).disposition, "declined");
+  const commandKey = "00000000-0000-4000-8000-000000000001";
+  await recordItemTransition(
+    ctx,
+    { ...move, commandKey, effectSeq: 3, fromState: "paused", toState: "stopping" },
+    {},
+    { ...observation, eventId: "stopping" },
+  );
+  await change("Lower", { mode: "manual", maxOpen: 1 });
+  assert.deepEqual((await read()).activeItemIds, [itemId, "item-ticket-2-1"]);
+  assert.equal((await start("Over", "ticket-3")).disposition, "declined");
+});
+
+// The policy and open items must describe the same commit, even if a writer commits during the read.
+test("admission reads the gate and open items from one snapshot", async (t) => {
+  const { db, owner } = await repositories(t);
+  const projectId = "40000000-0000-4000-8000-0000000000a4";
+  await owner.query("insert into public.projects values ($1,1,2,1)", [projectId]);
+  const client = proofChannels("admission-snapshot");
+  await enrol(owner, client.actor, [[projectId, "owner"]]);
+  const scope = await db.resolveScope(client, projectId);
+  assert.ok(scope.ok);
+  const read = () => session.readAdmission(scope.value);
+  assert.equal((await ticketStarter(scope.value)("Start")).disposition, "applied");
+  const before = { mode: "manual", maxOpen: 1, revision: 0, draining: false, activeItemIds: ["item-ticket-1-1"] };
+  const after = { ...before, revision: 1, draining: true, activeItemIds: [] };
+  assert.deepEqual(await read(), before);
+
+  await owner.query("begin");
+  await owner.query(`set local app.project_id='${projectId}'`);
+  // Only the open-items query needs this table. It waits while the writer drains and dismisses the start together.
+  await owner.query("lock table public.items_projection in access exclusive mode");
+  await owner.query(
+    "insert into public.admission_policy (project_id,mode,max_open,revision,draining) values ($1,'manual',1,1,true)",
+    [projectId],
+  );
+  await owner.query(
+    `update public.intakes set record=record || '{"disposition":"dismissed","rejectionRef":"source_update_failed"}'
+     where project_id=$1`,
+    [projectId],
+  );
+  const commit = async () => {
+    try {
+      await waitBehind(owner, 1);
+    } finally {
+      await owner.query("commit");
+    }
+  };
+  const [during] = await Promise.all([read(), commit()]);
+  assert.deepEqual(during, during.revision === before.revision ? before : after);
+  assert.deepEqual(await read(), after);
+});
+
 // A ticket with two items at work would be built twice and merged twice. An ended one must be startable again.
 test("a ticket has one item at work, and a new try after its end", async (t) => {
   const { relayOnce } = await import("../src/index.ts");
@@ -1419,33 +1621,7 @@ test("a ticket has one item at work, and a new try after its end", async (t) => 
   await owner.query(`set app.project_id='${project}'`);
 
   const builds: number[] = [];
-  const start = (commandId: string, sourceObjectId = "ticket-1", refusal?: string) =>
-    submitIntake(
-      ctx,
-      {
-        commandId,
-        operationName: "SubmitIntake",
-        target: sourceObjectId,
-        preconditions: {},
-        payload: { ticketRef: sourceObjectId },
-        originalSchemaId: "urn:factory:intake:SubmitIntake:1",
-        causation: observation.causation,
-        servingBuild: "test",
-      },
-      {
-        connectorInstanceId: "tracker",
-        sourceObjectId,
-        ticket: { identifier: sourceObjectId, objective: { text: "quoted text", labels: marked } },
-        workType: "task",
-      },
-      (tryNumber) => {
-        builds.push(tryNumber);
-        return refusal === undefined
-          ? { ok: true, value: { itemId: `item-${sourceObjectId}-${tryNumber}`, kind: "start" } }
-          : { ok: false, error: refusal };
-      },
-      (reason) => ({ code: "invalid_request", recovery: { variant: "ref", recoveryRef: reason } }),
-    );
+  const start = ticketStarter(ctx, builds);
   const item = ({ disposition, resultingRef }: Awaited<ReturnType<typeof start>>) => [
     disposition,
     resultingRef?.kind,
@@ -1516,6 +1692,7 @@ test("a ticket has one item at work, and a new try after its end", async (t) => 
   assert.deepEqual(refused.ticket.objective, { text: "quoted text", labels: marked });
   const { intakeId } = refused.record;
   await recordAdmission(control, intakeId, { variant: "dismissed", reason: "source_update_failed" });
+  assert.deepEqual((await session.readAdmission(control)).activeItemIds, []);
   const late = await recordAdmission(control, intakeId, {
     variant: "admitted",
     repository: "repo",
@@ -1547,6 +1724,7 @@ test("a ticket has one item at work, and a new try after its end", async (t) => 
   };
   await move(3, "running", "delivered", "item-ticket-1-3", { stageEvidence: evidence });
   assert.equal((await start("Still", "ticket-2")).disposition, "declined");
+  assert.deepEqual((await session.readAdmission(control)).activeItemIds, ["item-ticket-1-3"]);
   await move(4, "delivered", "closed", "item-ticket-1-3");
   // Two tickets at the same moment: one gets in, and a repeat of the other still gets its first answer.
   const pair = await Promise.all([start("Left", "ticket-4"), start("Right", "ticket-5")]);
@@ -1567,6 +1745,7 @@ test("a ticket has one item at work, and a new try after its end", async (t) => 
   assert.equal((await relayOnce(control, target))?.state, "dead");
   assert.equal((await readWork(control, "item-ticket-2-1"))?.intake?.undelivered, true);
   assert.equal(await session.hasOpenItems(control), false);
+  assert.deepEqual((await session.readAdmission(control)).activeItemIds, []);
   assert.deepEqual(item(await start("Eight", "ticket-2")), ["applied", "item", "item-ticket-2-2"]);
 
   await move(1, "received", "failed", "item-ticket-2-2");
@@ -4265,7 +4444,8 @@ test("relay isolates dead contracts and requires evidence before retrying", asyn
       code: "invalid_dispatch_contract",
     },
   ]);
-  assert.deepEqual(await listRelayProblems(other.value), []);
+  // Other tests may have left work of the other project overdue.
+  assert.ok((await listRelayProblems(other.value)).every(({ id }) => id !== failed.id));
   assert.equal(await relayOnce(ctx, targets), null);
   assert.deepEqual(calls, []);
   await recordActivity(ctx, { ...activity, effectSeq: 2 }, async () => ({
@@ -7133,16 +7313,7 @@ test("a project is set up by the operator alone and opens for its services only 
       (tryNumber) => ({ ok: true, value: { itemId: `item-race-${tryNumber}`, kind: "start" } }),
       (reason) => ({ code: "invalid_request", recovery: { variant: "ref", recoveryRef: reason } }),
     );
-  /** Until this many sessions wait, one behind the other, for the transaction that is open here. */
-  const waiting = async (count: number) => {
-    const text = `with recursive behind(pid) as (select pg_backend_pid() union
-      select l.pid from pg_locks l join behind b on b.pid=any(pg_blocking_pids(l.pid)) where not l.granted)
-      select count(*)::int-1 as n from behind`;
-    for (let i = 0; (await raw.query(text)).rows[0]?.n !== count; i++) {
-      assert.ok(i < 400, "The sessions did not wait for each other");
-      await setTimeout(10);
-    }
-  };
+  const waiting = (count: number) => waitBehind(raw, count);
   // The file comes first: it has moved the project and stops before its commit.
   await raw.query("begin");
   await raw.query("lock table public.principals in share mode");
