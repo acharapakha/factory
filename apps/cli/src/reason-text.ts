@@ -10,6 +10,10 @@ const NOT_AS_CHECKED =
 export const REASONS = new Map<string, string>([
   // Why an item ended.
   ["ci_wait_exhausted", "The time for the checks and the merge was over. Nothing was merged."],
+  [
+    "ci_dispatch_exhausted",
+    "The factory used its last merge attempt. Nothing was merged. Check the pull request and the repository's merge rules.",
+  ],
   ["ci_never_started", "No check ever appeared for this commit. Nothing was merged. Does the repository run CI?"],
   [
     "ci_check_missing",

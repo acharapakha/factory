@@ -145,6 +145,8 @@ export interface Attempt {
   authorization?: AuthorizationState;
   check?: FinalCheck;
   snapshot?: Snapshot;
+  /** A second look after a definite refusal. The original check still proves the reservation. */
+  refusal?: { reason: string; snapshot?: Snapshot; check?: FinalCheck };
   reason?: string;
   receipt?: WriteReceipt;
   answer?: StepDisposition;

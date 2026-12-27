@@ -33,6 +33,7 @@ const REASONS = [
   // While shipping.
   "approval_lost_midway",
   "ci_wait_exhausted",
+  "ci_dispatch_exhausted",
   "base_moved",
   "base_clash",
   "base_rewritten",

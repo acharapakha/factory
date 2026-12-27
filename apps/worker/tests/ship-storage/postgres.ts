@@ -26,6 +26,7 @@ import {
   type BrokerStore,
   brokerActivities,
   brokerStore,
+  readFailedMerge,
   readShipment,
 } from "@acharapakha/factory-features/broker/activities";
 import { approvalActivities, closeItemApprovals } from "@acharapakha/factory-features/human-desk/activities";
@@ -307,7 +308,16 @@ async function asOperator(text: string, values: readonly unknown[]) {
 /** More items like the seeded ones, copied before a test changes these. */
 before(async () => {
   for (const table of ["items_projection", "change_summaries"])
-    for (const itemId of ["returned", "joined", "joined-late", "joined-back", "crossed", "sent-back", "rejected"])
+    for (const itemId of [
+      "red",
+      "returned",
+      "joined",
+      "joined-late",
+      "joined-back",
+      "crossed",
+      "sent-back",
+      "rejected",
+    ])
       await asOperator(
         `insert into public.${table} select (jsonb_populate_record(t, jsonb_build_object('item_id', $1::text))).* from public.${table} t where item_id='shipped'`,
         [itemId],
@@ -546,7 +556,7 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
       gate,
       gateStore,
     },
-    ...{ joins, tip },
+    ...{ host, joins, tip },
     ...{ mergeStepId, operation, operationId, probe, proposal, ready, request, sent, service, verdict },
   };
 }
@@ -707,6 +717,51 @@ async function settle(f: Awaited<ReturnType<typeof factory>>, stepId: string) {
   });
   assert.equal(settled.receiptState, "verified");
 }
+
+// Storage releases the use against the original allowed check, even though a later read ends the operation.
+test("a late failed check and the released merge use are stored together", async (t) => {
+  const f = await factory(t, "red");
+  await shipToMerge(f);
+  const { liveFacts } = f.host;
+  let red = true;
+  f.host.liveFacts = async (target) => {
+    const read = await liveFacts(target);
+    if (!read.ok || !red) return read;
+    const checks = {
+      headSha: head,
+      overall: "failed",
+      entries: [{ name: "test", kind: "check_run", status: "completed", conclusion: "failure", checkRunId: 42 }],
+    } as const;
+    return {
+      ok: true,
+      value: { ...read.value, checkedAtMs: at + f.after.waited, checks_on_head: { status: "known", checks } },
+    };
+  };
+  assert.equal((await f.dispatch("merge")).receiptState, "proposed");
+  red = false;
+  f.after.waited = 31 * 60_000;
+  f.host.mergePr = async () => {
+    red = true;
+    return {
+      ok: false,
+      error: { kind: "precondition_failed", reason: "host_refused_merge", expected: "green", actual: "failed" },
+    };
+  };
+  const denied = await f.dispatch("merge");
+  assert.equal(denied.receiptState, "denied");
+  assert.ok(denied.authStateRef);
+  const key = {
+    ...f.request,
+    operationId: f.operationId,
+    approvalId: f.approvalId,
+    dispatchAttemptId: denied.authStateRef,
+  };
+  await f.brokerStore.transaction(f.operationId, async (tx) => {
+    const grant = await tx.lockApproval(f.approvalId);
+    assert.deepEqual(grant?.rows.map((row) => row.state).sort(), ["consumed", "consumed", "released"]);
+    assert.equal(readFailedMerge(tx.operation, key)?.checks.entries[0]?.checkRunId, 42);
+  });
+});
 
 // Why: the workflow stores the end of its wait with the item, and only the broker can hold a late ask to it.
 test("a merge is not sent after the end that is stored with its item", async (t) => {

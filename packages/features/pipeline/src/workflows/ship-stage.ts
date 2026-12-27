@@ -491,7 +491,7 @@ async function dispatchAll(
           reason: reported(failed),
         });
       }
-      if (failed === ACCESS_WITHDRAWN || failed === POLICY_CHANGED) {
+      if (failed === ACCESS_WITHDRAWN || failed === POLICY_CHANGED || failed === "ci_dispatch_exhausted") {
         apply(stepId, { type: "final_check_denied" });
         return leave(run, "denial_stands", escalated(failed, approvalId));
       }
@@ -499,15 +499,14 @@ async function dispatchAll(
       const assessed = await assessGate(run, scope, operationKey, approvalId);
       const verdict = assessed === HOST_UNREADABLE ? null : assessed;
       const reason = verdict?.variant === "failed" ? verdict.reasonCode : null;
-      apply(stepId, { type: reason === "ci_failed" ? "final_check_condition_unmet" : "final_check_denied" });
-      if (verdict !== null && (reason === "ci_failed" || reason === "head_moved")) {
+      apply(stepId, { type: "final_check_denied" });
+      if (verdict?.variant === "failed" && reason === "head_moved") {
         const decision = gateDecision(verdict, proposal);
-        if (decision.next === "leave") {
-          return leave(run, reason === "ci_failed" ? "ci_failed" : "target_moved", decision.exit);
-        }
+        if (decision.next === "leave") return leave(run, "target_moved", decision.exit);
       }
-      // The assessment found nothing that explains it. A denial without a reason was the code host's.
-      const unexplained = verdict !== null && (reason === null || reason === "inputs_unbound");
+      // A check that failed since the refusal says nothing about why it was refused.
+      const unexplained =
+        verdict !== null && (reason === null || reason === "inputs_unbound" || reason === "ci_failed");
       const why = assessed === HOST_UNREADABLE ? "host_unreadable" : (reason ?? "gate_not_assessed");
       const known = failed === APPROVAL_OUTDATED && (verdict === null || unexplained) ? APPROVAL_OUTDATED : undefined;
       return leave(run, "denial_stands", escalated(known ?? (unexplained ? "merge_refused" : why), approvalId));
