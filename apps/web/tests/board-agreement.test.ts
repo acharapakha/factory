@@ -45,17 +45,14 @@ interface BoardCase {
   };
 }
 
-const FIXTURE_PATH = join(
-  import.meta.dirname,
-  "../../apple/FactoryKit/Tests/FactoryBoardTests/Fixtures/board-cases.json",
-);
+const FIXTURE_PATH = join(import.meta.dirname, "board-cases.json");
 
 const parsed = JSON.parse(readFileSync(FIXTURE_PATH, "utf8")) as {
   readonly cases: readonly BoardCase[];
   readonly malformed: readonly BoardCase[];
 };
 
-// Why: the native Apple board and the web board must run their real production evaluators on identical
+// Why: the board of the Mac and iPhone apps and the web board must run their real production evaluators on identical
 // wire-shaped inputs and agree on displayed readiness, active work, blockers, circles, stale/failed states, and URLs.
 test("web production queue display agrees with shared board-cases.json", async (t) => {
   const client = createClient({ baseUrl: "https://factory.example", token: "example", projectId: "proj-1" });

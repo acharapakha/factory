@@ -1377,8 +1377,9 @@ test("only a project with setup, worker and registered host is admitted", async 
   const bootId = env.FACTORY_BOOT_ID;
   assert.match(bootId, /^[a-f0-9-]{36}$/);
   assert.equal(statSync(join(at.home, "readiness.json")).mode & 0o777, 0o600);
-  assert.deepEqual(initial, { bootId, ready: [] });
-  assert.deepEqual(read("admission"), { bootId, ready: [id(4)] });
+  const served = [PROJECT, id(3), id(4), id(6)];
+  assert.deepEqual(initial, { bootId, served, ready: [] });
+  assert.deepEqual(read("admission"), { bootId, served, ready: [id(4)] });
   assert.deepEqual(read("stop"), initial);
   projectFile(4);
   put("mounted", "");
@@ -1617,6 +1618,7 @@ test("a worker or runner crash stops its partner and withdraws only their projec
   const { text } = await start("up", () => "crash");
   assert.deepEqual(read("admission").ready, [PROJECT, id(2)]);
   assert.deepEqual(read("survivors").ready, [id(2)]);
+  assert.deepEqual(read("survivors").served, [PROJECT, id(2)]);
   assert.deepEqual(read("stop").ready, []);
   assert.ok(text.includes(`runner ${id(2)} ended with exit code 2`), text);
 });
