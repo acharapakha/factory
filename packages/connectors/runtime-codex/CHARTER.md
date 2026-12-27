@@ -14,7 +14,7 @@ Runs the Codex program that is installed and logged in on this machine, one proc
 
 ## Boundary
 
-- **Owns** the start arguments and environment, the files in the private folder of a turn, the meaning of the program's output, and the check. The process, the turn and the folder itself are of `platform-host-program`.
+- **Owns** the start arguments and environment, the files in the private folder of a turn, the meaning of the program's output, and the check. The process, the turn, the folder itself and what the checks of the connectors have in common are of `platform-host-program`.
 - **Does not own** the tools behind the two servers, the run token, retries, a session's place in a run, or the program's login. It never reads a login: the program uses its own.
 - **May import** its own port, the contracts, `platform-host-program` and Node built-ins.
 
