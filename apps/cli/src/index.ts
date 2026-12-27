@@ -195,6 +195,9 @@ export function createRegistry(): { add(verb: Verb): void; run(argv: readonly st
         return EXIT[status];
       };
       if (broken !== undefined) return fail("refused", `a command could not be added: ${broken}`);
+      // parseArgs would keep the last one and drop the others, so the command could go to the wrong project.
+      if (tokens.filter((token) => token.kind === "option" && token.name === "project").length > 1)
+        return fail("usage", "Give --project only once.");
 
       // The verb is the first argument that is neither a global option nor the value of one.
       const at = tokens.find((token) => token.kind === "positional")?.index;
