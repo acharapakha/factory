@@ -161,6 +161,7 @@ const ACTIVITIES: Readonly<Record<ActivityName, ContractPlaces>> = {
   },
   "usage.observe.v1": { ...runOnly, project: [] },
   "usage.quotaState.v1": { ...runOnly, project: [] },
+  "usage.recordQuotaTurn.v1": { ...runOnly, project: TURN, run: FENCE },
 };
 
 const SIGNALS: Readonly<Record<SignalName, ContractPlaces>> = {

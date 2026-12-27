@@ -83,6 +83,7 @@ workflow:
       - settings.snapshot.v1
       - usage.observe.v1
       - usage.quotaState.v1
+      - usage.recordQuotaTurn.v1
     signals:
       - pipeline.checkInAdviceAccepted.v1
       - pipeline.checkInDue.v1

@@ -2851,6 +2851,12 @@
       "major": 1,
       "digest": "sha256:a76a45b17232d779fa7572193aaba89f5aee348b104220673205d31b2a8b0c2c"
     },
+    "urn:factory:usage:QuotaTurn:1": {
+      "family": "usage",
+      "name": "QuotaTurn",
+      "major": 1,
+      "digest": "sha256:52c38146da30a181a3b5e8d5b6dcfca0ca19b54154ac0ce35f19ee6c448992e7"
+    },
     "urn:factory:usage:QuotaWindow:1": {
       "family": "usage",
       "name": "QuotaWindow",
@@ -5357,6 +5363,26 @@
       "evidence": [],
       "failures": ["invalid_request"],
       "lifecycle": "published",
+      "version": "1.0.0"
+    },
+    {
+      "id": "usage.recordQuotaTurn.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "accounting",
+      "callers": ["session.RunWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:usage:QuotaTurn:1",
+      "inputDigest": "sha256:52c38146da30a181a3b5e8d5b6dcfca0ca19b54154ac0ce35f19ee6c448992e7",
+      "output": ["urn:factory:usage:ObservationDisposition:1"],
+      "outputDigests": {
+        "urn:factory:usage:ObservationDisposition:1": "sha256:65791a63b0091c1522dc1404b2ab0e5a1cb53df1485c985822966a847827f20e"
+      },
+      "identity": "logicalTurnAndFence",
+      "authority": "workflowControl",
+      "evidence": [],
+      "failures": ["invalid_request", "stale_revision", "IDEMPOTENCY_CONFLICT"],
+      "lifecycle": "draft",
       "version": "1.0.0"
     }
   ],

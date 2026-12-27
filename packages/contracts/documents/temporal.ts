@@ -198,6 +198,7 @@ import type { ObservationDisposition } from "../generated/types/usage/Observatio
 import type { QuotaObservation } from "../generated/types/usage/QuotaObservation.ts";
 import type { QuotaQuery } from "../generated/types/usage/QuotaQuery.ts";
 import type { QuotaState } from "../generated/types/usage/QuotaState.ts";
+import type { QuotaTurn } from "../generated/types/usage/QuotaTurn.ts";
 import type { ArchitectureOutcomeRef } from "../generated/types/work/ArchitectureOutcomeRef.ts";
 import type { OutcomeInputs } from "../generated/types/work/OutcomeInputs.ts";
 
@@ -286,6 +287,7 @@ export const activityNames = [
   "settings.snapshot.v1",
   "usage.observe.v1",
   "usage.quotaState.v1",
+  "usage.recordQuotaTurn.v1",
 ] as const;
 export type ActivityName = (typeof activityNames)[number];
 
@@ -460,6 +462,7 @@ export const activities = {
   "settings.snapshot.v1": { kind: "activity", name: "settings.snapshot.v1", execution: "control" } as const,
   "usage.observe.v1": { kind: "activity", name: "usage.observe.v1", execution: "control" } as const,
   "usage.quotaState.v1": { kind: "activity", name: "usage.quotaState.v1", execution: "control" } as const,
+  "usage.recordQuotaTurn.v1": { kind: "activity", name: "usage.recordQuotaTurn.v1", execution: "control" } as const,
 } as const;
 
 /** Async function signatures of every declared Temporal activity. */
@@ -551,6 +554,7 @@ export interface AllActivities {
   readonly "settings.snapshot.v1": (input: SettingsSnapshotRequest) => Promise<SettingsSnapshotResult>;
   readonly "usage.observe.v1": (input: QuotaObservation) => Promise<ObservationDisposition>;
   readonly "usage.quotaState.v1": (input: QuotaQuery) => Promise<QuotaState>;
+  readonly "usage.recordQuotaTurn.v1": (input: QuotaTurn) => Promise<ObservationDisposition>;
 }
 
 /** Every declared Temporal child workflow name. */

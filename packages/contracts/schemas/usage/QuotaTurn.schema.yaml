@@ -1,0 +1,17 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:usage:QuotaTurn:1
+title: QuotaTurn
+$comment: "lifecycle: draft."
+description: >-
+  One confirmed refusal or committed success for a turn attempt. Report the same observation time
+  on redelivery. Only a limit can name a reset. A success clears elapsed retries without reporting a balance.
+type: object
+additionalProperties: false
+required: [account, logicalTurn, fence, observedAt, outcome]
+properties:
+  account: { $ref: "urn:factory:usage:QuotaQuery:1" }
+  logicalTurn: { $ref: "urn:factory:common:LogicalTurn:1" }
+  fence: { $ref: "urn:factory:common:Fence:1" }
+  observedAt: { $ref: "urn:factory:common:Instant:1" }
+  outcome: { type: string, enum: [limit, outage, success] }
+  resetsAt: { $ref: "urn:factory:common:Instant:1" }
