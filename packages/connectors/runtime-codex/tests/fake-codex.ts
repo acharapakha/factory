@@ -2,9 +2,11 @@
 // It reads the same switches, variables and files as the real one and plays recordings of it. A `leak` makes it
 // ignore one switch, as a changed version of the program might.
 
+import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { createContext, runInContext } from "node:vm";
 import type { Control, Launch } from "./fake.ts";
@@ -304,6 +306,9 @@ async function play(): Promise<number> {
     case "frames":
       await frames([...start, ...(control.list ?? []), result]);
       return 0;
+    case "result":
+      await frames([...start, control.frame ?? result]);
+      return 1;
     case "truncated":
       await frames([...start, said("x")]);
       return 0;
@@ -381,7 +386,38 @@ appendFileSync(
 );
 
 switch (args[0]) {
-  case "--version":
+  case "app-server": {
+    // The server needs stdin open until the reply. A clean shutdown gives it EOF.
+    let step = 0;
+    for await (const input of createInterface({ input: process.stdin })) {
+      const message = JSON.parse(input);
+      if (++step === 1) {
+        assert.equal(message.method, "initialize");
+        assert.equal(message.id, 1);
+        assert.equal(message.params.clientInfo.name, "factory");
+        await line({ method: "remoteControl/status/changed", params: { serverName: "private" } });
+        const result = { userAgent: "fake", codexHome: env.CODEX_HOME, platformFamily: "unix", platformOs: "macos" };
+        await line({ id: 1, result });
+      } else if (step === 2) {
+        assert.deepEqual(message, { method: "initialized" });
+      } else {
+        assert.deepEqual(message, {
+          id: 2,
+          method: "account/rateLimits/read",
+          params: { excludeResetCreditDetails: true },
+        });
+        if (control.scenario === "silent") {
+          process.on("SIGINT", () => {});
+          await hold();
+        }
+        await line(control.frame ?? { id: 2, error: { code: -32600, message: "private" } });
+      }
+    }
+    assert.equal(step, 3);
+    process.exit(control.scenario === "failed_exit" ? 1 : 0);
+    break;
+  }
+  case "--version": {
     // It leaves something in its home that can't be removed.
     if (leaks("versionLocks")) {
       mkdirSync(join(env.HOME ?? "", "locked"));
@@ -392,9 +428,13 @@ switch (args[0]) {
       appendFileSync(`${controlFile}.children`, `${process.pid}\n`);
       await hold();
     }
-    console.log(`codex-cli ${control.version}`);
-    process.exit(0);
+    const version = leaks("versionChanges") && existsSync(`${controlFile}.last`) ? "9.9.9" : control.version;
+    if (leaks("versionBlank")) console.log();
+    process.stdout.write(`codex-cli ${version}${leaks("versionCut") ? "" : "\n"}`);
+    if (leaks("versionExtra")) console.log("another answer");
+    process.exit(leaks("versionFailed") ? 1 : 0);
     break;
+  }
   case "debug":
     await write(JSON.stringify(control.models));
     process.exit(0);

@@ -146,9 +146,13 @@ export type RuntimeEvent<V extends RuntimeValues> =
   // A measurement the provider did not report is absent, never zero.
   | {
       readonly type: "usage";
+      /** Total input, including cache reads and writes. */
       readonly inputTokens?: number;
       readonly outputTokens?: number;
+      /** Input read from the cache. */
       readonly cachedTokens?: number;
+      /** Input written to the cache. */
+      readonly cacheWriteTokens?: number;
       readonly quality: "exact" | "estimated";
     }
   | { readonly type: "rate_limit_observed"; readonly observation: V["quota"] }

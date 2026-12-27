@@ -1,27 +1,28 @@
 // The one way the program is started: fixed arguments, an environment built from an allowlist and a private
 // folder. Nothing outside this file adds an argument or a variable to a session.
 
-import { constants } from "node:fs";
-import { lstat, mkdir, realpath, rm, writeFile } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { join } from "node:path";
 import type { Digest } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
-import { RuntimeFault, type SessionProfile } from "@acharapakha/factory-ports/worker-runtime";
+import {
+  createRunFolder as createFolder,
+  type Environment,
+  FIXED,
+  type RunFolder as Folder,
+  INHERITED,
+  type Profile,
+  programEnvironment,
+  SERVERS,
+  type ServerName,
+  type ServerUrls,
+  type Settings,
+} from "@acharapakha/factory-platform/host-program";
 
 /** Changes when this connector starts or reads the program differently. */
-export const ADAPTER_VERSION = "codex-host-1";
+export const ADAPTER_VERSION = "codex-host-4";
 
-/** The two tool servers of a session. Tool names carry the server: `mcp__<server>__<tool>`. */
-export const SERVERS = ["factory", "sandbox"] as const;
-export type ServerName = (typeof SERVERS)[number];
-export type ServerUrls = Readonly<Record<ServerName, string>>;
-
-const TOOL = /^mcp__(factory|sandbox)__[A-Za-z0-9_-]{1,64}$/;
-const MODEL = /^[a-z][a-z0-9.-]{0,63}$/;
 /** The program has two more. One hands work to other agents, the other goes on for a day: neither was checked. */
-const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
-/** At least 256 random bits in base64url or hex. */
-const TOKEN = /^[A-Za-z0-9_-]{43,512}$/;
+export const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 /** A command may run for an hour and may wait for another one first. The program gives up after a minute by itself. */
 const TOOL_CALL_SECONDS = 2 * 60 * 60 + 60;
 const SERVER_START_SECONDS = 30;
@@ -86,20 +87,26 @@ const CLOSED_SETTINGS = [
   'openai_base_url="https://chatgpt.com/backend-api/codex"',
 ] as const;
 
-const FIXED = { PATH: "/usr/bin:/bin", LANG: "en_US.UTF-8" };
-const INHERITED = ["HOME", "USER", "LOGNAME"] as const;
+const CLOSED_ARGUMENTS = [
+  ...FEATURES_OFF.flatMap((name) => ["--disable", name]),
+  ...CLOSED_SETTINGS.flatMap((line) => ["-c", line]),
+  ...NO_BACKGROUND,
+];
 
-export type Environment = Readonly<Record<string, string>>;
-
-/** The environment of every start, without the run token. Every other variable of `parent` stays behind. */
-export function programEnvironment(parent: NodeJS.ProcessEnv, tmp: string): Environment {
-  const env: Record<string, string> = { ...FIXED, TMPDIR: tmp };
-  for (const name of INHERITED) {
-    const value = parent[name];
-    if (value !== undefined) env[name] = value;
-  }
-  return env;
-}
+/** Keep the server's databases and logs in the folder that goes away with it. */
+export const quotaArguments = (folder: string): readonly string[] => [
+  "app-server",
+  "--stdio",
+  "--strict-config",
+  ...CLOSED_ARGUMENTS,
+  // The server loads user settings. The account service has its own address, separate from openai_base_url.
+  ...setting("model_provider", '"openai"'),
+  ...setting("chatgpt_base_url", '"https://chatgpt.com/backend-api"'),
+  ...setting("notify", "[]"),
+  "--log-dir",
+  folder,
+  ...setting("sqlite_home", JSON.stringify(folder)),
+];
 
 export const sessionEnvironment = (parent: NodeJS.ProcessEnv, tmp: string, token: string): Environment => ({
   ...programEnvironment(parent, tmp),
@@ -131,7 +138,7 @@ interface Files {
 
 /** `extra` is what the check adds. The last argument says that the task comes on standard input. */
 export function programArguments(
-  profile: SessionProfile,
+  profile: Profile,
   files: Files,
   urls: ServerUrls,
   tools: readonly string[],
@@ -143,9 +150,7 @@ export function programArguments(
     ...["--skip-git-repo-check", "--no-subagents", "--ephemeral"],
     ...["--model", profile.model],
     ...setting("model_reasoning_effort", JSON.stringify(profile.effort)),
-    ...FEATURES_OFF.flatMap((name) => ["--disable", name]),
-    ...CLOSED_SETTINGS.flatMap((line) => ["-c", line]),
-    ...NO_BACKGROUND,
+    ...CLOSED_ARGUMENTS,
     ...setting("model_catalog_json", JSON.stringify(files.catalogue)),
     ...setting("model_instructions_file", JSON.stringify(files.instructions)),
     ...SERVERS.flatMap((name) => serverSetting(name, urls[name], tools)),
@@ -154,53 +159,19 @@ export function programArguments(
   ];
 }
 
-/** The profile and tools of one runtime, copied and found to be what could have been meant. */
-export interface Settings {
-  readonly profile: SessionProfile;
-  readonly tools: readonly string[];
-}
-
-export function fixSettings(given: SessionProfile, names: readonly string[]): Settings {
-  const profile = Object.freeze({ model: String(given.model), effort: String(given.effort) });
-  const tools = Object.freeze(names.map(String));
-  if (!MODEL.test(profile.model)) throw new RuntimeFault("fatal", "model_invalid");
-  if (!EFFORTS.includes(profile.effort)) throw new RuntimeFault("fatal", "effort_invalid");
-  if (tools.length === 0 || new Set(tools).size !== tools.length || !tools.every((tool) => TOOL.test(tool)))
-    throw new RuntimeFault("fatal", "tools_invalid");
-  return Object.freeze({ profile, tools });
-}
-
 /** What a passed check is bound to: every start setting that is not chosen per run. */
 export function settingsDigest({ profile, tools }: Settings, catalogue: Digest): Digest {
   const sorted = [...tools].sort();
   const files = { catalogue: "<catalogue>", instructions: "<instructions>" };
   return digest({
     adapter: ADAPTER_VERSION,
+    quota: [...quotaArguments("<poll>")],
     arguments: [...programArguments(profile, files, { factory: "<factory>", sandbox: "<sandbox>" }, sorted)],
     environment: { ...FIXED, TMPDIR: "<run>", [TOKEN_VARIABLE]: "<token>" },
     inherited: [...INHERITED],
     catalogue,
     instructions: HOST_NOTE,
   });
-}
-
-/** A tool server gets the run token, so it must be on this machine. A name could lead elsewhere. */
-export function checkUrls(urls: ServerUrls): void {
-  for (const name of SERVERS) {
-    const url = URL.parse(urls[name]);
-    if (
-      url === null ||
-      !(url.protocol === "https:" || url.protocol === "http:") ||
-      !(url.hostname === "127.0.0.1" || url.hostname === "[::1]") ||
-      url.username !== "" ||
-      url.password !== ""
-    )
-      throw new RuntimeFault("fatal", "tool_server_url_invalid");
-  }
-}
-
-export function checkToken(token: string): void {
-  if (!TOKEN.test(token)) throw new RuntimeFault("fatal", "run_token_invalid");
 }
 
 /** The model may end its turn while a call still runs. The host then can't tell what the call did. */
@@ -216,60 +187,15 @@ export interface FolderContent {
   readonly catalogue: string;
 }
 
-/** The private folder of one turn. The program works in `cwd`, which is empty. The token is in none of the files. */
-export interface RunFolder extends Files {
-  readonly root: string;
-  readonly cwd: string;
-  readonly tmp: string;
-}
+/** The private folder of one turn. The token is in none of the files. */
+export type RunFolder = Folder & Files;
 
-/** The real path of a folder that belongs to this user and is closed to others, who could otherwise swap what is in it. */
-export async function privateFolder(path: string): Promise<string> {
-  if (!isAbsolute(path)) throw new Error("not absolute");
-  const real = await realpath(path);
-  const { uid, mode } = await lstat(real);
-  if (uid !== process.getuid?.() || (mode & 0o022) !== 0) throw new Error("open to others");
-  return real;
-}
-
-/**
- * Creates the folder. It must not exist: what is in it was then put there by this turn. The folder above it must
- * belong to this user and be closed to others, or somebody else could swap it.
- */
-export async function createRunFolder(path: string, content: FolderContent): Promise<RunFolder> {
-  if (!isAbsolute(path)) throw new RuntimeFault("fatal", "run_folder_invalid");
-  let root: string;
-  try {
-    root = join(await privateFolder(dirname(path)), basename(path));
-    await mkdir(root, { mode: 0o700 });
-  } catch {
-    throw new RuntimeFault("fatal", "run_folder_unusable");
-  }
-  const folder: RunFolder = {
-    root,
-    cwd: join(root, "work"),
-    tmp: join(root, "tmp"),
-    catalogue: join(root, "models.json"),
-    instructions: join(root, "instructions.md"),
+export async function createRunFolder(path: string, { rules, base, catalogue }: FolderContent): Promise<RunFolder> {
+  const instructions = [base, HOST_NOTE, `# Rules of this run\n${rules}`].join("\n\n");
+  const folder = await createFolder(path, { "models.json": catalogue, "instructions.md": instructions });
+  return {
+    ...folder,
+    catalogue: join(folder.root, "models.json"),
+    instructions: join(folder.root, "instructions.md"),
   };
-  try {
-    await mkdir(folder.cwd, { mode: 0o700 });
-    await mkdir(folder.tmp, { mode: 0o700 });
-    const own = { mode: 0o600, flag: constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY };
-    await writeFile(folder.catalogue, content.catalogue, own);
-    const instructions = [content.base, HOST_NOTE, `# Rules of this run\n${content.rules}`].join("\n\n");
-    await writeFile(folder.instructions, instructions, own);
-    return folder;
-  } catch {
-    await removeFolder(folder.root);
-    throw new RuntimeFault("fatal", "run_folder_unusable");
-  }
-}
-
-export async function removeFolder(path: string): Promise<void> {
-  try {
-    await rm(path, { recursive: true, force: true, maxRetries: 3 });
-  } catch {
-    throw new RuntimeFault("fatal", "run_folder_left_behind");
-  }
 }

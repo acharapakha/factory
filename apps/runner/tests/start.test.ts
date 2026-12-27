@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { serveHostQuestions } from "@acharapakha/factory-features/session/api";
+import { setTimeout as delay } from "node:timers/promises";
+import { type HostQuestions, serveHostQuestions } from "@acharapakha/factory-features/session/api";
 import { ACCOUNT, KEY, machine, PROJECT } from "./machine.ts";
+
+const second = "22222222-aaaa-4111-8111-111111111111";
 
 function start(env: Readonly<Record<string, string>>) {
   const { status, stdout, stderr } = spawnSync(process.execPath, ["src/main.ts"], {
@@ -23,7 +26,7 @@ function start(env: Readonly<Record<string, string>>) {
 // and an answer for every called activity. A runner that took work without the check would have to refuse each start.
 test("the runner checks the program before it connects", (t) => {
   const { env } = machine(t);
-  assert.match(start(env), /^Runner stopped: .*(connect|transport)/i);
+  assert.match(start({ ...env, FACTORY_PROJECTS: `${PROJECT},${second}` }), /^Runner stopped: .*(connect|transport)/i);
 });
 
 // Why: a session's own listener and a worker that can't stop outlive a failure. The start would wait for this program.
@@ -40,20 +43,37 @@ test("a runner that failed ends, though something is still open", () => {
 });
 
 /** An API that knows only whether work is open. The runner runs beside it, because it has to answer meanwhile. */
-async function startBeside(t: TestContext, open: () => boolean, made: Parameters<typeof machine>[1]) {
+async function startBeside(
+  t: TestContext,
+  open: (id: string) => boolean,
+  made: Parameters<typeof machine>[1],
+  projects = [PROJECT],
+  broken = false,
+) {
+  const { env, data } = machine(t, made);
+  if (broken) {
+    for (const id of projects) {
+      const root = join(data, id, "host");
+      mkdirSync(root, { recursive: true, mode: 0o700 });
+      writeFileSync(join(root, "active.json"), "{");
+    }
+  }
   const unasked = async () => assert.fail("not asked at a start");
-  const server = await serveHostQuestions(
-    {
-      ...{ binding: unasked, original: unasked, policy: unasked, turn: unasked, staged: unasked, used: unasked },
-      ended: async () => [],
-      open: async ({ projectId }) => projectId === PROJECT && open(),
-    },
-    KEY,
-  );
+  const questions: HostQuestions = {
+    binding: unasked,
+    original: unasked,
+    policy: unasked,
+    turn: unasked,
+    staged: unasked,
+    used: unasked,
+    ended: async () => [],
+    open: async ({ projectId }) => open(projectId),
+  };
+  const server = await serveHostQuestions(new Map(projects.map((id) => [id, questions])), KEY);
   t.after(() => server.close());
   const child = spawn(process.execPath, ["src/main.ts"], {
     cwd: new URL("../", import.meta.url),
-    env: { ...machine(t, made).env, FACTORY_RUNNER_URL: server.url },
+    env: { ...env, FACTORY_PROJECTS: projects.join(","), FACTORY_RUNNER_URL: server.url },
     stdio: ["ignore", "ignore", "pipe"],
     timeout: 60_000,
   });
@@ -79,6 +99,42 @@ test("with open work a runner without a usable program sits out and says why", a
     const closed = await startBeside(t, () => false, made);
     assert.equal(closed.code, 1, closed.last);
     assert.ok(closed.last.includes(why) && !closed.last.includes("open ticket"), closed.last);
+  }
+});
+
+// Why: the login is shared. A ticket in either project must keep the board available.
+test("a failed check counts every project, including one that cannot answer", async (t) => {
+  const made = { loggedOut: true };
+  for (const projects of [
+    [PROJECT, second],
+    [second, PROJECT],
+  ]) {
+    const asked = new Set<string>();
+    const result = await startBeside(
+      t,
+      (id) => {
+        asked.add(id);
+        return id === second;
+      },
+      made,
+      projects,
+    );
+    assert.equal(result.code, 75, result.last);
+    assert.deepEqual(asked, new Set(projects));
+    assert.match(result.last, /cancel the open ticket/);
+  }
+  const unknown = await startBeside(t, (id) => id === second && assert.fail("busy"), made, [PROJECT, second]);
+  assert.equal(unknown.code, 75, unknown.last);
+  assert.match(unknown.last, /could not be found out/);
+  assert.equal((await startBeside(t, () => false, made, [PROJECT, second])).code, 1);
+});
+
+// Why: an empty runner cannot take work, but the owner may still need to cancel a ticket.
+test("when no host recovers the runner stops and leaves the board up for open work", async (t) => {
+  for (const open of [true, false]) {
+    const result = await startBeside(t, (id) => open && id === second, {}, [PROJECT, second], true);
+    assert.equal(result.code, open ? 75 : 1, result.last);
+    assert.match(result.last, /stop the factory and start it again/i);
   }
 });
 
@@ -111,7 +167,7 @@ test("a missing or readable private file stops the start and names its place", (
 });
 
 // Why: each forgotten setting must be named at the start, not in the middle of the first run.
-test("every setting of the host is required, and a second project is refused", (t) => {
+test("every setting of the host is required, and a repeated project is refused", (t) => {
   const { env } = machine(t);
   for (const name of Object.keys(env).filter((key) => key.startsWith("FACTORY_"))) {
     const { [name]: _, ...others } = env;
@@ -126,6 +182,42 @@ test("every setting of the host is required, and a second project is refused", (
   const proxy = { FACTORY_PROXY_ID_FILE: "/nonexistent/proxy.id", FACTORY_PROXY_SETTINGS: "/nonexistent/settings" };
   assert.match(start({ ...env, ...proxy }), /proxy's container is not known/);
   assert.match(start({ ...env, FACTORY_SANDBOX_IMAGE: "sandbox-base:local" }), /by digest/);
-  const second = `${env.FACTORY_PROJECTS},22222222-aaaa-4111-8111-111111111111`;
-  assert.match(start({ ...env, FACTORY_PROJECTS: second }), /exactly one project/);
+  assert.match(start({ ...env, FACTORY_PROJECTS: `${PROJECT}, ${PROJECT}` }), /more than once/);
+});
+
+// The first version question precedes the connection. Even a runner that can't handle a signal must end it.
+test("killing the runner ends a stuck version question", async (t) => {
+  const { env, home } = machine(t, { leaks: ["versionHangs"] });
+  const path = join(home, "control.json.children");
+  const runner = spawn(process.execPath, ["src/main.ts"], {
+    cwd: new URL("../", import.meta.url),
+    env,
+    stdio: "ignore",
+  });
+  const exit = once(runner, "exit");
+  const pid = () => (existsSync(path) ? Number(readFileSync(path, "utf8").trim()) : 0);
+  const alive = (id: number) => {
+    try {
+      process.kill(id, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  try {
+    const start = Date.now();
+    while (!pid() && runner.exitCode === null && Date.now() - start < 10_000) await delay(10);
+    const id = pid();
+    assert.ok(id > 1 && alive(id));
+    runner.kill("SIGKILL");
+    assert.deepEqual(await exit, [null, "SIGKILL"]);
+    const killed = Date.now();
+    while (alive(id) && Date.now() - killed < 5_000) await delay(10);
+    assert.ok(!alive(id), "version question stayed");
+  } finally {
+    runner.kill("SIGKILL");
+    await exit;
+    const id = pid();
+    if (id > 1 && alive(id)) process.kill(id, "SIGKILL");
+  }
 });

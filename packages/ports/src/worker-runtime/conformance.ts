@@ -153,7 +153,7 @@ export function orderProblem<V extends RuntimeValues>(events: readonly RuntimeEv
         open.delete(event.callId);
         break;
       case "usage":
-        for (const count of [event.inputTokens, event.outputTokens, event.cachedTokens])
+        for (const count of [event.inputTokens, event.outputTokens, event.cachedTokens, event.cacheWriteTokens])
           if (count !== undefined && !(Number.isSafeInteger(count) && count >= 0)) return "usage holds a bad count";
         break;
       case "turn.completed":
