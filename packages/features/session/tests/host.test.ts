@@ -13,7 +13,7 @@ import fs from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { type TestContext, test } from "node:test";
 import { setImmediate, setTimeout } from "node:timers/promises";
-import { validateAssemblyReceipt, validateJournalRequest } from "@acharapakha/factory-contracts";
+import { validateAssemblyReceipt, validateFence, validateJournalRequest } from "@acharapakha/factory-contracts";
 import { canonicalJson } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { RuntimeFault } from "@acharapakha/factory-ports/worker-runtime";
@@ -265,6 +265,34 @@ test("a second profile on the same login cannot borrow a pass", async (t) => {
   profileId = "profile";
   await a.ready();
   await a.end();
+});
+
+test("native resume stays with the profile that started the session", async (t) => {
+  const f = fixtureHost(t);
+  const configured = f.options.profiles.profile;
+  assert.ok(configured);
+  f.options.profiles = { profile: configured, other: configured };
+  const read = f.options.readLaunch;
+  let profileId = "profile";
+  f.options.readLaunch = async (receipt) => ({ ...(await read(receipt)), profileId });
+  const a = await f.open();
+  assert.equal((await a.check(1, "other")).outcome, "isolated");
+
+  for (const [sequence, selected, resumes] of [
+    [1, "profile", 0],
+    [2, "other", 0],
+    [3, "profile", 1],
+  ] as const) {
+    profileId = selected;
+    const fence = { ...execution.fence, attemptId: `attempt-${sequence}`, generation: sequence };
+    assert.ok(validateFence(fence));
+    Object.assign(f.receipt, fence);
+    assert.equal((await a.ready()).nativeResume, true);
+    assert.equal((await a.run({ ...execution, fence, logicalTurn: turn(sequence) })).variant, "completed");
+    await a.end();
+    assert.equal(f.specs.length, sequence);
+    assert.equal(f.steps.filter((step) => step === "resume").length, resumes, selected);
+  }
 });
 
 // The workflow cannot substitute any part of the authenticated receipt or its pinned content.
