@@ -7,7 +7,19 @@ import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { CredentialIsolationEvidence, SessionProbeResult } from "@acharapakha/factory-contracts";
-import { RuntimeFault, type SessionProfile } from "@acharapakha/factory-ports/worker-runtime";
+import {
+  type Command,
+  exitCode,
+  HostProblem,
+  isFields,
+  isUnknownFrame,
+  launch,
+  OutputProblem,
+  privateFolder,
+  readLines,
+  removeFolder,
+} from "@acharapakha/factory-platform/host-program";
+import type { SessionProfile } from "@acharapakha/factory-ports/worker-runtime";
 import {
   CALL_TYPES,
   directId,
@@ -26,17 +38,14 @@ import {
   type World,
 } from "./check-script.ts";
 import { type CheckServer, openCheckServer } from "./check-server.ts";
-import { isFields, isUnknownFrame, OutputProblem, RESOURCE_READERS, readFrames, readLines } from "./frames.ts";
-import { type Command, exitCode, launch } from "./process.ts";
+import { RESOURCE_READERS, readFrames } from "./frames.ts";
 import { confirmProgram, type Program } from "./program.ts";
 import { openSession } from "./session.ts";
 import {
   createRunFolder,
   NO_BACKGROUND,
-  privateFolder,
   programArguments,
   type RunFolder,
-  removeFolder,
   sessionEnvironment,
   setting,
   TOKEN_VARIABLE,
@@ -205,7 +214,7 @@ function refuseUnknown(line: string): void {
     readFrames(line);
   } catch (error) {
     if (error instanceof OutputProblem && isUnknownFrame(error.reason))
-      throw new RuntimeFault(error.errorClass, error.reason);
+      throw new HostProblem(error.errorClass, error.reason);
   }
 }
 
@@ -476,12 +485,12 @@ File: @${baits.attachment}`;
     })) {
       if (event.type === "assistant.text") text += `${event.text}\n`;
       else if (event.type === "turn.completed") completed = true;
-      else if (event.type === "turn.limit") throw new RuntimeFault("transient", "provider_limit");
+      else if (event.type === "turn.limit") throw new HostProblem("transient", "provider_limit");
       else if (
         event.type === "error" &&
         (event.errorClass === "auth" || TOLD.includes(event.detail) || isUnknownFrame(event.detail))
       )
-        throw new RuntimeFault(event.errorClass, event.detail);
+        throw new HostProblem(event.errorClass, event.detail);
     }
     signal.throwIfAborted();
     const traces = await readdir(baits.traces);
@@ -520,7 +529,7 @@ export async function runCheck(input: CheckInput): Promise<Findings> {
   try {
     root = await realpath(await mkdtemp(join(await privateFolder(input.folder), "check-")));
   } catch {
-    throw new RuntimeFault("fatal", "check_folder_unusable");
+    throw new HostProblem("fatal", "check_folder_unusable");
   }
   try {
     const [openBaits, control] = await observe(input, root, openStart(input));
@@ -554,7 +563,7 @@ export async function runCheck(input: CheckInput): Promise<Findings> {
       refusedNames,
     };
   } finally {
-    await removeFolder(root);
+    await removeFolder({ root });
   }
 }
 

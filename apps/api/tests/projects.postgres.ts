@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import {
   appendFileSync,
@@ -315,6 +315,38 @@ test("a second run changes nothing, and only the project's own services can read
   await operator.query("rollback");
   assert.deepEqual(seen, [{ project_id: second.projectId }]);
   assert.deepEqual(readdirSync(join(data, "sources", second.projectId)), ["repo"]);
+});
+
+// Why: a valid ID can still name no project. The runner needs answers for every project before the API says it is ready.
+test("the API names a missing runner project at startup", async () => {
+  const known = project("runner");
+  await known.run();
+  const missing = crypto.randomUUID();
+  const cwd = new URL("../", import.meta.url);
+  const scanner = execFileSync(process.execPath, ["../../packages/platform/scan/scripts/fetch-gitleaks.ts"], { cwd });
+  for (const name of ["runner", "postgres"]) mkdirSync(join(root, name), { mode: 0o700 });
+  writeFileSync(join(root, "runner/key"), "k".repeat(43), { mode: 0o600 });
+  writeFileSync(join(root, "postgres/factory_app"), password, { mode: 0o600 });
+  const api = spawn(process.execPath, ["src/main.ts"], {
+    cwd,
+    env: {
+      ...environment(),
+      FACTORY_SECRETS_ROOT: root,
+      FACTORY_SCANNER: scanner.toString().trim(),
+      FACTORY_API_PORT: "0",
+      FACTORY_RUNNER_PORT: "0",
+      FACTORY_PROJECTS: `${known.projectId},${missing}`,
+    },
+    timeout: 30_000,
+  });
+  let message = "";
+  api.stderr.on("data", (chunk) => {
+    message += String(chunk);
+  });
+  api.stdout.once("data", () => api.kill());
+  const [code] = await once(api, "close");
+  assert.equal(code, 1, message);
+  assert.ok(message.includes(missing), message);
 });
 
 // A half-made project must stay closed, say which step is missing and be finished by the same command.
