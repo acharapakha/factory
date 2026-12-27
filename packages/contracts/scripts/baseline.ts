@@ -9,7 +9,7 @@ import { closure, EVENTS_FILE, expandEventEnvelopes, loadEvents } from "./events
 import { loadValidFixtures, type ValidFixture } from "./fixtures.ts";
 import { bundle, expand, lintedSchemas } from "./generate.ts";
 import { isTemplate } from "./profile.ts";
-import { isJson, isObject, type JsonObject, parseId } from "./schemas.ts";
+import { isJson, isObject, type Json, type JsonObject, parseId } from "./schemas.ts";
 import { loadDeclarations, outputsOf, TEMPORAL_DIR } from "./temporal.ts";
 
 export const PUB = "published";
@@ -143,6 +143,37 @@ function buildCompatDocument({ published, events, envelopes }: Published): OpenA
   };
 }
 
+// Draft routes appear in the client documents but enter the baseline only at publication.
+function publishedHttp(document: OpenApiDocument): OpenApiDocument {
+  const paths: Record<string, JsonObject> = {};
+  for (const [path, methods] of Object.entries(document.paths)) {
+    if (!isObject(methods)) throw new Error(`invalid path ${path}`);
+    const published = Object.entries(methods).filter(
+      ([, operation]) => !isObject(operation) || operation["x-factory-lifecycle"] !== "draft",
+    );
+    if (published.length) paths[path] = Object.fromEntries(published);
+  }
+  const schemas = document.components.schemas;
+  const reached = new Set<string>();
+  const visit = (value: Json): void => {
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item);
+    } else if (isObject(value)) {
+      const name =
+        typeof value.$ref === "string" ? /^#\/components\/schemas\/([^/]+)/.exec(value.$ref)?.[1] : undefined;
+      const schema = name && Object.hasOwn(schemas, name) ? schemas[name] : undefined;
+      if (name && schema !== undefined && !reached.has(name)) {
+        reached.add(name);
+        visit(schema);
+      }
+      for (const child of Object.values(value)) visit(child);
+    }
+  };
+  visit(paths);
+  const components = Object.fromEntries(Object.entries(schemas).filter(([name]) => reached.has(name)));
+  return { ...document, paths, components: { ...document.components, schemas: components } };
+}
+
 // Freeze whole operations and component schemas, including when a new method shares an old path.
 function appendDocument(current: OpenApiDocument, base?: OpenApiDocument): OpenApiDocument {
   if (!base) return current;
@@ -168,7 +199,7 @@ export function buildBaselines(
   const documents = new Map<string, OpenApiDocument>();
   const files: Record<string, string> = {};
   for (const [path, doc] of current) {
-    const merged = appendDocument(doc, base?.documents.get(path));
+    const merged = appendDocument(path === COMPAT_REL ? doc : publishedHttp(doc), base?.documents.get(path));
     documents.set(path, merged);
     files[path] = digest(merged);
   }

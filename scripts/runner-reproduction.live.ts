@@ -14,6 +14,7 @@ import { digestBytes } from "../packages/contracts/src/digest.ts";
 import { testRunnerConformance } from "../packages/ports/src/test-runner/conformance.ts";
 
 const dockerSocket =
+  // biome-ignore lint/suspicious/noUndeclaredEnvVars: This live proof uses the Docker endpoint of its caller.
   process.env.DOCKER_HOST?.replace(/^unix:\/\//, "") ??
   (process.platform === "darwin" ? join(homedir(), ".orbstack/run/docker.sock") : "/var/run/docker.sock");
 const image = execFileSync(

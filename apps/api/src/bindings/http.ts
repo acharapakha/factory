@@ -318,10 +318,10 @@ export async function startHttp(
     const result: unknown =
       researchRead || route.operationId === "SubmitDirection"
         ? await route.handler(principal, input.value, params, undefined, check, cleanResult)
-        : route.operationId === "SubmitIntake"
-          ? await route.handler(principal, input.value, params, undefined, check, undefined, checkLogin)
-          : checks && route.input?.kind === "command"
-            ? await route.handler(principal, input.value, params, security.stepUp, check)
+        : checks && (route.input?.kind === "command" || route.input?.kind === "json")
+          ? await route.handler(principal, input.value, params, security.stepUp, check, undefined, checkLogin)
+          : route.operationId === "SubmitIntake" || route.operationId === "RequestProject"
+            ? await route.handler(principal, input.value, params, undefined, check, undefined, checkLogin)
             : security.stepUp
               ? await route.handler(principal, input.value, params, security.stepUp)
               : await route.handler(principal, input.value, params);

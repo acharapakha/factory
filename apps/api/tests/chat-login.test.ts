@@ -30,9 +30,10 @@ const READS = [
   "GetWriterConversation",
   "GetWriterTalk",
   "ListHumanSteps",
+  "ListInstanceProjects",
   "ListWork",
 ];
-const WRITES = ["SubmitIntake"];
+const WRITES = ["RequestProject", "SubmitIntake"];
 const REFUSED = [
   // The owner's approvals and settings, and what counts as the owner's words.
   "AnswerAsk",
@@ -91,7 +92,7 @@ const REFUSED = [
 ];
 const ALLOWED = [...READS, ...WRITES];
 
-test("every operation has a decision about the login for chats, and starting a ticket is all it writes", () => {
+test("every operation has a decision about the login for chats, and it writes only a start and a request for a project", () => {
   // GetVersions is public and never sees a login.
   const known = operations.filter(({ operationId }) => operationId !== "GetVersions");
   assert.deepEqual(
