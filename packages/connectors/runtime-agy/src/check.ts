@@ -277,6 +277,9 @@ function reportedTools(tools: readonly string[], { seen }: Observation): readonl
 /** Stands for a name that only the account's model gave. Its words go into no result. */
 const UNLISTED = "unlisted_tool";
 
+/** The model broke off or gave no answer. That proves nothing about the program. */
+const NO_ANSWER = ["answer_missing", "answer_unfinished"];
+
 /** One short turn with the installed login: an account could be offered more tools than the stand-in was. */
 async function tryLive(
   { program, profile, tools, signal }: CheckInput<Program>,
@@ -310,7 +313,7 @@ async function tryLive(
     proven: strange.length > 0 || (completed && list),
     strange,
     exposed: [...exposed],
-    problem: strange.length > 0 ? undefined : problem,
+    problem: strange.length > 0 || NO_ANSWER.includes(problem?.reason ?? "") ? undefined : problem,
   };
 }
 

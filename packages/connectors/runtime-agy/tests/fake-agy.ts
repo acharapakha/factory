@@ -82,6 +82,7 @@ async function live(): Promise<number> {
     return result?.status === "ERROR" ? (result.conversation_id === "" ? 1 : 3) : 0;
   }
   if (control.scenario === "silent") await delay(60_000);
+  if (control.scenario === "mute") return control.exit ?? 0;
   const id = "5f1c0000-0000-4000-8000-00000000000b";
   await print({ event: "init", conversation_id: id, init: { tools: [] } });
   const end = (more: object) =>
@@ -124,7 +125,7 @@ async function live(): Promise<number> {
     step_update: {
       conversation_id: id,
       step_index: 1,
-      state: "DONE",
+      state: leaks("unfinishedOnce") && first ? "ACTIVE" : "DONE",
       step_type: "agent_response",
       text_delta: "NONE\n",
     },

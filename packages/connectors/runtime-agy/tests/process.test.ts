@@ -67,7 +67,7 @@ afterEach(() => {
 
 type Events = RuntimeEvent<RuntimeValues>[];
 async function play(control: Partial<Control>, change: Partial<SessionPlan> = {}): Promise<Events> {
-  fake.set({ lines: undefined, complaint: undefined, ...control });
+  fake.set({ lines: undefined, complaint: undefined, exit: undefined, ...control });
   const events: Events = [];
   const plan = fake.plan({ urls, onHostTool: () => (withdrawn += 1), ...change });
   for await (const event of openSession(plan).turn(input)) events.push(event);
@@ -212,6 +212,7 @@ describe("a success that is none", () => {
   for (const [what, lines] of [
     ["words before a call and none after it", [answer, tool(10, name, "ACTIVE"), tool(10, name, "DONE")]],
     ["words before a call without a name", [answer, step(10, "unknown", "DONE")]],
+    ["words before the model had to be asked again", [answer, step(10, "error_message", "DONE")]],
     // The words before the call would else be told as the answer.
     ["an answer that isn't finished", [answer, step(10, "agent_response", "ACTIVE", { text_delta: "And" })]],
   ] as const)
@@ -321,6 +322,12 @@ describe("the program did something it must not", () => {
     test(`a line that doesn't fit ends the turn: ${detail}`, async () => {
       assert.deepEqual((await play({ lines: [init, given] })).at(-1), error("adapter_incompatible", detail));
     });
+});
+
+// Why: silence is neither an answer nor a limit. The host may start again, and nothing is counted as used.
+test("a program that prints nothing fails the turn", async () => {
+  for (const exit of [0, 1])
+    assert.deepEqual(await play({ scenario: "mute", exit }), [error("transient", "output_ended_early")]);
 });
 
 // Why: a long conversation is shortened and a long call may be reported again. Both are normal. Only documented.

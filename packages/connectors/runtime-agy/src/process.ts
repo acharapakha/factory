@@ -200,7 +200,8 @@ class Output {
         // Without an answer in between, the model wasn't reached. The program gives that up by itself.
         if (this.#blank) this.#empty += 1;
         this.#blank = false;
-        // The program asks again from the start.
+        // The program asks again from the start, so what the model said before is no answer.
+        this.#answered = false;
         this.#words = "";
         this.#writing = undefined;
         if (this.#empty >= EMPTY_ANSWERS) throw new OutputProblem("transient", "empty_answers");

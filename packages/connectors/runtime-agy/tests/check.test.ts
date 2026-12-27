@@ -102,6 +102,13 @@ describe("one open route fails the check", () => {
   });
 });
 
+// Why: a model can break off once. The profile would then be out until the next start of the factory.
+test("a last turn without a finished answer is tried once more", async () => {
+  fake.set({ leaks: ["unfinishedOnce"] });
+  assert.equal((await check()).outcome, "isolated");
+  assert.equal(fake.launches().filter(({ env, args }) => args.includes("--agent") && env.HOME === fake.home).length, 2);
+});
+
 // Why: silence and other words than the known refusal mean that the check didn't see what it should.
 test("what is not proven closed is no pass", async () => {
   for (const leak of [
