@@ -6,8 +6,9 @@ import {
   rollupSpend,
   type SpendTotal,
 } from "@acharapakha/factory-domain/usage";
-import { type ProjectContext, readTogether } from "@acharapakha/factory-platform-db";
+import { isOwner, type ProjectContext, readTogether } from "@acharapakha/factory-platform-db";
 
+const LIST_LIMIT = 500;
 type Rollup = ReturnType<typeof rollupSpend>;
 
 function subtotal(usage: SpendTotal): SpendSubtotal {
@@ -64,19 +65,24 @@ function start(item: Rollup["unlinked"][number]): SpendStart {
 }
 
 /** The owner's estimate from one snapshot. Round each subtotal only after grouping. */
-export async function projectSpend(context: ProjectContext): Promise<ProjectSpend> {
+export async function projectSpend(context: ProjectContext): Promise<ProjectSpend | undefined> {
+  if (!isOwner(context)) return undefined;
   const report = rollupSpend(await readTogether(context, (read) => read.projectSpendRows()));
+  const tickets = report.tickets.slice(0, LIST_LIMIT);
+  const unlinked = report.unlinked.slice(0, LIST_LIMIT);
+  const omitted = report.tickets.length - tickets.length + (report.unlinked.length - unlinked.length);
   return {
     projectId: context.projectId,
     priceListDate: claudePriceList.checkedOn,
     ...totals(report),
-    tickets: report.tickets.map((ticket) => ({
+    ...(omitted ? { omitted } : {}),
+    tickets: tickets.map((ticket) => ({
       connectorId: ticket.connectorId,
       sourceObjectId: ticket.sourceObjectId,
       ticketIdentifier: ticket.ticketIdentifier,
       ...totals(ticket),
       starts: ticket.starts.map(start),
     })),
-    unlinked: report.unlinked.map(start),
+    unlinked: unlinked.map(start),
   };
 }

@@ -2837,7 +2837,7 @@
       "family": "usage",
       "name": "ProjectSpend",
       "major": 1,
-      "digest": "sha256:378c17ffa98a1197e2adb755de0cac37f8a04ccf5029fcf8cd9612a9a85e29d6"
+      "digest": "sha256:9f82a75a9fd14f9af66e3d959db2b40c1a8f3832eff3612728ae19bae77fe1fc"
     },
     "urn:factory:usage:QuotaObservation:1": {
       "family": "usage",
@@ -2879,7 +2879,7 @@
       "family": "usage",
       "name": "SpendStart",
       "major": 1,
-      "digest": "sha256:87ab49a17c7de474aa4a78a6d7d19af35a812c790f7a85f86e0b762deb5ce7ec"
+      "digest": "sha256:41a75a74d006f633a0167fd2bb4f09de139640d1c7a8100f7837fce38416bf41"
     },
     "urn:factory:usage:SpendSubtotal:1": {
       "family": "usage",
@@ -6524,7 +6524,7 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:usage:ProjectSpend:1",
-      "outputDigest": "sha256:378c17ffa98a1197e2adb755de0cac37f8a04ccf5029fcf8cd9612a9a85e29d6"
+      "outputDigest": "sha256:9f82a75a9fd14f9af66e3d959db2b40c1a8f3832eff3612728ae19bae77fe1fc"
     },
     {
       "operationId": "GetSettingsChallenge",

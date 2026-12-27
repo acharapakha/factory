@@ -3,9 +3,9 @@
   "compat": "compat/v1/openapi.compat.v1.json",
   "http": ["http/v1/openapi.public.v1.json", "http/v1/openapi.instance.v1.json"],
   "files": {
-    "http/v1/openapi.public.v1.json": "sha256:7ba2c3b82645c4b07a98a968aa2b664292c128f86a5cbfeed7a25a3573d279e4",
+    "http/v1/openapi.public.v1.json": "sha256:2a33a2a9f03dbf1a95fe041956c0f1f4c0d48858a87e55d12eccce08ce5bc7eb",
     "http/v1/openapi.instance.v1.json": "sha256:0482ed9d99c5b54130c75256dc0e0c117639330bf1a7e0124fcf4958d892e531",
-    "compat/v1/openapi.compat.v1.json": "sha256:ee5711bfda70acd029e68d26650c6349c5d5dd32f848f38bb07ecb6958342364"
+    "compat/v1/openapi.compat.v1.json": "sha256:3cf8e72feb1de1e3ab7be7970d1a16869921decca2ea2795cc0aaa1bb639dca5"
   },
   "families": {
     "attach/v1": {
@@ -21462,12 +21462,12 @@
         },
         "urn:factory:usage:ProjectSpend:1": {
           "name": "ProjectSpend",
-          "digest": "sha256:67c1027fec983c14c57031f8d9995044f585fbb0b3daac878644de07559cbdf8",
+          "digest": "sha256:f6062703fc5cbf9d4b3aaafa49ad4c4175110a77ee95430c6b322daf5770122b",
           "schema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "$id": "urn:factory:usage:ProjectSpend:1",
             "title": "ProjectSpend",
-            "description": "One snapshot of the owner's project. The same dated price list applies to all months. Each ticket groups its starts by connector and source object. Unlinked starts also contribute to project totals.",
+            "description": "One snapshot of the owner's project. The same dated price list applies to all months. Each ticket groups its starts by connector and source object. Tickets are newest first by last start. Unlinked starts are newest first by first transition. Project totals and months include all starts.",
             "type": "object",
             "additionalProperties": false,
             "required": ["projectId", "priceListDate", "total", "months", "tickets", "unlinked"],
@@ -21476,8 +21476,15 @@
               "priceListDate": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
               "total": { "$ref": "urn:factory:usage:SpendSubtotal:1" },
               "months": { "type": "array", "items": { "$ref": "urn:factory:usage:SpendMonth:1" } },
+              "omitted": {
+                "description": "Number of tickets and unlinked starts left out of the two lists combined. Absent when none.",
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
               "tickets": {
                 "type": "array",
+                "maxItems": 500,
                 "items": {
                   "type": "object",
                   "additionalProperties": false,
@@ -21492,7 +21499,7 @@
                   }
                 }
               },
-              "unlinked": { "type": "array", "items": { "$ref": "urn:factory:usage:SpendStart:1" } }
+              "unlinked": { "type": "array", "maxItems": 500, "items": { "$ref": "urn:factory:usage:SpendStart:1" } }
             }
           }
         },
@@ -21515,7 +21522,7 @@
         },
         "urn:factory:usage:SpendStart:1": {
           "name": "SpendStart",
-          "digest": "sha256:9bffd3b25628937c1f4011948cf0213373d9b31ee46ee83cef2487b9f6f79e6f",
+          "digest": "sha256:55a20b0b1b3beb658fc6d79dcac1ef574ba764d2c5cdc76f8a92b393fc1d2c81",
           "schema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "$id": "urn:factory:usage:SpendStart:1",
@@ -21535,12 +21542,22 @@
                 "additionalProperties": false,
                 "required": ["unit", "amount", "hard"],
                 "properties": {
-                  "unit": { "type": "string", "enum": ["USD", "tokens"] },
+                  "unit": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+                    "x-factory-open": true,
+                    "x-extensible-enum": ["USD", "tokens"]
+                  },
                   "amount": { "type": "string", "pattern": "^[0-9]+(\\.[0-9]+)?$" },
                   "hard": { "type": "boolean" }
                 }
               },
-              "state": { "type": "string", "enum": ["below", "warning", "reached", "unknown"] },
+              "state": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]{0,63}$",
+                "x-factory-open": true,
+                "x-extensible-enum": ["below", "warning", "reached", "unknown"]
+              },
               "crossed": {
                 "description": "Distinct warning fractions reached by reported usage before rounding.",
                 "type": "array",

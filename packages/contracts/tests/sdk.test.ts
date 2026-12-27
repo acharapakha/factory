@@ -4,6 +4,7 @@ import { getEventListeners } from "node:events";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
+import spend from "../fixtures/valid/usage/ProjectSpend/estimate.json" with { type: "json" };
 import waiting from "../fixtures/valid/work/WorkStatus/waiting.json" with { type: "json" };
 import { lintedSchemas } from "../scripts/generate.ts";
 import { catalogueOperations } from "../scripts/http.ts";
@@ -102,8 +103,7 @@ test("the work status client binds the result to the requested project and item"
 });
 
 test("the spend report is bound to the project and rejects floating-point money", async (t) => {
-  const report = fixture("usage/ProjectSpend/estimate");
-  assert.ok("total" in report && report.total && typeof report.total === "object");
+  const report = spend.value;
   const requests = replies(
     t,
     Response.json(report),
@@ -115,6 +115,45 @@ test("the spend report is bound to the project and rejects floating-point money"
   assert.equal(requests[0]?.url, `${baseUrl}/v1/projects/proj-1/spend`);
   await assert.rejects(client.getProjectSpend(), /Invalid API response/);
   await assert.rejects(client.getProjectSpend(), /Invalid API response/);
+});
+
+test("the spend client accepts future limit units and states with valid names", async (t) => {
+  const first = spend.value.tickets[0]?.starts[0];
+  assert.ok(first);
+  const report = (unit: string, state: string) => ({
+    ...spend.value,
+    unlinked: [{ ...first, tryNumber: null, limit: { ...first.limit, unit }, state }],
+  });
+  const future = report("EUR", "near_limit");
+  replies(t, Response.json(future), Response.json(report("$", "below")), Response.json(report("USD", "Bad")));
+  const client = sdk.createClient(options);
+  assert.deepEqual(await client.getProjectSpend(), future);
+  await assert.rejects(client.getProjectSpend(), /Invalid API response/);
+  await assert.rejects(client.getProjectSpend(), /Invalid API response/);
+});
+
+test("the spend client bounds both lists and accepts a whole omission count", async (t) => {
+  const { tickets } = spend.value;
+  const first = tickets[0]?.starts[0];
+  assert.ok(first);
+  const full = {
+    ...spend.value,
+    tickets: Array.from({ length: 500 }, () => tickets[0]),
+    unlinked: Array.from({ length: 500 }, () => ({ ...first, tryNumber: null })),
+  };
+  const invalid = [
+    { tickets: [...full.tickets, tickets[0]] },
+    { unlinked: [...full.unlinked, first] },
+    { omitted: 0.5 },
+  ];
+  replies(
+    t,
+    ...invalid.map((fields) => Response.json({ ...spend.value, ...fields })),
+    Response.json({ ...full, omitted: 2 }),
+  );
+  const client = sdk.createClient(options);
+  for (const _ of invalid) await assert.rejects(client.getProjectSpend(), /Invalid API response/);
+  assert.equal((await client.getProjectSpend()).omitted, 2);
 });
 
 test("the work status client accepts new states and enforces omission rules", async (t) => {

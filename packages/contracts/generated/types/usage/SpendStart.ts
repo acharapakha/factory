@@ -14,11 +14,11 @@ export interface SpendStart {
    * Last admission settings or the latest project settings before admission. Null if unavailable or invalid.
    */
   limit: {
-    unit: "USD" | "tokens";
+    unit: "USD" | "tokens" | (string & {});
     amount: string;
     hard: boolean;
   } | null;
-  state: "below" | "warning" | "reached" | "unknown";
+  state: "below" | "warning" | "reached" | "unknown" | (string & {});
   /**
    * Distinct warning fractions reached by reported usage before rounding.
    */

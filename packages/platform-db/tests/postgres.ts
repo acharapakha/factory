@@ -6577,13 +6577,33 @@ test("project spend rejects a snapshot with only one spend setting", async (t) =
   }
 });
 
+// A broken run can leave both its fence and turn open.
+test("project spend stops waiting when the item ends or leaves the run's traversal", async (t) => {
+  const project = await openProject(t);
+  await startRun(project, "broken");
+  await startRun(project, "later", { item: "broken" });
+  const pending = () =>
+    session.readTogether(project.context, async (read) =>
+      (await read.projectSpendRows()).attempts.map(({ runId, pending }) => [runId, pending]),
+    );
+  assert.deepEqual(await pending(), [
+    ["run-broken", false],
+    ["run-later", true],
+  ]);
+  await project.asOwner("update public.items_projection set status='failed'");
+  assert.deepEqual(await pending(), [
+    ["run-broken", false],
+    ["run-later", false],
+  ]);
+});
+
 // A late report replaces a gap in the next snapshot. Refusals still pin the last spend settings.
 test("project spend distinguishes live, replaced and unlaunched attempts and pins the last decision", async (t) => {
   const project = await openProject(t);
   const { context, asOwner } = project;
   const run = await startRun(project, "allowed");
-  await startRun(project, "stopped", { item: "allowed" });
-  await startRun(project, "refused", { item: "allowed" });
+  await startRun(project, "stopped", { item: "allowed", traversal: "allowed" });
+  await startRun(project, "refused", { item: "allowed", traversal: "allowed" });
   await startRun(project, "before");
   await asOwner(`update public.settings_snapshots set snapshot=jsonb_set(snapshot,'{values,spend.warn_thresholds}',
     case machine_id when 'machine-refused' then '[0.8]'::jsonb else '[0.5]'::jsonb end)`);
