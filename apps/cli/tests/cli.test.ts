@@ -66,6 +66,45 @@ test("global options work before and after the verb, and the project reaches the
   }
 });
 
+// Why: with the last project silently winning, a command could reach a project the person did not mean.
+test("more than one --project is wrong usage, before anything runs, and no value is shown", () => {
+  const message = "Give --project only once.";
+  for (const args of [
+    ["--project", "canary-a", "say", "--project", "canary-b"],
+    ["--project=canary-a", "--project=canary-b", "say"],
+    ["say", "--project=canary-a", "--project", "canary-a"],
+    ["say", "--project", "canary/bad", "--project=canary-b"],
+    ["--project", "canary/bad", "say", "--project=canary-b"],
+    // Also ahead of the verb's lookup, and of help.
+    ["--project=canary-a", "--project=canary-b", "canary-verb"],
+    ["--help", "--project=canary-a", "--project=canary-b"],
+  ]) {
+    assert.deepEqual(factory(args), { status: 2, stdout: "", stderr: `factory: ${message}\n` }, args.join(" "));
+    assert.deepEqual(
+      factory([...args, "--json"]),
+      { status: 2, stdout: "", stderr: `${JSON.stringify({ status: "usage", message })}\n` },
+      args.join(" "),
+    );
+  }
+});
+
+// Why: only options are counted; what follows a bare -- belongs to the verb.
+test("one --project reaches the verb, and words after -- are its arguments", () => {
+  for (const args of [
+    ["--project", "p-1", "say"],
+    ["--project=p-1", "say"],
+    ["say", "--project", "p-1"],
+    ["say", "--project=p-1"],
+  ]) {
+    const run = factory([...args, "--json"]);
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(JSON.parse(run.stdout).project, "p-1", args.join(" "));
+  }
+  const run = factory(["say", "--json", "--", "--project", "x", "--project", "y"]);
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(JSON.parse(run.stdout).args, ["--project", "x", "--project", "y"]);
+});
+
 // Why: a mistyped option must not be passed over, least of all because help was also asked for.
 test("an unknown or incomplete option, or a malformed project, is wrong usage", () => {
   for (const args of [

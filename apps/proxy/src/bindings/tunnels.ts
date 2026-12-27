@@ -52,10 +52,13 @@ interface Tunnel {
 
 const maxPerRun = 256;
 const maxConnections = 2048;
+const maxWaiting = 32;
 const maxSettingsBytes = 1024 * 1024;
 const maxFiles = 64;
 const idleMs = 300_000;
 const pollMs = 500;
+// Longer than one interval: a login that comes right after a poll must live to see the next one, even a slow one.
+const waitMs = 2 * pollMs;
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 
 /** Only the default file and `<uuid>.json` project files are read from a settings folder. */
@@ -139,6 +142,8 @@ export async function startProxy(options: ProxyOptions) {
   const { settingsFile, log, resolve = publicDns, dial = dialTls, openingMs = 15_000 } = options;
   const folder = isFolder(settingsFile);
   const tunnels = new Set<Tunnel>();
+  /** Connections whose login the last snapshot doesn't have. The next one decides about them. */
+  const undecided = new Set<() => void>();
   let previous: Snapshot | null = null;
   let runs: readonly Run[] = [];
 
@@ -176,6 +181,10 @@ export async function startProxy(options: ProxyOptions) {
     };
     // Logged only when every one of them is closed, so the line proves it.
     void Promise.all(removed.map((tunnel) => tunnel.close("host_removed"))).then(() => log(entry));
+  }
+
+  function decide() {
+    for (const connection of undecided) connection();
   }
 
   function refuse(client: Duplex, host: string | null, answer: Refusal) {
@@ -290,10 +299,30 @@ export async function startProxy(options: ProxyOptions) {
     const host = isHostName(name) ? name : null;
     const digest = tokenDigest(request.headers["proxy-authorization"]);
     if (!digest || localAddress === undefined) return refuse(client, host, "no_run");
+    const answer = (run: Run | undefined) => {
+      if (!run) return refuse(client, host, "no_run");
+      if (host === null || port !== "443" || !run.hosts.has(host)) return refuse(client, host, "host_not_listed");
+      void open(client, head, { file: run.file, digest, localAddress, host });
+    };
     const run = findRun(runs, digest, localAddress);
-    if (!run) return refuse(client, host, "no_run");
-    if (host === null || port !== "443" || !run.hosts.has(host)) return refuse(client, host, "host_not_listed");
-    void open(client, head, { file: run.file, digest, localAddress, host });
+    if (run || undecided.size >= maxWaiting) return answer(run);
+
+    // A new run may connect just before the poll reads its file. Never scan on a client's behalf.
+    const deadline = performance.now() + waitMs;
+    const check = () => finish(findRun(runs, digest, localAddress));
+    const cancel = () => finish(undefined);
+    const finish = (found: Run | undefined) => {
+      undecided.delete(check);
+      clearTimeout(timer);
+      client.off("close", cancel);
+      if (client.destroyed) return log({ host, sent: 0, received: 0, answer: "broken" });
+      // A synchronous scan can finish after the deadline but before the timer fires.
+      answer(performance.now() < deadline ? found : undefined);
+    };
+    const timer = setTimeout(cancel, waitMs);
+    client.on("error", () => client.destroy());
+    client.once("close", cancel);
+    undecided.add(check);
   });
 
   const listening = Promise.withResolvers<void>();
@@ -301,11 +330,15 @@ export async function startProxy(options: ProxyOptions) {
   server.listen(options.port, options.host, listening.resolve);
   await listening.promise;
   refresh();
-  const poll = setInterval(refresh, pollMs);
+  const poll = setInterval(() => {
+    refresh();
+    decide();
+  }, pollMs);
   return {
     address: () => server.address(),
     async stop() {
       clearInterval(poll);
+      decide();
       server.close();
       server.closeAllConnections();
       await Promise.all([...tunnels].map((tunnel) => tunnel.close("stopped")));
