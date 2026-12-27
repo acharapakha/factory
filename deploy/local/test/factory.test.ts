@@ -1275,3 +1275,56 @@ test("the build's name changes with every file that Git doesn't ignore, and only
   write(" first.ts", "2");
   await isNew();
 });
+
+// The child must be able to hide input at the terminal. The stand-in asks for a code even though these reads never do.
+test("the project launcher forwards the terminal, local settings and exit status", (t) => {
+  const user = home(t);
+  const image = machine.image;
+  writeFileSync(
+    join(user, "docker"),
+    `#!/bin/sh
+test -z "$FACTORY_TOKEN" || exit 1
+case "$1" in
+  compose) echo '{"services":{"postgres":{"environment":{"POSTGRES_DB":"demo"},"ports":[{"published":5543}]},"temporal":{"ports":[{"published":7233}]},"postgres-bootstrap":{"environment":{}}}}' ;;
+  image) echo '${image}' ;;
+  *) exit 1 ;;
+esac`,
+    { mode: 0o700 },
+  );
+  const operator = join(user, "operator.mjs");
+  const terminal = new URL("../../../apps/api/src/bindings/step-up.ts", import.meta.url);
+  writeFileSync(
+    operator,
+    `import { createProcessTerminal } from "${terminal}";
+    const code = await createProcessTerminal().readHidden("One-time approval code: ");
+    if (code.length !== 6) throw new Error();
+    console.log(JSON.stringify({args: process.argv.slice(2), env: process.env}));
+    process.exitCode = 2;`,
+  );
+  const run = `
+    import { places } from "./deploy/local/factory.ts";
+    import { runProject } from "./deploy/local/project.ts";
+    process.exitCode = await runProject(["idle"], places(process.env.HOME), process.env, process.argv[1]);
+  `;
+  const result = spawnSync(
+    "python3",
+    ["apps/cli/tests/approval-pty.py", process.execPath, "--input-type=module", "--eval", run, operator],
+    {
+      cwd: repository,
+      env: { HOME: user, PATH: `${user}:${process.env.PATH}`, FACTORY_TOKEN: "synthetic", OTHER: "unrelated" },
+      input: "937581\n",
+      encoding: "utf8",
+      timeout: 15_000,
+    },
+  );
+  assert.equal(result.status, 2, result.stderr || result.stdout);
+  const { args, env } = JSON.parse(result.stdout.slice(result.stdout.indexOf("{")));
+  assert.deepEqual(args, ["project", "idle"]);
+  assert.equal(env.FACTORY_TOKEN, "synthetic");
+  assert.equal(env.OTHER, undefined);
+  assert.equal(env.FACTORY_LOGIN_ROOT, join(user, "logins"));
+  assert.equal(env.FACTORY_DATA_ROOT, join(user, "data"));
+  assert.equal(env.FACTORY_SECRETS_ROOT, join(user, "secrets"));
+  assert.equal(env.FACTORY_SANDBOX_IMAGE, image);
+  assert.deepEqual([env.PGHOST, env.PGPORT, env.PGDATABASE], ["127.0.0.1", "5543", "demo"]);
+});

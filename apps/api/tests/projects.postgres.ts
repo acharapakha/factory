@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
   appendFileSync,
@@ -280,6 +280,45 @@ async function open(who: keyof typeof services, projectId: ProjectId, instance =
   const scope = await db.resolveScope(serviceIdentities(instance)[who], projectId);
   return { db, scope };
 }
+
+// Only a complete check can let an update proceed, even if a project's file is gone.
+test("project commands distinguish idle, open work and an incomplete check", async () => {
+  const { projectId, run, file } = project("inventory");
+  await run();
+  rmSync(file);
+  const read = (verb: string, expected: number) => {
+    const { status, stdout, stderr } = spawnSync(process.execPath, ["src/main.ts", "project", verb], {
+      cwd: new URL("../", import.meta.url),
+      env: environment(),
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    assert.equal(status, expected, stderr);
+    assert.equal(expected ? stdout : stderr, "");
+    return expected ? stderr : stdout;
+  };
+  assert.match(read("idle", 0), /idle.*closes nothing.*admission/);
+  const { rows } = await operator.query("select version from public.projects where id=$1", [projectId]);
+  const stored = { projectId, lifecycle: "active", version: rows[0]?.version, openWork: false };
+  assert.deepEqual(JSON.parse(read("inventory", 0)), { projects: [stored], idle: true });
+
+  await within(
+    projectId,
+    `insert into public.intakes values
+    ('${projectId}','fresh','source','one',1,'ticket','task','{"disposition":"observed"}','{}',null,null,now())`,
+  );
+  assert.match(read("idle", 2), /open.*closes nothing/);
+  assert.deepEqual(JSON.parse(read("inventory", 0)), { projects: [{ ...stored, openWork: true }], idle: false });
+  await within(projectId, "delete from public.intakes where intake_id='fresh'");
+
+  const grant = "update public.project_grants set state=$2 where target_project_id=$1 and grant_kind=1";
+  await operator.query(grant, [projectId, 2]);
+  try {
+    for (const verb of ["inventory", "idle"]) assert.match(read(verb, 1), /Access .*closed/);
+  } finally {
+    await operator.query(grant, [projectId, 1]);
+  }
+});
 
 // An operator repeats the command after every doubt, so a repetition must be free of effects.
 test("a second run changes nothing, and only the project's own services can read it", async () => {

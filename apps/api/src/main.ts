@@ -4,12 +4,12 @@ import { serve } from "./bindings/serve.ts";
 
 async function project(args: string[]) {
   // Loaded only here: the service and the login commands need neither the database nor Temporal.
-  const { projectCommand, setupMessage } = await import("./bindings/projects.ts");
+  const { projectCommand, setupMessage, WorkOpen } = await import("./bindings/projects.ts");
   try {
     process.stdout.write(`${await projectCommand(args)}\n`);
   } catch (error) {
     process.stderr.write(`${setupMessage(error)}\n`);
-    process.exitCode = 1;
+    process.exitCode = error instanceof WorkOpen ? 2 : 1;
   }
 }
 

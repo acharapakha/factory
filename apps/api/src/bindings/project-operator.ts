@@ -1,0 +1,74 @@
+import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
+import { ProvisionError, readiness } from "@acharapakha/factory-platform-db";
+import { openDirectory } from "@acharapakha/factory-platform-db/provision";
+import { clientAuth, logins } from "./logins.ts";
+
+/**
+ * Every message is fixed text, a setting's name or a line number. Nothing quotes a file, a login or a driver.
+ * An open ticket is named by its ID.
+ */
+export class SetupProblem extends Error {}
+
+export type Env = Readonly<Record<string, string | undefined>>;
+
+export function setting(env: Env, name: string, fallback?: string): string {
+  const value = env[name]?.trim() || fallback;
+  if (!value) throw new SetupProblem(`Set ${name}.`);
+  return value;
+}
+
+/** The person at this terminal, by the same login their clients use. */
+export async function ownerLogin(env: Env) {
+  const token = setting(env, "FACTORY_TOKEN");
+  const login = await clientAuth(token).authenticate();
+  if (!login.ok) {
+    // Throws when the folder or the store is the reason, or nobody has logged in yet.
+    await logins.list();
+    throw new SetupProblem("FACTORY_TOKEN is no valid login. Create one with: login create <device>");
+  }
+  const { actor, verifiedOwnerChannel, origin } = login.value;
+  if (actor.kind !== "human" || !verifiedOwnerChannel || origin !== "human" || actor.via || actor.onBehalfOf)
+    throw new SetupProblem("Only the owner's own login can run this command, not a delegated one.");
+  return login.value;
+}
+
+export async function openProjectDatabase(env: Env, closing: AsyncDisposableStack) {
+  const secrets = fileSecretStore({ root: setting(env, "FACTORY_SECRETS_ROOT") });
+  const database = async (role: "factory_app" | "factory_migrator") => {
+    const password = await secrets.get(`postgres/${role}`);
+    if (!password.ok) throw new SetupProblem(`FACTORY_SECRETS_ROOT holds no usable postgres/${role}.`);
+    return {
+      host: setting(env, "PGHOST"),
+      port: Number(setting(env, "PGPORT", "5432")),
+      database: setting(env, "PGDATABASE"),
+      password: password.value,
+    };
+  };
+  const service = await database("factory_app");
+  const operator = await database("factory_migrator");
+  const ready = readiness("factory_app");
+  closing.defer(ready.close);
+  if (!(await ready.selfCheck(service)))
+    throw new SetupProblem("The database isn't reachable, or its schema isn't current. Run the migrations first.");
+  const directory = openDirectory({ ...operator, max: 1, ready });
+  closing.defer(directory.close);
+  return { directory, service: { ...service, max: 1, ready } };
+}
+
+export class WorkOpen extends SetupProblem {}
+
+export async function projectOperator(verb: "inventory" | "idle", env: Env): Promise<string> {
+  const owner = await ownerLogin(env);
+  await using closing = new AsyncDisposableStack();
+  const { directory } = await openProjectDatabase(env, closing);
+  const result = await directory.inventory(owner).catch((error: unknown) => {
+    if (error instanceof ProvisionError) throw error;
+    throw new SetupProblem("Could not check every project. Check the database and try again.");
+  });
+  if (verb === "inventory") return JSON.stringify(result);
+
+  // The directory also checks evaluations, which don't appear in the list of standard projects.
+  const warning = "This check closes nothing. Close admission separately before relying on the result.";
+  if (!result.idle) throw new WorkOpen(`Work is still open. ${warning}`);
+  return `The factory was idle at the time of the check. ${warning}`;
+}

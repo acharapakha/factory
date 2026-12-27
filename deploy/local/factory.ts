@@ -24,6 +24,7 @@ import { DatabaseSync } from "node:sqlite";
 import { readProjectYaml } from "../../packages/features/projects/src/project-yaml.ts";
 import { criticalPathsOf, passthroughOf } from "../../packages/features/projects/src/switches.ts";
 import { parseAccountEmails } from "../../packages/features/session/src/activities/host/accounts.ts";
+import { runProject } from "./project.ts";
 import { type Program, supervise } from "./supervisor.ts";
 
 const REPOSITORY = realpathSync(join(import.meta.dirname, "../.."));
@@ -628,6 +629,13 @@ function checkProject({ file }: Project, env: NodeJS.ProcessEnv): Promise<string
   });
 }
 
+export async function sandboxImage(env: NodeJS.ProcessEnv, docker = true) {
+  const inspect = ["image", "inspect", "sandbox-base:local", "--format", "{{range .RepoDigests}}{{println .}}{{end}}"];
+  const built = docker && !env.FACTORY_SANDBOX_IMAGE ? await ask("docker", inspect, forDocker(env)) : undefined;
+  const image = env.FACTORY_SANDBOX_IMAGE ?? built?.split("\n").find((line) => line.startsWith("sandbox-base@"));
+  return { built, image };
+}
+
 type Found = { readonly machine: Machine } | { readonly missing: string[] };
 
 /** What this machine has for the project, and in words that say what to do, everything that is missing. */
@@ -645,9 +653,7 @@ async function lookAtMachine(at: Places, env: NodeJS.ProcessEnv, docker: boolean
     missing.push(...(await checkProject(project, env)));
   }
 
-  const inspect = ["image", "inspect", "sandbox-base:local", "--format", "{{range .RepoDigests}}{{println .}}{{end}}"];
-  const built = docker && !env.FACTORY_SANDBOX_IMAGE ? await ask("docker", inspect, forDocker(env)) : undefined;
-  const image = env.FACTORY_SANDBOX_IMAGE ?? built?.split("\n").find((line) => line.startsWith("sandbox-base@"));
+  const { built, image } = await sandboxImage(env, docker);
   if (docker && !image)
     missing.push(
       built === undefined
@@ -844,12 +850,15 @@ async function boardCode(at: Places, env: NodeJS.ProcessEnv): Promise<string> {
     : `${said}\nThe board doesn't run now. Enter the code only once pnpm factory:up has named the board's address.`;
 }
 
+export { compose, folderProblem, INSTANCE_ID, PLAIN, pick };
+
 if (import.meta.main) {
   const [command, ...rest] = process.argv.slice(2);
   try {
-    if (rest.length > 0 || !["up", "secrets", "board"].includes(command ?? ""))
-      throw new Error("Usage: factory.ts up|secrets|board");
-    if (command === "secrets") console.log(makeSecrets(places()));
+    if (command === "project") process.exitCode = await runProject(rest, places(), process.env);
+    else if (rest.length > 0 || !["up", "secrets", "board"].includes(command ?? ""))
+      throw new Error("Usage: factory.ts up|secrets|board|project");
+    else if (command === "secrets") console.log(makeSecrets(places()));
     else if (command === "board") console.log(await boardCode(places(), process.env));
     else await up(places(), process.env);
   } catch (error) {

@@ -4,9 +4,8 @@ import { isAbsolute, join } from "node:path";
 import { LoginError } from "@acharapakha/factory-connectors/client-auth-file";
 import { githubCodeHost } from "@acharapakha/factory-connectors/github";
 import { claudeRuntime } from "@acharapakha/factory-connectors/runtime-claude";
-import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import { showsText } from "@acharapakha/factory-connectors/workspace-clone";
-import { type ActorRef, type Digest, validateDigest, validateId } from "@acharapakha/factory-contracts";
+import { type Digest, validateDigest, validateId } from "@acharapakha/factory-contracts";
 import {
   checkWorkType,
   githubRepository,
@@ -23,29 +22,25 @@ import {
 import { WORKSPACE_TOOL_NAMES } from "@acharapakha/factory-features/session/activities/host";
 import { DamagedPacks, loadPacks } from "@acharapakha/factory-platform/packs";
 import { ensureProjectNamespace } from "@acharapakha/factory-platform/temporal";
-import { ProvisionError, readiness } from "@acharapakha/factory-platform-db";
-import { openDirectory, openSetupRepositories } from "@acharapakha/factory-platform-db/provision";
+import { ProvisionError } from "@acharapakha/factory-platform-db";
+import { openSetupRepositories } from "@acharapakha/factory-platform-db/provision";
 import { Connection } from "@temporalio/client";
 import { StartError } from "./database.ts";
-import { clientAuth, logins, operatorError } from "./logins.ts";
+import { operatorError } from "./logins.ts";
+import {
+  type Env,
+  openProjectDatabase,
+  ownerLogin,
+  projectOperator,
+  SetupProblem,
+  setting,
+} from "./project-operator.ts";
 import { linearTracker, namesLinear, type OpenTracker } from "./project-source.ts";
 import { accountEmails } from "./scan.ts";
 
+export { WorkOpen } from "./project-operator.ts";
+
 const MAX_FILE = 64 * 1024;
-
-/**
- * Every message is fixed text, a setting's name or a line number. Nothing quotes a file, a login or a driver.
- * An open ticket is named by its ID.
- */
-class SetupProblem extends Error {}
-
-type Env = Readonly<Record<string, string | undefined>>;
-
-function setting(env: Env, name: string, fallback?: string): string {
-  const value = env[name]?.trim() || fallback;
-  if (!value) throw new SetupProblem(`Set ${name}.`);
-  return value;
-}
 
 async function readProjectFile(path: string): Promise<string> {
   try {
@@ -69,21 +64,6 @@ async function dataRoot(env: Env): Promise<string> {
   )
     throw new SetupProblem("FACTORY_DATA_ROOT must be an absolute folder of this user with mode 0700, without links.");
   return path;
-}
-
-/** The person at this terminal, by the same login their clients use. */
-async function ownerLogin(env: Env): Promise<ActorRef> {
-  const token = setting(env, "FACTORY_TOKEN");
-  const login = await clientAuth(token).authenticate();
-  if (!login.ok) {
-    // Throws when the folder or the store is the reason, or nobody has logged in yet.
-    await logins.list();
-    throw new SetupProblem("FACTORY_TOKEN is no valid login. Create one with: login create <device>");
-  }
-  const { actor, verifiedOwnerChannel, origin } = login.value;
-  if (actor.kind !== "human" || !verifiedOwnerChannel || origin !== "human" || actor.via || actor.onBehalfOf)
-    throw new SetupProblem("Only the owner's own login can set up a project, not a delegated one.");
-  return actor;
 }
 
 type Repository = NonNullable<ReturnType<typeof githubRepository>>;
@@ -224,7 +204,7 @@ export interface Outside {
 
 async function setUp(file: string, env: Env, { namespace, copy, mergeRule, tracker }: Outside) {
   const text = await readProjectFile(file);
-  const owner = await ownerLogin(env);
+  const { actor: owner } = await ownerLogin(env);
   const folder = await dataRoot(env);
   const image = setting(env, "FACTORY_SANDBOX_IMAGE");
   const sandboxImageDigest = imageDigest(image);
@@ -243,28 +223,10 @@ async function setUp(file: string, env: Env, { namespace, copy, mergeRule, track
   const { model } = project;
   const addresses = await accountEmails(accountFile, [project.provider]);
 
-  const secrets = fileSecretStore({ root: setting(env, "FACTORY_SECRETS_ROOT") });
-  const database = async (role: "factory_app" | "factory_migrator") => {
-    const password = await secrets.get(`postgres/${role}`);
-    if (!password.ok) throw new SetupProblem(`FACTORY_SECRETS_ROOT holds no usable postgres/${role}.`);
-    return {
-      host: setting(env, "PGHOST"),
-      port: Number(setting(env, "PGPORT", "5432")),
-      database: setting(env, "PGDATABASE"),
-      password: password.value,
-    };
-  };
-  const service = await database("factory_app");
-  const operator = await database("factory_migrator");
-  const ready = readiness("factory_app");
-  const closing: (() => Promise<unknown>)[] = [async () => ready.close()];
+  await using closing = new AsyncDisposableStack();
+  const { directory, service } = await openProjectDatabase(env, closing);
+  const repositories = openSetupRepositories(service);
   try {
-    if (!(await ready.selfCheck(service)))
-      throw new SetupProblem("The database isn't reachable, or its schema isn't current. Run the migrations first.");
-    const directory = openDirectory({ ...operator, max: 1, ready });
-    closing.push(directory.close);
-    const repositories = openSetupRepositories({ ...service, max: 1, ready });
-    closing.push(repositories.close);
     const host: SetupHost = {
       directory,
       repositories,
@@ -308,7 +270,7 @@ async function setUp(file: string, env: Env, { namespace, copy, mergeRule, track
     );
     return { projectId: project.projectId, kept, image, notes: [...new Set(lacking)].flatMap(listed) };
   } finally {
-    for (const close of closing.reverse()) await close().catch(() => {});
+    await repositories.close().catch(() => {});
   }
 }
 
@@ -429,10 +391,11 @@ export async function projectCommand(
   outside: Partial<Outside> = {},
 ): Promise<string> {
   const [verb, file] = args;
+  if ((verb === "inventory" || verb === "idle") && args.length === 1) return projectOperator(verb, env);
   if (verb === "archive" || verb === "delete")
     throw new SetupProblem("Archiving or deleting a project isn't supported yet.");
   if ((verb !== "setup" && verb !== "check") || !file || args.length !== 2)
-    throw new SetupProblem("Use: project setup <file>, or project check <file>");
+    throw new SetupProblem("Use: project setup <file>, project check <file>, project inventory or project idle");
   if (verb === "check") {
     const { common, presets, workTypes } = await loadPacks();
     // The machine's own values don't decide whether the file is well formed.
