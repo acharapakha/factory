@@ -7,18 +7,19 @@ import {
   linkSync,
   lstatSync,
   openSync,
+  readdirSync,
   readSync,
   realpathSync,
   unlinkSync,
 } from "node:fs";
 import { open } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { setTimeout } from "node:timers/promises";
 import {
   type Digest,
   formats,
   type ProjectId,
   validateDigest,
+  validateGitBranchName,
   validateId,
   validateInstant,
   validateProjectId,
@@ -80,11 +81,13 @@ export type ProjectRequestHold = { kind: "update" | "backup"; since: string; pro
 
 const requestLimit = 4096;
 const keyPattern = /^[0-9a-f]{64}$/;
-const repositoryPattern = /^(?:https:\/\/github\.com\/)?[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/([a-zA-Z0-9_.-]{1,100})$/;
+const repositoryPattern =
+  /^(?:https:\/\/github\.com\/)?[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}\/([A-Za-z0-9_.-]{1,100})$/;
 
 function repositoryName(repository: unknown): string | undefined {
-  const name = typeof repository === "string" ? repositoryPattern.exec(repository)?.[1] : undefined;
-  return name === "." || name === ".." ? undefined : name;
+  if (typeof repository !== "string") return undefined;
+  const name = repositoryPattern.exec(repository.replace(/(?:\.git)?\/?$/i, ""))?.[1];
+  return name && name !== "." && name !== ".." && !/\.git$/i.test(name) ? name : undefined;
 }
 
 export function nameOf(repository: string): string | undefined {
@@ -126,7 +129,7 @@ function fields(
 
 const uuid = (value: unknown): value is ProjectId => validateProjectId(value) && formats.uuid(value);
 const printable = (value: unknown): value is string =>
-  typeof value === "string" && value.length > 0 && value.isWellFormed() && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(value);
+  typeof value === "string" && value.trim().length > 0 && value.isWellFormed() && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(value);
 
 function teamName(value: unknown): value is string {
   return printable(value) && value === value.trim() && Array.from(value).length <= 100;
@@ -146,7 +149,12 @@ function isRequest(value: unknown): value is ProjectRequest {
 }
 
 function isTeam(value: unknown): value is Team {
-  return fields(value, ["key", "name"]) && validateId(value.key) && teamName(value.name);
+  return (
+    fields(value, ["key", "name"]) &&
+    typeof value.key === "string" &&
+    /^[A-Za-z0-9_-]{1,64}$/.test(value.key) &&
+    teamName(value.name)
+  );
 }
 
 export function isProjectRequestFound(value: unknown): value is ProjectRequestFound {
@@ -163,11 +171,12 @@ export function isProjectRequestFound(value: unknown): value is ProjectRequestFo
       "skippedPaths",
     ]) &&
     repositoryName(value.repository) !== undefined &&
-    validateId(value.account) &&
-    printable(value.baseBranch) &&
+    typeof value.account === "string" &&
+    /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/.test(value.account) &&
+    validateGitBranchName(value.baseBranch) &&
     isTeam(value.team) &&
     validateId(value.profile) &&
-    printable(value.model) &&
+    validateId(value.model) &&
     validateId(value.workType) &&
     Array.isArray(value.allowedHosts) &&
     value.allowedHosts.length === 0 &&
@@ -179,9 +188,10 @@ export function isProjectRequestFound(value: unknown): value is ProjectRequestFo
 export function isProjectRequestProblem(value: unknown): value is ProjectRequestProblem {
   return (
     fields(value, ["step", "code"], ["subject", "matches"]) &&
-    validateId(value.step) &&
+    typeof value.step === "string" &&
+    /^[a-z][a-z0-9_]{0,63}$/.test(value.step) &&
     problemCodes.some((code) => code === value.code) &&
-    (!("subject" in value) || validateProjectName(value.subject)) &&
+    (!("subject" in value) || validateId(value.subject)) &&
     (!("matches" in value) || (Array.isArray(value.matches) && value.matches.every(isTeam)))
   );
 }
@@ -212,8 +222,6 @@ function isHold(value: unknown): value is ProjectRequestHold {
   );
 }
 
-class LinkedRecord extends Error {}
-
 function errorCode(error: unknown, code: string): boolean {
   return error instanceof Error && "code" in error && error.code === code;
 }
@@ -229,7 +237,39 @@ function privateFolder(folder: string): void {
     throw new Error("The project requests folder must be a private canonical directory.");
 }
 
+function syncFolder(folder: string): void {
+  const dir = openSync(folder, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  try {
+    fsyncSync(dir);
+  } finally {
+    closeSync(dir);
+  }
+}
+
+function removeTemporary(file: string): void {
+  try {
+    unlinkSync(file);
+  } catch (error) {
+    if (!errorCode(error, "ENOENT")) throw error;
+  }
+}
+
+// A reader can finish publication if the writer paused or died between link and unlink.
+function finishPublication(file: string, fd: number): void {
+  const folder = dirname(file);
+  const prefix = `.${basename(file, ".request.json")}.`;
+  const request = fstatSync(fd, { bigint: true });
+  for (const name of readdirSync(folder)) {
+    if (!name.startsWith(prefix) || !name.endsWith(".new") || !formats.uuid(name.slice(prefix.length, -4))) continue;
+    const path = join(folder, name);
+    const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+    if (stat?.isFile() && stat.dev === request.dev && stat.ino === request.ino) removeTemporary(path);
+  }
+  syncFolder(folder);
+}
+
 function readRecord<T>(file: string, valid: (value: unknown) => value is T, limit = requestLimit): T | undefined {
+  if (file !== join(dirname(file), basename(file))) throw new Error("Invalid project request file name.");
   let fd: number;
   try {
     privateFolder(dirname(file));
@@ -242,7 +282,10 @@ function readRecord<T>(file: string, valid: (value: unknown) => value is T, limi
     const stat = fstatSync(fd);
     if (!stat.isFile() || stat.uid !== process.getuid?.() || (stat.mode & 0o7777) !== 0o600 || stat.size > limit)
       throw new Error("Unsafe project request record.");
-    if (stat.nlink !== 1) throw new LinkedRecord("Linked project request record.");
+    if (stat.nlink !== 1) {
+      if (stat.nlink > 1 && file.endsWith(".request.json")) finishPublication(file, fd);
+      if (fstatSync(fd).nlink !== 1) throw new Error("Linked project request record.");
+    }
     // Bound the read itself even if the file grows after fstat.
     const bytes = Buffer.alloc(limit + 1);
     let size = 0;
@@ -266,6 +309,7 @@ function readRecord<T>(file: string, valid: (value: unknown) => value is T, limi
 }
 
 export function readRequest(file: string): ProjectRequest | undefined {
+  if (!/^[0-9a-f]{64}\.request\.json$/.test(basename(file))) throw new Error("Invalid project request file name.");
   const request = readRecord(file, isRequest);
   if (request && basename(file) !== `${requestKey(request)}.request.json`)
     throw new Error("Project request record does not match its file name.");
@@ -296,8 +340,9 @@ export async function store(folder: string, request: ProjectRequest) {
   const candidate: unknown = JSON.parse(text);
   if (!isRequest(candidate) || Buffer.byteLength(text) > requestLimit)
     throw new Error("Invalid project request record.");
-  const { request: file } = requestPaths(folder, requestKey(candidate));
-  const next = join(folder, `.${randomUUID()}.new`);
+  const key = requestKey(candidate);
+  const { request: file } = requestPaths(folder, key);
+  const next = join(folder, `.${key}.${randomUUID()}.new`);
   let stored = false;
   const temporary = await open(next, "wx", 0o600);
   try {
@@ -315,28 +360,12 @@ export async function store(folder: string, request: ProjectRequest) {
       if (!errorCode(error, "EEXIST")) throw error;
     }
   } finally {
-    // Keep the interval with two links as short as possible.
-    unlinkSync(next);
+    removeTemporary(next);
   }
 
-  let current: ProjectRequest | undefined;
-  for (let attempt = 0; ; attempt++) {
-    try {
-      current = readRequest(file);
-      break;
-    } catch (error) {
-      // Another process may have just linked its temporary file to the final name.
-      if (!(error instanceof LinkedRecord) || attempt === 10) throw error;
-      await setTimeout(10);
-    }
-  }
+  const current = readRequest(file);
   if (!current) throw new Error("Project request vanished after publication.");
-  const dir = openSync(folder, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
-  try {
-    fsyncSync(dir);
-  } finally {
-    closeSync(dir);
-  }
+  syncFolder(folder);
   const same =
     current.repository === candidate.repository &&
     current.linearTeam === candidate.linearTeam &&
