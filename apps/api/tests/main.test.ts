@@ -196,7 +196,12 @@ test("validates and scans a plain project request before the handler acts", {
   const accepted = await send(JSON.stringify(body));
   assert.equal(accepted.status, 202);
   assert.deepEqual(await accepted.json(), body);
-  for (const invalid of [undefined, "{", JSON.stringify({ ...body, requestId: "bad" })]) {
+  for (const invalid of [
+    undefined,
+    "{",
+    JSON.stringify({ ...body, requestId: "bad" }),
+    JSON.stringify({ ...body, extra: "x" }),
+  ]) {
     const response = await send(invalid);
     assert.equal(response.status, 400);
     assert.match(await response.text(), /"code":"invalid_request"/);

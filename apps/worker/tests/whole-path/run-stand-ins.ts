@@ -134,11 +134,13 @@ function runOf(world: World, fence: RunRow["fence"], assignmentId: string): RunR
   return run;
 }
 
-export const admit: StandIn<"scheduling.admit.v1"> =
-  (world: World) =>
+export const admit: StandIn<"scheduling.admit.v1"> = (world) => admitProfile(world, PROFILE);
+
+export const admitProfile =
+  (world: World, expected: string): ReturnType<typeof admit> =>
   async ({ requestId, fence, assignmentId, profileId }) => {
     runOf(world, fence, assignmentId);
-    world.must(profileId === PROFILE, `profile ${profileId} was not chosen`);
+    world.must(profileId === expected, `profile ${profileId} was not chosen`);
     if (world.slot !== null && world.slot !== requestId) return { variant: "unavailable", reason: "no_slot" };
     world.slot = requestId;
     return { variant: "granted", reservationIds: [SLOT], generation: 1, hostId: HOST };

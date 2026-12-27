@@ -198,7 +198,7 @@ function errorCode(error: unknown, code: string): boolean {
   return error instanceof Error && "code" in error && error.code === code;
 }
 
-function privateFolder(folder: string): void {
+export function privateFolder(folder: string): void {
   const stat = lstatSync(folder);
   if (
     !stat.isDirectory() ||

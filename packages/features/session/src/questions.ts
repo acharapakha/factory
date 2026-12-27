@@ -29,6 +29,8 @@ export function profileCheck(
 }
 
 interface ProfileChecks extends ProjectQuestion {
+  readonly runnerStart: number;
+  readonly sequence: number;
   readonly passed: readonly Digest[];
 }
 
@@ -124,11 +126,16 @@ const asksForRuns = (value: unknown): value is RunsQuestion =>
 const asksForProject = (value: unknown): value is ProjectQuestion =>
   isObject(value) && Object.keys(value).length === 1 && "projectId" in value && validateProjectId(value.projectId);
 
+const positiveInteger = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 const reportsChecks = (value: unknown): value is ProfileChecks =>
   isObject(value) &&
-  Object.keys(value).length === 2 &&
+  Object.keys(value).length === 4 &&
   "projectId" in value &&
   validateProjectId(value.projectId) &&
+  "runnerStart" in value &&
+  positiveInteger(value.runnerStart) &&
+  "sequence" in value &&
+  positiveInteger(value.sequence) &&
   "passed" in value &&
   isList(value.passed) &&
   value.passed.every(validateDigest);

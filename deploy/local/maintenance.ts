@@ -38,7 +38,8 @@ const recordedLauncher = (at: Places) => (present(at.running) ? read<readonly La
 export function onlyMaintenance(at: Places) {
   const problem = folderProblem(at.home);
   if (problem) throw new Refused(problem);
-  const lock = new DatabaseSync(join(at.home, "additions.lock"));
+  // The launcher's look at the lock takes it for a moment. That is no other command.
+  const lock = new DatabaseSync(join(at.home, "additions.lock"), { timeout: 1000 });
   try {
     lock.exec("BEGIN EXCLUSIVE");
     return lock;

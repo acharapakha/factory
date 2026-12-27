@@ -12,7 +12,7 @@ A self-hosted software development factory: coding agents orchestrated on a dura
 - **Permissions.** Layered identity, policy, sandbox and human approval. Agents never hold raw credentials.
 - **State and events.** Postgres as the system of record, an event bus for live updates, and git for code state.
 - **Self-improvement.** Lessons from past runs proposed as reviewed, eval-gated changes to skills and playbooks.
-- **Interfaces.** A web console, plus an iPhone app for approvals and review.
+- **Interfaces.** A web console. The Mac and iPhone apps have [a repository of their own](https://github.com/acharapakha/factory-apple).
 
 ## Repository layout
 

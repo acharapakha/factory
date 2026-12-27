@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { SLIDE_RULES_ID, slideRulesCss } from "../node_modules/@astryxdesign/core/dist/Layer/layerSlideRules.js";
@@ -54,14 +53,4 @@ test("the page build takes its first paint, card colors and dimensions from the 
   } finally {
     Object.assign(tokens, original);
   }
-});
-
-const native = new URL("../../apple/tokens.json", import.meta.url);
-test("shared theme values agree with Apple", { skip: !existsSync(native) }, () => {
-  const {
-    // The width of a zero relative to ordinary letters depends on the web font stack.
-    typography: { fontFamily, proseLineLengthCh, ...typography },
-    ...shared
-  } = tokens;
-  assert.partialDeepStrictEqual(JSON.parse(readFileSync(native, "utf8")), { ...shared, typography });
 });

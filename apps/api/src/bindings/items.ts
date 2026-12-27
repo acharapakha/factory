@@ -25,6 +25,8 @@ import { ticketBindings } from "./tickets.ts";
 import { workBindings } from "./work.ts";
 
 const servingBuild = "api";
+// Runners refresh every minute. Allow a missed refresh and time for a retry.
+const passLifetimeMs = 150_000;
 
 type Database = Pick<ReturnType<typeof openRepositories>, "resolveScope" | "listProjects">;
 
@@ -51,6 +53,7 @@ export async function openItems(
   tracker: OpenTracker,
   { approvalCode, passthrough }: { readonly approvalCode: boolean; readonly passthrough: ProjectId | undefined },
   readiness: ProjectReadiness,
+  now = () => performance.now(),
 ) {
   if (env.PGHOST === undefined) return undefined;
   const { served, ready } = readiness;
@@ -65,13 +68,24 @@ export async function openItems(
   if (requests !== undefined && !isAbsolute(requests))
     throw new StartError("FACTORY_PROJECT_REQUESTS must be an absolute folder.");
   const checks = await openChecks(env, login.password);
-  const passed = new Map<ProjectId, ReadonlySet<Digest>>();
-  const checked: NonNullable<HostQuestions["checked"]> = async ({ projectId, passed: pins }) => {
-    passed.set(projectId, new Set(pins));
+  const passes = new Map<ProjectId, { pins: ReadonlySet<Digest>; expiresAt: number }>();
+  const passed = (projectId: ProjectId) => {
+    const report = passes.get(projectId);
+    return report && now() < report.expiresAt ? report.pins : undefined;
+  };
+  // An aborted request can still reach us after a withdrawal or a runner restart.
+  const latest = new Map<ProjectId, { runnerStart: number; sequence: number }>();
+  const checked: NonNullable<HostQuestions["checked"]> = async ({ projectId, runnerStart, sequence, passed: pins }) => {
+    const last = latest.get(projectId);
+    if (last && (runnerStart < last.runnerStart || (runnerStart === last.runnerStart && sequence <= last.sequence)))
+      return true;
+    latest.set(projectId, { runnerStart, sequence });
+    if (pins.length) passes.set(projectId, { pins: new Set(pins), expiresAt: now() + passLifetimeMs });
+    else passes.delete(projectId);
     return true;
   };
   const { db: opened, close } = await openDatabase(login, 8);
-  const database = chatReach(opened, owner);
+  const database = chatReach(opened, logins.owner);
   const db = servedProjects(database, served);
   const source = await projectSource(tracker, db, env).catch(async (error: unknown) => {
     await close();
@@ -90,18 +104,16 @@ export async function openItems(
     ...stepBindings(db, servingBuild),
     ...commandBindings(approving),
     ...ticketBindings(db, source),
-    ...(owner
-      ? instanceProjects({
-          owner,
-          readiness,
-          folder: requests,
-          async ownsInstance(who) {
-            const instance = await opened.resolveScope(who, "_instance");
-            return instance.ok && isOwner(instance.value);
-          },
-          listProjects: (caller) => db.listProjects(caller),
-        })
-      : []),
+    ...instanceProjects({
+      owner: logins.owner,
+      readiness,
+      folder: requests,
+      async ownsInstance(who) {
+        const instance = await opened.resolveScope(who, "_instance");
+        return instance.ok && isOwner(instance.value);
+      },
+      listProjects: (caller) => db.listProjects(caller),
+    }),
     // Before the first login there is nobody who could approve.
     ...(owner
       ? approvalBindings({

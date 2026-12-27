@@ -11,12 +11,13 @@ import {
   validateRequestProjectInput,
 } from "@acharapakha/factory-contracts";
 import { isChat } from "./chat-login.ts";
-import { type Binding, OperationProblem } from "./http.ts";
+import { type Binding, type CheckCommand, OperationProblem } from "./http.ts";
 import {
   nameOf,
   type ProjectRequest,
   type ProjectRequestProblem,
   type ProjectRequestState,
+  privateFolder,
   readHold,
   readRequest,
   readState,
@@ -53,6 +54,8 @@ function entryAt(folder: string, key: string): Entry | undefined {
 function entriesIn(folder: string): Entry[] {
   let files: string[];
   try {
+    // In a folder that others can write to, no request can be read. That must not look like none.
+    privateFolder(folder);
     files = readdirSync(folder);
   } catch {
     throw unavailable();
@@ -76,8 +79,29 @@ function stateOf({ state }: Entry, { served, ready }: Publication) {
   if (!state || state.state === "refused") return state?.state ?? "checking";
   if (ready.includes(state.projectId)) return "ready";
   // A project is served shortly before its request says that it starts.
-  if (state.state === "setting_up" && served.includes(state.projectId)) return "starting";
+  if ((state.state === "checking" || state.state === "setting_up") && served.includes(state.projectId))
+    return "starting";
   return state.state === "ready" ? "down" : state.state;
+}
+
+/**
+ * Every served project and every request once, joined by the project's ID: clients refuse a list that names an ID twice.
+ * The newest request that isn't refused keeps the ID. An older one with the same ID counts as unread.
+ */
+function joined(
+  entries: readonly Entry[],
+  served: readonly ProjectId[],
+): { id?: ProjectId; entry?: Entry | undefined }[] {
+  const holders = new Map<ProjectId, Entry>();
+  for (const entry of entries)
+    if (entry.state && entry.state.state !== "refused") holders.set(entry.state.projectId, entry);
+  const others = entries.flatMap((entry) => {
+    const { request, state } = entry;
+    if (!state || state.state === "refused") return [{ entry }];
+    if (holders.get(state.projectId) !== entry) return [{ entry: { request, state: undefined } }];
+    return served.includes(state.projectId) ? [] : [{ entry }];
+  });
+  return [...served.map((id) => ({ id, entry: holders.get(id) })), ...others];
 }
 
 const problemOf = ({ matches, ...problem }: ProjectRequestProblem): NonNullable<Row["problem"]> => ({
@@ -92,7 +116,8 @@ export function instanceProjects({
   ownsInstance,
   listProjects,
 }: {
-  readonly owner: ActorRef;
+  /** Asked each time, because the first login can come after the start. */
+  readonly owner: () => Promise<ActorRef | undefined>;
   readonly readiness: Pick<ProjectReadiness, "publication" | "launcherGone">;
   /** Where the launcher looks for requests. Without it nobody carries one out. */
   readonly folder: string | undefined;
@@ -104,7 +129,9 @@ export function instanceProjects({
   async function mayAsk(caller: ClientPrincipal) {
     if (!isChat(caller)) return caller.verifiedOwnerChannel && (await ownsInstance(caller));
     const { onBehalfOf, instanceId } = caller.actor;
-    return onBehalfOf === owner.actorId && instanceId === owner.instanceId && (await ownsInstance(owner));
+    const person = await owner();
+    if (!person || onBehalfOf !== person.actorId || instanceId !== person.instanceId) return false;
+    return ownsInstance(person);
   }
 
   function closedBecause(publication: Publication | undefined): Closed | undefined {
@@ -126,9 +153,17 @@ export function instanceProjects({
     return { requestId, name, state, since: entry.state?.since ?? since };
   }
 
-  async function keep(folder: string, caller: ClientPrincipal, input: RequestProjectInput, name: string) {
+  async function keep(
+    folder: string,
+    caller: ClientPrincipal,
+    input: RequestProjectInput,
+    name: string,
+    checkLogin: CheckCommand | undefined,
+  ) {
     const { requestId, repository, linearTeam } = input;
     const identity = { instanceId: caller.actor.instanceId, principalScopeId: caller.principalScopeId, requestId };
+    // The login may have ended while the request was checked or stood in line.
+    await checkLogin?.();
     const known = entryAt(folder, requestKey(identity));
     if (known) {
       const { request } = known;
@@ -146,14 +181,14 @@ export function instanceProjects({
 
   /** One at a time, so that requests that come at once can't pass the limit together. */
   let last: Promise<unknown> = Promise.resolve();
-  const request: Binding[1] = async (caller, input, _params, _stepUp, check) => {
+  const request: Binding[1] = async (caller, input, _params, _stepUp, check, _cleanResult, checkLogin) => {
     if (!(await mayAsk(caller))) return undefined;
     await check?.();
     if (!validateRequestProjectInput(input)) throw new OperationProblem("invalid_request");
     const name = input.name ?? nameOf(input.repository);
     if (!name) throw new OperationProblem("invalid_request");
     if (!folder) throw unavailable();
-    const next = last.then(() => keep(folder, caller, input, name));
+    const next = last.then(() => keep(folder, caller, input, name, checkLogin));
     last = next.catch(() => {});
     return next.catch((error: unknown) => {
       // What the file system says can name a private path.
@@ -181,8 +216,9 @@ export function instanceProjects({
 
   const list: Binding[1] = async (caller): Promise<InstanceProjects | undefined> => {
     if (!(await mayAsk(caller))) return undefined;
-    const visible = await listProjects(caller);
     const publication = readiness.publication();
+    // Asked second, so that a project served in between isn't taken for one the caller can't open.
+    const visible = await listProjects(caller);
     const because = closedBecause(publication);
     // Without the launcher's word nothing is known to run. Only a launcher that is gone explains that by itself.
     if (!publication && because !== "launcher_gone") throw unavailable();
@@ -192,25 +228,17 @@ export function instanceProjects({
       : [];
     // The chats act for the owner, who therefore sees what each of them asked for. A chat sees only its own requests.
     const shown = ({ request }: Entry) => !isChat(caller) || request.principalScopeId === caller.principalScopeId;
-    const added = new Set<Entry>();
-    const projects = current.served
-      .filter((id) => visible.includes(id))
-      .map((id): Row => {
-        const entry = entries.findLast(({ state }) => state?.projectId === id && state.state !== "refused");
-        if (entry) added.add(entry);
-        const state = entry ? stateOf(entry, current) : current.ready.includes(id) ? "ready" : "down";
-        return {
-          ...(entry && shown(entry) && rowOf(caller, entry, current)),
-          name: current.names[id] ?? `project-${id}`,
-          projectId: id,
-          state,
-        };
-      });
-    const requests = entries.filter((entry) => !added.has(entry) && shown(entry));
+    const projects = joined(entries, current.served).flatMap(({ id, entry }): Row[] => {
+      const asked = entry && shown(entry) ? rowOf(caller, entry, current) : undefined;
+      if (id === undefined) return asked ? [asked] : [];
+      if (!visible.includes(id)) return [];
+      const state = entry ? stateOf(entry, current) : current.ready.includes(id) ? "ready" : "down";
+      return [{ ...asked, name: current.names[id] ?? `project-${id}`, projectId: id, state }];
+    });
     return {
       acceptsProjects: because === undefined,
       ...(because && { closedBecause: because }),
-      projects: [...projects, ...requests.map((entry) => rowOf(caller, entry, current))],
+      projects,
     };
   };
 

@@ -12,6 +12,7 @@ import {
   ADMISSION_WARNING,
   addresses,
   databaseEnv,
+  localProjects,
   onlyStart,
   type Places,
   places,
@@ -202,7 +203,11 @@ async function main(env: NodeJS.ProcessEnv) {
   const until = Date.now() + hour;
   if (action === "drain") requireClear(home);
   const launcher = action === "drain" ? await waitForAdditions(home, "update", until) : undefined;
-  const files = await projectFiles(home, env, action === "stopped");
+  // An unfinished addition must not keep the owner from opening admission again.
+  const files =
+    action === "abort"
+      ? (await localProjects(home, env)).map(({ projectId }) => projectId)
+      : await projectFiles(home, env, action === "stopped");
   const projects = servedProjects(env, files);
   let owner: Owner | undefined;
   if (action === "abort" || action === "drain") {
