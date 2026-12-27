@@ -196,8 +196,7 @@
           "client_too_old",
           "POLICY_STORE_UNAVAILABLE",
           "login_unavailable"
-        ],
-        "x-factory-lifecycle": "draft"
+        ]
       }
     },
     "/v1/instance/project-requests": {
@@ -329,7 +328,6 @@
           "scan_timeout",
           "login_unavailable"
         ],
-        "x-factory-lifecycle": "draft",
         "requestBody": {
           "required": true,
           "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RequestProjectInput_v1" } } }
@@ -1520,7 +1518,6 @@
       },
       "InstanceProjectState_v1": {
         "title": "InstanceProjectState",
-        "$comment": "lifecycle: draft.",
         "description": "Current state of a project or a request to add it.",
         "type": "string",
         "x-factory-open": true,
@@ -1528,7 +1525,6 @@
       },
       "InstanceProjects_v1": {
         "title": "InstanceProjects",
-        "$comment": "lifecycle: draft.",
         "description": "Projects of this instance, with the requests to add or change one.",
         "type": "object",
         "x-factory-open": true,
@@ -1640,7 +1636,6 @@
       },
       "ProjectRepository_v1": {
         "title": "ProjectRepository",
-        "$comment": "lifecycle: draft.",
         "description": "A GitHub owner and repository, optionally prefixed by https://github.com/ and followed by a .git suffix and a trailing slash. The repository name alone is 1 to 100 characters.",
         "type": "string",
         "maxLength": 164,
@@ -1648,7 +1643,6 @@
       },
       "ProjectRequestProblemCode_v1": {
         "title": "ProjectRequestProblemCode",
-        "$comment": "lifecycle: draft.",
         "description": "A problem while checking or setting up a project request.",
         "type": "string",
         "x-factory-open": true,
@@ -1676,7 +1670,6 @@
       },
       "ProjectTeamMatch_v1": {
         "title": "ProjectTeamMatch",
-        "$comment": "lifecycle: draft.",
         "description": "A Linear team identified by its key and name.",
         "type": "object",
         "x-factory-open": true,
@@ -1688,7 +1681,6 @@
       },
       "ProjectTeamName_v1": {
         "title": "ProjectTeamName",
-        "$comment": "lifecycle: draft.",
         "description": "A Linear team name or search key without surrounding whitespace, control characters or line breaks.",
         "type": "string",
         "minLength": 1,
@@ -1697,7 +1689,6 @@
       },
       "RequestProjectInput_v1": {
         "title": "RequestProjectInput",
-        "$comment": "lifecycle: draft.",
         "description": "Request a project from a GitHub repository and a Linear team. Reusing the client-generated requestId with the same content returns the same request. Reusing it with different content gives IDEMPOTENCY_CONFLICT.",
         "type": "object",
         "additionalProperties": false,
@@ -1711,7 +1702,6 @@
       },
       "RequestProjectResult_v1": {
         "title": "RequestProjectResult",
-        "$comment": "lifecycle: draft.",
         "description": "The status of the accepted request, also visible on the instance project list.",
         "type": "object",
         "x-factory-open": true,

@@ -5,10 +5,10 @@ import { join, resolve } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { operations } from "@acharapakha/factory-contracts/operations";
 import { ApiError, type CallOptions, createClient } from "@acharapakha/factory-contracts/sdk";
-import { commandLine } from "@acharapakha/factory-contracts/words";
+import { commandLine, projectClosed } from "@acharapakha/factory-contracts/words";
 import type { Outcome, Verb } from "./index.ts";
 import { InputCancelled, NoTerminal } from "./input-errors.ts";
-import { CLOSED, shownProject } from "./project-text.ts";
+import { shownProject } from "./project-text.ts";
 import {
   digest,
   ID,
@@ -297,7 +297,7 @@ export function createCommands(
     const closed = closedBecause && {
       status: "refused" as const,
       code: "projects_closed",
-      sentence: CLOSED[closedBecause],
+      sentence: projectClosed(closedBecause),
     };
     return { client: client(), project: projectId, name: row.name, revision, closed };
   }
@@ -395,7 +395,7 @@ export function createCommands(
           const rows = projects.map((row) => shownProject(row, projects, closedBecause));
           const text = rows.map(({ projectId = "-", name, now }) => `${projectId}  ${JSON.stringify(name)}  ${now}`);
           if (!rows.length) text.push("This login opens no project.");
-          if (closedBecause) text.push(CLOSED[closedBecause]);
+          if (closedBecause) text.push(projectClosed(closedBecause));
           return { status: "ok", data: { projects: rows, acceptsProjects, closedBecause }, text: text.join("\n") };
         }
         const projects = await Promise.all(
@@ -430,7 +430,8 @@ export function createCommands(
         // A request that the factory already has is answered even while it takes no new ones, or can't list any.
         if (!earlier) {
           const { closedBecause } = await client.listInstanceProjects(request);
-          if (closedBecause) return { status: "refused", code: "projects_closed", sentence: CLOSED[closedBecause] };
+          if (closedBecause)
+            return { status: "refused", code: "projects_closed", sentence: projectClosed(closedBecause) };
         }
         checked = true;
         const submission = makeClient(undefined, async () => {
