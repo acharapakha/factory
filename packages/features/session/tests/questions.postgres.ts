@@ -8,9 +8,14 @@ import { bindBatch, readTogether, recordSettingsLayer, reserveTurn } from "@acha
 import { now, openProject, startRun } from "@acharapakha/factory-platform-db/live-run";
 import { aFence, testRunRules } from "@acharapakha/factory-testkit";
 import { liveAnswers } from "../src/activities/host/index.ts";
-import { hostStore, serveHostQuestions } from "../src/api/index.ts";
+import { hostStore, projectSpend, serveHostQuestions } from "../src/api/index.ts";
 
 const objective = digestBytes(Buffer.from("objective"));
+
+test("a project member cannot read spend directly through the session API", async (t) => {
+  const { context } = await openProject(t);
+  assert.equal(await projectSpend(context), undefined);
+});
 
 // Why: these answers decide whether a turn starts, whether a lost turn counts as done and what a push may touch.
 test("the live attempt gets the stored facts of its own run, and a replaced one gets nothing", async (t) => {

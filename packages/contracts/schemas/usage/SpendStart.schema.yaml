@@ -16,10 +16,18 @@ properties:
     additionalProperties: false
     required: [unit, amount, hard]
     properties:
-      unit: { type: string, enum: [USD, tokens] }
+      unit:
+        type: string
+        pattern: "^[A-Za-z][A-Za-z0-9_]{0,63}$"
+        enum: [USD, tokens]
+        x-factory-open: true
       amount: { type: string, pattern: '^[0-9]+(\.[0-9]+)?$' }
       hard: { type: boolean }
-  state: { type: string, enum: [below, warning, reached, unknown] }
+  state:
+    type: string
+    pattern: "^[a-z][a-z0-9_]{0,63}$"
+    enum: [below, warning, reached, unknown]
+    x-factory-open: true
   crossed:
     description: Distinct warning fractions reached by reported usage before rounding.
     type: array

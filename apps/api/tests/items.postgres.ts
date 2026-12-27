@@ -1110,7 +1110,48 @@ test("only the owner in person can read project spend and only for their own pro
     await assert.rejects(caller.getProjectSpend(), problem("access_denied"));
   const report = await owner.getProjectSpend();
   assert.equal(report.tickets[0]?.starts[0]?.itemId, itemId);
+  assert.equal(report.omitted, undefined);
   assert.equal(report.total.pricedUsd, null);
+});
+
+test("project spend shows the newest tickets and unlinked starts and counts omitted usage in its month", async (t) => {
+  const project = await setup(t);
+  const { projectId, owner, asOwner } = project;
+  await startRun(project, "2");
+  // The oldest ticket restarts last. Only the second oldest has a pending attempt.
+  await asOwner(
+    `insert into public.intakes
+     select $1,'start-'||n,'tracker','source-'||case when n=502 then 1 else n end,
+       case when n=502 then 2 else 1 end,'item-'||n,'task','{}',jsonb_build_object('identifier','key-'||n),
+       null,null,timestamptz '2026-01-01 UTC'+n*interval '1 second' from generate_series(1,502) n`,
+    [projectId],
+  );
+  await asOwner(`insert into public.turn_meter
+    select t.project_id,t.run_id,t.generation,t.attempt_id,t.logical_turn_seq,a.snapshot_id,
+      '2026-01-01 UTC','allow',null from public.turns t join public.session_assemblies a using(project_id,run_id)`);
+  await asOwner(
+    `insert into public.items_projection
+     select $1,'extra-'||n,'task','running',0,'{"variant":"stable"}','manifest','[]',1,'origin'
+     from generate_series(1,502) n`,
+    [projectId],
+  );
+  await asOwner(
+    `insert into public.activity_results
+     select $1,'extra-'||n,1,'pipeline.recordTransition.v1',decode(repeat('00',32),'hex'),
+       jsonb_build_object('itemId','extra-'||n,'revision',1,'recordedAt',timestamptz '2026-01-01 UTC'+n*interval '1 second')
+     from generate_series(1,502) n`,
+    [projectId],
+  );
+  const { tickets, unlinked, omitted, total, months } = await owner.getProjectSpend();
+  assert.deepEqual([tickets.length, unlinked.length, omitted], [500, 500, 3]);
+  assert.deepEqual(
+    tickets[0]?.starts.map((s) => s.itemId),
+    ["item-1", "item-502"],
+  );
+  assert.equal(tickets.at(-1)?.sourceObjectId, "source-3");
+  assert.deepEqual([unlinked[0]?.itemId, unlinked.at(-1)?.itemId], ["extra-502", "extra-3"]);
+  assert.equal(total.pendingAttempts, 1);
+  assert.deepEqual(months, [{ month: "2026-01", total }]);
 });
 
 // An estimate can be an upper bound on the priced part while the project still has gaps.

@@ -16,11 +16,13 @@ interface SpendStart {
 }
 
 // A start can precede its item projection. An item without a ticket still belongs to the project.
+// Group tickets newest first, keeping try order within each. Unlinked items start at their first transition.
 // Before the first decision use the latest resolved settings. Revisions alone only order one machine.
 export const spendStarts = declare<[], SpendStart>(
   "callback",
   `with starts as (
-   select project_id,item_id,connector_id,source_object_id,try_number,ticket->>'identifier' as identifier,work_type
+   select project_id,item_id,connector_id,source_object_id,try_number,ticket->>'identifier' as identifier,work_type,
+     max(received_at) over (partition by connector_id,source_object_id) as latest_start
    from public.intakes where try_number is not null
  ), last_decision as (
    select distinct on (r.project_id,r.item_id) r.project_id,r.item_id,m.snapshot_id
@@ -31,10 +33,13 @@ export const spendStarts = declare<[], SpendStart>(
    v.snapshot#>'{values,spend.hard_cap}' as cap,v.snapshot#>'{values,spend.warn_thresholds}' as thresholds
  from starts s full join public.items_projection i using(project_id,item_id)
  left join last_decision d using(project_id,item_id)
+ left join public.activity_results a on s.item_id is null and a.operation='pipeline.recordTransition.v1'
+   and a.result->>'itemId'=i.item_id and a.result->>'revision'='1'
  left join public.settings_snapshots v on v.snapshot_id=coalesce(d.snapshot_id,(
    select snapshot_id from public.settings_snapshots
    order by (snapshot->>'resolvedAt')::timestamptz desc,revision desc,snapshot_id limit 1))
- order by connector_id,source_object_id,try_number,item_id`,
+ order by latest_start desc nulls last,(a.result->>'recordedAt')::timestamptz desc nulls last,
+   connector_id,source_object_id,try_number,item_id`,
   (row) => {
     const {
       item_id: itemId,
@@ -79,9 +84,12 @@ export const spendAttempts = declare<[], SpendAttempt>(
   "callback",
   `select a.*,m.decided_at,
    a.new_input_tokens is null and a.reserved and f.generation=a.generation and f.attempt_id is not null
-   and not f.terminal and f.run_state->>'tag' not in ('completed','cancelled','failed','superseded') as pending
+   and not f.terminal and f.run_state->>'tag' not in ('completed','cancelled','failed','superseded')
+   and i.status not in ('delivered','failed','closed','cancelled')
+   and coalesce(i.route->-1->>'traversalId'=a.traversal_id,true) as pending
  from (${attemptRows}) a
  join public.run_fences f using(project_id,run_id)
+ join public.items_projection i using(project_id,item_id)
  left join public.turn_meter m on (m.project_id,m.run_id,m.generation,m.logical_turn_seq)=
    (a.project_id,a.run_id,a.generation,a.logical_turn_seq)
  where a.new_input_tokens is not null or m.decision is null or (m.decision='allow' and m.not_launched is not true)
