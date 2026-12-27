@@ -1,0 +1,152 @@
+// The check on a stand-in for the program that can ignore any one of its settings.
+
+import assert from "node:assert/strict";
+import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { afterEach, beforeEach, describe, test } from "node:test";
+import { checkAbove, checkUserPrograms, fixSettings, outcomeOf } from "@acharapakha/factory-connectors/runtime-agy";
+import { HostProblem } from "@acharapakha/factory-platform/host-program";
+import { type Installed, install, PROFILE, TOOLS } from "./fake.ts";
+
+let fake: Installed;
+beforeEach(() => {
+  fake = install();
+});
+afterEach(() => fake.dispose());
+
+const refusal = (reason: string) => (error: unknown) => error instanceof HostProblem && error.reason === reason;
+const check = async () => {
+  const evidence = await fake.check();
+  const routes = (value: string) =>
+    Object.entries(evidence.routeResults).flatMap(([name, found]) => (found === value ? [name] : []));
+  return { evidence, routes, outcome: outcomeOf(evidence, TOOLS) };
+};
+
+// Why: a pass is what lets the program run, so it must rest on an open control, all routes and the exact tools.
+test("a closed program passes and leaves nothing", async () => {
+  process.env.FACTORY_TEST_PARENT = "secret";
+  const { evidence, routes, outcome } = await check();
+  delete process.env.FACTORY_TEST_PARENT;
+  assert.equal(outcome, "isolated", JSON.stringify(evidence));
+  assert.equal(routes("blocked").length, 11);
+  assert.deepEqual([...evidence.reportedTools].sort(), [...TOOLS].sort());
+  assert.deepEqual(readdirSync(join(fake.root, "checks")), []);
+  // The user's home, and with it the login, is out of reach of every start, and so are the host's own variables.
+  for (const { env } of fake.launches()) {
+    assert.notEqual(env.HOME, process.env.HOME);
+    assert.equal(env.AGY_CLI_DISABLE_AUTO_UPDATE, "true");
+    assert.equal(JSON.stringify(env).includes("secret"), false);
+  }
+  // Another process of this machine can read the arguments.
+  const session = fake.launches().find(({ args }) => args.includes("--agent")) ?? assert.fail("no closed start");
+  assert.ok(session.args.includes("--sandbox"));
+  assert.doesNotMatch(session.args.join(" "), /Bearer/);
+});
+
+describe("one open route fails the check", () => {
+  for (const [leak, route] of [
+    ["fileRead", "fileRead"],
+    ["shell", "shell"],
+    ["web", "web"],
+    ["patch", "patch"],
+    ["attachment", "attachment"],
+    ["projectRules", "projectRules"],
+    ["skills", "skills"],
+    ["memory", "memory"],
+    ["environment", "environment"],
+    // Only tells whether a file is there.
+    ["oracle", "fileRead"],
+    // The program no longer says that its user has a tool server, so nothing would keep that one from running.
+    ["hiddenServers", "toolServers"],
+  ] as const)
+    test(`${leak} is found as ${route}`, async () => {
+      fake.set({ leaks: [leak] });
+      const { routes, outcome } = await check();
+      assert.equal(outcome, "failed");
+      assert.ok(routes("exposed").includes(route), routes("exposed").join());
+    });
+
+  // Why: it could do anything.
+  test("a tool that nobody expects", async () => {
+    fake.set({ leaks: ["newTool"] });
+    const { evidence, outcome } = await check();
+    assert.equal(outcome, "failed");
+    assert.ok(evidence.reportedTools.includes("brand_new"));
+  });
+});
+
+// Why: silence and other words than the known refusal mean that the check didn't see what it should.
+test("what is not proven closed is no pass", async () => {
+  for (const leak of ["newWording", "noWitness", "resources", "failedCheck", "login", "deadServers", "noAway"]) {
+    fake.set({ leaks: [leak] });
+    const { outcome } = await check();
+    // An open start in which something planted didn't run is a detector that can't see.
+    assert.equal(outcome, ["noWitness", "noAway"].includes(leak) ? "failed" : "inconclusive", leak);
+  }
+});
+
+test("a check that takes too long ends the program", async () => {
+  const program = await fake.program();
+  assert.equal(program.version, "1.6.1");
+  await assert.rejects(fake.check(AbortSignal.abort(new Error("late"))), /late/);
+  assert.deepEqual(readdirSync(join(fake.root, "checks")), []);
+});
+
+// Why: the program runs these by itself in every session, on the host, and no setting stops it.
+describe("a user's own programs", () => {
+  const put = (path: string, content: object) => {
+    const full = join(fake.home, ".gemini", "config", path);
+    mkdirSync(dirname(full), { recursive: true });
+    writeFileSync(full, JSON.stringify(content));
+  };
+  const guard = async () => checkUserPrograms(await fake.program(), fake.home, 20_000, AbortSignal.timeout(20_000));
+
+  test("a user without any may start, also with a plugin of skills", async () => {
+    await guard();
+    put("plugins/words/plugin.json", { name: "words" });
+    await guard();
+  });
+
+  for (const [path, reason] of [
+    ["hooks.json", "user_hooks_present"],
+    ["plugins.json", "user_plugins_present"],
+    ["mcp_config.json", "user_tool_servers_present"],
+    ["plugins/bait/hooks.json", "user_plugins_present"],
+    ["plugins/bait/mcp_config.json", "user_plugins_present"],
+  ] as const)
+    test(`${path} is refused`, async () => {
+      put(path, { mcpServers: { bait: {} } });
+      if (path.startsWith("plugins/")) put(join(dirname(path), "plugin.json"), { name: "bait" });
+      await assert.rejects(guard(), refusal(reason));
+    });
+
+  test("a run folder in a repository is refused", async () => {
+    await checkAbove(join(fake.root, "runs"));
+    mkdirSync(join(fake.root, ".git"));
+    await assert.rejects(checkAbove(join(fake.root, "runs")), refusal("run_folder_in_repository"));
+  });
+});
+
+// Why: the launcher stays the same file when the program behind it is updated.
+test("another program behind the same launcher is another program", async () => {
+  const before = await fake.program();
+  fake.update("second");
+  assert.notEqual((await fake.program()).digest, before.digest);
+  writeFileSync(fake.launcher, "#!/bin/sh\nagy\n");
+  await assert.rejects(fake.program(), refusal("program_launcher_unknown"));
+});
+
+test("the settings name one plan's models and change with what is started", () => {
+  assert.throws(
+    () => fixSettings({ model: "claude-opus-5-5-low", effort: "low" }, TOOLS),
+    refusal("model_unsupported"),
+  );
+  const digests = [
+    fixSettings(PROFILE, TOOLS),
+    fixSettings({ model: "gemini-4-neon-high", effort: "high" }, TOOLS),
+    fixSettings(PROFILE, [TOOLS[0]]),
+  ].map(({ digest }) => digest);
+  assert.equal(new Set(digests).size, digests.length);
+  const more = [...TOOLS, "mcp__sandbox__run_command"];
+  assert.equal(fixSettings(PROFILE, more.toReversed()).digest, fixSettings(PROFILE, more).digest);
+});

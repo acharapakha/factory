@@ -1,5 +1,5 @@
+import { commandLine } from "@acharapakha/factory-contracts/words";
 import type { Client } from "./commands.ts";
-import { commandLine } from "./program.ts";
 
 export type Approval = Awaited<ReturnType<Client["getApproval"]>>;
 

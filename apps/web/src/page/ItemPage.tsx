@@ -1,11 +1,10 @@
+import { fileCountPoint, usageLines, warningsIn } from "@acharapakha/factory-contracts/words";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import type { ApprovalDetail, Board, Change, OpenApproval } from "../reads.ts";
-import { fileCountPoint, warningsIn } from "./card-lines.ts";
 import { approveCommand, commandFor } from "./commands.ts";
 import { type Asked, approvalKey, type Used } from "./controller.ts";
 import { type DiffLine, readDiff } from "./diff.ts";
 import { Command, CriticalWord, Line, PullRequest, placeOn, Since, StateWord, Warning } from "./parts.tsx";
-import { usageLines } from "./usage-text.ts";
 import { clock, itemOf } from "./view.ts";
 
 /**
