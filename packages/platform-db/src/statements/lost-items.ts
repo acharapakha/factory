@@ -1,6 +1,19 @@
 import { type RunId, validateId, validateRunId } from "@acharapakha/factory-contracts";
 import { declare } from "./declare.ts";
 
+/** A refusal belongs to the revision that was cancelled, including zero before the first transition. */
+export const missingWorkflows = declare<[readonly string[]], string>(
+  "callback",
+  `select distinct o.target_ref from public.outbox o
+ left join public.items_projection i on (i.project_id,i.item_id)=(o.project_id,o.target_ref)
+ where o.kind=1 and o.target_ref=any($1::varchar[]) and o.state=3 and o.delivery_outcome='workflow_missing'
+   and o.payload->>'expectedRevision'=coalesce(i.revision,0)::text`,
+  ({ target_ref: id }) => {
+    if (!validateId(id)) throw new Error("Invalid stored item");
+    return id;
+  },
+);
+
 /**
  * The runs of the item, and those that its workflow names. A run is linked to its item only once its first session is
  * assembled, so an unfinished one without an item counts for this one.

@@ -360,6 +360,26 @@ test("stop names the open run and cancel the revision that the status showed", a
   );
 });
 
+test("a delivered item warns when its workflows may still be running", async (t) => {
+  const { run } = await setup(t, "closed-unproven");
+  assert.match((await run("status", "item-1")).stdout, /^Delivered\..*may still run.*op-1/);
+});
+
+test("a missing workflow gives one complete cancel for the project and revision just refused", async (t) => {
+  const { run } = await setup(t, "missing-workflow");
+  const result = await run("--project", "proj-1", "cancel", "item-1", "--revision", "5");
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /workflow_missing/);
+  const status = await run("--project", "proj-1", "status", "item-1");
+  assert.match(status.stdout, /--project proj-1 cancel item-1 "End item-1 .*" --revision rev-4$/m);
+  assert.deepEqual(
+    result.stderr.split("\n").filter((line) => line.includes("node ")),
+    [
+      'node apps/cli/src/main.ts --project proj-1 cancel item-1 "End item-1 even though its workflows may still run and publish" --revision 5',
+    ],
+  );
+});
+
 // Why: a copied command must not take up a newer revision on its own, even after a refusal.
 test("cancel sends the revision that was shown and shows the new status once refused", async (t) => {
   const { run, observed } = await setup(t, "agent-at-work");

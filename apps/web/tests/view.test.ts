@@ -17,6 +17,20 @@ test("a stalled start offers cancellation and asks the owner to check the workfl
   assert.match(card.says, /may have stopped trying.*workflow is missing.*check the server and namespace/);
 });
 
+test("the board offers an explicit decision at the revision whose workflow was missing", () => {
+  const board = sampleBoard();
+  const [row] = board.items;
+  assert.ok(row);
+  const progress = { ...row.progress, waitsFor: { kind: "workflow_missing" } };
+  const status = { ...row.status, status: "received" as const, revision: "0" };
+  const item = itemOf({ ...board, items: [{ ...row, status, progress }] }, status.itemId, NOW);
+  assert.match(item.card?.says ?? "", /server and namespace/);
+  assert.equal(
+    item.cancel,
+    'node apps/cli/src/main.ts --project proj-1 cancel item-1 "End item-1 even though its workflows may still run and publish" --revision 0',
+  );
+});
+
 // Why: copying the command from an old row must not cancel work that has since resumed.
 test("the cancel command names the revision of the stopped run's item", () => {
   const board = sampleBoard();
@@ -83,7 +97,7 @@ test("a failed check and a wait that is over keep their own words", () => {
 });
 
 /** The card of an item that has ended, with only what the words of an end are made of. */
-function endedCard(status: "failed" | "cancelled", endReason?: string) {
+function endedCard(status: "failed" | "cancelled" | "closed", endReason?: string) {
   const row = {
     ticket: { key: "EX-1" },
     startedAt: EARLIER,
@@ -97,6 +111,7 @@ function endedCard(status: "failed" | "cancelled", endReason?: string) {
 
 // Why: a cancel can leave a merged or half shipped change behind, and the owner has to learn that from the board.
 test("a cancelled card says why, as far as a reason is stored", () => {
+  assert.match(endedCard("closed", "workflow_end_unproven:op-1")?.says ?? "", /may still run.*op-1/);
   const cases = [
     ["owner_cancelled", "You cancelled it. (owner_cancelled)"],
     ["cancelled_after_merge", "You cancelled it after the change was merged. (cancelled_after_merge)"],

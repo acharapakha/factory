@@ -29,6 +29,8 @@ export const GONE_WHILE_SHIPPING = "workflow_gone_while_shipping";
 export const WORKFLOW_END_UNPROVEN = "workflow_end_unproven";
 /** Why a cancel is declined when the server cannot account for all workflows. */
 export const WORKFLOW_MISSING = "workflow_missing";
+export const acceptMissingReason = (itemId: string) =>
+  `End ${itemId} even though its workflows may still run and publish`;
 
 export type WorkflowTarget =
   { readonly kind: "work_item"; readonly itemId: string } | { readonly kind: "run"; readonly runId: string };
@@ -136,14 +138,6 @@ export async function endLost(
   }
   const [operationId] = await tx.query(sql.sentOperation, itemId);
   const reason = unproven ? WORKFLOW_END_UNPROVEN : operationId === undefined ? WORKFLOW_GONE : GONE_WHILE_SHIPPING;
-  // What was delivered is merged, so that stays, and only its watch is over.
-  const end =
-    status === "delivered"
-      ? ({ toState: "closed" } as const)
-      : ({
-          toState: "failed",
-          reasonRef: operationId === undefined ? reason : `${reason}:${operationId}`,
-        } as const);
   if (!validateItemId(itemId)) throw new Error("Invalid lost item");
   const request: TransitionRecordRequest = {
     projectId,
@@ -153,7 +147,11 @@ export async function endLost(
     fromState: status,
     expectedRevision: revision,
     commandKey,
-    ...end,
+    // Closing a delivered item keeps the delivery and its outline.
+    toState: status === "delivered" ? "closed" : "failed",
+    ...((status !== "delivered" || unproven) && {
+      reasonRef: operationId === undefined ? reason : `${reason}:${operationId}`,
+    }),
   };
   const eventId = `lost-${digest([projectId, itemId, commandKey]).slice(7)}`;
   if (!validateTransitionRecordRequest(request) || !validateId(eventId)) throw new Error("Invalid end of a lost item");

@@ -1,5 +1,5 @@
 import type { Client } from "./commands.ts";
-import { commandLine } from "./program.ts";
+import { commandLine, missingWorkflowCommand } from "./program.ts";
 import { reasonText } from "./reason-text.ts";
 import { type Review, reviewLines } from "./review-text.ts";
 import type { Returns } from "./send-back.ts";
@@ -283,6 +283,8 @@ function endTold({ work, reason: { endReason }, progress }: Facts): Told | undef
     // An item closes only after it was delivered.
     case "delivered":
     case "closed":
+      if (endReason?.split(":")[0] === "workflow_end_unproven")
+        return [`Delivered. ${reasonText(endReason)}`, "the factory has stopped watching this item."];
       return [
         // Only a recorded merge proves one.
         `Delivered.${isMerged(progress) ? " The change is merged." : ""}`,
@@ -346,10 +348,13 @@ export function endWord({ status }: Work): string | undefined {
 /** What the owner reads. The first line says what happens now, and the second what comes next or who has to act. */
 export function workText(facts: Facts): string {
   const { work, progress, review } = facts;
-  const end = endTold(facts);
-  const [now, next, offer] = end ?? openTold(facts);
+  const missing = progress.waitsFor?.kind === "workflow_missing";
+  const end = missing ? undefined : endTold(facts);
+  const [now, next, offer] = missing
+    ? ([reasonText("workflow_missing"), "only if you accept this risk, run this in the factory's repository."] as const)
+    : (end ?? openTold(facts));
   const cancel =
-    !end && work.status !== "stopping" && !isMerged(progress) && work.revision !== undefined
+    !missing && !end && work.status !== "stopping" && !isMerged(progress) && work.revision !== undefined
       ? commandLine(facts.project, "cancel", work.itemId, "--revision", work.revision)
       : undefined;
   // Since when an approval waits is said with it. A pause and a new end of a wait are changes, too, so no step is named.
@@ -357,6 +362,9 @@ export function workText(facts: Facts): string {
   return [
     now,
     `Next: ${next}`,
+    ...(missing && work.revision !== undefined
+      ? [missingWorkflowCommand(work.projectId, work.itemId, work.revision)]
+      : []),
     ...(offer && cancel ? [`  ${offer}: ${cancel}`] : []),
     ...(end ? [] : approvalLines(facts)),
     ...reviewLines(review),

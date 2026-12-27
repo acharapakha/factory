@@ -972,7 +972,8 @@ test("a cancel of an item whose workflow is gone frees the project once its run 
 
 // The same missing answer follows a change of server, a wipe and normal expiry on the original server.
 test("a missing item stays open even when the last confirmed delivery predates retention", async (t) => {
-  const { id, relay, cancel, owner, context, projectId, asOwner } = await lostItem(t);
+  const project = await lostItem(t);
+  const { id, relay, cancel, owner, context, projectId, asOwner } = project;
   const original = new Set([id]);
   const server =
     (items: Set<string>): RelayTargets["inspect"] =>
@@ -986,6 +987,11 @@ test("a missing item stays open even when the last confirmed delivery predates r
     code: "unroutable",
     recovery: { variant: "ref", recoveryRef: "workflow_missing" },
   });
+  assert.equal((await owner.getWorkProgress(id)).waitsFor?.kind, "workflow_missing");
+  assert.equal((await owner.listWork()).items[0]?.progress.waitsFor?.kind, "workflow_missing");
+  // A sign of life invalidates the offer to end this revision.
+  await startRun(project, "back", { item: id.slice("item-".length) });
+  assert.equal((await owner.getWorkProgress(id)).waitsFor, undefined);
   await cancel("original");
   assert.equal((await relay(server(original)))?.state, "pending");
   original.clear();
@@ -995,6 +1001,7 @@ test("a missing item stays open even when the last confirmed delivery predates r
   assert.equal((await relay(server(original)))?.state, "delivered");
   assert.equal((await owner.getWorkReason(id)).endReason, "workflow_end_unproven");
   assert.equal(await hasOpenItems(context), false);
+  assert.equal((await owner.getWorkProgress(id)).waitsFor, undefined);
 });
 
 test("a missing run needs its own proof even when the item workflow closed", async (t) => {

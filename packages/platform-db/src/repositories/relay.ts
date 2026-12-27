@@ -14,6 +14,7 @@ import * as sql from "../statements/relay.ts";
 import { TransactionError, type Tx } from "../transaction.ts";
 import { repository } from "./activity.ts";
 import {
+  acceptMissingReason,
   confirmLost,
   endLost,
   holdLost,
@@ -104,7 +105,7 @@ async function deliver(
       typeof preconditions === "object" &&
       preconditions !== null &&
       "reason" in preconditions &&
-      preconditions.reason === `End ${itemId} even though its workflows may still run and publish`;
+      preconditions.reason === acceptMissingReason(itemId);
     const item = await confirmLost(ctx, itemId, acceptMissing, (workflow) => targets.inspect(workflow, limit));
     if (typeof item === "object") {
       // Its workflow would have refused it for the same reason.

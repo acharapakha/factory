@@ -811,6 +811,7 @@ test("reconciliation reads the recorded Update and never interprets a lookup fai
     calls.map((c) => c.method),
     ["getWorkflowExecutionHistory", "pollWorkflowExecutionUpdate"],
   );
+  assert.deepEqual(await relay.check({ ...row, payload: { ...COMMAND, variant: "cancel" } }), applied);
   assert.equal(await relay.dispatch({ ...row, dedupeKey: "other" }), "invalid_dispatch_contract");
   const failed = recordingConnection(() => {
     throw new Error("offline");
@@ -834,12 +835,22 @@ test("a gap leaves delivery uncertain while a confirmed closed target has no rec
       ],
     },
   });
+  let ended = true;
   const gap = recordingConnection(({ request }) => {
     if (JSON.stringify(request.execution).includes("missing"))
       throw Object.assign(new Error("history unavailable"), { code: 5 });
-    return closed("missing");
+    const answer = closed("missing");
+    if (!ended) answer.history.events.pop();
+    return answer;
   });
-  await assert.rejects(outboxSink(clientFor(gap.connection, P1)).check(row), /history unavailable/);
+  const retry = outboxSink(clientFor(gap.connection, P1));
+  await assert.rejects(retry.check(row), /history unavailable/);
+  const cancel = { ...COMMAND, variant: "cancel" };
+  await assert.rejects(retry.check({ ...row, payload: { ...cancel, runId: "run-1" } }), /history unavailable/);
+  // Only a whole-item cancel can be settled by a separate inspection of the item and runs.
+  assert.equal(await retry.check({ ...row, payload: cancel }), "target_not_found");
+  ended = false;
+  await assert.rejects(retry.check({ ...row, payload: cancel }), /history unavailable/);
   const complete = recordingConnection(() => closed());
   const relay = outboxSink(clientFor(complete.connection, P1));
   assert.equal(await relay.check(row), "target_not_found");

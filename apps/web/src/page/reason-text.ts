@@ -173,7 +173,7 @@ export const REASONS = new Map<string, string>([
   // Why a cancel was refused.
   [
     "workflow_missing",
-    'The factory could not find a workflow or part of its history. The item stays open. Check the original server and namespace and restore missing data if possible. Only if you accept the risk, replace <item> in both places and run node apps/cli/src/main.ts cancel <item> "End <item> even though its workflows may still run and publish".',
+    "The factory could not find a workflow or part of its history. The item stays open. Check the original server and namespace and restore missing data if possible. Its workflows may still run and publish changes.",
   ],
   // Why a start was refused.
   ["source_update_failed", "The repository could not be updated, so the work had no current state to start from."],
@@ -203,6 +203,9 @@ export const FAMILIES = [
   ["plan_rejected_", "The plan for the work was not usable."],
   ["route_to_", "The plan leads to something that is not supported yet."],
 ] as const;
+
+export const acceptMissingReason = (itemId: string) =>
+  `End ${itemId} even though its workflows may still run and publish`;
 
 export function reasonText(code: string): string {
   // What a reason names, such as an item, follows its code after a colon. Some of these have words of their own.

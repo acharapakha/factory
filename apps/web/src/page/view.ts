@@ -19,7 +19,7 @@ export const looks: Readonly<Record<State, { readonly word: string; readonly mar
 };
 
 /** `end`: all that can be done about it today is to end the item. `resume`: the stopped run can also go on. */
-export type Way = "end" | "resume";
+export type Way = "end" | "resume" | "workflow_missing";
 
 export interface Card {
   readonly itemId: string;
@@ -142,6 +142,8 @@ function agentTold({ status: { tasks, stage } }: Row): Told {
 
 function told(row: Row, now: number, approvalsKnown: boolean): Told {
   const { status, reason } = row;
+  if (row.progress.waitsFor?.kind === "workflow_missing")
+    return ["stuck", reasonText("workflow_missing"), "workflow_missing"];
   const at = status.lastTransitionAt;
   switch (status.status) {
     case "received":
@@ -174,7 +176,10 @@ function told(row: Row, now: number, approvalsKnown: boolean): Told {
       return ["waiting", "The item is being cancelled. Its runs come to their end."];
     case "delivered":
     case "closed":
-      return ["delivered", ""];
+      return [
+        "delivered",
+        reason.endReason?.split(":")[0] === "workflow_end_unproven" ? reasonText(reason.endReason) : "",
+      ];
     case "failed":
       return ["failed", reason.endReason === undefined ? "The reason is unknown." : reasonText(reason.endReason)];
     case "cancelled":
@@ -234,10 +239,12 @@ export function itemOf(board: Board, itemId: string, now: number): ItemView {
   if (!row) return { open };
   const { way, ...card } = cardOf(row, now, approvals !== null && allApprovals);
   const { pullRequest: pull } = row.progress;
+  const missing = way === "workflow_missing";
+  const showWay = missing || !open.length;
   return {
-    cancel: way && !open.length ? commandFor(board.projectId, "cancel", itemId, row.status.revision) : undefined,
+    cancel: way && showWay ? commandFor(board.projectId, "cancel", itemId, row.status.revision, missing) : undefined,
     step: `${row.status.revision} ${row.status.status}`,
-    card: open.length > 0 ? { ...card, state: "needs_you", says: "" } : { ...card, ...(way && { way }) },
+    card: !showWay ? { ...card, state: "needs_you", says: "" } : { ...card, ...(way && { way }) },
     ...(pull.variant === "known" && pull.mergeRevision !== undefined && { mergedAs: pull.mergeRevision }),
     open,
   };

@@ -920,6 +920,16 @@ test("a delivered item whose workflow is gone closes and keeps its reason", asyn
   );
 });
 
+test("a delivered item stays delivered but reports an unproven end", async (t) => {
+  const { state, saved, relay } = lostItem(t);
+  state.status = "delivered";
+  state.endReason = "merged_by_owner";
+  state.reason = "End item-1 even though its workflows may still run and publish";
+  state.payload.expectedRevision = "3";
+  await relay({ "item-1": { state: "missing" } }, "target_not_found");
+  assert.deepEqual([saved.item?.[3], saved.item?.[10]], ["closed", "workflow_end_unproven"]);
+});
+
 // Why: a run without a live attempt has nothing to fence off, and its end must still be stored.
 test("a run that was already stopped ends without another bump", async (t) => {
   const { state, saved, relay } = lostItem(t);
@@ -990,6 +1000,7 @@ test("an owner can accept missing history but cannot override an open run", asyn
     relay({ "item-1": item, "run-1": run }, "target_not_found");
   assert.equal((await ask(closed()))?.outcome, "workflow_missing");
   state.payload.expectedRevision = "3";
+  assert.equal((await relay({ "item-1": { state: "open" } }, "target_not_found"))?.state, "pending");
   assert.equal((await ask({ state: "open" }))?.state, "pending");
   assert.equal(saved.item, undefined);
   assert.equal((await ask(closed()))?.state, "delivered");

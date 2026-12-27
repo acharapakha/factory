@@ -80,7 +80,7 @@ export interface ProjectTemporalClient {
   lookup(
     route: WorkflowRoute,
     deliveryId: string,
-    kind: "start" | "signal" | "update",
+    kind: "start" | "signal" | "update" | "cancelItem",
     updateId?: string,
     limit?: DeliveryLimit,
   ): Promise<"absent" | "duplicate" | "closed" | UpdateOutcome>;
@@ -407,11 +407,14 @@ export function scopedClient(
           do {
             const handle = client.workflow.getHandle(route.workflowId, runId);
             const history = await handle.fetchHistory().catch((error: unknown) => {
-              // A missing predecessor is a gap in history. It cannot prove absence.
-              if (!runId && missingTarget(error, namespace) === "execution") return null;
+              // A gap never permits a resend. A closed item can still go to the relay for inspection.
+              if (missingTarget(error, namespace) === "execution") {
+                if (!runId) return "absent";
+                if (closed && kind === "cancelItem") return "closed";
+              }
               throw error;
             });
-            if (!history) return "absent";
+            if (typeof history === "string") return history;
             const events = history.events ?? [];
             const start = events[0]?.workflowExecutionStartedEventAttributes;
             if (!start) throw new Error("Missing workflow start");
@@ -432,7 +435,7 @@ export function scopedClient(
               )
                 return "duplicate";
               if (
-                kind === "update" &&
+                (kind === "update" || kind === "cancelItem") &&
                 updateId &&
                 event.workflowExecutionUpdateAcceptedEventAttributes?.protocolInstanceId === updateId
               ) {

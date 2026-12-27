@@ -166,9 +166,11 @@ export function outboxSink(client: ProjectTemporalClient) {
       try {
         const intent = decode(client, row);
         const { route } = intent;
-        const kind = intent.kind === "signalWithStart" ? "signal" : intent.kind;
+        let kind: Parameters<typeof client.lookup>[2] = intent.kind === "signalWithStart" ? "signal" : intent.kind;
         if (intent.kind === "update") {
           verifyContract("update", intent.update, client.projectId, route.workflowId, intent.payload);
+          const { payload } = intent;
+          if (validateOwnerCommand(payload) && payload.variant === "cancel" && !payload.runId) kind = "cancelItem";
         } else {
           if (intent.kind === "signalWithStart") checkIntake(intent);
           if (intent.kind !== "signal")
@@ -179,7 +181,7 @@ export function outboxSink(client: ProjectTemporalClient) {
         const prior = await client.lookup(route, row.id, kind, row.dedupeKey, limit);
         if (typeof prior === "object") return disposition(prior);
         if (prior !== "closed") return prior;
-        return kind === "update" ? ("target_not_found" as const) : ("target_rejected" as const);
+        return intent.kind === "update" ? ("target_not_found" as const) : ("target_rejected" as const);
       } catch (error) {
         // An unavailable predecessor cannot prove delivery or refusal.
         if (grpcCode(error) === 5) throw error;
