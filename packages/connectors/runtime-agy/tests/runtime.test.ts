@@ -2,9 +2,7 @@
 
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import fs from "node:fs/promises";
 import { createServer } from "node:http";
-import { syncBuiltinESMExports } from "node:module";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
@@ -133,20 +131,17 @@ test("a check that reaches its time limit is never a pass", async (t) => {
   own.set({ leaks: [] });
   const last = new AbortController();
   t.mock.method(AbortSignal, "timeout", (ms: number) => (ms === 123_456 ? last.signal : timeout(ms)));
-  const asked = () => own.launches().filter(({ args }) => args[0] === "--version").length;
+  const asked = () => own.launches().filter(({ args }) => args[0] === "--version");
   const again = await requestFor(runtime);
-  const { stat } = fs;
-  // The check asks for the version once at its start and once at its end.
-  const first = asked() + 1;
-  t.mock.method(fs, "stat", (...given: Parameters<typeof stat>) => {
-    if (asked() > first) last.abort(new DOMException("late", "TimeoutError"));
-    return stat(...given);
-  });
-  syncBuiltinESMExports();
-  t.after(() => {
-    t.mock.restoreAll();
-    syncBuiltinESMExports();
-  });
+  // The check asks for the version at its start and at its end. The folder of a question goes once it is answered.
+  const all = asked().length + 2;
+  const watch = () => {
+    const question = asked()[all - 1];
+    if (question && !existsSync(question.cwd)) last.abort(new DOMException("late", "TimeoutError"));
+    else watching = setImmediate(watch);
+  };
+  let watching = setImmediate(watch);
+  t.after(() => clearImmediate(watching));
   assert.equal((await runtime.probe(again)).outcome, "timeout");
   assert.ok(last.signal.aborted);
   assert.equal((await runtime.health()).status, "unavailable");
