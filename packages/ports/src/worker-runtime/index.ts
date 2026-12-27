@@ -187,6 +187,8 @@ export interface SessionHandle<V extends RuntimeValues> {
   turn(input: TurnInput<V>): AsyncIterable<RuntimeEvent<V>>;
   interrupt(reason: InterruptReason): Promise<void>;
   close(): Promise<void>;
+  /** True only when it is certain that nothing of the input left, so the turn used no tokens. Absent: nobody knows. */
+  unsent?(): boolean;
 }
 
 /**

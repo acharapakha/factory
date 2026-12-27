@@ -226,7 +226,7 @@ A researcher in either research stage runs in code mode on the original revision
 
 ### Turn admission
 
-For a capped start, the workflow calls `session.meterTurn.v1` after presentation and immediately before each host invocation. It uses the turn’s settings snapshot. A completed journal goes straight to commit. A stop before handoff or a confirmed failure before input marks the allowance as unused on abandonment. Missing reports block both kinds of cap. A money cap also requires prices for earlier attempts and the proposed model. The usage domain compares upper bounds when the cache split is unknown. With the cap off the workflow skips admission and the host still reports usage.
+For a capped start, the workflow calls `session.meterTurn.v1` after presentation and immediately before each host invocation. It uses the turn’s settings snapshot. A completed journal goes straight to commit. A stop before handoff or a confirmed failure before input marks the allowance as unused on abandonment. The host confirms it only when the session handle says that nothing was sent, and its journal has to say the same. Missing reports block both kinds of cap. A money cap also requires prices for earlier attempts and the proposed model. The usage domain compares upper bounds when the cache split is unknown. With the cap off the workflow skips admission and the host still reports usage.
 
 ### Project spend
 

@@ -49,6 +49,8 @@ If the program answers a call of a tool outside the list with anything but "no s
 
 The tokens of a turn come from its result. They are the sum of all calls of the model in that turn, and of no earlier turn, also after a resume. Each call sends the whole conversation again, so the same text counts once per call, mostly as cached input. The calls that shorten a long conversation are not in the result, so their tokens are missing. `pnpm run live-claude-usage` proves all this with the installed program, without a login or a real model. Run it for every new version.
 
+A failed turn's zeros count only when the provider refused the first request (no login, a refused login, a limit) and no line shows work or another try. Otherwise the turn reports no tokens: after a stop the program was seen to give zeros for an answer that had begun.
+
 ## Limits of time
 
 The time before a start, with the wait for the token, is one minute. A turn may take a day, the whole check three minutes, and reading the version ten seconds. A stop also ends the wait before a start and the question for the version. A process or a private folder that stays is told as `process_left_behind` or `run_folder_left_behind`, also after a stop or when the check's time is over.

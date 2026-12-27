@@ -81,6 +81,8 @@ export interface TurnHandle<E> {
   turn(input: TurnInput): AsyncGenerator<E | Ended>;
   interrupt(reason: Stop): Promise<void>;
   close(): Promise<void>;
+  /** The start of the program was never tried, so nothing of the input can have left. */
+  unsent(): boolean;
 }
 
 const ended = () => new OutputProblem("transient", "preparation_ended");
@@ -136,6 +138,8 @@ function presentation(input: TurnInput): readonly string[] {
 class Turn<P, E> {
   #state: HostSessionTag = HOST_SESSION_INITIAL;
   #running: Running | undefined;
+  /** Set before the start: one that fails may still have sent the input. */
+  #tried = false;
   #folder: RunFolder | undefined;
   #stopped: Stop | undefined;
   #nothingLeft: Promise<void> | undefined;
@@ -159,6 +163,10 @@ class Turn<P, E> {
     if (next === null) return false;
     this.#state = next.to;
     return true;
+  }
+
+  unsent(): boolean {
+    return !this.#tried;
   }
 
   stop(reason: Stop): Promise<void> {
@@ -234,6 +242,7 @@ class Turn<P, E> {
       this.#folder = folder;
     });
     this.#plan.stillChecked?.();
+    this.#tried = true;
     const running = await launch({ ...command, input });
     this.#running = running;
     // A stop that came during the launch: `#clean` ends the program.
@@ -305,5 +314,6 @@ export function openTurn<P, E>(plan: TurnPlan<P, E>): TurnHandle<E> {
     turn: (input) => turn.run(input),
     interrupt: (reason) => turn.stop(reason),
     close: () => turn.stop("closed"),
+    unsent: () => turn.unsent(),
   };
 }

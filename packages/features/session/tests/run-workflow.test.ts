@@ -532,6 +532,26 @@ for (const sealed of [true, false]) {
   );
 }
 
+// Why: the next capped turn is refused while this one's tokens are unknown. The journal has the last word on that.
+for (const submissionPhase of ["before_input", "unknown"] as const)
+  test(`a lost turn whose journal says ${submissionPhase} ${submissionPhase === "unknown" ? "stays uncounted" : "counts as unused"}`, async () => {
+    const f = fixture();
+    f.snapshot.values["spend.hard_cap"] = { variant: "tokens", limit: 1 };
+    loseTurn(f, false, { beforeInput: true });
+    const read = f.fakes["session.readJournal.v1"];
+    assert.ok(read);
+    f.fakes["session.readJournal.v1"] = async (request) => {
+      const journal = await read(request);
+      assert.ok(journal.variant === "found");
+      const { resumeRef: _, ...found } = journal;
+      const loss = { kind: "runtime_error", errorClass: "transient", submissionPhase, reason: "lost" } as const;
+      return { ...found, phase: "lost", loss };
+    };
+    await lab.run(f);
+    assert.equal(f.executions.length, 2);
+    assert.equal(f.abandonments[0]?.notLaunched, submissionPhase === "before_input" ? true : undefined);
+  });
+
 // A live failure and its journal can both say the provider refused this attempt.
 for (const live of [true, false])
   test(`records a provider outage once from ${live ? "the turn and its journal" : "the journal alone"}`, async () => {

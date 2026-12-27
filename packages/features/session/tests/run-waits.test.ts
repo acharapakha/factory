@@ -912,6 +912,16 @@ test("replays a capped run recorded before turn metering", async () => {
   await Worker.runReplayHistory({ workflowBundle: lab.bundle }, { events }, "run/recorded");
 });
 
+// Why: the older worker counted this turn as unknown although its journal put the loss before the input.
+test("replays a loss before the input recorded before its journal was trusted", async () => {
+  const events = recording("run-before-unsent-journal");
+  await Worker.runReplayHistory(
+    { workflowBundle: lab.bundle, sinks: timingSink([]) },
+    { events },
+    "run/505fdcb5-c064-4bce-a228-dd22cc9d1a81",
+  );
+});
+
 // Why: before the bounded wait, a timeout went straight to failover. That decision must still replay.
 test("replays a journal timeout recorded before bounded recovery", async () => {
   const events = recording("run-before-bounded-recovery");

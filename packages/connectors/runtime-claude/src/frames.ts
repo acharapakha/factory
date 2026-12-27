@@ -30,6 +30,8 @@ export type Frame =
       readonly extras: number;
     }
   | { readonly kind: "text"; readonly text: string }
+  /** The program tells a provider's error where an answer would stand. `alone`: the line holds nothing else. */
+  | { readonly kind: "provider_error"; readonly alone: boolean }
   | { readonly kind: "call"; readonly id: string; readonly tool: string }
   | {
       readonly kind: "answer";
@@ -115,7 +117,9 @@ function assistant(fields: Fields): Frame[] {
     }
   });
   // The program writes a provider's error as if the model had said it. The result frame carries it as a code.
-  return typeof fields.error === "string" ? frames.filter((frame) => frame.kind !== "text") : frames;
+  if (typeof fields.error !== "string") return frames;
+  const alone = blocks(fields).every((block) => block.type === "text");
+  return [{ kind: "provider_error", alone }, ...frames.filter((frame) => frame.kind !== "text")];
 }
 
 /** The program's answer to a call of a tool that is off. */
