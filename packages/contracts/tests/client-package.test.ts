@@ -120,7 +120,7 @@ const json: string = canonicalJson({ project });
 test("the version has to fit what changed since the last release", (t) => {
   const root = mkdtempSync(join(tmpdir(), "factory-client-versions-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const words = { prefixes: [{ start: "a", text: "A" }], status: { done: "Done in {time}" } };
+  const words = { prefixes: [{ start: "a", text: "A" }], status: { done: "Done in {time}", idle: "Idle" } };
   const state = { type: "string", enum: ["open", "shut"], properties: {} };
   const http = {
     paths: { "/v1/work": {} },
@@ -147,7 +147,7 @@ test("the version has to fit what changed since the last release", (t) => {
   assert.throws(check("1.8.9"), /behind the released 1\.9\.0/);
   assert.throws(check("1.9.0", { example: "two" }), /changed since its release 1\.9\.0/);
   check("1.9.1", { example: "two" })();
-  check("1.9.1", { words: { status: { done: "Ready in {time}" } } })();
+  check("1.9.1", { words: { status: { ...words.status, done: "Ready in {time}" } } })();
 
   // Explanations and the order of a list change nothing for a client.
   const explained = { ...state, description: "The state", $comment: "Draft", examples: ["open"] };
@@ -169,7 +169,7 @@ test("the version has to fit what changed since the last release", (t) => {
     assert.throws(check("1.9.1", change), /New since the release 1\.9\.0: .*1\.10\.0/);
     check("1.10.0", change)();
   }
-  for (const status of [{}, null, { done: null }, { done: "Done" }]) {
+  for (const status of [{}, null, { ...words.status, idle: null }, { ...words.status, done: "Done" }]) {
     assert.throws(check("1.10.0", { words: { status } }), /words\.status.* is lost .*new major/);
     check("2.0.0", { words: { status } })();
   }
