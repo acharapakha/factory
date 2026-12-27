@@ -50,7 +50,8 @@ export interface Values {
 }
 export interface HostRuntime extends WorkerRuntime<Values> {
   pins(): Promise<Pins>;
-  sessionRef(id: string): Resume;
+  /** Required when the runtime advertises resume support. */
+  sessionRef?(id: string): Resume;
 }
 export interface LaunchBinding {
   receipt: AssemblyReceipt;
