@@ -11,6 +11,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -192,6 +193,43 @@ test("a reviewer can read a large change in full one literal path at a time", as
     change += await run.output("run", { command: `${diff} -- ${path}` });
   }
   assert.equal(change, `${git("diff", baseRevision, headRevision)}\n`);
+});
+
+// A change can mark its own source as binary. Reviewers still need both sides of the diff.
+test("a reviewer sees changes despite attributes, binary bytes and unusual paths", async (t) => {
+  const { source, start, git } = engine(t);
+  const commit = () => {
+    git("-c", "user.name=a", "-c", "user.email=a@example.invalid", "commit", "--quiet", "-m", "change");
+    return git("rev-parse", "HEAD");
+  };
+  writeFileSync(join(source, "café.ts"), "before\n");
+  git("add", ".");
+  const baseRevision = commit();
+  writeFileSync(join(source, ".gitattributes"), "*.ts -diff\n");
+  writeFileSync(join(source, "café.ts"), "after\n");
+  writeFileSync(join(source, "nul.txt"), "left\0right\n");
+  writeFileSync(join(source, "bytes.bin"), Buffer.from([0, 255, 0]));
+  symlinkSync("a.txt", join(source, "link"));
+  git("add", ".");
+  git("update-index", "--chmod=+x", "a.txt");
+  const headRevision = commit();
+  const run = await start("review", { access: "read_only_clone", review: { baseRevision, headRevision } });
+  const pins = `${baseRevision} ${headRevision}`;
+  const diff = `git diff ${pins}`;
+  const file = (path: string) => run.output("run", { command: `${diff} -- ${path}` });
+  const whole = await run.output("run", { command: diff });
+  assert.match(whole, /-before\n\+after/);
+  assert.match(whole, /\+left\0right/);
+  assert.match(await file("café.ts"), /-before\n\+after/);
+  assert.match(await file(".gitattributes"), /\+\*\.ts -diff/);
+  assert.match(await file("nul.txt"), /\+left\0right/);
+  assert.match(await file("bytes.bin"), /\+\0\uFFFD\0/);
+  assert.match(await file("a.txt"), /old mode 100644\nnew mode 100755/);
+  assert.match(await file("link"), /new file mode 120000[\s\S]*\+a\.txt/);
+  assert.match(await run.output("run", { command: `git diff --stat ${pins}` }), /café\.ts/);
+  assert.match(whole, /a\/café\.ts/);
+  await run.refused("run", { command: `${diff} -- cafe.ts` }, /no changed file.*ask_owner.*unsure/);
+  await run.refused("run", { command: `${diff} -- ../outside` }, /Exit code 128/);
 });
 
 test("an agent works on its files through the tools and gets clear errors", async (t) => {

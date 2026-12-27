@@ -209,6 +209,7 @@ test("a reviewer can read, search and run only the diff of the assigned commits"
     tools.map(({ name }: { name: string }) => name),
     ["read_file", "search", "run"],
   );
+  assert.match(tools[2].description, /binary.*unreadable.*ask_owner.*unsure/);
   assert.match(await call("write_file", { path: "a", content: "x" }), /^-32602/);
   assert.match(await call("edit_file", { path: "a", old_text: "x", new_text: "y" }), /^-32602/);
   for (const command of [
@@ -230,16 +231,24 @@ test("a reviewer can read, search and run only the diff of the assigned commits"
   assert.match(await call("read_file", { path: "a" }), /found/);
   assert.match(await call("search", { pattern: "x" }), /found/);
   assert.match(await call("run", { command: diff }), /\+added/);
-  assert.deepEqual(log, ["file", "file", `git diff --no-ext-diff --no-textconv ${base} ${head} --`, "sweep"]);
+  assert.deepEqual(log, [
+    "file",
+    "file",
+    `git -c core.quotePath=false --literal-pathspecs diff --no-ext-diff --no-textconv --text ${base} ${head} --`,
+    "sweep",
+  ]);
 });
 
-// A file or path list that still doesn't fit leaves part of the change unreviewed.
-test("a cut file diff or path list tells the reviewer how to report the gap", async (t) => {
+// Only a new file can be reviewed in full from the checkout when the diff is cut.
+test("a cut diff tells the reviewer when to read the file and when to report the gap", async (t) => {
   const review = { baseRevision: "a".repeat(40), headRevision: "b".repeat(40) };
-  const { call } = await serve(t, { review, output: () => "-removed\n".repeat(100_000) });
+  const output = (command: string) =>
+    command.endsWith(" -- added") ? `new file mode 100644\n${"+added\n".repeat(10_000)}` : "-removed\n".repeat(100_000);
+  const { call } = await serve(t, { review, output });
   const pins = `${review.baseRevision} ${review.headRevision}`;
   const note = async (command: string) => (await call("run", { command })).split("\n")[0] ?? "";
-  assert.match(await note(`git diff ${pins} -- large`), /CUT:.*whole.*ask_owner.*unsure/);
+  assert.match(await note(`git diff ${pins} -- added`), /CUT:.*new file.*read_file.*whole.*ask_owner.*unsure/);
+  assert.match(await note(`git diff ${pins} -- large`), /CUT:.*ask_owner.*unsure/);
   assert.match(await note(`git diff --stat ${pins}`), /CUT:.*file by file.*ask_owner.*unsure/);
 });
 

@@ -61,8 +61,8 @@ async function act(): Promise<void> {
   });
 
   let calls = 0;
-  /** One tool call with its two frames. The program ends with an error when the tool does. */
-  const use = async (name: string, input: Json): Promise<string> => {
+  /** One tool call with its two frames. Only the reviewer's write must fail. */
+  const use = async (name: string, input: Json, expectRefusal = false): Promise<string> => {
     const id = `call_${++calls}`;
     const frame = (type: string, part: Json) =>
       say({ type, parent_tool_use_id: null, message: { role: type, content: [part] } });
@@ -72,7 +72,8 @@ async function act(): Promise<void> {
     const { content, isError } = await call(input);
     frame("user", { type: "tool_result", tool_use_id: id, content, ...(isError === true && { is_error: true }) });
     const answer = JSON.stringify(content);
-    if (isError === true) throw new Error(`${name} failed: ${answer}`);
+    if (expectRefusal && isError !== true) throw new Error("a review could write");
+    if (!expectRefusal && isError === true) throw new Error(`${name} failed: ${answer}`);
     return answer;
   };
 
@@ -96,11 +97,12 @@ async function act(): Promise<void> {
   };
 
   // A run that reviews names the command that shows the change, and the form of the answer.
-  const [, show] = /^The commit under review is .*: (git diff [0-9a-f]+ [0-9a-f]+)$/m.exec(prompt) ?? [];
+  const [, show] = /^(git diff [0-9a-f]+ [0-9a-f]+)$/m.exec(prompt) ?? [];
   if (show !== undefined) {
     if ([...tools.keys()].some((name) => name.startsWith("mcp__factory__"))) throw new Error("a review got a tool");
-    const seen = await use("mcp__sandbox__run", { command: `touch new-file 2>/dev/null && echo WRITABLE; ${show}` });
-    if (seen.includes("WRITABLE") || !seen.includes(`+${new_text}`)) throw new Error(`not the change: ${seen}`);
+    await use("mcp__sandbox__run", { command: "touch new-file" }, true);
+    const seen = await use("mcp__sandbox__run", { command: show });
+    if (!seen.includes(`+${new_text}`)) throw new Error(`not the change: ${seen}`);
     const form: Json = JSON.parse(prompt.split("\n").find((line) => line.startsWith("{")) ?? "");
     const reasons = [{ code: "unsure", text: "Is this the wanted greeting?", paths: [path] }];
     return end(JSON.stringify({ ...form, answer: "ask_owner", summary: "It changes the greeting.", reasons }));

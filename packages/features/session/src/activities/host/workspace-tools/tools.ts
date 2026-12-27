@@ -192,35 +192,30 @@ function reviewDiff({ baseRevision, headRevision }: NonNullable<ToolOptions["rev
   const diff = `git diff ${revisions}`;
   const stat = `git diff --stat ${revisions}`;
   const prefix = `${diff} -- `;
-  const flags = ["diff", "--no-ext-diff", "--no-textconv"];
+  const flags = ["git", "-c", "core.quotePath=false", "--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv"];
   const pins = [baseRevision, headRevision, "--"];
+  const patch = [...flags, "--text", ...pins];
   return {
     description: `Use ${diff}, ${stat} or ${prefix}PATH. Everything after "-- " is one literal path. Don't quote it.`,
     parse(command: string) {
       if (command === diff)
         return {
-          argv: ["git", ...flags, ...pins],
+          argv: patch,
           onCut: ` Find the paths with ${stat} and ask for the diff file by file.`,
         };
       if (command === stat)
         return {
           // Keep long names and both sides of a rename usable as literal paths.
-          argv: [
-            "git",
-            ...flags,
-            "--stat",
-            `--stat-width=${shownBytes}`,
-            "--stat-graph-width=12",
-            "--no-renames",
-            ...pins,
-          ],
+          argv: [...flags, "--stat", `--stat-width=${shownBytes}`, "--stat-graph-width=12", "--no-renames", ...pins],
           onCut:
             " Ask for the diff file by file. If you can't account for every path, use ask_owner with reason unsure.",
         };
       if (!command.startsWith(prefix) || command.length === prefix.length) return undefined;
       return {
-        argv: ["git", "--literal-pathspecs", ...flags, ...pins, command.slice(prefix.length)],
-        onCut: " You haven't seen the whole file diff. Use ask_owner with reason unsure and name the file.",
+        argv: [...patch, command.slice(prefix.length)],
+        onEmpty: "no changed file has this path. If you can't find it, use ask_owner with reason unsure",
+        onCut:
+          " For a new file, use read_file in parts to see the whole file. For other files, or if you still can't read it all, use ask_owner with reason unsure and name the file.",
       };
     },
   };
@@ -232,9 +227,12 @@ export function workspaceTools({ scan, review, ...sandbox }: ToolOptions) {
   const allowed = diff
     ? [
         ...definitions.filter(({ name }) => name === "read_file" || name === "search"),
-        define("run", "Show the change under review.", { command: { type: "string", description: diff.description } }, [
-          "command",
-        ]),
+        define(
+          "run",
+          "Show the change as text, even for binary files. If a change is unreadable, use ask_owner with reason unsure and say which file you couldn't read.",
+          { command: { type: "string", description: diff.description } },
+          ["command"],
+        ),
       ]
     : definitions;
 
@@ -351,6 +349,7 @@ export function workspaceTools({ scan, review, ...sandbox }: ToolOptions) {
     if (end.kind !== "exited")
       return showOutput(`Error: the command was ${early(end, limitMs)}`, end.output, true, onCut);
     const { exitCode, outOfMemory, output } = end;
+    if (request.onEmpty && exitCode === 0 && !outOfMemory && output.head.length === 0) return refusal(request.onEmpty);
     const memory = outOfMemory ? ". A process was ended because the memory limit was reached" : "";
     return showOutput(`Exit code ${exitCode}${memory}`, output, exitCode !== 0, onCut);
   }
