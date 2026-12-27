@@ -2220,7 +2220,7 @@ test("the readiness can still change, and also grow, when no new file can be wri
   chmodSync(folder, 0o500);
   try {
     for (const next of [
-      { served: ["a", "a longer name"], ready: [] },
+      { served: ["a", "a longer näme"], ready: [] },
       { served: [], ready: [] },
     ]) {
       writeReadiness(file, JSON.stringify(next));

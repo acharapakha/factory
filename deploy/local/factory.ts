@@ -662,13 +662,17 @@ const READINESS_BYTES = 4096;
  * project can always be withdrawn. JSON may end in spaces. The API takes a half-written answer for none.
  */
 export function writeReadiness(path: string, text: string): void {
-  const next = Buffer.from(text.padEnd(READINESS_BYTES));
+  // Counted in bytes: a project's name can have letters that take more than one.
+  const padded = (size: number) => {
+    const next = Buffer.from(text);
+    return Buffer.concat([next, Buffer.alloc(Math.max(0, size - next.length), " ")]);
+  };
   try {
-    writePrivate(path, next);
+    writePrivate(path, padded(READINESS_BYTES));
   } catch (error) {
     const size = lstatSync(path, { throwIfNoEntry: false })?.size ?? 0;
-    if (next.length > size) throw error;
-    const whole = Buffer.concat([next, Buffer.alloc(size - next.length, " ")]);
+    const whole = padded(size);
+    if (whole.length > size) throw error;
     const fd = openSync(path, constants.O_WRONLY | constants.O_NOFOLLOW);
     try {
       if (writeSync(fd, whole, 0, size, 0) !== size) throw error;
