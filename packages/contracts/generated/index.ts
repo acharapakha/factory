@@ -164,6 +164,7 @@ export type { IngressResult } from "./types/intake/IngressResult.ts";
 export type { IntakeRecord } from "./types/intake/IntakeRecord.ts";
 export type { IntakeRef } from "./types/intake/IntakeRef.ts";
 export type { LinkedIntakeRequest } from "./types/intake/LinkedIntakeRequest.ts";
+export type { SetAdmission } from "./types/intake/SetAdmission.ts";
 export type { SourceEvent } from "./types/intake/SourceEvent.ts";
 export type { SourceObject } from "./types/intake/SourceObject.ts";
 export type { SubmitIntake } from "./types/intake/SubmitIntake.ts";
@@ -731,6 +732,7 @@ export {
   validateIntakeRecord,
   validateIntakeRef,
   validateLinkedIntakeRequest,
+  validateSetAdmission,
   validateSourceEvent,
   validateSourceObject,
   validateSubmitIntake,

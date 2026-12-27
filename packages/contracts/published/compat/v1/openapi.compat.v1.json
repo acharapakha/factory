@@ -5351,6 +5351,21 @@
           }
         }
       }
+    },
+    "/schemas/intake/SetAdmission/v1": {
+      "post": {
+        "operationId": "SetAdmission_v1",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SetAdmission_v1" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SetAdmission_v1" } } }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -7881,6 +7896,17 @@
           },
           "admittedItemId": { "$ref": "#/components/schemas/ItemId_v1" },
           "rejectionRef": { "$ref": "#/components/schemas/Id_v1" }
+        }
+      },
+      "SetAdmission_v1": {
+        "title": "SetAdmission",
+        "description": "Choose whether ready tickets start by themselves, and how many may be open at once. A lower limit leaves existing work alone. A drain stays as it was.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["mode", "maxOpen"],
+        "properties": {
+          "mode": { "type": "string", "enum": ["manual", "auto"] },
+          "maxOpen": { "type": "integer", "minimum": 1, "maximum": 2147483647 }
         }
       },
       "SourceEvent_v1": {

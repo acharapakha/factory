@@ -3,9 +3,9 @@
   "compat": "compat/v1/openapi.compat.v1.json",
   "http": ["http/v1/openapi.public.v1.json", "http/v1/openapi.instance.v1.json"],
   "files": {
-    "http/v1/openapi.public.v1.json": "sha256:bc7bdc658e81c8a623a5929aca64260833ef0891ba0c476f4db89a5cc7065904",
+    "http/v1/openapi.public.v1.json": "sha256:a2d9888b76f3d25ac36c79fb7c55f78c6f1b5d904af7ba9d4ec4b2d259799a47",
     "http/v1/openapi.instance.v1.json": "sha256:0482ed9d99c5b54130c75256dc0e0c117639330bf1a7e0124fcf4958d892e531",
-    "compat/v1/openapi.compat.v1.json": "sha256:6882866e4e948f6587dbc02eaf443e8696360e67039221463795fd20aceb3d7c"
+    "compat/v1/openapi.compat.v1.json": "sha256:4932c22dfa19eb15c0a20e4ceb09db7ce3f93b0a2ff39fcda7fe57deac85a294"
   },
   "families": {
     "attach/v1": {
@@ -6711,6 +6711,23 @@
             "required": ["draining"],
             "properties": { "draining": { "type": "boolean" } }
           }
+        },
+        "urn:factory:intake:SetAdmission:1": {
+          "name": "SetAdmission",
+          "digest": "sha256:79d8f573213fff9557268b8f2a02b574d8f1203bc144fb5f5bd3c56ecc611d9b",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:factory:intake:SetAdmission:1",
+            "title": "SetAdmission",
+            "description": "Choose whether ready tickets start by themselves, and how many may be open at once. A lower limit leaves existing work alone. A drain stays as it was.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["mode", "maxOpen"],
+            "properties": {
+              "mode": { "type": "string", "enum": ["manual", "auto"] },
+              "maxOpen": { "type": "integer", "minimum": 1, "maximum": 2147483647 }
+            }
+          }
         }
       },
       "declarations": {},
@@ -6946,7 +6963,8 @@
             }
           }
         ],
-        "urn:factory:intake:DrainAdmission:1": [{ "name": "abort", "value": { "draining": false } }]
+        "urn:factory:intake:DrainAdmission:1": [{ "name": "abort", "value": { "draining": false } }],
+        "urn:factory:intake:SetAdmission:1": [{ "name": "auto", "value": { "mode": "auto", "maxOpen": 3 } }]
       }
     },
     "inventory/v1": {

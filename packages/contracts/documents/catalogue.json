@@ -997,6 +997,12 @@
       "major": 1,
       "digest": "sha256:cde7f11df492d0c36412b21ed87ed47518b164a021462e96124c52d7da00b4fb"
     },
+    "urn:factory:intake:SetAdmission:1": {
+      "family": "intake",
+      "name": "SetAdmission",
+      "major": 1,
+      "digest": "sha256:dde97569efb7ac317a0dcc60325d4e7361f461f5ed90cc391d5e716133253d83"
+    },
     "urn:factory:intake:SourceEvent:1": {
       "family": "intake",
       "name": "SourceEvent",
@@ -1469,7 +1475,7 @@
       "family": "projects",
       "name": "ProjectOperationId",
       "major": 1,
-      "digest": "sha256:818666cb5b7aab49b7be987355f26dcd5aa1e29585feb74263176efbd779e72d"
+      "digest": "sha256:d61d919d7080b37bd0903304f508e7abe982863e31346a7eea6b9c9b5cebc786"
     },
     "urn:factory:projects:ProjectRepository:1": {
       "family": "projects",
@@ -7842,6 +7848,33 @@
       "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
       "inputDigest": "sha256:55aff8e1148c4e4ebe16da42e7c7a35318ed1043ae9fb0cbc38e336056277254",
       "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
+    },
+    {
+      "operationId": "SetAdmission",
+      "method": "POST",
+      "path": "/v1/projects/{projectId}/admission/policy",
+      "actors": ["owner"],
+      "scope": "project",
+      "idempotency": "C",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "IDEMPOTENCY_CONFLICT",
+        "POLICY_STORE_UNAVAILABLE",
+        "quarantined",
+        "login_unavailable"
+      ],
+      "payloadRevision": true,
+      "status": 202,
+      "inputSchemaId": "urn:factory:intake:SetAdmission:1",
+      "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
+      "resultSchemaId": "urn:factory:intake:Admission:1",
+      "inputDigest": "sha256:dde97569efb7ac317a0dcc60325d4e7361f461f5ed90cc391d5e716133253d83",
+      "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6",
+      "resultDigest": "sha256:291898d330f65fec0b8f9230c85955ac3f255300979f9117746530e9c0b31988"
     },
     {
       "operationId": "StopWork",
