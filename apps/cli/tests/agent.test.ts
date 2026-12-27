@@ -200,6 +200,10 @@ test("a login that opens no project is refused, and checked again when it opens 
   let projects: CapabilityLists["projects"] = {};
   const { call, json } = await capabilityServer(t, () => ({ instance: ["GetCapabilities", "GetVersions"], projects }));
   assert.equal((await json("projects")).code, "agent_login_unproven");
+  // A repeat of an earlier request keeps its ID, because that request may be stored all the same.
+  const requestId = "00000000-0000-4000-8000-00000000000a";
+  const repeated = await json("project_add", { repository: "octo/docs", team: "Docs", requestId });
+  assert.deepEqual([repeated.status, repeated.requestId], ["unknown", requestId]);
   projects = { "proj-1": ["SubmitApprovalDecision"] };
   // An unsent receipt has no discovery of its own.
   const result = await call("status", { commandId: "unsent" });

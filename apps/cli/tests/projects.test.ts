@@ -57,18 +57,16 @@ async function api(
     const answer = (body: object, status = 200) =>
       response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
     const refuse = (code: string) =>
-      response
-        .writeHead(503, { "content-type": "application/problem+json" })
-        .end(
-          JSON.stringify({
-            type: `urn:factory:problem:${code}`,
-            title: "Refused",
-            status: 503,
-            code,
-            retryable: true,
-            correlationId: EARLIER,
-          }),
-        );
+      response.writeHead(503, { "content-type": "application/problem+json" }).end(
+        JSON.stringify({
+          type: `urn:factory:problem:${code}`,
+          title: "Refused",
+          status: 503,
+          code,
+          retryable: true,
+          correlationId: EARLIER,
+        }),
+      );
     if (request.method === "GET" && request.url === down) return refuse("POLICY_STORE_UNAVAILABLE");
     if (request.url === "/versions") return answer(versions);
     if (request.url === "/v1/capabilities")
@@ -275,6 +273,8 @@ test("the list keeps private paths and the names of projects that the login does
       { state: "refused", problem: inUse("hidden-one") },
       { state: "refused", problem: inUse("site") },
       { state: "refused", problem: { ...inUse("hidden-one"), code: "name_in_use" } },
+      { name: "hidden-two", state: "refused", problem: inUse("hidden-two") },
+      { state: "refused", problem: { ...inUse("site"), code: "name_in_use" } },
     ],
   });
   const { json } = await call("projects");
@@ -286,6 +286,9 @@ test("the list keeps private paths and the names of projects that the login does
     assert.doesNotMatch(said, /private\/plan|hidden-one/);
   assert.match(json.projects[1].now, /already belongs to another project\.$/);
   assert.match(json.projects[2].now, /already belongs to the project site\.$/);
+  // The caller's own word for the refused project doesn't confirm that another one has this name.
+  assert.match(json.projects[4].now, /already belongs to another project\.$/);
+  assert.match(json.projects[5].now, /^The name docs is already taken/);
 });
 
 test("a closed factory gets no request and says when to come back", async (t) => {

@@ -22,7 +22,7 @@ const MESSAGES = new Map<string, string>([
   ],
   [
     "agent_login_unproven",
-    'This login opens no project, so the tool can\'t tell a chat\'s login from the owner\'s and does nothing. If the factory is starting, try again in a minute. Otherwise the owner looks with their own login which projects are served: node apps/cli/src/main.ts project list. If there is none, the owner sets up the first one as deploy/local/README.md says under "Write the project file" and "Start".',
+    'This login opens no project, so the tool can\'t tell a chat\'s login from the owner\'s and does nothing. If the factory is starting, try again in a minute. Otherwise the owner runs node deploy/local/factory.ts project inventory. It lists every stored project, also archived ones, which are not served. Only if it lists none, the owner sets up the first one as deploy/local/README.md says under "Write the project file" and "Start".',
   ],
   ["project_required", "Choose a project with --project."],
   ["unroutable", "The request has no eligible route."],

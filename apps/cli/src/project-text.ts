@@ -32,7 +32,7 @@ function problemText({ name, repository, linearTeam }: Row, { code, step, subjec
     case "repository_in_use":
       return `The repository ${repository} already belongs to ${other}.`;
     case "name_in_use":
-      return `The name ${subject ?? name} is already taken. Ask again with another name.`;
+      return `The name ${name} is already taken. Ask again with another name.`;
     case "too_many_projects":
       return "The factory already serves as many projects as it can.";
     case "passthrough_on":
@@ -80,7 +80,7 @@ export function shownProject(
 ) {
   const { skippedPaths: _, ...facts } = found ?? {};
   const { subject, ...reason } = problem ?? {};
-  const named = subject === row.name || rows.some(({ projectId, name }) => projectId !== undefined && name === subject);
+  const named = rows.some(({ projectId, name }) => projectId !== undefined && name === subject);
   const shown = {
     ...row,
     ...(problem && { problem: { ...reason, ...(named && { subject }) } as Problem }),

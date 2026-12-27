@@ -371,9 +371,11 @@ export function createCommands(
         const code = error instanceof ApiError ? error.problem.code : undefined;
         const unavailable = code === "POLICY_STORE_UNAVAILABLE" || code === "login_unavailable";
         const known = knownFailure(error);
+        // Without the launcher's word no project is served, so a login that was good before can't be told apart now.
+        const unproven = error instanceof Refusal && error.code === "agent_login_unproven";
         // These two judge the request itself. Any other refusal of a repeat says nothing about the attempt before it.
         const judged = code === "IDEMPOTENCY_CONFLICT" || code === "invalid_request";
-        if (!sent && (!doubt || (known && !unavailable)))
+        if (!sent && (!doubt || (known && !unavailable && !unproven)))
           return known ?? unreachable(error) ?? { status: "refused", code: "request_failed" };
         if (sent && known && (judged || !(doubt || code === "POLICY_STORE_UNAVAILABLE"))) return known;
         const why =
