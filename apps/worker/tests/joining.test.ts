@@ -109,6 +109,7 @@ const RETURNED = `
       ticket: { identifier: "EX-1", objective: { labels: { uSources: [] } } },
     }),
     earlierPass: async () => "work",
+    returns: async () => [],
     traversalRuns: async () => [run],
     changeSummary: async () => ({ baseRevision: "old", labels: {} }),
     runResult: async () => "journal",

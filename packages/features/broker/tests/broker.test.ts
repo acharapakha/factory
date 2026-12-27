@@ -66,8 +66,9 @@ test("push, open, wait, merge and verify with one invocation per step", async ()
 // Updating an open PR must protect both the old branch tip and the previous PR text.
 test("a second pass updates the numbered PR under its previous digest", async () => {
   const f = fixture(true);
-  await f.ready();
   const previous = f.remote.bodyDigest;
+  f.store.source.expectedPreviousRepresentationDigest = previous;
+  await f.ready();
   f.host.openPr = async () => {
     throw new Error("must update the previous PR");
   };
@@ -82,6 +83,24 @@ test("a second pass updates the numbered PR under its previous digest", async ()
       pr.expectedPreviousRepresentationDigest === previous,
   );
   assert.equal(f.store.op.verifiedPrNumber, 7);
+});
+
+// A change since the failed check must not become the text a new approval lets the worker overwrite.
+test("every observation of the returned pull request must still match when proposing its update", async () => {
+  for (const action of ["git_push", "update_pr", "merge"]) {
+    const f = fixture(true);
+    f.store.source.expectedPreviousRepresentationDigest = f.remote.bodyDigest;
+    const read = f.host.liveFacts;
+    f.host.liveFacts = async (target) => {
+      const result = await read(target);
+      if (target.effectClass !== action) return result;
+      assert.ok(result.ok && result.value.pr_state.status === "known");
+      const pr = { ...result.value.pr_state.pr, representationDigest: digest("edited") };
+      return { ok: true, value: { ...result.value, pr_state: { status: "known", pr } } };
+    };
+    await assert.rejects(f.propose(), /pr_representation_changed/);
+    assert.equal(f.store.operation, null);
+  }
 });
 
 // A command replay must refresh facts without allowing a change of intent or a second operation.

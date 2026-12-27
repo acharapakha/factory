@@ -86,6 +86,8 @@ export interface ShipSource {
   published?: PublishedChange;
   /** Null means there is no previous open PR on this branch. Fail resolution if unknown. */
   openPr: number | null;
+  /** The pull request text proved before a return. A later edit must not become the approved starting point. */
+  expectedPreviousRepresentationDigest?: Digest;
   /** Local to the dispatch host. Only a frozen, checked mirror qualifies. */
   mirror: { path: string; headSha: string } | null;
 }

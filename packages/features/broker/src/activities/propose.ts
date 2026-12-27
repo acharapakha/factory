@@ -39,6 +39,24 @@ export async function propose(deps: BrokerDependencies, input: EffectProposal): 
     const steps = await Promise.all(
       proposal.steps.map((s) => inspect(deps, proposal, s, resolved, source.openPr, notNow)),
     );
+    if (source.expectedPreviousRepresentationDigest !== undefined) {
+      for (const { live } of steps) {
+        const state = live?.pr_state;
+        if (state?.status !== "known") throw new Refusal("unknown_pr");
+        const { pr } = state;
+        if (
+          pr.prNumber !== source.openPr ||
+          pr.state !== "open" ||
+          pr.merged ||
+          pr.headRef !== source.branch ||
+          pr.headSha !== source.expectedOldRevision ||
+          pr.baseRef !== source.baseBranch ||
+          pr.baseSha !== source.baseRevision ||
+          pr.representationDigest !== source.expectedPreviousRepresentationDigest
+        )
+          throw new Refusal("pr_representation_changed");
+      }
+    }
     const bindingDigest = fingerprint([
       source,
       steps.map((s) => [
