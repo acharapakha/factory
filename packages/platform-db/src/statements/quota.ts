@@ -13,6 +13,7 @@ export interface QuotaRetry {
   observedAt: C.Instant;
   retryAt: C.Instant | null;
   consecutiveFailures: number;
+  earlyTrial?: true;
 }
 
 export interface QuotaAccount extends C.QuotaQuery {
@@ -38,9 +39,10 @@ function reading(value: unknown): value is QuotaReading {
 
 export function validRetry(value: unknown): value is QuotaRetry {
   if (!value || typeof value !== "object") return false;
-  const { observedAt, retryAt, consecutiveFailures }: Partial<Record<keyof QuotaRetry, unknown>> = value;
+  const { observedAt, retryAt, consecutiveFailures, earlyTrial }: Partial<Record<keyof QuotaRetry, unknown>> = value;
   return (
     C.validateInstant(observedAt) &&
+    (earlyTrial === undefined || (earlyTrial === true && retryAt !== null)) &&
     typeof consecutiveFailures === "number" &&
     Number.isSafeInteger(consecutiveFailures) &&
     (retryAt === null

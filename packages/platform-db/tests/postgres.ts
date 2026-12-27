@@ -6226,8 +6226,8 @@ test("quota allows at most a minute ahead of the database clock", async (t) => {
   assert.equal(await retryQuota(ctx, 4, "limit", { ...block, observedAt: ahead(60) }), 2);
 });
 
-// Distinct activities can report the same millisecond. Only a higher count advances that retry.
-test("quota retries at the same time keep the highest failure count", async (t) => {
+// A late reset can extend the wait without counting another failed trial.
+test("quota retries at the same time keep the highest failure count and break ties by deadline", async (t) => {
   const { ctx } = await freshProjects(t, "quota-tie");
   const retry = (seq: number, state: session.QuotaRetry) => retryQuota(ctx, seq, "limit", state);
   const success = { observedAt: measured, retryAt: null, consecutiveFailures: 0 };
@@ -6236,9 +6236,11 @@ test("quota retries at the same time keep the highest failure count", async (t) 
   assert.equal(await retry(1, success), 1);
   assert.equal(await retry(2, first), 2);
   assert.equal(await retry(3, second), 3);
-  assert.equal(await retry(4, { ...second, retryAt: later }), 3);
-  assert.equal(await retry(5, first), 3);
-  assert.deepEqual((await readQuotaAccount(ctx, subscription))?.limit, second);
+  const longer = { ...second, retryAt: later };
+  assert.equal(await retry(4, longer), 4);
+  assert.equal(await retry(5, second), 4);
+  assert.equal(await retry(6, first), 4);
+  assert.deepEqual((await readQuotaAccount(ctx, subscription))?.limit, longer);
 });
 
 // A refusal may have no window at all. A successful trial must clear its wait without erasing a separate outage.

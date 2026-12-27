@@ -221,9 +221,9 @@ These take the fence, then the turn, then the project label lock. Tool calls use
 ### Provider quota
 
 - `readQuotaAccount(context, { provider, providerAccountRef })` returns the project's account or `undefined`. Profiles on one subscription share its revision, the last reading per window, the last unavailable poll and independent limit and outage retry records.
-- `recordQuotaActivity(context, request, write)` uses the replay and evidence rules of `recordActivity`. Use a stable identity per turn attempt for a refusal. Before taking the label lock, call `area.observe(observation)` or `area.retry(query, cause, decide)` under the account lock. A new reading replaces only older windows it names. Missing readings leave limits in place.
+- `recordQuotaActivity(context, request, write)` uses the replay and evidence rules of `recordActivity`. Use a stable identity per turn attempt for a refusal. Before taking the label lock, call `area.observe(observation, earlyReset?)` or `area.retry(query, cause, decide)` under the account lock. A new reading replaces only older windows it names. Missing readings leave limits in place. If `earlyReset(account, observedAt, evidenceRef)` accepts the merged reading during a limit wait, the deadline moves to that observation and `earlyTrial` stays true until the next accepted retry update.
 - Both operations refuse an `observedAt` more than a minute ahead of the database clock with `invalid_request`.
-- Accounting supplies the retry policy. For `limit` or `outage`, `decide(account)` returns `{ observedAt, retryAt, consecutiveFailures }` or `undefined` for no change. Record a successful trial with a null retry time and zero failures. Older retries are ignored. At the same time only a higher failure count replaces the stored retry.
+- Accounting supplies the retry policy. For `limit` or `outage`, `decide(account)` returns `{ observedAt, retryAt, consecutiveFailures }` or `undefined` for no change. Record a successful trial with a null retry time and zero failures. Older retries are ignored. At the same time a higher failure count wins, then a later deadline breaks a tie.
 
 ### Releases and capacity
 
