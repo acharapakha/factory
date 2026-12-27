@@ -37,6 +37,7 @@ export {
 export {
   abandonSetup,
   checkWorkType,
+  lifecycleChange,
   type SetupHost,
   type SetupInput,
   SetupRefused,
@@ -45,6 +46,7 @@ export {
   setUpProject,
 } from "../store.ts";
 
+export { archiveProject } from "./archive.ts";
 export { checkedProjectChange, confirmProjectChange } from "./proof.ts";
 export { addProtectedPath, readProjectSetting } from "./settings.ts";
 

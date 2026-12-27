@@ -29,7 +29,7 @@ export async function serve(env: NodeJS.ProcessEnv, outside: Outside = { tracker
       host,
       port: Number(port),
       clientAuth,
-      ...(items && { visibleProjects: items.visibleProjects, checks: items.checks }),
+      ...(items && { visibleProjects: items.visibleProjects, archived: items.archived, checks: items.checks }),
     },
     items?.bindings ?? [],
   );

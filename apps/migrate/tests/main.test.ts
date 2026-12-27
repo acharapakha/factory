@@ -117,6 +117,8 @@ test("gives no reason for any other failure", async (t) => {
 });
 
 test("refuses an unrecognized command before binding migration credentials", async () => {
-  for (const args of [["verfiy"], ["verify", "extra"], ["inventory", "extra"], ["check", "extra"]])
-    assert.deepEqual(await migrate({}, ...args), stopped("Expected no arguments, verify, inventory or check."));
+  const error = stopped("Expected no arguments, verify, inventory, directory or check.");
+  assert.deepEqual(await migrate({}, "verfiy"), error);
+  for (const command of ["verify", "inventory", "directory", "check"])
+    assert.deepEqual(await migrate({}, command, "extra"), error);
 });

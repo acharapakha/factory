@@ -75,6 +75,10 @@ cleanup() {
     if [[ -f $log && ( $log != "$scratch/temporal.log" || $status != 0 ) ]]; then cat "$log"; fi
   done
   rm -rf -- "$scratch"
+  # A caller only learns that it may repeat its call. The server says which lock it waited for, or who blocked whom.
+  if [[ $part == races ]]; then
+    "${compose[@]}" logs --no-color --no-log-prefix postgres | grep -A 8 -E 'lock timeout|deadlock detected' || true
+  fi
   "${compose[@]}" down --volumes --remove-orphans
 }
 trap cleanup EXIT

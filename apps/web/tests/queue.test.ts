@@ -2,15 +2,13 @@ import assert from "node:assert/strict";
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { type TestContext, test } from "node:test";
 import { AxeBuilder } from "@axe-core/playwright";
 import { chromium, type Page } from "playwright-core";
-
-const MAIN = join(import.meta.dirname, "../src/main.ts");
+import { MAIN, startBoard } from "./start-board.ts";
 
 async function lineOf(child: ChildProcess, starts: string): Promise<string> {
   assert.ok(child.stdout);
@@ -37,23 +35,17 @@ async function setup(t: TestContext) {
     }),
   );
   const apiUrl = (await lineOf(api, "API ")).slice(4);
-  const free = createServer().listen(0, "127.0.0.1");
-  await once(free, "listening");
-  const at = free.address();
-  const port = typeof at === "object" && at ? at.port : 0;
-  await new Promise((done) => free.close(done));
-  const env = {
+  const env: NodeJS.ProcessEnv = {
     PATH: process.env.PATH,
     FACTORY_API_URL: apiUrl,
     FACTORY_TOKEN: "synthetic-alice",
     FACTORY_PROJECT: "proj-1",
-    FACTORY_BOARD_PORT: String(port),
     FACTORY_BOARD_ROOT: join(folder, "board"),
   };
-  await lineOf(lives(spawn(process.execPath, [MAIN], { env, stdio: ["ignore", "pipe", "inherit"] })), "Board ready: ");
+  await startBoard(env, lives);
   const browser = await chromium.launch({ channel: "chrome" });
   t.after(() => browser.close());
-  const address = `http://factory.localhost:${port}`;
+  const address = `http://factory.localhost:${env.FACTORY_BOARD_PORT}`;
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: address });
   const page = await context.newPage();

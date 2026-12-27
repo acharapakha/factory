@@ -274,6 +274,7 @@ test("fresh install and reboot through the app and service logins", async (t) =>
   assert.equal(run("verify").status, 0);
   assert.equal(await plan.verify(config), "stopped");
   assert.equal(await plan.inventory(config), "expand");
+  assert.deepEqual(await plan.directory(config), { state: "expand", projects: [] });
   assert.deepEqual(await history(), before);
   assert.equal(run().status, 0);
   assert.deepEqual(await history(), before);
@@ -515,6 +516,9 @@ async function inventoryProof(t: TestContext) {
     ),
   };
   const report = { state: "complete", projects: [pending, suspended] };
+  const listed = spawnSync(process.execPath, ["apps/migrate/src/main.ts", "directory"], { encoding: "utf8" });
+  assert.equal(listed.status, 0, listed.stderr);
+  assert.deepEqual(JSON.parse(listed.stdout), { state: "ready", projects: [{ projectId: a, lifecycle: "active" }] });
   const complete = inventory();
   assert.equal(complete.status, 0);
   assert.deepEqual(JSON.parse(complete.stdout), report);
@@ -560,6 +564,13 @@ async function inventoryProof(t: TestContext) {
     summary.projects.map((p) => [...p.openKinds].sort()),
     [["deliveries", "intakes"]],
   );
+  await owner.query("update public.projects set lifecycle=4 where id=$1", [a]);
+  assert.deepEqual((await directory.inventory(client)).projects[0]?.openKinds, []);
+  assert.deepEqual(await installed.inventory(config), {
+    state: "complete",
+    projects: [{ ...pending, lifecycle: "archived", intakes: [], deliveries: [] }, suspended],
+  });
+  await owner.query("update public.projects set lifecycle=2 where id=$1", [a]);
   await owner.query("delete from public.project_grants where principal_id=decode($1,'hex')", [key(client.actor)]);
   await owner.query("delete from public.principals where id=decode($1,'hex')", [key(client.actor)]);
 
@@ -7686,6 +7697,278 @@ test("bound activity writes commit and roll back with facts and close before pub
   assert.deepEqual(await notes(), [{ id: -100 }]);
 });
 
+async function archiveProject(t: TestContext, name: string) {
+  const { owner: raw, ctx, other } = await freshProjects(t, name);
+  const owner = actor(`${name}-owner`);
+  const { projectId } = ctx;
+  await enrol(raw, owner, [
+    [instance, "owner"],
+    [projectId, "owner"],
+    [other.projectId, "owner"],
+  ]);
+  const directory = openDirectory({
+    ...connection,
+    password: config.password("factory_migrator"),
+    max: 1,
+    ready: { open: true },
+  });
+  t.after(() => directory.close());
+  await raw.query(`set app.project_id='${projectId}'`);
+  const inspect = async (id = projectId) => (await directory.archivePreview({ projectId: id, owner })).blockers;
+  return { raw, ctx, other, inspect };
+}
+
+// A start holds the project for share. Its new work must be visible even when the check began first.
+test("archive waits for the project and reports only its outstanding work and live bindings", async (t) => {
+  const { raw, ctx, other, inspect } = await archiveProject(t, "archive-work");
+  const { projectId } = ctx;
+  const connector = actor("archive-tracker", "connector");
+  await enrol(raw, connector, []);
+  await raw.query("insert into public.connector_bindings values (decode($1,'hex'),$2,1,1)", [
+    key(connector),
+    projectId,
+  ]);
+  const dispatch = crypto.randomUUID();
+  await raw.query("begin");
+  await raw.query("select from public.projects where id=$1 for share", [projectId]);
+  const checking = inspect();
+  try {
+    const blocked = "select from pg_locks where not granted and pg_backend_pid()=any(pg_blocking_pids(pid))";
+    for (let i = 0; !(await raw.query(blocked)).rows.length; i++) {
+      assert.ok(i < 300, "archive did not wait for the project");
+      await setTimeout(10);
+    }
+    await raw.query(
+      `insert into public.items_projection values ($1,'work','task','delivered',0,'{}','manifest','[]',1,'origin')`,
+      [projectId],
+    );
+    await raw.query(
+      `insert into public.intakes values ($1,'start','tracker','ticket',1,'next','task','{"disposition":"accepted"}','{}',null,null,now())`,
+      [projectId],
+    );
+    await raw.query(
+      `insert into public.run_fences values ($1,'run',2,null,'attempt','stop',false,'{"tag":"stopped","runId":"run"}',2)`,
+      [projectId],
+    );
+    await raw.query(
+      `insert into public.outbox(project_id,id,kind,dedupe_key,target_ref,contract,payload,state,created_at,next_try,attempt_count)
+       values ($1,$2,1,'start','next','start','{}',1,now(),now(),0)`,
+      [projectId, dispatch],
+    );
+    await raw.query("commit");
+  } finally {
+    if (raw.getTransactionStatus() !== "I") await raw.query("rollback");
+  }
+  assert.deepEqual(await checking, [
+    { kind: "binding", id: key(connector) },
+    { kind: "dispatch", id: dispatch },
+    { kind: "intake", id: "start" },
+    { kind: "item", id: "work" },
+    { kind: "run", id: "run" },
+  ]);
+  assert.deepEqual(await inspect(other.projectId), []);
+  await raw.query("update public.connector_bindings set state=2,revision=2 where target_project_id=$1", [projectId]);
+  await raw.query(`update public.items_projection set status='closed';
+    update public.run_fences set run_state='{"tag":"completed","runId":"run"}';
+    update public.outbox set state=2;
+    update public.intakes set record='{"disposition":"dismissed"}'`);
+  // These can all outlive the item and its run. A dead dispatch still needs the owner.
+  await raw.query("update public.outbox set state=3,delivery_outcome='retry_exhausted'");
+  await raw.query(
+    `insert into public.outbox(project_id,id,kind,dedupe_key,topic,event_id,state,created_at,next_try,attempt_count)
+     values ($1,$1,2,'wake','topic','event',1,now(),now(),0)`,
+    [projectId],
+  );
+  await raw.query("insert into public.runs values ($1,'run','work','stage','assignment','provider',null)", [projectId]);
+  await raw.query("insert into public.attempts values ($1,'run',1,'attempt')", [projectId]);
+  await raw.query("insert into public.turns values ($1,'assignment',1,'run',1,'attempt','[]',true)", [projectId]);
+  await raw.query(
+    `insert into public.human_steps(project_id,step_id,item_id,assignment_id,owner_key,setup,state,waiter,revision)
+     values ($1,'step','work','assignment',sha256('owner'::bytea),'{}','with_human','waiting',1)`,
+    [projectId],
+  );
+  await raw.query(
+    `insert into public.tracker_updates values ($1,'next','start','completed','old','new','verifying',null,1,null)`,
+    [projectId],
+  );
+  assert.deepEqual(await inspect(), [
+    { kind: "dispatch", id: dispatch },
+    { kind: "human_step", id: "step" },
+    { kind: "tracker_update", id: "next" },
+    { kind: "turn", id: "run" },
+    { kind: "wake", id: projectId },
+  ]);
+  await raw.query(`update public.outbox set state=2,delivery_outcome=null;
+    update public.turns set reserved=false;
+    update public.human_steps set outcome='{}'`);
+  for (const state of ["pending", "sending"]) {
+    await raw.query("update public.tracker_updates set state=$1", [state]);
+    assert.deepEqual(await inspect(), [{ kind: "tracker_update", id: "next" }], state);
+  }
+  // Its ticket may have been deleted, so this one may never settle.
+  await raw.query("update public.tracker_updates set state='needs_owner',reason='issue_changed'");
+  assert.deepEqual(await inspect(), []);
+  // A delivered item closes by itself. After that nobody can use what never reached it.
+  await raw.query(`update public.items_projection set status='delivered';
+    update public.outbox set state=3,target_ref='work',contract='urn:factory:pipeline:PipelineApprovalResolved:1' where kind=1`);
+  assert.deepEqual(await inspect(), [
+    { kind: "dispatch", id: dispatch },
+    { kind: "item", id: "work" },
+  ]);
+  await raw.query("update public.items_projection set status='closed'");
+  assert.deepEqual(await inspect(), []);
+  // Only the worker can clean the host of a claimed stage, and an archived project has none.
+  await raw.query(
+    "insert into public.stage_turns values ($1,'work','stage','agent',1,false,true,now(),'claim',now(),null)",
+    [projectId],
+  );
+  assert.deepEqual(await inspect(), [{ kind: "item", id: "work" }]);
+  await raw.query("update public.stage_turns set active=false,released_at=now()");
+  assert.deepEqual(await inspect(), []);
+  await raw.query("update public.projects set lifecycle=4 where id=$1", [projectId]);
+  await assert.rejects(inspect(), { code: "not_available" });
+  await raw.query("update public.project_grants set state=2 where target_project_id=$1 and grant_kind=1", [
+    other.projectId,
+  ]);
+  await assert.rejects(inspect(other.projectId), { code: "identity_closed" });
+});
+
+async function archivePlan(t: TestContext, name: string) {
+  const { raw, ctx, inspect } = await archiveProject(t, name);
+  const scope = gateScope(name);
+  const op = proposed(ctx.projectId, scope);
+  await effectTransaction<ProofOperation, void>(
+    ctx,
+    op.operationId,
+    () => assert.fail("new plan"),
+    async (tx) => {
+      await tx.claim(op.proposal);
+      tx.operation = op;
+    },
+  );
+  await raw.query(`update public.operations set body=jsonb_set(body,'{observations}','[]')`);
+  await raw.query(
+    `insert into public.approvals(project_id,approval_id,item_id,scope,binding_digest,state,opened_at,changed_at)
+     values ($1,$2,$3,$4,$5,'denied',1,2)`,
+    [ctx.projectId, name, op.proposal.scope.itemId, scope, bindingDigest],
+  );
+  const end = (status: string) =>
+    raw.query(`insert into public.items_projection values ($1,$2,'task',$3,0,'{}','manifest','[]',1,'origin')`, [
+      ctx.projectId,
+      op.proposal.scope.itemId,
+      status,
+    ]);
+  const invocation = (state: string) =>
+    raw.query(`insert into public.step_invocations values ($1,$2,$3,'operation','first',$4,'send')`, [
+      ctx.projectId,
+      name,
+      scope.steps[0]?.stepScopeDigest,
+      state,
+    ]);
+  return { raw, end, inspect, invocation };
+}
+
+const blockedOperation = [{ kind: "operation", id: "operation" }];
+
+// The broker saves a plan before asking for approval. A declined change can leave that plan forever.
+test("archive exempts only a complete unsent plan of an ended item with closed approvals", async (t) => {
+  const { raw, end, inspect, invocation } = await archivePlan(t, "rejected");
+  assert.deepEqual(await inspect(), blockedOperation);
+  await end("failed");
+  assert.deepEqual(await inspect(), []);
+  for (const state of ["pending", "approved"]) {
+    await raw.query("update public.approvals set state=$1", [state]);
+    assert.deepEqual(await inspect(), [{ kind: "approval", id: "rejected" }, ...blockedOperation]);
+  }
+  await raw.query("update public.approvals set state='denied'");
+  await invocation("released");
+  assert.deepEqual(await inspect(), blockedOperation);
+  await raw.query("delete from public.step_invocations");
+  await raw.query(`update public.operations set body=jsonb_set(body,'{attempts}','[{}]')`);
+  assert.deepEqual(await inspect(), blockedOperation);
+  // Withdrawing an approval in time refuses the attempt before anything is reserved or sent.
+  await raw.query(`update public.operations set body=jsonb_set(body,'{attempts}',
+    '[{"request":{"stepId":"first"},"answer":{"receiptState":"denied"}}]')`);
+  assert.deepEqual(await inspect(), []);
+  await invocation("released");
+  assert.deepEqual(await inspect(), blockedOperation);
+  await raw.query("delete from public.step_invocations");
+  await raw.query(`update public.operations set body=jsonb_set(body,'{attempts}','[]')`);
+  assert.deepEqual(await inspect(), []);
+  await raw.query(`update public.steps set receipt=jsonb_set(receipt,'{tag}','"authorized"') where step_id='second';
+    update public.operations set body=jsonb_set(body,'{plan,steps,1,receipt,tag}','"authorized"')`);
+  assert.deepEqual(await inspect(), blockedOperation);
+  await raw.query("delete from public.steps where step_id='second'");
+  assert.deepEqual(await inspect(), blockedOperation);
+});
+
+// An operation can end before a call does. Check its receipts even after the item and approvals have closed.
+test("archive distinguishes verified effects from uncertain calls, reservations and missing evidence", async (t) => {
+  const { raw, end, inspect, invocation } = await archivePlan(t, "finished");
+  await end("closed");
+  await raw.query(`update public.approvals set state='consumed'`);
+  await invocation("consumed");
+  const state = async (tag: string) => {
+    await raw.query(
+      "update public.operations set state=$1::text,body=jsonb_set(body,'{plan,tag}',to_jsonb($1::text))",
+      [tag],
+    );
+  };
+  const receipt = async (tag: string, applied = "unknown") => {
+    await raw.query(
+      `update public.steps set receipt=jsonb_build_object('tag',$1::text,'stepKey',step_id,'attempts',1,'applied',$2::text,'how','probe')`,
+      [tag, applied],
+    );
+    await raw.query(`update public.operations set body=jsonb_set(body,'{plan,steps}',
+      (select jsonb_agg(jsonb_build_object('stepKey',step_id,'receipt',receipt) order by ordinal) from public.steps))`);
+  };
+  await state("complete");
+  await receipt("verified");
+  assert.deepEqual(await inspect(), blockedOperation);
+  await raw.query(`update public.operations set body=jsonb_set(body,'{attempts}',
+    '[{"request":{"stepId":"first"}},{"request":{"stepId":"second"}}]')`);
+  await raw.query("update public.step_invocations set state='reserved'");
+  assert.deepEqual(await inspect(), [{ kind: "invocation", id: "send" }]);
+  await raw.query("update public.step_invocations set state='consumed'");
+  assert.deepEqual(await inspect(), []);
+  await state("in_progress");
+  assert.deepEqual(await inspect(), blockedOperation);
+  await state("abandoned");
+  await receipt("uncertain");
+  assert.deepEqual(await inspect(), blockedOperation);
+  await receipt("denied");
+  assert.deepEqual(await inspect(), blockedOperation);
+  await raw.query("update public.step_invocations set state='released'");
+  await receipt("denied", "not_applied");
+  assert.deepEqual(await inspect(), []);
+  // An owner's recheck can find a write that landed after a probe had released it. The receipt stays as it was.
+  const observe = (result: object) =>
+    raw.query(
+      `update public.operations set body=jsonb_set(body,'{observations}',
+        (body->'observations')||jsonb_build_object('stepId','first','result',$1::jsonb))`,
+      [JSON.stringify(result)],
+    );
+  await observe({ variant: "absent", authoritative: true });
+  assert.deepEqual(await inspect(), []);
+  for (const variant of ["present_matching", "present_conflicting"]) {
+    await observe({ variant });
+    assert.deepEqual(await inspect(), blockedOperation);
+    // Neither proves that the write is gone.
+    await observe({ code: "probe_unavailable" });
+    await observe({ variant: "absent", authoritative: false });
+    assert.deepEqual(await inspect(), blockedOperation);
+    await observe({ variant: "absent", authoritative: true });
+    assert.deepEqual(await inspect(), []);
+  }
+  // The host answered after a probe had already released the invocation.
+  await raw.query(`update public.operations set body=jsonb_set(body,'{attempts,0,receipt}','{}')`);
+  assert.deepEqual(await inspect(), blockedOperation);
+  await receipt("verified");
+  assert.deepEqual(await inspect(), []);
+  await raw.query("update public.steps set receipt='{}' where step_id='first'");
+  assert.deepEqual(await inspect(), blockedOperation);
+});
+
 // Setup hands out access to projects. Only the operator's login may do it, and it may never undo a closed right.
 test("a project is set up by the operator alone and opens for its services only when it is active", async (t) => {
   const raw = await login("factory_migrator");
@@ -7748,6 +8031,17 @@ test("a project is set up by the operator alone and opens for its services only 
   assert.equal((await readProjectSetup(inside.value))?.setup.workType, "ticket");
   const activate = () => directory.move(claim(a), ({ projectId }) => ({ projectId, tag: "active" }));
   await assert.rejects(activate(), refused("incomplete"));
+  // Setup cannot stand in for the archive command or undo an archive.
+  await assert.rejects(
+    directory.move(claim(b), (state) => ({ ...state, tag: "archived" })),
+    refused("invalid"),
+  );
+  await raw.query("update public.projects set lifecycle=4 where id=$1", [b]);
+  await assert.rejects(
+    directory.move(claim(b), (state) => ({ ...state, tag: "provisioning" })),
+    refused("not_available"),
+  );
+  await raw.query("update public.projects set lifecycle=1 where id=$1", [b]);
   await assert.rejects(directory.claim({ ...claim(a), owner: actor("intruder") }), refused("not_owner"));
   await assert.rejects(directory.claim({ ...claim(a), owner: worker }), refused("invalid"));
   // The project's own owner counts too, when the grant on the installation is gone.
@@ -8395,6 +8689,7 @@ test("a project change spends its proof, moves setup and settles one receipt tog
     assert.deepEqual(principal, client);
     assert.equal(stored.ownerLayer.subjectId, client.actor.actorId);
     assert.ok(now > 0);
+    assert.equal(request.operationName, "add_protected_path");
     const paths = [...(layer.values["policy.protected_paths"] ?? []), request.payload.path].sort();
     return {
       subjectDigest: digest([projectVersion, layer.revision]),

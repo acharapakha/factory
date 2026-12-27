@@ -4,11 +4,11 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { type Rule, scan } from "./public-text.ts";
+import { type PrivateKind, type Rule, scan, scanPrivate } from "./public-text.ts";
 
 const CLI = join(import.meta.dirname, "public-text.ts");
 const SS = "\u00a7";
@@ -54,6 +54,75 @@ test("public standards, Linear tickets and ADR numbers pass", () => {
     "UTF-8, ES2024, sha-256",
   ].join("\n");
   assert.deepEqual(scan(text), []);
+});
+
+/** Made-up names, joined at run time so this file passes its own check. */
+const home = (root: string, name: string, slash = "/"): string => ["", root, name, "notes"].join(slash);
+const identity = (pid: string, host: string): string => `${pid}@${host}`;
+/** A string field of Temporal's binary format: its tag, its length, its bytes, the next tag. */
+const field = (text: string): string => `\0\x1a${String.fromCharCode(text.length)}${text}\x22\x01`;
+const base64 = (text: string): string => Buffer.from(text).toString("base64");
+
+// Why: a recording made on a developer's machine carries their name in each of these forms,
+// and once pushed to a public repo it cannot be taken back.
+test("a home folder and a machine's identity are caught in each form a recording has", () => {
+  const cases: readonly (readonly [string, PrivateKind])[] = [
+    [`at run (${home("Users", "zelda.q")}:3:1)`, "home-path"],
+    [`file://${home("home", "zelda")}`, "home-path"],
+    [`C:${home("Users", "Zelda", "\\")}`, "home-path"],
+    [JSON.stringify(JSON.stringify({ cwd: `C:${home("Users", "Zelda", "\\")}` })), "home-path"],
+    [home("Users", "zelda", "\\/"), "home-path"],
+    [encodeURIComponent(home("Users", "zelda")), "home-path"],
+    [home("Users", "agentzelda"), "home-path"],
+    [`{"identity":"${identity("4711", "Zeldas-Laptop.local")}"}`, "machine-identity"],
+    [`{"identity":"${identity("1", "0f3c9a7be21d")}"}`, "machine-identity"],
+    [`{"data":"${base64(`{"cwd":"${home("Users", "zelda")}"}`)}"}`, "home-path"],
+    [`{"data":"${base64(`{"data":"${base64(home("home", "zelda"))}"}`)}"}`, "home-path"],
+    [`payload/${base64(identity("4711", "zeldas-laptop"))}`, "machine-identity"],
+    [`{"data":"${base64(field(identity("4711", "zeldas-laptop")))}"}`, "machine-identity"],
+    // A short host, after a length that is a control character, a line break, and a digit.
+    [`{"data":"${base64(field(identity("4711", "zel")))}"}`, "machine-identity"],
+    [`{"data":"${base64(field(identity("4711", "zelda")))}"}`, "machine-identity"],
+    [`{"data":"${base64(field(identity("4".repeat(44), "zel")))}"}`, "machine-identity"],
+    [home("Users", "zelda", "%2f"), "home-path"],
+    // Around the path: a compiler's flag, a stack trace, a mounted disk; a Windows name with a space.
+    [`-I${home("home", "zelda")}`, "home-path"],
+    [`run@${home("Users", "zelda")}`, "home-path"],
+    [`/mnt/c${home("Users", "zelda")}`, "home-path"],
+    [`C:${home("USERS", "agent zelda", "\\")}`, "home-path"],
+  ];
+  for (const [text, kind] of cases) {
+    assert.deepEqual(scanPrivate(`clean first line\n${text}\n`), [{ line: 2, kind }], text);
+  }
+});
+
+// Why: tests need home folders and versions of packages; refusing those would get the check
+// switched off.
+test("stand-in home folders, placeholders, package versions and mail addresses pass", () => {
+  const text = [
+    "HOME=/home/sandbox, /home/agent/.config and /home/x.",
+    "/Users/<name>/projects, /home/$USER",
+    "pnpm@11.1.0, react-18@latest, actions/checkout@v7",
+    `node:26@sha256:${"0f".repeat(32)}`,
+    'import { user } from "./home/user.ts"; import "../src/home/page.ts"; import "@app/home/page"',
+    "https://example.com/home/page",
+    "C:\\Users\\agent\\notes and 'C:\\Users\\agent'",
+    "49699333+helper@users.noreply.github.com",
+    `{"identity":"worker","data":"${base64('{"cwd":"/home/sandbox"}')}"}`,
+  ].join("\n");
+  assert.deepEqual(scanPrivate(text), []);
+});
+
+// Why: a recording can hold one very long line; it must neither crash the check nor hold
+// the lint job until its limit.
+test("long lines are read to the end, without a crash and in linear time", { timeout: 60_000 }, () => {
+  const size = 400_000;
+  const digits = "7".repeat(size);
+  for (const line of ["\\".repeat(size), digits, `\0${digits}`, `/home/x${".".repeat(size)}!`, base64(`\0${digits}`)]) {
+    assert.deepEqual(scanPrivate(line), []);
+  }
+  const long = `${" ".repeat(8 * 2 ** 20)}${home("Users", "zelda")}`;
+  assert.deepEqual(scanPrivate(base64(long)), [{ line: 1, kind: "home-path" }]);
 });
 
 function git(dir: string, ...args: string[]): void {
@@ -103,6 +172,46 @@ test("the CLI fails on an unmarked file with a NUL byte and skips one marked bin
     assert.equal(run.status, 1, run.stdout);
     assert.match(run.stdout, /^notes\.txt: binary: /m);
     assert.doesNotMatch(run.stdout, /logo\.png/);
+  });
+});
+
+// Why: CI logs are public, so the check itself must not print the name it found; and neither
+// a binary mark nor a link's target may hide one.
+test("the CLI fails on a private path in a binary file or a link, and names only file and kind", () => {
+  withRepo((dir) => {
+    writeFileSync(join(dir, ".gitattributes"), "*.bin binary\n");
+    writeFileSync(
+      join(dir, "run.bin"),
+      Buffer.from(`\0\x17${identity("4711", "zeldas-laptop")}\0${home("Users", "zelda")}`),
+    );
+    symlinkSync(home("home", "zelda"), join(dir, "link"));
+    git(dir, "add", ".gitattributes", "run.bin", "link");
+    const run = check(dir);
+    assert.equal(run.status, 1, run.stdout);
+    assert.match(run.stdout, /^run\.bin:1: home-path$/m);
+    assert.match(run.stdout, /^run\.bin:1: machine-identity$/m);
+    assert.match(run.stdout, /^link:1: home-path$/m);
+    assert.doesNotMatch(run.stdout, /zelda|4711/);
+  });
+});
+
+// Why: an older rule prints what it matched, and every rule prints the file's name; a private
+// name must not come out through either. A binary file's line break can be a string's length.
+test("the CLI withholds a private name that another rule matches or that a file's name holds", () => {
+  withRepo((dir) => {
+    writeFileSync(join(dir, ".gitattributes"), "*.bin binary\n");
+    writeFileSync(join(dir, `${identity("4711", "zeldas-laptop")}.txt`), id("SR", "02"));
+    writeFileSync(join(dir, "a.txt"), home("Users", id("SR", "77")));
+    writeFileSync(join(dir, "b.bin"), field(identity("4711", "zelda")));
+    git(dir, "add", ".");
+    const run = check(dir);
+    assert.equal(run.status, 1, run.stdout);
+    assert.match(run.stdout, /^a\.txt:1: home-path$/m);
+    assert.match(run.stdout, /^a\.txt:1: review-id$/m);
+    assert.match(run.stdout, /^b\.bin:1: machine-identity$/m);
+    assert.match(run.stdout, /^\(tracked file 2\): machine-identity in the file's name$/m);
+    assert.match(run.stdout, /^\(tracked file 2\):1: review-id: /m);
+    assert.doesNotMatch(run.stdout, /zelda|4711|77/);
   });
 });
 

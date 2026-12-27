@@ -12,13 +12,20 @@ export function projectVerb(commands: ReturnType<typeof createCommands>): Verb {
   return {
     name: "project",
     summary:
-      "List the projects that this login opens, or ask for one more: project list, project add <owner>/<repository> --team <Linear team> [--name <name>]. Add --request-id <id> only to repeat a request whose outcome was pending or unknown.",
+      "List or control projects with project list, project stop <name>, project start <name> or project add <owner>/<repository> --team <Linear team> [--name <name>]. Add --request-id <id> only to repeat a request whose outcome was pending or unknown.",
     options: { team: { type: "string" }, name: { type: "string" }, "request-id": { type: "string" } },
-    async run({ args, options: { team, name, "request-id": requestId } }) {
+    async run({ args, project, options: { team, name, "request-id": requestId } }) {
       const [action, ...rest] = args;
       if (action === "list" && !rest.length && [team, name, requestId].every((given) => given === undefined))
         return commands.projects();
       const [repository] = rest;
+      if (
+        (action === "start" || action === "stop") &&
+        rest.length === 1 &&
+        repository &&
+        [team, name, requestId].every((given) => given === undefined)
+      )
+        return commands.controlProject(action, repository, project);
       if (action === "add" && repository && rest.length === 1 && typeof team === "string" && isId(requestId))
         return commands.addProject({
           repository,
@@ -28,7 +35,7 @@ export function projectVerb(commands: ReturnType<typeof createCommands>): Verb {
         });
       return {
         status: "usage",
-        message: `use ${PROGRAM} project list, or project add <owner>/<repository> --team <Linear team> [--name <name>] [--request-id <id>]`,
+        message: `use ${PROGRAM} project list, project stop|start <name>, or project add <owner>/<repository> --team <Linear team> [--name <name>] [--request-id <id>]`,
       };
     },
   };

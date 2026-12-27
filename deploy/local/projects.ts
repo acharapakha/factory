@@ -111,9 +111,6 @@ export function readProjects(
   }
 
   const ids = new Map<string, string>();
-  const repositories = new Map<string, string>();
-  const teams = new Map<string, string>();
-  const profiles = new Map<string, { file: string; definition: string }>();
   const notices: string[] = [];
   const projects = files.map(({ file, label }) => {
     const single = file === legacy && files.length === 1;
@@ -122,23 +119,12 @@ export function readProjects(
     const parsed = parseProjectFileWithLaunch(text, defaults);
     if (!parsed.ok) throw new Error(`${file}, line ${parsed.error.line}: ${parsed.error.code}`);
     const { project, launch } = parsed.value;
-    const unique = (seen: Map<string, string>, key: string, field: ConflictField) => {
-      const earlier = seen.get(key);
-      if (earlier && earlier !== file) throw new ProjectConflict(field, file, earlier);
-      seen.set(key, file);
-    };
-    unique(ids, project.projectId, "projectId");
-    const claims = claimsOf(project);
-    if (!claims.repositories) throw new Error(`${file}: configuration.repos must name GitHub repositories.`);
-    for (const name of claims.repositories) unique(repositories, name, "repository");
-    if (!claims.teams) throw new Error(`${file}: configuration.connectors must name a Linear organization.`);
-    for (const team of claims.teams) unique(teams, team, "team");
-    for (const [id, { provider, model, effort, modelClass }] of Object.entries(project.profiles)) {
-      const definition = JSON.stringify([provider, model, effort, modelClass]);
-      const earlier = profiles.get(id);
-      if (earlier && earlier.definition !== definition) throw new ProjectConflict("profileId", file, earlier.file);
-      profiles.set(id, { file, definition });
-    }
+    const previous = ids.get(project.projectId);
+    if (previous) throw new ProjectConflict("projectId", file, previous);
+    ids.set(project.projectId, file);
+    const { repositories, teams } = claimsOf(project);
+    if (!repositories) throw new Error(`${file}: configuration.repos must name GitHub repositories.`);
+    if (!teams) throw new Error(`${file}: configuration.connectors must name a Linear organization.`);
 
     let allowedHosts = launch.allowedHosts ?? [];
     if (file === legacy && launch.allowedHosts === undefined) {
@@ -152,8 +138,34 @@ export function readProjects(
     const checkFile = () => {
       if (text !== readProjectFile(source, single)) throw new Error(`${file} changed during startup. Start again.`);
     };
-    const found = { file, label, project, claims: { repositories: claims.repositories, teams: claims.teams } };
-    return { ...found, ...launch, allowedHosts, checkFile };
+    return { file, label, project, claims: { repositories, teams }, ...launch, allowedHosts, checkFile };
   });
+  if (draft) checkConflicts(projects);
   return { projects, notices };
+}
+
+/** Only projects that will run together can conflict. A draft counts against every file. */
+export function checkConflicts(
+  projects: readonly (Pick<ReturnType<typeof readProjects>["projects"][number], "file" | "project"> & {
+    readonly claims: { readonly repositories: readonly string[]; readonly teams: readonly string[] };
+  })[],
+) {
+  const repositories = new Map<string, string>();
+  const teams = new Map<string, string>();
+  const profiles = new Map<string, { file: string; definition: string }>();
+  for (const { file, project, claims } of projects) {
+    const unique = (seen: Map<string, string>, key: string, field: ConflictField) => {
+      const earlier = seen.get(key);
+      if (earlier && earlier !== file) throw new ProjectConflict(field, file, earlier);
+      seen.set(key, file);
+    };
+    for (const name of claims.repositories) unique(repositories, name, "repository");
+    for (const team of claims.teams) unique(teams, team, "team");
+    for (const [id, { provider, model, effort, modelClass }] of Object.entries(project.profiles)) {
+      const definition = JSON.stringify([provider, model, effort, modelClass]);
+      const earlier = profiles.get(id);
+      if (earlier && earlier.definition !== definition) throw new ProjectConflict("profileId", file, earlier.file);
+      profiles.set(id, { file, definition });
+    }
+  }
 }

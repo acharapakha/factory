@@ -14,7 +14,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { suite, type TestContext, test } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
 import {
@@ -57,6 +57,7 @@ const api = `${helpers}
   const rows = () => JSON.parse(readFileSync("rows", "utf8"));
   const store = (row) => writeFileSync("rows", JSON.stringify([...rows().filter((r) => r.projectId !== row.projectId), row]));
   if (command === "login") console.log(verb === "list" ? "[]" : "token");
+  else if (verb === "inventory" && existsSync("stopping") && once("no-inventory")) process.exit(1);
   else if (verb === "inventory") {
     console.log(JSON.stringify({ projects: rows() }));
     const readiness = env.HOME + "/.factory/readiness.json";
@@ -75,9 +76,18 @@ const api = `${helpers}
         skippedPaths: [] }));
       if (once("crash-find")) kill();
     }
+  } else if (verb === "control") {
+    const { variant, projectId, bootId } = JSON.parse(readFileSync(request));
+    if (env.FACTORY_BOOT_ID !== bootId || env.FACTORY_PROJECTS !== projectId || !env.FACTORY_TOKEN) process.exit(1);
+    store({ ...rows().find((r) => r.projectId === projectId), lifecycle: variant === "suspend" ? "suspended" : "active" });
+    writeFileSync("stopping", "");
+    if (once("fill-disk")) writeFileSync("disk-full", "");
+    if (once("lost-answer")) process.exit(1);
+    if (once("new-checkout")) writeFileSync("head", "b".repeat(40));
   } else if (verb === "abandon") {
     store({ ...rows().find((r) => r.projectId === request), lifecycle: "provisioning_failed", step: "access", unused: true });
-  } else if (verb === "setup" && added) {
+  } else if (verb === "setup" && !added && once("fail-first-setup")) process.exit(1);
+  else if (verb === "setup" && added) {
     appendFileSync("setups", env.FACTORY_PROJECTS + "\\n");
     writeFileSync("setup-pid", String(process.pid));
     while (existsSync("slow-setup")) await new Promise((done) => setTimeout(done, 20));
@@ -130,10 +140,17 @@ const conditions = `
   import { syncBuiltinESMExports } from "node:module";
   const { setTimeout } = globalThis;
   globalThis.setTimeout = (run, ms, ...args) => setTimeout(run, ms === 30_000 ? 500 : ms, ...args);
-  const { writeFileSync } = fs;
+  const { now } = Date;
+  Date.now = () => now() + (fs.existsSync("a-minute-later") ? 60_000 : 0);
+  const { writeFileSync, openSync } = fs;
+  fs.openSync = (file, ...args) => {
+    if (fs.existsSync("disk-broken") && String(file).endsWith("readiness.json")) throw new Error("Read-only disk");
+    return openSync(file, ...args);
+  };
   // The name of a new file still fits on a full disk. Its text doesn't.
   fs.writeFileSync = (file, text, ...args) => {
-    const full = fs.existsSync("disk-full") && !fs.existsSync(file);
+    const broken = fs.existsSync("disk-broken") && String(file).includes("readiness.json");
+    const full = broken || (fs.existsSync("disk-full") && !fs.existsSync(file));
     writeFileSync(file, full ? "" : text, ...args);
     if (full) throw new Error("No space left");
   };
@@ -294,6 +311,17 @@ done`;
     await store(join(at.home, "project-requests"), request);
     return progress(request);
   }
+  /** As the API stores the owner's command. It returns once the launcher has carried it out. */
+  async function control(projectId: string, variant: "suspend" | "resume", text: () => string) {
+    const file = join(at.home, "project-requests", `${projectId}.control.json`);
+    const { FACTORY_BOOT_ID: bootId } = home.read("api");
+    const commandId = randomUUID();
+    writePrivate(
+      file,
+      JSON.stringify({ variant, projectId, bootId, channel: "cli", instanceId, commandId, expectedRevision: "2" }),
+    );
+    await until(() => !existsSync(file), text);
+  }
   const files = () => (existsSync(join(at.home, "projects")) ? readdirSync(join(at.home, "projects")) : []);
   const rows = () => home.read("rows") as { projectId: string; lifecycle: string }[];
   const stored = () => rows().map(({ projectId }) => projectId);
@@ -310,6 +338,7 @@ done`;
     ask,
     askInChat,
     leave,
+    control,
     files,
     rows,
     stored,
@@ -322,6 +351,155 @@ const running = (started: readonly string[]) => {
 };
 
 suite("projects that are asked for later", { concurrency: 4 }, () => {
+  test("the last project stays readable across a stop and reboot, then starts with fresh checks", async (t) => {
+    const { launch, readiness, lines, rows, read, put, control } = await factory(t);
+    const up = await launch();
+    const before = lines("started");
+    assert.equal(before.length, 2);
+    put("lost-answer", "");
+    await control(PROJECT, "suspend", up.text);
+    assert.equal(rows()[0]?.lifecycle, "suspended");
+    assert.deepEqual([readiness().served, readiness().ready], [[PROJECT], []]);
+    for (const program of before) assert.throws(() => running([program]), /ESRCH/);
+    await up.stop();
+    const next = await launch();
+    assert.deepEqual(lines("started"), before);
+    assert.deepEqual([readiness().served, readiness().ready], [[PROJECT], []]);
+    assert.ok(read("api").FACTORY_RUNNER_PORT);
+    assert.equal(read("api").FACTORY_PROJECTS, PROJECT);
+    assert.match(next.text(), /Starting board/);
+    await control(PROJECT, "resume", next.text);
+    assert.equal(rows()[0]?.lifecycle, "active");
+    assert.deepEqual(readiness().ready, [PROJECT], next.text());
+    assert.equal(lines("started").length, 4);
+    running(lines("started").slice(2));
+    await next.stop();
+  });
+
+  // Why: the projects share the API, the proxy and the launcher. A stop may cost only the project that it names.
+  test("another project's programs stay up while the first one is stopped and started", async (t) => {
+    const { at, launch, readiness, lines, ask, control, put, putJson, snapshot } = await factory(t);
+    const up = await launch();
+    const { projectId } = await (await ask()).to("ready", up.text);
+    const [first, other] = [lines("started").slice(0, 2), lines("started").slice(2)];
+    await control(PROJECT, "suspend", up.text);
+    for (const program of first) assert.throws(() => running([program]), /ESRCH/);
+    running(other);
+    assert.deepEqual([readiness().served, readiness().ready], [[PROJECT, projectId], [projectId]]);
+    await control(PROJECT, "resume", up.text);
+    assert.deepEqual(readiness().ready.toSorted(), [PROJECT, projectId].toSorted(), up.text());
+    running(other);
+    assert.equal(lines("started").length, 6);
+    running(lines("started").slice(4));
+
+    // A resume keeps the stopped project readable, doesn't start it and doesn't call it broken.
+    await control(PROJECT, "suspend", up.text);
+    await up.stop();
+    put("mounted", "");
+    const inventory = [PROJECT, projectId].flatMap((each) => snapshot({ projectId: each }).projects);
+    putJson("inventory", {
+      state: "complete",
+      projects: inventory.map((p) => (p.projectId === PROJECT ? { ...p, lifecycle: "suspended" } : p)),
+    });
+    const since = new Date().toISOString();
+    writePrivate(join(at.home, "project-requests/hold.json"), JSON.stringify({ kind: "update", since, projects: [] }));
+    const resumed = await launch("resume");
+    assert.deepEqual(readiness().served.toSorted(), [PROJECT, projectId].toSorted(), resumed.text());
+    assert.deepEqual(readiness().ready, [projectId], resumed.text());
+    assert.match(resumed.text(), /The update is not finished/);
+    assert.doesNotMatch(resumed.text(), /Not running/);
+    await resumed.stop();
+  });
+
+  // Why: the command is stored by then. Forgetting it would leave the programs running and say that all is well.
+  test("a stop whose checkout changes meanwhile asks for a restart, which follows what was stored", async (t) => {
+    const { launch, readiness, lines, put, control } = await factory(t);
+    const up = await launch();
+    put("new-checkout", "");
+    void control(PROJECT, "suspend", up.text).catch(() => {});
+    await until(() => JSON.stringify(readiness().additions).includes("restart_needed"), up.text);
+    await up.stop();
+    const next = await launch();
+    assert.deepEqual([readiness().served, readiness().ready, lines("started").length], [[PROJECT], [], 2]);
+    await next.stop();
+  });
+
+  // Why: the API would serve nobody. It takes a project with passthrough only alone, and a stopped one is served too.
+  test("a project with passthrough does not start beside a stopped one", async (t) => {
+    const { launch, projectFile, putJson, claims, lines } = await factory(t);
+    projectFile(1, (text) => text.replace("passthrough: false", "passthrough: true"));
+    projectFile(2);
+    putJson("rows", [
+      { projectId: PROJECT, lifecycle: "active", claims: claims(1) },
+      { projectId: id(2), lifecycle: "suspended", claims: claims(2) },
+    ]);
+    const refused = await launch();
+    assert.match(refused.text(), /Set passthrough: false/);
+    assert.deepEqual(lines("started"), []);
+  });
+
+  // Why: the first look at what was stored can fail too. By the second one the checkout may be another.
+  test("a stop that is looked at again only follows what was stored", async (t) => {
+    const { launch, readiness, put, control } = await factory(t);
+    const up = await launch();
+    put("no-inventory", "");
+    void control(PROJECT, "suspend", up.text).catch(() => {});
+    await until(() => up.text().includes("Will check again"), up.text);
+    put("head", "b".repeat(40));
+    put("a-minute-later", "");
+    await until(() => JSON.stringify(readiness().additions).includes("restart_needed"), up.text);
+    await up.stop();
+  });
+
+  // Why: its programs run by then. Without the second try nobody could start a ticket before the next full start.
+  test("a started project becomes ready once its readiness can be written again", async (t) => {
+    const { launch, readiness, lines, put, remove, control } = await factory(t);
+    const up = await launch();
+    await control(PROJECT, "suspend", up.text);
+    put("disk-broken", "");
+    const started = control(PROJECT, "resume", up.text);
+    await until(() => up.text().includes("Will check again"), up.text);
+    assert.deepEqual(readiness().ready, []);
+    remove("disk-broken");
+    put("a-minute-later", "");
+    await started;
+    assert.deepEqual(readiness().ready, [PROJECT], up.text());
+    assert.equal(lines("started").length, 4);
+    await up.stop();
+  });
+
+  // Why: once the stop is stored, the API may not go on calling the project ready.
+  test("a stop is carried out although the disk is full by then", async (t) => {
+    const { launch, readiness, lines, put, remove, control } = await factory(t);
+    const up = await launch();
+    put("fill-disk", "");
+    await control(PROJECT, "suspend", up.text);
+    assert.deepEqual([readiness().served, readiness().ready], [[PROJECT], []], up.text());
+    for (const program of lines("started")) assert.throws(() => running([program]), /ESRCH/);
+    remove("disk-full");
+    await up.stop();
+  });
+
+  // Why: a resume starts what the record names. A project whose setup failed was not checked with this build.
+  test("a start whose setup fails stays out of the record", async (t) => {
+    const { at, launch, readiness, put, control } = await factory(t);
+    // An earlier start left it, and it isn't even readable.
+    const stale = join(at.home, "project-requests", `${PROJECT}.control.json`);
+    mkdirSync(dirname(stale), { mode: 0o700 });
+    writePrivate(stale, "{");
+    const recorded = () => JSON.parse(readFileSync(join(at.home, "installation.json"), "utf8")).projectId;
+    const up = await launch();
+    assert.ok(!existsSync(stale));
+    await control(PROJECT, "suspend", up.text);
+    await up.stop();
+    const next = await launch();
+    put("fail-first-setup", "");
+    await control(PROJECT, "resume", next.text);
+    assert.match(next.text(), /is active but down/);
+    assert.deepEqual([readiness().ready, recorded()], [[], ""]);
+    await next.stop();
+  });
+
   // Why: this is what the queue is for. The owner asks once, and nobody edits a file or starts anything again.
   test("a request becomes a served project while the open one goes on, and a resume accepts both", async (t) => {
     const { at, put, putJson, snapshot, lines, readiness, launch, client, askInChat, ask, leave, files, read } =
@@ -491,7 +669,7 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
     put("slow-setup", "");
     const up = await launch();
     const request = await ask();
-    await until(() => lines("setups").length === 1, up.text);
+    await until(() => lines("setup-pid").length === 1, up.text);
     assert.deepEqual(readiness().additions, { open: true });
     await up.stop();
     assert.match(up.text(), /\nThe factory is stopped\./);
@@ -666,7 +844,9 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
     // Only the owner knows whether somebody still finishes it.
     putJson("rows", [...first, { projectId: other, lifecycle: "provisioning" }]);
     await (await ask()).to("refused", up.text);
-    assert.ok(up.text().includes(`run: node deploy/local/factory.ts project abandon ${other}`), up.text());
+    // The answer and the output come by two ways, so the line may follow a moment later.
+    const wayOut = `run: node deploy/local/factory.ts project abandon ${other}`;
+    await until(() => up.text().includes(wayOut), up.text);
     putJson("rows", [
       ...first,
       { projectId: other, lifecycle: "provisioning_failed", unused: true, claims: claims(2) },
