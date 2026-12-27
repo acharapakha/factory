@@ -234,7 +234,7 @@ function beginning({ work, project }: Facts, nobody: string): Told {
   if (work.status === "received")
     return [
       "The ticket is accepted. No progress is recorded.",
-      `check that the factory's worker runs. The factory may have stopped trying to start the item. If the workflow is missing and the start was never confirmed, cancel can end the item seven days after the last start attempt.\n  Request cancellation: ${commandLine(project, "cancel", work.itemId)}`,
+      `check that the factory's worker runs. The factory may have stopped trying to start the item. If the workflow is missing, check the server and namespace before deciding whether to end the item.\n  Request cancellation: ${commandLine(project, "cancel", work.itemId)}`,
     ];
   return [
     waiting,

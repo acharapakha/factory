@@ -25,21 +25,25 @@ import { itemArea, transitionEntries } from "./items.ts";
 export const WORKFLOW_GONE = "workflow_gone";
 /** The operation follows after a colon. */
 export const GONE_WHILE_SHIPPING = "workflow_gone_while_shipping";
-/** Why a cancel is declined: the server knows no workflow, and that proves nothing yet. */
+/** The owner accepted that work may still be running. A possible operation follows after a colon. */
+export const WORKFLOW_END_UNPROVEN = "workflow_end_unproven";
+/** Why a cancel is declined when the server cannot account for all workflows. */
 export const WORKFLOW_MISSING = "workflow_missing";
 
 export type WorkflowTarget =
   { readonly kind: "work_item"; readonly itemId: string } | { readonly kind: "run"; readonly runId: string };
 /** What the workflow server says. `runs` are those that a closed item started. Reject when it can't be asked. */
 export type WorkflowPresence =
-  { readonly state: "open" | "missing" } | { readonly state: "closed"; readonly runs: readonly string[] };
+  | { readonly state: "open" | "missing" }
+  | { readonly state: "closed" | "incomplete"; readonly runs: readonly string[] };
 type Inspect = (target: WorkflowTarget) => Promise<WorkflowPresence>;
 
 interface LostItem {
   readonly itemId: string;
   readonly status: ItemState;
   readonly revision: number;
-  /** Confirmed as gone, though their stored state says that they work. In the order of their IDs. */
+  readonly unproven: boolean;
+  /** Runs to stop, in the order of their IDs. */
   readonly runs: readonly RunId[];
 }
 
@@ -55,36 +59,34 @@ const unfinishedOf = (runs: readonly ReturnType<typeof sql.itemRuns.decode>[]) =
   runs.filter((r) => r.unfinished).map((r) => r.runId);
 
 /**
- * The item, once its workflow and those of its runs are confirmed as gone. `uncertain` means: ask again soon.
- * `not_lost` is an item that has ended or doesn't exist.
- *
- * Closed is proof. Missing is not: a server that was emptied, and another server, know no workflow either. The server
- * forgets a closed workflow only after its retention, so a missing one counts when its last sign is older than that.
+ * A different server and an emptied one give the same answer as expired history.
+ * Only the owner can accept that risk. A known open workflow always blocks the end.
  */
 export async function confirmLost(
   ctx: ProjectContext,
   itemId: string,
+  acceptMissing: boolean,
   inspect: Inspect,
 ): Promise<LostItem | "uncertain" | "not_lost" | typeof WORKFLOW_MISSING> {
   const { run } = repository(ctx);
-  const before = await run(async (tx) => {
-    const item = await openItem(tx, itemId);
-    return item && { ...item, quiet: (await tx.query(sql.itemQuiet, itemId))[0] === true };
-  });
-  if (!before) return "not_lost";
-  const { status, revision, quiet } = before;
+  const item = await run((tx) => openItem(tx, itemId));
+  if (!item) return "not_lost";
   const found = await inspect({ kind: "work_item", itemId });
   if (found.state === "open") return "uncertain";
-  if (found.state === "missing" && !quiet) return WORKFLOW_MISSING;
-  // Read after the item's workflow has closed: from then on it starts no run.
-  const started = found.state === "closed" ? found.runs : [];
+  let unproven = found.state !== "closed";
+  if (unproven && !acceptMissing) return WORKFLOW_MISSING;
+  const started = "runs" in found ? found.runs : [];
   const known = await run((tx) => tx.query(sql.itemRuns, itemId, started));
-  // Also those that stored their end, because a run stores it before it has cleaned up its host.
-  for (const { runId, quiet } of known) {
+  // Also inspect runs that stored their end before cleaning up their host.
+  for (const { runId } of known) {
     const { state } = await inspect({ kind: "run", runId });
-    if (state === "open" || (state === "missing" && !quiet)) return "uncertain";
+    if (state === "open") return "uncertain";
+    if (state !== "closed") {
+      if (!acceptMissing) return WORKFLOW_MISSING;
+      unproven = true;
+    }
   }
-  return { itemId, status, revision, runs: unfinishedOf(known) };
+  return { itemId, ...item, unproven, runs: unfinishedOf(known) };
 }
 
 /**
@@ -117,7 +119,7 @@ const clear: Labels = { sensitive: false, untrusted: false, sSources: [], uSourc
 export async function endLost(
   tx: Tx,
   ctx: ProjectContext,
-  { itemId, status, revision }: LostItem,
+  { itemId, status, revision, unproven }: LostItem,
   { approvals: open, cursor, unfinished, fences }: NonNullable<Awaited<ReturnType<typeof holdLost>>>,
   receipt: CommandReceipt,
   commandKey: string,
@@ -133,13 +135,14 @@ export async function endLost(
     await tx.query(runs.endTokens, runId);
   }
   const [operationId] = await tx.query(sql.sentOperation, itemId);
+  const reason = unproven ? WORKFLOW_END_UNPROVEN : operationId === undefined ? WORKFLOW_GONE : GONE_WHILE_SHIPPING;
   // What was delivered is merged, so that stays, and only its watch is over.
   const end =
     status === "delivered"
       ? ({ toState: "closed" } as const)
       : ({
           toState: "failed",
-          reasonRef: operationId === undefined ? WORKFLOW_GONE : `${GONE_WHILE_SHIPPING}:${operationId}`,
+          reasonRef: operationId === undefined ? reason : `${reason}:${operationId}`,
         } as const);
   if (!validateItemId(itemId)) throw new Error("Invalid lost item");
   const request: TransitionRecordRequest = {
@@ -172,6 +175,10 @@ export async function endLost(
     servingBuild,
     causation: { variant: "command" as const, commandId, correlationId: causation.correlationId },
   };
-  const statement = JSON.stringify({ endedWithoutWorkflow: true, cancelledRuns: unfinished });
+  const statement = JSON.stringify({
+    endedWithoutWorkflow: true,
+    cancelledRuns: unfinished,
+    ...(unproven && { workflowEndUnproven: true }),
+  });
   await publishEntries(tx, projectId, actor, transitionEntries(request, fact, statement, cursor, projected));
 }

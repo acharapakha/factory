@@ -158,8 +158,8 @@ export function outboxSink(client: ProjectTemporalClient) {
       const found = await client.inspect(buildRoute({ ...target, projectId }), limit);
       if (found.state !== "closed") return { state: found.state };
       // A child without a database record is known only through its item's history.
-      if (target.kind === "work_item" && found.missingPredecessor) throw new Error("Incomplete item history");
       const runs = found.started.filter((id) => id.startsWith(RUN)).map((id) => id.slice(RUN.length));
+      if (target.kind === "work_item" && found.missingPredecessor) return { state: "incomplete" as const, runs };
       return { state: found.state, runs };
     },
     async check(row: StoredDispatch, limit?: DeliveryLimit) {

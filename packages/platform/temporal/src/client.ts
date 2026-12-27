@@ -12,7 +12,6 @@ import {
   WorkflowNotFoundError,
   WorkflowUpdateRPCTimeoutOrCancelledError,
 } from "@temporalio/client";
-import type { Timestamp } from "@temporalio/common";
 
 import { type ContractKind, type StartName, verifyContract } from "./places.ts";
 import {
@@ -209,15 +208,6 @@ export function missingTarget(error: unknown, namespace: string): "namespace" | 
   return "ambiguous";
 }
 
-// Round up so that a fractional millisecond cannot make a run look expired early.
-function positiveMillis(time: Timestamp | null | undefined) {
-  const seconds = time?.seconds?.toNumber();
-  const nanos = time?.nanos ?? 0;
-  if (!seconds || seconds < 0 || !Number.isSafeInteger(seconds)) return;
-  if (!Number.isInteger(nanos) || nanos < 0 || nanos >= 1_000_000_000) return;
-  return seconds * 1000 + Math.ceil(nanos / 1_000_000);
-}
-
 const deliveryIdentity = (id: string) => `outbox/${id}`;
 const DEFAULT_UPDATE_TIMEOUT_MS = 30_000;
 
@@ -271,12 +261,10 @@ export function scopedClient(
     workflowId: string,
     latest: WorkflowExecutionDescription,
     limit?: DeliveryLimit,
-    acceptExpired = false,
   ): Promise<ChildHistory> {
     const started: string[] = [];
     const seen = new Set<string>();
     let successor: string | undefined;
-    let successorStart: Timestamp | null | undefined;
     if (!latest.runId) throw new Error("Missing execution run ID");
     for (let runId: string = latest.runId; runId; ) {
       limit?.signal.throwIfAborted();
@@ -287,16 +275,7 @@ export function scopedClient(
         if (successor && missingTarget(error, namespace) === "execution") return null;
         throw error;
       });
-      if (!history) {
-        // The predecessor closed no later than its successor's first event.
-        const start = positiveMillis(successorStart);
-        if (acceptExpired && start !== undefined) {
-          const { config } = await connection.workflowService.describeNamespace({ namespace });
-          const retention = positiveMillis(config?.workflowExecutionRetentionTtl);
-          if (retention !== undefined && Date.now() - start > retention) return { started };
-        }
-        return { started, missingPredecessor: runId };
-      }
+      if (!history) return { started, missingPredecessor: runId };
       const events = history.events ?? [];
       const start = events[0]?.workflowExecutionStartedEventAttributes;
       if (!start) throw new Error("Missing workflow start");
@@ -318,7 +297,6 @@ export function scopedClient(
         started.push(id);
       }
       successor = runId;
-      successorStart = events[0]?.eventTime;
       runId = start.continuedExecutionRunId ?? "";
     }
     return { started };
@@ -538,7 +516,7 @@ export function scopedClient(
     },
 
     async inspect(route, limit) {
-      const target = checkRoute(route);
+      checkRoute(route);
       const { workflowId } = route;
       return rpc(
         limit,
@@ -546,7 +524,7 @@ export function scopedClient(
           const latest = await describeLatest(workflowId);
           if (!latest) return { state: "missing" };
           if (!isClosedStatus(latest.status.name)) return { state: "open" };
-          return { state: "closed", ...(await childHistory(workflowId, latest, limit, target.kind === "work_item")) };
+          return { state: "closed", ...(await childHistory(workflowId, latest, limit)) };
         },
         updateTimeoutMs,
       );

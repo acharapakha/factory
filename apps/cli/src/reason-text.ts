@@ -162,10 +162,14 @@ export const REASONS = new Map<string, string>([
     "workflow_gone_while_shipping",
     "You ended it after its workflow had stopped without storing an end. It was shipping, so the change may be merged. Check the repository.",
   ],
+  [
+    "workflow_end_unproven",
+    "You ended the item without proof that all its workflows stopped. They may still run and publish changes. Check the repository before starting more work.",
+  ],
   // Why a cancel was refused.
   [
     "workflow_missing",
-    "The workflow server does not know this item. Nothing was ended. Check that the factory uses the right server and that its data is intact. Try to cancel again seven days after the last sign of work or, for an unconfirmed start, the last start attempt.",
+    'The factory could not find a workflow or part of its history. The item stays open. Check the original server and namespace and restore missing data if possible. Only if you accept the risk, replace <item> in both places and run node apps/cli/src/main.ts cancel <item> "End <item> even though its workflows may still run and publish".',
   ],
   // Why a start was refused.
   ["source_update_failed", "The repository could not be updated, so the work had no current state to start from."],

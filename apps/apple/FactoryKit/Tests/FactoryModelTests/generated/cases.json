@@ -3084,8 +3084,12 @@
    "text": "You ended it after its workflow had stopped without storing an end. It was shipping, so the change may be merged. Check the repository. (workflow_gone_while_shipping)"
   },
   {
+   "code": "workflow_end_unproven",
+   "text": "You ended the item without proof that all its workflows stopped. They may still run and publish changes. Check the repository before starting more work. (workflow_end_unproven)"
+  },
+  {
    "code": "workflow_missing",
-   "text": "The workflow server does not know this item. Nothing was ended. Check that the factory uses the right server and that its data is intact. Try to cancel again seven days after the last sign of work or, for an unconfirmed start, the last start attempt. (workflow_missing)"
+   "text": "The factory could not find a workflow or part of its history. The item stays open. Check the original server and namespace and restore missing data if possible. Only if you accept the risk, replace <item> in both places and run node apps/cli/src/main.ts cancel <item> \"End <item> even though its workflows may still run and publish\". (workflow_missing)"
   },
   {
    "code": "source_update_failed",

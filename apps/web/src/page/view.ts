@@ -151,7 +151,7 @@ function told(row: Row, now: number, approvalsKnown: boolean): Told {
       if (status.status === "received")
         return [
           "stuck",
-          `No progress is recorded. ${WORKER} The factory may have stopped trying to start the item. If the workflow is missing and the start was never confirmed, cancel can end the item seven days after the last start attempt.`,
+          `No progress is recorded. ${WORKER} The factory may have stopped trying to start the item. If the workflow is missing, check the server and namespace before deciding whether to end the item.`,
           "end",
         ];
       return ["stuck", `The work has not begun. ${WORKER}`];

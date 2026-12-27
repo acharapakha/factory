@@ -763,14 +763,14 @@ async function lostItem(t: TestContext, startReply: "delivered" | "uncertain" | 
     (await relay(neverAsked))?.state,
     { delivered: "delivered", uncertain: "pending", target_rejected: "dead" }[startReply],
   );
-  const cancel = async (name: string) => {
+  const cancel = async (name: string, reason?: string) => {
     const { revision } = await owner.getWorkStatus(id);
     assert.ok(validateCommandId(name) && revision);
     const { disposition } = await owner.cancelWork(id, {
       commandId: name,
       schemaId: "urn:factory:work:CancelWork:1",
       expectedRevision: revision,
-      payload: { target: { variant: "item" } },
+      payload: { target: { variant: "item" }, ...(reason && { reason }) },
     });
     assert.equal(disposition, "accepted");
   };
@@ -891,6 +891,8 @@ for (const outcome of ["target_rejected", "dismissed"] as const) {
   });
 }
 
+const acceptMissing = (id: string) => `End ${id} even though its workflows may still run and publish`;
+
 // A start can reach Temporal and lose its reply before the item stores its first transition.
 test("an unacknowledged start keeps the ticket until the owner can settle it", async (t) => {
   const { id, relay, cancel, start, owner, context, asOwner } = await lostItem(t, "uncertain");
@@ -911,14 +913,17 @@ test("an unacknowledged start keeps the ticket until the owner can settle it", a
   assert.equal(queue?.find((ticket) => ticket.key === "EX-1")?.state, "started");
   assert.equal((await owner.getWorkStatus(id)).status, "received");
 
-  // With no fact or acknowledged delivery, count retention from when the relay stopped trying.
+  // No fact or acknowledged delivery ties this start to a server, even after retention.
   const missing: RelayTargets["inspect"] = async () => ({ state: "missing" });
   await cancel("early");
   assert.equal((await relay(missing))?.outcome, "workflow_missing");
   await asOwner("update public.outbox set next_try=now()-interval '8 days' where id=$1", [expired.id]);
   await cancel("late");
+  assert.equal((await relay(missing))?.outcome, "workflow_missing");
+  assert.equal(await hasOpenItems(context), true);
+  await cancel("accept", acceptMissing(id));
   assert.equal((await relay(missing))?.state, "delivered");
-  assert.equal((await owner.getWorkReason(id)).endReason, "workflow_gone");
+  assert.equal((await owner.getWorkReason(id)).endReason, "workflow_end_unproven");
   assert.equal(await hasOpenItems(context), false);
   assert.equal((await start("next", "EX-2")).resultingRef?.kind, "item");
 });
@@ -965,27 +970,50 @@ test("a cancel of an item whose workflow is gone frees the project once its run 
   assert.equal((await start("four", "EX-5")).resultingRef?.kind, "item");
 });
 
-// Why: a server that was emptied knows no workflow either. Only time tells that apart from one that was deleted.
-test("a missing workflow ends its item only after the server's retention", async (t) => {
+// The same missing answer follows a change of server, a wipe and normal expiry on the original server.
+test("a missing item stays open even when the last confirmed delivery predates retention", async (t) => {
   const { id, relay, cancel, owner, context, projectId, asOwner } = await lostItem(t);
-  // It ended between its first attempt and its first record, so it has no time of its own.
-  const { runId, attemptId } = aFence({ runId: "run-silent", attemptId: "silent-first" });
-  const attempt = { projectId, runId, variant: "new_attempt", attemptId, requestId: "silent-first" } as const;
-  await fenceAttempt(context, attempt, testRunRules);
-  const missing: RelayTargets["inspect"] = async () => ({ state: "missing" });
-  await cancel("early");
-  assert.equal((await relay(missing))?.state, "dead");
-  assert.deepEqual((await owner.getCommand("early")).decline, {
-    code: "unroutable",
-    recovery: { variant: "ref", recoveryRef: "workflow_missing" },
-  });
-  assert.equal((await owner.getWorkStatus(id)).status, "received");
+  const original = new Set([id]);
+  const server =
+    (items: Set<string>): RelayTargets["inspect"] =>
+    async (target) => ({ state: target.kind === "work_item" && items.has(target.itemId) ? "open" : "missing" });
   await asOwner("update public.outbox set delivered_at=delivered_at-interval '8 days' where project_id=$1", [
     projectId,
   ]);
-  await cancel("late");
-  assert.equal((await relay(missing))?.state, "delivered");
-  assert.equal((await owner.getWorkReason(id)).endReason, "workflow_gone");
+  await cancel("other");
+  assert.equal((await relay(server(new Set())))?.outcome, "workflow_missing");
+  assert.deepEqual((await owner.getCommand("other")).decline, {
+    code: "unroutable",
+    recovery: { variant: "ref", recoveryRef: "workflow_missing" },
+  });
+  await cancel("original");
+  assert.equal((await relay(server(original)))?.state, "pending");
+  original.clear();
+  assert.equal((await relay(server(original)))?.outcome, "workflow_missing");
+  assert.equal(await hasOpenItems(context), true);
+  await cancel("accept", acceptMissing(id));
+  assert.equal((await relay(server(original)))?.state, "delivered");
+  assert.equal((await owner.getWorkReason(id)).endReason, "workflow_end_unproven");
+  assert.equal(await hasOpenItems(context), false);
+});
+
+test("a missing run needs its own proof even when the item workflow closed", async (t) => {
+  const { id, relay, cancel, owner, context, projectId, asOwner } = await lostItem(t);
+  const { runId, attemptId } = aFence({ runId: "run-silent", attemptId: "silent-first" });
+  const attempt = { projectId, runId, variant: "new_attempt", attemptId, requestId: "silent-first" } as const;
+  await fenceAttempt(context, attempt, testRunRules);
+  await asOwner("update public.outbox set delivered_at=delivered_at-interval '8 days' where project_id=$1", [
+    projectId,
+  ]);
+  const missingRun: RelayTargets["inspect"] = async ({ kind }) =>
+    kind === "work_item" ? { state: "closed", runs: [] } : { state: "missing" };
+  await cancel("ordinary", acceptMissing("another-item"));
+  assert.equal((await relay(missingRun))?.outcome, "workflow_missing");
+  assert.equal((await owner.getWorkStatus(id)).status, "received");
+  assert.equal((await readRunState(context, runId))?.active, true);
+  await cancel("accept", acceptMissing(id));
+  assert.equal((await relay(missingRun))?.state, "delivered");
+  assert.equal((await owner.getWorkReason(id)).endReason, "workflow_end_unproven");
   assert.equal((await readRunState(context, runId))?.state.tag, "cancelled");
 });
 

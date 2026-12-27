@@ -7,6 +7,7 @@ import { END_REASONS } from "../packages/features/pipeline/src/workflows/index.t
 import { WORK_TYPE_MISMATCH } from "../packages/platform-db/src/repositories/intakes.ts";
 import {
   GONE_WHILE_SHIPPING,
+  WORKFLOW_END_UNPROVEN,
   WORKFLOW_GONE,
   WORKFLOW_MISSING,
 } from "../packages/platform-db/src/repositories/lost-items.ts";
@@ -22,7 +23,11 @@ test("every reason an item can end with has words for the owner", () => {
 // Why: these come from the relay when no workflow is left, so the list above does not hold them.
 test("the end of an item without a workflow has words, and names the operation that was sent", () => {
   assert.notEqual(reasonText(WORKFLOW_GONE), WORKFLOW_GONE);
-  assert.match(reasonText(WORKFLOW_MISSING), /cancel again.*seven days.*last start attempt/);
+  assert.match(
+    reasonText(WORKFLOW_MISSING),
+    /server and namespace.*End <item> even though its workflows may still run and publish/,
+  );
+  assert.match(reasonText(`${WORKFLOW_END_UNPROVEN}:operation-1`), /may still.*repository.*operation-1/);
   assert.match(reasonText(`${GONE_WHILE_SHIPPING}:operation-1`), /may be merged.*operation-1/);
 });
 

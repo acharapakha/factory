@@ -79,7 +79,7 @@ for (const [scenario, told] of [
   // A stopped relay and a slow worker look the same here.
   [
     "not-taken-up",
-    "The ticket is accepted. No progress is recorded.\nNext: check that the factory's worker runs. The factory may have stopped trying to start the item. If the workflow is missing and the start was never confirmed, cancel can end the item seven days after the last start attempt.\n  Request cancellation: node apps/cli/src/main.ts cancel item-1\nLast change: ",
+    "The ticket is accepted. No progress is recorded.\nNext: check that the factory's worker runs. The factory may have stopped trying to start the item. If the workflow is missing, check the server and namespace before deciding whether to end the item.\n  Request cancellation: node apps/cli/src/main.ts cancel item-1\nLast change: ",
   ],
   [
     "received-before",

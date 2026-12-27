@@ -282,6 +282,7 @@ const OUTLINE_REASONS = new Set([
   "unknown_frame",
   "unsupported_gate_kind",
   "validation_failed",
+  "workflow_end_unproven",
   "workflow_failed",
   "workflow_gone",
   "workflow_gone_while_shipping",

@@ -42,7 +42,7 @@ export interface RelayTargets {
   publishWake(topic: string, eventId: string, signal: AbortSignal): Promise<void>;
   check(intent: sql.Dispatch, limit: DeliveryLimit): Promise<RelayAnswer | "absent">;
   dispatch(intent: sql.Dispatch, limit: DeliveryLimit): Promise<RelayAnswer>;
-  /** Only an item whose workflow is confirmed as gone is ended. Reject when the server can't be asked. */
+  /** Reject when the server cannot be asked. */
   inspect(target: WorkflowTarget, limit: DeliveryLimit): Promise<WorkflowPresence>;
 }
 
@@ -96,9 +96,17 @@ async function deliver(
   // The owner cancels the whole item, and nobody is left to do it.
   const cancelled = validateOwnerCommand(payload) && payload.variant === "cancel" && !payload.runId;
   if (result === "target_not_found" && receiptKey && update && cancelled) {
-    const item = await confirmLost(ctx, payload.itemId, (workflow) => targets.inspect(workflow, limit));
+    const { expectedRevision, itemId } = payload;
+    const { preconditions } = intent;
+    // The owner's reason stays in the outbox. Only this exact decision about this item allows missing history.
+    const acceptMissing =
+      expectedRevision !== undefined &&
+      typeof preconditions === "object" &&
+      preconditions !== null &&
+      "reason" in preconditions &&
+      preconditions.reason === `End ${itemId} even though its workflows may still run and publish`;
+    const item = await confirmLost(ctx, itemId, acceptMissing, (workflow) => targets.inspect(workflow, limit));
     if (typeof item === "object") {
-      const { expectedRevision } = payload;
       // Its workflow would have refused it for the same reason.
       return expectedRevision === undefined || expectedRevision === String(item.revision)
         ? { variant: "lost", item }

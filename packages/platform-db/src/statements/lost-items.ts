@@ -1,27 +1,11 @@
 import { type RunId, validateId, validateRunId } from "@acharapakha/factory-contracts";
 import { declare } from "./declare.ts";
 
-// Temporal deletes a closed workflow this long after its end, and never one that is open.
-const longAgo = "< statement_timestamp()-interval '7 days'";
-
-// A start can lose its reply before the first fact. On a dead row the relay sets next_try
-// to the time it stopped trying, so even the last possible send gets the full retention period.
-const lastSign = `coalesce(public.last_recorded_at('item',$1::varchar),
- (select max(next_try) from public.outbox where kind=1 and target_ref=$1 and contract='urn:factory:pipeline:BoundIntakeSignal:1'
-  and state=3 and attempt_count>1 and delivery_outcome is distinct from 'never_sent'))`;
-
-/** Whether the item's workflow has given no sign for so long that Temporal may have deleted it after its end. */
-export const itemQuiet = declare<[string], boolean>(
-  "callback",
-  `select ${lastSign} ${longAgo} as quiet`,
-  (row) => row.quiet === true,
-);
 /**
  * The runs of the item, and those that its workflow names. A run is linked to its item only once its first session is
- * assembled, so an unfinished one without an item counts for this one. A run that recorded nothing has no time of its
- * own. Its item was there before it, so the item's last sign counts for it.
+ * assembled, so an unfinished one without an item counts for this one.
  */
-export const itemRuns = declare<[string, readonly string[]], { runId: RunId; unfinished: boolean; quiet: boolean }>(
+export const itemRuns = declare<[string, readonly string[]], { runId: RunId; unfinished: boolean }>(
   "callback",
   `with stored as (
   select f.run_id,r.item_id,f.run_state->>'tag' not in ('completed','failed','superseded','cancelled') as unfinished
@@ -32,12 +16,10 @@ export const itemRuns = declare<[string, readonly string[]], { runId: RunId; unf
   union all
   select n.run_id,false from unnest($2::varchar[]) n(run_id) where not exists(select from stored s where s.run_id=n.run_id)
  )
- select run_id,unfinished,
-  coalesce(public.last_recorded_at('run',run_id),${lastSign}) ${longAgo} as quiet
- from wanted order by run_id collate "C"`,
-  ({ run_id: runId, unfinished, quiet }) => {
+ select run_id,unfinished from wanted order by run_id collate "C"`,
+  ({ run_id: runId, unfinished }) => {
     if (!validateRunId(runId)) throw new Error("Invalid stored run");
-    return { runId, unfinished: unfinished === true, quiet: quiet === true };
+    return { runId, unfinished: unfinished === true };
   },
 );
 /** An approval that opens for the item holds its row for share, so none can open after this. Never waits for a lock. */
