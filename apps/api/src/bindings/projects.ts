@@ -4,13 +4,16 @@ import { isAbsolute, join } from "node:path";
 import { LoginError } from "@acharapakha/factory-connectors/client-auth-file";
 import { githubCodeHost } from "@acharapakha/factory-connectors/github";
 import { claudeRuntime } from "@acharapakha/factory-connectors/runtime-claude";
+import { codexRuntime } from "@acharapakha/factory-connectors/runtime-codex";
 import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import { showsText } from "@acharapakha/factory-connectors/workspace-clone";
 import { type ActorRef, type Digest, validateDigest, validateId } from "@acharapakha/factory-contracts";
 import {
+  checkRunner,
   checkWorkType,
   githubRepository,
   machineDefaults,
+  type Packs,
   parseProjectFile,
   type ReleaseChange,
   repositoryPath,
@@ -130,31 +133,20 @@ const mergeRules = {
     "Look at the rules of that branch on GitHub.",
 };
 
-/**
- * Refuses a model or an effort that Claude can't start with. The reader it gives answers null when the installed
- * program can't be read. Whether the project can do without it is decided with its open tickets.
- */
-function claudeReader(program: string, profile: { model: string; effort: string }) {
+/** Construction checks the arguments offline. Only the returned reader asks the program for its pins. */
+function programReader(program: string, profile: { provider: string; model: string; effort: string }, line?: number) {
   const tools = [
     ...SERVED_TOOLS.map((name) => `mcp__factory__${name}`),
     ...WORKSPACE_TOOL_NAMES.map((name) => `mcp__sandbox__${name}`),
   ];
-  // Only its version is asked for. No session starts here, so no run token is ever needed.
   const runToken = () => Promise.reject(new Error("No session starts during setup"));
-  const open = () => {
-    try {
-      return claudeRuntime({ program, profile, tools, checkFolder: "/nonexistent", runToken });
-    } catch {
-      throw new SetupRefused("model_profile");
-    }
-  };
-  const runtime = open();
-  return async () => {
-    const pins = await runtime.pins().catch(() => null);
-    if (!pins) return null;
-    const { adapterVersion, configDigest, cliVersion, cliDigest } = pins;
-    return { adapterVersion, configDigest, cliVersion, cliDigest };
-  };
+  const runtime = profile.provider === "codex" ? codexRuntime : claudeRuntime;
+  try {
+    const reader = runtime({ program, profile, tools, checkFolder: "/nonexistent", runToken });
+    return () => reader.pins().catch(() => null);
+  } catch {
+    throw new SetupRefused("model_profile", line);
+  }
 }
 
 function imageDigest(image: string): Digest {
@@ -195,8 +187,15 @@ async function askTracker(tracker: OpenTracker, connectorInstanceId: string, all
 
 type Defaults = ReturnType<typeof machineDefaults>;
 /** Everything that the file alone can show to be wrong. */
-function readProject(text: string, defaults: Defaults, program = "/nonexistent") {
-  const parsed = parseProjectFile(text, defaults);
+function readProject(text: string, defaults: Defaults, { roles, workTypes }: Packs, env?: Env) {
+  // Check diversity across both connectors, even though the runner only serves Claude. Neither the file
+  // check nor the pack's role definitions should change the defaults that identify stored snapshots.
+  const providers = { ...defaults.host.providers, codex: { adapter: "codex", image: "check" } };
+  const parsed = parseProjectFile(text, {
+    ...defaults,
+    host: { ...defaults.host, providers },
+    pack: { ...defaults.pack, roles, workTypes },
+  });
   if (!parsed.ok) {
     const { code, line } = parsed.error;
     throw new SetupProblem(`Project file, line ${line}: ${fileProblems[code] ?? code}`);
@@ -209,9 +208,21 @@ function readProject(text: string, defaults: Defaults, program = "/nonexistent")
       "The work-source connector needs connectorInstanceId linear:agent:<organization ID>:<organization name>, " +
         "with the name as it stands in Linear's addresses.",
     );
-  // Constructing the reader checks the runtime arguments. Only calling it touches the program.
-  const claude = claudeReader(program, parsed.value.model);
-  return { project: parsed.value, tracker: tracker?.connectorInstanceId, claude };
+  const project = parsed.value;
+  if (env) checkRunner(project);
+  const required = new Set<string>();
+  const readers = Object.entries(project.storedProfiles).map(([id, profile]) => {
+    required.add(profile.provider);
+    const name = profile.provider === "codex" ? "FACTORY_CODEX_PROGRAM" : "FACTORY_CLAUDE_PROGRAM";
+    const read = programReader(env ? setting(env, name) : "/nonexistent", profile, project.profileLines[id]);
+    return { id, read };
+  });
+  const pins = async () => {
+    const entries = [];
+    for (const { id, read } of readers) entries.push([id, await read()] as const);
+    return Object.fromEntries(entries);
+  };
+  return { project, tracker: tracker?.connectorInstanceId, pins, required: [...required] };
 }
 
 /** The outside world of the command. A test replaces the parts it can't reach. */
@@ -228,7 +239,6 @@ async function setUp(file: string, env: Env, { namespace, copy, mergeRule, track
   const folder = await dataRoot(env);
   const image = setting(env, "FACTORY_SANDBOX_IMAGE");
   const sandboxImageDigest = imageDigest(image);
-  const program = setting(env, "FACTORY_CLAUDE_PROGRAM");
   const accountFile = setting(env, "FACTORY_ACCOUNT_FILE");
   const machineId = setting(env, "FACTORY_HOST_ID");
   if (!validateId(machineId)) throw new SetupProblem("FACTORY_HOST_ID must be a valid host identifier.");
@@ -239,9 +249,8 @@ async function setUp(file: string, env: Env, { namespace, copy, mergeRule, track
     throw new SetupProblem("FACTORY_WORKFLOW_BUILD must be a version of letters, digits, dots, plus, hyphens.");
   const { catalogue, presets, shippedPacks, ...packs } = await loadPacks();
   const defaults = machineDefaults({ image, dataRoot: folder }, { common: packs.common, presets });
-  const { project, tracker: linear, claude } = readProject(text, defaults, program);
-  const { model } = project;
-  const addresses = await accountEmails(accountFile, [project.provider]);
+  const { project, tracker: linear, pins, required } = readProject(text, defaults, packs, env);
+  const addresses = await accountEmails(accountFile, required);
 
   const secrets = fileSecretStore({ root: setting(env, "FACTORY_SECRETS_ROOT") });
   const database = async (role: "factory_app" | "factory_migrator") => {
@@ -292,14 +301,14 @@ async function setUp(file: string, env: Env, { namespace, copy, mergeRule, track
         if (linear) await askTracker(tracker, linear, project.allowedTeamIds);
       },
       runtimeFacts: async () => ({
-        claude: await claude(),
+        pins: await pins(),
         sandboxImageDigest,
         workflowBuild,
         packs: shippedPacks,
       }),
       now: () => new Date().toISOString(),
     };
-    const input = { project, owner, instanceId, machineId, model, defaults, packs, catalogue };
+    const input = { project, owner, instanceId, machineId, defaults, packs, catalogue };
     const kept = await setUpProject(input, host);
     const lacking = await Promise.all(
       project.configuration.repos.map((repo) =>
@@ -315,8 +324,18 @@ async function setUp(file: string, env: Env, { namespace, copy, mergeRule, track
 const fileProblems: Record<string, string> = {
   project_secrets:
     "configuration.connectors names a secret-store. The agent's container can't get project secrets yet, so remove it.",
-  unsupported_profiles:
-    "Setup can't store additional profiles or explicit role bindings yet. Remove them from the file.",
+  invalid_profile: "Check the profile name, provider, model, effort and model class.",
+  unsupported_profile_provider: "Only Claude and Codex profiles are supported.",
+  duplicate_profile: "This ID already names the primary profile.",
+  invalid_model_class: "Choose a model class used by a role in the installed packs.",
+  model_class_mismatch: "The profile's model class doesn't match this role.",
+  unknown_profile: "The chain names an unknown profile.",
+  one_profile: "Choose exactly one profile for this role.",
+  inactive_role: "This work type does not use this role. Remove the reference to the inactive role.",
+  missing_lead_binding: "Choose one profile for lead.",
+  missing_validator_binding: "Choose one profile for validator.",
+  unsatisfiable_diversity: "These roles must use different providers.",
+  self_distinction: "A role cannot require a different provider from itself.",
   reserved_review_profile: "This name is taken by the generated review profile. Remove the additional profile.",
 };
 const refusals: Record<SetupRefused["code"], string> = {
@@ -325,6 +344,8 @@ const refusals: Record<SetupRefused["code"], string> = {
   needs_validator:
     "This work type needs a validator whose report is stored for the later stages, and that isn't supported yet.",
   repository_ids: "Two repository IDs differ only in upper and lower case.",
+  runner_profile:
+    "This runner can only run the primary Claude profile and its default review. Remove the role bindings for now.",
   model_profile: "The profile ID, its model or its effort isn't valid.",
 };
 const provisions: Record<Exclude<ProvisionError["code"], "ticket_open" | "fixed_part" | "loosened">, string> = {
@@ -361,7 +382,7 @@ const steps: Partial<Record<SetupStepFailed["step"], string>> = {
   repository_copy: "Check the repository, its branch and the login of gh.",
   ticket_tracker: "Check the login of the Linear plugin, connectorInstanceId and allowedTeamIds.",
   settings: "The settings couldn't be resolved or stored.",
-  runtime_release: "Check that claude --version answers in your terminal. A revoked release is never used again.",
+  runtime_release: "Check the installed programs, models and efforts. A revoked release is never used again.",
   capacity:
     "The project has another run slot, such as one for another FACTORY_HOST_ID or an earlier profileId. Put the " +
     "earlier value back. If no ticket was started yet, you can also give the file a new projectId and start over.",
@@ -377,15 +398,21 @@ const goBack: Record<ReleaseChange["part"], (change: ReleaseChange, image: strin
       ? `Claude doesn't tell its version, and they started with ${needed}. Run claude --version to see why.`
       : `Claude is version ${installed}, and they started with ${needed}.`) +
     " To let their agents go on, install that version.",
+  codex: ({ needed, installed }) =>
+    installed === null
+      ? `Codex could not confirm its settings. Check the model, effort and version ${needed}.`
+      : `Codex is version ${installed}. The tickets started with ${needed}.`,
   sandbox_image: ({ needed }, image) =>
     "The sandbox image is another one. To let their agents go on, set " +
     `FACTORY_SANDBOX_IMAGE=${image.slice(0, image.indexOf("@"))}@${needed}, if Docker still has it.`,
   // The version stands for how the factory starts Claude and comes with its build. It says nothing about the model.
   session: ({ needed, installed }) =>
-    needed === installed
-      ? "The model, its effort or the tools are different. To let their agents go on, put the earlier model and effort back."
-      : `This factory starts Claude in another way (${installed}) than they began with (${needed}). To let their agents ` +
-        "go on, go back to the earlier build of the factory.",
+    installed === null
+      ? "A required session configuration is missing. Restore the earlier profiles."
+      : needed === installed
+        ? "The model, its effort or the tools are different. To let their agents go on, put the earlier model and effort back."
+        : `This factory starts ${needed.startsWith("codex-") ? "Codex" : "Claude"} in another way (${installed}) than they began with (${needed}). To let their agents ` +
+          "go on, go back to the earlier build of the factory.",
   factory: ({ needed, installed }) =>
     `The factory is build ${installed}, and only build ${needed} can go on with them. The worker doesn't start. To let ` +
     `them go on, run: git checkout ${needed.split("-")[0]}${needed.includes("-") ? " (it also had changes of its own)" : ""}`,
@@ -434,10 +461,10 @@ export async function projectCommand(
   if ((verb !== "setup" && verb !== "check") || !file || args.length !== 2)
     throw new SetupProblem("Use: project setup <file>, or project check <file>");
   if (verb === "check") {
-    const { common, presets, workTypes } = await loadPacks();
+    const { common, presets, roles, workTypes } = await loadPacks();
     // The machine's own values don't decide whether the file is well formed.
     const defaults = machineDefaults({ image: "none", dataRoot: "/" }, { common, presets });
-    const { project } = readProject(await readProjectFile(file), defaults);
+    const { project } = readProject(await readProjectFile(file), defaults, { common, roles, workTypes });
     checkWorkType(project.workType, workTypes);
     return "The project file is well formed.";
   }

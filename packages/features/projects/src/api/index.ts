@@ -29,6 +29,7 @@ export {
   SERVED_TOOLS,
 } from "../release.ts";
 export {
+  checkRunner,
   checkWorkType,
   type SetupHost,
   type SetupInput,
@@ -88,21 +89,6 @@ export function parseProjectFile(text: string, defaults: ResolutionInputs) {
   const { projectId, provider, profileId, model, effort, workType, allowedTeamIds, configuration } = input;
   // The start of the factory reads these three lines each time. The project stores nothing of them, so they can change.
   const { settings = {}, approvalCode = true } = input;
-  // Setup stores only the primary profile. Older files may name roles without choosing a profile.
-  const reviewId =
-    workType === "ticket_with_review" && typeof profileId === "string" ? reviewProfileId(profileId) : undefined;
-  if (input.profiles !== undefined) {
-    if (!mapping(input.profiles)) return fail("unsupported_profiles", "profiles");
-    if (reviewId && Object.hasOwn(input.profiles, reviewId))
-      return fail("reserved_review_profile", "profiles", reviewId);
-    if (Object.keys(input.profiles).length) return fail("unsupported_profiles", "profiles");
-  }
-  const explicit = mapping(settings) ? settings[bindingsKey] : undefined;
-  if (explicit !== undefined) {
-    const empty = (entry: unknown) => mapping(entry) && Array.isArray(entry.chain) && !entry.chain.length;
-    if (!mapping(explicit) || !Object.values(explicit).every(empty))
-      return fail("unsupported_profiles", "settings", bindingsKey);
-  }
   for (const key of Object.keys(input)) if (!fields.includes(key)) return fail("unknown_key", key);
   // The contract allows any text without spaces. The database knows a project by this exact form only.
   if (!validateProjectId(projectId) || !UUID.test(projectId)) return fail("invalid_project", "projectId");
@@ -136,16 +122,61 @@ export function parseProjectFile(text: string, defaults: ResolutionInputs) {
   const patch = { ...settings, [key]: configuration.configId };
   const primary = { provider, model, effort, modelClass: "coding" } as const;
   const profiles: ModelProfileMap = { [profileId]: primary };
-  const bindings: RoleBindingMap = { lead: { chain: [profileId] } };
-  if (reviewId) {
-    profiles[reviewId] = { ...primary, modelClass: "review" };
-    bindings.validator = { chain: [reviewId] };
+  const { profiles: extra = {} } = input;
+  if (!mapping(extra)) return fail("invalid_profile", "profiles");
+  const work = defaults.pack.workTypes?.find(({ definition }) => definition.typeId === workType);
+  const roles = new Set<string>(work?.stageBindings.map((stage) => stage.primaryRole));
+  const review = work ? roles.has("validator") : workType === "ticket_with_review";
+  const reviewId = reviewProfileId(profileId);
+  const profileLines: Record<string, number> = {};
+  for (const [id, raw] of Object.entries(extra)) {
+    if (id === profileId) return fail("duplicate_profile", "profiles", id);
+    if (review && id === reviewId) return fail("reserved_review_profile", "profiles", id);
+    if (mapping(raw) && raw.provider !== "claude" && raw.provider !== "codex")
+      return fail("unsupported_profile_provider", "profiles", id);
+    const patch: unknown = { [profilesKey]: { [id]: raw } };
+    if (!validateSettingsPatchForUser(patch)) return fail("invalid_profile", "profiles", id);
+    const profile = patch[profilesKey]?.[id];
+    if (!profile || !validateId(profile.model)) return fail("invalid_profile", "profiles", id);
+    if (!defaults.pack.roles?.some((role) => role.modelClass === profile.modelClass))
+      return fail("invalid_model_class", "profiles", id);
+    profiles[id] = profile;
+    profileLines[id] = line("profiles", id);
   }
+  const declared = Object.entries(settings[bindingsKey] ?? {});
+  const legacy = !Object.keys(extra).length && declared.every(([, entry]) => entry?.chain.length === 0);
+  const explicit = !legacy && declared.length > 0;
+  const bindings: RoleBindingMap = {};
+  if (review && (!explicit || settings[bindingsKey]?.validator?.chain.includes(reviewId)))
+    profiles[reviewId] = { ...primary, modelClass: "review" };
+  let unsupportedRoleLine: number | undefined;
+  if (explicit) {
+    for (const [role, binding] of declared) {
+      const path = ["settings", bindingsKey, role];
+      if (!roles.has(role)) return fail("inactive_role", ...path);
+      if (binding?.chain.length !== 1) return fail("one_profile", ...path);
+      const [id] = binding.chain;
+      if (!id || !Object.hasOwn(profiles, id)) return fail("unknown_profile", ...path);
+      if (binding.distinct_provider_from && !roles.has(binding.distinct_provider_from))
+        return fail("inactive_role", ...path);
+      bindings[role] = binding;
+      if (id !== (role === "validator" ? reviewId : profileId)) unsupportedRoleLine ??= line(...path);
+    }
+  } else {
+    bindings.lead = { chain: [profileId] };
+    if (review) bindings.validator = { chain: [reviewId] };
+  }
+  // Old files, including empty chains, keep exactly the patch that named their stored setup.
+  if (!legacy) patch[bindingsKey] = bindings;
   const prior = defaults.layers?.user;
   const values = { ...prior?.values, [profilesKey]: { ...prior?.values[profilesKey], ...profiles } };
   const user = { revision: 1, ...prior, values };
   const project = { revision: 1, values: { ...patch, [bindingsKey]: bindings } };
-  const after = resolve({ ...defaults, layers: { ...defaults.layers, user, project } });
+  const after = resolve({
+    ...defaults,
+    ...(!legacy && { requiredRoles: [...roles] }),
+    layers: { ...defaults.layers, user, project },
+  });
   function location(k: string) {
     if (k === key) return ["configuration", "configId"];
     const widen = "policy.widen.{ruleId}";
@@ -155,6 +186,11 @@ export function parseProjectFile(text: string, defaults: ResolutionInputs) {
   }
   if (!after.ok) {
     const reason = after.error[0];
+    if (reason?.code === "binding_invalid") {
+      const { error } = reason;
+      if (error.code === "EMPTY_ACTIVE_BINDING") return fail(`missing_${error.role}_binding`, "settings", bindingsKey);
+      return fail(error.code.toLowerCase(), "settings", bindingsKey, ...("role" in error ? [error.role] : []));
+    }
     return fail(
       reason?.code ?? "invalid_settings",
       ...(reason && "key" in reason ? location(reason.key) : ["settings"]),
@@ -171,6 +207,10 @@ export function parseProjectFile(text: string, defaults: ResolutionInputs) {
     /** What the profile runs. It belongs to the owner's settings, so it is not part of the project's own. */
     model: { model, effort },
     profiles,
+    profileLines,
+    unsupportedRoleLine,
+    legacy,
+    storedProfiles: legacy ? { [profileId]: primary } : profiles,
     profileRevision: after.value.provenance[profilesKey][profileId]?.revision,
     bindings,
     workType,

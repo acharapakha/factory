@@ -44,8 +44,13 @@ async function readSetup(context: ProjectContext, { projectId, hostId, buildId }
   const [stored, release] = await Promise.all([readProjectSetup(context), readRuntimeRelease(context)]);
   if (!stored || !release) throw new Error(`Project ${projectId} is not set up`);
   const { profileId, configuration } = stored.setup;
-  if ((await readCapacityPools(context, profileId, hostId)).length === 0)
-    throw new Error(`Project ${projectId} was set up for another machine than ${hostId}. Runs would wait for ever`);
+  if (!release.manifest.profiles.some((profile) => profile.profileId === profileId))
+    throw new Error(`Project ${projectId} has no primary profile in its release`);
+  for (const profile of release.manifest.profiles) {
+    const pools = await readCapacityPools(context, profile.profileId, hostId);
+    if (!pools.some((pool) => pool.provider === profile.provider))
+      throw new Error(`Project ${projectId} was set up for another machine than ${hostId}. Runs would wait for ever`);
+  }
   const build = release.manifest.components.find(({ kind }) => kind === "workflow_build")?.version;
   if (build !== buildId)
     throw new OtherBuild(`Project ${projectId} needs a worker of build ${build}, and this one is ${buildId}`);

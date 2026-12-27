@@ -82,9 +82,8 @@ test("setup refuses an effort that Claude doesn't have before it reads or change
     FACTORY_WORKFLOW_BUILD: "build-1",
   };
   assert.equal(command(["setup", file], settings), "The profile ID, its model or its effort isn't valid.");
-  // Unsupported profiles take precedence even over a bad primary effort.
-  writeFileSync(file, second.replace("effort: high", "effort: bogus").replace("provider: codex", "provider: hidden"));
-  assert.match(command(["setup", file], settings), unsupported);
+  writeFileSync(file, second.replace("provider: codex", "provider: hidden"));
+  assert.match(command(["setup", file], settings), /Only Claude and Codex/);
 });
 
 // Why: a wrong ID was found only at the first ticket, or after minutes of starting, and the file couldn't be repaired.
@@ -103,6 +102,10 @@ test("a project file is checked by itself, before anything starts", (t) => {
     });
   };
   assert.deepEqual([check(text).status, check(text).stderr], [0, ""]);
+  for (const text of [second, bound]) {
+    const { status, stderr } = check(text);
+    assert.equal(status, 0, stderr);
+  }
   // A file that already worked may have a fixed 64-character ID and no binding choices.
   const legacy = review.replace("profileId: main", `profileId: ${"a".repeat(64)}`);
   for (const map of ["{}", "{ lead: { chain: [] } }", "{ validator: { chain: [], distinct_provider_from: lead } }"]) {
@@ -136,13 +139,37 @@ const line = review.split("\n").length + 1;
 const second = `${review}
 profiles:
   second: { provider: codex, model: test, effort: high, modelClass: review }`;
-const unsupported = new RegExp(`^Project file, line ${line}: .*additional profiles.*role bindings`);
+const bound = second.replace(
+  "profiles:",
+  '  "project.bindings.{role}": { lead: { chain: [main] }, validator: { chain: [second] } }\nprofiles:',
+);
 const invalid = /model or its effort isn't valid/;
 for (const [name, text, reason] of [
   ["primary model", review.replace(/^model: .*/m, "model: NOT_A_MODEL"), invalid],
   ["primary effort", review.replace("effort: high", "effort: turbo"), invalid],
-  ["additional profile without bindings", second, unsupported],
-  ["incomplete role bindings", `${review}\n  "project.bindings.{role}": { lead: { chain: [main] } }`, unsupported],
+  ["duplicate primary", second.replace("second:", "main:"), /already names/],
+  [
+    "additional effort",
+    second.replace("test, effort: high", "test, effort: bogus"),
+    new RegExp(`line ${line + 1}: .*effort`),
+  ],
+  ["unknown class without a binding", second.replace("modelClass: review", "modelClass: made_up"), /model class/],
+  ["empty binding beside profiles", bound.replace("[main]", "[]").replace("[second]", "[]"), /one profile/],
+  ["wrong model class", bound.replace("modelClass: review", "modelClass: coding"), /model class/],
+  ["unknown profile", bound.replace("[second]", "[missing]"), /unknown profile/],
+  ["long chain", bound.replace("[main]", "[main, main]"), /one profile/],
+  ["inactive role", bound.replace("validator:", "researcher:"), /inactive role/],
+  [
+    "impossible distinction",
+    bound.replace("provider: codex", "provider: claude").replace("[second]", "[second], distinct_provider_from: lead"),
+    /different providers/,
+  ],
+  [
+    "distinction between two Codex profiles",
+    `${bound.replace("[main]", "[writer]").replace("[second]", "[second], distinct_provider_from: lead")}\n  writer: { provider: codex, model: test, effort: high, modelClass: coding }`,
+    /different providers/,
+  ],
+  ["incomplete role bindings", `${review}\n  "project.bindings.{role}": { lead: { chain: [main] } }`, /validator/],
   [
     "generated review name",
     second.replace("second:", "main-review:"),

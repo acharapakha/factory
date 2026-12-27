@@ -42,7 +42,6 @@ import {
 } from "@acharapakha/factory-platform-db";
 import type { parseProjectFile } from "./api/index.ts";
 import {
-  claudeOf,
   type Packs,
   type ReleaseChange,
   type RuntimeFacts,
@@ -65,7 +64,13 @@ type Parsed = Extract<ReturnType<typeof parseProjectFile>, { ok: true }>["value"
 
 /** The file or the host's settings can't be used. Nothing was written. */
 export class SetupRefused extends Error {
-  readonly code: "owner_proof" | "unknown_work_type" | "needs_validator" | "repository_ids" | "model_profile";
+  readonly code:
+    | "owner_proof"
+    | "unknown_work_type"
+    | "needs_validator"
+    | "repository_ids"
+    | "model_profile"
+    | "runner_profile";
   readonly line: number | undefined;
   /** The work types that a project can have, if the file names another one. */
   readonly workTypes: readonly string[];
@@ -94,7 +99,6 @@ export interface SetupInput {
   /** Names the instance in the identity of each of its services. */
   readonly instanceId: string;
   readonly machineId: string;
-  readonly model: { readonly model: string; readonly effort: string };
   readonly defaults: Omit<ResolutionInputs, "layers">;
   readonly packs: Packs;
   readonly catalogue: readonly ToolCatalogueEntry[];
@@ -139,12 +143,9 @@ const advance = (event: ProjectEvent) => (position: ProjectPosition) => {
 
 const json = (value: object): JsonValue => JSON.parse(JSON.stringify(value));
 
-function profileFor({ profileId }: Parsed, { model, effort }: SetupInput["model"]) {
-  const values: unknown = {
-    "user.model_profiles.{id}": { [profileId]: { provider: "claude", model, effort, modelClass: "coding" } },
-  };
-  if (!validateSettingsPatchForUser(values)) throw new SetupRefused("model_profile");
-  return values;
+/** Intake still sends the primary profile to the host for both implementation and review. */
+export function checkRunner(project: Parsed) {
+  if (project.unsupportedRoleLine !== undefined) throw new SetupRefused("runner_profile", project.unsupportedRoleLine);
 }
 
 type WorkTypes = Pick<Packs, "workTypes">["workTypes"];
@@ -161,7 +162,7 @@ export function checkWorkType(name: string, workTypes: WorkTypes): void {
   throw new SetupRefused(found ? "needs_validator" : "unknown_work_type", undefined, usable);
 }
 
-function check({ project, packs, model }: SetupInput) {
+function check({ project, packs }: SetupInput) {
   // The first configuration is the one thing a new project may choose without a separate proof.
   const gated = project.ownerProof.find(({ key }) => key !== "project.configuration");
   if (gated) throw new SetupRefused("owner_proof", gated.line);
@@ -170,7 +171,7 @@ function check({ project, packs, model }: SetupInput) {
   const { repos } = project.configuration;
   if (new Set(repos.map(({ repoId }) => repoId.toLowerCase())).size !== repos.length)
     throw new SetupRefused("repository_ids");
-  return profileFor(project, model);
+  return { "user.model_profiles.{id}": project.storedProfiles };
 }
 
 type Values = Partial<SettingsValues>;
@@ -236,7 +237,9 @@ async function loosenedSetting({ project, owner, defaults }: SetupInput, { repos
   if (!stored) return undefined;
   const resolved = (values: Values) => {
     if (!validateSettingsPatchForProject(values)) throw new Error("Invalid settings");
-    return settled(resolve({ ...defaults, layers: { project: { revision: 1, values } } }));
+    // Bindings have no widening gate. Neither file's bindings can resolve without its own owner layer.
+    const { "project.bindings.{role}": _bindings, ...policy } = values;
+    return settled(resolve({ ...defaults, layers: { project: { revision: 1, values: policy } } }));
   };
   const changes = gatedChanges(resolved(stored.values), resolved(projectValues(project, stored.values)));
   return changes.find(({ path }) => path.key !== "project.configuration")?.path.key;
@@ -310,7 +313,7 @@ async function recordSettings(
 }
 
 /**
- * The release for what is installed now, if this project may run it. A Claude program that doesn't answer is refused,
+ * The release for what is installed now, if this project may run it. A program that doesn't answer is refused,
  * but not while tickets are open: the owner must still reach them. It is then compared as if it had not changed.
  */
 async function planRelease(input: SetupInput, host: SetupHost, ctx: ProjectContext) {
@@ -319,16 +322,13 @@ async function planRelease(input: SetupInput, host: SetupHost, ctx: ProjectConte
   const open = active !== undefined && (await hasOpenItems(ctx));
   const needed = open ? await readRuntimeRelease(ctx) : undefined;
   if (open && !needed) throw new Error("The active release is missing");
-  const claude = facts.claude ?? (needed && claudeOf(needed.manifest));
-  if (!claude) throw new Error("The Claude program doesn't tell its version");
-  const manifest = runtimeManifest(input.project.profileId, { ...facts, claude }, input.catalogue);
+  const manifest = runtimeManifest(input.project, facts, input.catalogue, needed?.manifest);
   if ((await readRuntimeRelease(ctx, manifest.manifestId))?.revoked) throw new Error("runtime_revoked");
   const current = active?.releaseId === manifest.manifestId;
-  let kept: readonly ReleaseChange[] | undefined;
-  if (needed && (!current || !facts.claude)) {
-    const silent = { part: "claude" as const, needed: claude.cliVersion, installed: null };
-    kept = [...(facts.claude ? [] : [silent]), ...releaseChanges(needed.manifest, manifest)];
-  }
+  const kept =
+    needed && (!current || Object.values(facts.pins).includes(null))
+      ? releaseChanges(needed.manifest, manifest, facts)
+      : undefined;
   return { manifest, current, revision: active?.revision ?? 0, kept };
 }
 
@@ -347,13 +347,18 @@ async function recordRelease(
   );
 }
 
-/** One run at a time on this host. Another slot of this profile is refused and never changed. */
-async function planSlot({ project, machineId: hostId }: SetupInput, ctx: ProjectContext) {
-  const { profileId, provider } = project;
-  const slot = { poolId: "main", hostId, profileId, provider, providerAccountRef: "host-login", totalSlots: 1 };
-  const pools = await readCapacityPools(ctx, profileId);
-  if (pools.length > 0 && !isDeepStrictEqual(pools, [slot])) throw new Error("The project has another slot");
-  return pools.length > 0 ? undefined : slot;
+/** Each profile has one pool. Profiles of the same provider share the host login. */
+async function planSlots({ project, machineId: hostId }: SetupInput, ctx: ProjectContext) {
+  const missing = [];
+  for (const [profileId, { provider }] of Object.entries(project.storedProfiles)) {
+    const poolId = profileId === project.profileId ? "main" : `profile-${profileId}`;
+    const providerAccountRef = provider === "claude" ? "host-login" : "codex-host-login";
+    const slot = { poolId, hostId, profileId, provider, providerAccountRef, totalSlots: 1 };
+    const pools = await readCapacityPools(ctx, profileId);
+    if (!pools.length) missing.push(slot);
+    else if (!isDeepStrictEqual(pools, [slot])) throw new Error("The project has another slot");
+  }
+  return missing;
 }
 
 /**
@@ -364,6 +369,7 @@ async function planSlot({ project, machineId: hostId }: SetupInput, ctx: Project
  * says what this machine has now instead. It is undefined when the project has what is installed.
  */
 export async function setUpProject(input: SetupInput, host: SetupHost): Promise<readonly ReleaseChange[] | undefined> {
+  checkRunner(input.project);
   return host.directory.exclusively((held) => runSteps(input, host, held));
 }
 
@@ -385,7 +391,9 @@ async function runSteps(
   const { directory } = host;
   // The owner must always reach an open ticket. So what is new here is only judged once none is open.
   const profile = (await hasOpenWork(input, host)) ? undefined : check(input);
-  const file = digest(json({ setup, settings: project.settings }));
+  const file = digest(
+    json({ setup, settings: project.settings, ...(!project.legacy && { profiles: project.profiles }) }),
+  );
   const loosened = profile && (await loosenedSetting(input, host));
   const claimed = await directory.claim({
     ...identities,
@@ -420,7 +428,7 @@ async function runSteps(
   await step("storage_root", () => host.ensureFolders(projectId));
   if (!profile) {
     const { kept } = await step("runtime_release", async () => planRelease(input, host, await open(projectId)));
-    await step("capacity", async () => planSlot(input, await open(projectId)));
+    await step("capacity", async () => planSlots(input, await open(projectId)));
     return kept;
   }
   const opened = position.tag === "active";
@@ -431,16 +439,17 @@ async function runSteps(
   if (!opened) await step("ticket_tracker", () => host.checkTracker());
   // Everything that can refuse comes before the first write, so an active project is never half updated.
   const release = await step("runtime_release", async () => planRelease(input, host, await open(projectId)));
-  const slot = await step("capacity", async () => planSlot(input, await open(projectId)));
+  const slots = await step("capacity", async () => planSlots(input, await open(projectId)));
   if (release.kept) return release.kept;
   const settings = await step("settings", async () => {
     const [ctx, instance] = [await open(projectId), await open("_instance")];
     return recordSettings(input, await planSettings(input, profile, ctx, instance), ctx, instance, host.now());
   });
   await step("runtime_release", async () => recordRelease(release, await open(projectId), host.now()));
-  if (slot)
+  if (slots.length)
     await step("capacity", async () => {
-      await recordCapacityPool(await open(projectId), { ...slot, updatedAt: host.now() });
+      const ctx = await open(projectId);
+      for (const slot of slots) await recordCapacityPool(ctx, { ...slot, updatedAt: host.now() });
     });
   await step("access", () => directory.move(identities, advance({ type: "all_scopes_self_checked" }), settings));
   return undefined;
