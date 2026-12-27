@@ -200,7 +200,7 @@ export async function relayOnce(
     tx.query(sql.claim, ctx.projectId, leaseMs, kind === "dispatch" ? 1 : kind === "wake" ? 2 : null),
   );
   if (!row) return null;
-  const { id, attempt, nonce, receiptKey, intent, age } = row;
+  const { id, attempt, nonce, receiptKey, intent, age, neverSent: noEarlierSend } = row;
   const controller = new AbortController();
   const duration = Math.ceil(leaseMs * 0.8);
   const limit = { signal: controller.signal, deadline: Date.now() + duration };
@@ -227,8 +227,11 @@ export async function relayOnce(
     const code = failure ?? (typeof result === "string" && (state === "dead" || state === "pending") ? result : null);
     const outcome =
       typeof result === "object" ? result.variant : state === "pending" || state === "published" ? null : result;
+    // A refusal rules out this send alone. A timeout or lost reply rules out nothing.
+    const refused = state === "dead" && result !== "retry_exhausted";
+    const undelivered = row.neverSent || (noEarlierSend && refused);
     // A dead first claim already proves non-delivery. Keep its specific refusal.
-    const mark = row.neverSent && (state === "pending" || (state === "dead" && attempt > 1));
+    const mark = undelivered && (state === "pending" || (state === "dead" && attempt > 1));
     return { result, state, failure, code, outcome: mark ? "never_sent" : outcome };
   };
   const complete = (answer: Result | Lost) =>

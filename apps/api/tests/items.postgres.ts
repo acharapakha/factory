@@ -752,14 +752,38 @@ test("an outage before the first send frees the ticket on expiry", async (t) => 
   assert.equal((await start("again")).resultingRef?.kind, "item");
 });
 
-// A send may land just before the process dies. No later claimant may inherit the old proof.
-test("a lost claim after an outage leaves the start uncertain", async (t) => {
-  const { start, asOwner, context } = await setup(t);
+async function afterOutage(t: TestContext) {
+  const project = await setup(t);
+  const { start, asOwner, context } = project;
   const id = (await start("one")).resultingRef?.id;
   assert.ok(validateItemId(id));
   const first = await relayOnce(context, { ...accepting, check: async () => "uncertain" });
   assert.equal(first?.outcome, "never_sent");
   await asOwner("update public.outbox set next_try=now() where target_ref=$1", [id]);
+  return { ...project, id };
+}
+
+test("a refusal of the first send after an outage frees the ticket", async (t) => {
+  const { start, context } = await afterOutage(t);
+  const refused = await relayOnce(context, { ...accepting, dispatch: async () => "target_rejected" });
+  assert.equal(refused?.code, "target_rejected");
+  assert.equal(await hasOpenItems(context), false);
+  assert.equal((await start("again")).resultingRef?.kind, "item");
+});
+
+test("a lost reply to the first send after an outage keeps the ticket even on expiry", async (t) => {
+  const { start, context, asOwner, id } = await afterOutage(t);
+  const sent = await relayOnce(context, { ...accepting, dispatch: async () => "uncertain" });
+  assert.equal(sent?.state, "pending");
+  await asOwner("update public.outbox set created_at=now()-interval '1 day',next_try=now() where target_ref=$1", [id]);
+  assert.equal((await relayOnce(context, accepting))?.state, "dead");
+  assert.equal(await hasOpenItems(context), true);
+  assert.equal((await start("again")).resultingRef?.id, id);
+});
+
+// A send may land just before the process dies. No later claimant may inherit the old proof.
+test("a lost claim after an outage leaves the start uncertain", async (t) => {
+  const { context, asOwner, id } = await afterOutage(t);
   const lost = await relayOnce(context, {
     ...accepting,
     async dispatch() {
