@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { type HostQuestions, serveHostQuestions } from "@acharapakha/factory-features/session/api";
 import { ACCOUNT, KEY, machine, PROJECT } from "./machine.ts";
@@ -242,4 +243,41 @@ test("the runner refuses malformed extra profiles and requires the configured pr
   assert.match(start(both), /Set FACTORY_CODEX_PROGRAM/);
   assert.match(start({ ...both, FACTORY_CODEX_PROGRAM: "relative" }), /must be an absolute path/);
   assert.match(start({ ...both, FACTORY_CODEX_PROGRAM: join(home, "codex") }), /one e-mail address per provider/);
+});
+
+// The first version question precedes the connection. Even a runner that can't handle a signal must end it.
+test("killing the runner ends a stuck version question", async (t) => {
+  const { env, home } = machine(t, { leaks: ["versionHangs"] });
+  const path = join(home, "control.json.children");
+  const runner = spawn(process.execPath, ["src/main.ts"], {
+    cwd: new URL("../", import.meta.url),
+    env,
+    stdio: "ignore",
+  });
+  const exit = once(runner, "exit");
+  const pid = () => (existsSync(path) ? Number(readFileSync(path, "utf8").trim()) : 0);
+  const alive = (id: number) => {
+    try {
+      process.kill(id, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  try {
+    const start = Date.now();
+    while (!pid() && runner.exitCode === null && Date.now() - start < 10_000) await delay(10);
+    const id = pid();
+    assert.ok(id > 1 && alive(id));
+    runner.kill("SIGKILL");
+    assert.deepEqual(await exit, [null, "SIGKILL"]);
+    const killed = Date.now();
+    while (alive(id) && Date.now() - killed < 5_000) await delay(10);
+    assert.ok(!alive(id), "version question stayed");
+  } finally {
+    runner.kill("SIGKILL");
+    await exit;
+    const id = pid();
+    if (id > 1 && alive(id)) process.kill(id, "SIGKILL");
+  }
 });

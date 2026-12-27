@@ -183,7 +183,8 @@ class Turn<P, E> {
         try {
           await step();
         } catch (error) {
-          left.push(error);
+          // Losing the watcher fails the turn, but leaves nothing once the group is gone.
+          if (!(error instanceof HostProblem && error.reason === "watcher_lost")) left.push(error);
         }
       if (left.length > 1) throw new HostProblem("fatal", "run_left_behind");
       if (left.length > 0) throw left[0];
@@ -268,8 +269,9 @@ class Turn<P, E> {
         this.#step("exited", byItself && (await running.ended) === 0);
         if (end.type === "turn.completed" && this.#state !== "completed") last = failure("transient", "exit_mismatch");
       }
-    } catch {
-      // `#leaveNothing` meets the same failure and reports it.
+    } catch (error) {
+      this.#step("exited");
+      if (error instanceof HostProblem) last = failure(error.errorClass, error.reason);
     }
     try {
       await this.#leaveNothing(running);

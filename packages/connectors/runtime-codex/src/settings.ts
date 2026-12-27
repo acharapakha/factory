@@ -19,7 +19,7 @@ import {
 } from "@acharapakha/factory-platform/host-program";
 
 /** Changes when this connector starts or reads the program differently. */
-export const ADAPTER_VERSION = "codex-host-1";
+export const ADAPTER_VERSION = "codex-host-4";
 
 /** The program has two more. One hands work to other agents, the other goes on for a day: neither was checked. */
 export const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
@@ -87,6 +87,27 @@ const CLOSED_SETTINGS = [
   'openai_base_url="https://chatgpt.com/backend-api/codex"',
 ] as const;
 
+const CLOSED_ARGUMENTS = [
+  ...FEATURES_OFF.flatMap((name) => ["--disable", name]),
+  ...CLOSED_SETTINGS.flatMap((line) => ["-c", line]),
+  ...NO_BACKGROUND,
+];
+
+/** Keep the server's databases and logs in the folder that goes away with it. */
+export const quotaArguments = (folder: string): readonly string[] => [
+  "app-server",
+  "--stdio",
+  "--strict-config",
+  ...CLOSED_ARGUMENTS,
+  // The server loads user settings. The account service has its own address, separate from openai_base_url.
+  ...setting("model_provider", '"openai"'),
+  ...setting("chatgpt_base_url", '"https://chatgpt.com/backend-api"'),
+  ...setting("notify", "[]"),
+  "--log-dir",
+  folder,
+  ...setting("sqlite_home", JSON.stringify(folder)),
+];
+
 export const sessionEnvironment = (parent: NodeJS.ProcessEnv, tmp: string, token: string): Environment => ({
   ...programEnvironment(parent, tmp),
   [TOKEN_VARIABLE]: token,
@@ -129,9 +150,7 @@ export function programArguments(
     ...["--skip-git-repo-check", "--no-subagents", "--ephemeral"],
     ...["--model", profile.model],
     ...setting("model_reasoning_effort", JSON.stringify(profile.effort)),
-    ...FEATURES_OFF.flatMap((name) => ["--disable", name]),
-    ...CLOSED_SETTINGS.flatMap((line) => ["-c", line]),
-    ...NO_BACKGROUND,
+    ...CLOSED_ARGUMENTS,
     ...setting("model_catalog_json", JSON.stringify(files.catalogue)),
     ...setting("model_instructions_file", JSON.stringify(files.instructions)),
     ...SERVERS.flatMap((name) => serverSetting(name, urls[name], tools)),
@@ -146,6 +165,7 @@ export function settingsDigest({ profile, tools }: Settings, catalogue: Digest):
   const files = { catalogue: "<catalogue>", instructions: "<instructions>" };
   return digest({
     adapter: ADAPTER_VERSION,
+    quota: [...quotaArguments("<poll>")],
     arguments: [...programArguments(profile, files, { factory: "<factory>", sandbox: "<sandbox>" }, sorted)],
     environment: { ...FIXED, TMPDIR: "<run>", [TOKEN_VARIABLE]: "<token>" },
     inherited: [...INHERITED],

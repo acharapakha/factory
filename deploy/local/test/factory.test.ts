@@ -1114,6 +1114,36 @@ test("each start makes a new key for the runner, in two files that only this use
   assert.notEqual(keys[0], keys[1]);
 });
 
+// The old build still owns the port. The candidate must check the project and tools without starting anything.
+test("the update check reports missing prerequisites while the installed factory runs", async (t) => {
+  const user = home(t);
+  assert.equal(factory("secrets", user).status, 0);
+  const at = places(join(user, ".factory"));
+  const project = readFileSync(join(repository, "deploy/local/project.example.yaml"), "utf8")
+    .replace("<uuid>", PROJECT)
+    .replace(/<[^>]*>/g, "value")
+    .replace("effort: high", "effort: bogus");
+  writeFileSync(join(at.home, "project.yaml"), project);
+  const tools = join(user, "tools");
+  mkdirSync(tools);
+  writeFileSync(join(tools, "docker"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  const server = createServer();
+  t.after(() => void server.close());
+  await once(server.listen(18_790, "127.0.0.1"), "listening");
+  const { status, stdout, stderr } = spawnSync(process.execPath, ["deploy/local/check.ts"], {
+    cwd: repository,
+    env: { HOME: user, PATH: `${tools}:/bin:/usr/bin`, FACTORY_PORT: "18790" },
+    encoding: "utf8",
+  });
+  assert.equal(status, 1);
+  assert.equal(stdout, "");
+  assert.match(stderr, /effort isn't valid/);
+  assert.match(stderr, /Docker does not answer/);
+  assert.doesNotMatch(stderr, /Another program uses port/);
+  assert.equal(existsSync(join(at.home, "start.lock")), false);
+  assert.equal(existsSync(join(at.runner, "key")), false);
+});
+
 // Why: the owner should learn everything that is missing at once, and nothing may be started before it is there.
 test("a start that can't work says everything that is missing and starts nothing", (t) => {
   const user = home(t);
