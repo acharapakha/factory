@@ -1,4 +1,4 @@
-// After changing shared words, run node scripts/apple-generate.ts to update the Apple apps.
+// After changing shared words, run node scripts/apple-generate.ts <folder of the apps' checkout>.
 export { FAILURES, failureText, looks, type State } from "./board.ts";
 export { CRITICAL, FILES, fileCountPoint, filesNamed, HARMLESS, warningsIn } from "./card-lines.ts";
 export { type ChangeText, changeText, quoted } from "./change-text.ts";

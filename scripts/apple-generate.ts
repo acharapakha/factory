@@ -1,31 +1,55 @@
 #!/usr/bin/env node
-// Run node scripts/apple-generate.ts after changing the shared words or the HTTP contract.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+// Run node scripts/apple-generate.ts <folder> with a checkout of acharapakha/factory-apple. It writes what the Mac and
+// iPhone apps take from here: words, types, cases and example answers, and the commit they are from.
+import { execFileSync } from "node:child_process";
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { wireSwift } from "./apple-wire.ts";
 import { wordCases, wordsSwift } from "./apple-words.ts";
 
 const ROOT = join(import.meta.dirname, "..");
-const KIT = "apps/apple/FactoryKit";
 
-function sync(write: boolean): string[] {
-  const stale: string[] = [];
-  function check(path: string, text: string) {
-    const file = join(ROOT, path);
-    if (existsSync(file) && readFileSync(file, "utf8") === text) return;
-    stale.push(path);
-    if (write) {
-      mkdirSync(dirname(file), { recursive: true });
-      writeFileSync(file, text);
-    }
-  }
+/** The shapes whose example answers the tests of the apps read. */
+const EXAMPLES = [
+  "commands/CommandReceipt",
+  "human-desk/ApprovalMark",
+  "human-desk/ApprovalView",
+  "human-desk/DeskBody",
+  "human-desk/DeskEvidence",
+  "human-desk/DeskPage",
+  "intake/TicketQueue",
+  "intake/TicketText",
+  "usage/SpendRollup",
+  "work/WorkList",
+  "work/WorkReview",
+  "work/WorkStatus",
+];
 
-  check(`${KIT}/Sources/FactoryModel/generated/Words.swift`, wordsSwift());
-  check(`${KIT}/Sources/FactoryAPI/generated/Wire.swift`, wireSwift(ROOT));
-  check(`${KIT}/Tests/FactoryModelTests/generated/cases.json`, wordCases());
-  return stale;
+/** Writes the engine's part of the apps' repository in `folder`. */
+export function writeApps(folder: string): void {
+  const put = (path: string, text: string) => {
+    mkdirSync(dirname(join(folder, path)), { recursive: true });
+    writeFileSync(join(folder, path), text);
+  };
+  put("FactoryKit/Sources/FactoryModel/generated/Words.swift", wordsSwift());
+  put("FactoryKit/Sources/FactoryAPI/generated/Wire.swift", wireSwift(ROOT));
+  put("FactoryKit/Tests/FactoryModelTests/generated/cases.json", wordCases());
+  put(
+    "FactoryKit/Tests/FactoryBoardTests/Fixtures/board-cases.json",
+    readFileSync(join(ROOT, "apps/web/tests/board-cases.json"), "utf8"),
+  );
+  rmSync(join(folder, "contract/examples"), { recursive: true, force: true });
+  for (const shape of EXAMPLES)
+    cpSync(join(ROOT, "packages/contracts/fixtures/valid", shape), join(folder, "contract/examples", shape), {
+      recursive: true,
+    });
+  const commit = ["describe", "--always", "--dirty", "--abbrev=64", "--exclude=*"];
+  put("contract/engine-commit", execFileSync("git", commit, { cwd: ROOT, encoding: "utf8" }));
 }
 
-export const outOfDate = () => sync(false);
-
-if (import.meta.main) sync(true);
+if (import.meta.main) {
+  const folder = process.argv[2];
+  if (folder === undefined || !existsSync(join(folder, "contract/engine-commit")))
+    throw new Error("Name the folder of a checkout of acharapakha/factory-apple");
+  writeApps(folder);
+}
