@@ -16,7 +16,7 @@ import {
   readShipment,
 } from "@acharapakha/factory-features/broker/activities";
 import { assessCheckInActivity } from "@acharapakha/factory-features/check-in/activities";
-import { recordSummaryActivity } from "@acharapakha/factory-features/context/activities";
+import { contextActivities } from "@acharapakha/factory-features/context/activities";
 import {
   approvalActivities,
   closeItemApprovals,
@@ -143,7 +143,7 @@ export function controlActivities(options: ControlOptions): readonly Implemented
     ingestJournalActivity,
     createQuotaStateActivity((query) => readQuotaAccount(context, query)),
     ...listed(quotaWrites(context)),
-    recordSummaryActivity,
+    ...listed(contextActivities({ context, build })),
     releaseLeasesActivity,
     ...unsupported,
     ...stepActivities(options),
