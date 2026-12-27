@@ -4,6 +4,7 @@ export { createSessionHost } from "./host.ts";
 export { type Join, type JoinRequest, joinBase } from "./join.ts";
 export { liveAnswers } from "./live.ts";
 export { removeEndedMirrors, removeMirrors } from "./mirrors.ts";
+export { turnObservation } from "./observation.ts";
 export { handleOutput, type OutputHost, type OutputReason, type SessionOutput } from "./output.ts";
 export { Refusal } from "./private.ts";
 export { checkPush, type PocRecord, type PushHost, type PushInput } from "./push.ts";

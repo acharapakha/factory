@@ -202,6 +202,8 @@ A session host has no database. `./api` exports `hostStore({ db, principal, proj
 
 ### Host activities
 
+`turnObservation(tools, startedAtMs, now)` maps one execution's runtime events to activity rows. Give it the full tool names enabled for that launch, the UTC start in milliseconds and a monotonic reading. Pass each event and a new reading to `observe`, and call `interrupt(now)` if the stream stops early. Only known, enabled tools get a name. Calls are numbered within the turn. The final update measures the interval from session start, counting overlapping tools once. Missing starts, unmatched calls and interruptions leave the measurement incomplete.
+
 `await createSessionHost(options)` opens one worker slot shared by all profiles of a project. A second run cannot take that slot until the first session ends. Pass its `activities` to `registerActivities`. Use a dedicated private root on persistent local storage, outside every container mount. One host owns each root. Hosts in one runner can share a proxy settings file. Only that process may write it. Each successful update also removes credentials whose revocation failed. After ten seconds without a result the runner reports `proxy_writer_stopped` and refuses all further updates to that file. Each refused update repeats the advice. Check the disk, then stop the factory and start it again with the same projects so the runner can recover their cleanup plans. Supply the same data root to the workspace and container connectors.
 
 - Supply `accountEmails` from `parseAccountEmails(text, required)`. Read the private file as latin1. It accepts a single Claude address or one `provider: address` line per provider and requires Claude by default. Every run protects every listed address.
