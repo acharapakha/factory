@@ -39,7 +39,7 @@ export function liveSource(): FactorySource {
     const response = await fetch(path, { headers: { "X-Board-Key": sessionKey() }, signal });
     if (response.status === 401) return { ok: false, problem: "signed_out" };
     if (response.ok) return { ok: true, value: await response.json(), at: new Date().toISOString() };
-    if (query.kind === "board" && (await response.json()).problem === "login_refused") {
+    if ((query.kind === "board" || query.kind === "queue") && (await response.json()).problem === "login_refused") {
       return { ok: false, problem: "login_refused" };
     }
     return { ok: false, problem: "no_answer" };

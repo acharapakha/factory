@@ -21,7 +21,9 @@ private let start = Date(timeIntervalSince1970: 1_900_000_000)
   state.apply(.problem(.signedOut))
   #expect(state == .failed(.signedOut))
   state.apply(.retry)
-  #expect(state == .loading)
+  #expect(state == .failed(.signedOut))
+  state.apply(.problem(.offline))
+  #expect(state == .failed(.signedOut))
 }
 
 /// Why: two sends of one decision, or a new one while nobody knows about the first, could do something twice.

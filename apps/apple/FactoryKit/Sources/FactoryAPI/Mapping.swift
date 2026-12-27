@@ -94,7 +94,9 @@ extension Usage {
 }
 
 extension TicketQueue {
-  init(_ wire: Wire.TicketQueue) {
+  init(_ wire: Wire.TicketQueue) throws(SourceProblem) {
+    guard wire.answer?.list.tickets.allSatisfy({ $0.state == .known(.unstarted) || $0.state == .known(.started) }) != false
+    else { throw .noAnswer }
     let answer = wire.answer.map { answer in
       Answer(
         at: answer.at,
@@ -105,10 +107,11 @@ extension TicketQueue {
             createdAt: ticket.createdAt, isReady: ticket.ready,
             dependsOn: ticket.dependsOn.map { .init(key: TicketKey($0.key), state: Open($0.state.word)) })
         },
-        isComplete: answer.list.complete)
+        isComplete: answer.list.complete, backlogCount: answer.list.backlog.count,
+        isBacklogComplete: answer.list.backlog.complete)
     }
     self.init(
       answer: answer, failure: wire.failure.map { .init(at: $0.at, reason: $0.reason) }, isAsking: wire.asking,
-      canRefreshFrom: wire.refreshFrom)
+      canRefreshFrom: wire.refreshFrom, source: wire.source)
   }
 }
