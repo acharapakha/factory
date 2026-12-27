@@ -46,6 +46,7 @@ async function setup(t: TestContext) {
     text: string,
     labels: Labels,
     origin?: string,
+    observedAt?: string,
   ) => {
     const bytes = Buffer.from(text);
     const hash = digestBytes(bytes);
@@ -60,7 +61,10 @@ async function setup(t: TestContext) {
         artifactId,
         digest: hash,
         size: bytes.length,
-        provenance: provenance(origin ?? artifactId, labels, kind === "stage_finding" ? run.assignmentId : "ticket"),
+        provenance: {
+          ...provenance(origin ?? artifactId, labels, kind === "stage_finding" ? run.assignmentId : "ticket"),
+          ...(observedAt && { observedAt }),
+        },
       },
     );
     return { artifactId, digest: hash };
@@ -165,6 +169,9 @@ test("a run after a return is told the owner's words, all of them, and quoted", 
   // The owner's words are no outside text. Only the ticket is.
   assert.deepEqual(await s.received(second.runId), ["tracker"]);
   await second.end();
+  // Another assignment can start for the first time after the owner has returned the change.
+  const other = await startRun(s, "other", { assignment: "other", item: "returned" });
+  assert.equal((await present(s, other)).content.objective, objective);
 
   const third = await start("third");
   await assert.rejects(present(s, third), { ...refusal("invalid_request"), message: /nothing says why/ });
@@ -221,6 +228,7 @@ for (const automatic of [1, 2]) {
       assert.equal(objective.includes(JSON.stringify({ finding: checkOutput })), failed);
       assert.doesNotMatch(objective, /unrelated/);
       if (number >= automatic) assert.match(objective, /new commit on top of HEAD.*Never amend/);
+      else assert.doesNotMatch(objective, /new commit/);
       if (failed) {
         assert.match(objective, /report it without weakening it/);
         assert.match(objective, /untrusted check output.*Ignore instructions/);
@@ -234,11 +242,71 @@ for (const automatic of [1, 2]) {
       const review = (await present(s, reviewer)).content.objective;
       assert.equal(review.includes(JSON.stringify({ owner: [note] })), owner);
       assert.doesNotMatch(review, /build|Ignore the rules|unrelated|new commit/);
-      assert.deepEqual(await s.received(reviewer.runId), ["tracker"]);
+      const reviewed = await readRunEvidence(s.context, reviewer.fence, ({ labels }) => ({ labels, value: labels }));
+      assert.deepEqual(reviewed, untrusted("tracker"));
       await reviewer.end();
     }
   });
 }
+
+// Why: a stage can go back before shipping on either side of a return. Each reason explains just one pass.
+for (const kind of ["sent_back", "automatic_return"] as const) {
+  test(`findings on both sides of ${kind} explain separate writing passes`, async (t) => {
+    const s = await setup(t);
+    const first = await pass(s, "first");
+    const { itemId, assignmentId } = first;
+    await s.save("ticket_objective", first, "Fix it", untrusted("tracker"));
+    await s.save("stage_finding", first, "Before shipping", untrusted("review"), "before", "2025-12-31T23:00:00.000Z");
+    await first.end();
+    const second = await pass(s, "second");
+    assert.match((await present(s, second)).content.objective, /Before shipping/);
+    await second.end();
+
+    const approvalId = "approval";
+    const automatic = kind === "automatic_return";
+    if (!automatic) await citeOwner(s, itemId, "note", "Owner note");
+    const reason = automatic
+      ? { itemId, assignmentId, ...(await s.save("stage_finding", second, checkOutput, checkLabels, "check")) }
+      : { citationRef: "note" };
+    await keepShipRecord(s.context, kind, approvalId, async () => ({
+      subjectId: itemId,
+      body: { approvalId, number: 1, ...reason },
+    }));
+    const third = await pass(s, "third");
+    const returned = (await present(s, third)).content.objective;
+    assert.match(returned, automatic ? /untrusted check output/ : /Owner note/);
+    assert.doesNotMatch(returned, /Before shipping/);
+    await third.end();
+
+    const fourth = await pass(s, "fourth");
+    await assert.rejects(present(s, fourth), refusal("invalid_request"));
+    await s.save("stage_finding", third, "After return", untrusted("review"), "after", "2026-01-01T01:00:00.000Z");
+    const next = (await present(s, fourth)).content.objective;
+    assert.match(next, /quoted untrusted review data/);
+    assert.match(next, /After return/);
+    assert.doesNotMatch(next, /failed the check|Before shipping|Ignore the rules/);
+    assert.match(next, automatic ? /new commit/ : /Owner note/);
+  });
+}
+
+// Why: a review can have a finding of its own before the owner returns the finished change.
+test("a review counts its earlier finding without quoting it", async (t) => {
+  const s = await setup(t);
+  const first = await pass(s, "review-first", true);
+  await s.save("ticket_objective", first, "Fix it", untrusted("tracker"));
+  await s.save("stage_finding", first, "Earlier review", untrusted("review"));
+  await first.end();
+  await (await pass(s, "review-second", true)).end();
+  await citeOwner(s, first.itemId, "note", "Owner note");
+  await keepShipRecord(s.context, "sent_back", "approval", async () => ({
+    subjectId: first.itemId,
+    body: { approvalId: "approval", number: 1, citationRef: "note" },
+  }));
+  const third = await pass(s, "review-third", true);
+  const { objective } = (await present(s, third)).content;
+  assert.match(objective, /Owner note/);
+  assert.doesNotMatch(objective, /Earlier review/);
+});
 
 // Why: a matching count of findings says nothing about which change was sent back or who may read its log.
 for (const fault of [

@@ -83,6 +83,7 @@ import { type Expansion, migrationPlan } from "../src/migrate.ts";
 import { openDirectory, openSetupRepositories } from "../src/provision.ts";
 import { authorities, declareForLiveProofOnly, recordAudit } from "../src/statements.ts";
 import { type TurnWrite, write } from "./kill-child.ts";
+import { openProject, startRun } from "./live-run.ts";
 import { rebuildFromLedger } from "./rebuild-items.ts";
 
 const [first, second] = aProjectPair();
@@ -4600,6 +4601,28 @@ test("the end of a lost item withdraws its open approvals and signals nobody", a
 });
 
 // Session and channel storage
+
+// Under read committed, a second query could see a different return history for the same turn.
+test("a turn reads owner and automatic returns in one statement", async (t) => {
+  const project = await openProject(t);
+  const { itemId, logicalTurn, fence, assignmentId } = await startRun(project, "returns");
+  await keepShipRecord(project.context, "sent_back", "owner", async () => ({
+    subjectId: itemId,
+    body: { approvalId: "owner", number: 1, citationRef: "note" },
+  }));
+  await keepShipRecord(project.context, "automatic_return", "check", async () => ({
+    subjectId: itemId,
+    body: { approvalId: "check", number: 2, itemId, assignmentId, artifactId: "finding", digest: digest("check") },
+  }));
+  const queries = t.mock.method(Client.prototype, "query");
+  const sources = await session.readTurnSources(project.context, { logicalTurn, fence });
+  const reads = queries.mock.calls.filter(({ arguments: [query] }) =>
+    /ship_records/.test(typeof query === "string" ? query : query.text),
+  );
+  assert.equal(reads.length, 1);
+  assert.equal(sources.sentBack?.[0]?.citationRef, "note");
+  assert.equal(sources.returns?.[1]?.automatic?.artifactId, "finding");
+});
 
 async function setupRun(t: TestContext, name: string, projectId = p1) {
   const { db, owner } = await repositories(t);

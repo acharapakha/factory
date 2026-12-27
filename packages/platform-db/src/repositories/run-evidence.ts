@@ -239,18 +239,17 @@ export async function readTurnSources(ctx: ProjectContext, input: C.BatchRequest
     const stored = await evidence(ctx, tx, fence.runId);
     const [earlierPasses] = await tx.query(sql.earlierPasses, fence.runId);
     if (earlierPasses === undefined) throw new Error("Missing pass count");
-    const { itemId } = stored.run;
-    const returns = await tx.query(ship.returns, itemId);
-    const sentBack = returns.some(({ kind }) => kind === "sent_back") ? await tx.query(ship.sentBack, itemId) : [];
     const [launch] = await tx.query(launchOf, ...execution(fence));
     if (!launch) invalid("Missing launch for turn");
     const reviewing = launch.review !== undefined;
-    const last = returns.at(-1);
-    const automatic =
-      !reviewing && last?.kind === "automatic_return"
-        ? (await tx.query(ship.read, last.kind, last.recordId))[0]?.body
-        : undefined;
-    return { evidence: stored, earlierPasses, sentBack, returns, reviewing, automatic };
+    const history = await tx.query(ship.returns, stored.run.itemId);
+    const sentBack = history.flatMap(({ kind, body }) => (kind === "sent_back" ? [ship.ownerReturn(body)] : []));
+    const returns = history.map(({ kind, number, body }) => ({
+      kind,
+      number,
+      automatic: !reviewing && kind === "automatic_return" ? body : undefined,
+    }));
+    return { evidence: stored, earlierPasses, sentBack, returns, reviewing };
   });
 }
 

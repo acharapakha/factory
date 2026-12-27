@@ -63,9 +63,9 @@ export function messagingActivities({ context, files }: MessagingOptions) {
     if (!ticket) return refuse("invalid_request", "No ticket text is stored for this item");
     const words = ownersWords(found.evidence, found.sentBack);
     if (!words) return refuse("invalid_request", "What the owner wrote is not stored for this item");
-    const returned = returnReason(found);
+    const returned = returnReason(found, words);
     if (!returned) refuse("invalid_request", "This stage started again, but nothing says why it was sent back");
-    const { finding, pushed } = returned;
+    const { finding } = returned;
     const work = await text(ticket.digest);
     const reason = finding && (await text(finding.digest));
     if (!work.trim() || (reason !== undefined && !reason.trim()))
@@ -74,7 +74,7 @@ export function messagingActivities({ context, files }: MessagingOptions) {
       work,
       reason,
       words.map(({ text: said }) => said),
-      pushed,
+      returned,
     );
     // The bytes come first, so a stored digest always has its content.
     const put = await files.put(projectId, content.bytes, content.digest);
