@@ -13,6 +13,8 @@ import { setTimeout } from "node:timers/promises";
 import { promisify } from "node:util";
 import { AxeBuilder } from "@axe-core/playwright";
 import { type Browser, chromium, type Locator, type Page, type Route } from "playwright-core";
+import tokens from "../tokens.json" with { type: "json" };
+import { sampleBoard } from "./examples.ts";
 
 const MAIN = join(import.meta.dirname, "../src/main.ts");
 const LOGIN = "synthetic-alice";
@@ -36,7 +38,7 @@ async function firstLine(child: ChildProcess, starts: string): Promise<string> {
 }
 
 /** The board with its own server, and a stand-in for the factory's API whose answers a test can change. */
-async function setup(t: TestContext) {
+async function setup(t: TestContext, withQueue = false) {
   const folder = realpathSync(mkdtempSync(join(tmpdir(), "board-")));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   const lives = (child: ChildProcess) => {
@@ -47,24 +49,21 @@ async function setup(t: TestContext) {
     });
     return child;
   };
-  const code = `
-    import { startHttp } from "./src/bindings/http.ts";
-    import { boardFixture } from "./tests/fixtures/board-service.ts";
-    const { options, bindings } = boardFixture();
-    const server = await startHttp(options, bindings);
-    console.log("API " + server.address().port);
-  `;
   const api = lives(
-    spawn(process.execPath, ["--input-type=module", "--eval", code], {
-      cwd: join(import.meta.dirname, "../../api"),
-      stdio: ["ignore", "pipe", "inherit", "ipc"],
-    }),
+    spawn(
+      "bash",
+      [join(import.meta.dirname, "../../api/tests/stand-in/start.sh"), "usual", ...(withQueue ? [] : ["--no-tracker"])],
+      {
+        env: { ...process.env, NODE: process.execPath },
+        stdio: ["ignore", "pipe", "inherit", "ipc"],
+      },
+    ),
   );
-  const apiPort = (await firstLine(api, "API ")).slice(4);
+  const apiUrl = (await firstLine(api, "API ")).slice(4);
   const port = await freePort();
   const env = {
     PATH: process.env.PATH,
-    FACTORY_API_URL: `http://127.0.0.1:${apiPort}`,
+    FACTORY_API_URL: apiUrl,
     FACTORY_TOKEN: LOGIN,
     FACTORY_PROJECT: "proj-1",
     FACTORY_BOARD_PORT: String(port),
@@ -141,7 +140,7 @@ test("only the page itself, opened with a one-time code, gets the project's data
 
   const good = await read(signedIn);
   assert.equal(good.status, 200);
-  assert.equal(JSON.parse(good.body).items.length, 12);
+  assert.equal(JSON.parse(good.body).items.length, 25);
   const refused = [
     [421, await read({ ...signedIn, Host: `evil.example:${port}` })],
     [421, await read({ ...signedIn, Host: `127.0.0.1:${port}` })],
@@ -272,6 +271,43 @@ async function opened(t: TestContext) {
   return { board, browser, context, page, clean };
 }
 
+// Why: the server may have restarted with new page assets.
+test("Load the page again requests a new document", async (t) => {
+  const { board, page } = await opened(t);
+  await page.route("**/data/board", (route) => route.abort());
+  await page.goto(board.address);
+  await Promise.all([
+    page.waitForRequest((request) => request.isNavigationRequest(), { timeout: 5_000 }),
+    page.getByRole("button", { name: "Load the page again" }).click(),
+  ]);
+});
+
+// Why: even when the response body breaks, the status alone ends the session.
+test("a 401 from the board, usage, approval or queue returns the page to sign-in", async (t) => {
+  const { board, page } = await opened(t);
+  await page.route("**/data/**", (route) =>
+    route.request().url().endsWith("/board") ? route.fulfill({ json: sampleBoard() }) : route.abort(),
+  );
+  for (const path of ["/data/board", "/data/usage/item-2", "/data/approvals/appr-2", "/data/queue"]) {
+    await page.goto("about:blank");
+    await page.goto(board.address + (path === "/data/queue" ? "/#/items/item-2" : "/"));
+    await page.getByText("proj-1", { exact: true }).waitFor();
+    await page.evaluate((path) => {
+      const get = window.fetch;
+      window.fetch = async (input, init) => {
+        if (input !== path) return get(input, init);
+        const body = new ReadableStream({ start: (stream) => stream.error(new Error("disconnected")) });
+        return new Response(body, { status: 401 });
+      };
+      if (path === "/data/board") document.dispatchEvent(new Event("visibilitychange"));
+      else location.hash = path === "/data/queue" ? "#/" : "#/items/item-2";
+    }, path);
+    await page.getByLabel("One-time code").waitFor({ timeout: 3_000 });
+    assert.equal(await page.getByText("proj-1", { exact: true }).count(), 0);
+    assert.equal(await page.title(), "Factory board");
+  }
+});
+
 // Why: the owner decides by what this page says. It must name what waits for them, and must never say that nothing
 // does when it can't know.
 test("the page shows what waits for the owner, and says so when it no longer knows", {
@@ -333,7 +369,7 @@ test("the page shows what waits for the owner, and says so when it no longer kno
   assert.match(await ended.getByRole("listitem").first().innerText(), /EX-10/);
   const dayOf = (minutes: number) => new Date(Date.now() - minutes * 60_000).toDateString();
   const delivered = dayOf(2) === dayOf(0) ? 1 : 0;
-  await ended.getByText(`Today: ${delivered} delivered, 0 failed (of the 12 started last)`, { exact: true }).waitFor();
+  await ended.getByText(`Today: ${delivered} delivered, 0 failed (of the 25 started last)`, { exact: true }).waitFor();
   await region("Under way")
     .getByText(/^Started 34 min ago, last step 4 min ago$/)
     .waitFor();
@@ -397,13 +433,15 @@ test("an item shows the exact change its approval is about, and no command once 
   await page.goto(board.address);
   await page.getByLabel("One-time code").fill(board.newCode());
   await page.keyboard.press("Enter");
-  // By keyboard alone, to the first card and into it.
+  // By keyboard alone, past the theme switch to the first card and into it.
   await page.getByRole("link", { name: "EX-2 Drop the old audit columns" }).waitFor();
+  await page.keyboard.press("Tab");
   await page.keyboard.press("Tab");
   await page.keyboard.press("Enter");
   const heading = page.getByRole("heading", { level: 1 });
   await heading.getByText("Drop the old audit columns").waitFor();
   assert.equal(await heading.evaluate((element) => element === document.activeElement), true);
+  assert.equal(await heading.evaluate((el) => getComputedStyle(el).outlineWidth), `${tokens.sizePx.focusWidth}px`);
 
   const copy = page.getByRole("button", { name: "Copy the command", exact: true });
   await copy.waitFor();
@@ -800,4 +838,311 @@ test("the page has the terminal's own words for a change, a reason and what was 
     const [ours, theirs] = [web, cli].map((path) => readFileSync(join(import.meta.dirname, path), "utf8"));
     assert.equal(ours, theirs, web);
   }
+});
+
+/** Paint the text and its background side by side, including Astryx's solid overlays and group opacity. */
+async function checkContrast(root: Locator, label: string) {
+  const result = await root.evaluate((root) => {
+    const ctx = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+    if (!ctx) throw new Error("Cannot measure colors");
+    function luminance(r: number, g: number, b: number) {
+      const linear = (c: number) => (c <= 10 ? c / 3294.6 : ((c / 255 + 0.055) / 1.055) ** 2.4);
+      return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+    }
+    const failures: string[] = [];
+    let count = 0;
+    for (const el of [root, ...root.querySelectorAll("*")]) {
+      if (!(el instanceof HTMLElement) || !el.checkVisibility({ opacityProperty: true, visibilityProperty: true }))
+        continue;
+      if (
+        !(el instanceof HTMLInputElement && el.value) &&
+        ![...el.childNodes].some((child) => child.nodeType === Node.TEXT_NODE && child.textContent?.trim())
+      )
+        continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 1 && rect.height <= 1) continue;
+      ctx.clearRect(0, 0, 2, 1);
+      ctx.globalCompositeOperation = "destination-over";
+      ctx.fillStyle = getComputedStyle(el).color;
+      ctx.fillRect(0, 0, 1, 1);
+      for (let node: Element | null = el; node; node = node.parentElement) {
+        const style = getComputedStyle(node);
+        const box = node.getBoundingClientRect();
+        // Queue arrows sit outside their card.
+        const x = rect.left + rect.width / 2;
+        if (x >= box.left && x <= box.right) {
+          if (style.backgroundImage !== "none") {
+            const overlay = /^linear-gradient\((rgba?\([^)]+\)), \1\)$/.exec(style.backgroundImage)?.[1];
+            if (!overlay) throw new Error(style.backgroundImage);
+            ctx.fillStyle = overlay;
+            ctx.fillRect(0, 0, 2, 1);
+          }
+          ctx.fillStyle = style.backgroundColor;
+          ctx.fillRect(0, 0, 2, 1);
+        }
+        if (style.opacity !== "1") {
+          ctx.globalCompositeOperation = "destination-in";
+          ctx.fillStyle = `rgba(0,0,0,${style.opacity})`;
+          ctx.fillRect(0, 0, 2, 1);
+          ctx.globalCompositeOperation = "destination-over";
+        }
+      }
+      const pixels = ctx.getImageData(0, 0, 2, 1).data;
+      const lum = (i: number) => luminance(pixels[i] ?? 0, pixels[i + 1] ?? 0, pixels[i + 2] ?? 0) + 0.05;
+      const ratio = Math.max(lum(0), lum(4)) / Math.min(lum(0), lum(4));
+      count++;
+      if (ratio < 4.5) failures.push(`${el.textContent?.trim().slice(0, 32)} ${ratio.toFixed(2)}:1`);
+    }
+    return { count, failures };
+  });
+  assert.ok(result.count > 0, `${label}: no text measured`);
+  assert.deepEqual(result.failures, [], label);
+}
+
+async function checkPress(page: Page, control: Locator) {
+  await control.hover();
+  await checkContrast(control, "hovered");
+  await page.mouse.down();
+  await checkContrast(control, "pressed");
+  await page.mouse.move(0, 0);
+  await page.mouse.up();
+}
+
+test("blocked storage still allows sign-in, queue refresh and a temporary theme", async (t) => {
+  const board = await setup(t, true);
+  await board.start();
+  const browser = await chromium.launch({ channel: "chrome" });
+  t.after(() => browser.close());
+  for (const blocked of ["all", "reads", "writes"]) {
+    const page = await browser.newPage();
+    await page.addInitScript((blocked) => {
+      const deny = () => {
+        throw new DOMException("Blocked", "SecurityError");
+      };
+      if (blocked === "writes") {
+        localStorage.setItem("board-key", "expired");
+        localStorage.setItem("board-theme", "paper");
+        Storage.prototype.setItem = deny;
+      } else if (blocked === "reads") Storage.prototype.getItem = deny;
+      else Object.defineProperty(window, "localStorage", { get: deny });
+    }, blocked);
+    await page.goto(board.address);
+    await page.getByLabel("One-time code").fill(board.newCode());
+    const signIn = page.getByRole("button", { name: "Sign in" });
+    await checkPress(page, signIn);
+    await signIn.click();
+    const refresh = page.getByRole("button", { name: "Ask Linear now" });
+    await checkPress(page, refresh);
+    const refreshed = page.waitForResponse(`${board.address}/data/queue/now`);
+    await refresh.click();
+    assert.ok((await refreshed).ok());
+    await page.getByText(/^As of .* just now\./).waitFor();
+    const choice = page.getByRole("radio", { name: blocked === "writes" ? "Solarized Dark" : "Paper" });
+    await choice.click();
+    await page.getByText("This browser couldn't save the theme.").waitFor();
+    assert.equal(await choice.getAttribute("aria-checked"), "true");
+    await page.close();
+  }
+});
+
+// Why: the reader switches between Solarized dark and Paper in the header, keeps that choice across reloads without a
+// dark flash or an automatic flip to the OS colour scheme, and reads every pair at 4.5:1 or better at 1280 and 400 px.
+test("the theme switch changes between Solarized dark and Paper, survives a reload without flashing, and keeps 4.5:1 contrast", {
+  timeout: 180_000,
+}, async (t) => {
+  for (const sheet of ["../src/page/board.css", "../src/page/queue.css"]) {
+    const css = readFileSync(join(import.meta.dirname, sheet), "utf8");
+    assert.doesNotMatch(css, /#[0-9a-fA-F]{3,8}\b|\brgba?\(|\bhsla?\(/, `${sheet} holds a literal colour`);
+  }
+  const board = await setup(t, true);
+  await board.start();
+  const hostHeader = { Host: `factory.localhost:${board.port}` };
+  const rootPage = await send(board.port, "GET", "/", hostHeader);
+  assert.equal(rootPage.status, 200);
+  assert.match(rootPage.body, /<script src="\/theme\.js"><\/script>/);
+  assert.doesNotMatch(rootPage.body, /<script(?![^>]*\bsrc=)[^>]*>/i);
+  assert.doesNotMatch(rootPage.body, /<style\b/i);
+  const bootReply = await send(board.port, "GET", "/theme.js", hostHeader);
+  assert.equal(bootReply.status, 200);
+  assert.equal(bootReply.headers["content-type"], "text/javascript; charset=utf-8");
+  assert.doesNotMatch(bootReply.body, /prefers-color-scheme|matchMedia/);
+
+  const browser = await chromium.launch({ channel: "chrome" });
+  t.after(() => browser.close());
+
+  // Emulate a light OS preference: the page must still start in Solarized dark and never follow the system by itself.
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, colorScheme: "light" });
+  const page = await context.newPage();
+  const problems: string[] = [];
+  let expecting502 = false;
+  page.on("pageerror", (error) => problems.push(error.message));
+  page.on("console", (message) => {
+    if (
+      message.type() === "error" &&
+      !/status of 40[13]/.test(message.text()) &&
+      !(expecting502 && /status of 502/.test(message.text()))
+    )
+      problems.push(message.text());
+  });
+  const checkA11yAndContrast = async (label: string) => {
+    const { violations } = await new AxeBuilder({ page })
+      .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+      .analyze();
+    assert.deepEqual(
+      violations.map(({ id, nodes }) => [id, nodes.map(({ html }) => html)]),
+      [],
+      label,
+    );
+    await checkContrast(page.locator("body"), label);
+  };
+  const readDocumentTheme = () =>
+    page.evaluate(() => ({
+      theme: document.documentElement.dataset.theme,
+      astryxTheme: document.documentElement.dataset.astryxTheme,
+      colorScheme: document.querySelector('meta[name="color-scheme"]')?.getAttribute("content"),
+      themeColor: document.querySelector('meta[name="theme-color"]')?.getAttribute("content"),
+      background: getComputedStyle(document.body).backgroundColor,
+    }));
+
+  await page.goto(board.address);
+  assert.deepEqual(await readDocumentTheme(), {
+    theme: "dark",
+    astryxTheme: "solarized-dark",
+    colorScheme: "dark",
+    themeColor: "#002b36",
+    background: "rgb(0, 43, 54)",
+  });
+  await page.getByLabel("One-time code").fill("AAAA-AAAA");
+  await page.keyboard.press("Enter");
+  await page.getByRole("alert").getByText("There is no valid code now").waitFor();
+  await checkA11yAndContrast("sign-in solarized-dark");
+
+  await page.getByLabel("One-time code").fill(board.newCode());
+  await page.keyboard.press("Enter");
+  await page.getByText("Critical change", { exact: true }).waitFor();
+  await page.getByText("Already in progress, in Linear or in this factory: 2.").waitFor();
+  await page.locator("details:not([open]) > summary").first().click();
+  await page.getByText("CI failed. Nothing was merged. (ci_failed)").waitFor();
+
+  const headerSwitch = page.locator("header").getByRole("radiogroup", { name: "Theme" });
+  const darkOption = headerSwitch.getByRole("radio", { name: "Solarized Dark" });
+  const paperOption = headerSwitch.getByRole("radio", { name: "Paper" });
+  assert.equal(await darkOption.getAttribute("aria-checked"), "true");
+  assert.equal(await paperOption.getAttribute("aria-checked"), "false");
+
+  const card = page.locator(".card").first();
+  assert.equal(await card.evaluate((el) => getComputedStyle(el).paddingTop), `${tokens.spacingPx.card}px`);
+  assert.equal(
+    await page.locator("body").evaluate((el) => getComputedStyle(el).fontSize),
+    `${tokens.typography.sizePx.body}px`,
+  );
+  await checkPress(page, paperOption);
+  await checkA11yAndContrast("board solarized-dark 1280");
+  await page.setViewportSize({ width: 400, height: 800 });
+  assert.equal(await sidewaysScroll(page), 0);
+  assert.equal(
+    await page.locator("body").evaluate((el) => getComputedStyle(el).fontSize),
+    `${tokens.typography.sizePx.bodyCompact}px`,
+  );
+  await checkA11yAndContrast("board solarized-dark 400");
+
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.getByRole("link", { name: "EX-2 Drop the old audit columns" }).click();
+  await page.getByText(/^End of the change: /).waitFor();
+  await checkA11yAndContrast("item solarized-dark 1280");
+  await page.setViewportSize({ width: 400, height: 800 });
+  assert.equal(await sidewaysScroll(page), 0);
+  await checkA11yAndContrast("item solarized-dark 400");
+
+  // Switch to Paper from the header on the item page, check both widths, then return to the board.
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await paperOption.click();
+  assert.equal(await paperOption.getAttribute("aria-checked"), "true");
+  assert.deepEqual(await readDocumentTheme(), {
+    theme: "light",
+    astryxTheme: "paper",
+    colorScheme: "light",
+    themeColor: "#ffffff",
+    background: "rgb(255, 255, 255)",
+  });
+  await checkA11yAndContrast("item paper 1280");
+  await page.setViewportSize({ width: 400, height: 800 });
+  assert.equal(await sidewaysScroll(page), 0);
+  await checkA11yAndContrast("item paper 400");
+
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.getByRole("link", { name: "Back to the board" }).click();
+  await page.getByRole("heading", { level: 1, name: "Factory board" }).waitFor();
+  await page.locator("details:not([open]) > summary").first().click();
+  await checkPress(page, darkOption);
+  const refresh = page.getByRole("button", { name: "Ask Linear now" });
+  await refresh.click();
+  await page.getByText(/^As of .* just now\./).waitFor();
+  await refresh.click();
+  await page.getByText("Linear was asked less than a minute ago.").waitFor();
+  assert.ok(await refresh.isDisabled());
+  await checkContrast(refresh, "disabled Paper");
+  await darkOption.click();
+  await checkContrast(refresh, "disabled Solarized Dark");
+  await paperOption.click();
+  await checkA11yAndContrast("board paper 1280");
+  await page.setViewportSize({ width: 400, height: 800 });
+  assert.equal(await sidewaysScroll(page), 0);
+  await checkA11yAndContrast("board paper 400");
+
+  // Also check the sticky warning banner in Paper and Solarized dark.
+  await page.setViewportSize({ width: 1280, height: 900 });
+  expecting502 = true;
+  await board.answers("revoked");
+  await page.getByText("The factory no longer accepts the board's login.").waitFor();
+  await checkA11yAndContrast("stale banner paper");
+  await darkOption.click();
+  await checkA11yAndContrast("stale banner solarized-dark");
+  await paperOption.click();
+  await board.answers("usual");
+  await page.getByText("The factory no longer accepts the board's login.").waitFor({ state: "detached" });
+  expecting502 = false;
+
+  // Reload while holding the React bundle: first paint (HTML + /theme.js + CSS) must already be Paper, with no flash.
+  const bundleAsked = Promise.withResolvers<void>();
+  const releaseBundle = Promise.withResolvers<void>();
+  await page.route(
+    "**/assets/index-*.js",
+    async (route) => {
+      const response = await passed(route);
+      bundleAsked.resolve();
+      await releaseBundle.promise;
+      await route.fulfill({ response });
+    },
+    { times: 1 },
+  );
+  const reloading = page.reload();
+  await bundleAsked.promise;
+  // Wait for body and the stylesheet to apply while the React bundle is still held back.
+  await page.waitForFunction(() => Boolean(document.body) && getComputedStyle(document.body).lineHeight !== "normal");
+  assert.deepEqual(await readDocumentTheme(), {
+    theme: "light",
+    astryxTheme: "paper",
+    colorScheme: "light",
+    themeColor: "#ffffff",
+    background: "rgb(255, 255, 255)",
+  });
+  releaseBundle.resolve();
+  await reloading;
+  await page.getByText("Critical change", { exact: true }).waitFor();
+  assert.equal(await paperOption.getAttribute("aria-checked"), "true");
+
+  // A dark OS preference does not flip a stored Paper choice back to dark either.
+  const darkOs = await browser.newContext({
+    viewport: { width: 1280, height: 900 },
+    colorScheme: "dark",
+    storageState: await context.storageState(),
+  });
+  const darkOsPage = await darkOs.newPage();
+  await darkOsPage.goto(board.address);
+  await darkOsPage.getByText("Critical change", { exact: true }).waitFor();
+  assert.equal(await darkOsPage.evaluate(() => getComputedStyle(document.body).backgroundColor), "rgb(255, 255, 255)");
+  await darkOs.close();
+
+  assert.deepEqual(problems, []);
 });

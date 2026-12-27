@@ -1,4 +1,7 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { EXACT_LIMITS, scanExact } from "@acharapakha/factory-platform/scan";
 import type { CodeHostError, CodeHostResult } from "@acharapakha/factory-ports/code-host";
+import type { Access } from "./access.ts";
 
 export type HttpTransport = (request: Request) => Promise<Response>;
 
@@ -87,20 +90,24 @@ const MAX_ANSWER_BYTES = 16 * 1024 * 1024;
 
 class TooLarge extends Error {}
 
-/** `response.json()` with a largest size, counted after decompression. No announced length is trusted. */
-async function json(response: Response): Promise<unknown> {
+/** Count after decompression. No announced length is trusted. */
+async function bounded(response: Response, limit = MAX_ANSWER_BYTES) {
   const chunks: Uint8Array[] = [];
   const reader = response.body?.getReader();
   let size = 0;
   for (let part = await reader?.read(); part && !part.done; part = await reader?.read()) {
     size += part.value.byteLength;
-    if (size > MAX_ANSWER_BYTES) {
+    if (size > limit) {
       void reader?.cancel().catch(() => undefined);
       throw new TooLarge();
     }
     chunks.push(part.value);
   }
-  return JSON.parse(new TextDecoder().decode(Buffer.concat(chunks)));
+  return Buffer.concat(chunks);
+}
+
+async function json(response: Response): Promise<unknown> {
+  return JSON.parse(new TextDecoder().decode(await bounded(response)));
 }
 
 export interface Reply {
@@ -110,23 +117,57 @@ export interface Reply {
   readonly oauthScopes: string | null;
 }
 
+// Carry one read deadline through access proofs and pagination without changing concurrent calls.
+const readDeadline = new AsyncLocalStorage<{ controller: AbortController; end: number }>();
+
+export function readCheckpoint() {
+  const deadline = readDeadline.getStore();
+  if (!deadline) return;
+  if (performance.now() >= deadline.end) deadline.controller.abort();
+  deadline.controller.signal.throwIfAborted();
+}
+
+export function outsideRead<T>(work: () => T): T {
+  return readDeadline.exit(work);
+}
+
+export async function withinRead<T>(ms: number, read: (signal: AbortSignal) => Promise<T>) {
+  const controller = new AbortController();
+  const end = performance.now() + ms;
+  const expired = Promise.withResolvers<never>();
+  const timer = setTimeout(() => {
+    controller.abort();
+    expired.reject(controller.signal.reason);
+  }, ms);
+  try {
+    const value = await Promise.race([readDeadline.run({ controller, end }, read, controller.signal), expired.promise]);
+    if (performance.now() >= end) throw new Error("Read timed out");
+    return value;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export function client(transport: HttpTransport, timeoutMs: number, now: () => number) {
   return async function request(
     url: string,
-    method: "POST" | "GET" | "DELETE" | "PATCH" | "PUT",
+    method: "POST" | "GET" | "GET_LOG" | "DELETE" | "PATCH" | "PUT",
     bearer: string,
     body?: unknown,
   ): Promise<CodeHostResult<Reply>> {
     try {
+      readCheckpoint();
+      const signal = readDeadline.getStore()?.controller.signal ?? AbortSignal.timeout(timeoutMs);
+      const log = method === "GET_LOG";
       const response = await transport(
         new Request(url, {
-          method,
-          redirect: "error",
+          method: log ? "GET" : method,
+          redirect: log ? "manual" : "error",
           cache: "no-store",
-          signal: AbortSignal.timeout(timeoutMs),
+          signal,
           headers: {
             Accept: "application/vnd.github+json",
-            "X-GitHub-Api-Version": "2022-11-28",
+            "X-GitHub-Api-Version": log ? "2026-03-10" : "2022-11-28",
             "User-Agent": "factory-connector-github/1",
             Authorization: `Bearer ${bearer}`,
             ...(body === undefined ? {} : { "Content-Type": "application/json" }),
@@ -134,6 +175,11 @@ export function client(transport: HttpTransport, timeoutMs: number, now: () => n
           ...(body === undefined ? {} : { body: JSON.stringify(body) }),
         }),
       );
+      if (log) {
+        void response.body?.cancel().catch(() => undefined);
+        if (response.status !== 302 || response.redirected) return rejected(response, now());
+        return ok({ status: 302, body: response.headers.get("location"), link: null, oauthScopes: null });
+      }
       if (response.status === 422 && method === "POST" && url.endsWith("/pulls")) {
         const error: unknown = await json(response);
         const duplicate = (value: unknown) =>
@@ -252,4 +298,60 @@ export async function pages(
     last = next.value.last;
   }
   return unavailable("Incomplete pagination");
+}
+
+/** GitHub keeps logs on a domain where anybody can take a name, so the form of a name alone proves nothing. */
+const LOG_HOST = /^productionresultssa\d{1,3}\.blob\.core\.windows\.net$/;
+
+/** GitHub publishes the exact names that Actions uses. */
+async function isLogHost(hostname: string, access: Access, baseUrl: string) {
+  if (!LOG_HOST.test(hostname)) return false;
+  const meta = await access.send(`${baseUrl}/meta`, "GET");
+  if (!meta.ok || !record(meta.value.body)) return false;
+  const { domains } = meta.value.body;
+  return record(domains) && Array.isArray(domains.actions) && domains.actions.includes(hostname);
+}
+
+/**
+ * One authenticated read of the address, one of the published hosts, one anonymous download. Neither URL nor upstream
+ * text belongs in an error.
+ */
+export async function stepLog(
+  transport: HttpTransport,
+  signal: AbortSignal,
+  access: Access,
+  { baseUrl, repoUrl }: { readonly baseUrl: string; readonly repoUrl: string },
+  jobId: number,
+  step: number,
+) {
+  const redirect = await access.send(`${repoUrl}/actions/jobs/${jobId}/steps/${step}/logs`, "GET_LOG");
+  if (!redirect.ok) return;
+  const location = redirect.value.body;
+  const bearer = access.token.reveal();
+  if (
+    typeof location !== "string" ||
+    /[^\x21-\x7e]|\\/.test(location) ||
+    location.includes(bearer) ||
+    !/^https:\/\/[^/]/i.test(location)
+  )
+    return;
+  const url = URL.parse(location);
+  if (url?.protocol !== "https:" || url.port || url.username || url.password || url.hash) return;
+  readCheckpoint();
+  for (const address of new Set([location, url.href])) {
+    const decoded = decodeURIComponent(address);
+    if (/[^\x21-\x7e]/.test(decoded) || /%[0-9a-f]{2}/i.test(decoded) || decoded.includes(bearer)) return;
+    const exact = scanExact(Buffer.from(address), [bearer]);
+    if (!exact.ok || exact.value.length) return;
+  }
+  if (!(await isLogHost(url.hostname, access, baseUrl))) return;
+  readCheckpoint();
+  const init = { signal, cache: "no-store", credentials: "omit" } as const;
+  const response = await transport(new Request(url, { ...init, redirect: "error" }));
+  if (response.status !== 200 || response.redirected || response.headers.has("content-range")) {
+    void response.body?.cancel().catch(() => undefined);
+    return;
+  }
+  const raw = await bounded(response, EXACT_LIMITS.maxInputBytes);
+  return { raw, withheld: [bearer, location, url.href] };
 }

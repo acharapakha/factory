@@ -8,7 +8,7 @@ import {
 import { commandKey, digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
 import type { ProjectContext } from "../bindings.ts";
 import { COMMAND_RECEIPT_INITIAL, commandReceiptStep } from "../machines/command_receipt.generated.ts";
-import { accept, deliveredCommand, receipt, receiptByKey } from "../statements/delivery.ts";
+import { accept, deliveredCommand, receipt, receiptByKey, recordChannel } from "../statements/delivery.ts";
 import * as relay from "../statements/relay.ts";
 import type { Tx } from "../transaction.ts";
 import { rejectNul, repository } from "./activity.ts";
@@ -138,6 +138,9 @@ export async function disposeWithin(
   }
   if (commandReceiptStep("checking", "looked_up", () => false)?.to !== "accepted")
     throw new Error("Invalid receipt transition");
+  // Only the first writer records its verified channel. A replay may come from another device.
+  const { ownerChannel } = repository(ctx);
+  if (ownerChannel !== undefined) await tx.query(recordChannel, projectId, key, ownerChannel);
   const answer = await act(tx, key);
   return answer ? settleReceipt(tx, projectId, key, answer) : proposed;
 }

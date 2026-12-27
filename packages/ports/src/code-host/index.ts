@@ -1,7 +1,9 @@
 // The code-host port: git ref pushes, pull request lifecycle, merge integrity checks,
 // destination-aware rendering, uncached live repository facts, provenance reads,
 // exploratory-branch protection audits, and inbound webhook verification.
-// No imports: ports have no runtime dependencies.
+// Ports have no runtime dependencies outside their unit.
+
+import type { FailedCheckConclusion } from "./checks.ts";
 
 /** A SHA-1 (40 lowercase hex) or SHA-256 (64 lowercase hex) git object identifier. */
 export * from "./checks.ts";
@@ -188,6 +190,8 @@ export interface PushedCommitTree {
 }
 
 export interface CodeHostLiveFactsTarget {
+  /** An observation of refs and checks alone needs no workflow reads. */
+  readonly skipWorkflows?: true;
   readonly repo: CodeHostRepo;
   readonly effectClass: CodeHostEffectClass;
   readonly branch: string;
@@ -208,6 +212,7 @@ export type CodeHostUnknownFactReason =
   | "reusable_workflow_unresolved"
   | "workflow_parse_error"
   | "too_many_jobs"
+  | "not_requested"
   | "truncated_audience"
   | "truncated_integrations"
   | "truncated_tree"
@@ -321,12 +326,20 @@ export interface TriggeredWorkflowJob {
   readonly runnerGroup?: string;
 }
 
-export type TriggersExecutorFact =
+export interface WorkflowListeners {
+  readonly files: readonly { readonly path: string; readonly name: string }[];
+  /** Covers the contents too, including jobs whose runners are chosen at run time. */
+  readonly digest: Sha256Digest;
+  readonly incomplete: boolean;
+}
+
+export type TriggersExecutorFact = (
   | {
       readonly status: "known";
       readonly triggeredJobs: readonly TriggeredWorkflowJob[];
     }
-  | CodeHostUnknownFact;
+  | CodeHostUnknownFact
+) & { readonly listeners?: WorkflowListeners };
 
 export type RefStateFact =
   | { readonly status: "known"; readonly state: "present"; readonly sha: GitObjectId }
@@ -349,11 +362,22 @@ export type BranchProtectionFact =
 export type ChecksOverallStatus = "green" | "pending" | "failed" | "none";
 
 export type CheckConclusion =
-  "success" | "neutral" | "skipped" | "failure" | "cancelled" | "timed_out" | "action_required" | "stale" | "pending";
+  | "success"
+  | "neutral"
+  | "skipped"
+  | "failure"
+  | "cancelled"
+  | "timed_out"
+  | "action_required"
+  | "stale"
+  | "startup_failure"
+  | "pending";
 
 export interface CheckEntry {
   readonly name: string;
   readonly kind: "check_run" | "commit_status";
+  readonly checkRunId?: number;
+  readonly suiteId?: number;
   /** The app that made a check run. */
   readonly appId?: number;
   readonly status: "queued" | "in_progress" | "completed";
@@ -365,6 +389,8 @@ export interface ChecksSummary {
   /** As `judgeChecks` says. */
   readonly overall: ChecksOverallStatus;
   readonly entries: readonly CheckEntry[];
+  /** A failed suite can exist without any check runs. */
+  readonly failedSuites?: readonly { readonly id: number; readonly conclusion: FailedCheckConclusion }[];
   /** What a merge waits for, if that isn't simply a check that still runs, or which checks failed. See `judgeChecks`. */
   readonly awaited?: string;
 }
@@ -707,6 +733,8 @@ export type CodeHostError =
       readonly expected: string;
       readonly actual: string;
       readonly reason?: string;
+      /** The connector refused before sending this write or attempting a remote ref update. */
+      readonly notSent?: true;
       /** What the checks were, if they are the reason. By the next look somebody may have run them again. */
       readonly checks?: ChecksSummary;
     }

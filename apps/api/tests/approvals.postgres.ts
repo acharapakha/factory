@@ -40,6 +40,7 @@ import { effectTransaction, keepShipRecord, openRepositories, readApproval } fro
 import { openProject, startRun } from "@acharapakha/factory-platform-db/live-run";
 import { aProjectPair } from "@acharapakha/factory-testkit";
 import { Client } from "pg";
+import { inboxPages } from "./fixtures/read-pages.ts";
 
 const INSTANCE = "00000000-0000-4000-8000-000000000000";
 const pair = aProjectPair();
@@ -136,7 +137,7 @@ const SERVICE = `
   import { programReach } from "./src/bindings/program-reach.ts";
   import { workBindings } from "./src/bindings/work.ts";
   import { clientAuth as fileLogins } from "./src/bindings/logins.ts";
-  process.once("message", async ({ address, password, people, owner, approvalCode, passthrough, seed, recoveryHashes, projectId, fileRoot }) => {
+  process.once("message", async ({ address, password, people, owner, approvalCode, passthrough, scan, seed, recoveryHashes, projectId, fileRoot }) => {
     const repositories = openRepositories({
       ...address, password: { revealText: () => password }, max: 8, ready: { open: true },
     });
@@ -160,14 +161,25 @@ const SERVICE = `
     }]);
     const clientAuth = (token) =>
       people[token] ? { authenticate: async () => ({ ok: true, value: people[token] }) } : fileLogins(token);
-    const server = await startHttp({ host: "127.0.0.1", port: 0, clientAuth, visibleProjects: () => [{ projectId, name: "one" }] }, bindings);
+    const checks = scan && { protectedValues:["protected-command"],scanner:{
+      async scan(bytes) {
+        return Buffer.from(bytes).toString().includes("Fix")
+          ? {ok:false,error:{kind:"timeout",limitMs:1}}
+          : {ok:true,value:[]};
+      }
+    }};
+    const server = await startHttp({ host: "127.0.0.1", port: 0, clientAuth,checks, visibleProjects: () => [{ projectId, name: "one" }] }, bindings);
     process.send("http://127.0.0.1:" + server.address().port);
   });
 `;
 
 async function open(
   t: TestContext,
-  { approvalCode = true, passthrough }: { approvalCode?: boolean; passthrough?: string | undefined } = {},
+  {
+    approvalCode = true,
+    passthrough,
+    scan = false,
+  }: { scan?: boolean; approvalCode?: boolean; passthrough?: string | undefined } = {},
 ) {
   const address = { host: "127.0.0.1", port: Number(env("POSTGRES_PORT")), database: "factory" };
   const admin = new Client({ ...address, user: "factory", password: env("POSTGRES_PASSWORD") });
@@ -220,6 +232,7 @@ async function open(
     address,
     password: env("FACTORY_APP_PASSWORD"),
     people,
+    scan,
     owner: owner.actor,
     approvalCode,
     passthrough,
@@ -278,7 +291,8 @@ async function open(
       item: of = name,
       head = revision,
       after,
-    }: { mayReturn?: boolean; item?: string; head?: string; after?: string } = {},
+      workflows,
+    }: { workflows?: Record<string, object>; mayReturn?: boolean; item?: string; head?: string; after?: string } = {},
   ) {
     const id = `${name}-${run}`;
     const itemId: string = `item-${of}-${run}`;
@@ -375,7 +389,7 @@ async function open(
     };
     assert.ok(validateEffectProposal(proposal));
     const bindingDigest = digest(["binding", id]);
-    const triggers: Record<string, object> = {
+    const triggers: Record<string, object> = workflows ?? {
       push: {
         status: "known",
         triggeredJobs: [
@@ -649,6 +663,52 @@ const refused = (expected: string) => (error: unknown) => {
   return true;
 };
 
+// Why: unknown workflow reads must stay visible alongside the jobs the host could name.
+test("the card separates possible listeners and says when more starts are unknown", async (t) => {
+  const { as, ask } = await open(t);
+  const files = [{ path: ".github/workflows/deploy.yml", name: "Deploy\nnow" }];
+  const job = { source: "pushed", workflowPath: "ci.yml", jobId: "ci", event: "push", runsOn: ["linux"] };
+  const push = { status: "known", triggeredJobs: [job], listeners: { files, digest: digest(files), incomplete: true } };
+  const pr = { status: "unknown", reason: "base_workflows_unverified" };
+  const merge = { status: "known", triggeredJobs: [] };
+  const asked = await ask("listeners", false, [], undefined, undefined, undefined, { workflows: { push, pr, merge } });
+  const { consequences } = await as("owner").getApproval(asked.approvalId);
+  assert.deepEqual(consequences.approve.split("\n").slice(9, 15), [
+    "  The push:",
+    '    "ci.yml" job "ci", runner "linux" (on push)',
+    '    Workflow "Deploy\\nnow" in ".github/workflows/deploy.yml" may start after another workflow runs.',
+    "    Whether more workflows may start is unknown because some workflow files could not be read.",
+    "  The pull request: unknown, because the workflow files of a branch needed for this step can't be read.",
+    "  The merge: none.",
+  ]);
+});
+
+// Why: even when every step has a long list, the owner must still be able to decide.
+test("the card counts omitted jobs and workflows and still offers approval", async (t) => {
+  const { as, ask } = await open(t);
+  const step = (event: string) => {
+    const triggeredJobs = Array.from({ length: 205 }, (_, i) => ({
+      source: "base",
+      workflowPath: ".github/workflows/ci.yml",
+      jobId: event + i,
+      event,
+      runsOn: ["linux"],
+    }));
+    const files = Array.from({ length: 100 }, (_, i) => ({ path: `${i}.yml`, name: "Release" }));
+    return { status: "known", triggeredJobs, listeners: { files, digest: digest(files), incomplete: false } };
+  };
+  const workflows = { push: step("push"), pr: step("pull_request"), merge: step("merge") };
+  const asked = await ask("long-jobs", false, [], undefined, undefined, undefined, { workflows });
+  const view = await as("owner").getApproval(asked.approvalId);
+  assert.ok(view.actions.some(({ operationId }) => operationId === "SubmitApprovalDecision"));
+  const text = view.consequences.approve;
+  const section = text.slice(text.indexOf("  The push:"), text.indexOf("Do these steps"));
+  const shown = section.match(/^ {4}("|Workflow )/gm)?.length ?? 0;
+  const omitted = Array.from(section.matchAll(/^ {4}(\d+) more jobs or workflows omitted\.$/gm), (m) => Number(m[1]));
+  assert.ok(section.length <= 12_000 && shown > 0);
+  assert.equal(shown + omitted.reduce((a, b) => a + b, 0), 3 * 305);
+});
+
 // The owner must read exactly what would happen, and text from outside must never pass for a line of the card.
 test("the inbox and the card show what an approval would push and merge", async (t) => {
   const { as, ask, admin, activity, challenge, decide } = await open(t);
@@ -674,7 +734,7 @@ test("the inbox and the card show what an approval would push and merge", async 
     "Files changed: 2",
     '  modified "src/retry.ts" +12 -3',
     '  added "a\\nChecks now: passed\\u{202e}.ts" +1 -0',
-    "Workflow jobs that each step can start, as the workflow files say. Jobs that another workflow starts are not looked for:",
+    "Jobs each step can start directly and workflows that may start after them:",
     "  The push:",
     '    ".github/workflows/ci.yml" job "test\\nChecks now: passed", runner "ubuntu-latest" (on push)',
     "  The pull request: unknown, because a job names its runner only when it runs.",
@@ -794,6 +854,19 @@ test("the card of a joined change says why it is asked again and names both stat
   const other = await cardOf("other-join", { ...result, headRevision: previousBase }, { previousBase });
   assert.ok(!other.some((line) => line.includes("has moved")));
   assert.match((await cardOf("damaged-join", result)).join("\n"), /the join with the target branch cannot be read/);
+});
+
+// Why: a program may read a critical card but must learn nothing about protected command IDs or notes.
+test("approval checks follow the right to answer and a note can time out", async (t) => {
+  const { ask, challenge, decide, sendBack } = await open(t, { approvalCode: false, passthrough: p1, scan: true });
+  const asked = await ask("checked", false, ["test"], undefined, { mark: lost, covered: digest(lost) });
+  const token = "owner-again";
+  const commandId = "protected-command";
+  await assert.rejects(decide(asked, { token: "other-program", commandId }), refused("access_denied"));
+  await assert.rejects(decide(asked, { token, commandId }), refused("quarantined"));
+  await assert.rejects(sendBack(asked, { token, note: "Fix this" }), refused("scan_timeout"));
+  await assert.rejects(decide(asked, { token, decision: "deny", note: "Fix this" }), refused("scan_timeout"));
+  await challenge(asked, token);
 });
 
 // Why: this login answers in the owner's place. It may do that only for what no rule calls critical, it must reach nothing
@@ -926,7 +999,10 @@ test("what a reviewer said changes nothing about who may approve", async (t) => 
       await asOwner("update public.items_projection set route=$3 where project_id=$1 and item_id=$2", [
         p1,
         asked.itemId,
-        JSON.stringify([{ stageId: "ship", traversalId: "pass" }]),
+        JSON.stringify([
+          { stageId: "review", traversalId: `traversal-review-${asked.id}` },
+          { stageId: "ship", traversalId: "pass" },
+        ]),
       ]);
       const shown = (await as("owner").getWorkReview(asked.itemId)).review;
       assert.deepEqual(
@@ -1222,6 +1298,7 @@ test("a fresh code approves once and everything else is refused", async (t) => {
   const { as, ask, challenge, decide, state, signals, recorded, admin, seen, output } = await open(t);
   const asked = await ask("approve");
   const second = await ask("second");
+  await inboxPages(as("owner"));
   const { approvalId, scopeDigest } = asked;
   const challengeId = await challenge(asked);
   const proof = code();

@@ -183,8 +183,9 @@ const listOf = (context: ProjectContext, cursor: string | undefined, limit: numb
 
 /**
  * What the last review of the item's change said. An answer is one only when it counted: its run completed, and the item
- * went on from there. A run that was ended may still have stored what its reviewer said. A review that is over without
- * an answer gave no valid one.
+ * went on from there. A run that was ended may still have stored what its reviewer said. The route forgets a review once
+ * the item goes back to it or to a stage before it, so an answer from there is about an earlier change. The review that
+ * follows is stored only from its first session on, and may never get one.
  */
 const reviewOf = (context: ProjectContext, itemId: WorkReview["itemId"]): Promise<WorkReview | undefined> =>
   readTogether(context, async (read) => {
@@ -194,7 +195,8 @@ const reviewOf = (context: ProjectContext, itemId: WorkReview["itemId"]): Promis
     const answerOf = (review: NonNullable<typeof found>): WorkReview["review"] => {
       const { runId, headRevision, phase, answer } = review;
       const wentOn = !!item && item.route.at(-1)?.traversalId !== review.traversalId;
-      const given = answer !== null && phase === "completed";
+      const counts = !!item && item.route.some(({ traversalId }) => traversalId === review.traversalId);
+      const given = answer !== null && phase === "completed" && counts;
       // A run that broke keeps its phase, but the item goes on without it, or ends in that stage.
       const over = wentOn || !item || OVER.includes(item.status) || (ENDED.includes(phase) && !given);
       if (!given || !wentOn) return { variant: over ? "unanswered" : "running", runId, headRevision };
@@ -249,7 +251,7 @@ export function workBindings(db: Repositories, servingBuild: string): readonly B
   /** Stores the command with its delivery to the item's workflow, which decides. */
   const control =
     (operation: "StopWork" | "ResumeWork" | "CancelWork", variant: "stop" | "resume" | "cancel"): Handler =>
-    async (caller, input, { projectId, id }) => {
+    async (caller, input, { projectId, id }, _stepUp, check) => {
       const context = await openForOwner(db, caller, projectId);
       if (!context || !validateItemId(id) || !(await readWork(context, id))) return undefined;
       const command = readCommand(input);
@@ -268,6 +270,7 @@ export function workBindings(db: Repositories, servingBuild: string): readonly B
       }
       const request = commandRequest(operation, id, command, content, servingBuild);
       const reason = variant === "cancel" && validateCancelWork(payload) ? payload.reason : undefined;
+      await check?.(reason, runId, expectedRevision);
       return storeCommand(
         acceptCommand(
           context,

@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import { isDeepStrictEqual } from "node:util";
 import {
   type AudienceFact,
@@ -25,6 +26,7 @@ import {
   GIT_OBJECT_ID,
   type HeadIncludesBaseFact,
   type IntegrationsFact,
+  isFailedConclusion,
   judgeChecks,
   type PrStateFact,
   type RefStateFact,
@@ -40,7 +42,7 @@ import { invalid, isNoCommit, isTimeout, ok, type Reply, record, validRepo } fro
 import { mirrorWorkflows } from "./mirror-workflows.ts";
 import { splitOperation } from "./operation.ts";
 import { normalizePrText, prRepresentationDigest } from "./render.ts";
-import { analyzeWorkflowTriggers } from "./workflows.ts";
+import { analyzeWorkflowTriggers, workflowListeners } from "./workflows.ts";
 
 export interface ReadSession {
   readonly hostname: string;
@@ -75,6 +77,7 @@ const CHECK_CONCLUSIONS: ReadonlySet<string> = new Set([
   "timed_out",
   "action_required",
   "stale",
+  "startup_failure",
   "pending",
 ]);
 const PERMISSION_LEVELS: ReadonlySet<string> = new Set(["read", "write", "admin"]);
@@ -153,13 +156,15 @@ function entity(value: unknown, scope: string, path: string): value is Record<st
 function gitObject(
   value: unknown,
   repoUrl: string,
-  kind: "commits" | "trees" | "blobs",
+  kind: "commits" | "trees" | "blobs" | "gitlink",
 ): value is Record<string, unknown> & { sha: string } {
   return (
     record(value) &&
     typeof value.sha === "string" &&
     GIT_OBJECT_ID.test(value.sha) &&
-    entity(value, repoUrl, `/git/${kind}/${value.sha}`)
+    (kind === "gitlink"
+      ? value.url === undefined || value.url === null
+      : entity(value, repoUrl, `/git/${kind}/${value.sha}`))
   );
 }
 
@@ -229,6 +234,7 @@ function validateTarget(target: unknown): CodeHostResult<CodeHostLiveFactsTarget
     repo: { owner, name, ...(defaultBranch === undefined ? {} : { defaultBranch }) },
     effectClass: target.effectClass,
     branch: target.branch,
+    ...(target.skipWorkflows === true && { skipWorkflows: true }),
     ...(baseBranch === undefined ? {} : { baseBranch }),
     ...(headSha === undefined ? {} : { headSha }),
     ...(prNumber === undefined ? {} : { prNumber }),
@@ -519,7 +525,7 @@ async function fetchWorkflowFilesAtCommit(
   }
 
   let treeSha = commitBody.tree.sha;
-  let entries: readonly unknown[] = [];
+  const entries = new Map<string, { type: "blob" | "tree" | "commit"; sha: string }>();
   for (const directory of [".github", "workflows", null]) {
     const path = `/git/trees/${treeSha}`;
     const res = await session.get(session.repoUrl + path);
@@ -534,23 +540,34 @@ async function fetchWorkflowFilesAtCommit(
       return { ok: false, reason: unverifiedReason };
     }
     if (tree.truncated) return { ok: false, reason: "truncated_tree" };
-    entries = tree.tree;
+    entries.clear();
+    for (const entry of tree.tree) {
+      if (
+        !record(entry) ||
+        typeof entry.path !== "string" ||
+        !entry.path ||
+        entry.path.includes("/") ||
+        entry.path.includes("\0") ||
+        entries.has(entry.path) ||
+        (entry.type !== "blob" && entry.type !== "tree" && entry.type !== "commit") ||
+        !gitObject(entry, session.repoUrl, entry.type === "commit" ? "gitlink" : `${entry.type}s`)
+      ) {
+        return { ok: false, reason: unverifiedReason };
+      }
+      entries.set(entry.path, { type: entry.type, sha: entry.sha });
+    }
     if (directory === null) break;
-    const child = entries.find((entry) => record(entry) && entry.path === directory);
+    const child = entries.get(directory);
     if (!child) return { ok: true, files: [] };
-    if (!gitObject(child, session.repoUrl, "trees") || child.type !== "tree") {
+    if (child.type !== "tree") {
       return { ok: false, reason: unverifiedReason };
     }
     treeSha = child.sha;
   }
 
   const files: WorkflowFileSnapshot[] = [];
-  for (const entry of entries) {
-    if (!record(entry) || entry.type !== "blob" || typeof entry.path !== "string") continue;
-    if (!/\.ya?ml$/i.test(entry.path)) continue;
-    if (!gitObject(entry, session.repoUrl, "blobs")) {
-      return { ok: false, reason: unverifiedReason };
-    }
+  for (const [path, entry] of entries) {
+    if (entry.type !== "blob" || !/\.ya?ml$/i.test(path)) continue;
     const blobRes = await session.get(`${session.repoUrl}/git/blobs/${entry.sha}`);
     if (!blobRes.ok) {
       return { ok: false, reason: unverified(blobRes.error, unverifiedReason) };
@@ -564,8 +581,12 @@ async function fetchWorkflowFilesAtCommit(
     ) {
       return { ok: false, reason: unverifiedReason };
     }
-    const content = Buffer.from(blob.content.replace(/\s+/g, ""), "base64").toString("utf8");
-    files.push({ path: `.github/workflows/${entry.path}`, content });
+    const encoded = blob.content.replace(/[\r\n]/g, "");
+    const bytes = Buffer.from(encoded, "base64");
+    if (bytes.toString("base64") !== encoded || bytes.length !== blob.size || !isUtf8(bytes)) {
+      return { ok: false, reason: unverifiedReason };
+    }
+    files.push({ path: `.github/workflows/${path}`, content: bytes.toString("utf8") });
   }
   return { ok: true, files };
 }
@@ -579,6 +600,7 @@ async function fetchTriggersExecutor(
   lookup: (branch: string) => Promise<RefLookupResult>,
   runner: ReturnType<typeof gitRunner>,
 ): Promise<TriggersExecutorFact> {
+  if (target.skipWorkflows) return unknownFact("not_requested");
   if (!session.canQuery("contents")) return unknownFact("missing_permission");
   const { owner, name } = target.repo;
   // Without the default branch nobody can say which files count. That can be over a moment later.
@@ -634,24 +656,24 @@ async function fetchTriggersExecutor(
     prBases.add(baseBranch);
   }
 
+  const filesAt = async (branch: string): Promise<TreeWorkflowsOutcome> => {
+    const ref = await lookup(branch);
+    return ref.state === "present" && ref.sha
+      ? fetchWorkflowFilesAtCommit(session, ref.sha, "base_workflows_unverified")
+      : { ok: false, reason: unverified(ref.error, "base_workflows_unverified") };
+  };
   // pull_request_target reads the default branch but filters on each PR's base.
   const branches = new Set([baseBranch, ...prBases]);
-  if (prBases.size) {
-    if (!defaultBranch) return unknownFact("base_workflows_unverified");
+  if (prBases.size && (target.effectClass === "git_push" || target.effectClass === "open_pr"))
     branches.add(defaultBranch);
-  }
   const baseFiles = new Map<string, readonly WorkflowFileSnapshot[]>();
   for (const branch of branches) {
-    const ref = await lookup(branch);
-    if (ref.state !== "present" || !ref.sha) {
-      return unknownFact(unverified(ref.error, "base_workflows_unverified"));
-    }
-    const tree = await fetchWorkflowFilesAtCommit(session, ref.sha, "base_workflows_unverified");
+    const tree = await filesAt(branch);
     if (!tree.ok) return unknownFact(tree.reason);
     baseFiles.set(branch, tree.files);
   }
 
-  return analyzeWorkflowTriggers({
+  const { fact, started } = analyzeWorkflowTriggers({
     effectClass: target.effectClass,
     branch: target.branch,
     creating: refState.status === "known" && refState.state === "absent",
@@ -661,6 +683,16 @@ async function fetchTriggersExecutor(
     pushedFiles,
     baseFiles,
   });
+  if (!started) return fact;
+  const merging = target.effectClass === "merge" && baseBranch === defaultBranch;
+  let files = merging ? pushedFiles : baseFiles.get(defaultBranch);
+  if (!files) {
+    const tree = await filesAt(defaultBranch);
+    // A host that is busy for a moment must not look like a changed list. The caller asks again.
+    if (!tree.ok && (tree.reason === "timeout" || tree.reason === "upstream_error")) return unknownFact(tree.reason);
+    if (tree.ok) files = tree.files;
+  }
+  return { ...fact, listeners: workflowListeners(files) };
 }
 
 function collectClassicBypassActors(classic: Record<string, unknown>, out: Set<string>): boolean {
@@ -1028,6 +1060,8 @@ async function fetchChecksOnHead(
       entries.push({
         name: run.name,
         kind: "check_run",
+        checkRunId: run.id,
+        ...(record(run.check_suite) && isPositiveInt(run.check_suite.id) ? { suiteId: run.check_suite.id } : {}),
         status,
         conclusion: run.conclusion,
         ...(record(run.app) && isPositiveInt(run.app.id) ? { appId: run.app.id } : {}),
@@ -1108,7 +1142,13 @@ async function fetchChecksOnHead(
     settled: isDeepStrictEqual(suites, after),
   });
   if (judgement.overall === "green" && !statusGreen) return unknownFact("upstream_error");
-  return { status: "known", checks: { headSha: sha, ...judgement, entries } };
+  const failedSuites = after.flatMap(({ id, conclusion }) =>
+    isFailedConclusion(conclusion) ? [{ id, conclusion }] : [],
+  );
+  return {
+    status: "known",
+    checks: { headSha: sha, ...judgement, entries, ...(failedSuites.length && { failedSuites }) },
+  };
 }
 
 async function fetchPrState(session: ReadSession, target: CodeHostLiveFactsTarget): Promise<PrStateFact> {
@@ -1382,6 +1422,7 @@ async function readFacts(
 }
 
 export {
+  encodeRefPath,
   entity,
   fetchBranchProtection,
   fetchChecksOnHead,

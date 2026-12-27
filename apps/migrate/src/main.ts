@@ -6,14 +6,19 @@ import { migrationPlan } from "@acharapakha/factory-platform-db/migrate";
 class Reason extends Error {}
 
 const unusableRoot = "FACTORY_SECRETS_ROOT must be an absolute folder of this user with mode 0700, without links.";
+const args = process.argv.slice(2);
+const verifying = args.length === 1 && args[0] === "verify";
 
 try {
+  if (args.length && !verifying) throw new Reason("Expected no arguments or the verify command.");
   const root = process.env.FACTORY_SECRETS_ROOT ?? "";
   if (!isAbsolute(root)) throw new Reason(unusableRoot);
   const store = fileSecretStore({ root });
   if ((await store.health()).status !== "ok") throw new Reason(unusableRoot);
   let unusableRole: string | undefined;
-  const outcome = await migrationPlan().run({
+  const plan = migrationPlan();
+  const check = verifying ? plan.verify : plan.run;
+  const outcome = await check({
     host: process.env.PGHOST ?? "",
     database: process.env.PGDATABASE ?? "",
     port: Number(process.env.PGPORT ?? 5432),
@@ -43,6 +48,7 @@ try {
     );
   if (outcome !== "ready") throw new Error("Not ready");
 } catch (error) {
-  process.stderr.write(`Migration stopped.${error instanceof Reason ? ` ${error.message}` : ""}\n`);
+  const stopped = verifying ? "Database verification stopped." : "Migration stopped.";
+  process.stderr.write(`${stopped}${error instanceof Reason ? ` ${error.message}` : ""}\n`);
   process.exitCode = 1;
 }

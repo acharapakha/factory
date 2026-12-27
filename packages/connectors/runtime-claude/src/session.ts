@@ -1,6 +1,9 @@
 // One session handle: one turn of the program. The `claude_session` machine decides what may happen when; this
 // file carries it out.
 
+import { randomUUID } from "node:crypto";
+import type { Id, QuotaWindow } from "@acharapakha/factory-contracts";
+import { MAX_REPORTED_QUOTA_WAIT_MS } from "@acharapakha/factory-contracts/temporal";
 import type {
   InterruptReason,
   RuntimeErrorClass,
@@ -12,6 +15,7 @@ import type {
 } from "@acharapakha/factory-ports/worker-runtime";
 import { RuntimeFault } from "@acharapakha/factory-ports/worker-runtime";
 import { type Frame, OutputProblem, readFrames, readLines } from "./frames.ts";
+import type { ClaudeValues } from "./index.ts";
 import {
   CLAUDE_SESSION_INITIAL,
   type ClaudeSessionEventType,
@@ -43,6 +47,7 @@ export interface SessionPlan {
   readonly native: NativeSession;
   readonly profile: SessionProfile;
   readonly tools: readonly string[];
+  readonly account?: Id;
   readonly runDir: string;
   /** Gives the program to start, or refuses when it isn't the one that was checked. */
   program(): Promise<Program>;
@@ -64,7 +69,49 @@ export interface SessionPlan {
 
 type Init = Extract<Frame, { kind: "init" }>;
 type Result = Extract<Frame, { kind: "result" }>;
-type Event = RuntimeEvent<RuntimeValues>;
+type RateLimit = Extract<Frame, { kind: "rate_limit" }>;
+type Event = RuntimeEvent<ClaudeValues>;
+
+function foldWindow(prior: QuotaWindow | undefined, frame: RateLimit & { readonly window: string }): QuotaWindow {
+  const limitReached = frame.status === "rejected";
+  const resetsAt =
+    frame.reset.kind === "present" ? frame.reset.value : frame.reset.kind === "absent" ? prior?.resetsAt : undefined;
+  const keptRemaining =
+    prior?.remaining !== undefined &&
+    prior.resetsAt === resetsAt &&
+    !((limitReached && prior.remaining > 0) || (!limitReached && prior.remaining === 0))
+      ? prior.remaining
+      : undefined;
+  const remaining =
+    frame.remaining.kind === "present"
+      ? frame.remaining.value
+      : frame.remaining.kind === "absent"
+        ? keptRemaining
+        : undefined;
+  return {
+    kind: frame.window,
+    unit: remaining === undefined ? "unknown" : "percent",
+    limitReached,
+    ...(remaining === undefined ? {} : { remaining }),
+    ...(resetsAt === undefined ? {} : { resetsAt }),
+  };
+}
+
+interface ActiveLimit {
+  readonly kind: "rate" | "quota";
+  readonly resetsAt?: string;
+}
+
+function limitVerdict(rejected: readonly ActiveLimit[]): Event {
+  const kind = rejected.some((limit) => limit.kind === "quota") ? "quota" : "rate";
+  let resetsAt: string | null = null;
+  if (rejected.length > 0 && rejected.every((limit) => limit.resetsAt !== undefined)) {
+    for (const limit of rejected) {
+      if (limit.resetsAt !== undefined && (resetsAt === null || limit.resetsAt > resetsAt)) resetsAt = limit.resetsAt;
+    }
+  }
+  return { type: "turn.limit", kind, resetsAt, detail: "provider_limit" };
+}
 
 const failure = (errorClass: RuntimeErrorClass, detail: string): Event => ({ type: "error", errorClass, detail });
 
@@ -91,11 +138,11 @@ function checkInit(init: Init, plan: SessionPlan, program: Program): void {
 }
 
 /** How the turn ended by what the program said. Only a plain success with a normal stop completes it. */
-function verdict(result: Result): Event {
+function verdict(result: Result, rejected: readonly ActiveLimit[]): Event {
   if (result.loggedOut) return failure("auth", "login_missing");
   if (result.status === 401 || result.status === 403) return failure("auth", "login_refused");
-  // The program names no reset time here. Which limit was reached has not been observed, so it is not guessed.
-  if (result.status === 429) return { type: "turn.limit", kind: "rate", resetsAt: null, detail: "provider_limit" };
+  if (result.status === 429 || (result.status === undefined && result.failed && result.rateLimited))
+    return limitVerdict(rejected);
   if (result.status !== undefined && result.status >= 500) return failure("transient", "provider_unavailable");
   // Seen when the conversation was full and could not be shortened. A new session starts with an empty one.
   if (result.terminalReason === "blocking_limit") return failure("transient", "conversation_too_long");
@@ -248,10 +295,25 @@ class Turn {
   async *#read(running: Running, program: Program): AsyncGenerator<Event, Event> {
     const open = new Map<string, string>();
     const seen = new Set<string>();
+    const windows = new Map<string, QuotaWindow>();
+    const unnamed: RateLimit[] = [];
+    let quotaIgnored = false;
     let result: Result | undefined;
     for await (const line of readLines(running.output)) {
       for (const frame of readFrames(line, this.#plan.native.id)) {
         if (this.#state === "stopping") continue;
+        if (frame.kind === "quota_ignored" || frame.kind === "rate_limit") {
+          if (frame.kind === "quota_ignored" || frame.reset.kind === "invalid" || frame.remaining.kind === "invalid") {
+            if (!quotaIgnored) console.warn("claude_quota_ignored");
+            quotaIgnored = true;
+          }
+          if (frame.kind === "rate_limit") {
+            if (frame.window === undefined) {
+              if (frame.status === "rejected") unnamed.push(frame);
+            } else windows.set(frame.window, foldWindow(windows.get(frame.window), { ...frame, window: frame.window }));
+          }
+          continue;
+        }
         if (frame.kind === "init") {
           this.#plan.check?.onTools(frame.tools);
           checkInit(frame, this.#plan, program);
@@ -293,13 +355,48 @@ class Turn {
               return byItself;
             });
             // A turn that failed before the provider counted reports zeros, which are no measurement.
-            if (!frame.failed || frame.usage.outputTokens) yield { type: "usage", ...frame.usage, quality: "exact" };
+            if (!frame.failed || frame.usage.inputTokens || frame.usage.outputTokens)
+              yield { type: "usage", ...frame.usage, quality: "exact" };
             break;
         }
       }
     }
     if (result === undefined) return failure("transient", "output_ended_early");
-    const end = verdict(result);
+    const observed = new Date();
+    const hasCurrentReset = (resetsAt: string | undefined): resetsAt is string => {
+      if (resetsAt === undefined) return false;
+      const delay = Date.parse(resetsAt) - observed.getTime();
+      return delay > 0 && delay <= MAX_REPORTED_QUOTA_WAIT_MS;
+    };
+    const currentWindows = [...windows.values()].map(
+      ({ resetsAt, ...window }): QuotaWindow => (hasCurrentReset(resetsAt) ? { ...window, resetsAt } : window),
+    );
+    if (this.#state !== "stopping" && currentWindows.length > 0) {
+      yield {
+        type: "rate_limit_observed",
+        observation: {
+          variant: "observed",
+          provider: "claude",
+          providerAccountRef: this.#plan.account ?? "host-login",
+          observedAt: observed.toISOString(),
+          origin: "stream",
+          windows: currentWindows,
+          measurementQuality: "reported",
+          evidenceRef: `claude-${randomUUID()}`,
+        },
+      };
+    }
+    const rejected: ActiveLimit[] = currentWindows
+      .filter((window) => window.limitReached)
+      .map(({ resetsAt }) => ({ kind: "quota", ...(resetsAt && { resetsAt }) }));
+    for (const { reset, creditsRequired } of unnamed) {
+      const resetsAt = reset.kind === "present" ? reset.value : undefined;
+      rejected.push({
+        kind: creditsRequired ? "quota" : "rate",
+        ...(hasCurrentReset(resetsAt) && { resetsAt }),
+      });
+    }
+    const end = verdict(result, rejected);
     return end.type === "turn.completed" && open.size > 0 ? failure("adapter_incompatible", "call_left_open") : end;
   }
 
@@ -341,17 +438,16 @@ class Turn {
 }
 
 /** A handle for one turn. Nothing is started, written or sent before `turn` is read. */
-export function openSession<V extends RuntimeValues>(plan: SessionPlan): SessionHandle<V> {
+export function openSession(plan: SessionPlan): SessionHandle<ClaudeValues> {
   const turn = new Turn(plan);
-  const message = (input: TurnInput<V>): string | RuntimeFault => {
+  const message = (input: TurnInput<ClaudeValues>): string | RuntimeFault => {
     // A fixed answer shape would add a tool that the check didn't see.
     if (input.outputSchema !== undefined) return new RuntimeFault("fatal", "output_schema_unsupported");
     if (input.objective.text.trim() === "") return new RuntimeFault("fatal", "objective_missing");
     return presentation(input);
   };
   return {
-    // Only `rate_limit_observed` carries a value of V, and this connector never yields it.
-    turn: (input) => turn.run(message(input)) as AsyncGenerator<RuntimeEvent<V>>,
+    turn: (input) => turn.run(message(input)),
     interrupt: (reason) => turn.stop(reason),
     close: () => turn.stop("closed"),
   };

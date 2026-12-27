@@ -31,8 +31,9 @@ import {
 import { clean, now, openProject, startRun } from "@acharapakha/factory-platform-db/live-run";
 import { aFence, aLogicalTurn, aRelease, testRunRules } from "@acharapakha/factory-testkit";
 import { principal } from "./fixtures/client-sessions.ts";
+import { ownSpendOnly, workPages } from "./fixtures/read-pages.ts";
 
-async function setup(t: TestContext) {
+async function setup(t: TestContext, scan = false) {
   const project = await openProject(t);
   const { projectId, asOwner } = project;
   for (const [who, right] of [
@@ -61,7 +62,14 @@ async function setup(t: TestContext) {
       password: { revealText: () => FACTORY_APP_PASSWORD }, ready: { open: true },
     });
     const source = itemSource(PROJECT);
-    const server = await startHttp({ host: "127.0.0.1", port: 0, clientAuth: clientAuth(PROJECT) }, [
+    const checks = ${scan} && {protectedValues:["protected-command"], scanner:{
+      async scan(bytes) {
+        return Buffer.from(bytes).toString().split("\\n").includes("pause")
+          ? {ok:false,error:{kind:"timeout",limitMs:10}}
+          : {ok:true,value:[]};
+      }
+    }};
+    const server = await startHttp({ host: "127.0.0.1", port: 0, clientAuth: clientAuth(PROJECT), checks }, [
       ...intakeBindings({ db, servingBuild: "test", source: async () => source }),
       ...workBindings(db, "test"),
       ...spendBindings(db),
@@ -99,6 +107,45 @@ async function setup(t: TestContext) {
   return { ...project, owner: client("owner"), member: client("member"), stranger: client("stranger"), start };
 }
 const problem = (code: string) => (error: unknown) => error instanceof ApiError && error.problem.code === code;
+
+// Why: an identifier still needs the exact check. A timeout on a reason must leave the command retryable.
+test("exact checks cover identifiers and a pattern scan timeout can be retried", async (t) => {
+  const { start, owner } = await setup(t, true);
+  await assert.rejects(start("protected-command"), problem("quarantined"));
+  await assert.rejects(start("token-owner"), problem("quarantined"));
+  const id = (await start("first")).resultingRef?.id;
+  assert.ok(validateItemId(id));
+  const commandId = "retry";
+  assert.ok(validateCommandId(commandId));
+  const cancel = (reason?: string) =>
+    owner.cancelWork(id, {
+      commandId,
+      schemaId: "urn:factory:work:CancelWork:1",
+      expectedRevision: "0",
+      payload: { target: { variant: "item" }, ...(reason && { reason }) },
+    });
+  await assert.rejects(
+    cancel("pause"),
+    (error) => error instanceof ApiError && error.problem.code === "scan_timeout" && error.problem.retryable,
+  );
+  assert.equal((await cancel()).disposition, "accepted");
+});
+
+// Knowing the owner's identity is insufficient. A retry from another device must leave the first writer on record.
+test("a start records the verified channel with the original actor", async (t) => {
+  const { start, asOwner, projectId } = await setup(t);
+  await assert.rejects(start("unverified", "EX-1", "unverified"), problem("access_denied"));
+  const receipt = await start("first", "EX-1", "phone");
+  assert.deepEqual(await start("first"), receipt);
+  assert.deepEqual(
+    await asOwner(
+      `select r.receipt->'actor' as actor, c.channel, c.xmin=r.xmin as together
+       from public.command_receipts r join public.command_channels c using (project_id,command_key)
+       where r.command_id='first'`,
+    ),
+    [{ actor: principal(`owner-${projectId}`).actor, channel: "ios", together: true }],
+  );
+});
 
 // Why: this is all the owner sees of a start. Two items for one ticket, or another tenant's item, must not come of it.
 test("a ticket starts once, and only its project sees it", async (t) => {
@@ -169,8 +216,14 @@ test("a ticket is started as long as its item can do something, whatever the tra
     await become(status);
     await expect(shown, status);
   }
-  // Another tracker can have a ticket with the same key.
+  // A tracker rename leaves the original key on the intake.
   await become("running");
+  await asOwner(
+    `update public.intakes set ticket=jsonb_set(ticket,'{identifier}','"OLD-1"') where project_id=$1 and item_id=$2`,
+    [projectId, itemId],
+  );
+  await expect("started", "a renamed ticket stays in progress");
+  // Another tracker can have a ticket with the same source ID.
   await asOwner(
     `update public.intakes set connector_id='tracker:other',
      record=replace(record::text,'"tracker:workspace-1"','"tracker:other"')::jsonb
@@ -523,7 +576,19 @@ test("an answer is shown only if its run completed and the item went on from the
   await shows(unanswered);
   await become("running");
   await startRun(project, "ship", { item: "review" });
+  // As the store keeps it: a stage that is entered again takes itself and all that followed out of the route.
+  const goes = (...route: (readonly [stageId: string, traversalId: string])[]) =>
+    asOwner("update public.items_projection set route=$3 where project_id=$1 and item_id=$2", [
+      ...[projectId, itemId],
+      JSON.stringify(route.map(([stageId, traversalId]) => ({ stageId, traversalId }))),
+    ]);
+  const first = [["implement", "one"] as const, ["review", "traversal-review"] as const];
+  await goes(...first, ["ship", "traversal-ship"]);
   await shows({ variant: "answered", runId, ...said });
+  // The change was sent back. The next review ended before its session was put together, so no run of it is stored here.
+  await goes(["implement", "two"], ["review", "again"], ["ship", "traversal-ship"]);
+  await shows(unanswered);
+  await goes(...first, ["ship", "traversal-ship"]);
   await ends("cancelled");
   await shows(unanswered);
 });
@@ -592,13 +657,7 @@ test("the list pages through every started item, newest first, and only for its 
     assert.deepEqual(progress, await owner.getWorkProgress(status.itemId));
   }
 
-  let cursor: string | undefined;
-  for (const [index, item] of items.entries()) {
-    const page = await owner.listWork({ limit: 1, ...(cursor !== undefined && { cursor }) });
-    assert.deepEqual(page.items, [item]);
-    assert.equal(page.next !== undefined, index < items.length - 1);
-    cursor = page.next ?? cursor;
-  }
+  const cursor = await workPages(owner);
 
   // Someone with rights in another project sees only that one, and a cursor of this one means nothing there.
   const other = await setup(t);
@@ -874,7 +933,7 @@ test("the owner sees agent time and tokens of an item, and how many turns have n
 
   await assert.rejects(member.getSpend(one.itemId, "own"), problem("access_denied"));
   await assert.rejects(owner.getSpend("item-none", "own"), problem("access_denied"));
-  await assert.rejects(owner.getSpend(one.itemId, "chain"), problem("invalid_request"));
+  await ownSpendOnly(owner, one.itemId);
 });
 
 // Why: a member may look. What spends the owner's money or ends the owner's work is the owner's to decide.
