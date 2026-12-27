@@ -50,12 +50,14 @@ export class Resources {
   }
   get base() {
     const { scope, operationId, plan } = this;
+    const { provider } = plan.receipt;
+    requireHost(provider === "claude" || provider === "codex", "provider_unsupported");
     return {
       operationId,
       scope,
       workspace: plan.workspace,
       image: plan.image,
-      provider: "claude",
+      provider,
       profileClass: "sandbox-base",
     } as const;
   }

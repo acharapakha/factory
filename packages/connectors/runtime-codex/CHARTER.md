@@ -21,7 +21,7 @@ Runs the Codex program that is installed and logged in on this machine, one proc
 ## Interface
 
 - `codexRuntime(options)` implements `WorkerRuntime` for one model, one effort and one list of tools. The host gives the program's path, a private folder for checks and `runToken(fence)`, which is asked for the run's token when a turn starts. A session can name fewer `tools` than were checked, and is then offered only those.
-- `probe(request)` checks the installed program. The request must name what `pins()` returns: versions, the digest of the program file and its helpers, the digest of the start settings and the tools. The check makes one short turn with a real model. Checks run one after another. A new request takes the earlier pass away at once, and only the newest result counts.
+- `probe(request)` checks the installed program. The request must name what `pins()` returns: versions, the digest of the program file and its helpers, the digest of the start settings and the tools. The check makes a short turn with a real model and can retry it once. Checks run one after another. A new request takes the earlier pass away at once, and only the newest result counts.
 - `start(spec)` gives a handle for one turn. `resume` always refuses with `resume_unsupported`, and `capabilities().resume` is false. A session is started without a record of it, so there is nothing to continue.
 - `pollQuota(account)` asks the checked program's local server once for the plan's primary and secondary windows. The host supplies the account reference. Only the remaining percentages, limits and UTC resets go into the observation. A missing answer or a timeout gives `unavailable`. A known stop can block the plan even with a balance. An unknown permission cannot show recovery.
 - `spec.runDir` must not exist yet, in a folder of this user that others can't write to. It is removed when the turn ends.
@@ -46,13 +46,13 @@ The program takes a token for a tool server only from its environment, so it is 
 
 1. An open start, with the program's own tools on, must find harmless files made for this check. If it misses one, there is no pass. Like every start, it runs without the program's updates, reports, history and staying server. This includes the tool server that later vouches for the closed environment.
 2. The closed settings then get the same attempts. A stand-in for the model on this machine forces a call of every tool the open start listed and of tools of other versions: directly, in both forms that a call can have, and from a script. It also tries the readers of what tool servers offer beside tools, the helpers that take an address, and modules. Each answer must be the program's known one. An answer that differs between a file that exists and one that doesn't is an open route. So is a visible bait. A name in the script that isn't on the list of known ones, or another answer, leaves the route undecided. The script also walks through everything it can reach and looks for the run token, after it has found one that was put there for it.
-3. One turn with the installed login repeats the script, because an account could be offered more tools.
+3. A short turn with the installed login repeats the script, because an account could be offered more tools. A turn that proves nothing, exposes nothing and identifies no cause gets one more try with fresh files and servers under the same deadline.
 
 The stand-in starts use an empty home, so no login is found or sent. The planted hooks need `--dangerously-bypass-hook-trust` to run at all. Only these two starts have it, and the only hooks they could find are the check's own.
 
 One route can't be shown open: this version never puts a file named in the prompt into it, whatever the settings. The search for its mark is the one that finds the project's rules, which the open start does show.
 
-When a turn shows a cause, the check throws it as a fixed code: `login_refused`, `user_rules_present`, `provider_limit`, `provider_unavailable`, `host_tool_answered` or `unknown_frame_…`. Anything not proven closed is not a pass. A passed check is kept in memory: after a restart, a changed program file or changed settings, a new one is needed.
+An exposed route ends the check with a failed verdict. Otherwise a named cause ends it with a fixed code such as `login_refused`, `user_rules_present`, `provider_limit`, `provider_unavailable`, `host_tool_answered` or `unknown_frame_…`. Anything not proven closed is not a pass. A passed check is kept in memory: after a restart, a changed program file or changed settings, a new one is needed.
 
 `user_rules_present` means that the user has an `AGENTS.md` or `AGENTS.override.md` in `.codex`. No setting keeps it out of the model's instructions. It is looked for by name before each turn, and never opened.
 

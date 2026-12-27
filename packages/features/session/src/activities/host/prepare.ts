@@ -35,26 +35,31 @@ function made<T>(host: SessionHostOptions, result: ContainerRuntimeResult<T>, co
 }
 export async function prepare(
   host: SessionHostOptions,
-  check: Checks,
+  profiles: ReadonlyMap<string, Checks>,
   receipt: AssemblyReceipt,
-  nativeResume: boolean,
 ) {
   const { projectId, runId, attemptId, generation, sessionId, assemblyDigest } = receipt;
   const fence = { runId, attemptId, generation };
-  requireHost(projectId === host.projectId && receipt.provider === "claude", "provider_unsupported");
+  requireHost(
+    projectId === host.projectId && (receipt.provider === "claude" || receipt.provider === "codex"),
+    "provider_unsupported",
+  );
   account(host.accountKind);
   requireHost(
     Array.isArray(host.accountEmails) && host.accountEmails.length > 0 && host.accountEmails.every(validAddress),
     "account_email_required",
   );
   const binding = await host.readLaunch(structuredClone(receipt));
-  requireHost(isDeepStrictEqual(receipt, binding.receipt) && binding.profileId === host.profileId, "receipt_mismatch");
+  requireHost(isDeepStrictEqual(receipt, binding.receipt), "receipt_mismatch");
+  const check = profiles.get(binding.profileId);
+  requireHost(check && check.provider === receipt.provider, "profile_mismatch");
   const content = verifyLaunchContent(receipt, binding.content);
   requireHost(content, "launch_content_mismatch");
   const { model, effort, sandboxImageDigest, skills, workspace, review } = content;
   requireHost(workspace || !review, "launch_content_mismatch");
-  requireHost(model === host.profile.model && effort === host.profile.effort, "profile_mismatch");
-  const { pins, evidence } = await check.passed();
+  requireHost(model === check.profile.model && effort === check.profile.effort, "profile_mismatch");
+  const { passed } = check;
+  const { pins, evidence } = await passed(binding);
   const { containers, image, root } = host;
   const checked = take(await containers.inspectImage(image), "image_missing");
   requireHost(
@@ -173,7 +178,7 @@ export async function prepare(
       cliDigest: pins.cliDigest,
       sandboxImageDigest,
       tokenHash,
-      nativeResume,
+      nativeResume: !!check.sessions,
     } satisfies ProvisionDisposition;
     async function bindingOf(presented: Fence) {
       requireHost(isCurrent(fence, presented), "attempt_superseded");
@@ -182,10 +187,12 @@ export async function prepare(
     }
     async function unchanged(signal: AbortSignal) {
       signal.throwIfAborted();
-      requireHost(isDeepStrictEqual((await check.passed(signal)).pins, pins), "material_change");
+      await passed(pins, signal);
     }
     return {
       resources,
+      check,
+      pins,
       receipt,
       ready,
       box,

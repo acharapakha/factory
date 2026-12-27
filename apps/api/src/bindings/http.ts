@@ -304,6 +304,7 @@ export async function startHttp(
           ? await route.handler(principal, input.value, params, security.stepUp)
           : await route.handler(principal, input.value, params);
     if (result === undefined) return problem(request, response, "access_denied");
+    if (route.operationId === "GetTicket") response.setHeader("cache-control", "no-store");
     // The contract asks for this header, so that no browser shows evidence as a page.
     sendJson(response, route.status, result, route.operationId === "GetEntryEvidence");
   }

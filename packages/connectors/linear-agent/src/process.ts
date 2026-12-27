@@ -1,8 +1,8 @@
-// Runs the headless agent: one process group per call, no shell, nothing inherited, always bounded.
+// Runs the headless agent: one process group per call, with a fixed environment and limits.
 
-import { spawn } from "node:child_process";
 import { homedir, tmpdir, userInfo } from "node:os";
-import { setTimeout as sleep } from "node:timers/promises";
+import { HostProblem, runBounded } from "@acharapakha/factory-platform/host-program";
+import { unavailable } from "./stream.ts";
 
 export interface AgentCommand {
   readonly file: string;
@@ -38,49 +38,12 @@ export const agentEnv = (): Readonly<Record<string, string>> => ({
   ENABLE_TOOL_SEARCH: "true",
 });
 
-/** Kills what is left of a process group. Returns false when nothing was left. */
-function killGroup(pid: number | undefined): boolean {
-  if (pid === undefined) return false;
+export const runAgentProcess: AgentProcess = async ({ file, args, env, cwd, input, timeoutMs, maxBytes, signal }) => {
   try {
-    return process.kill(-pid, "SIGKILL");
-  } catch {
-    return false;
+    return await runBounded({ path: file, args, env, cwd, input, killOnStop: true }, timeoutMs, maxBytes, signal);
+  } catch (error) {
+    if (!(error instanceof HostProblem)) throw error;
+    if (error.reason === "launch_failed") return { code: null, stdout: "" };
+    throw unavailable(error.reason);
   }
-}
-
-export const runAgentProcess: AgentProcess = async (command) => {
-  const { file, args, env, cwd, input, timeoutMs, maxBytes, signal } = command;
-  if (signal.aborted) return { code: null, stdout: "", stopped: "aborted" };
-  const child = spawn(file, [...args], { cwd, env: { ...env }, detached: true, stdio: ["pipe", "pipe", "ignore"] });
-  let stopped: AgentReply["stopped"];
-  const stop = (why: NonNullable<AgentReply["stopped"]>) => {
-    stopped ??= why;
-    killGroup(child.pid);
-  };
-  const abort = () => stop("aborted");
-  signal.addEventListener("abort", abort, { once: true });
-  const timer = setTimeout(() => stop("timeout"), timeoutMs);
-  const chunks: Buffer[] = [];
-  let bytes = 0;
-  child.stdout.on("data", (chunk: Buffer) => {
-    bytes += chunk.length;
-    if (bytes > maxBytes) stop("output_limit");
-    else chunks.push(chunk);
-  });
-  // The agent may exit before it reads its input; the exit code reports that.
-  child.stdin.on("error", () => {});
-  child.stdin.end(input);
-
-  const code = await new Promise<number | null>((resolve) => {
-    child.once("error", () => resolve(null));
-    // A process left behind could hold the output open, so it ends with its leader.
-    child.once("exit", () => killGroup(child.pid));
-    child.once("close", resolve);
-  });
-  clearTimeout(timer);
-  signal.removeEventListener("abort", abort);
-  while (killGroup(child.pid)) await sleep(5);
-  return stopped === undefined
-    ? { code, stdout: Buffer.concat(chunks).toString("utf8") }
-    : { code: null, stdout: "", stopped };
 };
