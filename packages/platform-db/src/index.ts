@@ -54,7 +54,14 @@ export {
   WORK_TYPE_MISMATCH,
   WORK_TYPE_RELEASE_MISMATCH,
 } from "./repositories/intakes.ts";
-export { readItem, readStageOutputs, readWork, recordItemTransition } from "./repositories/items.ts";
+export {
+  listStageTurns,
+  readItem,
+  readStageOutputs,
+  readWork,
+  recordItemTransition,
+  takeStageTurn,
+} from "./repositories/items.ts";
 export { readMailbox, readPresentation, redirectDelivery, scanMailbox } from "./repositories/mailbox.ts";
 export type { Intent } from "./repositories/outbox.ts";
 export {
