@@ -181,8 +181,8 @@ test("the installed program passes the check, works, stops and refuses a wrong t
   );
 });
 
-// Why: this is the reason why limits are refused. When a version stops loading the user's settings here, this fails,
-// and the limits can be read. It uses a home of its own without a login.
+// Why: the local server needs a home without user settings and skills. Revisit that guard if this changes.
+// This check uses a home of its own without a login.
 test("the program's local server still loads the settings and skills of its user", async () => {
   const home = join(root, "home");
   mkdirSync(join(home, ".codex", "skills", "planted"), { recursive: true });

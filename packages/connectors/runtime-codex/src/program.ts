@@ -13,6 +13,7 @@ import {
   HostProblem,
   type Program as InstalledProgram,
   isFields,
+  privateFolder,
   programEnvironment,
   programReader as readerOf,
   removeFolder,
@@ -119,17 +120,29 @@ export function programReader(
   });
 }
 
-/**
- * Refuses a user whose own rules file would reach the model: no setting keeps it out of the instructions, so it must
- * not be there. Only its name is looked for.
- */
-export async function checkUserRules(): Promise<void> {
-  const home = process.env.HOME ?? homedir();
-  for (const name of ["AGENTS.md", "AGENTS.override.md"]) {
-    const missing = await lstat(join(home, ".codex", name)).then(
+const userHome = () => join(process.env.HOME ?? homedir(), ".codex");
+const RULES = ["AGENTS.md", "AGENTS.override.md"];
+
+/** Check only names. Even a link or an unreadable directory means we cannot rule out user settings. */
+async function requireAbsent(home: string, names: readonly string[], reason: string): Promise<void> {
+  for (const name of names) {
+    const missing = await lstat(join(home, name)).then(
       () => false,
       (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT",
     );
-    if (!missing) throw new HostProblem("fatal", "user_rules_present");
+    if (!missing) throw new HostProblem("fatal", reason);
   }
+}
+
+/** No setting keeps these files out of the model's instructions. */
+export const checkUserRules = () => requireAbsent(userHome(), RULES, "user_rules_present");
+
+/** Unlike exec, app-server has no --ignore-user-config. Refuse settings in the program's own login directory. */
+export async function quotaHome(): Promise<string> {
+  const reason = "limits_need_user_settings";
+  const home = await privateFolder(userHome()).catch(() => {
+    throw new HostProblem("fatal", reason);
+  });
+  await requireAbsent(home, [...RULES, "config.toml", "hooks.json", "skills"], reason);
+  return home;
 }

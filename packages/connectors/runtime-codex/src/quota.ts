@@ -1,0 +1,134 @@
+// One question to the program's local server. No thread, run token or account details.
+import { randomUUID } from "node:crypto";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Id, QuotaObservation, QuotaWindow } from "@acharapakha/factory-contracts";
+import {
+  count,
+  exitCode,
+  type Fields,
+  HostProblem,
+  isFields,
+  isLeftBehind,
+  launch,
+  parseLine,
+  privateFolder,
+  programEnvironment,
+  readLines,
+  removeFolder,
+} from "@acharapakha/factory-platform/host-program";
+import { quotaArguments } from "./settings.ts";
+
+function kindOf(minutes: number | undefined, name: string): string {
+  if (minutes === undefined) return name;
+  if (minutes % 1440 === 0) return `${minutes / 1440}d`;
+  return minutes % 60 === 0 ? `${minutes / 60}h` : `${minutes}m`;
+}
+
+/** Keep the two windows together: a malformed second window could be the one that blocks the account. */
+function windowsOf(answer: Fields, now: number): QuotaWindow[] | undefined {
+  const { rateLimits: limits, ordinaryUsageAllowed: allowed } = answer;
+  if (!isFields(limits) || (limits.limitId != null && limits.limitId !== "codex")) return;
+  const windows: QuotaWindow[] = [];
+  for (const name of ["primary", "secondary"]) {
+    const value = limits[name];
+    if (value == null) continue;
+    if (!isFields(value)) return;
+    const used = count(value, "usedPercent");
+    const duration = count(value, "windowDurationMins");
+    const reset = count(value, "resetsAt");
+    if (used === undefined || used > 100 || duration === 0) return;
+    const kind = kindOf(duration, name);
+    if (windows.some((window) => window.kind === kind)) return;
+    // Unix seconds. A stale reset or milliseconds can't be used to schedule another attempt.
+    if (reset !== undefined && (reset * 1000 <= now || reset > 253_402_300_799)) return;
+    windows.push({
+      kind,
+      unit: "percent",
+      remaining: 100 - used,
+      limitReached: used === 100,
+      ...(reset !== undefined && { resetsAt: new Date(reset * 1000).toISOString() }),
+    });
+  }
+  // With unknown permission the protocol forbids inferring recovery from a balance.
+  if (!windows.some((window) => window.limitReached)) {
+    if (allowed === false || limits.rateLimitReachedType != null || limits.spendControlReached === true)
+      windows.push({ kind: "plan", unit: "unknown", limitReached: true });
+    else if (allowed !== true) return;
+  }
+  return windows.length === 0 ? undefined : windows;
+}
+
+const line = (message: object) => `${JSON.stringify(message)}\n`;
+
+async function ask(path: string, cwd: string, home: string, signal: AbortSignal) {
+  const env = { ...programEnvironment(process.env, cwd), HOME: cwd, CODEX_HOME: home };
+  signal.throwIfAborted();
+  const running = await launch({ path, args: quotaArguments(cwd), env, cwd, input: null });
+  const abort = () => void running.stop().catch(() => {});
+  signal.addEventListener("abort", abort, { once: true });
+  try {
+    signal.throwIfAborted();
+    const clientInfo = { name: "factory", version: "1" };
+    running.send(line({ id: 1, method: "initialize", params: { clientInfo } }));
+    let expected = 1;
+    let answer: Fields | undefined;
+    for await (const text of readLines(running.output)) {
+      const message = parseLine(text);
+      if (message.id === undefined && typeof message.method === "string") continue;
+      if (message.id !== expected || "method" in message || answer) return;
+      if ("error" in message) {
+        running.send(null);
+        await exitCode(running, signal);
+        return;
+      }
+      if (!isFields(message.result)) return;
+      if (expected === 1) {
+        if (message.result.codexHome !== home || typeof message.result.userAgent !== "string") return;
+        running.send(line({ method: "initialized" }));
+        running.send(line({ id: 2, method: "account/rateLimits/read", params: { excludeResetCreditDetails: true } }));
+        expected = 2;
+      } else {
+        answer = message.result;
+        running.send(null);
+      }
+    }
+    if ((await exitCode(running, signal)) === 0) return answer;
+  } finally {
+    signal.removeEventListener("abort", abort);
+    await running.stop();
+  }
+}
+
+export async function readQuota(
+  account: Id,
+  timeoutMs: number,
+  checked: (signal: AbortSignal) => Promise<{ path: string; home: string }>,
+): Promise<QuotaObservation> {
+  const signal = AbortSignal.timeout(timeoutMs);
+  const about = { provider: "codex", providerAccountRef: account };
+  const root = await mkdtemp(join(tmpdir(), "codex-quota-"));
+  try {
+    const cwd = await privateFolder(root);
+    const { path, home } = await checked(signal);
+    const answer = await ask(path, cwd, home, signal);
+    const now = Date.now();
+    const windows = answer && windowsOf(answer, now);
+    if (windows && !signal.aborted)
+      return {
+        ...about,
+        variant: "observed",
+        observedAt: new Date(now).toISOString(),
+        origin: "rpc",
+        windows,
+        measurementQuality: "reported",
+        evidenceRef: `codex-${randomUUID()}`,
+      };
+  } catch (error) {
+    if (isLeftBehind(error) || (error instanceof HostProblem && !signal.aborted)) throw error;
+  } finally {
+    await removeFolder({ root });
+  }
+  return { ...about, variant: "unavailable", observedAt: new Date().toISOString() };
+}
