@@ -203,7 +203,7 @@ export function openDirectory(options: Options) {
           await verify(run, projectId, ownerKey, []);
           const [row] = await run(sql.projectRow, projectId);
           if (!row) throw new ProvisionError("not_available");
-          return { ...row, openKinds: await run(sql.openKinds) };
+          return { ...row, openKinds: row.tag === "archived" ? [] : await run(sql.openKinds) };
         });
         if (standard) projects.push({ projectId, lifecycle: tag, version, openWork: openKinds.length > 0, openKinds });
         for (const kind of openKinds) kinds.add(kind);

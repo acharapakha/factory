@@ -40,7 +40,9 @@ export async function openItems(
   });
   // A standalone program login may name its one project through the switch alone.
   const archived = new Set(
-    env.FACTORY_ARCHIVED_PROJECTS === undefined ? [] : parseRunnerProjects(env.FACTORY_ARCHIVED_PROJECTS),
+    env.FACTORY_ARCHIVED_PROJECTS === undefined
+      ? []
+      : parseRunnerProjects(env.FACTORY_ARCHIVED_PROJECTS, "FACTORY_ARCHIVED_PROJECTS"),
   );
   const projects = new Set<string>(
     env.FACTORY_PROJECTS === undefined && (passthrough || archived.size)
@@ -116,5 +118,5 @@ export async function openItems(
       name: `project-${projectId}`,
       archived: archived.has(projectId),
     }));
-  return { bindings, checks, checked, visibleProjects, close };
+  return { bindings, checks, checked, visibleProjects, archived, close };
 }

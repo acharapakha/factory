@@ -6,7 +6,15 @@ import type { LocalProject, Programs } from "./factory.ts";
 import { type installation, resumeChecks } from "./recovery.ts";
 import type { Program, ProgramStage, StartupProgress } from "./supervisor.ts";
 
-/** The operator checks owner access to every project and never returns a partial list. */
+export function directory(env: Program["env"]) {
+  return inventory({
+    name: "project directory",
+    command: [process.execPath, "apps/migrate/src/main.ts", "directory"],
+    cwd: join(import.meta.dirname, "../.."),
+    env,
+  });
+}
+
 function inventory({ command: [file, ...args], cwd, env }: Program): Promise<Map<string, string>> {
   return new Promise((resolve, reject) => {
     execFile(file, args, { cwd, env, timeout: 30_000 }, (error, out, stderr) => {
@@ -59,18 +67,17 @@ export function launch(
   const several = projects.length > 1;
   const name = (job: string, p: LocalProject) => (several ? `${job} ${p.projectId}` : job);
   let selected = restored ?? projects;
-  let archived: readonly LocalProject[] = [];
+  let archived: string[] = [];
   /** Projects that should serve after this start. Admission stays closed unless every one of them can. */
   let expected = selected.length;
   let reopened = false;
-  const setup: ProgramStage = async () => {
-    const states = await inventory(rehearse(jobs.inventory));
+  const select = (states: Map<string, string>) => {
     for (const [id, state] of states)
       if (state === "active" && !projects.some((p) => p.projectId === id))
         say(`Project ${id} has no project file. It cannot start tickets.`);
-    archived = projects.filter((p) => states.get(p.projectId) === "archived");
-    selected = projects.filter((p) => {
-      if (several) say(`${p.label}: ${p.projectId}`);
+    archived = [...states].flatMap(([id, state]) => (state === "archived" ? [id] : []));
+    selected = selected.filter((p) => {
+      if (several && !restored) say(`${p.label}: ${p.projectId}`);
       const state = states.get(p.projectId);
       if (state !== "archived" && state !== "suspended") return true;
       say(`Project ${p.projectId} is ${state}. Skipping setup.`);
@@ -79,6 +86,9 @@ export function launch(
     expected = selected.length;
     compatible(selected);
     check(selected);
+  };
+  const setup: ProgramStage = async () => {
+    select(await inventory(rehearse(jobs.inventory)));
     for (const project of selected) project.checkFile();
     return selected.map(
       (p): Program => ({
@@ -95,16 +105,12 @@ export function launch(
       if (selected.length && !completed.length) throw new Error("No project completed setup.");
       selected = completed;
       await binding.save(selected);
-    }
-    if (restored && restored.length < projects.length) {
-      const states = await inventory(rehearse(jobs.inventory));
-      archived = projects.filter((p) => states.get(p.projectId) === "archived");
-    }
-    for (const project of [...selected, ...archived]) project.checkFile();
+    } else select(await directory(jobs.migration.env));
+    for (const project of selected) project.checkFile();
     const recoveryOnly = satOut.includes("recovery check");
     const api = jobs.api(selected, recoveryOnly);
     const start = afterUpdate && selected.length ? [rehearse(jobs.close(selected))] : [];
-    const history = archived.length ? { FACTORY_ARCHIVED_PROJECTS: archived.map((p) => p.projectId).join(",") } : {};
+    const history = archived.length ? { FACTORY_ARCHIVED_PROJECTS: archived.join(",") } : {};
     start.push(
       rehearse({ ...api, env: { ...api.env, ...history, FACTORY_BOOT_ID: bootId, FACTORY_READINESS_FILE: file } }),
     );
@@ -156,7 +162,7 @@ export function launch(
   const reopen: ProgramStage = () => {
     if (!expected || ready.length !== expected) return [];
     reopened = true;
-    return [rehearse(jobs.reopen([...selected, ...archived]))];
+    return [rehearse(jobs.reopen(selected))];
   };
   // A previous selection may have left a stopped container with the old mount.
   const mounted: ProgramStage = () => {

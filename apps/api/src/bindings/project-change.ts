@@ -33,8 +33,6 @@ export async function runChange(
   } catch (error) {
     if (error instanceof SetupProblem) throw error;
     if (error instanceof ProvisionError) {
-      if (error.code === "archive_blocked")
-        throw new SetupProblem(`Cannot archive while these remain unresolved: ${error.subject}.`);
       if (error.code === "ticket_open")
         throw new SetupProblem("A ticket is still open. Wait until it ends before adding a protected path.");
       throw error;

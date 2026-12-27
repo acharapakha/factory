@@ -7,13 +7,13 @@ import { setTimeout as pause } from "node:timers/promises";
 import { promisify } from "node:util";
 import { type ProjectId, validateCommandId, validateProjectId } from "../../packages/contracts/src/index.ts";
 import { createClient } from "../../packages/contracts/src/sdk.ts";
-import { inspectTemporal } from "../../packages/platform/temporal/src/inspection.ts";
 import {
   ADMISSION_WARNING,
   addresses,
   databaseEnv,
   localProjects,
   onlyStart,
+  outsideWork,
   type Places,
   places,
   previousStart,
@@ -21,6 +21,7 @@ import {
   readStack,
   type Stack,
 } from "./factory.ts";
+import { directory } from "./launch.ts";
 import { offline, requireClear, selected } from "./maintenance.ts";
 import { verifiedStorage } from "./recovery.ts";
 
@@ -100,8 +101,9 @@ export async function blockers(at: Places, stack: Stack, served: readonly string
     throw new Refused("The installed inventory is incomplete.");
   if (history.some((id) => !projects.some((p) => p.projectId === id && p.lifecycle === "archived")))
     throw new Refused("A project served only for history is not archived.");
+  const current = projects.filter((p) => p.lifecycle !== "archived");
   const found: string[] = [];
-  for (const project of projects) {
+  for (const project of current) {
     const { projectId } = project;
     if (!validateProjectId(projectId)) throw new Refused("Invalid project in the inventory.");
     if (project.lifecycle === "provisioning") found.push(`${projectId} provisioning`);
@@ -115,19 +117,8 @@ export async function blockers(at: Places, stack: Stack, served: readonly string
           : rows.length;
       if (count) found.push(`${projectId} ${name}: ${count}`);
     }
-    if (lstatSync(join(at.data, projectId, "host/active.json"), { throwIfNoEntry: false }))
-      found.push(`${projectId} host cleanup`);
   }
-  if (found.length) return found;
-  const signal = AbortSignal.timeout(30_000);
-  const inspected = await inspectTemporal(`127.0.0.1:${stack.temporalPort}`, projects, {
-    limit: { signal, deadline: Date.now() + 30_000 },
-  });
-  for (const project of inspected) {
-    if (project.state !== "registered") throw new Refused(`Cannot inspect workflows for ${project.projectId}.`);
-    if (project.running.length) found.push(`${project.projectId} running workflows: ${project.running.length}`);
-  }
-  return found;
+  return found.length ? found : outsideWork(at, stack, current);
 }
 
 /** Leave the old build in charge, including on timeout. An explicit abort must not be undone by the next poll. */
@@ -172,7 +163,9 @@ export async function servedProjects(at: Places, env: NodeJS.ProcessEnv) {
   const local = (await localProjects(at, env)).map(({ projectId }) => projectId);
   const projects = env.FACTORY_PROJECTS?.split(",").map((id) => id.trim()) ?? local;
   if (
-    !projects.some((id) => local.includes(id)) ||
+    !(local.length
+      ? projects.some((id) => local.includes(id))
+      : lstatSync(join(at.home, "installation.json"), { throwIfNoEntry: false })) ||
     !projects.every(validateProjectId) ||
     new Set(projects).size !== projects.length
   )
@@ -193,28 +186,32 @@ async function main(env: NodeJS.ProcessEnv) {
     requireClear(home);
     owner = { baseUrl: `http://127.0.0.1:${addresses(env).api}`, token: env.FACTORY_TOKEN ?? "" };
     const { authorizedChoices } = await createClient(owner).getCapabilities(call);
-    if (authorizedChoices.length !== projects.length || !authorizedChoices.every((id) => projects.includes(id)))
-      throw new Refused(
+    const mismatch = () =>
+      new Refused(
         `This login sees these projects in the running factory: ${authorizedChoices.join(", ") || "none"}. ` +
           `Expected were: ${projects.join(", ")}. If only an archived or suspended project is missing, run this again ` +
           `with FACTORY_PROJECTS=${authorizedChoices.join(",")}. Otherwise use the login of an owner who sees all.`,
       );
-    // Archived files keep their history visible but have no writable admission gate.
-    for (const projectId of projects) {
+    if (!projects.every((id) => authorizedChoices.includes(id))) throw mismatch();
+    // A project can remain readable after its file was removed or replaced.
+    for (const projectId of authorizedChoices) {
       const { operations } = await createClient({ ...owner, projectId }).getProjectCapabilities(call);
-      if (!operations.includes("DrainAdmission") && operations.includes("GetAdmission")) history.push(projectId);
-    }
-    if (action === "abort") {
-      requireClear(home);
-      await reopen(
-        owner,
-        projects.filter((id) => !history.includes(id)),
-      );
-      requireClear(home);
-      console.log("Admission is open.");
-      return;
+      if (!operations.includes("DrainAdmission") && operations.includes("GetAdmission")) {
+        history.push(projectId);
+        if (!projects.includes(projectId)) projects.push(projectId);
+      } else if (!projects.includes(projectId)) throw mismatch();
     }
   }
+  const abort = async (owner: Owner) => {
+    requireClear(home);
+    await reopen(
+      owner,
+      projects.filter((id) => !history.includes(id)),
+    );
+    requireClear(home);
+    console.log("Admission is open.");
+  };
+  if (action === "abort" && owner && !history.length) return abort(owner);
   using _held = action === "stopped" ? onlyStart(home) : undefined;
   const { at, env: chosen, config: managed } = selected(home, env, "deploy/local");
   if (action === "stopped") {
@@ -232,6 +229,13 @@ async function main(env: NodeJS.ProcessEnv) {
       })
     ).stdout;
   const stack = readStack(config);
+  if (action === "abort" && owner) {
+    if (managed) verifiedStorage(at, managed, settings, "running");
+    const states = await directory(databaseEnv(at, stack));
+    if (history.some((id) => states.get(id) !== "archived"))
+      throw new Refused("A project served only for history is not archived.");
+    return abort(owner);
+  }
   await waitForUpdate(
     owner,
     projects.filter((id) => !history.includes(id)),

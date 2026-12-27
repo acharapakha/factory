@@ -88,20 +88,22 @@ async function run(at: Places, args: string[]) {
   const { scope } = question(load(at), args);
   if (!FACTORY_TOKEN) throw new Error();
   const projects = await localProjects(at, settings);
-  if (!projects.length) throw new Error();
-  await incidentStack(at, settings, (stack) =>
-    spawn(process.execPath, ["apps/api/src/main.ts", "incident", ...args], {
+  await incidentStack(at, settings, (stack, states) => {
+    const current = projects.filter((p) => states.get(p.projectId) !== "archived");
+    if (!current.length && (!states.size || [...states.values()].some((state) => state !== "archived")))
+      throw new Error();
+    return spawn(process.execPath, ["apps/api/src/main.ts", "incident", ...args], {
       stdio: "inherit",
       env: {
         ...databaseEnv(at, stack),
         FACTORY_LOGIN_ROOT: at.logins,
         FACTORY_TOKEN,
-        FACTORY_APPROVAL_CODE: String(projects.some((p) => p.approvalCode)),
+        FACTORY_APPROVAL_CODE: String(current.some((p) => p.approvalCode)),
         FACTORY_INCIDENT_REGISTER: registerPath(at),
         FACTORY_INCIDENT_SCOPE: scope,
       },
-    }),
-  );
+    });
+  });
   // A new detection during the prompt takes precedence, even for the same entry.
   using _register = lockRegister(at);
   const record = load(at);

@@ -230,6 +230,7 @@ export async function startHttp(
     bodyTimeout = 5_000,
     clientAuth,
     visibleProjects = () => [],
+    archived,
     checks,
   }: {
     readonly host: string;
@@ -239,6 +240,7 @@ export async function startHttp(
     readonly bodyTimeout?: number;
     readonly clientAuth?: BindClientAuth;
     readonly visibleProjects?: VisibleProjects;
+    readonly archived?: ReadonlySet<string>;
     readonly checks?: Pick<GatewayOptions, "scanner" | "protectedValues" | "timeouts">;
   },
   bindings: readonly Binding[],
@@ -283,6 +285,14 @@ export async function startHttp(
     const params = Object.fromEntries(route.parameters.map(({ name, index }) => [name, segments[index] ?? ""]));
     if (!Object.values(params).every(validateId)) return problem(request, response, "invalid_request");
 
+    // Intake checks owner access and replays existing receipts before refusing new starts as unroutable.
+    if (
+      route.scope === "project" &&
+      route.method !== "GET" &&
+      route.operationId !== "SubmitIntake" &&
+      archived?.has(params.projectId ?? "")
+    )
+      return problem(request, response, "access_denied");
     const security = readStepUp(request, route.operationId);
     if (!security) return problem(request, response, "invalid_request");
     const input = await readInput(route, params, query, request, response, bodyTimeout, security.stepUp);

@@ -5,16 +5,16 @@ import { StartError } from "./database.ts";
 
 export type ProjectReady = (projectId: ProjectId) => boolean;
 
-export function parseRunnerProjects(raw: string | undefined): readonly ProjectId[] {
+export function parseRunnerProjects(raw: string | undefined, variable = "FACTORY_PROJECTS"): readonly ProjectId[] {
   const trimmed = raw?.trim() ?? "";
-  if (!trimmed) throw new StartError("FACTORY_PROJECTS must name at least one project");
+  if (!trimmed) throw new StartError(`${variable} must name at least one project`);
   const projectIds: ProjectId[] = [];
   const seen = new Set<string>();
   for (const part of trimmed.split(",")) {
     const projectId = part.trim();
     if (!validateProjectId(projectId) || !formats.uuid(projectId))
-      throw new StartError("FACTORY_PROJECTS names an invalid projectId");
-    if (seen.has(projectId)) throw new StartError("FACTORY_PROJECTS names a project more than once");
+      throw new StartError(`${variable} names an invalid projectId`);
+    if (seen.has(projectId)) throw new StartError(`${variable} names a project more than once`);
     seen.add(projectId);
     projectIds.push(projectId);
   }

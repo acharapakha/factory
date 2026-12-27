@@ -299,15 +299,16 @@ async function compare(snapshot: Inventory, address: string, projectId: string) 
     waiting.push("Database inventory incomplete.");
     for (const unread of snapshot.unread) waiting.push(`${unread.projectId} database ${unread.reason}`);
   }
-  const requests = snapshot.projects.map(request);
+  const current = snapshot.projects.filter((p) => p.lifecycle !== "archived");
+  const requests = current.map(request);
   const configured = projectId.split(",").filter(Boolean);
   for (const id of configured)
-    if (snapshot.state === "complete" && !requests.some((r) => r.projectId === id))
+    if (snapshot.state === "complete" && !snapshot.projects.some((r) => r.projectId === id))
       blocked.push(`${id} is absent from the database`);
   const results = await inspectTemporal(address, requests, {
     limit: { deadline: Date.now() + 30_000, signal: AbortSignal.timeout(30_000) },
   }).catch(() => []);
-  for (const [index, project] of snapshot.projects.entries()) {
+  for (const [index, project] of current.entries()) {
     const routes = requests[index]?.routes ?? [];
     const { projectId: id, deliveries } = project;
     if (configured.includes(id) && project.lifecycle !== "active") blocked.push(`${id} is ${project.lifecycle}`);

@@ -66,9 +66,6 @@ export function readProjects(
   }
 
   const ids = new Map<string, string>();
-  const repositories = new Map<string, string>();
-  const teams = new Map<string, string>();
-  const profiles = new Map<string, { file: string; definition: string }>();
   const notices: string[] = [];
   const projects = files.map(({ file, label }) => {
     const single = file === legacy && files.length === 1;
@@ -76,6 +73,34 @@ export function readProjects(
     const parsed = parseProjectFileWithLaunch(text, defaults);
     if (!parsed.ok) throw new Error(`${file}, line ${parsed.error.line}: ${parsed.error.code}`);
     const { project, launch } = parsed.value;
+    const previous = ids.get(project.projectId);
+    if (previous) throw new Error(`${file} conflicts with ${previous}: projectId.`);
+    ids.set(project.projectId, file);
+
+    let allowedHosts = launch.allowedHosts ?? [];
+    if (file === legacy && launch.allowedHosts === undefined) {
+      allowedHosts = legacyAllowedHosts.split(",").flatMap((host) => host.trim() || []);
+      if (!allowedHosts.every(isAllowedHost))
+        throw new Error(`${file}: FACTORY_ALLOWED_HOSTS contains an invalid hostname.`);
+      if (!single && allowedHosts.length)
+        notices.push(`${file} inherits its allowed hosts from FACTORY_ALLOWED_HOSTS.`);
+    }
+    // Setup opens this file again. Never serve a different set of switches than the one we checked.
+    const checkFile = () => {
+      if (text !== readProjectFile(file, single)) throw new Error(`${file} changed during startup. Start again.`);
+    };
+    return { file, label, project, ...launch, allowedHosts, checkFile };
+  });
+  return { projects, notices };
+}
+
+export function checkConflicts(
+  projects: readonly Pick<ReturnType<typeof readProjects>["projects"][number], "file" | "project">[],
+) {
+  const repositories = new Map<string, string>();
+  const teams = new Map<string, string>();
+  const profiles = new Map<string, { file: string; definition: string }>();
+  for (const { file, project } of projects) {
     const conflict = (field: string, earlier: string) => {
       throw new Error(`${file} conflicts with ${earlier}: ${field}.`);
     };
@@ -84,7 +109,6 @@ export function readProjects(
       if (earlier && earlier !== file) conflict(field, earlier);
       seen.set(key, file);
     };
-    unique(ids, project.projectId, "projectId");
     for (const entry of project.configuration.repos) {
       const remote = githubRepository(entry);
       if (!remote) throw new Error(`${file}: configuration.repos must name GitHub repositories.`);
@@ -115,20 +139,5 @@ export function readProjects(
         conflict("profileId has different provider, model, effort or modelClass", earlier.file);
       profiles.set(id, { file, definition });
     }
-
-    let allowedHosts = launch.allowedHosts ?? [];
-    if (file === legacy && launch.allowedHosts === undefined) {
-      allowedHosts = legacyAllowedHosts.split(",").flatMap((host) => host.trim() || []);
-      if (!allowedHosts.every(isAllowedHost))
-        throw new Error(`${file}: FACTORY_ALLOWED_HOSTS contains an invalid hostname.`);
-      if (!single && allowedHosts.length)
-        notices.push(`${file} inherits its allowed hosts from FACTORY_ALLOWED_HOSTS.`);
-    }
-    // Setup opens this file again. Never serve a different set of switches than the one we checked.
-    const checkFile = () => {
-      if (text !== readProjectFile(file, single)) throw new Error(`${file} changed during startup. Start again.`);
-    };
-    return { file, label, project, ...launch, allowedHosts, checkFile };
-  });
-  return { projects, notices };
+  }
 }

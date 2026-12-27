@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { machineDefaults } from "../../../packages/features/projects/src/api/index.ts";
 import { loadPacks } from "../../../packages/platform/packs/src/index.ts";
-import { readProjects } from "../projects.ts";
+import { checkConflicts, readProjects } from "../projects.ts";
 
 const { common, presets } = await loadPacks();
 const defaults = machineDefaults({ image: "none", dataRoot: "/" }, { common, presets });
@@ -111,7 +111,7 @@ for (const [description, field, second] of [
     write("project.yaml", file(1).replace("workType: ticket_without_validation", "workType: ticket_with_review"));
     write("projects/second.yaml", second);
     assert.throws(
-      () => readProjects(home, defaults),
+      () => checkConflicts(readProjects(home, defaults).projects),
       (error) =>
         error instanceof Error && ["second.yaml", "project.yaml", field].every((part) => error.message.includes(part)),
     );

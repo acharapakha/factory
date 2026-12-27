@@ -209,7 +209,7 @@ Keep the installed checkout as your working directory. Use the same environment 
 3. Stop the verified old launcher. With only its stack running, repeat the check with `stopped`. It checks the start lock, recorded processes, API, tools and runner ports, and proxy before looking for late work. If work remains, restart the old build. Stop the stack and take a verified backup before expansion.
 4. Install the checked commit and start with `pnpm factory:up --after-update`. This closes admission before the API listens, including on the first upgrade. It reopens admission only after the API and the worker and runner of every project that is not archived or suspended are ready. Otherwise new starts remain closed: repair the project, then use `abort` below. If restoring a backup, restore its matching build too.
 
-To abandon an update while the API runs, use `node "$candidate/deploy/local/update.ts" abort` with the same owner login and settings. This reopens every configured project without changing its mode or limit. An ordinary restart leaves the gate as it was. If reopening fails, the command tries to close admission again. If it cannot confirm that every project is closed, treat admission as open. With the API running, use `drain` to close it or `abort` to reopen it.
+To abandon an update while the API runs, use `node "$candidate/deploy/local/update.ts" abort` with the same owner login and settings. This reopens each writable project without changing its mode or limit. The command checks read-only projects against the database before skipping them. An ordinary restart leaves the gate as it was. If reopening fails, the command tries to close admission again. If it cannot confirm that every project is closed, treat admission as open. With the API running, use `drain` to close it or `abort` to reopen it.
 
 ## Maintenance on a managed installation
 
@@ -277,7 +277,7 @@ If you lose the answer, repeat the same command with `--command-id <id>` to reco
 
 ## Archive a project permanently
 
-Stop the factory and leave the migrated database running. Use the owner's terminal login and the UUID from `project inventory`.
+Stop the factory and leave PostgreSQL and Temporal running. Finish or cancel a pending maintenance restart first. Use the owner's terminal login and the UUID from `project inventory`.
 
 ```sh
 node deploy/local/factory.ts project archive "$projectId"
@@ -285,7 +285,7 @@ node deploy/local/factory.ts project archive "$projectId"
 
 Check the UUID and version before entering your six-digit authenticator code. If work or a binding blocks archive, the command lists its kind and ID. To recover a lost answer, repeat the command with `--command-id <id>` using the ID printed before the prompt.
 
-The UUID can never be reactivated or reused. Keep its project file to read earlier tickets and diffs with `--project <UUID>` after the next start. The launcher skips setup and starts no worker or runner for it.
+The UUID can never be reactivated or reused. You can remove or replace its project file and reuse its repository, teams and profile names. After the next `factory:up`, read earlier tickets and diffs with `--project <UUID>`. The launcher skips setup and starts no worker or runner for it.
 
 ## Check stored projects
 

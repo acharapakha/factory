@@ -273,6 +273,7 @@ test("fresh install and reboot through the app and service logins", async (t) =>
   assert.equal(run("verify").status, 0);
   assert.equal(await plan.verify(config), "stopped");
   assert.equal(await plan.inventory(config), "expand");
+  assert.deepEqual(await plan.directory(config), { state: "expand", projects: [] });
   assert.deepEqual(await history(), before);
   assert.equal(run().status, 0);
   assert.deepEqual(await history(), before);
@@ -519,6 +520,9 @@ async function inventoryProof(t: TestContext) {
     ),
   };
   const report = { state: "complete", projects: [pending, suspended] };
+  const listed = spawnSync(process.execPath, ["apps/migrate/src/main.ts", "directory"], { encoding: "utf8" });
+  assert.equal(listed.status, 0, listed.stderr);
+  assert.deepEqual(JSON.parse(listed.stdout), { state: "ready", projects: [{ projectId: a, lifecycle: "active" }] });
   const complete = inventory();
   assert.equal(complete.status, 0);
   assert.deepEqual(JSON.parse(complete.stdout), report);
@@ -551,6 +555,13 @@ async function inventoryProof(t: TestContext) {
     summary.projects.map((p) => [...p.openKinds].sort()),
     [["deliveries", "intakes"]],
   );
+  await owner.query("update public.projects set lifecycle=4 where id=$1", [a]);
+  assert.deepEqual((await directory.inventory(client)).projects[0]?.openKinds, []);
+  assert.deepEqual(await installed.inventory(config), {
+    state: "complete",
+    projects: [{ ...pending, lifecycle: "archived", intakes: [], deliveries: [] }, suspended],
+  });
+  await owner.query("update public.projects set lifecycle=2 where id=$1", [a]);
   await owner.query("delete from public.project_grants where principal_id=decode($1,'hex')", [key(client.actor)]);
   await owner.query("delete from public.principals where id=decode($1,'hex')", [key(client.actor)]);
 
@@ -7274,6 +7285,36 @@ test("archive waits for the project and reports only its outstanding work and li
     update public.run_fences set run_state='{"tag":"completed","runId":"run"}';
     update public.outbox set state=2;
     update public.intakes set record='{"disposition":"dismissed"}'`);
+  // These can all outlive the item and its run. A dead dispatch still needs the owner.
+  await raw.query("update public.outbox set state=3,delivery_outcome='retry_exhausted'");
+  await raw.query(
+    `insert into public.outbox(project_id,id,kind,dedupe_key,topic,event_id,state,created_at,next_try,attempt_count)
+     values ($1,$1,2,'wake','topic','event',1,now(),now(),0)`,
+    [projectId],
+  );
+  await raw.query("insert into public.runs values ($1,'run','work','stage','assignment','provider',null)", [projectId]);
+  await raw.query("insert into public.attempts values ($1,'run',1,'attempt')", [projectId]);
+  await raw.query("insert into public.turns values ($1,'assignment',1,'run',1,'attempt','[]',true)", [projectId]);
+  await raw.query(
+    `insert into public.human_steps(project_id,step_id,item_id,assignment_id,owner_key,setup,state,waiter,revision)
+     values ($1,'step','work','assignment',sha256('owner'::bytea),'{}','with_human','waiting',1)`,
+    [projectId],
+  );
+  await raw.query(
+    `insert into public.tracker_updates values ($1,'next','start','completed','old','new','verifying',null,1,null)`,
+    [projectId],
+  );
+  assert.deepEqual(await inspect(), [
+    { kind: "dispatch", id: dispatch },
+    { kind: "human_step", id: "step" },
+    { kind: "tracker_update", id: "next" },
+    { kind: "turn", id: "run" },
+    { kind: "wake", id: projectId },
+  ]);
+  await raw.query(`update public.outbox set state=2,delivery_outcome=null;
+    update public.turns set reserved=false;
+    update public.human_steps set outcome='{}';
+    update public.tracker_updates set state='confirmed'`);
   assert.deepEqual(await inspect(), []);
   await raw.query("update public.projects set lifecycle=4 where id=$1", [projectId]);
   await assert.rejects(inspect(), { code: "not_available" });

@@ -1,6 +1,8 @@
 import { validateId } from "@acharapakha/factory-contracts";
 import { live } from "../directory.ts";
 import { declare } from "./declare.ts";
+import { unsettledTrackerUpdate } from "./intakes.ts";
+import { approvals, deliveries, humanSteps, runs, turns } from "./projects.ts";
 import { OPEN_WORK } from "./releases.ts";
 
 // A verified call can still have applied=unknown. Otherwise require proof of no effect,
@@ -16,15 +18,13 @@ const settled = `case
         and s.receipt->>'cause' in ('retry_budget_spent','absent_past_budget')))
 end`;
 
-const openApproval = "state not in ('denied','voided','expired','consumed')";
-
 // A gate can reject an item after planning but before even requesting approval.
 // A dispatch that never left can reset the receipt counter, so also check the broker's
 // attempt history and even released invocations.
 const unsent = `o.state='planned' and o.body->'attempts'='[]'::jsonb
   and exists(select from public.items_projection p where p.item_id=o.proposal->'scope'->>'itemId'
     and p.status in ('failed','closed','cancelled'))
-  and not exists(select from public.approvals where item_id=o.proposal->'scope'->>'itemId' and ${openApproval})
+  and not exists(select from (${approvals}) a where item_id=o.proposal->'scope'->>'itemId')
   and not exists(select from public.step_invocations i where i.operation_id=o.operation_id)`;
 
 // The proposal names every expected step. Match by ordinal as well as ID so neither
@@ -56,17 +56,20 @@ const unresolved = `select o.operation_id from public.operations o
    and evidence.total=case when jsonb_typeof(o.body->'plan'->'steps')='array' then jsonb_array_length(o.body->'plan'->'steps') end
  ) is not true`;
 
-const kinds = ["item", "intake", "run", "dispatch", "approval", "invocation", "operation", "binding"] as const;
+const workKinds = ["item", "intake", "run", "dispatch", "wake", "turn", "human_step", "tracker_update"] as const;
+const kinds = [...workKinds, "approval", "invocation", "operation", "binding"] as const;
 
 /** Run after locking the project. Only connector bindings live outside its tenant scope. */
 export const blockers = declare<[], { kind: (typeof kinds)[number]; id: string }>(
   "private",
   `select case when intake_id is null then 'item' else 'intake' end as kind,coalesce(intake_id,item_id) as id
      from (${OPEN_WORK}) work
-   union all select 'run',run_id from public.run_fences
-     where coalesce(run_state->>'tag','') not in ('completed','failed','superseded','cancelled')
-   union all select 'dispatch',id::text from public.outbox where kind=1 and state=1
-   union all select 'approval',approval_id from public.approvals where ${openApproval}
+   union all select 'run',run_id from (${runs}) r
+   union all select case when kind=1 then 'dispatch' else 'wake' end,id::text from (${deliveries}) d
+   union all select 'turn',run_id from (${turns}) t
+   union all select 'human_step',step_id from (${humanSteps}) h where not ended
+   union all select 'tracker_update',item_id from public.tracker_updates u where ${unsettledTrackerUpdate}
+   union all select 'approval',approval_id from (${approvals}) a
    union all select 'invocation',attempt_ref from public.step_invocations where state not in ('released','consumed')
    union all select 'operation',operation_id from (${unresolved}) effects
    union all select 'binding',encode(connector_instance_id,'hex') from public.connector_bindings

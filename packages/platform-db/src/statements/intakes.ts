@@ -220,6 +220,8 @@ interface TrackerFacts {
 }
 const isStatus = (v: unknown): v is TrackerStatus => v === "started" || v === "completed" || v === "unstarted";
 
+export const unsettledTrackerUpdate = "u.state not in ('confirmed','superseded')";
+
 // The accepted record names an approval, not an item. Follow its assessment to the current route,
 // including when the item ended before it could record the stage evidence.
 export const trackerFacts = declare<[string | null], TrackerFacts>(
@@ -243,7 +245,7 @@ export const trackerFacts = declare<[string | null], TrackerFacts>(
       and a.body#>>'{assessment,scope,itemId}'=i.item_id
       and exists(select from jsonb_array_elements(p.route) e
         where e->>'traversalId'=a.body#>>'{assessment,scope,traversalId}') limit 1) proof on true
-  left join public.tracker_updates u on u.item_id=i.item_id and u.state not in ('confirmed','superseded')
+  left join public.tracker_updates u on u.item_id=i.item_id and ${unsettledTrackerUpdate}
   left join lateral (select desired,target_state_id from public.tracker_updates
     where item_id=i.item_id and state='confirmed' order by confirmation desc limit 1) c on true
   where i.try_number is not null and i.record->>'disposition'='admitted' and i.ticket ? 'tracker'

@@ -21,16 +21,18 @@ import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { uuid } from "../../packages/contracts/src/formats.ts";
+import { type ProjectId, validateProjectId } from "../../packages/contracts/src/index.ts";
 import { machineDefaults } from "../../packages/features/projects/src/api/index.ts";
 import { readProfiles, type WorkerProfiles } from "../../packages/features/projects/src/profiles.ts";
 import { mapping, readProjectYaml } from "../../packages/features/projects/src/project-yaml.ts";
 import { criticalPathsOf, passthroughOf } from "../../packages/features/projects/src/switches.ts";
 import { parseAccountEmails } from "../../packages/features/session/src/activities/host/accounts.ts";
 import { loadPacks } from "../../packages/platform/packs/src/index.ts";
-import { compatible, launch } from "./launch.ts";
+import { directory, launch } from "./launch.ts";
 import { acceptPause, cancelResume, requireClear, restartRequested, selected, watchIncident } from "./maintenance.ts";
-import { readProjects } from "./projects.ts";
-import { installation, localReport } from "./recovery.ts";
+import { checkConflicts, readProjects } from "./projects.ts";
+import { installation, localReport, verifiedStorage } from "./recovery.ts";
 import { type Program, supervise } from "./supervisor.ts";
 
 const REPOSITORY = realpathSync(join(import.meta.dirname, "../.."));
@@ -275,7 +277,11 @@ function programs(
       withinMs: 90_000,
       command: [node, "deploy/local/update.ts", "abort"],
       cwd,
-      env: { ...gate(projects), ...pick(env, ["FACTORY_PORT"]) },
+      env: {
+        ...forDocker(env),
+        ...gate(projects),
+        ...pick(env, ["FACTORY_PORT", "COMPOSE_FILE", "COMPOSE_PROJECT_NAME"]),
+      },
     }),
     migration: {
       name: "database migration",
@@ -783,6 +789,7 @@ const installed = (env: NodeJS.ProcessEnv, name: string) =>
     .find((path) => isAbsolute(path) && existsSync(path));
 
 export interface LocalProject extends Project {
+  readonly project: ReturnType<typeof readProjects>["projects"][number]["project"];
   readonly label: string;
   readonly allowedHosts: readonly string[];
   checkFile(): void;
@@ -821,7 +828,7 @@ async function configured(at: Places, env: NodeJS.ProcessEnv, missing: string[])
         model,
         profiles: { [profileId]: _, ...extraProfiles },
       } = project;
-      projects.push({ ...launch, projectId, profileId, ...model, extraProfiles });
+      projects.push({ ...launch, project, projectId, profileId, ...model, extraProfiles });
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : "Cannot read project files.";
@@ -847,7 +854,7 @@ async function configured(at: Places, env: NodeJS.ProcessEnv, missing: string[])
 
 /** The local projects for the update and incident tools. A home with one file keeps the original, shorter check. */
 export async function localProjects(at: Places, env: NodeJS.ProcessEnv) {
-  if (!existsSync(join(at.home, "projects"))) {
+  if (!existsSync(join(at.home, "projects")) && existsSync(projectFile(at))) {
     const project = readProject(at);
     if (Array.isArray(project)) throw new Refused(project.join("\n"));
     return [project];
@@ -882,8 +889,9 @@ async function lookAtMachine(at: Places, env: NodeJS.ProcessEnv, docker: boolean
     const original = readProject(at);
     if (Array.isArray(original)) diagnostics.push(...original);
   }
-  // Only a set of projects needs inventory to decide which accounts and codes are required.
-  if (!docker || projects.length <= 1) missing.push(...projectProblems(at, projects));
+  // Once a database exists even the only project file can belong to an archive.
+  if (!docker || (projects.length <= 1 && !existsSync(join(at.secrets, "postgres"))))
+    missing.push(...projectProblems(at, projects));
   else if (existsSync(accountFile(at))) missing.push(...listed(accountProblem(at)));
   missing.push(...diagnostics);
   for (const project of projects) missing.push(...(await checkProject(project, env)));
@@ -1042,7 +1050,10 @@ export async function prerequisites(
   if (mode === "update") {
     for (const [role, password] of Object.entries(stack.passwords))
       checkPassword(join(at.secrets, "postgres", role), password);
-    const problems = projectProblems(at, found.projects);
+    const states = await directory(databaseEnv(at, stack));
+    const current = found.projects.filter((p) => states.get(p.projectId) !== "archived");
+    checkConflicts(current);
+    const problems = projectProblems(at, current);
     if (problems.length) throw new Error(problems.join("\n"));
   }
   return { stack, state, ...found, config, settings };
@@ -1094,17 +1105,18 @@ export async function up(
   );
   const restored = resume ? await binding.check(state === "up") : undefined;
   if (!resume && choice.pair) binding.checkStack(state === "up");
+  const prepareHost = () => {
+    prepare(at, stack);
+    for (const { projectId } of projects.slice(1)) clearProxy(join(at.proxy, `${projectId}.json`));
+  };
   const check = (selected: readonly LocalProject[]) => {
+    checkConflicts(selected);
     const missing = projectProblems(at, selected);
     if (missing.length) throw new Error(`The factory can't start yet:\n${missing.map((m) => `  - ${m}`).join("\n")}`);
+    if (resume) prepareHost();
   };
-  if (restored) {
-    compatible(restored);
-    check(restored);
-  }
   if (!continueStartup()) return;
-  prepare(at, stack);
-  for (const { projectId } of projects.slice(1)) clearProxy(join(at.proxy, `${projectId}.json`));
+  if (!resume) prepareHost();
   const { token, boardToken } = await startLogins(at, env, say, !resume);
 
   const stop = new AbortController();
@@ -1228,12 +1240,38 @@ async function lockSettings(at: Places) {
   }
 }
 
+export async function outsideWork(
+  at: Places,
+  stack: Stack,
+  projects: { projectId: ProjectId }[],
+  inspect?: typeof import("../../packages/platform/temporal/src/inspection.ts").inspectTemporal,
+) {
+  const found: string[] = [];
+  for (const { projectId } of projects) {
+    if (lstatSync(join(at.data, projectId, "host/active.json"), { throwIfNoEntry: false }))
+      found.push(`${projectId} host cleanup`);
+  }
+  if (found.length || !projects.length) return found;
+  inspect ??= (await import("../../packages/platform/temporal/src/inspection.ts")).inspectTemporal;
+  const signal = AbortSignal.timeout(30_000);
+  const inspected = await inspect(`127.0.0.1:${stack.temporalPort}`, projects, {
+    limit: { signal, deadline: Date.now() + 30_000 },
+  });
+  if (inspected.length !== projects.length) throw new Refused("Cannot inspect workflows.");
+  for (const project of inspected) {
+    if (project.state !== "registered") throw new Refused(`Cannot inspect workflows for ${project.projectId}.`);
+    if (project.running.length) found.push(`${project.projectId} running workflows: ${project.running.length}`);
+  }
+  return found;
+}
+
 /** The operator needs the database even while the services are stopped or a project file is missing. */
 export async function runProject(
   args: readonly string[],
   at: Places,
   env: NodeJS.ProcessEnv,
   program = join(import.meta.dirname, "../../apps/api/src/main.ts"),
+  inspect?: typeof import("../../packages/platform/temporal/src/inspection.ts").inspectTemporal,
 ) {
   const settings = args[0] === "settings" && (args[1] === "explain" || args[1] === "history") && args.length === 4;
   const add =
@@ -1254,10 +1292,21 @@ export async function runProject(
     const found = await previousStart(at, stackEnv, "stopped");
     if (found.length) throw new Refused(`Stop the factory before archiving. ${found.join("\n")}`);
   }
-  const config = await compose(selected(at, stackEnv).env, "config", "--format", "json");
+  const choice = selected(at, stackEnv);
+  at = choice.at;
+  const config = choice.config ?? (await compose(choice.env, "config", "--format", "json"));
   if (!config) throw new Error("Could not read the local stack's settings.");
   const stack = readStack(config);
   if (archive) {
+    const projectId = args[1];
+    if (!validateProjectId(projectId) || !uuid(projectId)) throw new Refused("Use project archive <project UUID>.");
+    if (choice.pair) {
+      if (restartRequested(at, choice.pair)) throw new Refused("Resume the previous maintenance stop first.");
+      const running = stackState(config, await compose(choice.env, "ps", "--format", "json")) === "up";
+      verifiedStorage(at, config, choice.env, running ? "running" : "inspection");
+    }
+    const pending = await outsideWork(at, stack, [{ projectId }], inspect);
+    if (pending.length) throw new Refused(`Cannot archive with ${pending.join(", ")}.`);
     // The process that writes the archive also holds the lock, even if the terminal disconnects.
     const { archiveCommand } = await import("../../apps/api/src/bindings/project-archive.ts");
     const { setupMessage } = await import("../../apps/api/src/bindings/projects.ts");

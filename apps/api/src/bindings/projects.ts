@@ -326,8 +326,10 @@ const refusals: Record<SetupRefused["code"], string> = {
   repository_ids: "Two repository IDs differ only in upper and lower case.",
   model_profile: "The profile ID, its model or its effort isn't valid.",
 };
-const provisions: Record<Exclude<ProvisionError["code"], "ticket_open" | "fixed_part" | "loosened">, string> = {
-  archive_blocked: "The project still has outstanding work or bindings.",
+const provisions: Record<
+  Exclude<ProvisionError["code"], "archive_blocked" | "ticket_open" | "fixed_part" | "loosened">,
+  string
+> = {
   invalid: "The project or its identities aren't valid.",
   busy: "Another project setup is running. Wait until it ends.",
   lock_lost: "Setup lost its lock with the database connection and stopped. Run the same command again.",
@@ -337,6 +339,7 @@ const provisions: Record<Exclude<ProvisionError["code"], "ticket_open" | "fixed_
   incomplete: "A result of an earlier step is missing.",
 };
 function provisionMessage({ code, subject }: ProvisionError): string {
+  if (code === "archive_blocked") return `Cannot archive while these remain unresolved: ${subject}.`;
   if (code === "ticket_open")
     return (
       `The project file changed, and ${subject ? `ticket ${subject}` : "a ticket"} is still open. It goes on with the ` +

@@ -9,6 +9,7 @@ import { setTimeout as pause } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { checkRegister, type Register } from "../../apps/api/src/bindings/incident-case.ts";
 import {
+  databaseEnv,
   fileProblem,
   folderProblem,
   liveLauncher,
@@ -22,6 +23,7 @@ import {
   stackState,
   writePrivate,
 } from "./factory.ts";
+import { directory as projectDirectory } from "./launch.ts";
 import { inspectionPhases, resumeCommand, verifiedStorage } from "./recovery.ts";
 
 const directory = (at: Places) => join(at.home, "maintenance");
@@ -391,7 +393,7 @@ async function inspectOffline(
 export async function incidentStack(
   home: Places,
   settings: NodeJS.ProcessEnv,
-  confirm?: (stack: ReturnType<typeof readStack>) => ChildProcess,
+  confirm?: (stack: ReturnType<typeof readStack>, states: Map<string, string>) => ChildProcess,
 ) {
   const { at, env, config: managed } = selection(home, settings, "deploy/local", confirm ? "confirm" : "stop");
   const config = managed ?? docker(env, "compose", "config", "--format", "json");
@@ -429,7 +431,10 @@ export async function incidentStack(
   try {
     await wait(compose(resumeCommand(["postgres"]).slice(1), 330_000));
     verifiedStorage(at, config, env, "postgres");
-    await wait(confirm(readStack(config)));
+    const stack = readStack(config);
+    const states = await projectDirectory(databaseEnv(at, stack));
+    if (interrupted) throw new Refused("Incident confirmation failed.");
+    await wait(confirm(stack, states));
   } finally {
     clearTimeout(timer);
     try {

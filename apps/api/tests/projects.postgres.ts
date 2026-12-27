@@ -26,6 +26,7 @@ import {
   type CommandReceipt,
   type ProjectId,
   type SettingsValues,
+  validateCommandId,
   validateItemId,
   validateLaunchContent,
   validateProjectId,
@@ -125,7 +126,8 @@ const command = `
   try {
     if (args[0] === "launcher") {
       const { runProject, places } = await import("../../deploy/local/factory.ts");
-      process.exitCode = await runProject(args.slice(1), places(process.env.HOME), process.env);
+      process.exitCode = await runProject(args.slice(1), places(process.env.HOME), process.env, undefined,
+        async () => [{ projectId: args[2], state: "registered", running: [] }]);
     } else console.log(await projectCommand(args, process.env, outside));
   } catch (error) {
     console.error(args[0] === "launcher" ? error.message : setupMessage(error));
@@ -2074,8 +2076,19 @@ echo '{"services":{"postgres":{"environment":{"POSTGRES_DB":"factory"},"ports":[
   const [line] = await Promise.race([once(createInterface({ input: server.stdout }), "line"), closed]);
   const address = /^Listening on (http:\S+)$/.exec(String(line))?.[1];
   assert.ok(address, String(line));
-  const { createClient } = await import("@acharapakha/factory-contracts/sdk");
+  const { ApiError, createClient } = await import("@acharapakha/factory-contracts/sdk");
   const history = createClient({ baseUrl: address, token, projectId });
+  assert.equal((await history.getAdmission()).draining, true);
+  const commandId = "reopen";
+  assert.ok(validateCommandId(commandId));
+  await assert.rejects(
+    history.drainAdmission({
+      commandId,
+      schemaId: "urn:factory:intake:DrainAdmission:1",
+      payload: { draining: false },
+    }),
+    (error) => error instanceof ApiError && error.problem.code === "access_denied",
+  );
   const { operations } = await history.getProjectCapabilities();
   assert.ok(operations.includes("GetAdmission") && !operations.includes("DrainAdmission"));
   const result = spawnSync(process.execPath, ["../cli/src/main.ts", "--project", projectId, "diff", "rejected"], {
