@@ -45,10 +45,7 @@ interface BoardCase {
   };
 }
 
-const FIXTURE_PATH = join(
-  import.meta.dirname,
-  "../../apple/FactoryKit/Tests/FactoryBoardTests/Fixtures/board-cases.json",
-);
+const FIXTURE_PATH = join(import.meta.dirname, "../../../packages/contracts/fixtures/clients/board-cases.json");
 
 const parsed = JSON.parse(readFileSync(FIXTURE_PATH, "utf8")) as {
   readonly cases: readonly BoardCase[];

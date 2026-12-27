@@ -1,0 +1,12 @@
+# Factory client contract
+
+Install the `factory-client-<version>.tgz` asset from a `client-v<version>` GitHub release. The package exports `@acharapakha/factory-client/sdk` for HTTP and `@acharapakha/factory-client/words` for shared display text. Both are ES modules with TypeScript declarations.
+
+- `http/openapi.public.v1.json` describes the public HTTP API.
+- `words/words.json` holds the shared vocabulary. `words/Words.swift` is the generated Swift source.
+- `cases/words.json` and `cases/board.json` are the shared wording and board cases.
+- `examples/<family>/<Name>/` contains valid HTTP fixtures. Each file retains its `value` envelope and optional `projectId`.
+
+The package major follows the HTTP major. Additions use a minor version. Wording changes and new examples use a patch. Removing a word or a placeholder requires a new major.
+
+To build from the engine checkout, run `pnpm --filter @acharapakha/factory-contracts client-package build <output-folder>`. To prepare a new version, update `client/CHANGES.md` in the contracts package and run `pnpm --filter @acharapakha/factory-contracts client-package version <version>`.

@@ -66,6 +66,7 @@ jobs:
         run: |
           pnpm run check
           pnpm run compat --base HEAD^1
+          pnpm run client-package check --base HEAD^1
       # Node reads the shard before the test script's file glob.
       - run: |
           if [ "$SHARD" != "1/1" ]; then
