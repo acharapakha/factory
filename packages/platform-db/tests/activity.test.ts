@@ -16,6 +16,7 @@ import {
   recordItemTransition,
   recordSettingsLayer,
   recordSnapshot,
+  recoverStageTurns,
   relayOnce,
 } from "../src/index.ts";
 
@@ -702,6 +703,14 @@ test("an inbox call during result storage is refused and aborts the activity", a
   assert.ok(sent.every((sql) => !sql.includes("public.inbox")));
 });
 
+const reservation = {
+  project_id: projectId,
+  run_id: "run-1",
+  assignment_id: "assignment-1",
+  logical_turn_seq: "1",
+  lineage: [aFence()],
+};
+
 const cancelKey = "0b0f6c1e-0c7c-5d1c-9d53-3d1f5a4a7c11";
 type Stored = { run_id: string; unfinished?: boolean };
 /** A project in which item-1 is at work and the owner's cancel of it is due. */
@@ -720,6 +729,7 @@ function lostItem(t: TestContext) {
     /** The row that another transaction holds. */
     locked: undefined as "run" | "item" | undefined,
     attempt: true,
+    reserved: false,
     approvals: [] as string[],
     payload: {
       variant: "cancel",
@@ -782,6 +792,8 @@ function lostItem(t: TestContext) {
           },
         ];
       }
+      if (sql.includes("from public.turns t") && state.reserved) return [reservation];
+      if (sql.includes("update public.turns")) wrote("abandon");
       if (sql.includes("advance_fence")) {
         saved.fence = params;
         return [{ generation: "3" }];
@@ -880,6 +892,7 @@ function lostItem(t: TestContext) {
     relayOnce(await ctx, {
       ...targets,
       dispatch: async () => answer,
+      canAbandon: async () => true,
       async inspect(target) {
         const found =
           presence[target.kind === "run" ? target.runId : target.kind === "human_step" ? target.stepId : target.itemId];
@@ -915,6 +928,65 @@ test("a cancel ends an item whose workflow is closed, together with its receipt"
   assert.equal(outline.body.statement, "Failed. Stage: implement. Reason: workflow_gone.");
   assert.deepEqual(outline.inputs, [{ kind: "ledger", id: transition.id }]);
   assert.deepEqual(outline.provenance.parentRefs, [transition.id]);
+});
+
+// A missing history accepted by the owner still says nothing about the run's last turn.
+test("a lost item's cancel gives back only a confirmed child's turn without cancelling the child again", async (t) => {
+  for (const known of [true, false]) {
+    const { state, saved, transactions, relay, facts } = lostItem(t);
+    state.runs = [{ run_id: "run-1", unfinished: false }];
+    state.reserved = true;
+    state.reason = "End item-1 even though its workflows may still run and publish";
+    state.payload.expectedRevision = "3";
+    const run = known ? closed() : { state: "missing" as const };
+    assert.equal((await relay({ "item-1": closed(), "run-1": run }, "target_not_found"))?.state, "delivered");
+    assert.deepEqual(saved.ended, []);
+    assert.deepEqual(JSON.parse(facts[0]?.body.statement ?? "{}").cancelledRuns, []);
+    assert.equal(transactions.find((writes) => writes.includes("receipt"))?.includes("abandon"), known);
+  }
+});
+
+// A stage can be released before its run gives back the turn. Only a closed workflow and a checked host suffice.
+test("a leftover turn waits for workflow closure and the host journal, then takes the run lock", async (t) => {
+  const events: string[] = [];
+  const ctx = await session(t, (sql) => {
+    if (sql.includes("from public.turns t")) return [reservation];
+    if (sql.includes("for update nowait")) {
+      events.push("lock");
+      return [
+        {
+          run_id: "run-1",
+          generation: "2",
+          prior_attempt_id: "attempt-1",
+          attempt_id: null,
+          reason: "stop",
+          terminal: false,
+        },
+      ];
+    }
+    if (sql.includes("update public.turns")) events.push("abandon");
+    return [];
+  });
+  const sweep = (inspect: Parameters<typeof recoverStageTurns>[1]["inspect"], safe = true) =>
+    recoverStageTurns(ctx, {
+      signal: new AbortController().signal,
+      inspect,
+      canAbandon: async (turn, lineage) =>
+        safe && turn.assignmentId === "assignment-1" && lineage[0]?.runId === "run-1",
+      clean: async () => true,
+      report: () => {},
+      probe: async () => assert.fail(),
+    });
+  await sweep(async () => ({ state: "open" }));
+  await sweep(async () => ({ state: "missing" }));
+  await sweep(async () => ({ state: "incomplete", runs: [] }));
+  await sweep(async () => {
+    throw new Error("offline");
+  });
+  await sweep(async () => closed(), false);
+  assert.deepEqual(events, []);
+  await sweep(async (target) => (target.kind === "run" && target.runId === "run-1" ? closed() : { state: "open" }));
+  assert.deepEqual(events, ["lock", "abandon"]);
 });
 
 // Why: a change that may be merged must not look like work that was thrown away.

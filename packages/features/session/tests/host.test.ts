@@ -23,7 +23,7 @@ import { aRelease } from "@acharapakha/factory-testkit";
 import { temporalLog } from "@acharapakha/factory-testkit/temporal-log";
 import { ApplicationFailure, CancelledFailure } from "@temporalio/activity";
 import { MockActivityEnvironment } from "@temporalio/testing";
-import { hostClean, Refusal } from "../src/activities/host/index.ts";
+import { canAbandonTurn, hostClean, Refusal } from "../src/activities/host/index.ts";
 import {
   callTool,
   email,
@@ -643,6 +643,20 @@ test("a fresh-only runtime starts each turn without a native reference", async (
 });
 
 // Wrong provenance, changed contents and interrupted replacement cannot be mistaken for a completion.
+// A completion may be on disk before control has adopted the journal and stored its seal.
+test("recovery waits for the host and keeps a completion from an earlier attempt", async (t) => {
+  const f = fixtureHost(t);
+  const a = await f.open();
+  const check = () => canAbandonTurn(f.root, execution.logicalTurn, [execution.fence, lookup.fence]);
+  assert.equal(await check(), true);
+  await a.ready();
+  assert.equal(await check(), false);
+  assert.equal((await a.run(execution)).variant, "completed");
+  assert.equal(await hostClean(f.root), true);
+  assert.equal(await check(), false);
+  assert.equal(await canAbandonTurn(f.root, turn(2), [execution.fence]), true);
+});
+
 test("journal reads check the seal, ignore partial files and refuse a different attempt", async (t) => {
   const f = fixtureHost(t);
   const a = await f.open();
@@ -978,6 +992,7 @@ test("quota unavailable never starts Claude, rate limit keeps its own dispositio
   assert.equal(result.quotaObservation?.providerAccountRef, f.options.profiles.profile?.providerAccountRef);
   assert.ok(!JSON.stringify(result).includes(raw));
   await a.end();
+  assert.equal(await canAbandonTurn(f.root, execution.logicalTurn, [execution.fence]), false);
 });
 
 // Cancellation and a deadline have different meanings to the workflow.

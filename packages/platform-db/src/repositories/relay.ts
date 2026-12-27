@@ -16,6 +16,7 @@ import * as sql from "../statements/relay.ts";
 import { TransactionError, type Tx } from "../transaction.ts";
 import { repository } from "./activity.ts";
 import {
+  type CanAbandon,
   confirmLost,
   endLost,
   holdLost,
@@ -44,6 +45,8 @@ export interface RelayTargets {
   publishWake(topic: string, eventId: string, signal: AbortSignal): Promise<void>;
   check(intent: sql.Dispatch, limit: DeliveryLimit): Promise<RelayAnswer | "absent">;
   dispatch(intent: sql.Dispatch, limit: DeliveryLimit): Promise<RelayAnswer>;
+  /** Without a host check, leave reservations alone. */
+  canAbandon?: CanAbandon;
   /** Reject when the server cannot be asked. */
   inspect(target: WorkflowTarget, limit: DeliveryLimit): Promise<WorkflowPresence>;
 }
@@ -107,7 +110,13 @@ async function deliver(
       preconditions !== null &&
       "reason" in preconditions &&
       preconditions.reason === acceptMissingReason(itemId);
-    const item = await confirmLost(ctx, itemId, acceptMissing, (workflow) => targets.inspect(workflow, limit));
+    const item = await confirmLost(
+      ctx,
+      itemId,
+      acceptMissing,
+      (workflow) => targets.inspect(workflow, limit),
+      targets.canAbandon,
+    );
     if (typeof item === "object") {
       // Its workflow would have refused it for the same reason.
       return expectedRevision === undefined || expectedRevision === String(item.revision)
@@ -329,10 +338,8 @@ export async function pollRelay(
   context: ProjectContext,
   {
     busFor,
-    check,
-    dispatch,
-    inspect,
-  }: Pick<RelayTargets, "check" | "dispatch" | "inspect"> & {
+    ...delivery
+  }: Omit<RelayTargets, "publishWake"> & {
     busFor(projectId: ProjectContext["projectId"]): {
       readonly projectId: string;
       publishWake: RelayTargets["publishWake"];
@@ -342,9 +349,7 @@ export async function pollRelay(
   report: (report: NonNullable<Awaited<ReturnType<typeof relayOnce>>>) => void,
 ) {
   const targets = {
-    check,
-    dispatch,
-    inspect,
+    ...delivery,
     async publishWake(topic: string, eventId: string, signal: AbortSignal) {
       const bus = busFor(context.projectId);
       if (bus.projectId !== context.projectId)

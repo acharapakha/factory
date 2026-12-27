@@ -1508,6 +1508,7 @@ test("the progress of an item says that a stopped run waits to be let go on", as
 });
 
 const accepting: RelayTargets = {
+  canAbandon: async () => true,
   check: async () => "absent",
   dispatch: async () => "delivered",
   inspect: async () => ({ state: "open" }),
