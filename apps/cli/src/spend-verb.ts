@@ -1,6 +1,6 @@
+import { PROGRAM } from "@acharapakha/factory-contracts/words";
 import type { Client, createCommands } from "./commands.ts";
 import type { Verb } from "./index.ts";
-import { PROGRAM } from "./program.ts";
 import { spendText } from "./spend-text.ts";
 
 export type Report = Awaited<ReturnType<Client["getProjectSpend"]>>;

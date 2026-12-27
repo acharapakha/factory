@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { ApiError } from "@acharapakha/factory-contracts/sdk";
+import { commandLine, PROGRAM } from "@acharapakha/factory-contracts/words";
 import { approvalCard } from "./approval-card.ts";
 import type { Client, createCommands } from "./commands.ts";
 import type { Verb } from "./index.ts";
 import { itemOfApproval } from "./open-approvals.ts";
-import { commandLine, PROGRAM } from "./program.ts";
 import { ID } from "./receipt-store.ts";
 
 const OPERATION = "SendBackApproval";

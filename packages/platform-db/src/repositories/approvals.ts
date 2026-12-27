@@ -6,6 +6,7 @@ import type { ProjectContext } from "../bindings.ts";
 import { type RefusalCode, StorageRefusal, TransactionError } from "../errors.ts";
 import * as sql from "../statements/approvals.ts";
 import * as effects from "../statements/effects.ts";
+import { releaseFinished } from "../statements/items.ts";
 import { projectActive } from "../statements/project-active.ts";
 import { type AutomaticReturnRecord, type SentBack, save } from "../statements/ship.ts";
 import { clock } from "../statements/step-up.ts";
@@ -422,6 +423,7 @@ export async function saveApproval(
     response?.stepUpEvidenceRef ?? null,
   );
   if (!waiter) refuse("approval_incomplete");
+  if (state.tag !== "pending" && state.tag !== "approved") await tx.query(releaseFinished, waiter.itemId);
   // A use is not an answer. A run that waits has no receiver for its answer yet.
   if (waiter.kind !== "item" || state.tag === "pending" || state.tag === "consumed") return;
   // The item ended first, and an ended item takes no signals.

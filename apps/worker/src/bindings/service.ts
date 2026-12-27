@@ -1,26 +1,29 @@
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
 import { type githubCodeHost, githubReadGuide } from "@acharapakha/factory-connectors/github";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
-import type { BrokerDependencies } from "@acharapakha/factory-features/broker/activities";
+import { type BrokerDependencies, recoverShipment } from "@acharapakha/factory-features/broker/activities";
 import {
   githubRepository,
   machineDefaults,
   repositoryPath,
   serviceIdentities,
 } from "@acharapakha/factory-features/projects/api";
+import { hostClean } from "@acharapakha/factory-features/session/activities/host";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import { openScanner } from "@acharapakha/factory-platform/scan";
-import { connectProject, runWorkers } from "@acharapakha/factory-platform/temporal";
+import { connectProject, outboxSink, runWorkers } from "@acharapakha/factory-platform/temporal";
 import {
   type ProjectContext,
   readCapacityPools,
   readProjectSetup,
   readRuntimeRelease,
+  recoverStageTurns,
   type StoredSetup,
 } from "@acharapakha/factory-platform-db";
 import type { CodeHost } from "@acharapakha/factory-ports/code-host";
-import { calledActivities, controlActivities } from "./activities.ts";
+import { calledActivities, clock, controlActivities } from "./activities.ts";
 import { type CheckLogHost, workerGitHub } from "./check-log.ts";
 import { closeAll } from "./closing.ts";
 import { openDatabase } from "./database.ts";
@@ -151,7 +154,7 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
         return err(kind);
       },
     });
-    const registrations = await controlRegistrations(config, activities, calledActivities);
+    const registrations = await controlRegistrations(config, context, activities, calledActivities);
     const { client, serveBuild, close: disconnect } = await connectProject(temporalAddress, projectId);
     closing.push(disconnect);
     await runWorkers(temporalAddress, { namespaceMode, registrations }, async () => {
@@ -168,6 +171,31 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
         },
       });
       closing.push(() => relay.catch(() => {}));
+      const sink = outboxSink(client);
+      const { signal } = stop;
+      const probes = {
+        context: brokerContext,
+        host,
+        clock,
+        connectorInstanceId: repository.connectorInstanceId,
+        repositories: [{ ...place.repo, defaultBranch: baseRef }],
+      };
+      const sweep = async () => {
+        while (!signal.aborted) {
+          await recoverStageTurns(context, {
+            signal,
+            report,
+            inspect: (target) => sink.inspect(target, { signal, deadline: Date.now() + 30_000 }),
+            clean: () => hostClean(join(dataRoot, projectId, "host")),
+            async probe(id) {
+              if ((await recoverShipment(probes, id)) === "needs_owner") report(`Operation ${id} needs an owner check`);
+            },
+          }).catch(() => report("Stage turn inspection unavailable. Will retry."));
+          await delay(60_000, undefined, { signal }).catch(() => {});
+        }
+      };
+      const recovery = sweep();
+      closing.push(() => recovery);
       await Promise.race([relay, gone.promise]);
     });
     failed = false;

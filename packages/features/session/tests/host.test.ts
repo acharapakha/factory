@@ -23,7 +23,7 @@ import { aRelease } from "@acharapakha/factory-testkit";
 import { temporalLog } from "@acharapakha/factory-testkit/temporal-log";
 import { ApplicationFailure, CancelledFailure } from "@temporalio/activity";
 import { MockActivityEnvironment } from "@temporalio/testing";
-import { Refusal } from "../src/activities/host/index.ts";
+import { hostClean, Refusal } from "../src/activities/host/index.ts";
 import {
   callTool,
   email,
@@ -221,6 +221,30 @@ for (const [call, code] of [
     assert.equal(f.advice[at], "no room");
     assert.equal(f.errors.lastIndexOf(code), at);
   });
+
+test("a host marker read error reaches recovery", async () => {
+  await assert.rejects(hostClean(import.meta.filename), { code: "ENOTDIR" });
+});
+
+// A reproduction has a sandbox but no session, so its own marker has to keep the ticket's slot.
+test("a host with an unfinished reproduction is not clean", async (t) => {
+  const { root } = fixtureHost(t);
+  const folder = join(root, "reproductions-mac-1");
+  mkdirSync(folder, { recursive: true });
+  assert.equal(await hostClean(root), true);
+  writeFileSync(join(folder, "run-1"), "");
+  assert.equal(await hostClean(root), false);
+});
+
+// A stop can commit while the host checks the program, before recovery can see the marker.
+test("a fenced launch cannot start a sandbox after the host was judged clean", async (t) => {
+  const f = fixtureHost(t);
+  f.options.binding = async () => (existsSync(join(f.root, "active.json")) ? "attempt_superseded" : "unbound");
+  const a = await f.open();
+  const result = await a.calls["session.provision.v1"](f.receipt);
+  assert.equal(result.variant === "provision_failed" && result.failingCheck, "attempt_superseded");
+  assert.deepEqual(f.sandboxes, []);
+});
 
 // A valid check of the installed program does not authorize an assembly for another release.
 test("every program pin must match the release before a sandbox is made", async (t) => {
@@ -590,7 +614,7 @@ test("fresh turn directories, native resume, sealed replay and cleanup", async (
   assert.notEqual(f.specs[0]?.runDir, f.specs[1]?.runDir);
   assert.deepEqual(f.released, [raw, raw]);
   assert.deepEqual(f.sandboxes[0]?.env, {});
-  assert.deepEqual(f.steps.slice(-6), ["remove-sandbox", "empty", "remove-empty", "network", "workspace", "view"]);
+  assert.deepEqual(f.steps.slice(-5), ["remove-sandbox", "empty", "remove-empty", "network", "workspace"]);
   assert.ok(!existsSync(join(f.root, "turns")));
   for (const secret of [f.state.token, email, raw, f.root])
     assert.ok(!JSON.stringify([prepared, found, next, f.errors]).includes(secret));
@@ -1004,7 +1028,6 @@ test("all failures are reported without exception details", async (t) => {
   f.options.containers.wait = fail;
   f.options.containers.removeNetwork = fail;
   f.options.workspace.remove = async () => ({ ok: false, error: { kind: "not_emptied" } });
-  f.options.view.stop = fail;
   const a = await f.open();
   await a.ready();
   await assert.rejects(
@@ -1014,7 +1037,7 @@ test("all failures are reported without exception details", async (t) => {
       e.type === "cleanup_failed" &&
       ![f.root, email, raw].some((s) => JSON.stringify(e).includes(s)),
   );
-  assert.deepEqual(f.errors, ["container_remove_failed", "view_stop_failed"]);
+  assert.deepEqual(f.errors, ["container_remove_failed"]);
 });
 
 // Only the verified bytes and executable bit go into a skill mount.
@@ -1077,7 +1100,8 @@ test("restart removes stale folders and never guesses a token", async (t) => {
 for (const reason of ["check_missing", "attempt_superseded"]) {
   test(`dispatch rechecks ${reason}`, async (t) => {
     const f = fixtureHost(t);
-    if (reason === "attempt_superseded") f.options.binding = async () => "attempt_superseded";
+    if (reason === "attempt_superseded")
+      f.options.binding = async () => (f.state.bound ? "attempt_superseded" : "unbound");
     const a = await f.open();
     await a.ready();
     if (reason === "check_missing") f.pins.cliDigest = hash("update");
@@ -1152,7 +1176,7 @@ test("a lost tool command forces removal and reports the failed close", async (t
   await a.ready();
   await assert.rejects(a.run(execution), lost("tools_close_failed"));
   assert.deepEqual(f.errors, ["tools_close_failed"]);
-  assert.deepEqual(f.steps.slice(-6), ["remove-sandbox", "empty", "remove-empty", "network", "workspace", "view"]);
+  assert.deepEqual(f.steps.slice(-5), ["remove-sandbox", "empty", "remove-empty", "network", "workspace"]);
 });
 
 /** The command `print` writes this text. */
@@ -1310,58 +1334,63 @@ test("a stalled cleanup warns without letting the next session through", { timeo
 });
 
 // A recovered disk plan knows nothing of live handles in the same worker.
-for (const resource of ["view", "program"])
-  test(`a failed ${resource} close blocks the next session until it succeeds`, async (t) => {
-    const f = fixtureHost(t);
-    let broken = true;
-    const close = async () => {
-      if (broken) throw new Error("busy");
+test("a failed program close blocks the next session until it succeeds", async (t) => {
+  const f = fixtureHost(t);
+  let broken = true;
+  const close = async () => {
+    if (broken) throw new Error("busy");
+  };
+  {
+    const create = f.options.createRuntime;
+    f.options.createRuntime = (options) => {
+      const runtime = create(options);
+      return { ...runtime, start: async (spec) => ({ ...(await runtime.start(spec)), close }) };
     };
-    if (resource === "view") f.options.view.stop = close;
-    else {
-      const create = f.options.createRuntime;
-      f.options.createRuntime = (options) => {
-        const runtime = create(options);
-        return { ...runtime, start: async (spec) => ({ ...(await runtime.start(spec)), close }) };
-      };
-    }
-    const host = await f.open();
-    await host.ready();
-    if (resource === "program") await assert.rejects(host.run(execution), { type: "turn_lost" });
-    await assert.rejects(host.end(), { type: "cleanup_failed" });
-    Object.assign(f.receipt, lookup.fence);
-    const refused = await host.calls["session.provision.v1"](f.receipt);
-    assert.equal(refused.variant === "provision_failed" && refused.failingCheck, "cleanup_failed");
-    assert.ok(existsSync(join(f.root, "active.json")));
+  }
+  const host = await f.open();
+  await host.ready();
+  await assert.rejects(host.run(execution), { type: "turn_lost" });
+  await assert.rejects(host.end(), { type: "cleanup_failed" });
+  Object.assign(f.receipt, lookup.fence);
+  const refused = await host.calls["session.provision.v1"](f.receipt);
+  assert.equal(refused.variant === "provision_failed" && refused.failingCheck, "cleanup_failed");
+  assert.ok(existsSync(join(f.root, "active.json")));
 
-    // Losing the marker cannot reopen the slot while this worker still owns a handle.
-    rmSync(join(f.root, "active.json"));
-    f.errors.length = 0;
-    await assert.rejects(host.end(), { type: "cleanup_failed" });
-    assert.deepEqual(f.errors, [
-      "cleanup_marker_missing",
-      resource === "view" ? "view_stop_failed" : "handle_close_failed",
-    ]);
-    broken = false;
-    f.errors.length = 0;
-    await host.ready();
-    assert.deepEqual(f.errors, ["cleanup_marker_missing"]);
-    await host.calls["session.teardown.v1"]({ ...teardown, fence: lookup.fence });
-  });
+  // Losing the marker cannot reopen the slot while this worker still owns a handle.
+  rmSync(join(f.root, "active.json"));
+  f.errors.length = 0;
+  await assert.rejects(host.end(), { type: "cleanup_failed" });
+  assert.deepEqual(f.errors, ["cleanup_marker_missing", "handle_close_failed"]);
+  broken = false;
+  f.errors.length = 0;
+  await host.ready();
+  assert.deepEqual(f.errors, ["cleanup_marker_missing"]);
+  await host.calls["session.teardown.v1"]({ ...teardown, fence: lookup.fence });
+});
 
 // Marker removal can fail even though all handles are closed.
 test("a missing marker with no open handles confirms absence", async (t) => {
   const f = fixtureHost(t);
   const marker = join(f.root, "active.json");
-  f.options.view.stop = async () => {
-    rmSync(marker);
-    mkdirSync(marker);
+  const { listManaged, removeNetwork } = f.options.containers;
+  f.options.containers.removeNetwork = async () => {
+    throw new Error("busy");
   };
   const host = await f.open();
   await host.ready();
   await assert.rejects(host.end(), { type: "cleanup_failed" });
+  // The next try has no more to store before it removes the marker.
+  f.options.containers.removeNetwork = removeNetwork;
+  f.options.containers.listManaged = async (...args) => {
+    rmSync(marker);
+    mkdirSync(marker);
+    return listManaged(...args);
+  };
+  f.errors.length = 0;
+  await assert.rejects(host.end(), { type: "cleanup_failed" });
   assert.deepEqual(f.errors, ["cleanup_marker_failed"]);
   rmSync(marker, { recursive: true });
+  f.options.containers.listManaged = listManaged;
   assert.equal((await host.end()).disposition, "absent");
 });
 
@@ -1722,7 +1751,7 @@ for (const point of ["clone", "container", "token"])
     const live = engine(f);
     const { createSandbox } = f.options.containers;
     const { prepare, remove } = f.options.workspace;
-    const { start } = f.options.view;
+    const { output } = f.options;
     const killed = Promise.withResolvers<void>();
     const never = () => {
       killed.resolve();
@@ -1743,17 +1772,17 @@ for (const point of ["clone", "container", "token"])
         await createSandbox(spec);
         return never();
       };
-    const late = Promise.withResolvers<Awaited<ReturnType<typeof start>>>();
+    // The first scan runs after the token is issued, before the tools listen.
     if (point === "token")
-      f.options.view.start = () => {
-        killed.resolve();
-        return late.promise;
+      f.options.output = (receipt) => {
+        const sink = output(receipt);
+        return { ...sink, store: { ...sink.store, list: never } };
       };
     const a = await f.open();
-    const first = a.calls["session.provision.v1"](f.receipt);
+    void a.calls["session.provision.v1"](f.receipt);
     await killed.promise;
     f.options.containers.createSandbox = createSandbox;
-    f.options.view.start = start;
+    f.options.output = output;
     if (point === "clone")
       f.options.workspace.prepare = async (spec) => {
         assert.ok(!existsSync(folder));
@@ -1763,11 +1792,8 @@ for (const point of ["clone", "container", "token"])
     assert.ok(!existsSync(folder));
     assert.deepEqual(live, { network: "", container: "" });
     const again = await b.calls["session.provision.v1"](f.receipt);
-    assert.equal(again.variant, point === "token" ? "provision_failed" : "ready");
     await b.end();
-    // Closes the first worker's tool server.
-    late.resolve(err({ kind: "unavailable", reason: "closed" }));
-    if (point === "token") await first;
+    assert.equal(again.variant, point === "token" ? "provision_failed" : "ready");
     assert.deepEqual(live, { network: "", container: "" });
     assert.ok(!existsSync(folder));
   });

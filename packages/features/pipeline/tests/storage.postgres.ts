@@ -13,6 +13,7 @@ import {
   acceptCommand,
   bindBatch,
   commitTurn,
+  listStageTurns,
   type RelayTargets,
   readStageOutputs,
   readTogether,
@@ -23,6 +24,7 @@ import {
   recordReproduction,
   recordRunTransition,
   recordStageFinal,
+  recordWorkInterval,
   relayOnce,
   stageDelegation,
   submitDirection,
@@ -30,7 +32,7 @@ import {
 } from "@acharapakha/factory-platform-db";
 import { clean, openOwner, openProject, sealResearch, startRun } from "@acharapakha/factory-platform-db/live-run";
 import { aFence, aTurnCommit, testChannelRules, testRunRules } from "@acharapakha/factory-testkit";
-import { type PipelineOptions, pipelineActivities, readInterruption } from "../src/activities/index.ts";
+import { type PipelineOptions, pipelineActivities, readInterruption, workflowTiming } from "../src/activities/index.ts";
 import { Lab, shippedType, stage, task } from "./harness.ts";
 
 async function setup(t: TestContext, options: Partial<PipelineOptions> = {}) {
@@ -63,11 +65,53 @@ async function setup(t: TestContext, options: Partial<PipelineOptions> = {}) {
     store,
     request,
     record: (change: Partial<TransitionRecordRequest>) => store(request(change)),
+    take: activities["pipeline.takeTurn.v1"],
     assess: activities["pipeline.assessStage.v1"],
   };
 }
 const root = { variant: "root", correlationId: "corr-1" } as const;
 const final = (type: string) => ({ type, nonRetryable: true });
+
+// Why: a task can run its sink and then fail. A different end on retry makes the dispatch uncertain for good.
+test("a repeated workflow task records one dispatch and a conflict stays incomplete", async (t) => {
+  const project = await openProject(t);
+  const { projectId, context, asOwner } = project;
+  const { itemId, assembly, fence, logicalTurn } = await startRun(project, "timed");
+  const namespace = `proj-${projectId}`;
+  const source = {
+    namespace,
+    workflowType: "session.RunWorkflow.v1",
+    workflowId: `run/${fence.runId}`,
+    parent: { namespace, workflowId: `wi/${itemId}` },
+  };
+  const dispatch = {
+    projectId,
+    itemId,
+    traversalId: assembly.traversalId,
+    fence,
+    kind: "run_turn",
+    logicalTurnSeq: logicalTurn.logicalTurnSeq,
+    startMs: 10,
+    endMs: 20,
+  } as const;
+  const writes = Array.from({ length: 4 }, () => Promise.withResolvers<void>());
+  let next = 0;
+  const { fn } = workflowTiming(context, namespace, (ctx, interval) => {
+    const write = recordWorkInterval(ctx, interval);
+    writes[next++]?.resolve(write);
+    return write;
+  }).timing.run;
+  const rows = () =>
+    asOwner("select incomplete from public.work_intervals where project_id=$1 and kind='run_turn'", [projectId]);
+  fn(source, dispatch);
+  fn(source, dispatch);
+  await Promise.all(writes.slice(0, 2).map((w) => w.promise));
+  assert.deepEqual(await rows(), [{ incomplete: false }]);
+  fn(source, { ...dispatch, endMs: 21 });
+  fn(source, dispatch);
+  await Promise.all(writes.map((w) => w.promise));
+  assert.deepEqual(await rows(), [{ incomplete: true }]);
+});
 
 // Why: the workflow repeats a record whose answer was lost. A second row would give it a wrong revision.
 test("a transition is stored once and its number is the answer", async (t) => {
@@ -92,6 +136,29 @@ test("a transition is stored once and its number is the answer", async (t) => {
   await assert.rejects(store(unnumbered), final("invalid_request"));
   const facts = await asOwner("select count(*)::int as n from public.fact_feed where project_id=$1", [projectId]);
   assert.deepEqual(facts, [{ n: 2 }]);
+});
+
+// A lost answer must recover the same claim. A stale poll must never take the following delivery.
+test("stage entry queues a turn and only its claimant can repeat the grant", async (t) => {
+  const { context, projectId, record, request, take } = await setup(t);
+  const { itemId } = request({});
+  const enteredStage = { stageId: "write", traversalId: "pass-1", turnKind: "agent" } as const;
+  const claim = { projectId, itemId, traversalId: enteredStage.traversalId, claimId: "one" };
+  await record({ causation: root, enteredStage });
+  assert.equal(await take(claim), "granted");
+  assert.equal(await take({ ...claim, claimId: "two" }), "waiting");
+  assert.equal(await take(claim), "granted");
+  await record({
+    causation: root,
+    fromState: "running",
+    expectedRevision: 1,
+    effectSeq: 2,
+    enteredStage: { stageId: "publish", traversalId: "pass-2", turnKind: "delivery" },
+  });
+  await assert.rejects(take(claim), final("stale_revision"));
+  assert.deepEqual(await listStageTurns(context, "agent"), []);
+  assert.equal(await take({ ...claim, traversalId: "pass-2" }), "granted");
+  assert.equal((await listStageTurns(context, "delivery"))[0]?.held, true);
 });
 
 const command = (commandId: string, operationName: string, target: string) => ({

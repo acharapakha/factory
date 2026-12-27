@@ -239,7 +239,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [storage, features, races, setup]
+        part: [storage, features, sessions, races, setup]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         env:
@@ -403,6 +403,7 @@ jobs:
       matrix:
         include:
           - { test: factory-up }
+          - { test: factory-up-tickets }
           - { test: runner-session }
           - { test: first-ticket, worker-dies: after the push }
           - { test: first-ticket, worker-dies: before the push }
@@ -426,10 +427,16 @@ jobs:
       - uses: $/.github/actions/setup
         with:
           mode: restore
-      - run: images/build.sh
-      # Pulled first, since the start would print every step of every layer.
-      - if: matrix.test == 'factory-up'
-        run: docker compose -f deploy/local/compose.yaml pull --quiet
+      # Pulled here, since the start would print every step of every layer. runner-session starts no stack.
+      - env:
+          TEST: ${{ matrix.test }}
+        run: |
+          pulled=
+          if [ "$TEST" != runner-session ]; then
+            docker compose -f deploy/local/compose.yaml pull --quiet & pulled=$!
+          fi
+          images/build.sh
+          if [ -n "$pulled" ]; then wait "$pulled"; fi
       - env:
           TEST: ${{ matrix.test }}
         run: node --test "scripts/${TEST}.live.ts"

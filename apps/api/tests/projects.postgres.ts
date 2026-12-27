@@ -24,6 +24,7 @@ import {
   type AssemblyRequest,
   type ClientPrincipal,
   type CommandReceipt,
+  type EffectProposal,
   type ProjectId,
   type SettingsValues,
   validateContract,
@@ -919,6 +920,39 @@ for (const holds of ["author", "file"] as const)
     assert.equal(await lifecycle(projectId), 5);
   });
 
+// A refused write has no uncertain result. The real owner command can give up the operation offline.
+test("recheck settles a rejected step without a GitHub read", async () => {
+  const { projectId, run } = project("recheck");
+  await run();
+  const fixture = <T>(path: string) => {
+    const file = new URL(`../../../packages/contracts/fixtures/valid/effects/${path}.json`, import.meta.url);
+    return (JSON.parse(readFileSync(file, "utf8")) as { value: T }).value;
+  };
+  const proposal = fixture<EffectProposal>("EffectProposal/one-step");
+  proposal.scope.projectId = projectId;
+  const { operationKey, inputDigest } = proposal;
+  const facts = { ...fixture<object>("StepScopeFacts/merge"), operationKey, stepId: "s-1" };
+  const rejected = { attempts: 3, applied: "not_applied", lastDispatchAt: 1, invocation: "released" };
+  const receipt = { ...rejected, tag: "needs_owner", cause: "retry_budget_spent", stepKey: "s-1" };
+  const plan = { ...proposal, tag: "needs_owner", waitingFor: "step_owner", steps: [{ stepKey: "s-1", receipt }] };
+  const source = { repo: { owner: "octo", name: "widget" }, openPr: null };
+  const stored = { source, attempts: [], observations: [], bindingDigest: inputDigest };
+  const body = { ...stored, operationId: "old", proposal, plan, steps: [{ action: "merge", facts }] };
+  await within(
+    projectId,
+    `insert into public.items_projection values ('${projectId}','item-1','task','failed',0,'{"variant":"stable"}',null,'[]',1,'origin');
+    insert into public.operations values ('${projectId}','old','${operationKey}','${inputDigest}','${JSON.stringify(proposal)}','needs_owner','${inputDigest}','${JSON.stringify(body)}');
+    insert into public.steps values ('${projectId}','old','s-1',0,'${JSON.stringify(facts)}','${JSON.stringify(receipt)}')`,
+  );
+  const result = execFileSync(process.execPath, ["deploy/local/recheck.ts", projectId, "old"], {
+    cwd: new URL("../../..", import.meta.url),
+    env: environment(),
+    encoding: "utf8",
+    timeout: 30000,
+  });
+  assert.equal(result.trim(), "settled");
+});
+
 // Why: a project could never get other settings or another work type after its first ticket.
 test("a project takes a changed file once its tickets have ended, but keeps its repository", async (t) => {
   const { projectId, file, write, run, refused } = project("changing");
@@ -958,7 +992,8 @@ test("a project takes a changed file once its tickets have ended, but keeps its 
   assert.deepEqual(await rows(projectId), before);
   await within(
     projectId,
-    `insert into public.items_projection values ('${projectId}','item-7','ticket_without_validation','closed',0,'{"variant":"stable"}','manifest','[]',1,'origin')`,
+    `update public.outbox set state=2,attempt_count=1 where target_ref='item-7';
+     insert into public.items_projection values ('${projectId}','item-7','ticket_without_validation','closed',0,'{"variant":"stable"}','manifest','[]',1,'origin')`,
   );
 
   const own = readFileSync(file, "utf8");

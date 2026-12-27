@@ -12,7 +12,7 @@ import type {
 import { Context } from "@temporalio/activity";
 import { Worker } from "@temporalio/worker";
 import { ApplicationFailure, CancelledFailure } from "@temporalio/workflow";
-import { at, completion, fixture, Lab, projectId, selected, turnContentDigest } from "./harness.ts";
+import { at, completion, fixture, Lab, projectId, selected, timingSink, turnContentDigest } from "./harness.ts";
 
 const lab = new Lab();
 before(() => lab.open());
@@ -276,6 +276,74 @@ test("refuses a role choice without a current check", async () => {
   assert.equal(f.executions.length, 0);
 });
 
+// Why: the first wait precedes assembly. One grant may take many polls, and each new request has its own clock.
+test("times the whole slot wait before assembly and each grant only once", async () => {
+  const f = fixture();
+  const grant = f.fakes["scheduling.admit.v1"];
+  assert.ok(grant);
+  let polls = 0;
+  f.fakes["scheduling.admit.v1"] = async (input) =>
+    ++polls <= 2 ? { variant: "unavailable", reason: "no_slot" } : grant(input);
+  const assemble = f.fakes["session.recordAssembly.v1"];
+  assert.ok(assemble);
+  let beforeAssembly = 0;
+  f.fakes["session.recordAssembly.v1"] = async (input) => {
+    beforeAssembly = f.intervals.length;
+    return assemble(input);
+  };
+  await lab.run(f);
+  assert.equal(beforeAssembly, 1);
+  assert.deepEqual(
+    f.intervals.map((i) => i.kind),
+    ["slot", "preparation", "slot", "run_turn"],
+  );
+  const [first] = f.intervals;
+  assert.ok(first && first.endMs - first.startMs >= 10_000);
+  assert.deepEqual(
+    f.intervals.filter((i) => i.kind === "slot").map((i) => i.requestId),
+    f.releases.map((r) => r.requestId),
+  );
+  for (const [index, interval] of f.intervals.entries()) {
+    assert.ok(interval.startMs >= (f.intervals[index - 1]?.endMs ?? 0) && interval.endMs >= interval.startMs);
+    assert.partialDeepStrictEqual(interval, {
+      projectId,
+      itemId: f.start.itemId,
+      traversalId: f.start.traversalId,
+      fence: f.executions[0]?.fence,
+    });
+  }
+});
+
+// Why: Temporal can repeat a task after calling a sink. The start and identity must survive that retry.
+test("a failed workflow task reports the same slot again without a second execution", async () => {
+  const f = fixture();
+  let failed = false;
+  f.hooks.dataConverter = {
+    payloadCodecs: [
+      {
+        async decode(payloads) {
+          return payloads;
+        },
+        async encode(payloads) {
+          // Fail once when sending the transition just after the first grant to Temporal.
+          if (!failed && payloads.some((p) => Buffer.from(p.data ?? []).includes('"toState":"provisioning"'))) {
+            failed = true;
+            throw new Error("repeat the task");
+          }
+          return payloads;
+        },
+      },
+    ],
+  };
+  const { histories } = await lab.run(f);
+  assert.ok(histories[0]?.events?.some((e) => e.workflowTaskFailedEventAttributes));
+  const [first, retry] = f.intervals;
+  assert.ok(first?.kind === "slot" && retry?.kind === "slot");
+  // The new task may end later. Storage treats that difference as a conflict.
+  assert.deepEqual(retry, { ...first, endMs: retry.endMs });
+  assert.equal(f.executions.length, 1);
+});
+
 // Why: even a retry after an uncertain commit must settle before cancellation.
 test("queues cancel behind commit and never abandons that reservation", async () => {
   const f = fixture();
@@ -426,6 +494,14 @@ for (const sealed of [true, false]) {
       await lab.run(f);
       const [lost, again] = f.executions;
       assert.equal(f.executions.length, sealed ? 1 : 2);
+      assert.deepEqual(
+        f.intervals.filter((i) => i.kind === "run_turn").map((i) => [i.fence, i.logicalTurnSeq]),
+        f.executions.map((i) => [i.fence, i.logicalTurn.logicalTurnSeq]),
+      );
+      assert.deepEqual(
+        f.intervals.filter((i) => i.kind === "preparation").map((i) => i.fence),
+        f.executions.map((i) => i.fence),
+      );
       assert.equal(f.abandonments[0]?.event, sealed ? undefined : "fresh_rehydration");
       assert.equal(again?.possiblySeen, sealed ? undefined : true);
       assert.equal(f.commits[0]?.logicalTurn.logicalTurnSeq, sealed ? 1 : 2);
@@ -641,6 +717,7 @@ test("stop during admission withdraws the request and a later cancel is final", 
   assert.equal((await lab.run(f)).result.variant, "cancelled");
   assert.equal(f.releases[1]?.reservationIds, undefined);
   assert.ok(f.releases[1]?.requestId);
+  assert.partialDeepStrictEqual(f.intervals.at(-1), { kind: "slot", requestId: f.releases[1].requestId });
   assert.equal(f.executions.length, 0);
 });
 
@@ -736,6 +813,11 @@ test("host isolation failure is final and never binds a token", async () => {
     cause: "auth_isolation_unsupported",
   });
   assert.equal(bound, false);
+  assert.deepEqual(
+    f.intervals.map((i) => i.kind),
+    ["slot", "preparation"],
+  );
+  assert.deepEqual(f.intervals[1]?.fence, f.releases[0]?.fence);
   assert.equal(f.releases.length, 1);
 });
 
@@ -2071,6 +2153,57 @@ test("a run whose lost turn can never be given up ends within minutes", async ()
   assert.ok(closeTime && closeTime.getTime() - startTime.getTime() < 13 * 60_000);
   assert.equal(fences.at(-1), "stop");
 });
+// Why: while the item stays in its stage nobody else may free the slot, so its next run would wait for it for ever.
+/** Control does not take the slot of an ended run back for `ms`. */
+function holdSlot(f: ReturnType<typeof fixture>, ms: number, then?: () => Promise<unknown>) {
+  const release = f.fakes["scheduling.release.v1"];
+  assert.ok(release);
+  let since: number | undefined;
+  f.fakes["scheduling.release.v1"] = async (input) => {
+    if (input.reason === "ended") {
+      const now = await lab.env.currentTimeMs();
+      if (since === undefined) await then?.();
+      since ??= now;
+      if (now - since < ms) throw new Error("no connection");
+    }
+    return release(input);
+  };
+}
+function refuseHost(f: ReturnType<typeof fixture>) {
+  f.fakes["session.provision.v1"] = async () => {
+    throw ApplicationFailure.nonRetryable("host unavailable", "unavailable");
+  };
+}
+// Why: a later run of the same item would wait for the slot for up to eight days, and an outage must not cost a ticket.
+for (const variant of ["completed", "failed"] as const) {
+  test(`a ${variant} run gives its slot back however long the outage takes`, async () => {
+    const f = fixture();
+    if (variant === "failed") refuseHost(f);
+    holdSlot(f, 60 * 60_000);
+    assert.equal((await lab.run(f)).result.variant, variant);
+    assert.equal(f.releases.at(-1)?.reason, "ended");
+  });
+  // Why: after a cancel of this run alone, the item could start another run in the same stage, so it must not pass as
+  // safe. The factory cancels when the stage or the item ends, and either frees the slot.
+  for (const by of ["owner", "factory"] as const)
+    test(`a cancel by the ${by} ends the wait of a ${variant} run for its slot`, async () => {
+      const f = fixture();
+      if (variant === "failed") refuseHost(f);
+      let asked = 0;
+      holdSlot(f, Number.POSITIVE_INFINITY, () => {
+        asked++;
+        if (by === "owner") return command(f, "cancel");
+        return lab
+          .handle(f)
+          .signal("session.runCommand.v1", { kind: "cancel", projectId, causeRef: "stage_time_over" });
+      });
+      const outcome = by === "owner" ? await unproven(f) : (await lab.run(f)).result;
+      assert.partialDeepStrictEqual(outcome, { variant, runId: f.start.runId });
+      assert.equal(asked, 1);
+      const { startTime, closeTime } = await lab.handle(f).describe();
+      assert.ok(closeTime && closeTime.getTime() - startTime.getTime() < 2 * 60_000);
+    });
+}
 test("a stopped run whose slot can never be given back still answers the owner", async () => {
   const f = fixture();
   cutOff(f, "lost", () => command(f, "stop"));
@@ -2085,7 +2218,7 @@ test("a stopped run whose slot can never be given back still answers the owner",
   f.hooks.transition = async (i) => {
     if (i.toState === "stopped") await command(f, "cancel");
   };
-  assert.equal((await lab.run(f)).result.variant, "cancelled");
+  assert.deepEqual(await unproven(f), { variant: "cancelled", runId: f.start.runId });
   const { startTime, closeTime } = await lab.handle(f).describe();
   assert.ok(closeTime && closeTime.getTime() - startTime.getTime() < 10 * 60_000);
   assert.ok(refused > 1);
@@ -2214,6 +2347,7 @@ test("retries cleanup twice before returning the completed run", async () => {
   const f = fixture();
   const asked: string[] = [];
   f.fakes["session.teardown.v1"] = async (request) => {
+    assert.ok(!f.releases.some((r) => r.reason === "ended"));
     asked.push(JSON.stringify(request));
     if (asked.length < 3) throw ApplicationFailure.nonRetryable("failed", "cleanup_failed");
     return { sessionId: request.sessionId, disposition: "absent" };
@@ -2238,6 +2372,7 @@ for (const stalled of [false, true])
     };
     assert.deepEqual(await unproven(f), { variant: "completed", runId: f.start.runId, resultRef: "result" });
     assert.equal(calls, stalled ? 1 : 3);
+    assert.ok(!f.releases.some((r) => r.reason === "ended"));
     const { startTime, closeTime } = await lab.handle(f).describe();
     assert.ok(closeTime && closeTime.getTime() - startTime.getTime() < 3 * 60_000);
     await assertNoSummary(f);
@@ -2254,6 +2389,7 @@ test("persistent cleanup failure blocks a queued resume", async () => {
     throw ApplicationFailure.nonRetryable("failed", "cleanup_failed");
   };
   await assert.rejects(lab.run(f), endedWith("cleanup_failed", /cleanup/, true));
+  assert.ok(!f.releases.some((r) => r.reason === "interrupted"));
   assert.equal(f.executions.length, 1);
   const history = await lab.handle(f).fetchHistory();
   assert.equal(
@@ -2348,7 +2484,7 @@ test("exhausts recovery after five minutes when the journal host disappears", as
   };
   await assert.rejects(lab.run(f), endedWith("journal_unread", /last turn/, true));
   assert.equal(states(f).at(-1), "failed");
-  assert.equal(f.releases.at(-1)?.reason, "ended");
+  assert.ok(!f.releases.some((r) => r.reason === "ended"));
   const { startTime, closeTime } = await lab.handle(f).describe();
   assert.ok(closeTime);
   const elapsed = closeTime.getTime() - startTime.getTime();
@@ -2755,6 +2891,16 @@ for (const activity of ["session.workerStatus.v1", "session.provision.v1"] as co
     assert.deepEqual((await lab.run(f)).result, { variant: "failed", cause: "provision_failed", runId: f.start.runId });
     assert.equal(f.executions.length, 0);
   });
+
+// Why: the next run of the item would wait for that slot for up to eight days. The end of the item frees it.
+test("a failed run whose slot is refused for good says that no other run may follow", async () => {
+  const f = fixture();
+  refuseHost(f);
+  f.fakes["scheduling.release.v1"] = async () => {
+    throw ApplicationFailure.nonRetryable("refused", "invalid_request");
+  };
+  assert.deepEqual(await unproven(f), { variant: "failed", cause: "provision_failed", runId: f.start.runId });
+});
 
 // A review can continue only after the parent learns that this run ended safely.
 for (const stage of ["setup", "admission", "resume"])
@@ -3388,7 +3534,7 @@ function recording(name: string) {
 // Why: before the bounded wait, a timeout went straight to failover. That decision must still replay.
 test("replays a journal timeout recorded before bounded recovery", async () => {
   const events = recording("run-before-bounded-recovery");
-  await Worker.runReplayHistory({ workflowBundle: lab.bundle }, { events }, "run/unreachable");
+  await Worker.runReplayHistory({ workflowBundle: lab.bundle, sinks: timingSink([]) }, { events }, "run/unreachable");
 });
 
 // Why: runs already executing or closing when the worker updates have no summary-isolation patch marker and must replay.
@@ -3421,7 +3567,7 @@ test("replays a recorded history from before summary isolation, both mid-run and
     },
   };
   await Worker.runReplayHistory(
-    { workflowBundle: lab.bundle },
+    { workflowBundle: lab.bundle, sinks: timingSink([]) },
     {
       events: [
         ...pending,
@@ -3451,7 +3597,11 @@ test("replays a recorded history from before summary isolation, both mid-run and
   );
 
   for (const slice of [openAt("session.runTurn.v1"), openAt("context.recordSummary.v1"), events])
-    await Worker.runReplayHistory({ workflowBundle: lab.bundle }, { events: slice }, "run/recorded");
+    await Worker.runReplayHistory(
+      { workflowBundle: lab.bundle, sinks: timingSink([]) },
+      { events: slice },
+      "run/recorded",
+    );
 });
 
 // A normal end closes the host. A remark that won at checkpoint needs a new attempt on the same host.

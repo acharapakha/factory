@@ -1,5 +1,5 @@
 import type { createClient } from "@acharapakha/factory-contracts/sdk";
-import { quoted } from "./change-text.ts";
+import { quoted } from "@acharapakha/factory-contracts/words";
 
 export type Review = Awaited<ReturnType<ReturnType<typeof createClient>["getWorkReview"]>>;
 
