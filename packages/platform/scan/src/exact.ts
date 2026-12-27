@@ -60,7 +60,7 @@ export type ExactError =
  */
 export function scanExact(
   bytes: Uint8Array,
-  values: readonly (string | Uint8Array)[],
+  values: readonly (string | Uint8Array | { readonly asciiCaseInsensitive: string })[],
 ): Result<readonly ExactFinding[], ExactError> {
   if (bytes.byteLength > EXACT_LIMITS.maxInputBytes) {
     return err({ kind: "input-too-large", size: bytes.byteLength, limit: EXACT_LIMITS.maxInputBytes });
@@ -68,16 +68,20 @@ export function scanExact(
   if (values.length > EXACT_LIMITS.maxValues) {
     return err({ kind: "too-many-values", count: values.length, limit: EXACT_LIMITS.maxValues });
   }
-  const needles: string[] = [];
+  const foldAscii = (text: string) => text.replace(/[A-Z]+/g, (letters) => letters.toLowerCase());
+  const needles: { text: string; fold: boolean }[] = [];
   for (const [index, value] of values.entries()) {
-    const raw = typeof value === "string" ? Buffer.from(value, "utf8") : Buffer.from(value);
+    const fold = typeof value === "object" && !(value instanceof Uint8Array);
+    const original = fold ? value.asciiCaseInsensitive : value;
+    const raw = typeof original === "string" ? Buffer.from(original, "utf8") : Buffer.from(original);
     if (raw.byteLength < MIN_VALUE_BYTES)
       return err({ kind: "value-too-short", value: index, minimum: MIN_VALUE_BYTES });
     if (raw.byteLength > EXACT_LIMITS.maxValueBytes) {
       return err({ kind: "value-too-long", value: index, limit: EXACT_LIMITS.maxValueBytes });
     }
     // latin1 maps each byte to one character, so string offsets are byte offsets.
-    needles.push(raw.toString("latin1"));
+    const text = raw.toString("latin1");
+    needles.push({ text: fold ? foldAscii(text) : text, fold });
   }
   const input = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("latin1");
   const budget = EXACT_LIMITS.decodeBudgetFactor * bytes.byteLength + 1024 * 1024;
@@ -93,9 +97,12 @@ export function scanExact(
     ...views.value.map((view) => ({ ...view, encoding: view.layer })),
   ];
   const found = new Map<string, ExactFinding>();
-  for (const [value, needle] of needles.entries()) {
-    for (const { text, encoding, within, origin } of texts) {
-      for (let at = text.indexOf(needle); at !== -1; at = text.indexOf(needle, at + 1)) {
+  const foldViews = needles.some((needle) => needle.fold);
+  for (const { text, encoding, within, origin } of texts) {
+    const folded = foldViews ? foldAscii(text) : text;
+    for (const [value, { text: needle, fold }] of needles.entries()) {
+      const haystack = fold ? folded : text;
+      for (let at = haystack.indexOf(needle); at !== -1; at = haystack.indexOf(needle, at + 1)) {
         if (!within(at, needle.length)) continue;
         const offset = origin(at);
         const key = `${value}:${offset}`;

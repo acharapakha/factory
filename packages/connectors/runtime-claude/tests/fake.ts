@@ -39,6 +39,9 @@ export interface Control {
   init?: object;
   result?: object;
   frame?: object;
+  frames?: readonly object[];
+  afterResult?: readonly object[];
+  exit?: number;
 }
 
 /** What one start of the fake saw. */

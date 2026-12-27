@@ -58,6 +58,7 @@ type PushError = {
     | "protected_path"
     | "contract_unamended"
     | "poc_branch"
+    | "poc_workflow_change"
     | "poc_ancestry"
     | "poc_patch"
     | "stage_failed";
@@ -213,12 +214,14 @@ function checkPaths(
 
 async function checkPoc(
   input: PushInput,
-  { git, commits, patches, combined }: Collected,
+  { git, commits, patches, combined, changed }: Collected,
 ): Promise<Result<PocRecord, PushError>> {
   const { headRevision, branch, sourceBranch } = input;
   const exploratory = POC_BRANCH_NAME.test(branch);
   if (!exploratory && (sourceBranch.startsWith("poc/") || branch.startsWith("poc/")))
     return err({ kind: "poc_branch" });
+  if (exploratory && matchProtected(changed, [".github/workflows/**"]).length)
+    return err({ kind: "poc_workflow_change" });
   const patchIds: (string | null)[] = [];
   for (const patch of patches) patchIds.push(await git.patchId(patch));
   const record: PocRecord = {
