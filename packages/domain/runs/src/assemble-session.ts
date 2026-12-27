@@ -42,6 +42,8 @@ export interface AssemblyInput {
   readonly common: Pick<CommonPackDefaults, "commonSkills" | "commonTools">;
   readonly role: RoleDefinition;
   readonly roleMode: RoleDefinition["modes"][number];
+  /** Supplied only for a project with delegation enabled. A refused writer continues alone. */
+  readonly delegationRole?: "writer" | "helper" | "alone";
   readonly purpose: "standard" | "released_question" | "check_in_validator";
   readonly workType: Pick<WorkTypePackEntry, "workTypeSkills" | "workTypeTools"> & {
     readonly definition: Pick<WorkTypePackEntry["definition"], "permittedEffectClasses">;
@@ -236,6 +238,21 @@ export function assembleSession(input: AssemblyInput): Result<SessionAssembly, r
 
   const errors: AssemblyError[] = [];
   const denied = new Set(input.hardDeny);
+  // Neither a pack nor a project tool list can grant these rights. Removing the entry also blocks
+  // resuming a session that already held the tool.
+  function withhold(name: string) {
+    denied.add(`tool:${name}`);
+    entries.delete(name);
+  }
+  if (
+    input.delegationRole === "writer" &&
+    stageBinding.stageId === "implement" &&
+    role.roleId === "lead" &&
+    role.writeAccess === "task_branch"
+  )
+    toolLists.push(["delegate"]);
+  else withhold("delegate");
+  if (input.delegationRole === "helper") withhold("pipeline_ask");
   const skills: ComponentRef[] = [];
   for (const name of namesFrom(denied, "skill", skillLists)) {
     const matches = manifest.skills.filter((ref) => ref.family === name);

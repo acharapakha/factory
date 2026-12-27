@@ -95,6 +95,21 @@ for (const [name, state, code] of causes)
     assert.equal(f.advice[0]?.includes("Code: program_changed."), name === "another code");
   });
 
+// The program compares its startup tools with discovery. A probe covers more than an ordinary writer gets.
+test("launch uses just the factory tools pinned for this run", async (t) => {
+  const f = fixtureHost(t);
+  f.options.factoryTools = ["delegate", "record_evidence"];
+  const a = await f.open();
+  await a.ready();
+  await a.run(execution);
+  assert.ok(f.pins.expectedTools.includes("mcp__factory__delegate"));
+  assert.deepEqual(
+    f.specs[0]?.tools,
+    f.pins.expectedTools.filter((name) => name !== "mcp__factory__delegate"),
+  );
+  await a.end();
+});
+
 // The program is read before the first check, so a missing one is met there.
 test("reading a missing program reports the cause", async (t) => {
   const f = fixtureHost(t);

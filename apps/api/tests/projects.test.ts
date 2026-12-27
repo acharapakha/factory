@@ -178,6 +178,7 @@ const bound = second.replace(
 );
 const invalid = /model or its effort isn't valid/;
 for (const [name, text, reason] of [
+  ["delegation setting", `${review}\n  project.delegation: { enabled: true }`, /Remove project.delegation.*helpers/],
   [
     "research default",
     review.replace("workType: ticket_with_review", "workType: research"),

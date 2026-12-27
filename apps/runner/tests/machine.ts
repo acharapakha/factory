@@ -14,7 +14,7 @@ export const ACCOUNT = "owner@example.invalid";
 export const KEY = "k".repeat(43);
 const packages = fileURLToPath(new URL("../../../packages/", import.meta.url));
 const stand = join(packages, "connectors/runtime-claude/tests");
-const SERVED = ["evidence_read", "get_work_context", "pipeline_read", "record_evidence"];
+const SERVED = ["delegate", "evidence_read", "get_work_context", "pipeline_read", "record_evidence"];
 
 /**
  * The other stand-in plays the version and the check. A real turn commits a file through the sandbox and then says
@@ -32,7 +32,9 @@ function program(
   const path = join(folder, "claude.mjs");
   writeFileSync(control, JSON.stringify({ version, scenario: "completed", leaks }));
   const frames = readFileSync(join(stand, "recordings/start.jsonl"), "utf8").trim().split("\n").slice(0, -1);
-  const tools = [...SERVED.map((n) => `mcp__factory__${n}`), ...WORKSPACE_TOOL_NAMES.map((n) => `mcp__sandbox__${n}`)];
+  // The startup check covers all tools. The runner test assembly pins no factory tools.
+  const tools = WORKSPACE_TOOL_NAMES.map((n) => `mcp__sandbox__${n}`);
+  const checked = [...SERVED.map((n) => `mcp__factory__${n}`), ...tools];
   writeFileSync(
     path,
     `#!${process.execPath}
@@ -45,7 +47,7 @@ if (${loggedOut} && !args.includes("--version") && !process.env.ANTHROPIC_BASE_U
   const { exit } = JSON.parse(frames.pop());
   for (const line of frames) {
     const frame = JSON.parse(line.replaceAll("{{session}}", session));
-    if (frame.subtype === "init") frame.tools = ${JSON.stringify(tools)};
+    if (frame.subtype === "init") frame.tools = ${JSON.stringify(checked)};
     console.log(JSON.stringify(frame));
   }
   process.exitCode = exit;
@@ -77,10 +79,8 @@ if (${loggedOut} && !args.includes("--version") && !process.env.ANTHROPIC_BASE_U
     const frame = JSON.parse(line.replaceAll("{{session}}", session));
     if (frame.subtype === "init") frame.tools = ${JSON.stringify(tools)};
     const [part] = frame.message?.content ?? [];
-    if (${research}) {
-      if (frame.subtype === "init") frame.tools = ["mcp__sandbox__read_file", "mcp__sandbox__search"];
-      if (part?.type === "tool_use") part.name = "mcp__sandbox__read_file";
-    }
+    if (${research} && frame.subtype === "init") frame.tools = ["mcp__sandbox__read_file", "mcp__sandbox__search"];
+    if (part?.type === "tool_use") part.name = ${research} ? "mcp__sandbox__read_file" : "mcp__sandbox__run";
     if (part?.type === "text") part.text = ${says};
     console.log(JSON.stringify(frame));
   }

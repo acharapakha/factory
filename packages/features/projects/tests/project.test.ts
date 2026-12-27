@@ -58,6 +58,14 @@ test("resolve a project and report gated changes", () => {
   assert.deepEqual(parsed.value.ownerProof, [{ key: "project.configuration", gate: "t3", line: 9 }]);
 });
 
+// A staged plan needs both a checkpoint and a workflow that can act on it.
+test("project setup refuses delegation before a ticket can start", () => {
+  assert.deepEqual(parseProjectFile(`${file}\n  project.delegation: { enabled: true }`, defaults), {
+    ok: false,
+    error: { code: "delegation_unavailable", line: 19 },
+  });
+});
+
 // Why: every start reads this line for itself. A project that stored it would refuse the change after its first ticket.
 test("setup checks the launch switches without storing them", () => {
   const without = parseProjectFile(file, defaults);

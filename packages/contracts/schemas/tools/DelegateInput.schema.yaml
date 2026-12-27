@@ -1,7 +1,7 @@
 $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:tools:DelegateInput:1
 title: DelegateInput
-$comment: "lifecycle: draft. Only an effective final turn publishes the request."
+$comment: "Only an effective final turn publishes the request."
 description: >-
   Stage ordered parts of one change. Each helper uses a separate run and counts against the item's limits.
   Finish the turn after committing current work. A fresh writer run follows the decision and any helpers.

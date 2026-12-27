@@ -301,6 +301,8 @@ async function setUp(file: string, env: Env, { namespace, copy, mergeRule, track
 }
 
 const fileProblems: Record<string, string> = {
+  delegation_unavailable:
+    "Remove project.delegation. This version cannot finish a writer's turn and run its helpers yet.",
   project_secrets:
     "configuration.connectors names a secret-store. The agent's container can't get project secrets yet, so remove it.",
   invalid_profile: "Check the profile name, provider, model, effort and model class.",

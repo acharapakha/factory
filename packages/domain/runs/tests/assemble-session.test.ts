@@ -159,6 +159,28 @@ function refused(request: AssemblyInput, rejected: AssemblyError["rejected"]): v
     );
 }
 
+// The helper has the same branch access as the writer. Even explicit tool lists must respect its assignment.
+test("only an enabled implementation writer can delegate, and helpers cannot ask even on resume", () => {
+  const request = input([tool("delegate"), tool("pipeline_ask"), tool("lookup")]);
+  const implement = { ...request, stageBinding: { ...request.stageBinding, stageId: "implement" } };
+  const writer = { ...implement, delegationRole: "writer" } as const;
+  const names = (input: AssemblyInput) =>
+    assembled(input)
+      .resolvedComponents.filter(({ kind }) => kind === "tool")
+      .map(({ family }) => family);
+  const ordinary = ["lookup", "pipeline_ask"];
+  assert.deepEqual(names(implement), ordinary);
+  assert.deepEqual(names({ ...request, delegationRole: "writer" }), ordinary);
+  assert.deepEqual(names({ ...writer, role: { ...writer.role, writeAccess: "none" } }), ordinary);
+  assert.deepEqual(names({ ...writer, hardDeny: ["tool:delegate"] }), ordinary);
+  assert.deepEqual(names({ ...implement, delegationRole: "alone" }), ordinary);
+  assert.deepEqual(names({ ...writer, settings: { ...writer.settings, "session.tools": [] } }), ["delegate"]);
+  const helper = { ...implement, delegationRole: "helper" } as const;
+  assert.deepEqual(names(helper), ["lookup"]);
+  refused({ ...helper, resumeFrom: assembled(implement) }, "ceiling_mismatch");
+  refused({ ...implement, resumeFrom: assembled(writer) }, "ceiling_mismatch");
+});
+
 // Why: every layer can add pins, repeated grants collapse, and policy takes precedence over all layers.
 test("assembles the union of every layer minus hard denials", () => {
   const request = input(["common", "role", "work", "stage", "project"].map((name) => tool(name)));
