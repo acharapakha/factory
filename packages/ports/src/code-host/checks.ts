@@ -1,6 +1,6 @@
 // What the checks of a commit mean for a merge. Every host and every reader of one gets the answer here.
 
-import type { CheckEntry, ChecksOverallStatus } from "./index.ts";
+import type { CheckEntry, ChecksOverallStatus, ChecksSummary, CodeHostRepo, GitObjectId } from "./index.ts";
 
 /** The checks one app or workflow run brings to a commit. It can exist before its first check does. */
 export interface CheckSuite {
@@ -40,24 +40,29 @@ export interface ChecksJudgement {
 export const CI_FAILED = "ci_failed";
 
 const PASSING: ReadonlySet<string | null> = new Set(["success", "neutral", "skipped"]);
-const FAILING: ReadonlySet<string | null> = new Set([
+const FAILED_CONCLUSIONS = [
   "failure",
   "cancelled",
   "timed_out",
   "action_required",
   "stale",
   "startup_failure",
-]);
+] as const;
+export type FailedCheckConclusion = (typeof FAILED_CONCLUSIONS)[number];
+
+const FAILING: ReadonlySet<string | null> = new Set(FAILED_CONCLUSIONS);
+export const isFailedConclusion = (conclusion: string | null): conclusion is FailedCheckConclusion =>
+  FAILING.has(conclusion);
 
 const neverStarted = ({ status, runs, mayNeverStart }: CheckSuite) =>
   mayNeverStart && status === "queued" && runs === 0;
 /** A conclusion nobody knows here isn't an end. */
 const over = ({ status, conclusion }: CheckSuite) =>
-  status === "completed" && (PASSING.has(conclusion) || FAILING.has(conclusion));
+  status === "completed" && (PASSING.has(conclusion) || isFailedConclusion(conclusion));
 const finished = ({ status, conclusion }: CheckEntry) =>
   status === "completed" && conclusion !== null && conclusion !== "pending";
 
-export const hasFailed = (entry: CheckEntry) => finished(entry) && FAILING.has(entry.conclusion);
+export const hasFailed = (entry: CheckEntry) => finished(entry) && isFailedConclusion(entry.conclusion);
 export const hasSucceeded = ({ status, conclusion }: CheckEntry) => status === "completed" && conclusion === "success";
 
 function satisfies(entry: CheckEntry, { name, appId }: RequiredCheck) {
@@ -90,7 +95,7 @@ export function judgeChecks({ entries, suites, required, settled }: ChecksRead):
     (finished(entry) &&
       entry.conclusion !== "success" &&
       required.some((check) => check.mustSucceed && satisfies(entry, check)));
-  if (entries.some(refused) || suites.some(({ conclusion }) => FAILING.has(conclusion)))
+  if (entries.some(refused) || suites.some(({ conclusion }) => isFailedConclusion(conclusion)))
     return { overall: "failed", awaited: failedChecks(entries.filter(refused)) };
   if (!entries.every(finished)) return { overall: "pending" };
   if (entries.length === 0) return { overall: "none", awaited: "ci_never_started" };
@@ -99,4 +104,44 @@ export function judgeChecks({ entries, suites, required, settled }: ChecksRead):
   if (!entries.some(({ conclusion }) => conclusion === "success"))
     return { overall: "pending", awaited: "ci_only_skipped" };
   return { overall: "green" };
+}
+
+export interface CheckExecution {
+  readonly workflowId: number;
+  readonly runId: number;
+  readonly attempt: number;
+  readonly jobId: number;
+  readonly checkRunId: number;
+  readonly suiteId: number;
+  readonly appId: number;
+}
+
+export type CheckEvidence =
+  | {
+      readonly kind: "unavailable";
+      readonly reason:
+        | "identity_unknown"
+        | "base_unknown"
+        | "base_failed"
+        | "no_failed_step"
+        | "log_unavailable"
+        | "log_withheld";
+    }
+  | {
+      readonly kind: "available";
+      readonly failed: CheckExecution;
+      readonly passed: CheckExecution;
+      readonly stepNumber: number;
+      /** Scanned JSON for an untrusted finding. Never put it in a workflow result or a diagnostic. */
+      readonly extract: string;
+    };
+
+/** A separate, read-only binding. The checks come from the refusal, the revisions from the approval. */
+export interface CheckEvidenceReader {
+  readCheckEvidence(input: {
+    readonly repo: CodeHostRepo;
+    readonly headSha: GitObjectId;
+    readonly baseSha: GitObjectId;
+    readonly checks: ChecksSummary;
+  }): Promise<CheckEvidence>;
 }
