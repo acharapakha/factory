@@ -21,7 +21,7 @@ Provides GitHub App and GitHub CLI authentication, branch pushes, pull requests,
 
 ## Boundary
 
-- **Owns** GitHub REST requests, credential scope and lifetime, Git transport and verification and normalization of GitHub deliveries.
+- **Owns** GitHub API requests, credential scope and lifetime, Git transport and verification and normalization of GitHub deliveries.
 - The application chooses an App installation or an existing `gh` login. Only the login binding may ask GitHub CLI for the configured account's token. The connector never logs secrets or decides what a delivery should trigger.
 - With `gh`, the owner's account makes commits, opens and updates PRs, and merges. GitHub sees that account as the actor. A push preserves the author and committer fields of existing Git objects. An account ID alone cannot distinguish automation from a human edit.
 - The login binding snapshots an explicit repository allowlist at construction. It refuses other repositories before any request and rejects signed events for unlisted repositories. It checks the account at `/user` and the named repository's live permissions. Reads require `pull`, and pushes, PR writes and merges also require `push`.
@@ -29,6 +29,7 @@ Provides GitHub App and GitHub CLI authentication, branch pushes, pull requests,
 
 ## Interface
 
+- `findGitHubRepository(address)` uses the active GitHub CLI login to check one named repository before a project allowlist exists, without requesting a token or following repository renames. It returns GitHub's canonical name and default branch for a writable nonempty repository, or a typed refusal.
 - `githubReadGuide(place)` describes the browser login and checks the named account and repository on github.com with a fresh CLI binding. Its `diagnoseAccess` option preserves a missing repository and treats malformed replies as unknown.
 
 - `githubCodeHost(options)` exposes `capabilities()`, `health(repo?)`, `pushBranch(input)`, `probeRef(input)`, `verifyWebhook(input)`, `checkAccess(repo, permissionSet)` and `dispose()`. The application supplies App and installation IDs and a private key callback, or a `gh` hostname, account and allowed repositories. Either can supply a webhook secret callback. See the [package guide](README.md).
