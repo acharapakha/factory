@@ -1,6 +1,7 @@
 import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { operations } from "@acharapakha/factory-contracts/operations";
 import { ApiError, type CallOptions, createClient } from "@acharapakha/factory-contracts/sdk";
 import type { Outcome, Verb } from "./index.ts";
 import { InputCancelled, NoTerminal } from "./input-errors.ts";
@@ -74,6 +75,41 @@ function supportsPublicV1(versions: Versions): boolean {
   return versions.families.some(({ family, majors }) => family === "public" && majors.includes(1));
 }
 
+type ClientFor = (projectId?: string) => Client;
+type CheckLogin = (binding: Binding, client: ClientFor, call: CallOptions) => Promise<void>;
+const reads = new Set<string>(
+  operations.filter(({ method }) => method === "GET").map(({ operationId }) => operationId),
+);
+// An operation missing from this client's catalogue cannot be assumed to be a read.
+const chatOperation = (id: string) => reads.has(id) || id === "SubmitIntake" || id === "RequestProject";
+
+/** Qualify each API and credential before the tool's first request outside capability discovery. */
+export function chatLoginCheck(): CheckLogin {
+  let checked: { binding: Binding; allowed: Promise<boolean> } | undefined;
+
+  async function inspect(client: ClientFor, call: CallOptions) {
+    const { operations, authorizedChoices, versions } = await client().getCapabilities(call);
+    if (!supportsPublicV1(versions)) throw new Refusal("unsupported_version");
+    if (!operations.every(chatOperation)) return false;
+    const projects = await Promise.all(authorizedChoices.map((id) => client(id).getProjectCapabilities(call)));
+    return projects.every(({ operations }) => operations.every(chatOperation));
+  }
+
+  return async (binding, client, call) => {
+    if (checked?.binding.baseUrl !== binding.baseUrl || checked.binding.token !== binding.token) {
+      checked = { binding, allowed: inspect(client, call) };
+    }
+    const check = checked;
+    try {
+      if (await check.allowed) return;
+    } catch (error) {
+      if (checked === check) checked = undefined;
+      throw error;
+    }
+    throw new Refusal("agent_login_required");
+  };
+}
+
 function knownFailure(error: unknown, commandId?: string): Outcome | undefined {
   const id = commandId === undefined ? {} : { commandId };
   if (error instanceof ApiError) return { status: "refused", code: error.problem.code, ...id };
@@ -136,11 +172,12 @@ interface Options {
   readonly requestMs?: number;
   readonly dispositionMs?: number;
   readonly signal?: AbortSignal | undefined;
+  readonly checkLogin?: CheckLogin;
 }
 
 export function createCommands(
   binding: () => Binding,
-  { requestMs = 30_000, dispositionMs = 2_000, signal }: Options = {},
+  { requestMs = 30_000, dispositionMs = 2_000, signal, checkLogin }: Options = {},
 ) {
   const request = { timeoutMs: requestMs };
   const wait = { timeoutMs: dispositionMs };
@@ -153,8 +190,9 @@ export function createCommands(
     return { status: "refused", code: "api_unreachable", origin: new URL(binding().baseUrl).origin };
   }
 
-  function context() {
-    const { stateDir, baseUrl, token } = binding();
+  async function context() {
+    const bound = binding();
+    const { stateDir, baseUrl, token } = bound;
     const base = new URL(baseUrl).href.replace(/\/$/, "");
     const client = (projectId?: string, beforeSend?: () => Promise<void>) =>
       createClient({
@@ -165,10 +203,11 @@ export function createCommands(
         ...(beforeSend === undefined ? {} : { beforeSend }),
         onDeprecation: () => {},
       });
+    await checkLogin?.(bound, client, request);
     return { client, store: receiptStore(stateDir, base) };
   }
 
-  async function choices(client: ReturnType<typeof context>["client"]) {
+  async function choices(client: ClientFor) {
     const discovery = client();
     if (!supportsPublicV1(await discovery.getVersions(request))) throw new Refusal("unsupported_version");
     const { authorizedChoices, versions } = await discovery.getCapabilities(request);
@@ -176,11 +215,7 @@ export function createCommands(
     return authorizedChoices;
   }
 
-  async function discover(
-    client: ReturnType<typeof context>["client"],
-    project: string | undefined,
-    operations: readonly string[],
-  ) {
+  async function discover(client: ClientFor, project: string | undefined, operations: readonly string[]) {
     const authorizedChoices = await choices(client);
     if (project === undefined && authorizedChoices.length > 1) throw new Refusal("project_required", authorizedChoices);
     const selected =
@@ -209,7 +244,7 @@ export function createCommands(
     /** The projects that this login opens. */
     async projects(): Promise<Outcome> {
       try {
-        const { client } = context();
+        const { client } = await context();
         const projects = await Promise.all(
           (await choices(client)).map(async (id) => {
             const { projectId, name } = await client(id).getProjectCapabilities(request);
@@ -229,7 +264,7 @@ export function createCommands(
     ): Promise<Outcome> {
       const before = sends;
       try {
-        const scope = await discover(context().client, project, operations);
+        const scope = await discover((await context()).client, project, operations);
         return await run(scope, request);
       } catch (error) {
         if (error instanceof NoTerminal || error instanceof InputCancelled) throw error;
@@ -258,7 +293,7 @@ export function createCommands(
       );
 
       try {
-        const { client: makeClient, store } = context();
+        const { client: makeClient, store } = await context();
         const { client, project, operations } = await discover(makeClient, command.project, [operation, "GetCommand"]);
         let start: Intent["start"];
         // Older servers accept expectedRevision but ignore it. Check again at dispatch after a long confirmation.
@@ -298,7 +333,7 @@ export function createCommands(
     async lookup(commandId: string, project: string | undefined): Promise<Outcome> {
       if (!ID.test(commandId)) return { status: "usage", message: "name a command ID" };
       try {
-        const { client: makeClient, store } = context();
+        const { client: makeClient, store } = await context();
         const intent = await store.lookup(commandId);
         if (!intent) return { status: "unknown", commandId, unsent: true };
         if (project !== undefined && project !== intent.project) throw new Refusal("receipt_mismatch");

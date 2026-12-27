@@ -8,9 +8,9 @@ import { terminalVerbs } from "./terminal-commands.ts";
 import { waitingVerb } from "./waiting.ts";
 
 /** Every verb of the factory, for the command and for the tool server. */
-export function factoryRegistry(binding: Parameters<typeof createCommands>[0], signal?: AbortSignal) {
+export function factoryRegistry(...options: Parameters<typeof createCommands>) {
   const registry = createRegistry();
-  const commands = createCommands(binding, { signal });
+  const commands = createCommands(...options);
   const verbs = [guideVerb(), commandVerb(commands), projectVerb(commands), admissionVerb(commands)];
   verbs.push(queueVerb(commands), waitingVerb(commands), spendVerb(commands), ...terminalVerbs(commands));
   for (const verb of verbs) registry.add(verb);

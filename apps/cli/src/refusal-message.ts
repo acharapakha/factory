@@ -16,6 +16,10 @@ const MESSAGES = new Map<string, string>([
     "agent_login_missing",
     "Set FACTORY_TOKEN_FILE to the file with the agent's own login. FACTORY_TOKEN is not used here, because it can be the owner's. The owner makes the file as deploy/local/README.md says under \"Let an agent use the factory\".",
   ],
+  [
+    "agent_login_required",
+    "This tool needs a chat login. Ask the owner to run login create <device> --chats and put that login in the file named by FACTORY_TOKEN_FILE.",
+  ],
   ["project_required", "Choose a project with --project."],
   ["unroutable", "The request has no eligible route."],
   ["client_too_old", "Upgrade the client to continue."],
@@ -116,7 +120,7 @@ const FOR_AGENTS = new Map<string, string>([
   ],
   [
     "access_denied",
-    "This login may not do that, or there is no such thing. A program's own login can't start tickets or read them, the queue or status yet. It reads only approvals and their changes, and only where the owner lets programs approve. Don't try again: ask the owner.",
+    "This login may not do that, or there is no such thing. A chat login can read and start tickets in the owner's projects. Ask the owner if a decision or more access is needed.",
   ],
 ]);
 

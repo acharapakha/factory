@@ -3,8 +3,8 @@ import { PassThrough, Readable } from "node:stream";
 import { text } from "node:stream/consumers";
 import { type CallToolResult, fromJsonSchema, McpServer } from "@modelcontextprotocol/server";
 import { changeText } from "./change-text.ts";
+import { agentBinding, chatLoginCheck } from "./commands.ts";
 import { INTRO, LOGIN, RULES } from "./guide.ts";
-import { agentBinding } from "./index.ts";
 import { ticketBody } from "./intake.ts";
 import { DIGEST } from "./receipt-store.ts";
 import { type Progress, type Reason, summary, type Work } from "./status-text.ts";
@@ -129,8 +129,11 @@ function ticketPage(input: Input, data: Json) {
 }
 
 /** Everything given stands behind `--`, so that no text can pass for an option. */
-async function run(input: Input, { words, options = [], shape }: Command, signal: AbortSignal) {
-  const registry = factoryRegistry(agentBinding, signal);
+async function run(
+  input: Input,
+  { words, options = [], shape }: Command,
+  registry: ReturnType<typeof factoryRegistry>,
+) {
   const [out, err] = [new PassThrough(), new PassThrough()];
   const [verb = "", ...given] = words;
   const argv = [...(input.project ? [`--project=${input.project}`] : []), verb, "--json", ...options, "--", ...given];
@@ -156,6 +159,7 @@ async function run(input: Input, { words, options = [], shape }: Command, signal
 
 export function toolServer(): McpServer {
   const server = new McpServer({ name: "factory", version: "1.0.0" }, { instructions: INSTRUCTIONS });
+  const checkLogin = chatLoginCheck();
 
   function tool(
     name: string,
@@ -176,7 +180,8 @@ export function toolServer(): McpServer {
       },
       (input, ctx) => {
         const signal = AbortSignal.any([ctx.mcpReq.signal, AbortSignal.timeout(30_000)]);
-        return run(input, command(input), signal);
+        const registry = factoryRegistry(agentBinding, { checkLogin, signal });
+        return run(input, command(input), registry);
       },
     );
   }
@@ -208,7 +213,7 @@ export function toolServer(): McpServer {
   );
   tool(
     "start",
-    "Start the work on a ticket that the user asked for. Refused if its text changed since you read it.",
+    "With a chat login, start a ticket that the user asked for. If the ticket changed since you read it, read it again before starting.",
     {
       ticket: id("The ticket's key."),
       digest: { type: "string", pattern: DIGEST.source, description: "The digest from factory_ticket." },
@@ -252,7 +257,7 @@ export function toolServer(): McpServer {
   );
   tool(
     "remark",
-    "Give the agent that writes an item's change a remark. It reads it at its next turn.",
+    "Send a remark to the agent that writes an item's change. The server reserves remarks for the owner.",
     { item: id("The item's ID."), text: { type: "string", minLength: 1, maxLength: 65_536 }, commandId },
     ["item", "text"],
     (input) => ({

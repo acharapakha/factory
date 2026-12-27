@@ -263,9 +263,18 @@ node apps/cli/src/main.ts --project <projectId> start <ticket>
 
 ## Let an agent use the factory
 
-The factory tool requires a separate chat login. The server must allow the chat to read and start tickets while reserving decisions for the owner. Wait until your server supports this login before connecting a chat. Never use an owner's login or a program login made with `--via` for a chat.
+Make a separate chat login in the terminal that has your own `FACTORY_TOKEN`. Save it in a file that only you can read or write.
 
-Run `node apps/cli/src/main.ts guide` from the repository root for the workflow. The MCP server (`apps/cli/src/mcp.ts`) uses Node 26, `FACTORY_API_URL` for the server address and `FACTORY_TOKEN_FILE` for the chat login. Only the file's owner may read or write it.
+```sh
+(
+  umask 077
+  FACTORY_LOGIN_ROOT="$HOME/.factory/logins" node apps/api/src/main.ts login create chats --chats > "$HOME/.factory/chat-login"
+)
+```
+
+In the chat's MCP configuration, run `apps/cli/src/mcp.ts` with Node 26 on its path. Set `FACTORY_API_URL` to the server address and `FACTORY_TOKEN_FILE` to the absolute path of the chat login file. The tool checks the login's capabilities before its first factory request outside discovery. The chat can read and start tickets and show what waits for you. You give approvals, send remarks, answer questions, do human steps, cancel work and change settings with your own login.
+
+Run `node apps/cli/src/main.ts guide` from the repository root for the workflow.
 
 ## Add a protected path
 
@@ -322,13 +331,7 @@ For a separate owner login, run `login create desk --channel macos` or `login cr
 
 ## A login for your chats
 
-With this login an agent in any chat can start a ticket and read what the command line reads. It can't approve, reject, send back, remark, answer, cancel, or change a setting. What it starts is recorded under the login's name. Make it once, in the terminal that has your own `FACTORY_TOKEN`:
-
-```sh
-FACTORY_LOGIN_ROOT="$HOME/.factory/logins" node apps/api/src/main.ts login create chats --chats
-```
-
-Give the printed credential to the chat's tools as their `FACTORY_TOKEN`, never yours, and set `FACTORY_STATE_DIR` there to a private folder of its own. It lasts 30 days, and the same command replaces it. To end it at once, run `login revoke chats` the same way. An agent that runs as your user can also read your files, so keep your own login where chats don't look.
+Create and configure the login as described in [Let an agent use the factory](#let-an-agent-use-the-factory). What a chat starts is recorded under its login's name. The login lasts 30 days, and the same command replaces it. To end it at once, run `login revoke chats` with the same login root and your own login. An agent that runs as your user can also read your files, so keep your own login where chats don't look.
 
 An earlier version of the factory can't read the logins once this one exists.
 

@@ -2,7 +2,7 @@
 kind: app
 name: cli
 purpose: "The factory command: a registry of verbs with safe terminal output."
-imports: [contracts/sdk]
+imports: [contracts/sdk, contracts/operations]
 external:
   - { name: "@modelcontextprotocol/server", verdict: direct, reason: "MCP over standard input and output" }
   - { name: "@modelcontextprotocol/client", verdict: direct, dev: true, reason: "drives the tool server in its test" }
@@ -16,7 +16,7 @@ Purpose: The factory command: a registry of verbs with safe terminal output.
 
 ## Boundary
 
-The command-line client. It owns startup, command registration, terminal input and output and exit codes, never business rules or server state. Of the workspace it may import only the generated client, `contracts/sdk`; otherwise Node built-ins and declared packages for terminal output.
+The command-line client. It owns startup, command registration, terminal input and output and exit codes. It may import the generated client, `contracts/sdk`, and the HTTP operation metadata, `contracts/operations`. Its other imports are Node built-ins and declared packages.
 
 A token is never read from the command line. Text reaches the terminal only through the registry, which escapes control codes.
 
@@ -44,7 +44,7 @@ A token is never read from the command line. Text reaches the terminal only thro
 - For a program with a login of its own the server names no challenge. `approve` then sends the answer without one.
 - `factory command <id> [--json]` finds a stored command and rechecks access with the current login. The executable takes the binding from `FACTORY_API_URL` and `FACTORY_TOKEN`. Set `FACTORY_STATE_DIR` to an owner-only directory for the login when using more than one principal at an API. The default is `~/.factory`.
 - `FACTORY_TOKEN_FILE` names a file with a login, for an agent. It wins over `FACTORY_TOKEN`. The file must belong to the user and be closed to others. The receipts of such a login are kept beside it, in `<file>.state`, unless `FACTORY_STATE_DIR` is set.
-- `factory-mcp` (`src/mcp.ts`) offers the verbs as MCP tools over standard input and output, for an agent without a shell. It is a program of its own because a verb never writes to a stream. It has no rules of its own: each tool runs a verb through the registry and shortens the answer. It takes its login only from `FACTORY_TOKEN_FILE`, since it inherits the owner's environment. It has no tool that approves, rejects, cancels or decides anything else for the owner. It isn't the tool server for the agents of a ticket, which the API serves.
+- `factory-mcp` (`src/mcp.ts`) offers the verbs as MCP tools over standard input and output, for an agent without a shell. Each tool runs a verb through the registry and shortens the answer. It takes its login only from `FACTORY_TOKEN_FILE`, since it inherits the owner's environment. Before its first other request with a credential, it checks the server's capabilities for the instance and its visible projects. It accepts known reads, ticket starts and project requests. The server authorizes each operation.
 - `.`: `createRegistry()`, where each feature of the app adds its verbs, and the types a verb uses. A verb gets its input and the named project from the registry and returns its outcome; it never writes to a stream.
 
 ## State

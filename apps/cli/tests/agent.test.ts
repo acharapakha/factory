@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { chmod, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -14,11 +15,11 @@ const source = (name: string) => fileURLToPath(new URL(`../src/${name}`, import.
 const OWNERS = "owner-login-canary";
 
 /** An agent started from the owner's terminal: the owner's login is in its environment, its own is in a file. */
-async function agentEnvironment(t: TestContext, baseUrl: string) {
-  const { FACTORY_TOKEN: own, ...rest } = await factoryEnvironment(t, baseUrl);
+async function agentEnvironment(t: TestContext, baseUrl: string, login = "synthetic-chat", owner = OWNERS) {
+  const { FACTORY_TOKEN: _, ...rest } = await factoryEnvironment(t, baseUrl);
   const file = join(rest.FACTORY_STATE_DIR, "login");
-  await writeFile(file, `${own}\n`, { mode: 0o600 });
-  return { ...rest, FACTORY_TOKEN: OWNERS, FACTORY_TOKEN_FILE: file };
+  await writeFile(file, `${login}\n`, { mode: 0o600 });
+  return { ...rest, FACTORY_TOKEN: owner, FACTORY_TOKEN_FILE: file };
 }
 
 async function agent(t: TestContext, scenario: string) {
@@ -49,14 +50,41 @@ async function connect(t: TestContext, env: Record<string, string>) {
 // Why: a chat without a shell has only these tools. They must carry a ticket from the queue to the owner's decision, and
 // none of them may take that decision.
 test("an agent goes from the queue to what waits for the owner over MCP", async (t) => {
-  const { env, observed } = await agent(t, "asks");
+  const loginRoot = await realpath(await mkdtemp(join(tmpdir(), "factory-chat-logins-")));
+  t.after(() => rm(loginRoot, { recursive: true, force: true }));
+  const makeLogin = (device: string, owner?: string) =>
+    execFileSync(process.execPath, ["src/main.ts", "login", "create", device, ...(owner ? ["--chats"] : [])], {
+      cwd: new URL("../../api/", import.meta.url),
+      env: { FACTORY_LOGIN_ROOT: loginRoot, ...(owner && { FACTORY_TOKEN: owner }) },
+      encoding: "utf8",
+      timeout: 10_000,
+    }).trim();
+  const owner = makeLogin("owner");
+  const chat = makeLogin("chat", owner);
+  const { baseUrl, observed } = await terminalServer(t, "asks", undefined, loginRoot);
+  const env = await agentEnvironment(t, baseUrl, owner, owner);
   const { client, call, json } = await connect(t, env);
   const { tools } = await client.listTools();
   assert.deepEqual(
     tools.map(({ name }) => name.replace("factory_", "")),
     ["projects", "queue", "ticket", "start", "status", "waiting", "change", "remark"],
   );
-  assert.match(client.getInstructions() ?? "", /requires a separate chat login/i);
+  assert.match(client.getInstructions() ?? "", /login create <device> --chats/);
+  assert.match(tools.find(({ name }) => name === "factory_start")?.description ?? "", /chat login/);
+
+  const capabilities = ["/v1/capabilities", "/v1/projects/proj-1/capabilities"];
+  const badLogin = await call("start", { ticket: "EX-1", digest: `sha256:${"b".repeat(64)}` });
+  assert.equal(badLogin.isError, true);
+  assert.equal(JSON.parse(badLogin.text).code, "agent_login_required");
+  assert.match(badLogin.text, /login create <device> --chats/);
+  assert.ok(!badLogin.text.includes(owner));
+  assert.deepEqual((await observed()).requests, capabilities);
+
+  await writeFile(env.FACTORY_TOKEN_FILE, chat);
+  for (const commandId of ["unsent-1", "unsent-2"]) {
+    assert.equal((await json("status", { commandId })).status, "unknown");
+  }
+  assert.deepEqual((await observed()).requests, [...capabilities, ...capabilities]);
 
   assert.deepEqual((await json("projects")).projects, [{ projectId: "proj-1", name: "one" }]);
   const { ready, waiting } = await json("queue");
@@ -78,19 +106,86 @@ test("an agent goes from the queue to what waits for the owner over MCP", async 
   assert.equal(more, false);
   assert.deepEqual(approvals[0].ownerDecides[0], "node apps/cli/src/main.ts approve appr-1");
   assert.deepEqual([questions[0].itemId, questions[0].options, unknown], ["item-2", ["Old", "New"], []]);
-  // Words that look like an option stay words.
-  assert.equal((await json("remark", { item: "item-2", text: "--command-id=x" })).status, "applied");
+  const remark = await call("remark", { item: "item-2", text: "--command-id=x" });
+  assert.equal(remark.isError, true);
+  assert.equal(JSON.parse(remark.text).code, "operation_unavailable");
+  for (const path of ["approvals/appr-1/responses", "work/item-1/commands/cancel", "work/item-2/commands/steer"]) {
+    // The production HTTP binding refuses owner decisions before reading their inputs.
+    for (const [login, code] of [
+      [chat, "access_denied"],
+      [owner, "invalid_request"],
+    ]) {
+      const response = await fetch(`${baseUrl}/v1/projects/proj-1/${path}`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${login}`, "content-type": "application/json" },
+        body: "{}",
+      });
+      assert.equal((await response.json()).code, code, path);
+    }
+  }
   assert.deepEqual(
-    (await observed()).writes.map(({ operationName, payload, expectedRevision }) => [
-      operationName,
-      "text" in (payload as object) ? (payload as { text: string }).text : expectedRevision,
-    ]),
-    [
-      ["SubmitIntake", digest],
-      ["SubmitSteer", "--command-id=x"],
-    ],
+    (await observed()).writes.map(({ operationName, expectedRevision }) => [operationName, expectedRevision]),
+    [["SubmitIntake", digest]],
   );
+
+  await writeFile(env.FACTORY_TOKEN_FILE, owner);
+  const before = (await observed()).requests.length;
+  assert.equal(JSON.parse((await call("projects")).text).code, "agent_login_required");
+  assert.deepEqual((await observed()).requests.slice(before), capabilities);
 });
+
+for (const { instance, projects, refused } of [
+  { instance: ["UpdateMachineSettings"], projects: {}, refused: true },
+  { instance: [], projects: { "proj-1": [], "proj-2": ["UploadEnrollmentSecret"] }, refused: true },
+  { instance: ["FutureOperation"], projects: {}, refused: true },
+  { instance: ["RequestProject"], projects: {}, refused: false },
+] as const) {
+  const projectOperations: Readonly<Record<string, readonly string[]>> = projects;
+  const authorizedChoices = Object.keys(projectOperations);
+  const operation = [...instance, ...Object.values(projectOperations).flat()][0];
+  test(`the login check ${refused ? "refuses" : "accepts"} ${operation}`, async (t) => {
+    const requests: (string | undefined)[] = [];
+    const versions = { bootstrap: 1, families: [{ family: "public", majors: [1], current: 1, deprecated: [] }] };
+    const server = createServer((request, response) => {
+      requests.push(request.url);
+      const projectId = /^\/v1\/projects\/([^/]+)\/capabilities$/.exec(request.url ?? "")?.[1];
+      const answer =
+        request.url === "/v1/capabilities"
+          ? { versions, authorizedChoices, operations: instance }
+          : projectId && {
+              projectId,
+              versions,
+              name: "fixture",
+              operations: projectOperations[projectId],
+              channels: [],
+            };
+      response.writeHead(answer ? 200 : 500, { "content-type": "application/json" }).end(JSON.stringify(answer));
+    }).listen(0, "127.0.0.1");
+    t.after(() => {
+      server.close();
+      server.closeAllConnections();
+    });
+    await once(server, "listening");
+    const address = server.address();
+    assert.ok(address && typeof address === "object");
+    const env = await agentEnvironment(t, `http://127.0.0.1:${address.port}`);
+    const { call } = await connect(t, env);
+    const result = await call("status", {
+      commandId: "unsent",
+      ...(authorizedChoices.length && { project: "proj-1" }),
+    });
+    assert.equal(result.isError, refused);
+    assert.equal(
+      refused ? JSON.parse(result.text).code : JSON.parse(result.text).status,
+      refused ? "agent_login_required" : "unknown",
+    );
+    assert.equal(requests[0], "/v1/capabilities");
+    assert.deepEqual(
+      requests.slice(1).sort(),
+      authorizedChoices.map((id) => `/v1/projects/${id}/capabilities`),
+    );
+  });
+}
 
 // Why: a change that is cut without a word would be taken for the whole one.
 test("a long change comes in pages that say where the next one starts", async (t) => {
@@ -188,7 +283,7 @@ test("the tools never use FACTORY_TOKEN, and no answer holds a login", async (t)
   await chmod(file, 0o644);
   const open = await (await connect(t, { ...env, FACTORY_TOKEN_FILE: file })).call("projects");
   assert.equal(JSON.parse(open.text).code, "unauthenticated");
-  assert.doesNotMatch(missing.text + open.text, /synthetic-alice|owner-login-canary|login create/);
+  assert.doesNotMatch(missing.text + open.text, /synthetic-alice|synthetic-chat|owner-login-canary|login create/);
 });
 
 // Why: an agent in the owner's terminal must act under its own name, and silence must never look like "nothing waits".
@@ -198,9 +293,12 @@ test("the command uses the login file first and says what it can't read", async 
   assert.equal(status, 0, stderr);
   assert.match(stdout, /^Approval appr-1 of item-1: .* Critical: unknown$/m);
   assert.match(stdout, /^Unknown, because it can't be read: questions, steps\.$/m);
+  const denied = JSON.parse((await run("--project", "unopened", "queue", "--json")).stderr);
+  assert.equal(denied.code, "access_denied");
+  assert.match(denied.message, /A chat login can read and start tickets/);
   for (const { now, next } of JSON.parse((await run("list", "--json")).stdout).items) assert.ok(now && next);
   const guide = (await run("guide")).stdout;
   assert.ok(!guide.includes(source("../../../")));
-  assert.match(guide, /requires a separate chat login/i);
+  assert.match(guide, /login create <device> --chats/);
   assert.equal(JSON.parse((await run("guide", "--json")).stdout).guide, guide.trimEnd());
 });

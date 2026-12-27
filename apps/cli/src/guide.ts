@@ -13,7 +13,7 @@ export const RULES = [
 ];
 
 export const LOGIN = [
-  "This tool requires a separate chat login. Wait until the server enforces that login before using the tool.",
+  "Ask the owner for a separate chat login made with login create <device> --chats.",
   "Never use the owner's login or a program login made with --via.",
   "Never print a login or the file that holds it.",
 ];
@@ -38,7 +38,6 @@ const GUIDE = [
     ["status <item>", "Read without --json for what happens next and who has to act. `list` shows all items."],
     ["waiting", "What waits for the owner. `unknown` names what your login can't read."],
     ["diff <approval>", "The exact change behind an approval. Read it without --json."],
-    ['steer <item> "<text>"', "A remark for the agent that writes the change. It reads it at its next turn."],
     ["command <id>", "What came of a command that was pending or unknown."],
   ].map(([command, what]) => `- ${PROGRAM} ${command}\n  ${what}`),
   "",
