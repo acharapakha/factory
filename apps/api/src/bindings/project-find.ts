@@ -15,6 +15,7 @@ import { isOwner, isProjectActive, readProjectSetup } from "@acharapakha/factory
 import { databaseLogin, openDatabase } from "./database.ts";
 import { type Env, ownerLogin, SetupProblem } from "./project-operator.ts";
 import {
+  isChange,
   isProjectRequestFound,
   isProjectRequestProblem,
   type ProjectRequestFound,
@@ -36,7 +37,7 @@ export interface Discovery {
   team: (query: string) => ReturnType<typeof findLinearTeam>;
 }
 
-async function team(query: string, env: Env) {
+export async function team(query: string, env: Env) {
   try {
     const agent = linearAgentSettings(env);
     if (agent) return await findLinearTeam(query, { agent });
@@ -47,7 +48,7 @@ async function team(query: string, env: Env) {
 }
 
 // Only the checking step may replace a draft. Never write through a link left at either destination.
-async function replace(file: string, text: string | null) {
+export async function replace(file: string, text: string | null) {
   await using folder = await open(dirname(file), constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
   if (text === null) return rm(file, { force: true });
   const temp = `${file}.${randomUUID()}`;
@@ -74,7 +75,8 @@ export async function findProject(
   const owner = await ownerLogin(env);
   const request = readRequest(file);
   // Any login that may ask can be named in it: the API checked that. Only the owner can have it carried out.
-  if (!request || request.instanceId !== owner.actor.instanceId) throw new SetupProblem("Invalid project request.");
+  if (!request || isChange(request) || request.instanceId !== owner.actor.instanceId)
+    throw new SetupProblem("Invalid project request.");
   const { draft, found } = requestPaths(dirname(file), requestKey(request));
   const source = await realpath(first).catch(() => undefined);
   if ([draft, found].some((path) => path === resolve(first) || path === source))

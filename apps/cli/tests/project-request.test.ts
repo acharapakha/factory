@@ -19,6 +19,7 @@ import { type TestContext, test } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import "./ends-with-runner.ts";
 import { toolClient } from "./tool-client.ts";
 
 const api = new URL("../../api/", import.meta.url);
@@ -47,6 +48,8 @@ const SERVICE = `
     ownsInstance: async (who) => ("actor" in who ? who.actor : who).actorId === owner.actorId,
     listProjects: async () => readiness.served(),
   })]);
+  // The test process is gone, however it ended.
+  process.on("disconnect", () => process.exit());
   process.send("http://127.0.0.1:" + server.address().port);
 `;
 

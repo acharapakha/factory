@@ -6,7 +6,10 @@ type Problem = NonNullable<Row["problem"]>;
 const TEAMS = 10;
 
 /** What came of a request, or why it was refused, as one or two sentences that say who has to act. */
-function problemText({ name, repository, linearTeam }: Row, { code, step, subject, matches = [] }: Problem): string {
+function problemText(
+  { name, repository, linearTeam }: Row,
+  { code, step, subject, ticket, matches = [] }: Problem,
+): string {
   const team = JSON.stringify(linearTeam ?? "");
   const teams = matches.slice(0, TEAMS).map((match) => `${match.key} (${JSON.stringify(match.name)})`);
   if (matches.length > TEAMS) teams.push(`and ${matches.length - TEAMS} more`);
@@ -43,6 +46,12 @@ function problemText({ name, repository, linearTeam }: Row, { code, step, subjec
       return "The factory's code or settings changed since it started. The owner has to start it again first.";
     case "database_unavailable":
       return "The factory's database does not answer. The factory tries again by itself.";
+    case "ticket_open":
+      return `${ticket ? `The ticket ${ticket} is` : "A ticket is"} still open. Ask again when it has ended.`;
+    case "project_stopped":
+      return "The project is stopped. Start it, then ask again.";
+    case "custom_profiles":
+      return "The project's roles use several models or another program, so one new model or effort doesn't fit. The owner has to edit its file.";
     case "setup_failed":
       return `Setup failed at the step "${step}". The factory's log says why.`;
   }

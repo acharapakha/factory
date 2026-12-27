@@ -51,6 +51,7 @@ import { chatOf } from "./fixtures/client-sessions.ts";
 import { callHandlers } from "./fixtures/handlers.ts";
 import { inboxPages } from "./fixtures/read-pages.ts";
 import { boot, waiting } from "./fixtures/readiness.ts";
+import "@acharapakha/factory-testkit/leftovers";
 
 const INSTANCE = "00000000-0000-4000-8000-000000000000";
 const pair = aProjectPair();

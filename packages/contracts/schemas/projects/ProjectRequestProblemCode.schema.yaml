@@ -21,3 +21,6 @@ enum:
   - factory_outdated
   - setup_failed
   - database_unavailable
+  - ticket_open
+  - project_stopped
+  - custom_profiles

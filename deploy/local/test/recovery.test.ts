@@ -935,6 +935,26 @@ test("unfinished additions block update, backup and recovery even outside the se
   assert.equal(check().status, 0);
 });
 
+// Why: a project can fail to go back for hours. The owner must be able to save the others' work before anything else.
+test("a project that is going back to its earlier settings doesn't block the backup of a stopped factory", async (t) => {
+  const { at, start, put, putJson, snapshot, local } = await managedHome(t);
+  await start("up");
+  const file = join(dirname(holdPath(at.home)), `${"a".repeat(64)}.state.json`);
+  mkdirSync(dirname(file), { mode: 0o700, recursive: true });
+  const digest = `sha256:${"f".repeat(64)}`;
+  const state = { projectId: id(2), since: new Date().toISOString(), draftDigest: digest, earlierDigest: digest };
+  const problem = { code: "setup_failed", step: "repository_copy" };
+  writePrivate(file, JSON.stringify({ ...state, state: "setting_up", restoring: true, problem }));
+  putJson("inventory", {
+    state: "complete",
+    projects: [...snapshot({}).projects, ...snapshot({ projectId: id(2), lifecycle: "provisioning_failed" }).projects],
+  });
+  put("mounted", "");
+  const { status, stdout, stderr } = local("maintenance", "backup", "echo", "copied");
+  assert.equal(status, 0, stderr);
+  assert.match(stdout, /copied/);
+});
+
 test("only a failed project without work may lack its Temporal namespace", async (t) => {
   const { start, local, check, put, putJson, snapshot } = await managedHome(t);
   await start("up");

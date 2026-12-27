@@ -17,6 +17,8 @@ import { isChat } from "./chat-login.ts";
 import { commandRequest, open, openForOwner, type Repositories, readCommand, storeCommand } from "./commands.ts";
 import { type Binding, type CheckCommand, OperationProblem } from "./http.ts";
 import {
+  type AdditionRequest,
+  isChange,
   nameOf,
   type ProjectRequest,
   type ProjectRequestProblem,
@@ -27,6 +29,7 @@ import {
   readState,
   requestKey,
   requestPaths,
+  sameRequest,
   stateFor,
   store,
   storeControl,
@@ -39,7 +42,7 @@ const requestFile = /^([0-9a-f]{64})\.request\.json$/;
 type Row = InstanceProjects["projects"][number];
 type Closed = NonNullable<InstanceProjects["closedBecause"]>;
 /** Without a state the launcher hasn't taken the request, or what it wrote can't be read. Both count as `checking`. */
-type Entry = { readonly request: ProjectRequest; readonly state: ProjectRequestState | undefined };
+type Entry<Request = ProjectRequest> = { readonly request: Request; readonly state: ProjectRequestState | undefined };
 
 const unavailable = () => new OperationProblem("POLICY_STORE_UNAVAILABLE");
 const nothing: Publication = { served: [], ready: [], names: {}, additions: undefined };
@@ -95,10 +98,10 @@ function stateOf({ state }: Entry, { served, ready }: Publication) {
  * The newest request that isn't refused keeps the ID. An older one with the same ID counts as unread.
  */
 function joined(
-  entries: readonly Entry[],
+  entries: readonly Entry<AdditionRequest>[],
   served: readonly ProjectId[],
-): { id?: ProjectId; entry?: Entry | undefined }[] {
-  const holders = new Map<ProjectId, Entry>();
+): { id?: ProjectId; entry?: Entry<AdditionRequest> | undefined }[] {
+  const holders = new Map<ProjectId, Entry<AdditionRequest>>();
   for (const entry of entries)
     if (entry.state && entry.state.state !== "refused") holders.set(entry.state.projectId, entry);
   const others = entries.flatMap((entry) => {
@@ -232,8 +235,7 @@ export function instanceProjects({
     await checkLogin?.();
     const known = entryAt(folder, requestKey(identity));
     if (known) {
-      const { request } = known;
-      if (request.repository !== repository || request.linearTeam !== linearTeam || request.name !== name)
+      if (!sameRequest(known.request, { ...identity, repository, linearTeam, name, since: known.request.since }))
         throw new OperationProblem("IDEMPOTENCY_CONFLICT");
       return answer(known);
     }
@@ -262,7 +264,12 @@ export function instanceProjects({
     });
   };
 
-  function rowOf(caller: ClientPrincipal, entry: Entry, publication: Publication, visible: readonly ProjectId[]): Row {
+  function rowOf(
+    caller: ClientPrincipal,
+    entry: Entry<AdditionRequest>,
+    publication: Publication,
+    visible: readonly ProjectId[],
+  ): Row {
     const { request, state } = entry;
     const current = stateOf(entry, publication);
     const { found, problem } = state ?? {};
@@ -285,7 +292,10 @@ export function instanceProjects({
     if (!(await mayAsk(caller))) return undefined;
     // The launcher publishes a project before its request says so. Read later, a request would be ahead of what runs.
     const entries = folder
-      ? entriesIn(folder).filter(({ request }) => request.instanceId === caller.actor.instanceId)
+      ? entriesIn(folder).filter(
+          (entry): entry is Entry<AdditionRequest> =>
+            entry.request.instanceId === caller.actor.instanceId && !isChange(entry.request),
+        )
       : [];
     const publication = readiness.publication();
     // Asked second, so that a project served in between isn't taken for one the caller can't open.

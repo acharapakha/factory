@@ -16,6 +16,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, type TestContext } from "node:test";
+import { endsWithTest } from "../../../packages/testkit/src/leftovers.ts";
 import { places } from "../factory.ts";
 import { freePorts } from "./free-ports.ts";
 
@@ -49,7 +50,11 @@ export function recoveryHome(t: TestContext) {
     mkdirSync(dirname(path), { recursive: true });
     return path;
   };
-  const put = (name: string, text: string) => writeFileSync(file(name), text, { mode: 0o700 });
+  // The launcher gives each program a group of its own, so nothing that ends the launcher or this test reaches them.
+  const put = (name: string, text: string) =>
+    writeFileSync(file(name), /^apps\/\w+\/src\/main\.ts$/.test(name) ? `${endsWithTest} ${text}` : text, {
+      mode: 0o700,
+    });
   const putJson = (name: string, value: unknown) => put(name, JSON.stringify(value));
   for (const name of [
     "factory.ts",
@@ -64,6 +69,7 @@ export function recoveryHome(t: TestContext) {
     "projects.ts",
     "additions.ts",
     "addition-effects.ts",
+    "changes.ts",
   ])
     copyFileSync(join(import.meta.dirname, "..", name), file(`deploy/local/${name}`));
   for (const path of [

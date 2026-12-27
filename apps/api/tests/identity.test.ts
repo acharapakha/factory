@@ -7,6 +7,7 @@ import { type TestContext, test } from "node:test";
 import { decodeProblemCore } from "@acharapakha/factory-contracts";
 import { principal } from "./fixtures/client-sessions.ts";
 import { PROGRAM_LIMIT_MS } from "./fixtures/programs.ts";
+import "@acharapakha/factory-testkit/leftovers";
 
 const route = "/v1/projects/project-1/resources/resource-1/retire";
 const body = {

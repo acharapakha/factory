@@ -1618,6 +1618,11 @@
                     },
                     "code": { "$ref": "#/components/schemas/ProjectRequestProblemCode_v1" },
                     "subject": { "$ref": "#/components/schemas/ProjectName_v1" },
+                    "ticket": {
+                      "description": "The tracker's key of the open ticket, such as DOC-12. Never its title.",
+                      "type": "string",
+                      "pattern": "^[A-Z][A-Z0-9]{0,15}-[1-9][0-9]{0,9}$"
+                    },
                     "matches": { "type": "array", "items": { "$ref": "#/components/schemas/ProjectTeamMatch_v1" } }
                   }
                 }
@@ -1661,7 +1666,10 @@
           "project_files_invalid",
           "factory_outdated",
           "setup_failed",
-          "database_unavailable"
+          "database_unavailable",
+          "ticket_open",
+          "project_stopped",
+          "custom_profiles"
         ]
       },
       "ProjectTeamMatch_v1": {
