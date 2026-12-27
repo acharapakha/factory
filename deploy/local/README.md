@@ -16,6 +16,8 @@ pnpm factory:secrets
 
 The last command makes the private folders in `~/.factory`. It worked when it prints `The secrets folder is …` and the list of your steps.
 
+At each start the launcher gives the API a private folder with just the application database password and the runner key. It points the API separately to the current authenticator file, device login records and provider account addresses. Project setup still gets the database password for creating projects. Programs running as the same macOS user can still read each other's files, including that password.
+
 ## 1. Name the provider accounts
 
 Write the e-mail address of the account that `claude` is logged in with. The factory never shows it, and no output of an agent may contain it.
@@ -211,7 +213,7 @@ If the check fails, keep the old build running. Even on success, check outstandi
 
 ## Drain for an update
 
-Keep the installed checkout as your working directory. Use the same environment as at startup and an owner login in `FACTORY_TOKEN`. The update commands cover the projects in `FACTORY_PROJECTS`, defaulting to the project files. If the running API serves fewer projects than have files, such as after archiving one, the command names the served ones and how to continue. A start ignores this variable: it serves the project files.
+Keep the installed checkout as your working directory. Use the same environment as at startup and an owner login in `FACTORY_TOKEN`. The update commands cover the projects in `FACTORY_PROJECTS`, defaulting to the project files. If the running API serves fewer projects than have files, such as after suspending one, the command names the served ones and how to continue. A start ignores this variable: it serves the project files.
 
 The drain waits for project additions to finish and saves the project IDs in `project-requests/hold.json`. Both forms of `stopped` check that set. It has no expiry. Repeat the drain to replace it after a timeout or a change to the files. Only opening admission again clears it: an `abort`, or a start with `--after-update` once every project that is not archived or suspended is ready, which runs the same command itself. Any other start leaves it, so no project is added in the middle of an update. The start then names the projects that are not ready, and the `abort` that ends the update with the others. Without a drain, a start with `--after-update` saves the set itself. It doesn't reopen admission while a project of the set has no project file. If an addition was interrupted, start the factory once so it can finish or refuse the request before updating, backing up or checking recovery.
 
@@ -220,7 +222,7 @@ The drain waits for project additions to finish and saves the project IDs in `pr
 3. Stop the verified old launcher. With only its stack running, repeat the check with `stopped`. It checks the start lock, recorded processes, API, tools and runner ports, and proxy before looking for late work. If work remains, restart the old build. Stop the stack and take a verified backup before expansion.
 4. Install the checked commit and start with `pnpm factory:up --after-update`. This closes admission before the API listens, including on the first upgrade. It reopens admission only after the API and the worker and runner of every project that is not archived or suspended are ready. Otherwise new starts remain closed: repair the project, then use `abort` below. If restoring a backup, restore its matching build too.
 
-To abandon an update while the API runs, use `node "$candidate/deploy/local/update.ts" abort` with the same owner login and settings. This reopens every configured project without changing its mode or limit. An ordinary restart leaves the gate as it was. If reopening fails, the command tries to close admission again. If it cannot confirm that every project is closed, treat admission as open. With the API running, use `drain` to close it or `abort` to reopen it.
+To abandon an update while the API runs, use `node "$candidate/deploy/local/update.ts" abort` with the same owner login and settings. This reopens each writable project without changing its mode or limit. The command checks read-only projects against the database before skipping them. If it finds no writable project, it succeeds only when every project is archived, and says that there was nothing to reopen. An ordinary restart leaves the gate as it was. If reopening fails, the command tries to close admission again. If it cannot confirm that every project is closed, treat admission as open. With the API running, use `drain` to close it or `abort` to reopen it.
 
 ## Maintenance on a managed installation
 
@@ -300,6 +302,18 @@ Give a relative path, or end it with `/**` for a subtree. The addition is perman
 While the factory is being started, updated or backed up, `settings add` refuses and changes nothing.
 
 If you lose the answer, repeat the same command with `--command-id <id>` to recover the receipt. A saved change needs no new code. If the change never committed, review it again and use a fresh code. Use `settings history` or `settings explain` in place of `settings add` and omit the path to inspect the setting.
+
+## Archive a project permanently
+
+Stop the factory and leave PostgreSQL and Temporal running. Finish or cancel a pending maintenance restart first. Use the owner's terminal login and the UUID from `project inventory`.
+
+```sh
+node deploy/local/factory.ts project archive "$projectId"
+```
+
+Check the UUID and version before entering your six-digit authenticator code. If work or a binding blocks archive, the command lists its kind and ID. In doubt it refuses, because an archive is permanent: a push that was given up and later found on GitHub blocks it, for example. Two cases can't be settled yet and keep the project from being archived: such a late write, and a turn of an ended run that the factory does not give back by itself. A ticket status that the factory could not set in Linear and left to you does not block the archive and stays as it is. To recover a lost answer, repeat the command with `--command-id <id>` using the ID printed before the prompt.
+
+The UUID can never be reactivated or reused. You can remove or replace its project file and reuse its repository, teams and profile names. If you keep the file and it conflicts with another one, or its approval code is no longer set up, `factory:up` asks the running database which project is archived. With the stack stopped it refuses: run `pnpm stack:up` first, or remove the file. After the next `factory:up`, read earlier tickets and diffs with `--project <UUID>`. The launcher skips setup and starts no worker or runner for it.
 
 ## Check stored projects
 

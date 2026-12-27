@@ -26,6 +26,8 @@ A database that has all steps of this version and more was updated by a newer on
 
 `pnpm start check` runs in the candidate checkout with the installed database's settings. It prints `ready` for an exact match or `expand` for a compatible expansion and exits 0. A missing installation, an unfinished copy, a rollback or a failed check exits 1 with no result. It uses only the migrator login and never applies a step or checks for open work.
 
+`pnpm start directory` runs the same check and returns JSON with the schema state and the UUID and lifecycle of each standard project. It reads no work records.
+
 ## State
 
 none

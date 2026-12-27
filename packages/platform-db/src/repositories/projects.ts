@@ -14,6 +14,7 @@ import type { ProjectContext } from "../bindings.ts";
 import { grantKind, instanceProject, lifecycle } from "../directory.ts";
 import { ProvisionError, StorageRefusal } from "../errors.ts";
 import { claimSetup } from "../runner.ts";
+import { blockers } from "../statements/archive.ts";
 import { lockStarts } from "../statements/intakes.ts";
 import { projectActive, projectStatus } from "../statements/project-active.ts";
 import * as sql from "../statements/projects.ts";
@@ -277,7 +278,7 @@ export function openDirectory(options: Options) {
           if (!row) throw new ProvisionError("not_available");
           const [stored] = await run(sql.storedSetup);
           const opened = (await run(sql.everActive, projectId)).length > 0;
-          return { ...row, stored, opened, openKinds: await run(sql.openKinds) };
+          return { ...row, stored, opened, openKinds: row.tag === "archived" ? [] : await run(sql.openKinds) };
         });
         const failed = tag === "provisioning_failed";
         const step = failed ? stored?.failedStep : undefined;
@@ -315,6 +316,17 @@ export function openDirectory(options: Options) {
       } finally {
         await lock.release();
       }
+    },
+
+    /** The command checks again under the lock after confirmation. */
+    async archivePreview({ projectId, owner }: Pick<ProjectIdentities, "projectId" | "owner">) {
+      const { ownerKey } = identities({ projectId, owner, services: [] });
+      return locked(projectId, async (run) => {
+        await verify(run, projectId, ownerKey, []);
+        const [row] = await run(sql.projectRow, projectId);
+        if (!row?.standard || row.tag !== "active") throw new ProvisionError("not_available");
+        return { version: row.version, blockers: await run(blockers) };
+      });
     },
 
     /**
@@ -383,11 +395,16 @@ export function openDirectory(options: Options) {
       return locked(projectId, async (run) => {
         const [row] = await run(sql.projectRow, projectId);
         const [stored] = await run(sql.storedSetup);
-        if (!row || !stored) throw new ProvisionError("not_available");
+        if (!row?.standard || row.tag === "archived" || row.tag === "suspended" || !stored)
+          throw new ProvisionError("not_available");
         const step = stored.failedStep;
         const from: ProjectPosition = { projectId, tag: row.tag, ...(step === undefined ? {} : { step }) };
-        const to = next(from);
-        if (to.projectId !== projectId || !Object.hasOwn(lifecycle, to.tag)) throw new ProvisionError("invalid");
+        const to = { ...next({ ...from }) };
+        if (
+          to.projectId !== projectId ||
+          (to.tag !== "provisioning" && to.tag !== "provisioning_failed" && to.tag !== "active")
+        )
+          throw new ProvisionError("invalid");
         if (to.tag === "active" && !settings) {
           if (from.tag === "active") return to;
           throw new ProvisionError("incomplete");

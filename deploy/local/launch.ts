@@ -21,6 +21,15 @@ type Stored = {
 
 const stopped = (state: Stored["lifecycle"] | undefined) => state === "archived" || state === "suspended";
 
+export function directory(env: Program["env"]) {
+  return inventory({
+    name: "project directory",
+    command: [process.execPath, "apps/migrate/src/main.ts", "directory"],
+    cwd: join(import.meta.dirname, "../.."),
+    env,
+  });
+}
+
 /** The operator checks owner access to every project and never returns a partial list. */
 export function inventory(
   { command: [file, ...args], cwd, env }: Program,
@@ -106,14 +115,19 @@ export function launch(
   const several = projects.length > 1;
   const name = (job: string, p: LocalProject) => (several ? `${job} ${p.projectId}` : job);
   let selected = restored ?? projects;
+  let archived: string[] = [];
   /** Projects that should serve after this start. Admission stays closed unless every one of them can. */
   let expected = selected.length;
   /** Projects of the update without a project file. */
   let lost: readonly string[] = [];
   let states = new Map<string, Stored>();
   let reopened = false;
+  const findArchived = () => {
+    archived = [...states].flatMap(([id, { lifecycle }]) => (lifecycle === "archived" ? [id] : []));
+  };
   const setup: ProgramStage = async () => {
     states = await inventory(rehearse(jobs.inventory));
+    findArchived();
     for (const [id, { lifecycle }] of states)
       if (lifecycle === "active" && !projects.some((p) => p.projectId === id))
         say(`Project ${id} has no project file. It cannot start tickets.`);
@@ -141,14 +155,25 @@ export function launch(
   };
 
   const services: ProgramStage = async ({ satOut }) => {
+    const recoveryOnly = satOut.includes("recovery check");
     if (!restored) {
       const completed = selected.filter((p) => !satOut.includes(name("project setup", p)));
       if (selected.length && !completed.length) throw new Error("No project completed setup.");
       selected = completed;
       await binding.save(selected);
+    } else {
+      try {
+        states = await directory(jobs.migration.env);
+      } catch (error) {
+        // The recovery check already found the database unreadable, and the API still answers the owner.
+        if (!recoveryOnly) throw error;
+        say("Cannot check which projects are archived.");
+      }
+      findArchived();
+      selected = selected.filter((p) => !archived.includes(p.projectId));
+      expected = selected.length;
     }
     for (const project of selected) project.checkFile();
-    const recoveryOnly = satOut.includes("recovery check");
     // A project stays readable even if its worker or runner subsequently stops.
     if (restored) {
       selected = selected.filter((p) => !paused.has(p.projectId));
@@ -167,7 +192,10 @@ export function launch(
       );
       start.push(rehearse(jobs.close(readable)));
     }
-    start.push(rehearse({ ...api, env: { ...api.env, FACTORY_BOOT_ID: bootId, FACTORY_READINESS_FILE: file } }));
+    const history = archived.length ? { FACTORY_ARCHIVED_PROJECTS: archived.join(",") } : {};
+    start.push(
+      rehearse({ ...api, env: { ...api.env, ...history, FACTORY_BOOT_ID: bootId, FACTORY_READINESS_FILE: file } }),
+    );
     if (!readable[0] || (!selected.length && restored)) return start;
     start.push(...jobs.board(readable[0]).map(rehearse));
     if (recoveryOnly) return start;

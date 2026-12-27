@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
-import { isAbsolute } from "node:path";
+import { lstatSync } from "node:fs";
+import { basename, dirname, isAbsolute } from "node:path";
 import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import { localStepUp, memoryStepUpStore } from "@acharapakha/factory-connectors/stepup-local";
 import type { SecretStore } from "@acharapakha/factory-ports/secret-store";
@@ -257,8 +258,11 @@ function decodeStoredRecord(text: string): StepUpCredentials {
   }
 }
 
-export async function readStepUpCredentials(store: SecretStore): Promise<StepUpCredentials | undefined> {
-  const result = await store.get(STEP_UP_SECRET_NAME);
+export async function readStepUpCredentials(
+  store: SecretStore,
+  name = STEP_UP_SECRET_NAME,
+): Promise<StepUpCredentials | undefined> {
+  const result = await store.get(name);
   if (!result.ok) {
     if (result.error.kind === "not_found") return undefined;
     throw new StepUpSetupError("store");
@@ -284,6 +288,13 @@ export async function loadStepUpCredentials(root?: string): Promise<StepUpCreden
 
 /** The owner's approval code as it is stored now, or null while none is set up. */
 export async function readApprovalCode(env: NodeJS.ProcessEnv): Promise<StepUpCredentials | null> {
+  const file = env.FACTORY_STEPUP_FILE;
+  if (file !== undefined) {
+    const store = openSecretsStore(dirname(file));
+    // The first setup makes the folder.
+    if (!lstatSync(dirname(file), { throwIfNoEntry: false })) return null;
+    return (await readStepUpCredentials(store, basename(file))) ?? null;
+  }
   return (await readStepUpCredentials(openSecretsStore(env.FACTORY_SECRETS_ROOT))) ?? null;
 }
 

@@ -7,13 +7,13 @@ import { setTimeout as pause } from "node:timers/promises";
 import { promisify } from "node:util";
 import { type ProjectId, validateCommandId, validateProjectId } from "../../packages/contracts/src/index.ts";
 import { createClient } from "../../packages/contracts/src/sdk.ts";
-import { inspectTemporal } from "../../packages/platform/temporal/src/inspection.ts";
 import {
   ADMISSION_WARNING,
   addresses,
   databaseEnv,
   localProjects,
   onlyStart,
+  outsideWork,
   type Places,
   places,
   previousStart,
@@ -21,6 +21,7 @@ import {
   readStack,
   type Stack,
 } from "./factory.ts";
+import { directory } from "./launch.ts";
 import {
   checkLauncher,
   clearAdditionHold,
@@ -96,7 +97,7 @@ type Project = { projectId: ProjectId; lifecycle: string; effects: { state: stri
 >;
 
 /** Also used after stopping the old API. A start on a build without drains can race even the last read. */
-export async function blockers(at: Places, stack: Stack, served: readonly string[]) {
+export async function blockers(at: Places, stack: Stack, served: readonly string[], history: readonly string[] = []) {
   const { stdout } = await run(process.execPath, ["apps/migrate/src/main.ts", "inventory"], {
     env: databaseEnv(at, stack),
     ...limits,
@@ -108,8 +109,11 @@ export async function blockers(at: Places, stack: Stack, served: readonly string
   const { state, projects }: { state: string; projects: Project[] } = JSON.parse(stdout);
   if (state !== "complete" || !served.every((id) => projects.some((p) => p.projectId === id)))
     throw new Refused("The installed inventory is incomplete.");
+  if (history.some((id) => !projects.some((p) => p.projectId === id && p.lifecycle === "archived")))
+    throw new Refused("A project served only for history is not archived.");
+  const current = projects.filter((p) => p.lifecycle !== "archived");
   const found: string[] = [];
-  for (const project of projects) {
+  for (const project of current) {
     const { projectId } = project;
     if (!validateProjectId(projectId)) throw new Refused("Invalid project in the inventory.");
     if (project.lifecycle === "provisioning") throw new Refused(`${projectId} provisioning. ${finishAddition}`);
@@ -129,24 +133,10 @@ export async function blockers(at: Places, stack: Stack, served: readonly string
         );
       if (count) found.push(`${projectId} ${name}: ${count}`);
     }
-    if (lstatSync(join(at.data, projectId, "host/active.json"), { throwIfNoEntry: false }))
-      found.push(`${projectId} host cleanup`);
   }
   if (found.length) return found;
-  const signal = AbortSignal.timeout(30_000);
-  const inspected = await inspectTemporal(`127.0.0.1:${stack.temporalPort}`, projects, {
-    limit: { signal, deadline: Date.now() + 30_000 },
-  });
-  for (const project of inspected) {
-    if (
-      project.state === "missing_namespace" &&
-      projects.some((row) => row.projectId === project.projectId && failedWithoutWork(row))
-    )
-      continue;
-    if (project.state !== "registered") throw new Refused(`Cannot inspect workflows for ${project.projectId}.`);
-    if (project.running.length) found.push(`${project.projectId} running workflows: ${project.running.length}`);
-  }
-  return found;
+  const failed = new Set(current.filter(failedWithoutWork).map((p) => p.projectId));
+  return outsideWork(at, stack, current, undefined, (id) => failed.has(id));
 }
 
 /** Leave the old build in charge, including on timeout. An explicit abort must not be undone by the next poll. */
@@ -187,10 +177,12 @@ export async function waitForUpdate(
 }
 
 /** The installed API can serve fewer projects than have files. Name them in FACTORY_PROJECTS then. */
-export function servedProjects(env: NodeJS.ProcessEnv, local: readonly string[]) {
-  const projects = env.FACTORY_PROJECTS?.split(",").map((id) => id.trim()) ?? local;
+export function servedProjects(at: Places, env: NodeJS.ProcessEnv, local: readonly string[]) {
+  const projects = env.FACTORY_PROJECTS?.split(",").map((id) => id.trim()) ?? [...local];
   if (
-    !projects.some((id) => local.includes(id)) ||
+    !(local.length
+      ? projects.some((id) => local.includes(id))
+      : lstatSync(join(at.home, "installation.json"), { throwIfNoEntry: false })) ||
     !projects.every(validateProjectId) ||
     new Set(projects).size !== projects.length
   )
@@ -214,27 +206,38 @@ async function main(env: NodeJS.ProcessEnv) {
     action === "abort"
       ? (await localProjects(home, env)).map(({ projectId }) => projectId)
       : await projectFiles(home, env, action === "stopped");
-  const projects = servedProjects(env, files);
+  const projects = servedProjects(home, env, files);
   let owner: Owner | undefined;
+  const history: string[] = [];
   if (action === "abort" || action === "drain") {
     requireClear(home);
     owner = { baseUrl: `http://127.0.0.1:${addresses(env).api}`, token: env.FACTORY_TOKEN ?? "" };
     const { authorizedChoices } = await createClient(owner).getCapabilities(call);
-    if (authorizedChoices.length !== projects.length || !authorizedChoices.every((id) => projects.includes(id)))
-      throw new Refused(
+    const mismatch = () =>
+      new Refused(
         `This login sees these projects in the running factory: ${authorizedChoices.join(", ") || "none"}. ` +
           `Expected were: ${projects.join(", ")}. If only an archived or suspended project is missing, run this again ` +
           `with FACTORY_PROJECTS=${authorizedChoices.join(",")}. Otherwise use the login of an owner who sees all.`,
       );
-    if (action === "abort") {
-      requireClear(home);
-      await reopen(owner, projects);
-      requireClear(home);
-      clearAdditionHold(home);
-      console.log("Admission is open.");
-      return;
+    if (!projects.every((id) => authorizedChoices.includes(id))) throw mismatch();
+    // A project can remain readable after its file was removed or replaced.
+    for (const projectId of authorizedChoices) {
+      const { operations } = await createClient({ ...owner, projectId }).getProjectCapabilities(call);
+      if (!operations.includes("DrainAdmission") && operations.includes("GetAdmission")) {
+        history.push(projectId);
+        if (!projects.includes(projectId)) projects.push(projectId);
+      } else if (!projects.includes(projectId)) throw mismatch();
     }
   }
+  const writable = projects.filter((id) => !history.includes(id));
+  const abort = async (owner: Owner) => {
+    requireClear(home);
+    if (writable.length) await reopen(owner, writable);
+    requireClear(home);
+    clearAdditionHold(home);
+    console.log(writable.length ? "Admission is open." : "Every project is archived. There was nothing to reopen.");
+  };
+  if (action === "abort" && owner && projects.length && !history.length) return abort(owner);
   const { at, env: chosen, config: managed } = selected(home, env, "deploy/local");
   if (action === "stopped") {
     const found = await previousStart(at, env, "stopped");
@@ -251,13 +254,28 @@ async function main(env: NodeJS.ProcessEnv) {
       })
     ).stdout;
   const stack = readStack(config);
+  if (owner && (action === "abort" || !writable.length)) {
+    if (managed) verifiedStorage(at, managed, settings, "running");
+    const states = await directory(databaseEnv(at, stack));
+    if (history.some((id) => states.get(id)?.lifecycle !== "archived"))
+      throw new Refused("A project served only for history is not archived.");
+    const others = [...states].flatMap(([id, { lifecycle }]) =>
+      lifecycle === "archived" ? [] : [`${id} ${lifecycle}`],
+    );
+    if (!writable.length && (!states.size || others.length))
+      throw new Refused(
+        `This login sees no project whose admission can change. Not archived: ${others.join(", ") || "unknown"}. ` +
+          "Use the login of an owner who sees all, and put the project files back.",
+      );
+    if (action === "abort") return abort(owner);
+  }
   if (action === "drain") freezeUpdate(home, files);
   await waitForUpdate(
     owner,
-    projects,
+    writable,
     () => {
       if (managed) verifiedStorage(at, managed, settings, "running");
-      return blockers(at, stack, projects);
+      return blockers(at, stack, projects, history);
     },
     action === "stopped" ? 0 : Math.max(0, until - Date.now()),
     home,
