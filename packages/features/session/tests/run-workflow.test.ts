@@ -565,7 +565,9 @@ test("continues only between turns with bounded history growth", async (t) => {
     e.activityTaskScheduledEventAttributes?.activityType?.name === "session.reserveTurn.v1" ? [index] : [],
   );
   assert.equal(starts.length, 50);
-  for (const [index, n] of starts.entries()) assert.ok((starts[index + 1] ?? events.length) - n < 100);
+  // One activity costs six events. Fifty turns must stay far below the 10,240 at which Temporal warns.
+  for (const [index, n] of starts.entries()) assert.ok((starts[index + 1] ?? events.length) - n <= 104);
+  assert.ok(events.length < 5_200);
   assert.ok(f.transitions.every((t, i) => t.effectSeq > (f.transitions[i - 1]?.effectSeq ?? -1)));
   assert.equal(states(f).filter((s) => s === "provisioning").length, 1);
 });
