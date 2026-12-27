@@ -39,6 +39,7 @@ export type ProjectOperationId =
   | "GetWorkReason"
   | "GetWorkReview"
   | "GetWorkStatus"
+  | "GetWriterConversation"
   | "GetWriterTalk"
   | "HumanReport"
   | "IssueApprovalChallenge"

@@ -150,6 +150,7 @@ export type { StepReportRef } from "./types/human-desk/StepReportRef.ts";
 export type { VerifiedHumanOutcome } from "./types/human-desk/VerifiedHumanOutcome.ts";
 export type { WithdrawApproval } from "./types/human-desk/WithdrawApproval.ts";
 export type { WithdrawWaiterResult } from "./types/human-desk/WithdrawWaiterResult.ts";
+export type { WriterConversation } from "./types/human-desk/WriterConversation.ts";
 export type { WriterTalk } from "./types/human-desk/WriterTalk.ts";
 export type { Admission } from "./types/intake/Admission.ts";
 export type { AdmissionAssessment } from "./types/intake/AdmissionAssessment.ts";
@@ -678,6 +679,7 @@ export {
   validateVerifiedHumanOutcome,
   validateWithdrawApproval,
   validateWithdrawWaiterResult,
+  validateWriterConversation,
   validateWriterTalk,
 } from "./validators/human-desk.js";
 export {

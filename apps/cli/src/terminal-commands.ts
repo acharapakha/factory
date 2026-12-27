@@ -338,6 +338,17 @@ function readStatus(commands: Commands, project: string | undefined, id: string)
         if (tries === 3) return { status: "refused", code: "request_failed" };
       }
     }
+    // A resumed writer may be idle while its question is still open. Members can read status alone.
+    const talk =
+      (work.status === "running" || work.status === "paused") && operations.includes("GetWriterConversation")
+        ? await client.getWriterConversation(id, call).catch((error: unknown) => {
+            if (!(error instanceof ApiError)) throw error;
+            return error.problem.code === "access_denied" ? undefined : null;
+          })
+        : undefined;
+    const question = talk?.entries.find(
+      (entry) => entry.variant === "question" && entry.state === "open" && entry.runId === talk.runId,
+    );
     const open = (await openApprovals(scope, call))(id);
     const returns = await returnsOf(scope, open?.map(({ approvalId }) => approvalId) ?? [], call);
     const approvals = open?.map((one) => ({ ...one, returns: returns.get(one.approvalId) })) ?? null;
@@ -354,6 +365,7 @@ function readStatus(commands: Commands, project: string | undefined, id: string)
         ...reason,
         ...progress,
         ...review,
+        openQuestionId: talk === null ? null : question?.id,
         waitingApprovals: approvals?.map(({ approvalId }) => approvalId) ?? null,
         returns: [...returns.values()],
         usage,
@@ -362,6 +374,7 @@ function readStatus(commands: Commands, project: string | undefined, id: string)
       text: [
         workText({
           work,
+          openQuestion: talk === null ? null : question !== undefined,
           reason,
           progress,
           review,

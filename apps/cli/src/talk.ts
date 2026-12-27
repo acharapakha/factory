@@ -1,25 +1,49 @@
 import { randomUUID } from "node:crypto";
 import { ApiError } from "@acharapakha/factory-contracts/sdk";
 import { quoted } from "./change-text.ts";
-import { type createCommands, receiptOutcome } from "./commands.ts";
+import { type Client, type createCommands, receiptOutcome } from "./commands.ts";
 import type { Verb } from "./index.ts";
 import { PROGRAM } from "./program.ts";
 import { ID } from "./receipt-store.ts";
 
 type Commands = ReturnType<typeof createCommands>;
 
+type Conversation = Awaited<ReturnType<Client["getWriterConversation"]>>;
+const states = { pending: "Not yet received", received: "Received", cancelled: "Not received" };
+
+function lines(entry: Conversation["entries"][number]): string[] {
+  switch (entry.variant) {
+    case "remark":
+      return [`You  ${quoted(entry.text)}  ${states[entry.state]}`];
+    case "answer":
+      return [`You chose option ${entry.optionId.slice(1)} for question ${entry.askId}.  ${states[entry.state]}`];
+    case "question":
+      return [
+        `Writer  ${quoted(entry.text)}`,
+        ...entry.options.map((label, index) => `  ${index + 1}  ${quoted(label)}`),
+        `  Question ${entry.id}. ${entry.state === "open" ? `Waiting for you until ${entry.waitUntil}.` : entry.state === "answered" ? "Answered." : "Cancelled."}`,
+      ];
+  }
+}
+
 export function talkVerb(commands: Commands): Verb {
   return {
     name: "talk",
-    summary: "Read the remarks for <item> and see which ones the writer received.",
+    summary: "Read the conversation with the writer of <item>.",
     async run({ args, project }) {
       const [id] = args;
       if (!id || !ID.test(id) || args.length !== 1) return { status: "usage", message: `use ${PROGRAM} talk <item>` };
-      return commands.read(project, ["GetWriterTalk"], async ({ client }, call) => {
+      return commands.read(project, [], async ({ client, operations }, call) => {
+        if (operations.includes("GetWriterConversation")) {
+          const data = await client.getWriterConversation(id, call);
+          const writer = data.runId ? `Writer: ${data.runId}` : "No current writer.";
+          const text = [writer, ...(data.entries.length ? data.entries.flatMap(lines) : ["No messages yet."])];
+          return { status: "ok", data, text: text.join("\n") };
+        }
+        if (!operations.includes("GetWriterTalk")) return { status: "refused", code: "operation_unavailable" };
         const data = await client.getWriterTalk(id, call);
-        const states = { pending: "Not yet received", received: "Received", cancelled: "Not received" };
-        const lines = data.entries.map(({ text, state }) => `You  ${quoted(text)}  ${states[state]}`);
-        return { status: "ok", data, text: lines.join("\n") || "No remarks yet." };
+        const remarks = data.entries.map(({ text, state }) => `You  ${quoted(text)}  ${states[state]}`);
+        return { status: "ok", data, text: remarks.join("\n") || "No remarks yet." };
       });
     },
   };

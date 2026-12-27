@@ -65,6 +65,31 @@ test("the ticket preview requires no-store and the requested key", async (t) => 
   await assert.rejects(client.getTicket("EX-1"), /Invalid API response/);
 });
 
+test("the conversation is uncached, bound to one item and limited to 32 entries", async (t) => {
+  const thread = fixture("human-desk/WriterConversation/empty");
+  const reply = (count: number) => {
+    const entries = Array.from({ length: count }, (_, i) => ({
+      variant: "remark",
+      id: `remark-${i}`,
+      runId: "writer",
+      sequence: i + 1,
+      text: "Keep it",
+      state: "received",
+    }));
+    return Response.json(
+      { ...thread, entries, revision: String(count), reviewedThrough: count },
+      { headers: { "cache-control": "no-store" } },
+    );
+  };
+  const requests = replies(t, reply(32), reply(33), reply(0), Response.json(thread));
+  const client = sdk.createClient(options);
+  assert.equal((await client.getWriterConversation("item")).entries.length, 32);
+  assert.equal(requests[0]?.cache, "no-store");
+  await assert.rejects(client.getWriterConversation("item"), /Invalid API response/);
+  await assert.rejects(client.getWriterConversation("other"), /Invalid response target/);
+  await assert.rejects(client.getWriterConversation("item"), /Invalid API response/);
+});
+
 test("intake posts only a ticket reference and optional work type inside the project command", async (t) => {
   const schemaId = "urn:factory:intake:SubmitIntake:1";
   const commandId = "cmd-1";
@@ -172,6 +197,7 @@ test("catalogued routes are callable, with scoped paths, queries and one depreca
     "getWorkReason",
     "getWorkReview",
     "getWorkStatus",
+    "getWriterConversation",
     "getWriterTalk",
     "humanReport",
     "issueApprovalChallenge",

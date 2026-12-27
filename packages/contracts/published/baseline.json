@@ -3,7 +3,7 @@
   "compat": "compat/v1/openapi.compat.v1.json",
   "http": ["http/v1/openapi.public.v1.json", "http/v1/openapi.instance.v1.json"],
   "files": {
-    "http/v1/openapi.public.v1.json": "sha256:3da6ad00b1ed7921ac898326e679c74660b2588b7d6a5825a4f026224bec1fd4",
+    "http/v1/openapi.public.v1.json": "sha256:008b537153b9d7d72885640788a26f17e03a3201daaa3aab603cde408f702de6",
     "http/v1/openapi.instance.v1.json": "sha256:0482ed9d99c5b54130c75256dc0e0c117639330bf1a7e0124fcf4958d892e531",
     "compat/v1/openapi.compat.v1.json": "sha256:40538bb40eb4576d03b31c9d70301e25c280be77539230a867d61ff3b5e5bc70"
   },

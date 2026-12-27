@@ -913,6 +913,12 @@
       "major": 1,
       "digest": "sha256:4ddfa31216e7796ae0bc4fe4b9f2dccd61e2fb2340ce6e0e5eebe738cf0a8fc6"
     },
+    "urn:factory:human-desk:WriterConversation:1": {
+      "family": "human-desk",
+      "name": "WriterConversation",
+      "major": 1,
+      "digest": "sha256:29a816b2245167f715f4aef8ed8ed3628bcb3e002a0564f0569f31853dab594f"
+    },
     "urn:factory:human-desk:WriterTalk:1": {
       "family": "human-desk",
       "name": "WriterTalk",
@@ -1397,7 +1403,7 @@
       "family": "projects",
       "name": "ProjectOperationId",
       "major": 1,
-      "digest": "sha256:e1995c63fddd132b413a76fcfab5a27af8f53d6a5305f9aba2048d52380a406e"
+      "digest": "sha256:81bb88c8d4a2ac644140fe16ffce9c646b8c66d02ceb8cf80d3e772b168df5a7"
     },
     "urn:factory:publication:Publication:1": {
       "family": "publication",
@@ -6866,6 +6872,28 @@
       "status": 200,
       "outputSchemaId": "urn:factory:work:WorkStatus:1",
       "outputDigest": "sha256:1b8d9649f1bd9aa499287b3d5540126fb82c7a9497805aeb110c974f3d1877cd"
+    },
+    {
+      "operationId": "GetWriterConversation",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/work/{id}/talk/thread",
+      "noStore": true,
+      "actors": ["owner"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "project_required",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:human-desk:WriterConversation:1",
+      "outputDigest": "sha256:29a816b2245167f715f4aef8ed8ed3628bcb3e002a0564f0569f31853dab594f"
     },
     {
       "operationId": "GetWriterTalk",

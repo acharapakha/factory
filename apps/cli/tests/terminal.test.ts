@@ -32,12 +32,14 @@ async function setup(t: TestContext, scenario?: string) {
   };
 }
 
-test("status --json reports a connection lost after discovery", async (t) => {
-  const { run } = await setup(t, "disconnect");
-  const result = await run("status", "item-1", "--json");
-  assert.equal(result.status, 1);
-  assert.equal(JSON.parse(result.stderr).code, "request_failed");
-});
+for (const scenario of ["disconnect", "talk-lost"]) {
+  test(`status --json reports a connection lost after discovery: ${scenario}`, async (t) => {
+    const { run } = await setup(t, scenario);
+    const result = await run("status", "item-1", "--json");
+    assert.equal(result.status, 1);
+    assert.equal(JSON.parse(result.stderr).code, "request_failed");
+  });
+}
 
 test("a view-only label warns and the title stands quoted below the request", async (t) => {
   const { run } = await setup(t, "untrusted-title");
@@ -268,6 +270,17 @@ test("status calls the approval unknown when the inbox holds more than it could 
   const { stdout } = await (await setup(t, "more-inbox")).run("status", "item-1");
   assert.match(stdout, /^Approval: Unknown\. The inbox can't be read in full, so one may be waiting\.$/m);
   assert.doesNotMatch(stdout, /Nobody has to/);
+});
+
+test("status warns the owner about an unreadable conversation and keeps a member's view unchanged", async (t) => {
+  const { run } = await setup(t, "talk-withheld");
+  const { stdout } = await run("status", "item-1");
+  assert.match(stdout, /^Writer's question: Unknown\./m);
+  assert.doesNotMatch(stdout, /Nobody has to/);
+  assert.equal(JSON.parse((await run("status", "item-1", "--json")).stdout).openQuestionId, null);
+  const member = await (await setup(t, "talk-denied")).run("status", "item-1");
+  assert.doesNotMatch(member.stdout, /Writer's question/);
+  assert.match(member.stdout, /Nobody has to/);
 });
 
 // Why: unknown stands only for a value that should be there, so the owner can trust that a missing line means nothing.

@@ -67,6 +67,7 @@ import type { StepReportRef } from "../types/human-desk/StepReportRef.ts";
 import type { VerifiedHumanOutcome } from "../types/human-desk/VerifiedHumanOutcome.ts";
 import type { WithdrawApproval } from "../types/human-desk/WithdrawApproval.ts";
 import type { WithdrawWaiterResult } from "../types/human-desk/WithdrawWaiterResult.ts";
+import type { WriterConversation } from "../types/human-desk/WriterConversation.ts";
 import type { WriterTalk } from "../types/human-desk/WriterTalk.ts";
 
 /** A standalone Ajv validator: a type guard that leaves its errors on the function. */
@@ -143,4 +144,5 @@ export declare const validateStepReportRef: Validator<StepReportRef>;
 export declare const validateVerifiedHumanOutcome: Validator<VerifiedHumanOutcome>;
 export declare const validateWithdrawApproval: Validator<WithdrawApproval>;
 export declare const validateWithdrawWaiterResult: Validator<WithdrawWaiterResult>;
+export declare const validateWriterConversation: Validator<WriterConversation>;
 export declare const validateWriterTalk: Validator<WriterTalk>;
