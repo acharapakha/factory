@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import fs, { lstat, mkdir, readFile, rm } from "node:fs/promises";
+import fs, { lstat, mkdir, rm } from "node:fs/promises";
 import { dirname, isAbsolute } from "node:path";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 
@@ -22,7 +22,7 @@ export async function privateParent(path: string) {
 }
 export async function read(path: string) {
   try {
-    return await readFile(path, "utf8");
+    return await fs.readFile(path, "utf8");
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
     throw error;

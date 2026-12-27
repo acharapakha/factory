@@ -74,7 +74,7 @@ While the database is down every tool call is refused. The service connects agai
 
 ### Answers for the runner
 
-The runner has no database. Set `FACTORY_RUNNER_PORT` to answer its questions about live runs at `http://127.0.0.1:<port>`. Without it there is no such address. It needs `FACTORY_INSTANCE_ID`, the `PG` settings and `postgres/factory_app` as above, and `runner/key` in `FACTORY_SECRETS_ROOT`. The runner sends that key with every question. Use a new one at each start.
+The runner has no database. Set `FACTORY_RUNNER_PORT` to answer its questions about live runs at `http://127.0.0.1:<port>`. Without it there is no such address. It needs `FACTORY_INSTANCE_ID`, the `PG` settings and `postgres/factory_app` as above, and `runner/key` in `FACTORY_SECRETS_ROOT`. Set `FACTORY_PROJECTS` to the comma-separated list of distinct lowercase project UUIDs the runner serves. If the gateway cannot open a listed project, the API names that ID and stops before announcing readiness. The runner sends that key with every question. Use a new one at each start.
 
 The address stores one thing, what a turn used, as numbers with the run's ID. Everything else it only reads: is a token bound to the live attempt, what was a lost attempt told to run, what must a push respect, and which messages has a turn staged. While the database is down there is no answer, and the runner then doesn't go on.
 

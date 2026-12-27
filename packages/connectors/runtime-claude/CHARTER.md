@@ -4,9 +4,8 @@ name: runtime-claude
 purpose: Runs the installed Claude program on the host with its own tools off, after a check has proven that they are.
 owner: core
 implements_port: worker-runtime
-imports: [contracts, ports/worker-runtime]
+imports: [contracts, platform-host-program, ports/worker-runtime]
 external: []
-machines: [claude_session]
 ---
 
 # connector-runtime-claude (module)
@@ -15,9 +14,9 @@ Runs the Claude program that is installed and logged in on this machine, one pro
 
 ## Boundary
 
-- **Owns** the start arguments and environment, the private folder of a turn, the process and its children, the reading of the program's output, and the check.
+- **Owns** the start arguments and environment, the files in the private folder of a turn, the meaning of the program's output, and the check. The process, the turn and the folder itself are of `platform-host-program`.
 - **Does not own** the tools behind the two servers, the run token, retries, a session's place in a run, or the program's login. It never reads a login: the program uses its own.
-- **May import** its own port, the contracts and Node built-ins.
+- **May import** its own port, the contracts, `platform-host-program` and Node built-ins.
 
 ## Interface
 
@@ -42,7 +41,7 @@ The stand-in starts use an empty settings folder and a placeholder key, so no lo
 
 ## State
 
-`claude_session` is the life of one turn. Only a result, no open tool call and exit code 0 together complete it. The program has five seconds to end after its result; an exit that had to be forced is a failure. A stop first interrupts, then kills the whole process group, and is reported as an interruption whatever the exit code.
+`host_session` of `platform-host-program` is the life of one turn. Only a result, no open tool call and exit code 0 together complete it. The program has five seconds to end after its result; an exit that had to be forced is a failure. A stop first interrupts, then kills the whole process group, and is reported as an interruption whatever the exit code.
 
 If the program answers a call of a tool outside the list with anything but "no such tool", the turn fails with `host_tool_answered` and the pass is taken back. The same happens to the pass when such a call never gets its refusal.
 
@@ -52,7 +51,7 @@ The tokens of a turn come from its result. They are the sum of all calls of the 
 
 ## Limits of time
 
-The time before a start, with the wait for the token, is one minute. A turn may take a day, the whole check three minutes, and reading the version ten seconds. A stop also ends the wait before a start.
+The time before a start, with the wait for the token, is one minute. A turn may take a day, the whole check three minutes, and reading the version ten seconds. A stop also ends the wait before a start and the question for the version. A process or a private folder that stays is told as `process_left_behind` or `run_folder_left_behind`, also after a stop or when the check's time is over.
 
 ## Left out
 

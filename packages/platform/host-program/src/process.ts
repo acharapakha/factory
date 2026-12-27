@@ -1,9 +1,10 @@
 // One run of the program in its own process group, so that stopping it reaches every process it started.
 
-import { spawn } from "node:child_process";
+import { type ChildProcessByStdio, spawn } from "node:child_process";
 import { once } from "node:events";
+import type { Readable, Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
-import { RuntimeFault } from "@acharapakha/factory-ports/worker-runtime";
+import { HostProblem } from "./problem.ts";
 import type { Environment } from "./settings.ts";
 
 /** How long the program gets to end by itself after an interrupt. */
@@ -18,8 +19,8 @@ const BRIEF_BYTES = 16 * 1024 * 1024;
 export interface Running {
   readonly output: AsyncIterable<Uint8Array>;
   /**
-   * The start of standard error, so far. It can hold account details: compare it with fixed phrases, and never keep
-   * or report any of it.
+   * The start of standard error, so far, of a command that asked for it. It can hold account details: compare it with
+   * fixed phrases, and never keep or report any of it.
    */
   complaint(): Promise<string>;
   /** Settles when the program and all its children are gone. Null: ended by a signal. */
@@ -34,12 +35,9 @@ export interface Command {
   readonly env: Environment;
   readonly cwd: string;
   readonly input: string;
+  /** Reads standard error. Otherwise it is dropped unread. */
+  readonly complaint?: boolean;
 }
-
-/** A process or a folder that stayed. No stop and no time limit may hide it: the owner has to know. */
-export const isLeftBehind = (error: unknown): error is RuntimeFault =>
-  error instanceof RuntimeFault &&
-  ["process_left_behind", "run_folder_left_behind", "run_left_behind"].includes(error.reason);
 
 /** Signals the whole group. False when no process is left in it. */
 function signalGroup(id: number, signal: NodeJS.Signals | 0): boolean {
@@ -64,8 +62,10 @@ export async function exitCode(running: Running, signal: AbortSignal): Promise<n
   return await Promise.race([running.ended, once(signal, "abort").then(() => null)]);
 }
 
-/** Runs a short command to its end and gives what it printed. Undefined: it failed, or was stopped by the signal. */
-export async function runBriefly(command: Command, signal: AbortSignal): Promise<string | undefined> {
+/** Runs a short command to its end and gives what it printed. Undefined: it failed, took too long or was stopped. */
+export async function runBriefly(command: Command, timeoutMs: number, stop?: AbortSignal): Promise<string | undefined> {
+  const late = AbortSignal.timeout(timeoutMs);
+  const signal = stop === undefined ? late : AbortSignal.any([stop, late]);
   if (signal.aborted) return undefined;
   const running = await launch(command);
   const abort = () => void running.stop().catch(() => {});
@@ -102,24 +102,23 @@ export async function settles(work: Promise<unknown>, ms: number): Promise<boole
 }
 
 export async function launch(command: Command): Promise<Running> {
-  const child = spawn(command.path, command.args, {
-    cwd: command.cwd,
-    env: { ...NOT_PASSED_ON, ...command.env },
-    stdio: ["pipe", "pipe", "pipe"],
-    detached: true,
-  });
+  const { path, args, cwd } = command;
+  const options = { cwd, env: { ...NOT_PASSED_ON, ...command.env }, detached: true };
+  const child: ChildProcessByStdio<Writable, Readable, Readable | null> = command.complaint
+    ? spawn(path, args, { ...options, stdio: ["pipe", "pipe", "pipe"] })
+    : spawn(path, args, { ...options, stdio: ["pipe", "pipe", "ignore"] });
   try {
     await once(child, "spawn");
   } catch {
-    throw new RuntimeFault("fatal", "launch_failed");
+    throw new HostProblem("fatal", "launch_failed");
   }
   const id = child.pid;
-  if (id === undefined) throw new RuntimeFault("fatal", "launch_failed");
+  if (id === undefined) throw new HostProblem("fatal", "launch_failed");
   const { stdout, stderr } = child;
   let complaint = "";
-  const complained = once(stderr, "close").catch(() => {});
-  stderr.setEncoding("utf8");
-  stderr.on("data", (text: string) => {
+  const complained = stderr === null ? Promise.resolve() : once(stderr, "close").catch(() => {});
+  stderr?.setEncoding("utf8");
+  stderr?.on("data", (text: string) => {
     complaint += text.slice(0, COMPLAINT_CHARACTERS - complaint.length);
   });
 
@@ -130,7 +129,7 @@ export async function launch(command: Command): Promise<Running> {
     // Children must not outlive the program, also after a normal end.
     const deadline = Date.now() + GONE_MS;
     while (signalGroup(id, "SIGKILL")) {
-      if (Date.now() > deadline) throw new RuntimeFault("fatal", "process_left_behind");
+      if (Date.now() > deadline) throw new HostProblem("fatal", "process_left_behind");
       await delay(5);
     }
     return child.exitCode;
@@ -147,13 +146,13 @@ export async function launch(command: Command): Promise<Running> {
       if (!over) signalGroup(id, "SIGINT");
       if (!(await settles(ended, GRACE_MS))) {
         if (!over) signalGroup(id, "SIGKILL");
-        if (!(await settles(ended, 2 * GONE_MS))) throw new RuntimeFault("fatal", "process_left_behind");
+        if (!(await settles(ended, 2 * GONE_MS))) throw new HostProblem("fatal", "process_left_behind");
       }
       await ended;
     } finally {
       // Nobody wants the rest, and a process that left the group could hold the pipe open.
       stdout.destroy();
-      stderr.destroy();
+      stderr?.destroy();
     }
   };
 
@@ -169,7 +168,7 @@ export async function launch(command: Command): Promise<Running> {
     if (stdout.destroyed || stdout.readableEnded) return;
     held = true;
     stdout.destroy();
-    stderr.destroy();
+    stderr?.destroy();
   };
   void watch();
 
@@ -181,9 +180,9 @@ export async function launch(command: Command): Promise<Running> {
         yield chunk;
         reading = true;
       }
-      if (held) throw new RuntimeFault("fatal", "process_left_behind");
+      if (held) throw new HostProblem("fatal", "process_left_behind");
     } catch (error) {
-      if (held) throw new RuntimeFault("fatal", "process_left_behind");
+      if (held) throw new HostProblem("fatal", "process_left_behind");
       if (stopping === undefined) throw error;
     } finally {
       stdout.destroy();
