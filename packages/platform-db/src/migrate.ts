@@ -1,3 +1,4 @@
+import { inventory } from "./inspection.ts";
 import { gate, inspect, run, verify } from "./runner.ts";
 import { compile, type Expansion, type Service } from "./schema.ts";
 
@@ -11,6 +12,8 @@ export function migrationPlan(expansions: readonly Expansion[] = []) {
     run: (config: Parameters<typeof run>[1]) => run(steps, config),
     /** Checks the exact installed schema and history in one read-only migrator session. */
     verify: (config: Parameters<typeof verify>[1]) => verify(steps, config),
+    /** Reads outstanding work under each project scope in the verified snapshot. */
+    inventory: (config: Parameters<typeof verify>[1]) => inventory(steps, config),
     readiness: (role: Service) => gate(steps, role),
   };
 }
