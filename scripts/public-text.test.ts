@@ -4,11 +4,11 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { type Rule, scan } from "./public-text.ts";
+import { type PrivateKind, type Rule, scan, scanPrivate } from "./public-text.ts";
 
 const CLI = join(import.meta.dirname, "public-text.ts");
 const SS = "\u00a7";
@@ -54,6 +54,47 @@ test("public standards, Linear tickets and ADR numbers pass", () => {
     "UTF-8, ES2024, sha-256",
   ].join("\n");
   assert.deepEqual(scan(text), []);
+});
+
+/** Made-up names, joined at run time so this file passes its own check. */
+const home = (root: string, name: string, slash = "/"): string => ["", root, name, "notes"].join(slash);
+const identity = (pid: string, host: string): string => `${pid}@${host}`;
+const base64 = (text: string): string => Buffer.from(text).toString("base64");
+
+// Why: a recording made on a developer's machine carries their name in each of these forms,
+// and once pushed to a public repo it cannot be taken back.
+test("a home folder and a machine's identity are caught in each form a recording has", () => {
+  const cases: readonly (readonly [string, PrivateKind])[] = [
+    [`at run (${home("Users", "zelda.q")}:3:1)`, "home-path"],
+    [`file://${home("home", "zelda")}`, "home-path"],
+    [`C:${home("Users", "Zelda", "\\")}`, "home-path"],
+    [JSON.stringify(JSON.stringify({ cwd: `C:${home("Users", "Zelda", "\\")}` })), "home-path"],
+    [home("Users", "zelda", "\\/"), "home-path"],
+    [encodeURIComponent(home("Users", "zelda")), "home-path"],
+    [home("Users", "agentzelda"), "home-path"],
+    [`{"identity":"${identity("4711", "Zeldas-Laptop.local")}"}`, "machine-identity"],
+    [`{"identity":"${identity("1", "0f3c9a7be21d")}"}`, "machine-identity"],
+    [`{"data":"${base64(`{"cwd":"${home("Users", "zelda")}"}`)}"}`, "home-path"],
+    [`{"data":"${base64(`{"data":"${base64(home("home", "zelda"))}"}`)}"}`, "home-path"],
+    [`payload/${base64(identity("4711", "zeldas-laptop"))}`, "machine-identity"],
+    [`{"data":"${base64(`\0\x1a${identity("4711", "zeldas-laptop")}\x12`)}"}`, "machine-identity"],
+  ];
+  for (const [text, kind] of cases) {
+    assert.deepEqual(scanPrivate(`clean first line\n${text}\n`), [{ line: 2, kind }], text);
+  }
+});
+
+// Why: tests need home folders and versions of packages; refusing those would get the check
+// switched off.
+test("stand-in home folders, placeholders, package versions and mail addresses pass", () => {
+  const text = [
+    "HOME=/home/sandbox, /home/agent/.config and /home/x.",
+    "/Users/<name>/projects, /home/$USER",
+    "pnpm@11.1.0, react-18@latest, actions/checkout@v7",
+    "49699333+helper@users.noreply.github.com",
+    `{"identity":"worker","data":"${base64('{"cwd":"/home/sandbox"}')}"}`,
+  ].join("\n");
+  assert.deepEqual(scanPrivate(text), []);
 });
 
 function git(dir: string, ...args: string[]): void {
@@ -103,6 +144,26 @@ test("the CLI fails on an unmarked file with a NUL byte and skips one marked bin
     assert.equal(run.status, 1, run.stdout);
     assert.match(run.stdout, /^notes\.txt: binary: /m);
     assert.doesNotMatch(run.stdout, /logo\.png/);
+  });
+});
+
+// Why: CI logs are public, so the check itself must not print the name it found; and neither
+// a binary mark nor a link's target may hide one.
+test("the CLI fails on a private path in a binary file or a link, and names only file and kind", () => {
+  withRepo((dir) => {
+    writeFileSync(join(dir, ".gitattributes"), "*.bin binary\n");
+    writeFileSync(
+      join(dir, "run.bin"),
+      Buffer.from(`\0\x17${identity("4711", "zeldas-laptop")}\0${home("Users", "zelda")}`),
+    );
+    symlinkSync(home("home", "zelda"), join(dir, "link"));
+    git(dir, "add", ".gitattributes", "run.bin", "link");
+    const run = check(dir);
+    assert.equal(run.status, 1, run.stdout);
+    assert.match(run.stdout, /^run\.bin:1: home-path$/m);
+    assert.match(run.stdout, /^run\.bin:1: machine-identity$/m);
+    assert.match(run.stdout, /^link:1: home-path$/m);
+    assert.doesNotMatch(run.stdout, /zelda|4711/);
   });
 });
 
