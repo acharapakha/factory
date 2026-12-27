@@ -121,6 +121,8 @@ test("the API gets only its own secrets while project setup keeps the operator l
   assert.equal((await databaseLogin(env)).password.revealText(), passwords.factory_app);
   assert.ok((await runnerKey(env)) === readFileSync(join(at.runner, "key"), "utf8"));
   assert.equal((await readApprovalCode(env))?.seed[0], 0x11);
+  // Before the first setup there is not even the folder.
+  assert.equal(await readApprovalCode({ FACTORY_STEPUP_FILE: join(home, "none/owner") }), null);
   enroll("2");
   assert.equal((await readApprovalCode(env))?.seed[0], 0x22);
 
@@ -139,8 +141,11 @@ test("a stale credential or a link into the operator folder stops the start", (t
   const start = () => prepare(at, { passwords: { factory_app: "application", factory_migrator: "operator" } });
   start();
   const folder = join(home, "api-secrets/postgres");
+  // The Finder leaves one of these in each folder that it shows.
+  for (const shown of ["api-secrets", "api-secrets/postgres"]) write(`${shown}/.DS_Store`, "");
+  start();
   const extra = write("api-secrets/postgres/old", "unrelated");
-  assert.throws(start, /Unexpected entry/);
+  assert.throws(start, /Unexpected entry .*postgres\/old/);
   rmSync(extra);
   renameSync(folder, join(home, "previous"));
   symlinkSync(join(at.secrets, "postgres"), folder);

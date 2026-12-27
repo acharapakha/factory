@@ -152,6 +152,8 @@ The receipt of a start names the login in `via`, its ID in `actorId` and the own
 | `true`  | A code is needed, and the service starts only if one is set up and readable.                                                                                                                             |
 | `false` | The owner answers the challenge with `yes`. So can every program with the owner's own login, but no delegated login and no run of an agent. `FACTORY_API_HOST` must be `127.0.0.1` or `::1`, not a name. |
 
+The code is read from `stepup/owner` under `FACTORY_SECRETS_ROOT`, or from the file that `FACTORY_STEPUP_FILE` names by its absolute path. The local launcher sets the second one, so that the service needs no access to the folder of all secrets. The file is read again for each approval. A missing file or folder means that no code is set up.
+
 Any other value stops the start. The state of the secrets file never decides. The service can't see a tunnel or a proxy that forwards to its address: with `false`, don't set one up.
 
 `FACTORY_PASSTHROUGH` names the one project in which a program with a login of its own (`login create <device> --via <program>`) may approve a merge that no rule calls critical. The default is `false`. The service doesn't start with a project while a code is needed. `src/bindings/program-reach.ts` opens that project for such a login if its principal owns it, and only to the approval operations, `GetCommand` and the list of projects. Everything else stays `access_denied`. A login that is revoked is refused with its next request. An approval that it gave before stands.

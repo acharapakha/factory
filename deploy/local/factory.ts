@@ -682,16 +682,24 @@ function privateFolder(path: string) {
   if (problem) throw new Error(problem);
 }
 
+/** Files whose name starts with a dot are the Mac's own, and no store reads them. */
+const unexpected = (folder: string, known: readonly string[]) =>
+  readdirSync(folder).find((name) => !name.startsWith(".") && !known.includes(name));
+
 /** Under the start lock, before the API can run. Rebuild both hard links even after an interrupted start. */
 function prepareApiSecrets(at: Places) {
   const root = apiSecrets(at);
   const files = { postgres: "factory_app", runner: "key" };
   privateFolder(root);
-  if (readdirSync(root).some((entry) => !Object.hasOwn(files, entry))) throw new Error(`Unexpected entry in ${root}`);
+  const refuse = (folder: string, known: readonly string[]) => {
+    const name = unexpected(folder, known);
+    if (name !== undefined) throw new Error(`Unexpected entry ${join(folder, name)}. The API may read nothing else.`);
+  };
+  refuse(root, Object.keys(files));
   for (const [folder, name] of Object.entries(files)) {
     const path = join(root, folder);
     privateFolder(path);
-    if (readdirSync(path).some((entry) => entry !== name)) throw new Error(`Unexpected entry in ${path}`);
+    refuse(path, [name]);
     const source = join(at.secrets, folder, name);
     const target = join(path, name);
     rmSync(target, { force: true });
@@ -1049,6 +1057,8 @@ async function problems(at: Places, env: NodeJS.ProcessEnv, docker: boolean, mod
   else if ((await compose(env, "version")) === undefined) found.push("Docker has no Compose plugin. Install it.");
   for (const path of [at.runner, at.data]) found.push(...listed(folderProblem(path)));
   for (const path of [at.secrets, at.logins]) found.push(...openEntries(path));
+  // The first start makes it.
+  if (lstatSync(apiSecrets(at), { throwIfNoEntry: false })) found.push(...openEntries(apiSecrets(at)));
   const lock = join(at.logins, ".writer");
   if (existsSync(lock))
     found.push(`Another login command runs, or one was stopped half-way. If none runs, run: rmdir '${lock}'`);

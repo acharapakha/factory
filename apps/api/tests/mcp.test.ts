@@ -233,10 +233,16 @@ test("the service stops unless the approval code is set up, or switched off on t
       { FACTORY_APPROVAL_CODE: "false", FACTORY_PASSTHROUGH: value },
       /FACTORY_PASSTHROUGH must be false or the ID of the project/,
     );
+  // The launcher names the file apart from the API's own secrets. It alone counts then, also while it is missing.
+  const apart = { FACTORY_APPROVAL_CODE: "true", FACTORY_SECRETS_ROOT: join(root, "own"), PGHOST: "x" };
+  mkdirSync(join(root, "own"), { mode: 0o700 });
+  for (const file of [join(root, "none/owner"), join(root, "stepup/none"), join(root, "stepup/owner"), "stepup/owner"])
+    refused({ ...apart, FACTORY_STEPUP_FILE: file }, missing);
   // One project may be named, but never while a code is needed, whether the setting says so or is missing.
   const project = "11111111-aaaa-4111-8111-111111111111";
   const set = { version: 1, seedHex: "ab".repeat(32), recoveryHashes: ["cd".repeat(32)] };
   writeFileSync(join(root, "stepup/owner"), JSON.stringify(set), { mode: 0o600 });
+  refused({ ...apart, FACTORY_STEPUP_FILE: join(root, "stepup/owner") }, /The database credential is not available/);
   for (const code of [{ FACTORY_APPROVAL_CODE: "true" }, {}])
     refused({ ...code, FACTORY_PASSTHROUGH: project }, /Programs can't approve while each approval needs a code/);
   refused(
