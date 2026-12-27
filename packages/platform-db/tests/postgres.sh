@@ -2,13 +2,14 @@
 # Runs the proofs on a real PostgreSQL, NATS and Temporal, in parts. Each part has a stack of its own, so CI gives each
 # a machine of its own. Without a name, all parts run one after the other. --files prints which file belongs to which part.
 set -euo pipefail
-parts=(storage features races setup)
+parts=(storage features sessions races setup)
 part="${1-}"
 
 # A new *.postgres.ts file joins the features by itself. The parts name all others.
-# The races take the longest of all files. The other two open projects of their own, so they run beside them.
-races=(
-  packages/features/session/tests/races.postgres.ts
+# One race test locks whole tables and takes who waits behind them for its own call, so no other file may run beside it.
+races=(packages/features/session/tests/races.postgres.ts)
+# Both open projects of their own, so they run side by side.
+sessions=(
   packages/features/session/tests/control.live.ts
   apps/api/tests/started-service.live.ts
 )
@@ -27,7 +28,7 @@ while IFS= read -r file; do
 done < <(find apps packages -name node_modules -prune -o -name fixtures -prune -o -name '*.postgres.ts' -print | LC_ALL=C sort)
 
 case "$part" in
-  storage | features | races | setup) ;;
+  storage | features | sessions | races | setup) ;;
   '')
     status=0
     for part in "${parts[@]}"; do bash "$0" "$part" || status=$?; done
@@ -36,6 +37,7 @@ case "$part" in
   --files)
     printf 'storage %s\n' "${isolation[@]}" "${temporal[@]}" "${ship[@]}"
     printf 'features %s\n' "${features[@]}"
+    printf 'sessions %s\n' "${sessions[@]}"
     printf 'races %s\n' "${races[@]}"
     printf 'setup %s\n' "${setup[@]}"
     exit
@@ -124,6 +126,7 @@ export TMPDIR="$scratch/tmp"
 node apps/migrate/src/main.ts
 case "$part" in
   features) node --test "${features[@]}" || status=$? ;;
+  sessions) node --test "${sessions[@]}" || status=$? ;;
   races) node --test "${races[@]}" || status=$? ;;
   setup)
     for file in "${setup[@]}"; do node --test "$file" || status=$?; done
