@@ -15,7 +15,7 @@ import {
   validateReviewAnswer,
   validateTurnExecution,
 } from "@acharapakha/factory-contracts";
-import { digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
+import { digest, type JsonValue, readResearchBrief } from "@acharapakha/factory-contracts/digest";
 import { Context } from "@temporalio/activity";
 import { refuse } from "./failures.ts";
 
@@ -27,12 +27,14 @@ export interface JournalFiles {
   readSummary(journalId: string, summaryDigest: Digest): Promise<unknown>;
   /** The reviewer's answer, kept in the same way. */
   readAnswer(answerDigest: Digest): Promise<unknown>;
+  readResult(digest: Digest): Promise<Uint8Array | undefined>;
 }
 export interface Sealed {
   record: Extract<JournalRef, { variant: "found" }>;
   completion: Completion;
   summaryDigest?: Digest;
   answerDigest?: Digest;
+  resultDigest?: Digest;
 }
 
 /** The JSON form, without absent fields, as the host hashed it. */
@@ -47,7 +49,7 @@ const FILE_MISSES = 5;
  * several misses over the whole wait end the call: a store that can't be read, or a worker that was away, proves nothing.
  */
 async function awaited<T>(
-  code: "journal_not_found" | "summary_not_found" | "answer_not_found",
+  code: "journal_not_found" | "summary_not_found" | "answer_not_found" | "result_not_found",
   read: () => Promise<T | undefined>,
 ) {
   const value = await read();
@@ -85,12 +87,14 @@ export async function readSealed(files: JournalFiles, logicalTurn: LogicalTurn, 
   const record = "record" in file ? file.record : undefined;
   const execution = "execution" in file ? file.execution : undefined;
   const summaryDigest = "summaryDigest" in file ? file.summaryDigest : undefined;
+  const resultDigest = "resultDigest" in file ? file.resultDigest : undefined;
   const answerDigest = "answerDigest" in file ? file.answerDigest : undefined;
   if (
     !validateJournalRef(record) ||
     !validateContract("urn:factory:session:JournalRef:1", record).ok ||
     !validateTurnExecution(execution) ||
     (summaryDigest !== undefined && !validateDigest(summaryDigest)) ||
+    (resultDigest !== undefined && !validateDigest(resultDigest)) ||
     (answerDigest !== undefined && !validateDigest(answerDigest)) ||
     record.variant !== "found" ||
     record.phase !== "completed" ||
@@ -111,7 +115,7 @@ export async function readSealed(files: JournalFiles, logicalTurn: LogicalTurn, 
     refuse("invalid_request", "The journal belongs to another turn");
   // Both digest fields name the seal itself, so the host hashes the record with both blank.
   const open = { ...record, digest: blank, result: { ...result, journalDigest: blank } };
-  const seal = digest(json({ execution, record: open, summaryDigest, answerDigest }));
+  const seal = digest(json({ execution, record: open, summaryDigest, answerDigest, resultDigest }));
   if (record.digest !== seal || result.journalDigest !== seal)
     refuse("IDEMPOTENCY_CONFLICT", "The journal differs from its seal");
   const shipped = result.turnOutcome === "result" && result.wipCommit !== undefined;
@@ -119,7 +123,23 @@ export async function readSealed(files: JournalFiles, logicalTurn: LogicalTurn, 
     refuse("invalid_request", "A change summary belongs to every result with a commit, and to nothing else");
   if (answerDigest && (summaryDigest || result.turnOutcome !== "result"))
     refuse("invalid_request", "Only the result of a run that changed nothing can be a review");
-  return { record, completion: result, ...(summaryDigest && { summaryDigest }), ...(answerDigest && { answerDigest }) };
+  if (resultDigest && (summaryDigest || answerDigest || result.turnOutcome !== "result"))
+    refuse("invalid_request", "A brief requires a result without a change or review");
+  return {
+    record,
+    completion: result,
+    ...(resultDigest && { resultDigest }),
+    ...(summaryDigest && { summaryDigest }),
+    ...(answerDigest && { answerDigest }),
+  };
+}
+
+export async function readBrief(files: JournalFiles, { resultDigest }: Sealed) {
+  if (!resultDigest) return undefined;
+  const bytes = await awaited("result_not_found", () => files.readResult(resultDigest));
+  const brief = readResearchBrief(bytes, resultDigest);
+  if (!brief) refuse("IDEMPOTENCY_CONFLICT", "The brief differs from the sealed one");
+  return { brief, resultDigest };
 }
 
 /** What a review found. Storage compares it with the change that the run was started for. */

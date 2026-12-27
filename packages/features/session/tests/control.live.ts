@@ -451,6 +451,7 @@ for (const file of ["journal", "summary"] as const)
         files: {
           readJournal: async (id) => late("journal", p.host.journals.get(id)),
           readSummary: async (id) => late("summary", p.host.summaries.get(id)),
+          readResult: async () => undefined,
           readAnswer: async () => undefined,
         },
       });
@@ -482,6 +483,7 @@ test("only repeated misses count as a missing file, not read errors or a break",
         return reads === 1 || reads === 18 ? undefined : p.host.journals.get(id);
       },
       readSummary: async (id) => p.host.summaries.get(id),
+      readResult: async () => undefined,
       readAnswer: async () => undefined,
     },
   });
@@ -802,6 +804,7 @@ test("of two commits one is stored, and a new attempt lets a whole one through o
         return p.host.journals.get(id);
       },
       readSummary: async (id) => p.host.summaries.get(id),
+      readResult: async () => undefined,
       readAnswer: async () => undefined,
     },
   });

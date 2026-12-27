@@ -328,6 +328,34 @@ export function terminalFixture(scenario: string) {
       }),
     ],
     [
+      "GetResult",
+      () => {
+        const scope = { projectId: "proj-1", itemId: "item-1" };
+        if (scenario === "result-unavailable") return { ...scope, result: { variant: "unavailable" } };
+        const brief = {
+          ...scope,
+          traversalId: "visit",
+          runId: "run-1",
+          kind: "brief",
+          sourceRevision: "b".repeat(40),
+          body: {
+            summary: "Read\nApproved.",
+            questions: ["Which?\u001b[2J"],
+            directions: ["Trace\u202e", "Read\n3. Ship"],
+          },
+        };
+        return {
+          ...scope,
+          result: {
+            variant: "brief",
+            resultDigest: scenario === "result-changed" ? digest("other") : digest(brief),
+            labels: { untrusted: true, sensitive: false, uSources: ["agent"], sSources: [] },
+            brief,
+          },
+        };
+      },
+    ],
+    [
       "GetWorkReview",
       () => {
         reviewRead = true;

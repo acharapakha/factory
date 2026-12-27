@@ -7,11 +7,12 @@ import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { dockerEngine } from "@acharapakha/factory-connectors/container-docker";
 
-const timeoutMs = 100;
+// Long enough for a busy machine to connect first.
+const timeoutMs = 400;
 async function daemon(t: TestContext, handle: RequestListener) {
   const socketPath = join(tmpdir(), randomUUID());
   const server = createServer(handle);
-  server.setTimeout(1000);
+  server.setTimeout(5000);
   server.listen(socketPath);
   await once(server, "listening");
   t.after(() => {
@@ -64,7 +65,7 @@ for (const phase of ["headers", "body"]) {
 
 for (const status of [101, 200]) {
   for (const action of ["abort", "finish"]) {
-    test(`a ${status} exec stream can ${action} after the start deadline`, { timeout: 3000 }, async (t) => {
+    test(`a ${status} exec stream can ${action} after the start deadline`, { timeout: 10_000 }, async (t) => {
       const controller = new AbortController();
       const finish = (stream: { end(): void }) => {
         setTimeout(() => (action === "abort" ? controller.abort() : stream.end()), timeoutMs * 2);

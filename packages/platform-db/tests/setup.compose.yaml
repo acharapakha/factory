@@ -1,0 +1,11 @@
+# Role checks require the service logins to have access to just one database on the server.
+services:
+  setup-db:
+    extends:
+      file: compose.yaml
+      service: postgres
+    volumes:
+      - setup-data:/var/lib/postgresql
+
+volumes:
+  setup-data:

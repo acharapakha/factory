@@ -512,6 +512,7 @@ describe("WorkItemWorkflow", () => {
     for (const [profile, reason] of [
       ["moves", "run_needs_another_provider"],
       ["shows", "protected_value_shown"],
+      ["brief_withheld", "brief_withheld"],
       ["puzzles", "unknown_frame:system_mystery"],
       ["misfits", "program_mismatch:hook_ran"],
       ["stays_down", "run_not_resumed:provision_failed"],

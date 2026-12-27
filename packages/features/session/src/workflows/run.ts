@@ -725,11 +725,15 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     return exhausted();
   }
 
-  const exposure = () =>
-    ApplicationFailure.nonRetryable(
+  function withheld(reason: string | undefined) {
+    if (reason === "brief_withheld")
+      return ApplicationFailure.nonRetryable("The research brief did not pass the secret scan", reason);
+    if (reason !== PROTECTED_VALUE) return;
+    return ApplicationFailure.nonRetryable(
       "An output of the agent contained a protected value, such as a login or the address of the account. It was withheld, and the run was ended",
       PROTECTED_VALUE,
     );
+  }
 
   /** Does the work, and gives it up after this time. False when it failed or was given up. */
   async function within(ms: number, work: () => Promise<unknown>) {
@@ -755,7 +759,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       other?.attemptId === turn.attemptId && other.logicalTurn.logicalTurnSeq === turn.logicalTurn.logicalTurnSeq;
     if (same(handed)) handed = undefined;
     unread = unread.filter((other) => !same(other));
-    if (journal?.variant === "found" && journal.loss?.reason === PROTECTED_VALUE) told = exposure();
+    const refusal = journal?.variant === "found" && withheld(journal.loss?.reason);
+    if (refusal) told = refusal;
     // A file that says only that the turn began was cut off before the host could write down what it saw.
     else if (journal?.variant !== "found" || journal.phase === "started") unread = [...unread, turn];
   }
@@ -1002,10 +1007,11 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       // Noted before anything is stored: a stop that comes while that waits didn't end this turn.
       if (handed && !interrupted()) handed = { ...handed, stopped: false };
       const loss = turn.lose(error);
-      if (loss.reason === PROTECTED_VALUE) {
+      const refusal = withheld(loss.reason);
+      if (refusal) {
         // Noted first: whatever fails from here on, this stays the reason.
         handed = undefined;
-        told = exposure();
+        told = refusal;
       }
       await move({ type: "turn_lost" });
       if (told && patched(PROTECTED_VALUE)) return exhausted();

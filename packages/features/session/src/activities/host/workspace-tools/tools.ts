@@ -181,6 +181,7 @@ const lastBytes = (bytes: Buffer, limit: number) => {
 };
 
 export interface ToolOptions extends Sandbox {
+  readonly research?: boolean;
   /** The two commits pinned by the host for a read-only review. */
   readonly review?: { readonly baseRevision: string; readonly headRevision: string };
   /** The exact scan for protected values. Only `undefined` lets a text pass. */
@@ -221,20 +222,23 @@ function reviewDiff({ baseRevision, headRevision }: NonNullable<ToolOptions["rev
   };
 }
 
-export function workspaceTools({ scan, review, ...sandbox }: ToolOptions) {
+export function workspaceTools({ scan, review, research, ...sandbox }: ToolOptions) {
   const runner = commandRunner(sandbox);
   const diff = review && reviewDiff(review);
-  const allowed = diff
-    ? [
-        ...definitions.filter(({ name }) => name === "read_file" || name === "search"),
-        define(
-          "run",
-          "Show the change as text, even for binary files. If a change is unreadable, use ask_owner with reason unsure and say which file you couldn't read.",
-          { command: { type: "string", description: diff.description } },
-          ["command"],
-        ),
-      ]
-    : definitions;
+  const readers = definitions.filter(({ name }) => name === "read_file" || name === "search");
+  const allowed = research
+    ? readers
+    : diff
+      ? [
+          ...readers,
+          define(
+            "run",
+            "Show the change as text, even for binary files. If a change is unreadable, use ask_owner with reason unsure and say which file you couldn't read.",
+            { command: { type: "string", description: diff.description } },
+            ["command"],
+          ),
+        ]
+      : definitions;
 
   /** `note` is the host's own text. `scanned` is all that was kept, and `shown` what the model gets of it. */
   async function answer(note: string, scanned: readonly string[], shown: string, isError: boolean) {
@@ -287,7 +291,8 @@ export function workspaceTools({ scan, review, ...sandbox }: ToolOptions) {
     const reply = await fileCall(request, cancel);
     if (!("ok" in reply)) return reply;
     if (reply.ok) return show(reply);
-    if (review && reply.problem === "too_large") return refusal(`the file is larger than ${maxFileBytes} bytes`);
+    if ((research || review) && reply.problem === "too_large")
+      return refusal(`the file is larger than ${maxFileBytes} bytes`);
     return refusal(problems[reply.problem]);
   }
 
@@ -305,7 +310,7 @@ export function workspaceTools({ scan, review, ...sandbox }: ToolOptions) {
     const note = whole
       ? `Lines ${startLine} to ${lines.length} of ${lines.length}.`
       : midLine
-        ? `CUT: only the start of line ${startLine} of ${lines.length} is shown, because the line is too long.${review ? "" : " Use run to see the rest."}`
+        ? `CUT: only the start of line ${startLine} of ${lines.length} is shown, because the line is too long.${research || review ? "" : " Use run to see the rest."}`
         : `CUT: lines ${startLine} to ${last} of ${lines.length} are shown. Go on with start_line ${last + 1}.`;
     return answer(note, [content], shown, false);
   }

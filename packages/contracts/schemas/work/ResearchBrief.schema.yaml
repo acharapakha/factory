@@ -1,0 +1,31 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:work:ResearchBrief:1
+title: ResearchBrief
+description: The host binds the agent's untrusted last message to its run and the source it read.
+type: object
+additionalProperties: false
+required: [kind, projectId, itemId, traversalId, runId, sourceRevision, body]
+properties:
+  kind: { const: brief }
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  traversalId: { $ref: "urn:factory:common:Id:1" }
+  runId: { $ref: "urn:factory:common:RunId:1" }
+  sourceRevision: { type: string, pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$" }
+  body:
+    type: object
+    additionalProperties: false
+    required: [summary, questions, directions]
+    properties:
+      summary: { type: string, pattern: '\S', maxLength: 2000 }
+      questions:
+        type: array
+        minItems: 1
+        maxItems: 10
+        items: { type: string, pattern: '\S', maxLength: 500 }
+      directions:
+        type: array
+        minItems: 2
+        maxItems: 6
+        uniqueItems: true
+        items: { type: string, pattern: '\S', maxLength: 500 }

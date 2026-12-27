@@ -101,6 +101,7 @@ export const RULES = [
   "run-transition-bound",
   "run-transition-source",
   "review-workspace",
+  "research-workspace",
   "run-start-bound",
   "profile-binding",
   "successor-run-bound",
@@ -3045,6 +3046,13 @@ function sessionRules(node: Readonly<Record<string, unknown>>, schemaId: string 
       }
       break;
     case "urn:factory:session:LaunchContent:1":
+      if (
+        node.research !== undefined &&
+        (!isRecord(node.workspace) || node.workspace.start !== undefined || node.review !== undefined)
+      )
+        return [
+          { rule: "research-workspace", path: "/workspace", what: "research requires the original workspace alone" },
+        ];
       if (node.review !== undefined && node.workspace === undefined)
         return [{ rule: "review-workspace", path: "/workspace", what: "a review requires the commit under review" }];
       break;
