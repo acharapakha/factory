@@ -95,7 +95,7 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
     const db = chatReach(openRepositories({
       host: "127.0.0.1", port: Number(POSTGRES_PORT), database: "factory", max: 4,
       password: { revealText: () => FACTORY_APP_PASSWORD }, ready: { open: true },
-    }), principal("owner-" + PROJECT).actor);
+    }), async () => principal("owner-" + PROJECT).actor);
     const source = await itemSource(PROJECT, WORK_TYPE);
     let resultFault;
     process.on("message", (request) => {
@@ -586,30 +586,42 @@ test("a chat of the owner starts a ticket in its own name and reads what the own
   await assert.rejects(start("by-other-chat", "EX-2", "chat-of-member"), problem("access_denied"));
 });
 
+// Why: the tracker can take a minute to answer. Whoever withdraws a login meanwhile must not find a ticket started.
+test("a login withdrawn while the tracker answers starts nothing", async (t) => {
+  const { start, asOwner, trackerReads } = await setup(t);
+  await assert.rejects(start("left", "EX-1", "leaving"), problem("unauthenticated"));
+  await assert.rejects(start("chat-left", "EX-2", "leaving-chat"), problem("unauthenticated"));
+  assert.equal(await trackerReads(), 2);
+  assert.deepEqual(await asOwner("select command_id from public.command_receipts"), []);
+  assert.deepEqual(await asOwner("select intake_id from public.intakes"), []);
+});
+
 // Why: the list of operations is one lock. With it open by mistake, each command must still ask for the owner in person.
 test("without the list, a chat's command on work, talk, steps or starts still finds no owner", async (t) => {
-  const project = await setup(t);
-  const { projectId } = project;
+  const project = await waitingStep(t);
+  const { projectId, stepId, report } = project;
   const caller = principal(`owner-${projectId}`);
+  const research = await awaitingDirection(t, project);
   const { itemId, runId } = await startRun(project, "writing", { writing: "b".repeat(40) });
-  const command = (payload: object) => ({
-    commandId: "behind",
+  const target = { variant: "run", runId };
+  const steer = { variant: "direct", text: "Do it", target, reviewedThrough: 0 };
+  const command = (commandId: string, payload: object) => ({
+    commandId,
     schemaId: "urn:factory:test:Command:1",
     expectedRevision: "0",
     payload,
   });
-  const target = { variant: "run", runId };
-  const steer = { variant: "direct", text: "Do it", target, reviewedThrough: 0 };
-  const inputs: Record<string, object> = {
-    CancelWork: command({ target: { variant: "item" } }),
-    DrainAdmission: { ...command({ draining: true }), expectedRevision: undefined },
-    HumanReport: command({ commandId: "behind", outcome: "done" }),
-    ResumeWork: command({ target }),
-    StopWork: command({ runId }),
-    SubmitDirection: command({ choice: "decline", resultDigest: digest("brief") }),
-    SubmitSteer: command(steer),
+  const direct = research.command("direct");
+  const calls: Record<string, readonly [id: string, input: object]> = {
+    CancelWork: [itemId, command("cancel", { target: { variant: "item" } })],
+    DrainAdmission: [itemId, { ...command("drain", { draining: true }), expectedRevision: undefined }],
+    HumanReport: [stepId, report("report", "2", "done")],
+    ResumeWork: [itemId, command("resume", { target })],
+    StopWork: [itemId, command("stop", { runId })],
+    SubmitDirection: [research.itemId, { ...direct, payload: { ...direct.payload, choice: "decline" } }],
+    SubmitSteer: [itemId, command("steer", steer)],
   };
-  const call = (who: typeof caller, names: string[]) =>
+  const call = (who: typeof caller) =>
     callHandlers(
       `import { admissionBindings } from "./src/bindings/admission.ts";
        import { resultBindings } from "./src/bindings/result.ts";
@@ -619,22 +631,33 @@ test("without the list, a chat's command on work, talk, steps or starts still fi
       `[admissionBindings(db, "test"), resultBindings(db, undefined), workBindings(db, "test"),
         talkBindings(db, "test"), stepBindings(db, "test")].flat()`,
       caller.actor,
-      names.map((operation) => ({
+      Object.entries(calls).map(([operation, [id, input]]) => ({
         caller: who,
         operation,
-        input: inputs[operation] ?? {},
-        path: { projectId, id: itemId },
+        input,
+        path: { projectId, id },
       })),
     );
-  const names = Object.keys(inputs);
+  const names = Object.keys(calls);
+  const stored = () => project.asOwner("select command_id from public.command_receipts order by 1");
+  const before = await stored();
   // Each handler returned nothing: it found no owner.
   assert.deepEqual(
-    await call(chatOf(caller), names),
+    await call(chatOf(caller)),
     names.map(() => ({})),
   );
-  assert.deepEqual(await project.asOwner("select command_id from public.command_receipts"), []);
+  assert.deepEqual(await stored(), before);
   // The same input is good, so it was the caller that was refused.
-  assert.equal((await call(caller, ["SubmitSteer"]))[0]?.value?.disposition, "applied");
+  const answers = (await call(caller)).map(({ value, code }, index) => [names[index], value?.disposition ?? code]);
+  assert.deepEqual(answers, [
+    ["CancelWork", "accepted"],
+    ["DrainAdmission", "applied"],
+    ["HumanReport", "applied"],
+    ["ResumeWork", "accepted"],
+    ["StopWork", "accepted"],
+    ["SubmitDirection", "applied"],
+    ["SubmitSteer", "applied"],
+  ]);
 });
 
 // Why: this is all the owner sees of a start. Two items for one ticket, or another tenant's item, must not come of it.
@@ -2384,8 +2407,8 @@ test("research starts two read-only stages with a research objective", async (t)
   assert.equal(plans.match(/"provider":"claude"/g)?.length, 2);
 });
 
-async function awaitingDirection(t: TestContext) {
-  const project = await setup(t, { scan: true });
+async function awaitingDirection(t: TestContext, opened?: Awaited<ReturnType<typeof setup>>) {
+  const project = opened ?? (await setup(t, { scan: true }));
   const { projectId, asOwner, owner } = project;
   const { itemId } = await startRun(project, "brief");
   async function complete(stageId: string, result: ReturnType<typeof briefOf> | ReturnType<typeof reportOf>) {

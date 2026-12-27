@@ -1315,6 +1315,39 @@ for (const [writer, reviewer, type] of [
   });
 }
 
+// Why: the service can start before the first login. A chat's login made after that must not wait for a restart.
+test("a chat reads with a login that was made after the service started", async () => {
+  const { projectId, write, run } = project("first-login");
+  write();
+  await run();
+  const env = apiEnvironment(projectId);
+  const empty = mkdtempSync(join(root, "logins-"));
+  const code = `
+    import assert from "node:assert/strict";
+    import { copyFileSync } from "node:fs";
+    import { openItems } from "./src/bindings/items.ts";
+    import { logins } from "./src/bindings/logins.ts";
+    const [projectId, store] = process.argv.slice(1);
+    const items = await openItems(process.env, () => { throw new Error("no tracker"); }, { approvalCode: true });
+    try {
+      copyFileSync(store, process.env.FACTORY_LOGIN_ROOT + "/logins");
+      const token = (await logins.create("chats", undefined, undefined, true))();
+      const login = await logins.clientAuth(token).authenticate();
+      assert.ok(login.ok);
+      const [, read] = items.bindings.find(([name]) => name === "GetAdmission");
+      assert.equal((await read(login.value, {}, { projectId }))?.projectId, projectId);
+      assert.deepEqual((await items.visibleProjects(login.value)).map((project) => project.projectId), [projectId]);
+    } finally {
+      await items.close();
+    }
+  `;
+  execFileSync(process.execPath, ["--input-type=module", "--eval", code, projectId, join(logins, "logins")], {
+    cwd: new URL("../", import.meta.url),
+    env: { ...env, FACTORY_LOGIN_ROOT: empty },
+    timeout: 30_000,
+  });
+});
+
 function installCodex(version: string, names: string[], instructions = version) {
   const codex = join(root, "codex");
   const models = names.map((slug) => ({

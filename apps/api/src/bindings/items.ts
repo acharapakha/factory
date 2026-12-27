@@ -52,7 +52,7 @@ export async function openItems(
     return true;
   };
   const { db: opened, close } = await openDatabase(login, 8);
-  const database = chatReach(opened, owner);
+  const database = chatReach(opened, logins.owner);
   // An update drains the listed projects. A grant elsewhere must never let a start bypass it.
   const db: Pick<typeof database, "resolveScope" | "listProjects"> = {
     async resolveScope(caller, ref, sponsor) {

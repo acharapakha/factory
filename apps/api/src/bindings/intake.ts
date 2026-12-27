@@ -113,7 +113,7 @@ export function intakeBindings({
     ],
     [
       "SubmitIntake",
-      async (caller, input, { projectId }, _stepUp, check) => {
+      async (caller, input, { projectId }, _stepUp, check, _cleanResult, checkLogin) => {
         const context = await openForOwnerOrChat(db, caller, projectId);
         if (!context) return undefined;
         await check?.();
@@ -185,6 +185,8 @@ export function intakeBindings({
           return decline("ticket_changed", "stale_revision");
         const { connectorInstanceId, id, identifier, objective, title, teamId, stateId } = ticket.value;
         const selectedType = chosen.value.definition.typeId;
+        // The tracker can take a minute to answer. A login that ended meanwhile starts nothing.
+        await checkLogin?.();
         return store(
           submitIntake(
             context,
