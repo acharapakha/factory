@@ -13,6 +13,7 @@ tables:
       edge_counter_projection,
       stage_outputs,
       stage_turns,
+      work_intervals,
       research_directions,
       untrusted_reproductions,
     ]
@@ -128,8 +129,12 @@ workflow:
 
 ## Interface
 
+The pipeline owns `work_intervals`, which holds workflow timing by item and traversal. The intervals are observations
+with fixed kinds and carry no turn content or decision evidence.
+
 - `./workflows` exports `WorkItemWorkflow`, its input, result and query types, and `decisions` for tests.
 - `./activities` exports `pipelineActivities({ context, producer, servingBuild, isAccepted?, writes? })` for one project's control worker.
+- `./activities` exports `workflowTiming(context, namespace)` for the control worker. Its `timing.run` sink queues writes to `work_intervals` without waiting for storage.
 - `readInterruption(context, { runId, commandKey, causeRef })` of `./activities` says whether a run was stopped, let go on or cancelled: by the owner's stored command, or by its own item that gave it up. A declined command, a command for another item or run, and any other cause get no answer, and the session refuses the transition. Two things can't be checked in storage, and there the workflow is trusted: the item of a run whose first session isn't assembled yet, and the causes `workflow_failed`, `unfinishable` and `stage_time_over`, because an item stores what follows only after its runs have closed.
   - `pipeline.recordTransition.v1` stores a transition once and answers with its number. A repeat gets the same number. An owner command is named by its delivery key and must be stored. That the stored command is of this item and of this kind is not checked: the workflow is trusted.
   - `pipeline.takeTurn.v1` claims the turn queued by the stage entry. A ship gate needs a delivery turn, other stages an agent turn. The workflow keeps one claim ID through retries and revocations. The claim covers one traversal. Returned work goes first. Agent stages may run in parallel. Deliveries take turns. A stage change requires settled shipments. An outcome can leave a claim until the worker confirms cleanup.

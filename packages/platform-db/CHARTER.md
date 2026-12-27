@@ -203,7 +203,7 @@ It moves only the stored clock. Used codes stay used, a lock keeps its remaining
 
 ### Run storage
 
-The statement allowlist also includes `runs`, `assemblies`, `spend`, `channel`, `remarks` and `talk`. Control passes the domain functions to the repository. The database opens no connection to a host. Control authenticates the workflow cause and host results, verifies admission and runtime selection, and supplies sealed journals and authorized publication inputs. It receives no SQL capability.
+The statement allowlist also includes `runs`, `assemblies`, `spend`, `channel`, `remarks`, `talk` and `observations`. Control passes the domain functions to the repository. The database opens no connection to a host. Control authenticates the workflow cause and host results, verifies admission and runtime selection, and supplies sealed journals and authorized publication inputs. It receives no SQL capability.
 
 A final refusal is a `StorageRefusal`. Its `code` is `invalid_request`, `attempt_superseded`, `stale_revision`, `runtime_revoked` or `IDEMPOTENCY_CONFLICT`. Retry a `TransactionError` whole.
 
@@ -224,6 +224,12 @@ A final refusal is a `StorageRefusal`. Its `code` is `invalid_request`, `attempt
 - `commitTurn(ctx, command, prepared, rules)` takes the channel functions, the runs domain's `logicalTurnTransition` and the policy domain's `joinLabels`. Supply the checked completion, added labels, the change summary of a result with a commit and any accepted result reference, publications, facts and dispatch intents. The summary must fit the workspace base of the newest assembly in the turn's lineage. A repeated commit with another summary is a conflict. It is stored with the commit and names the head on the run, which is how a stage check finds the work. Work that was given up leaves neither. The answer of a review is stored in the checkpoint, and only if it is about the change that the attempt that wrote it was started for. `read.review(itemId)` in `readTogether` gives the last review of an item with its answer, or null for the answer. It includes a recorded refusal of the last turn with the digest of the proposed diff. `read.selectedRun(itemId, traversalId)` finds the run that selected a runtime even if no session started. Only this checkpoint can publish a turn's messages and acknowledge its deliveries together. Questions, spawns and approval requests are refused. Only the spawn table remains reserved in the registry. `readTurn(ctx, request)` returns a committed outcome only. `readCommittedTurn(ctx, runId, reference)` finds it by its checkpoint or result reference. `readCommit`, `readReservation` and `readRunTransition` return the stored answer of an identical earlier call, for callers that need files or outside facts for a new one.
 
 Commits and run transitions join the labels of the run, its assignment and its item under the label lock. They raise the labels and the provenance labels of each fact, so give each fact its own provenance ID. A caller can add labels but never lower them. Launch content, message bodies and change summaries are read only through their views.
+
+`recordTurnTiming(ctx, sample)` checks the project, assignment and full attempt fence against the stored turn's
+lineage. A sample can arrive after the turn closes. An attempt that only adopted a sealed journal cannot report a
+sample. `recordWorkInterval(ctx, observation)` stores a closed workflow interval under its item and traversal, keyed
+by its execution, approval or poll. Both keep the first measurements in UTC milliseconds and mark conflicts and
+invalid clock order incomplete. They store only factory identities, fixed kinds, counts and times.
 
 #### Lock order
 

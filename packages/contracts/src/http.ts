@@ -300,7 +300,21 @@ export function transport({
   return { request, uploadEnrollmentSecret };
 }
 
-/** A cancellable pause between receipt reads. */
+export function pause(ms: number, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  return new Promise<void>((resolve, reject) => {
+    function abort() {
+      clearTimeout(timer);
+      reject(signal.reason);
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", abort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", abort, { once: true });
+  });
+}
+
 export async function poll<T extends { disposition: string }>(
   read: (signal: AbortSignal) => Promise<T>,
   clientSignal: AbortSignal | undefined,
@@ -312,16 +326,6 @@ export async function poll<T extends { disposition: string }>(
     const receipt = await read(signal);
     signal.throwIfAborted();
     if (receipt.disposition !== "accepted") return receipt;
-    await new Promise<void>((resolve, reject) => {
-      function abort() {
-        clearTimeout(timer);
-        reject(signal.reason);
-      }
-      const timer = setTimeout(() => {
-        signal.removeEventListener("abort", abort);
-        resolve();
-      }, 500);
-      signal.addEventListener("abort", abort, { once: true });
-    });
+    await pause(500, signal);
   }
 }
