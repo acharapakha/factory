@@ -128,7 +128,11 @@ const closed = (nodes: readonly Node[], children: ReadonlyMap<string, Node[]>) =
   nodes.some(({ schema }) => schema.additionalProperties === false || schema.unevaluatedProperties === false) &&
   ![...children.keys()].some((key) => key.startsWith(pattern));
 
-export type ShapeRule = "closed-object-field-added" | "closed-object-opened" | "open-object-closed";
+const mayGrow = (nodes: readonly Node[]) => nodes.some(({ schema }) => schema["x-factory-open"] === true);
+const required = (nodes: readonly Node[]) => new Set(nodes.flatMap(({ schema }) => list(schema.required)));
+
+export type ShapeRule =
+  "closed-object-field-added" | "closed-object-opened" | "open-object-closed" | "open-object-field-required";
 
 export function compareShapes(
   before: JsonObject,
@@ -167,6 +171,12 @@ export function compareShapes(
     const newClosed = closed(next, right);
     if (directions.output && !inherited && oldClosed && !newClosed) report("closed-object-opened", path, anchor);
     if (directions.input && !inherited && !oldClosed && newClosed) report("open-object-closed", path, anchor);
+    if (directions.output && mayGrow(old)) {
+      const before = required(old);
+      for (const name of required(next))
+        if (!before.has(name))
+          report("open-object-field-required", `${path}${property}${escapeKey(String(name))}`, anchor);
+    }
     const oldPatterns = [...left.keys()].filter((key) => key.startsWith(pattern));
     const newPatterns = [...right.keys()].filter((key) => key.startsWith(pattern));
     for (const [key, child] of right) {
