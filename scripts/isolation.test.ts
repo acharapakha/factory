@@ -17,6 +17,9 @@ test("selects isolation unless the change is known to be irrelevant", () => {
     ["pull_request", "docs/adr/example.md\0new-surface/file.ts\0", "true"],
     ["pull_request", "docs/adr/looks-safe.md", "true"],
     ["pull_request", "packages/platform-db/schema/tables.yaml\0", "true"],
+    ["pull_request", "apps/runner/src/bindings/tracing.ts\0", "true"],
+    ["pull_request", "packages/platform/otel/src/export.ts\0", "true"],
+    ["pull_request", "scripts/runner-telemetry.live.ts\0", "true"],
   ] as const) {
     const result = spawnSync(process.execPath, ["scripts/isolation.ts", "select", event], {
       encoding: "utf8",
@@ -44,7 +47,7 @@ test("accepts a required success or an explicitly approved skip", () => {
 });
 
 // Why: a successful Node process can have omitted or skipped a required proof.
-test("requires every registered PostgreSQL proof to pass", async (t) => {
+test("requires every registered isolation proof to pass", async (t) => {
   const [first, ...remaining] = required;
   assert.ok(first);
   const label = JSON.stringify(first);

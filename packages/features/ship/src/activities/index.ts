@@ -7,8 +7,8 @@ import { planShip } from "./plan.ts";
 import { type CiReturns, returnCi } from "./return-ci.ts";
 import type { ShipStore } from "./types.ts";
 
-/** Tells the app which changed files need their texts in the gate's facts. */
-export { contentMatters } from "@acharapakha/factory-domain/policy";
+/** The policy rules the app uses to gather the gate's facts. */
+export { contentMatters, joinLabels } from "@acharapakha/factory-domain/policy";
 export type { GateHost } from "./bind.ts";
 export { clashReason, type JoinedChange, type JoinOutcome, joinedMirrors, lastJoin } from "./join.ts";
 export { takenBack } from "./mark.ts";

@@ -4,8 +4,10 @@ import fs, {
   chmodSync,
   linkSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -105,17 +107,17 @@ test("the launcher can read a published request before the writer cleans up", as
   assert.deepEqual(observed, request);
 });
 
-// Why: the launcher replaces the state at every step, and the API reads it at any time.
-test("a state that is replaced while it is read is still the whole earlier one", (t) => {
-  const folder = directory(t);
-  const { state: file } = requestPaths(folder, requestKey(request));
-  const state = { state: "checking", projectId, since: request.since };
-  record(file, state);
-  record(join(folder, "next"), { ...state, since: "2026-01-03T03:04:05.000Z" });
-  const open = fs.openSync;
-  t.mock.method(fs, "openSync", (...args: Parameters<typeof open>) => {
-    const fd = open(...args);
-    fs.renameSync(join(folder, "next"), file);
+// Why: the launcher replaces a state whenever a project gets further, and the API reads it all the time.
+test("a state that is replaced while it is read counts as it was a moment ago", (t) => {
+  const file = requestPaths(directory(t), requestKey(request)).state;
+  const before = { projectId, state: "checking", since: request.since };
+  const after = { ...before, since: "2026-01-02T03:05:05.000Z" };
+  record(file, before);
+  record(`${file}.new`, after);
+  const open = openSync;
+  t.mock.method(fs, "openSync", (path: string, flags: number) => {
+    const fd = open(path, flags);
+    if (path === file && fs.existsSync(`${file}.new`)) renameSync(`${file}.new`, file);
     return fd;
   });
   syncBuiltinESMExports();
@@ -123,7 +125,8 @@ test("a state that is replaced while it is read is still the whole earlier one",
     t.mock.restoreAll();
     syncBuiltinESMExports();
   });
-  assert.deepEqual(readState(file), state);
+  assert.deepEqual(readState(file), before);
+  assert.deepEqual(readState(file), after);
 });
 
 test("a reader or retry finishes an interrupted publication and leaves competing writers alone", async (t) => {

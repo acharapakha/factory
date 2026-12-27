@@ -209,7 +209,7 @@ export function createCommands(
         onDeprecation: () => {},
       });
     await checkLogin?.(bound, client, request);
-    return { client, store: receiptStore(stateDir, base) };
+    return { client, store: receiptStore(stateDir, base), binding: { baseUrl: base, token } };
   }
 
   function requireChatOperations(operations: readonly string[]) {
@@ -393,12 +393,17 @@ export function createCommands(
     async read(
       project: string | undefined,
       operations: readonly string[],
-      run: (scope: Awaited<ReturnType<typeof discover>>, call: CallOptions) => Promise<Outcome>,
+      run: (
+        scope: Awaited<ReturnType<typeof discover>>,
+        call: CallOptions,
+        binding: Awaited<ReturnType<typeof context>>["binding"],
+      ) => Promise<Outcome>,
     ): Promise<Outcome> {
       const before = sends;
       try {
-        const scope = await discover((await context()).client, project, operations);
-        return await run(scope, request);
+        const { client, binding } = await context();
+        const scope = await discover(client, project, operations);
+        return await run(scope, request, binding);
       } catch (error) {
         if (error instanceof NoTerminal || error instanceof InputCancelled) throw error;
         const stopped = sends === before ? unreachable(error) : undefined;

@@ -1,0 +1,15 @@
+{
+  "name": "@acharapakha/factory-viewer",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Show one live run in a local read-only terminal.",
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@acharapakha/factory-connectors": "workspace:*",
+    "@acharapakha/factory-contracts": "workspace:*"
+  }
+}

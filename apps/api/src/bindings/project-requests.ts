@@ -273,7 +273,7 @@ function readRecord<T>(file: string, valid: (value: unknown) => value is T, limi
     const stat = fstatSync(fd);
     if (!stat.isFile() || stat.uid !== process.getuid?.() || (stat.mode & 0o7777) !== 0o600 || stat.size > limit)
       throw new Error("Unsafe project request record.");
-    // Without a link it was replaced since it was opened, and was whole until then.
+    // Without a name left, it was replaced after it was opened. It is still whole, and as it was a moment ago.
     if (stat.nlink > 1) {
       if (file.endsWith(".request.json")) finishPublication(file, fd);
       if (fstatSync(fd).nlink > 1) throw new Error("Linked project request record.");

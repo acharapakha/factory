@@ -5,7 +5,8 @@
 import { validateId } from "@acharapakha/factory-contracts";
 import { EXACT_LIMITS, MIN_VALUE_BYTES, scanExact } from "@acharapakha/factory-platform/scan";
 
-const tokens = new Map<string, Uint8Array>();
+type Token = Uint8Array | { readonly asciiCaseInsensitive: string };
+const tokens = new Map<string, Token>();
 const encoder = new TextEncoder();
 
 /**
@@ -13,22 +14,20 @@ const encoder = new TextEncoder();
  * Throws on a malformed handle, a handle already registered, a value too short to match safely or too long,
  * or more values than the exact matcher takes.
  */
-export function registerExactRedactionToken(handleId: string, token: Uint8Array): () => void {
+export function registerExactRedactionToken(handleId: string, token: Token): () => void {
   if (!validateId(handleId)) throw new Error("registerExactRedactionToken: handleId is not an identifier");
   if (tokens.has(handleId)) throw new Error("registerExactRedactionToken: handleId is already registered");
-  if (
-    !(token instanceof Uint8Array) ||
-    token.byteLength < MIN_VALUE_BYTES ||
-    token.byteLength > EXACT_LIMITS.maxValueBytes
-  ) {
+  const value = token instanceof Uint8Array ? token : token.asciiCaseInsensitive;
+  const size = Buffer.byteLength(value);
+  if (size < MIN_VALUE_BYTES || size > EXACT_LIMITS.maxValueBytes) {
     throw new Error("registerExactRedactionToken: token length is out of range");
   }
   if (tokens.size >= EXACT_LIMITS.maxValues) throw new Error("registerExactRedactionToken: too many tokens");
-  const held = Uint8Array.from(token);
+  const held = typeof value === "string" ? { asciiCaseInsensitive: value } : Uint8Array.from(value);
   tokens.set(handleId, held);
   return () => {
     if (tokens.get(handleId) === held) tokens.delete(handleId);
-    held.fill(0);
+    if (held instanceof Uint8Array) held.fill(0);
   };
 }
 

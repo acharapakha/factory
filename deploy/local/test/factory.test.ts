@@ -1136,6 +1136,42 @@ test("the runner gets no secret, every address is loopback and no port is used t
   assert.equal(runner.FACTORY_RUNNER_URL, `http://127.0.0.1:${api.FACTORY_RUNNER_PORT}`);
 });
 
+// Only the stack chooses the port. An ambient exporter URL must not redirect traces.
+test("runner traces are opt-in and go to the published loopback HTTP port", (t) => {
+  const bin = home(t);
+  writeFileSync(join(bin, "claude"), "");
+  const services = JSON.parse(config).services;
+  services.jaeger.ports = [
+    { target: 4317, published: "14317" },
+    { target: 4318, published: "14318" },
+  ];
+  const stack = readStack(JSON.stringify({ services }));
+  const runner = (enabled: string) => {
+    const env = { PATH: bin, FACTORY_TELEMETRY: enabled, FACTORY_OTLP_TRACES_URL: "http://example.org/v1/traces" };
+    const programs = plan(places("/home/x/.factory"), stack, machine, env, {
+      stackRuns: true,
+      token: "",
+      boardToken: "",
+    });
+    const settings = programs.find(({ name }) => name === "runner")?.env;
+    assert.ok(settings);
+    parseRunnerConfig(settings);
+    return settings;
+  };
+  assert.equal(parseHostSettings(runner("")).traces, undefined);
+  const enabled = runner("true");
+  assert.deepEqual(parseHostSettings(enabled).traces, {
+    build: machine.build,
+    url: "http://127.0.0.1:14318/v1/traces",
+  });
+  for (const url of [
+    "http://example.org:4318/v1/traces",
+    "http://127.0.0.1:4318/other",
+    "http://127.0.0.1:65536/v1/traces",
+  ])
+    assert.equal(parseHostSettings({ ...enabled, FACTORY_OTLP_TRACES_URL: url }).traces, undefined);
+});
+
 // Why: two factories on one machine with the same names would remove each other's containers.
 test("another first port moves every address and gives the machine and the proxy names of their own", () => {
   const made = (env: Record<string, string>) =>

@@ -5,6 +5,7 @@ import {
   type EvidenceItem,
   type InputRef,
   type Labels,
+  type RunId,
   toolCatalogue,
   validateEvidenceAcceptance,
   validateEvidenceView,
@@ -12,9 +13,18 @@ import {
 } from "@acharapakha/factory-contracts";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { ok } from "@acharapakha/factory-contracts/kernel";
-import { recordActivity, recordCitation, recordItemText, recordSettingsLayer } from "@acharapakha/factory-platform-db";
+import {
+  recordActivity,
+  recordCitation,
+  recordItemText,
+  recordRunOutline,
+  recordRunTransition,
+  recordSettingsLayer,
+  recordTurnObjective,
+} from "@acharapakha/factory-platform-db";
 import {
   citeOwner,
+  clean,
   type LiveProject,
   now,
   openProject,
@@ -22,6 +32,7 @@ import {
   startRun,
   untrusted,
 } from "@acharapakha/factory-platform-db/live-run";
+import { testChannelRules, testRunRules } from "@acharapakha/factory-testkit";
 import { operatorClient } from "@acharapakha/factory-testkit/postgres";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { gatewayStore, serveGateway } from "../src/api/index.ts";
@@ -333,8 +344,41 @@ test("a sensitive artifact blocks even a mail count and an unrelated claim", asy
   assert.equal(await code("record_evidence", claim("Unrelated")), "access_denied");
 });
 
+async function cancel(project: LiveProject, runId: RunId) {
+  const { projectId, context } = project;
+  const causation = { variant: "root", correlationId: runId } as const;
+  await recordRunTransition(
+    context,
+    {
+      projectId,
+      runId,
+      workflowId: `run/${runId}`,
+      effectSeq: 1,
+      fromState: "requested",
+      toState: "cancelled",
+      causation,
+    },
+    () => ({ event: { type: "run_cancelled" as const } }),
+    testRunRules,
+    {
+      eventId: "cancel",
+      contexts: [{ kind: "run", id: runId }],
+      labels: clean,
+      provenance: project.provenance("cancel", clean),
+      causation,
+      servingBuild: "test",
+    },
+  );
+  return recordRunOutline(
+    context,
+    { projectId, runId, outcome: { variant: "cancelled", runId } },
+    "test",
+    () => "Run cancelled in 0 turns.",
+  );
+}
+
 // Why: the run can carry a sensitive label before a single entry is written.
-test("a sensitive run cannot create an entry or read an empty page", async (t) => {
+test("a sensitive run is denied but its outline leaves the replacement run its tools", async (t) => {
   const project = await openProject(t);
   const { runId, token, itemId } = await startRun(project, "labelled");
   await recordActivity(
@@ -345,9 +389,21 @@ test("a sensitive run cannot create an entry or read an empty page", async (t) =
       return { result: null };
     },
   );
-  const { code } = await (await serve(t, project)).connect(token);
+  const { connect } = await serve(t, project);
+  const { code } = await connect(token);
   assert.equal(await code("evidence_read", { itemId }), "access_denied");
   assert.equal(await code("record_evidence", claim("Unrelated")), "access_denied");
+
+  const { summaryId } = await cancel(project, runId);
+  const next = await startRun(project, "replacement", { item: "labelled" });
+  const tools = await connect(next.token);
+  const page = await tools.read({ itemId });
+  assert.deepEqual(
+    page.entries.map((entry) => entry.ref.id),
+    [summaryId],
+  );
+  assert.deepEqual(await project.received(next.runId), []);
+  assert.equal((await tools.record(claim("Next"))).variant, "committed");
 });
 
 // Why: a change that the owner sent back is worked on by a second run of the same task. It has to be able to use its
@@ -444,20 +500,34 @@ test("a full item refuses another record for good and can still be read", async 
   const project = await openProject(t);
   const run = await startRun(project, "full");
   const { record, code, read } = await (await serve(t, project)).connect(run.token);
-  await record(claim("Last"));
+  const { evidenceId } = await record(claim("Last"));
   const fill = (from: number, to: number) =>
     project.asOwner(
       `insert into public.content_nodes select project_id,'artifact','filler-'||n,1,digest,labels,provenance_id,label_cursor,
          aggregate_kind,aggregate_id,contexts
-       from public.content_nodes, generate_series($3::int,$4::int) n where project_id=$1 and kind='ledger' and aggregate_id=$2`,
-      [project.projectId, run.itemId, from, to],
+       from public.content_nodes, generate_series($3::int,$4::int) n where project_id=$1 and kind='ledger' and id=$2`,
+      [project.projectId, evidenceId, from, to],
     );
   await fill(2, 4500);
   assert.equal(await code("record_evidence", claim("Too many")), "invalid_request");
-  // The factory's own text may use the rest, up to what a read can return.
+  // Ticket text and turn objectives leave room for the final facts.
   await ticket(project, run.itemId, untrusted("tracker"));
-  await fill(4502, 5000);
+  await fill(4502, 4900);
   await assert.rejects(ticket(project, run.itemId, untrusted("tracker"), "second"), { code: "invalid_request" });
+  await assert.rejects(
+    recordTurnObjective(
+      project.context,
+      { logicalTurn: run.logicalTurn, fence: run.fence },
+      { digest: digestBytes(Buffer.from("turn")), size: 4, remarkIds: [], deliveryIds: [], possiblySeen: false },
+      ({ labels }) => ({ labels, inputs: [], parentRefs: [] }),
+      () => assert.fail("Content was written past the limit"),
+      testChannelRules,
+    ),
+    { code: "invalid_request" },
+  );
+  await fill(4901, 4999);
+  const other = await startRun(project, "ending", { item: "full" });
+  await cancel(project, other.runId);
   assert.deepEqual(
     (await read({ kinds: ["claim"] })).entries.map((e) => e.body.statement),
     ["Last"],
