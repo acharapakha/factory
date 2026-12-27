@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -87,4 +87,34 @@ test("requires every registered PostgreSQL proof to pass", async (t) => {
       assert.ok(result.stdout.includes(`Isolation proof: ${outcome} — ${first}`), result.stdout || result.stderr);
     });
   }
+});
+
+// Why: a proof that belongs to no part, or a part that CI doesn't start, would be left out without a word.
+test("CI runs every part, and every database proof belongs to exactly one", () => {
+  const run = (command: string, ...args: string[]) => {
+    const result = spawnSync(command, args, { encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim().split("\n");
+  };
+  const rows = run("bash", "packages/platform-db/tests/postgres.sh", "--files").map((line) => line.split(" "));
+  const [, parts = ""] = /part: \[(.+)\]/.exec(readFileSync(".github/workflows/ci.yml", "utf8")) ?? [];
+  assert.deepEqual(parts.split(", ").sort(), [...new Set(rows.map(([part]) => part))].sort());
+  // A proof says in its first lines who starts it, or by its name.
+  const proofs = run(
+    "git",
+    "ls-files",
+    "--cached",
+    "--others",
+    "--exclude-standard",
+    "apps/*.ts",
+    "packages/*.ts",
+  ).filter(
+    (file) =>
+      !file.includes("/fixtures/") &&
+      (file.endsWith(".postgres.ts") || /^(\/\/.*\n)*\/\/.*tests\/postgres\.sh/.test(readFileSync(file, "utf8"))),
+  );
+  const named = rows.map(([, file]) => file);
+  for (const file of proofs) assert.equal(named.filter((name) => name === file).length, 1, file);
+  assert.equal(new Set(named).size, named.length);
+  for (const file of named) assert.ok(readFileSync(file ?? "", "utf8").includes("test("), file);
 });

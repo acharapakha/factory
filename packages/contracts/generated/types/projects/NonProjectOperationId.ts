@@ -9,6 +9,8 @@ export type NonProjectOperationId =
   | "GetMachineCommand"
   | "GetVersions"
   | "IssueInstanceSettingsChallenge"
+  | "ListInstanceProjects"
+  | "RequestProject"
   | "UpdateMachineSettings"
   | "UpdateUserSettings"
   | "VerifyInstanceSettingsChallenge"

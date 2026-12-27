@@ -2,7 +2,7 @@ import { validateId, validateItemId, validateSettingsSnapshotResult } from "@ach
 import type { ProjectContext } from "../bindings.ts";
 import { StorageRefusal } from "../errors.ts";
 import { read as approval } from "../statements/approvals.ts";
-import { direction, lastReview, researchResult, summary } from "../statements/assemblies.ts";
+import { direction, lastReview, researchResult, selectedRun, summary } from "../statements/assemblies.ts";
 import { agentSeconds, waitingForSlot } from "../statements/capacity.ts";
 import { head, priorActivity } from "../statements/core.ts";
 import { bodiesOfItems, read as effect } from "../statements/effects.ts";
@@ -93,7 +93,15 @@ export function reads(tx: Tx, projectId: string) {
     direction: async (itemId: string) => (await tx.query(direction, known(itemId)))[0] ?? null,
     chosenBrief: (itemId: string) => chosenBrief(tx, known(itemId)),
     /** The last review of the item's finished change, if one has started. */
-    review: async (itemId: string) => (await tx.query(lastReview, known(itemId)))[0] ?? null,
+    async review(itemId: string) {
+      const [review] = await tx.query(lastReview, known(itemId));
+      if (!review) return null;
+      // A replacement may have selected its runtime but never reached assembly.
+      const [latest] = await tx.query(selectedRun, itemId, review.traversalId);
+      return latest === review.runId ? review : null;
+    },
+    selectedRun: async (itemId: string, traversalId: string) =>
+      (await tx.query(selectedRun, known(itemId), known(traversalId)))[0] ?? null,
     approval: async (approvalId: string) => (await tx.query(approval, approvalId))[0] ?? null,
     async effect(ref: string | { operationKey: string }) {
       const byId = typeof ref === "string";

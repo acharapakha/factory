@@ -14,6 +14,7 @@ import { diskCodeHost } from "../apps/worker/tests/stand-ins/code-host.ts";
 import { places, up } from "../deploy/local/factory.ts";
 
 /** The other side of the network: the repository, its pull requests and the tickets. */
+// biome-ignore lint/suspicious/noUndeclaredEnvVars: The live proof sets this for its child process.
 const outside = process.env.FIRST_TICKET_OUTSIDE ?? "";
 const repo = { owner: "octo", name: "widget", defaultBranch: "main" };
 // One pending reading, since each further one makes the pipeline wait a minute. Its own tests cover that wait.
@@ -103,6 +104,7 @@ try {
         API: ["api"],
         worker: ["worker"],
       };
+      // biome-ignore lint/suspicious/noUndeclaredEnvVars: The live proof sets this for its child process.
       const build = process.env.FIRST_TICKET_BUILD;
       const other = build && "FACTORY_WORKFLOW_BUILD" in program.env ? { FACTORY_WORKFLOW_BUILD: build } : {};
       const args = entries[program.name];
