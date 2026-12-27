@@ -236,7 +236,7 @@ export class FakeLinear {
           name: "Team Docs",
           url: `https://linear.app/${ORG.slug}/team/DOC/overview`,
         };
-        return { page: { offset: 0, count: 1, hasMore: false }, teams: [pick(team, obj(args.select))] };
+        return { totalCount: 1, page: { offset: 0, count: 1, hasMore: false }, teams: [pick(team, obj(args.select))] };
       }
       case "ListTeamMembers": {
         const all = this.members.get(text(obj(args.team).id))?.members ?? [];
