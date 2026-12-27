@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { PROGRAM_LIMIT_MS } from "./fixtures/programs.ts";
 
@@ -17,31 +16,6 @@ function start(env: NodeJS.ProcessEnv) {
     timeout: PROGRAM_LIMIT_MS,
   });
   return [status, stdout, stderr];
-}
-
-async function startWithoutChecks(env: NodeJS.ProcessEnv) {
-  const child = spawn(process.execPath, ["src/main.ts"], {
-    cwd: new URL("../", import.meta.url),
-    env: { FACTORY_API_PORT: "0", ...env },
-    stdio: ["ignore", "pipe", "pipe"],
-    timeout: PROGRAM_LIMIT_MS,
-  });
-  let said = "";
-  child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
-    said += chunk;
-  });
-  const closed = once(child, "close");
-  try {
-    const [line]: unknown[] = await Promise.race([once(createInterface({ input: child.stdout }), "line"), closed]);
-    const address = /^Listening on (http:\S+)$/.exec(String(line))?.[1];
-    assert.ok(address, said);
-    assert.equal((await fetch(`${address}/versions`)).status, 200);
-  } finally {
-    child.kill();
-    await closed;
-  }
-  assert.deepEqual(await closed, [0, null]);
-  return said;
 }
 
 // Why: agents must not lose their tools in silence because one setting was forgotten, nor the runner its answers or the
@@ -61,6 +35,7 @@ test("the service stops and names the setting its tool server or its runner addr
       { FACTORY_SECRETS_ROOT: "/missing" },
       "The database credential is not available in FACTORY_SECRETS_ROOT/postgres/factory_app",
     ],
+    [{}, "FACTORY_SCANNER is not available: binary-path-not-absolute"],
     [{ FACTORY_MCP_PORT: undefined, FACTORY_RUNNER_PORT: "port" }, "FACTORY_RUNNER_PORT is not a port"],
     [
       { FACTORY_MCP_PORT: undefined, FACTORY_SECRETS_ROOT: "/missing", PGHOST: "x" },
@@ -112,10 +87,10 @@ test("the service stops and names the setting its tool server or its runner addr
 });
 
 // Why: a value too short to match would otherwise refuse every command and tool call.
-test("startup serves HTTP, names unusable scan settings and keeps their values private", async (t) => {
+test("startup names unusable scan settings without printing their values", (t) => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "factory-scan-")));
   t.after(() => rmSync(root, { recursive: true }));
-  for (const name of ["runner", "postgres"]) mkdirSync(join(root, name), { mode: 0o700 });
+  for (const name of ["runner", "postgres", "logins"]) mkdirSync(join(root, name), { mode: 0o700 });
   writeFileSync(join(root, "postgres/factory_app"), "password", { mode: 0o600 });
   const scanner = execFileSync(process.execPath, ["../../packages/platform/scan/scripts/fetch-gitleaks.ts"], {
     cwd: new URL("../", import.meta.url),
@@ -129,24 +104,45 @@ test("startup serves HTTP, names unusable scan settings and keeps their values p
     FACTORY_ACCOUNT_FILE: join(root, "account"),
   };
   const key = join(root, "runner/key");
-  writeFileSync(key, "synthetic-key", { mode: 0o600 });
   writeFileSync(env.FACTORY_ACCOUNT_FILE, "a@b.co\n", { mode: 0o600 });
+  const items = {
+    FACTORY_MCP_PORT: undefined,
+    PGHOST: "127.0.0.1",
+    PGPORT: "1",
+    FACTORY_LOGIN_ROOT: join(root, "logins"),
+  };
+  for (const mode of [env, { ...env, ...items }]) {
+    const [status, out, said] = start(mode);
+    assert.deepEqual([status, out], [1, ""]);
+    assert.match(String(said), /runner\/key is not available/);
+  }
+  writeFileSync(key, "synthetic-key", { mode: 0o600 });
   for (const [change, why] of [
-    [{ FACTORY_SCANNER: undefined }, /FACTORY_SCANNER is not available: binary-path-not-absolute/],
     [{ FACTORY_ACCOUNT_FILE: undefined }, /FACTORY_ACCOUNT_FILE/],
     [{ FACTORY_ACCOUNT_FILE: "account" }, /FACTORY_ACCOUNT_FILE/],
+    [{ FACTORY_SECRETS_ROOT: "relative" }, /FACTORY_SECRETS_ROOT/],
     [{}, /FACTORY_ACCOUNT_FILE.*at least 8 bytes/],
   ] as const) {
-    const said = await startWithoutChecks({ ...env, ...change });
-    assert.match(said, why);
-    assert.doesNotMatch(said, /a@b.co/);
+    const [status, out, said] = start({ ...env, ...change });
+    assert.deepEqual([status, out], [1, ""]);
+    assert.match(String(said), why);
+    assert.doesNotMatch(String(said), /a@b.co/);
   }
   writeFileSync(key, "tiny");
-  assert.match(await startWithoutChecks(env), /runner\/key.*at least 8 bytes/);
+  assert.match(String(start(env)[2]), /runner\/key.*at least 8 bytes/);
+  writeFileSync(key, "synthetic-key");
+  for (const [change, why] of [
+    [{ FACTORY_SCANNER: undefined }, /FACTORY_SCANNER is not available/],
+    [{ FACTORY_ACCOUNT_FILE: undefined }, /FACTORY_ACCOUNT_FILE/],
+  ] as const) {
+    const [status, out, said] = start({ ...env, ...items, ...change });
+    assert.deepEqual([status, out], [1, ""]);
+    assert.match(String(said), why);
+  }
 });
 
 // Why: one short address in a longer file would cause every tool call to fail its exact scan.
-test("the tool server checks each provider address before opening the database", async (t) => {
+test("the tool server checks each provider address before opening the database", (t) => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "factory-accounts-")));
   t.after(() => rmSync(root, { recursive: true }));
   for (const name of ["runner", "postgres"]) mkdirSync(join(root, name), { mode: 0o700 });
@@ -167,9 +163,10 @@ test("the tool server checks each provider address before opening the database",
   };
   assert.match(String(start(env)[2]), /The database .*not ready/);
   writeFileSync(file, "claude: one@example.invalid\ncodex: a@b.co");
-  const said = await startWithoutChecks(env);
-  assert.match(said, /FACTORY_ACCOUNT_FILE .*at least 8 bytes/);
-  assert.doesNotMatch(said, /@/);
+  const [status, out, said] = start(env);
+  assert.deepEqual([status, out], [1, ""]);
+  assert.match(String(said), /FACTORY_ACCOUNT_FILE .*at least 8 bytes/);
+  assert.doesNotMatch(String(said), /@/);
 });
 
 // Why: without its database the service would refuse the owner's every command, and nobody would know why.

@@ -1,21 +1,20 @@
 import { toolCatalogue } from "@acharapakha/factory-contracts";
 import { gatewayStore, serveGateway } from "@acharapakha/factory-features/gateway/api";
 import { databaseLogin, gateway, openDatabase, optionalPort } from "./database.ts";
-import type { Checks } from "./scan.ts";
+import { type Checks, openChecks } from "./scan.ts";
 
 const build = "api";
 
-export async function mcpSettings(env: NodeJS.ProcessEnv) {
+/**
+ * Serves the factory tools of running agents on their own loopback port. Without `FACTORY_MCP_PORT` there is no
+ * tool server. With it, every other setting must work, or the process does not start.
+ */
+export async function startMcp(env: NodeJS.ProcessEnv, shared: Checks | undefined) {
   const port = optionalPort(env, "FACTORY_MCP_PORT");
   if (port === undefined) return undefined;
-  return { port, principal: gateway(env), login: await databaseLogin(env) };
-}
-
-/** Serves the factory tools only when input and output checks are available. */
-export async function startMcp(
-  { port, principal, login }: NonNullable<Awaited<ReturnType<typeof mcpSettings>>>,
-  checks: Checks,
-) {
+  const principal = gateway(env);
+  const login = await databaseLogin(env);
+  const checks = shared ?? (await openChecks(env));
   const { db, close } = await openDatabase(login, 8);
   try {
     const store = gatewayStore({ db, principal, servingBuild: build });

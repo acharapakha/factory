@@ -68,8 +68,9 @@ export function sessions() {
 
   return {
     clientAuth,
-    retire(caller: ClientPrincipal, input: unknown, params: Readonly<Record<string, string>>) {
-      calls.push([caller, input, params]);
+    retire(...args: [ClientPrincipal, unknown, Readonly<Record<string, string>>]) {
+      calls.push(args);
+      const [caller, , params] = args;
       if (params.projectId !== "project-1" || owners.get(params.resourceId ?? "") !== caller.actor.actorId) return;
       return caller;
     },

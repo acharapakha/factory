@@ -131,7 +131,7 @@ test("a claim with a protected value is refused before it is stored", async (t) 
     const result = await say(text);
     assert.ok(validateProblem(result.structuredContent));
     assert.equal(result.structuredContent.code, "quarantined");
-    assert.equal(result.structuredContent.title, "Protected value found.");
+    assert.match(result.structuredContent.title, /Remove credentials.*encoding/);
     assert.ok(!JSON.stringify(result).includes(JSON.stringify(text).slice(1, -1)));
   }
   assert.equal(record.mock.callCount(), 0);
@@ -168,25 +168,31 @@ test("pattern hits and unavailable scans prevent a record before dispatch", asyn
   const record = t.mock.fn(opts.handlers.record_evidence);
   const statement = 'private "value"\non two lines';
   const found = { kind: "rule" as const, rule: "private", startLine: 1, endLine: 2, startColumn: 1, endColumn: 5 };
-  for (const [scan, title] of [
-    [async (bytes: Uint8Array) => ok(Buffer.from(bytes).includes(statement) ? [found] : []), "Secret pattern found."],
+  for (const [scan, code] of [
+    [async (bytes: Uint8Array) => ok(Buffer.from(bytes).includes(statement) ? [found] : []), "quarantined"],
     [
       async (bytes: Uint8Array) => ok(Buffer.from(bytes).includes(JSON.stringify(statement)) ? [found] : []),
-      "Secret pattern found.",
+      "quarantined",
     ],
-    [async () => err({ kind: "workspace-failed" as const, code: "private" }), "Secret scan unavailable."],
+    [async () => err({ kind: "decode-depth-exceeded" as const, limit: 2 }), "quarantined"],
+    [async () => err({ kind: "decode-budget-exceeded" as const, limit: 10 }), "quarantined"],
+    [async () => err({ kind: "input-too-large" as const, size: 2, limit: 1 }), "quarantined"],
+    [async () => err({ kind: "report-too-large" as const, limit: 1 }), "quarantined"],
+    [async () => err({ kind: "workspace-failed" as const, code: "private" }), "POLICY_STORE_UNAVAILABLE"],
     [
       async () => {
         throw new Error("private");
       },
-      "Secret scan unavailable.",
+      "POLICY_STORE_UNAVAILABLE",
     ],
   ] as const) {
     const client = await connect(t, { ...opts, handlers: { record_evidence: record }, scanner: { scan } });
     const result = await client.callTool({ name: "record_evidence", arguments: { ...claim, statement } });
     assert.ok(validateProblem(result.structuredContent));
-    assert.equal(result.structuredContent.code, "quarantined");
-    assert.equal(result.structuredContent.title, title);
+    assert.equal(result.structuredContent.code, code);
+    assert.equal(result.structuredContent.retryable, code === "POLICY_STORE_UNAVAILABLE");
+    if (code === "quarantined") assert.match(result.structuredContent.title, /Remove credentials.*encoding/);
+    else assert.equal(result.structuredContent.title, code);
     assert.ok(!JSON.stringify(result).includes("private"));
     assert.equal(record.mock.callCount(), 0);
   }
@@ -262,14 +268,20 @@ test("contract, labels, size and token checks block output before the scanner", 
 
 // Why: no partial result, scanner finding or exception detail may escape on a failed scan.
 test("a scanner hit, refusal or rejection withholds text and structured content", async (t) => {
-  for (const scan of [
-    async () =>
-      ok([{ kind: "rule" as const, rule: "private", startLine: 1, endLine: 1, startColumn: 1, endColumn: 1 }]),
-    async () => err({ kind: "workspace-failed" as const, code: "private" }),
-    async () => {
-      throw new Error("private");
-    },
-  ]) {
+  for (const [scan, code] of [
+    [
+      async () =>
+        ok([{ kind: "rule" as const, rule: "private", startLine: 1, endLine: 1, startColumn: 1, endColumn: 1 }]),
+      "quarantined",
+    ],
+    [async () => err({ kind: "workspace-failed" as const, code: "private" }), "POLICY_STORE_UNAVAILABLE"],
+    [
+      async () => {
+        throw new Error("private");
+      },
+      "POLICY_STORE_UNAVAILABLE",
+    ],
+  ] as const) {
     const client = await connect(t, {
       ...options(),
       scanner: { scan: async (bytes) => (Buffer.from(bytes).includes("private") ? scan() : ok([])) },
@@ -277,7 +289,7 @@ test("a scanner hit, refusal or rejection withholds text and structured content"
     });
     const result = await client.callTool({ name: "pipeline_read", arguments: {} });
     assert.ok(validateProblem(result.structuredContent));
-    assert.equal(result.structuredContent.code, "quarantined");
+    assert.equal(result.structuredContent.code, code);
     assert.ok(!JSON.stringify(result).includes("private"));
   }
 });

@@ -161,9 +161,13 @@ const SERVICE = `
     }]);
     const clientAuth = (token) =>
       people[token] ? { authenticate: async () => ({ ok: true, value: people[token] }) } : fileLogins(token);
-    const checks = { protectedValues: scan ? ["protected-command"] : [], scanner:{
+    let decisionScans = 0;
+    const checks = scan && { protectedValues:["protected-command"],scanner:{
       async scan(bytes) {
-        return scan && Buffer.from(bytes).toString().includes("Fix")
+        const text = Buffer.from(bytes).toString();
+        if (text.includes("retry-decision") && ++decisionScans === 2)
+          return {ok:false,error:{kind:"workspace-failed",code:"private"}};
+        return text.includes("Fix")
           ? {ok:false,error:{kind:"timeout",limitMs:1}}
           : {ok:true,value:[]};
       }
@@ -205,7 +209,6 @@ async function open(
   };
   const { owner, "colleague-login": colleague } = people;
   assert.ok(owner && colleague);
-  const bearer = (token: string) => (Object.hasOwn(people, token) ? `synthetic-${token}` : token);
   await enrol(owner.actor, [p1, p2, INSTANCE]);
   // The colleague may open everything the owner may. Only the authenticator is not theirs.
   await enrol(colleague.actor, [p1, INSTANCE]);
@@ -232,7 +235,7 @@ async function open(
   child.send({
     address,
     password: env("FACTORY_APP_PASSWORD"),
-    people: Object.fromEntries(Object.entries(people).map(([token, caller]) => [bearer(token), caller])),
+    people,
     scan,
     owner: owner.actor,
     approvalCode,
@@ -258,7 +261,7 @@ async function open(
     return response;
   };
   t.mock.method(globalThis, "fetch", request);
-  const as = (token: string, projectId: string = p1) => createClient({ baseUrl, token: bearer(token), projectId });
+  const as = (token: string, projectId: string = p1) => createClient({ baseUrl, token, projectId });
 
   const service = await db.resolveScope(gate, p1);
   assert.ok(service.ok);
@@ -547,7 +550,7 @@ async function open(
     const pty = typed === undefined ? [] : ["python3", fileURLToPath(new URL("tests/approval-pty.py", cli))];
     const [command = "", ...rest] = [...pty, process.execPath, ...program];
     const running = spawn(command, rest, {
-      env: { PATH: env("PATH"), FACTORY_API_URL: baseUrl, FACTORY_STATE_DIR: stateDir, FACTORY_TOKEN: bearer(token) },
+      env: { PATH: env("PATH"), FACTORY_API_URL: baseUrl, FACTORY_STATE_DIR: stateDir, FACTORY_TOKEN: token },
     });
     const printed: string[] = [];
     for (const stream of [running.stdout, running.stderr])
@@ -902,6 +905,22 @@ test("approval checks follow the right to answer and a note can time out", async
   await assert.rejects(sendBack(asked, { token, note: "Fix this" }), refused("scan_timeout"));
   await assert.rejects(decide(asked, { token, decision: "deny", note: "Fix this" }), refused("scan_timeout"));
   await challenge(asked, token);
+
+  const harmlessApproval = await ask("checked-delegation", false, ["test"], undefined, harmless);
+  const delegated = { token: "other-program", commandId: "retry-decision" };
+  const stale = { ...delegated, commandId, expectedDigest: digest("another change") };
+  await assert.rejects(decide(harmlessApproval, stale), refused("quarantined"));
+  const receipt = await decide(harmlessApproval, delegated);
+  assert.equal(receipt.disposition, "applied");
+  await assert.rejects(decide(harmlessApproval, delegated), (error) => {
+    assert.ok(error instanceof ApiError, String(error));
+    assert.equal(error.problem.code, "POLICY_STORE_UNAVAILABLE");
+    assert.equal(error.problem.retryable, true);
+    assert.equal(error.problem.title, "The service could not read or save its records");
+    assert.doesNotMatch(JSON.stringify(error.problem), /private/);
+    return true;
+  });
+  assert.deepEqual(await decide(harmlessApproval, delegated), receipt);
 });
 
 // Why: this login answers in the owner's place. It may do that only for what no rule calls critical, it must reach nothing

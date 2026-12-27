@@ -23,7 +23,7 @@ import {
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { err, ok, type Result } from "@acharapakha/factory-contracts/kernel";
 import { filterAuthorizedTools } from "@acharapakha/factory-domain/policy";
-import { type Scanner, scanExact } from "@acharapakha/factory-platform/scan";
+import { type ExactError, type ScanError, type Scanner, scanExact } from "@acharapakha/factory-platform/scan";
 import { type CallToolResult, Server } from "@modelcontextprotocol/server";
 import { definitions } from "./definitions.ts";
 import { defaults, expired, type Timeouts, within } from "./limits.ts";
@@ -72,14 +72,6 @@ export interface GatewayOptions {
 
 export type GatewayConfig = GatewayOptions & { readonly timeouts: Required<Timeouts> };
 
-export const scanProblems = {
-  protected_value: { code: "quarantined", title: "Protected value found." },
-  secret_pattern: { code: "quarantined", title: "Secret pattern found." },
-  scan_unavailable: { code: "quarantined", title: "Secret scan unavailable." },
-  scan_timeout: { code: "scan_timeout", title: "The secret scan timed out. Try again." },
-} as const;
-export type ScanFailure = keyof typeof scanProblems;
-
 // Authentication, discovery and timeout errors use the open bootstrap vocabulary.
 const statuses = {
   ...HTTP_STATUS,
@@ -107,17 +99,9 @@ export function problem(code: keyof typeof statuses) {
   };
 }
 
-function toolFailure(body: ReturnType<typeof problem>): CallToolResult {
+function failure(code: Refusal | "tool_timeout" | "scan_timeout"): CallToolResult {
+  const body = problem(code);
   return { isError: true, content: [{ type: "text", text: body.title }], structuredContent: body };
-}
-
-function failure(code: Refusal | "tool_timeout"): CallToolResult {
-  return toolFailure(problem(code));
-}
-
-function scanFailure(kind: ScanFailure): CallToolResult {
-  const { code, title } = scanProblems[kind];
-  return toolFailure({ ...problem(code), title });
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -150,27 +134,40 @@ export function clean(value: unknown, token: string, { protectedValues }: Pick<G
   return result.ok && result.value.length === 0;
 }
 
+function scanRefusal(kind: ExactError["kind"] | ScanError["kind"]) {
+  switch (kind) {
+    case "input-too-large":
+    case "decode-depth-exceeded":
+    case "decode-budget-exceeded":
+    case "report-too-large":
+    case "too-many-findings":
+      return "quarantined";
+    default:
+      return "POLICY_STORE_UNAVAILABLE";
+  }
+}
+
 /** Shared by tool arguments, answers and public commands. No scanner details leave the check. */
 export async function scanJson(
   value: unknown,
   { scanner, protectedValues, timeouts }: Pick<GatewayOptions, "scanner" | "protectedValues" | "timeouts">,
-  { token, text, signal }: { token?: string; text?: readonly string[]; signal?: AbortSignal } = {},
-): Promise<"clean" | ScanFailure> {
+  { token, signal }: { token?: string; signal?: AbortSignal } = {},
+): Promise<"clean" | "quarantined" | "scan_timeout" | "POLICY_STORE_UNAVAILABLE"> {
   try {
     const input = parts(value);
     const matched = exact(input, protectedValues, token);
-    if (!matched.ok) return "scan_unavailable";
-    if (matched.value.length) return "protected_value";
+    if (!matched.ok) return scanRefusal(matched.error.kind);
+    if (matched.value.length) return "quarantined";
     if (signal?.aborted) return "scan_timeout";
-    const bytes = Buffer.from([...input, ...(text ?? [])].join("\n"));
+    const bytes = Buffer.from(input.join("\n"));
     const scan = await within(timeouts?.scan ?? defaults.scan, (deadline) =>
       scanner.scan(bytes, signal ? AbortSignal.any([signal, deadline]) : deadline),
     );
     if (scan === expired || signal?.aborted || (!scan.ok && scan.error.kind === "timeout")) return "scan_timeout";
-    if (!scan.ok) return "scan_unavailable";
-    return scan.value.length ? "secret_pattern" : "clean";
+    if (!scan.ok) return scanRefusal(scan.error.kind);
+    return scan.value.length ? "quarantined" : "clean";
   } catch {
-    return "scan_unavailable";
+    return "POLICY_STORE_UNAVAILABLE";
   }
 }
 
@@ -195,7 +192,7 @@ async function call(
   const { handlers } = options;
   if (!validateContract(entry.inputSchemaId, input, { projectId }).ok) return failure("invalid_request");
   const checked = await scanJson(input, options, { token, signal });
-  if (checked !== "clean") return scanFailure(checked);
+  if (checked !== "clean") return failure(checked);
 
   async function dispatch(signal: AbortSignal) {
     switch (entry.name) {
@@ -231,7 +228,7 @@ async function call(
     return failure("quarantined");
   if (sensitive(output)) return failure("access_denied");
   const scan = await scanJson(output, options, { token, signal });
-  if (scan !== "clean") return scanFailure(scan);
+  if (scan !== "clean") return failure(scan);
   return { content: [{ type: "text", text }], structuredContent: output };
 }
 
