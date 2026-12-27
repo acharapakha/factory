@@ -1,0 +1,13 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:projects:RequestProjectResult:1
+title: RequestProjectResult
+$comment: "lifecycle: draft."
+description: The status of the accepted request, also visible on the instance project list.
+type: object
+additionalProperties: false
+required: [requestId, name, state, since]
+properties:
+  requestId: { type: string, format: uuid }
+  name: { $ref: "urn:factory:projects:ProjectName:1" }
+  state: { type: string, enum: [checking, setting_up, starting, ready, down, refused] }
+  since: { $ref: "urn:factory:common:Instant:1" }

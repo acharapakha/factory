@@ -103,28 +103,80 @@ export interface StoredReview {
   readonly headRevision: string;
   /** Null while the run works, and for good when it ended without a valid answer. */
   readonly answer: C.ReviewAnswer | null;
+  /** Only a recorded refusal can explain why a review stopped. */
+  readonly refusal?: { decision: "spend_limit" | "spend_unknown"; diffDigest: C.Digest };
 }
 /** The review of the item that began last. */
-export const lastReview = declare<[string], StoredReview>(
+export const lastReview = declare<[string], StoredReview | null>(
   "callback",
   `select r.run_id,r.traversal_id,f.run_state->>'tag' as phase,v.launch_content->'workspace'->>'baseRevision' as head_revision,
- (select t.checkpoint->'review' from public.turns t where t.run_id=r.run_id and t.checkpoint->'review' is not null
+ v.launch_content->'review'->>'diffDigest' as diff_digest,
+ exists(select from public.runtime_releases l join public.runtime_revocations using(project_id,release_id)
+  where l.project_id=r.project_id and l.manifest_id=a.assembly->>'runtimeManifestRef') as revoked,
+ exists(select from public.turns t left join public.turn_meter m using(project_id,run_id,generation,logical_turn_seq)
+  where t.project_id=r.project_id and t.run_id=r.run_id and m.not_launched is not true
+    and (m.decision is null or m.decision='allow')) as launched,
+ (select m.decision from public.turn_meter m where m.project_id=r.project_id and m.run_id=r.run_id
+  and m.attempt_id=f.prior_attempt_id order by m.logical_turn_seq desc limit 1) as decision,
+ (select t.checkpoint->'review' from public.turns t where t.project_id=r.project_id and t.run_id=r.run_id and t.checkpoint->'review' is not null
   order by t.logical_turn_seq desc limit 1) as answer
  from public.runs r join public.run_fences f on (f.project_id,f.run_id)=(r.project_id,r.run_id)
  join public.session_assemblies a on (a.project_id,a.run_id)=(r.project_id,r.run_id)
  join public.visible_launch_content v on (v.project_id,v.session_id)=(a.project_id,a.session_id)
  where r.item_id=$1 and v.launch_content->'review' is not null
- order by public.run_began_at(r.run_id) desc,r.run_id limit 1`,
-  ({ run_id: runId, traversal_id: traversalId, phase, head_revision: headRevision, answer }) => {
+ order by public.run_began_at(r.run_id) desc nulls last,r.run_id desc,a.generation desc limit 1`,
+  ({
+    run_id: runId,
+    traversal_id: traversalId,
+    phase,
+    head_revision: headRevision,
+    diff_digest: diffDigest,
+    decision,
+    answer,
+    revoked,
+    launched,
+  }) => {
+    // Closing a run bumps its generation but keeps the last attempt ID. Only a new attempt clears a refusal.
+    if (revoked || (!launched && decision !== "spend_limit" && decision !== "spend_unknown")) return null;
     if (
       !C.validateRunId(runId) ||
       !C.validateId(traversalId) ||
       typeof phase !== "string" ||
       !C.validateId(headRevision) ||
-      (answer !== null && !C.validateReviewAnswer(answer))
+      !C.validateDigest(diffDigest)
     )
       throw new Error("Invalid stored review");
-    return { runId, traversalId, phase, headRevision, answer };
+    const valid =
+      C.validateReviewAnswer(answer) &&
+      answer.headRevision === headRevision &&
+      answer.diffDigest === diffDigest &&
+      (answer.answer === "approve") === (answer.reasons.length === 0);
+    return {
+      runId,
+      traversalId,
+      phase,
+      headRevision,
+      answer: valid ? answer : null,
+      ...((decision === "spend_limit" || decision === "spend_unknown") && { refusal: { decision, diffDigest } }),
+    };
+  },
+);
+
+/** Runtime selection links a run to its stage even if it never got a session. */
+export const selectedRun = declare<[string, string], C.RunId>(
+  "callback",
+  `select run_id from (
+   select run_id from public.runs where item_id=$1 and traversal_id=$2
+   union
+   select f.run_id from public.stage_runtime_pins p
+   join public.activity_results a on a.result->>'stageRuntimeRef'=p.stage_runtime_ref
+     and a.operation='releases.resolveRuntime.v1'
+   join public.run_fences f on a.workflow_id='run/'||f.run_id and f.project_id=p.project_id
+   where p.item_id=$1 and p.traversal_id=$2
+   ) candidates order by public.run_began_at(run_id) desc nulls last,run_id desc limit 1`,
+  ({ run_id: runId }) => {
+    if (!C.validateRunId(runId)) throw new Error("Invalid selected run");
+    return runId;
   },
 );
 export const saveResult = declare<[string, ...Execution, string | null, Buffer | null, string, string], void>(

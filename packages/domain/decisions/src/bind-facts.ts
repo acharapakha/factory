@@ -206,6 +206,9 @@ export function bindGateFacts(input: GateFacts): BindResult {
     unreadablePaths: readSubset(raw.unreadablePaths, changedSet),
     branch: readBranch(raw.branch),
     ci: ciStatus && ciRefs ? freeze({ status: ciStatus, evidenceRefs: ciRefs }) : undefined,
+    review: readOpt(raw.review, (value) =>
+      oneOf(value, "approve", "ask_owner", "unanswered", "joined", "not_started", "spend_limit", "spend_unknown"),
+    ),
     validation: readSource(raw.validation, "present", (rec, refs) => {
       const headRevision = readNonBlank(rec.headRevision);
       return typeof rec.passed === "boolean" && headRevision
