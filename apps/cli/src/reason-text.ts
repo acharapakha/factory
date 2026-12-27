@@ -205,9 +205,3 @@ export function reasonText(code: string): string {
     FAMILIES.find(([start]) => code.startsWith(start))?.[1];
   return text === undefined ? code : `${text} (${code})`;
 }
-
-export function ticketPreviewRefusal(code: string): string {
-  return ["rate_limited", "timeout", "unavailable", "ambiguous_uncertain"].includes(code)
-    ? "Linear gave no answer. Nothing was started."
-    : reasonText(code);
-}

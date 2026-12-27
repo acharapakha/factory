@@ -2,8 +2,9 @@ import { randomUUID } from "node:crypto";
 import { quoted } from "./change-text.ts";
 import type { Client, createCommands } from "./commands.ts";
 import type { Verb } from "./index.ts";
+import { ticketPreviewRefusal } from "./preview-refusal.ts";
 import { PROGRAM } from "./program.ts";
-import { reasonText, ticketPreviewRefusal } from "./reason-text.ts";
+import { reasonText } from "./reason-text.ts";
 import { DIGEST, ID } from "./receipt-store.ts";
 
 type Preview = Awaited<ReturnType<Client["getTicket"]>>;
