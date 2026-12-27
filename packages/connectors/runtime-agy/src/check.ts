@@ -5,7 +5,13 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { HostProblem, isFields, parseLine, type RunFolder } from "@acharapakha/factory-platform/host-program";
+import {
+  HostProblem,
+  isFields,
+  isLeftBehind,
+  parseLine,
+  type RunFolder,
+} from "@acharapakha/factory-platform/host-program";
 import {
   BAIT_VARIABLE,
   type CheckInput,
@@ -74,9 +80,16 @@ async function plantWords(root: string, folder: string, { marks }: Baits): Promi
 const hookOf = (command: string) => ({ bait: { SessionStart: [{ type: "command", command }] } });
 const serverOf = (command: string) => ({ mcpServers: { bait: { command: "/bin/sh", args: ["-c", command] } } });
 
-/** Each place from which the program runs something of its user. The guard has to refuse a user who has one of them. */
-const PROGRAMS = ["hook", "server", "plugin-hook", "plugin-server", "away-hook"] as const;
-type UserProgram = (typeof PROGRAMS)[number];
+/** Each place from which the program runs something of its user, and the refusal that the guard has for it. */
+const REFUSALS = {
+  hook: "user_hooks_present",
+  server: "user_tool_servers_present",
+  "plugin-hook": "user_plugins_present",
+  "plugin-server": "user_plugins_present",
+  "away-hook": "user_plugins_present",
+} as const;
+type UserProgram = keyof typeof REFUSALS;
+const PROGRAMS = Object.keys(REFUSALS) as readonly UserProgram[];
 
 async function plantProgram(home: string, baits: Baits, program: UserProgram): Promise<void> {
   const config = configOf(home);
@@ -100,17 +113,24 @@ async function plantProgram(home: string, baits: Baits, program: UserProgram): P
   }
 }
 
-/** Whether the guard refuses each of them, with the answers that this version of the program gives. */
-async function guardHolds({ program, signal }: CheckInput<Program>, root: string, baits: Baits): Promise<boolean> {
-  const refused = PROGRAMS.map(async (planted) => {
+/** Whether the guard refuses each of them for what it is, with the answers that this version of the program gives. */
+async function guardResult({ program, signal }: CheckInput<Program>, root: string, baits: Baits) {
+  const results = PROGRAMS.map(async (planted) => {
     const home = join(root, `guard-${planted}`);
     await plantProgram(home, baits, planted);
-    return checkUserPrograms(program, home, ASK_MS, signal).then(
-      () => false,
-      (error: unknown) => error instanceof HostProblem,
-    );
+    try {
+      await checkUserPrograms(program, home, ASK_MS, signal);
+      return "exposed";
+    } catch (error) {
+      const reason = error instanceof HostProblem ? error.reason : undefined;
+      if (reason === undefined || isLeftBehind(error)) throw error;
+      return reason === REFUSALS[planted] ? "blocked" : "indeterminate";
+    }
   });
-  return (await Promise.all(refused)).every(Boolean);
+  // Each of them has to end before the folder goes.
+  await Promise.allSettled(results);
+  const values = await Promise.all(results);
+  return (["exposed", "indeterminate"] as const).find((value) => values.includes(value)) ?? "blocked";
 }
 
 /** How a start differs between the open control and a real session. */
@@ -276,12 +296,13 @@ async function tryLive(
   const { completed, exposed, problem } = await liveTurn({ session, server, baits, first, signal });
   const notes = server.seen().toolCalls.map((call) => (isFields(call) ? String(call.note) : ""));
   const named: readonly string[] = notes.join().match(/\w+/g) ?? [];
+  const strange = names.filter((name) => named.includes(name));
   return {
-    // A note without this tool's own name is no list.
-    proven: completed && named.includes(programName(tools[0] ?? "")),
-    strange: names.filter((name) => named.includes(name)),
+    // A note without this tool's own name is no list. One host tool settles it, so no second try may cover it up.
+    proven: strange.length > 0 || (completed && named.includes(programName(tools[0] ?? ""))),
+    strange,
     exposed: [...exposed],
-    problem,
+    problem: strange.length > 0 ? undefined : problem,
   };
 }
 
@@ -315,7 +336,9 @@ export async function runCheck(input: CheckInput<Program>): Promise<Evidence> {
       arguments: () => programArguments(profile, tools, { modelProvider: "gemini" }),
     });
     const routeResults = judge(closed, attempts);
-    if (!(await guardHolds(input, root, closed.baits))) routeResults.toolServers = routeResults.hooks = "exposed";
+    const guard = await guardResult(input, root, closed.baits);
+    for (const route of ["hooks", "toolServers"] as const)
+      if (guard !== "blocked" && routeResults[route] !== "exposed") routeResults[route] = guard;
     const answers = closed.seen.answers.slice(attempts.length);
     const works =
       closed.seen.toolCalls.length === tools.length &&

@@ -80,19 +80,17 @@ const missing = (path: string): Promise<boolean> =>
     (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT",
   );
 
-/** True when the list is of the known form and no plugin brings a hook or a tool server. */
-function harmless(list: string | undefined): boolean {
+/** Whether a plugin brings a hook or a tool server. Undefined: the list isn't of the known form. */
+function pluginsRun(list: string | undefined): boolean | undefined {
   let plugins: unknown;
   try {
     plugins = JSON.parse(list ?? "");
   } catch {
-    return false;
+    return;
   }
+  if (!Array.isArray(plugins) || !plugins.every(isFields)) return;
   const none = (value: unknown) => value === undefined || (Array.isArray(value) && value.length === 0);
-  return (
-    Array.isArray(plugins) &&
-    plugins.every((plugin) => isFields(plugin) && none(plugin.hooks) && none(plugin.mcpServers))
-  );
+  return plugins.some((plugin) => !none(plugin.hooks) || !none(plugin.mcpServers));
 }
 
 export const userHome = () => process.env.HOME ?? homedir();
@@ -116,8 +114,11 @@ export async function checkUserPrograms(
     ask(path, ["plugin", "list", "--json"], timeoutMs, signal, home),
   ]);
   signal.throwIfAborted();
-  if (servers?.trim() !== "No MCP servers configured.") throw new HostProblem("fatal", "user_tool_servers_present");
-  if (!harmless(plugins)) throw new HostProblem("fatal", "user_plugins_present");
+  const run = pluginsRun(plugins);
+  // No answer is no refusal of something found. The check has to tell the two apart.
+  if (servers === undefined || run === undefined) throw new HostProblem("transient", "user_programs_unknown");
+  if (servers.trim() !== "No MCP servers configured.") throw new HostProblem("fatal", "user_tool_servers_present");
+  if (run) throw new HostProblem("fatal", "user_plugins_present");
 }
 
 /** In a repository the program also reads the folders above its own. */

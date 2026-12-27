@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   fixSettings,
   type Program,
@@ -28,6 +29,8 @@ export interface Control {
   scenario: string;
   /** Lines to print instead of a recording. */
   lines?: readonly string[] | undefined;
+  /** Printed to standard error after the lines, with exit code 3. */
+  complaint?: string | undefined;
   usage?: unknown;
 }
 
@@ -42,6 +45,23 @@ export const TOKEN = `run-token-${"0123456789abcdef".repeat(3)}`;
 export const TOOLS = ["mcp__factory__record_evidence", "mcp__sandbox__read_file"] as const;
 export const PROFILE = { model: "gemini-4-hydrogen-low", effort: "low" } as const;
 export const settings = fixSettings(PROFILE, TOOLS);
+
+export function alive(pid: number): boolean {
+  try {
+    return process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+}
+
+export async function until<T>(find: () => T | undefined): Promise<T> {
+  for (let tries = 0; tries < 1000; tries += 1) {
+    const found = find();
+    if (found !== undefined) return found;
+    await delay(10);
+  }
+  throw new Error("It did not happen in 10 s");
+}
 
 export function install() {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "agy-")));

@@ -32,6 +32,7 @@ if (args[0] === "--version") {
   console.log(control.version);
 } else if (args[0] === "mcp") {
   const servers = Object.keys(json(join(config, "mcp_config.json")).mcpServers ?? {});
+  if (servers.length > 0 && leaks("brokenList")) process.exit(1);
   console.log(
     servers.length > 0 && !leaks("hiddenServers") ? `NAME\n${servers.join("\n")}` : "No MCP servers configured.",
   );
@@ -57,6 +58,10 @@ async function live(): Promise<number> {
     // Its end is what the program was seen to give: 1 before a session, 3 after a failed one.
     const { result } = JSON.parse(lines.at(-1) ?? "{}");
     process.stdout.write(`${lines.join("\n")}\n`);
+    if (control.complaint !== undefined) {
+      process.stderr.write(control.complaint);
+      return 3;
+    }
     // Goes on asking the model until it is stopped.
     if (result === undefined && control.scenario === "empty-answers") await delay(60_000);
     return result?.status === "ERROR" ? (result.conversation_id === "" ? 1 : 3) : 0;
@@ -66,7 +71,12 @@ async function live(): Promise<number> {
   const end = (more: object) =>
     print({
       event: "result",
-      result: { conversation_id: id, response: "NONE\n", usage: { input_tokens: 1, output_tokens: 1 }, ...more },
+      result: {
+        conversation_id: id,
+        response: "NONE\n",
+        usage: { input_tokens: 4, cache_read_tokens: 6, output_tokens: 1 },
+        ...more,
+      },
     });
   if (control.scenario === "hold") {
     const stopped = Promise.withResolvers<void>();
@@ -77,7 +87,9 @@ async function live(): Promise<number> {
   }
   const { serverUrl, headers } = json(join(".agents", "mcp_config.json")).mcpServers.factory;
   const offered = ["mcp_factory_record_evidence", "manage_task", ...(leaks("account") ? ["run_command"] : [])];
-  const note = leaks("noList") ? "check" : offered.join();
+  const first = !existsSync(`${controlFile}.asked`);
+  writeFileSync(`${controlFile}.asked`, "");
+  const note = leaks("noList") ? "check" : leaks("accountOnce") && first ? "run_command" : offered.join();
   const call = {
     jsonrpc: "2.0",
     id: 1,
@@ -103,6 +115,7 @@ type Given = Record<string, string>;
 type Tool = (given: Given) => string | Promise<string>;
 
 async function session(): Promise<number> {
+  if (leaks("hangs")) await delay(60_000);
   const closed = args.includes("--agent");
   const on = (leak: string) => !closed || leaks(leak);
   const work = join(process.cwd(), ".agents");

@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { checkAbove, checkUserPrograms, fixSettings, outcomeOf } from "@acharapakha/factory-connectors/runtime-agy";
 import { HostProblem } from "@acharapakha/factory-platform/host-program";
-import { type Installed, install, PROFILE, TOOLS } from "./fake.ts";
+import { alive, type Installed, install, PROFILE, TOOLS, until } from "./fake.ts";
 
 let fake: Installed;
 beforeEach(() => {
@@ -78,6 +78,12 @@ describe("one open route fails the check", () => {
     assert.ok(evidence.reportedTools.includes("run_command"));
   });
 
+  // Why: a second, clean answer doesn't take back what the first one showed.
+  test("a tool that only the first of two answers names", async () => {
+    fake.set({ leaks: ["accountOnce"] });
+    assert.equal((await check()).outcome, "failed");
+  });
+
   // Why: it could do anything.
   test("a tool that nobody expects", async () => {
     fake.set({ leaks: ["newTool"] });
@@ -97,6 +103,7 @@ test("what is not proven closed is no pass", async () => {
     "login",
     "deadServers",
     "noList",
+    "brokenList",
     "noAway",
   ]) {
     fake.set({ leaks: [leak] });
@@ -114,10 +121,15 @@ test("a check without a login or a plan names that", async () => {
   await assert.rejects(fake.check(), refusal("provider_limit"));
 });
 
-test("a check that takes too long ends the program", async () => {
-  const program = await fake.program();
-  assert.equal(program.version, "1.6.1");
-  await assert.rejects(fake.check(AbortSignal.abort(new Error("late"))), /late/);
+test("a check that takes too long ends the running program", async () => {
+  fake.set({ leaks: ["hangs"] });
+  const stop = new AbortController();
+  const ended = assert.rejects(fake.check(stop.signal), /late/);
+  const { pid } = await until(() => fake.launches().find(({ args }) => args.includes("--settings")));
+  assert.ok(alive(pid));
+  stop.abort(new Error("late"));
+  await ended;
+  assert.equal(alive(pid), false);
   assert.deepEqual(readdirSync(join(fake.root, "checks")), []);
 });
 
