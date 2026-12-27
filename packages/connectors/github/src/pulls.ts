@@ -24,7 +24,7 @@ import { mergeGuard, prepareMerge } from "./merge.ts";
 import { operationMarker } from "./operation.ts";
 import { branch, decodePr, provenance, prUrl, readPr, readWith, sha, validTarget } from "./pr-read.ts";
 import { failure, history, probeError, probeMerge, probePr, validDigest, validOperation } from "./probes.ts";
-import { verifyGuard } from "./protection.ts";
+import { parseGuardPolicy, verifyGuard } from "./protection.ts";
 import { normalizePrText, prRepresentationDigest } from "./render.ts";
 import { ambiguous, type OpenWriter, precondition, unreadable, violation, type Writer, writeWith } from "./write.ts";
 
@@ -245,8 +245,9 @@ export function pullOperations(
       return probe(req.repo, (s, repo) => probeMerge(s, { ...req, repo }, now));
     },
     async verifyPocBranchProtection(repo, policy) {
-      if (!policy) return invalid("policy");
-      return read(repo, (s, target) => verifyGuard(s, target, policy));
+      const parsed = parseGuardPolicy(policy);
+      if (!parsed.ok) return parsed;
+      return read(repo, (s, target) => verifyGuard(s, target, parsed.value));
     },
   };
 }

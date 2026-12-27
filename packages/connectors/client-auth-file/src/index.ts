@@ -28,7 +28,7 @@ const MAX_BYTES = 1024 * 1024;
 const LIFETIME = 30 * 24 * 60 * 60 * 1000;
 
 export class LoginError extends Error {
-  readonly code: "folder" | "none" | "store" | "locked" | "clock" | "name" | "unknown" | "via";
+  readonly code: "folder" | "none" | "store" | "locked" | "clock" | "name" | "unknown" | "via" | "channel" | "changed";
 
   constructor(code: LoginError["code"]) {
     super(code);
@@ -91,7 +91,11 @@ function decode(text: string): Device[] {
   }
 }
 
-function issuePrincipal(instanceId: string, via?: string): ClientPrincipal {
+function issuePrincipal(
+  instanceId: string,
+  via?: string,
+  channel: ClientPrincipal["channel"] = "api",
+): ClientPrincipal {
   const session = { kind: "client", accountId: "owner", clientId: randomUUID(), sessionId: randomUUID() } as const;
   if (via !== undefined) {
     return {
@@ -107,7 +111,7 @@ function issuePrincipal(instanceId: string, via?: string): ClientPrincipal {
     principalScopeId: "owner",
     origin: "human",
     verifiedOwnerChannel: true,
-    channel: "api",
+    channel,
     actor: { instanceId, kind: "human", actorId: "owner" },
   };
 }
@@ -166,12 +170,18 @@ export function deviceLogins(root: string, files: (options: { root: string }) =>
   const load = () => read(files({ root }));
   return {
     clientAuth: bindClientAuth(load, now),
-    async create(device: string, via?: string) {
+    async create(device: string, via?: string, channel?: string) {
       if (!NAME.test(device) || (via !== undefined && !NAME.test(via))) return fail("name");
+      if (
+        channel !== undefined &&
+        (via !== undefined || (channel !== "api" && channel !== "web" && channel !== "macos" && channel !== "ios"))
+      )
+        return fail("channel");
       return update((devices) => {
         const index = devices.findIndex((d) => d.device === device);
         const prior = devices[index]?.principal;
         if (prior && via !== undefined && prior.actor.via !== via) return fail("via");
+        if (prior && channel !== undefined && prior.channel !== channel) return fail("changed");
         const time = now();
         if (
           !Number.isSafeInteger(time) ||
@@ -182,7 +192,7 @@ export function deviceLogins(root: string, files: (options: { root: string }) =>
           return fail("clock");
         const principal = prior
           ? { ...prior, sessionId: randomUUID() }
-          : issuePrincipal(devices[0]?.principal.actor.instanceId ?? randomUUID(), via);
+          : issuePrincipal(devices[0]?.principal.actor.instanceId ?? randomUUID(), via, channel);
         let credential = randomBytes(32).toString("base64url");
         const digest = hash(credential).toString("hex");
         devices[index < 0 ? devices.length : index] = {
@@ -213,6 +223,7 @@ export function deviceLogins(root: string, files: (options: { root: string }) =>
         device,
         expiresAt,
         revoked,
+        ...(principal.verifiedOwnerChannel && { channel: principal.channel }),
         ...(principal.actor.via && { via: principal.actor.via }),
       }));
     },

@@ -346,6 +346,9 @@ importers:
       '@acharapakha/factory-contracts':
         specifier: workspace:*
         version: link:../contracts
+      '@acharapakha/factory-platform':
+        specifier: workspace:*
+        version: link:../platform
       '@acharapakha/factory-ports':
         specifier: workspace:*
         version: link:../ports
