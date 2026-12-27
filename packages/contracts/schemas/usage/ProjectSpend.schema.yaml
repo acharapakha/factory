@@ -1,0 +1,35 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:usage:ProjectSpend:1
+title: ProjectSpend
+description: >-
+  One snapshot of the owner's project. The same dated price list applies to all months.
+  Each ticket groups its starts by connector and source object. Tickets are newest first by last start.
+  Unlinked starts are newest first by first transition. Project totals and months include all starts.
+type: object
+additionalProperties: false
+required: [projectId, priceListDate, total, months, tickets, unlinked]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  priceListDate: { type: string, pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" }
+  total: { $ref: "urn:factory:usage:SpendSubtotal:1" }
+  months: { type: array, items: { $ref: "urn:factory:usage:SpendMonth:1" } }
+  omitted:
+    description: Number of tickets and unlinked starts left out of the two lists combined. Absent when none.
+    type: integer
+    minimum: 0
+    maximum: 9007199254740991
+  tickets:
+    type: array
+    maxItems: 500
+    items:
+      type: object
+      additionalProperties: false
+      required: [connectorId, sourceObjectId, ticketIdentifier, total, months, starts]
+      properties:
+        connectorId: { $ref: "urn:factory:common:Id:1" }
+        sourceObjectId: { $ref: "urn:factory:common:Id:1" }
+        ticketIdentifier: { $ref: "urn:factory:common:Id:1" }
+        total: { $ref: "urn:factory:usage:SpendSubtotal:1" }
+        months: { type: array, items: { $ref: "urn:factory:usage:SpendMonth:1" } }
+        starts: { type: array, minItems: 1, items: { $ref: "urn:factory:usage:SpendStart:1" } }
+  unlinked: { type: array, maxItems: 500, items: { $ref: "urn:factory:usage:SpendStart:1" } }

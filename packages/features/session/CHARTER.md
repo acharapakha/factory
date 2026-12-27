@@ -38,7 +38,7 @@ external:
   - { name: pg, verdict: direct, dev: true, reason: Seed projects for the control proof }
 entries: ["./activities", "./activities/host", "./api", "./workflows"]
 api:
-  imports: [contracts, domain-policy, platform-db]
+  imports: [contracts, domain-policy, domain-usage, platform-db]
 activities:
   imports: [contracts, domain-channel, domain-policy, domain-runs, platform-db, ports/artifact-store]
   implements:
@@ -200,6 +200,10 @@ Known limits:
 The session host can check both without a token. A tool outside `servedTools`, a skill the release lacks, a revoked release and an unknown model profile give a stored refusal. A stage of the validator reviews the finished change that `reviewed(itemId, traversalId)` names, and fails when there is none. Its launch content has `review`, its workspace is the commit under review, its rules ask for one JSON object as the last message, and it gets no tool of the factory. Through one it could read what the writer said about its own work. A later attempt that resumes the session gets the first assembly. `packs.digests` holds the archive digest of every loaded pack. Another digest than the pinned release has fails and names both.
 
 A researcher in the brief stage runs in code mode on the original revision. The host gives it a read-only clone, `read_file` and `search`, with no proxy or factory tools. It discards the raw transcript and accepts only a valid brief after the last tool call. Both the message and the bound artifact must fit in 64 KiB. A withheld brief ends the run immediately with `brief_withheld`. After clean exact and pattern scans the host calls `keepArtifact` and seals `resultDigest` separately from a review. Control checks the bytes from `files.readResult(digest)` before commit. A missing file follows the same retry limit as a review and ends with `result_not_found`.
+
+### Project spend
+
+`./api` exports `projectSpend(context)` for the HTTP binding after it opens the project for its owner. It reads starts and attempts in one snapshot and returns the usage domain's estimates, gaps and limit assessments.
 
 ### Answers for the host
 

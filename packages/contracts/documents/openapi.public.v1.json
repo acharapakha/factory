@@ -1580,6 +1580,102 @@
         ]
       }
     },
+    "/v1/projects/{projectId}/spend": {
+      "get": {
+        "operationId": "GetProjectSpend",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ProjectSpend_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE, login_unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["owner"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "login_unavailable"
+        ]
+      }
+    },
     "/v1/projects/{projectId}/inbox": {
       "get": {
         "operationId": "GetInbox",
@@ -10470,6 +10566,7 @@
           "GetInboxEntry",
           "GetLeaseQueuePosition",
           "GetProjectCapabilities",
+          "GetProjectSpend",
           "GetResult",
           "GetSettingsChallenge",
           "GetSpend",
@@ -11092,6 +11189,54 @@
         "type": "string",
         "enum": ["measured", "reported", "estimated"]
       },
+      "ProjectSpend_v1": {
+        "title": "ProjectSpend",
+        "description": "One snapshot of the owner's project. The same dated price list applies to all months. Each ticket groups its starts by connector and source object. Tickets are newest first by last start. Unlinked starts are newest first by first transition. Project totals and months include all starts.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["projectId", "priceListDate", "total", "months", "tickets", "unlinked"],
+        "properties": {
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+          "priceListDate": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+          "total": { "$ref": "#/components/schemas/SpendSubtotal_v1" },
+          "months": { "type": "array", "items": { "$ref": "#/components/schemas/SpendMonth_v1" } },
+          "omitted": {
+            "description": "Number of tickets and unlinked starts left out of the two lists combined. Absent when none.",
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "tickets": {
+            "type": "array",
+            "maxItems": 500,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["connectorId", "sourceObjectId", "ticketIdentifier", "total", "months", "starts"],
+              "properties": {
+                "connectorId": { "$ref": "#/components/schemas/Id_v1" },
+                "sourceObjectId": { "$ref": "#/components/schemas/Id_v1" },
+                "ticketIdentifier": { "$ref": "#/components/schemas/Id_v1" },
+                "total": { "$ref": "#/components/schemas/SpendSubtotal_v1" },
+                "months": { "type": "array", "items": { "$ref": "#/components/schemas/SpendMonth_v1" } },
+                "starts": { "type": "array", "minItems": 1, "items": { "$ref": "#/components/schemas/SpendStart_v1" } }
+              }
+            }
+          },
+          "unlinked": { "type": "array", "maxItems": 500, "items": { "$ref": "#/components/schemas/SpendStart_v1" } }
+        }
+      },
+      "SpendMonth_v1": {
+        "title": "SpendMonth",
+        "description": "UTC month of admission, falling back to report receipt, then null when neither time is known.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["month", "total"],
+        "properties": {
+          "month": { "type": ["string", "null"], "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$" },
+          "total": { "$ref": "#/components/schemas/SpendSubtotal_v1" }
+        }
+      },
       "SpendRollup_v1": {
         "title": "SpendRollup",
         "description": "The spend of an item (own) or of its spawn lineage from that root (chain), at one consistent snapshot (asOfCursor). Members are deduplicated and include the root; an own rollup has the root alone, and every per-item entry and component names a member (rule spend-members). Currencies, units and qualities stay separate (rule keys-distinct). An unavailable cost is listed as an unavailable component, never counted as zero, and a rollup with an unavailable cost, a hidden member or a corrupt cycle is incomplete and says why, so a partial view never passes as a complete total (rule spend-completeness).",
@@ -11183,6 +11328,87 @@
             "x-factory-set": true,
             "items": { "$ref": "#/components/schemas/Id_v1" }
           }
+        }
+      },
+      "SpendStart_v1": {
+        "title": "SpendStart",
+        "description": "One start with its own limit. An item without a ticket has no try number.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["itemId", "tryNumber", "total", "months", "limit", "state", "crossed"],
+        "properties": {
+          "itemId": { "$ref": "#/components/schemas/ItemId_v1" },
+          "tryNumber": { "type": ["integer", "null"], "minimum": 1, "maximum": 9007199254740991 },
+          "total": { "$ref": "#/components/schemas/SpendSubtotal_v1" },
+          "months": { "type": "array", "items": { "$ref": "#/components/schemas/SpendMonth_v1" } },
+          "limit": {
+            "description": "Last admission settings or the latest project settings before admission. Null if unavailable or invalid.",
+            "type": ["object", "null"],
+            "additionalProperties": false,
+            "required": ["unit", "amount", "hard"],
+            "properties": {
+              "unit": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+                "x-factory-open": true,
+                "x-extensible-enum": ["USD", "tokens"]
+              },
+              "amount": { "type": "string", "pattern": "^[0-9]+(\\.[0-9]+)?$" },
+              "hard": { "type": "boolean" }
+            }
+          },
+          "state": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,63}$",
+            "x-factory-open": true,
+            "x-extensible-enum": ["below", "warning", "reached", "unknown"]
+          },
+          "crossed": {
+            "description": "Distinct warning fractions reached by reported usage before rounding.",
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "type": "number", "minimum": 0 }
+          }
+        }
+      },
+      "SpendSubtotal_v1": {
+        "title": "SpendSubtotal",
+        "description": "Sums over reports only. Pending attempts, missing attempts and older turns with gaps are separate counts outside reports. Unpriced attempts have reported tokens but no price.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "tokens",
+          "pricedUsd",
+          "atMost",
+          "reports",
+          "unpricedAttempts",
+          "receiptDatedReports",
+          "pendingAttempts",
+          "missingAttempts",
+          "legacyTurnsWithoutReports"
+        ],
+        "properties": {
+          "tokens": {
+            "description": "Total input and output as an integer string, or null without reports.",
+            "type": ["string", "null"],
+            "pattern": "^[0-9]+$"
+          },
+          "pricedUsd": {
+            "description": "USD list price of priced reports rounded together to cents, or null without priced reports.",
+            "type": ["string", "null"],
+            "pattern": "^[0-9]+\\.[0-9]{2}$"
+          },
+          "atMost": {
+            "description": "Label the priced subtotal \"at most\" when a higher rate may have been used.",
+            "type": "boolean"
+          },
+          "reports": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "unpricedAttempts": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "receiptDatedReports": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "pendingAttempts": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "missingAttempts": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "legacyTurnsWithoutReports": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
         }
       },
       "SpendTotal_v1": {

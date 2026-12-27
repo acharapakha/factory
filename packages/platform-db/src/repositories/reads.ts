@@ -13,6 +13,7 @@ import { continuation, remarks } from "../statements/remarks.ts";
 import { itemAttemptUsage, itemTurns, itemUsage, runResult } from "../statements/runs.ts";
 import { lastSnapshot, snapshotByRef } from "../statements/settings.ts";
 import * as ship from "../statements/ship.ts";
+import { spendAttempts, spendStarts } from "../statements/spend.ts";
 import type { Tx } from "../transaction.ts";
 import { page, repository } from "./activity.ts";
 import { intakeOf, ticketsAtWork } from "./intakes.ts";
@@ -99,6 +100,9 @@ export function reads(tx: Tx, projectId: string) {
       const [seconds = 0] = await tx.query(agentSeconds, itemId);
       const [position = 0] = await tx.query(head);
       return { ...counted, attempts: await tx.query(itemUsage, itemId), agentSeconds: seconds, position };
+    },
+    async projectSpendRows() {
+      return { projectId, starts: await tx.query(spendStarts), attempts: await tx.query(spendAttempts) };
     },
     itemAttemptUsage: (itemId: string) => tx.query(itemAttemptUsage, known(itemId)),
     /** The bodies stored under a record ID. */

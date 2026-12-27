@@ -1280,6 +1280,7 @@ const schema44 = {
     "GetInboxEntry",
     "GetLeaseQueuePosition",
     "GetProjectCapabilities",
+    "GetProjectSpend",
     "GetResult",
     "GetSettingsChallenge",
     "GetSpend",

@@ -3,9 +3,9 @@
   "compat": "compat/v1/openapi.compat.v1.json",
   "http": ["http/v1/openapi.public.v1.json", "http/v1/openapi.instance.v1.json"],
   "files": {
-    "http/v1/openapi.public.v1.json": "sha256:09ca7c04fe8d7d66c42a5fb8042395b148a463ff98748d50bcc4e810423ca954",
+    "http/v1/openapi.public.v1.json": "sha256:4dd6a11167dae97b09d977a5ca527f215d560d62b3c1b37795bd248def6f32cc",
     "http/v1/openapi.instance.v1.json": "sha256:0482ed9d99c5b54130c75256dc0e0c117639330bf1a7e0124fcf4958d892e531",
-    "compat/v1/openapi.compat.v1.json": "sha256:40538bb40eb4576d03b31c9d70301e25c280be77539230a867d61ff3b5e5bc70"
+    "compat/v1/openapi.compat.v1.json": "sha256:2d7662a758a97f9a32ca4e654f7e547840ce4324987a95fbb0cf89f607724840"
   },
   "families": {
     "attach/v1": {
@@ -21512,6 +21512,159 @@
               "measurementQuality": { "$ref": "urn:factory:usage:MeasurementQuality:1" }
             }
           }
+        },
+        "urn:factory:usage:ProjectSpend:1": {
+          "name": "ProjectSpend",
+          "digest": "sha256:f6062703fc5cbf9d4b3aaafa49ad4c4175110a77ee95430c6b322daf5770122b",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:factory:usage:ProjectSpend:1",
+            "title": "ProjectSpend",
+            "description": "One snapshot of the owner's project. The same dated price list applies to all months. Each ticket groups its starts by connector and source object. Tickets are newest first by last start. Unlinked starts are newest first by first transition. Project totals and months include all starts.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["projectId", "priceListDate", "total", "months", "tickets", "unlinked"],
+            "properties": {
+              "projectId": { "$ref": "urn:factory:common:ProjectId:1" },
+              "priceListDate": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+              "total": { "$ref": "urn:factory:usage:SpendSubtotal:1" },
+              "months": { "type": "array", "items": { "$ref": "urn:factory:usage:SpendMonth:1" } },
+              "omitted": {
+                "description": "Number of tickets and unlinked starts left out of the two lists combined. Absent when none.",
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "tickets": {
+                "type": "array",
+                "maxItems": 500,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["connectorId", "sourceObjectId", "ticketIdentifier", "total", "months", "starts"],
+                  "properties": {
+                    "connectorId": { "$ref": "urn:factory:common:Id:1" },
+                    "sourceObjectId": { "$ref": "urn:factory:common:Id:1" },
+                    "ticketIdentifier": { "$ref": "urn:factory:common:Id:1" },
+                    "total": { "$ref": "urn:factory:usage:SpendSubtotal:1" },
+                    "months": { "type": "array", "items": { "$ref": "urn:factory:usage:SpendMonth:1" } },
+                    "starts": { "type": "array", "minItems": 1, "items": { "$ref": "urn:factory:usage:SpendStart:1" } }
+                  }
+                }
+              },
+              "unlinked": { "type": "array", "maxItems": 500, "items": { "$ref": "urn:factory:usage:SpendStart:1" } }
+            }
+          }
+        },
+        "urn:factory:usage:SpendMonth:1": {
+          "name": "SpendMonth",
+          "digest": "sha256:70088acb922e611c1705fec04a8248fcc7953505d67c5bfbb3db54b5b50e36e4",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:factory:usage:SpendMonth:1",
+            "title": "SpendMonth",
+            "description": "UTC month of admission, falling back to report receipt, then null when neither time is known.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["month", "total"],
+            "properties": {
+              "month": { "type": ["string", "null"], "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$" },
+              "total": { "$ref": "urn:factory:usage:SpendSubtotal:1" }
+            }
+          }
+        },
+        "urn:factory:usage:SpendStart:1": {
+          "name": "SpendStart",
+          "digest": "sha256:55a20b0b1b3beb658fc6d79dcac1ef574ba764d2c5cdc76f8a92b393fc1d2c81",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:factory:usage:SpendStart:1",
+            "title": "SpendStart",
+            "description": "One start with its own limit. An item without a ticket has no try number.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["itemId", "tryNumber", "total", "months", "limit", "state", "crossed"],
+            "properties": {
+              "itemId": { "$ref": "urn:factory:common:ItemId:1" },
+              "tryNumber": { "type": ["integer", "null"], "minimum": 1, "maximum": 9007199254740991 },
+              "total": { "$ref": "urn:factory:usage:SpendSubtotal:1" },
+              "months": { "type": "array", "items": { "$ref": "urn:factory:usage:SpendMonth:1" } },
+              "limit": {
+                "description": "Last admission settings or the latest project settings before admission. Null if unavailable or invalid.",
+                "type": ["object", "null"],
+                "additionalProperties": false,
+                "required": ["unit", "amount", "hard"],
+                "properties": {
+                  "unit": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+                    "x-factory-open": true,
+                    "x-extensible-enum": ["USD", "tokens"]
+                  },
+                  "amount": { "type": "string", "pattern": "^[0-9]+(\\.[0-9]+)?$" },
+                  "hard": { "type": "boolean" }
+                }
+              },
+              "state": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]{0,63}$",
+                "x-factory-open": true,
+                "x-extensible-enum": ["below", "warning", "reached", "unknown"]
+              },
+              "crossed": {
+                "description": "Distinct warning fractions reached by reported usage before rounding.",
+                "type": "array",
+                "uniqueItems": true,
+                "x-factory-set": true,
+                "items": { "type": "number", "minimum": 0 }
+              }
+            }
+          }
+        },
+        "urn:factory:usage:SpendSubtotal:1": {
+          "name": "SpendSubtotal",
+          "digest": "sha256:fa8e4fc1d43ab082cd43278d7b482252929a5021cff1f0898bdd95083b978e74",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:factory:usage:SpendSubtotal:1",
+            "title": "SpendSubtotal",
+            "description": "Sums over reports only. Pending attempts, missing attempts and older turns with gaps are separate counts outside reports. Unpriced attempts have reported tokens but no price.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "tokens",
+              "pricedUsd",
+              "atMost",
+              "reports",
+              "unpricedAttempts",
+              "receiptDatedReports",
+              "pendingAttempts",
+              "missingAttempts",
+              "legacyTurnsWithoutReports"
+            ],
+            "properties": {
+              "tokens": {
+                "description": "Total input and output as an integer string, or null without reports.",
+                "type": ["string", "null"],
+                "pattern": "^[0-9]+$"
+              },
+              "pricedUsd": {
+                "description": "USD list price of priced reports rounded together to cents, or null without priced reports.",
+                "type": ["string", "null"],
+                "pattern": "^[0-9]+\\.[0-9]{2}$"
+              },
+              "atMost": {
+                "description": "Label the priced subtotal \"at most\" when a higher rate may have been used.",
+                "type": "boolean"
+              },
+              "reports": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "unpricedAttempts": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "receiptDatedReports": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "pendingAttempts": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "missingAttempts": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "legacyTurnsWithoutReports": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+            }
+          }
         }
       },
       "declarations": {
@@ -21736,6 +21889,187 @@
           {
             "name": "tokens-estimated",
             "value": { "unit": "tokens", "quantity": 5000, "measurementQuality": "estimated" }
+          }
+        ],
+        "urn:factory:usage:ProjectSpend:1": [
+          {
+            "name": "estimate",
+            "value": {
+              "projectId": "proj-1",
+              "priceListDate": "2026-01-01",
+              "total": {
+                "tokens": "500000",
+                "pricedUsd": "2.00",
+                "atMost": true,
+                "reports": 1,
+                "unpricedAttempts": 0,
+                "receiptDatedReports": 1,
+                "pendingAttempts": 0,
+                "missingAttempts": 0,
+                "legacyTurnsWithoutReports": 0
+              },
+              "months": [
+                {
+                  "month": "2026-01",
+                  "total": {
+                    "tokens": "500000",
+                    "pricedUsd": "2.00",
+                    "atMost": true,
+                    "reports": 1,
+                    "unpricedAttempts": 0,
+                    "receiptDatedReports": 1,
+                    "pendingAttempts": 0,
+                    "missingAttempts": 0,
+                    "legacyTurnsWithoutReports": 0
+                  }
+                }
+              ],
+              "tickets": [
+                {
+                  "connectorId": "tracker",
+                  "sourceObjectId": "issue-1",
+                  "ticketIdentifier": "EX-1",
+                  "total": {
+                    "tokens": "500000",
+                    "pricedUsd": "2.00",
+                    "atMost": true,
+                    "reports": 1,
+                    "unpricedAttempts": 0,
+                    "receiptDatedReports": 1,
+                    "pendingAttempts": 0,
+                    "missingAttempts": 0,
+                    "legacyTurnsWithoutReports": 0
+                  },
+                  "months": [
+                    {
+                      "month": "2026-01",
+                      "total": {
+                        "tokens": "500000",
+                        "pricedUsd": "2.00",
+                        "atMost": true,
+                        "reports": 1,
+                        "unpricedAttempts": 0,
+                        "receiptDatedReports": 1,
+                        "pendingAttempts": 0,
+                        "missingAttempts": 0,
+                        "legacyTurnsWithoutReports": 0
+                      }
+                    }
+                  ],
+                  "starts": [
+                    {
+                      "itemId": "item-1",
+                      "tryNumber": 1,
+                      "total": {
+                        "tokens": "500000",
+                        "pricedUsd": "2.00",
+                        "atMost": true,
+                        "reports": 1,
+                        "unpricedAttempts": 0,
+                        "receiptDatedReports": 1,
+                        "pendingAttempts": 0,
+                        "missingAttempts": 0,
+                        "legacyTurnsWithoutReports": 0
+                      },
+                      "months": [
+                        {
+                          "month": "2026-01",
+                          "total": {
+                            "tokens": "500000",
+                            "pricedUsd": "2.00",
+                            "atMost": true,
+                            "reports": 1,
+                            "unpricedAttempts": 0,
+                            "receiptDatedReports": 1,
+                            "pendingAttempts": 0,
+                            "missingAttempts": 0,
+                            "legacyTurnsWithoutReports": 0
+                          }
+                        }
+                      ],
+                      "limit": { "unit": "tokens", "amount": "500000", "hard": false },
+                      "state": "warning",
+                      "crossed": [0.5, 1]
+                    }
+                  ]
+                }
+              ],
+              "unlinked": []
+            }
+          }
+        ],
+        "urn:factory:usage:SpendMonth:1": [
+          {
+            "name": "estimate",
+            "value": {
+              "month": "2026-01",
+              "total": {
+                "tokens": "500000",
+                "pricedUsd": "2.00",
+                "atMost": true,
+                "reports": 1,
+                "unpricedAttempts": 0,
+                "receiptDatedReports": 1,
+                "pendingAttempts": 0,
+                "missingAttempts": 0,
+                "legacyTurnsWithoutReports": 0
+              }
+            }
+          }
+        ],
+        "urn:factory:usage:SpendStart:1": [
+          {
+            "name": "estimate",
+            "value": {
+              "itemId": "item-1",
+              "tryNumber": 1,
+              "total": {
+                "tokens": "500000",
+                "pricedUsd": "2.00",
+                "atMost": true,
+                "reports": 1,
+                "unpricedAttempts": 0,
+                "receiptDatedReports": 1,
+                "pendingAttempts": 0,
+                "missingAttempts": 0,
+                "legacyTurnsWithoutReports": 0
+              },
+              "months": [
+                {
+                  "month": "2026-01",
+                  "total": {
+                    "tokens": "500000",
+                    "pricedUsd": "2.00",
+                    "atMost": true,
+                    "reports": 1,
+                    "unpricedAttempts": 0,
+                    "receiptDatedReports": 1,
+                    "pendingAttempts": 0,
+                    "missingAttempts": 0,
+                    "legacyTurnsWithoutReports": 0
+                  }
+                }
+              ],
+              "limit": { "unit": "tokens", "amount": "500000", "hard": false },
+              "state": "warning",
+              "crossed": [0.5, 1]
+            }
+          }
+        ],
+        "urn:factory:usage:SpendSubtotal:1": [
+          {
+            "name": "estimate",
+            "value": {
+              "tokens": "500000",
+              "pricedUsd": "2.00",
+              "atMost": true,
+              "reports": 1,
+              "unpricedAttempts": 0,
+              "receiptDatedReports": 1,
+              "pendingAttempts": 0,
+              "missingAttempts": 0,
+              "legacyTurnsWithoutReports": 0
+            }
           }
         ]
       }

@@ -1,0 +1,36 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:usage:SpendStart:1
+title: SpendStart
+description: One start with its own limit. An item without a ticket has no try number.
+type: object
+additionalProperties: false
+required: [itemId, tryNumber, total, months, limit, state, crossed]
+properties:
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  tryNumber: { type: [integer, "null"], minimum: 1, maximum: 9007199254740991 }
+  total: { $ref: "urn:factory:usage:SpendSubtotal:1" }
+  months: { type: array, items: { $ref: "urn:factory:usage:SpendMonth:1" } }
+  limit:
+    description: Last admission settings or the latest project settings before admission. Null if unavailable or invalid.
+    type: [object, "null"]
+    additionalProperties: false
+    required: [unit, amount, hard]
+    properties:
+      unit:
+        type: string
+        pattern: "^[A-Za-z][A-Za-z0-9_]{0,63}$"
+        enum: [USD, tokens]
+        x-factory-open: true
+      amount: { type: string, pattern: '^[0-9]+(\.[0-9]+)?$' }
+      hard: { type: boolean }
+  state:
+    type: string
+    pattern: "^[a-z][a-z0-9_]{0,63}$"
+    enum: [below, warning, reached, unknown]
+    x-factory-open: true
+  crossed:
+    description: Distinct warning fractions reached by reported usage before rounding.
+    type: array
+    uniqueItems: true
+    x-factory-set: true
+    items: { type: number, minimum: 0 }

@@ -225,6 +225,17 @@ operations:
     status: 200
     outputSchemaId: urn:factory:usage:SpendRollup:1
 
+  - operationId: GetProjectSpend
+    method: GET
+    path: /v1/projects/{projectId}/spend
+    actors: [owner]
+    scope: project
+    idempotency: R
+    problems:
+      [unauthenticated, invalid_request, access_denied, unsupported_version, client_too_old, POLICY_STORE_UNAVAILABLE]
+    status: 200
+    outputSchemaId: urn:factory:usage:ProjectSpend:1
+
   - operationId: GetInbox
     method: GET
     path: /v1/projects/{projectId}/inbox

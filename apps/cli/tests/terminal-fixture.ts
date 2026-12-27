@@ -7,6 +7,7 @@ import { join } from "node:path";
 import type { TestContext } from "node:test";
 
 interface Observed {
+  readonly costReads: number;
   readonly writes: readonly {
     readonly operationName: string;
     readonly payload: unknown;
@@ -16,7 +17,7 @@ interface Observed {
   readonly applied: number;
 }
 
-export async function terminalServer(t: TestContext, scenario = "pending") {
+export async function terminalServer(t: TestContext, scenario = "pending", report?: object | null) {
   const child = spawn(
     process.execPath,
     [
@@ -59,17 +60,22 @@ export async function terminalServer(t: TestContext, scenario = "pending") {
         };
       }
     }
+    let costReads = 0;
+    if (process.env.REPORT) bindings.push(["GetProjectSpend", () => {
+      costReads++;
+      return JSON.parse(process.env.REPORT) ?? undefined;
+    }]);
     const server = await startHttp(options, bindings);
     if (scenario === "disconnect") server.prependListener("request", (request) => {
       if (request.url.includes("item-1")) request.destroy();
     });
-    process.on("message", () => process.send(observed()));
+    process.on("message", () => process.send({ ...observed(), costReads }));
     process.send("http://127.0.0.1:" + server.address().port);
   `,
     ],
     {
       cwd: new URL("../../api/", import.meta.url),
-      env: { SCENARIO: scenario },
+      env: { SCENARIO: scenario, REPORT: JSON.stringify(report) },
       stdio: ["ignore", "pipe", "pipe", "ipc"],
     },
   );

@@ -140,11 +140,11 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
   assert.ok(stdout);
   const [port]: unknown[] = await Promise.race([once(createInterface({ input: stdout }), "line"), closed]);
   const baseUrl = `http://127.0.0.1:${port}`;
-  const client = (who: string) =>
+  const client = (who: string, target = projectId) =>
     createClient({
       baseUrl,
       token: `token-${who}`,
-      projectId,
+      projectId: target,
       onDeprecation: () => {},
     });
   const start = (id: string, ticketRef = "EX-1", as = "owner", workType?: string, expectedRevision?: string) => {
@@ -166,6 +166,7 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
   return {
     ...project,
     baseUrl,
+    client,
     release,
     owner: client("owner"),
     member: client("member"),
@@ -1381,6 +1382,135 @@ test("a missing run needs its own proof even when the item workflow closed", asy
   assert.equal((await relay(missingRun))?.state, "delivered");
   assert.equal((await owner.getWorkReason(id)).endReason, "workflow_end_unproven");
   assert.equal((await readRunState(context, runId))?.state.tag, "cancelled");
+});
+
+test("only the owner in person can read project spend and only for their own project", async (t) => {
+  const { client, owner, member, unverified, start } = await setup(t);
+  const other = await openProject(t);
+  const itemId = (await start("first")).resultingRef?.id;
+  assert.ok(validateItemId(itemId));
+  for (const caller of [member, unverified, client("program"), client("owner", other.projectId)])
+    await assert.rejects(caller.getProjectSpend(), problem("access_denied"));
+  const report = await owner.getProjectSpend();
+  assert.equal(report.tickets[0]?.starts[0]?.itemId, itemId);
+  assert.equal(report.omitted, undefined);
+  assert.equal(report.total.pricedUsd, null);
+});
+
+test("project spend shows the newest tickets and unlinked starts and counts omitted usage in its month", async (t) => {
+  const project = await setup(t);
+  const { projectId, owner, asOwner } = project;
+  await startRun(project, "2");
+  // The oldest ticket restarts last. Only the second oldest has a pending attempt.
+  await asOwner(
+    `insert into public.intakes
+     select $1,'start-'||n,'tracker','source-'||case when n=502 then 1 else n end,
+       case when n=502 then 2 else 1 end,'item-'||n,'task','{}',jsonb_build_object('identifier','key-'||n),
+       null,null,timestamptz '2026-01-01 UTC'+n*interval '1 second' from generate_series(1,502) n`,
+    [projectId],
+  );
+  await asOwner(`insert into public.turn_meter
+    select t.project_id,t.run_id,t.generation,t.attempt_id,t.logical_turn_seq,a.snapshot_id,
+      '2026-01-01 UTC','allow',null from public.turns t join public.session_assemblies a using(project_id,run_id)`);
+  await asOwner(
+    `insert into public.items_projection
+     select $1,'extra-'||n,'task','running',0,'{"variant":"stable"}','manifest','[]',1,'origin'
+     from generate_series(1,502) n`,
+    [projectId],
+  );
+  await asOwner(
+    `insert into public.activity_results
+     select $1,'extra-'||n,1,'pipeline.recordTransition.v1',decode(repeat('00',32),'hex'),
+       jsonb_build_object('itemId','extra-'||n,'revision',1,'recordedAt',timestamptz '2026-01-01 UTC'+n*interval '1 second')
+     from generate_series(1,502) n`,
+    [projectId],
+  );
+  const { tickets, unlinked, omitted, total, months } = await owner.getProjectSpend();
+  assert.deepEqual([tickets.length, unlinked.length, omitted], [500, 500, 3]);
+  assert.deepEqual(
+    tickets[0]?.starts.map((s) => s.itemId),
+    ["item-1", "item-502"],
+  );
+  assert.equal(tickets.at(-1)?.sourceObjectId, "source-3");
+  assert.deepEqual([unlinked[0]?.itemId, unlinked.at(-1)?.itemId], ["extra-502", "extra-3"]);
+  assert.equal(total.pendingAttempts, 1);
+  assert.deepEqual(months, [{ month: "2026-01", total }]);
+});
+
+// An estimate can be an upper bound on the priced part while the project still has gaps.
+test("project spend keeps gaps separate and prices a late report in its admission month", async (t) => {
+  const project = await setup(t);
+  const { owner, context, asOwner, start } = project;
+  const id = (await start("first")).resultingRef?.id;
+  assert.ok(validateItemId(id));
+  const run = await startRun(project, "priced", {
+    item: id.slice("item-".length),
+    provider: "claude",
+    model: "claude-sonnet-5-6",
+  });
+  const other = await startRun(project, "unlisted");
+  await asOwner(`update public.settings_snapshots set snapshot=jsonb_set(snapshot,'{values,spend.hard_cap}',
+    '{"variant":"money","limit":{"amount":"1.00","currency":"USD"}}')`);
+  await asOwner(`insert into public.turn_meter
+    select t.project_id,t.run_id,t.generation,t.attempt_id,t.logical_turn_seq,a.snapshot_id,
+      '2026-02-01 00:30+01'::timestamptz,'allow',null
+    from public.turns t join public.session_assemblies a using(project_id,run_id) where t.run_id='run-priced'`);
+  const count = (attempt: typeof run, newInputTokens: number) =>
+    recordTurnUsage(context, {
+      runId: attempt.runId,
+      generation: attempt.fence.generation,
+      turn: attempt.logicalTurn.logicalTurnSeq,
+      newInputTokens,
+      cachedInputTokens: 0,
+      outputTokens: 0,
+    });
+  await count(other, 25);
+  const pending = await owner.getProjectSpend();
+  assert.equal(pending.total.pendingAttempts, 1);
+  assert.equal(pending.total.unpricedAttempts, 1);
+  assert.equal(pending.total.pricedUsd, null);
+  assert.equal(pending.unlinked[0]?.itemId, other.itemId);
+  assert.equal(pending.unlinked[0]?.total.unpricedAttempts, 1);
+  await run.replace();
+  const missing = (await owner.getProjectSpend()).tickets[0]?.total;
+  assert.ok(missing);
+  assert.deepEqual(
+    [missing.pendingAttempts, missing.missingAttempts, missing.tokens, missing.pricedUsd],
+    [0, 1, null, null],
+  );
+
+  await count(run, 250_000);
+  const report = await owner.getProjectSpend();
+  assert.deepEqual(report.total, {
+    tokens: "250025",
+    pricedUsd: "1.00",
+    atMost: true,
+    reports: 2,
+    unpricedAttempts: 1,
+    receiptDatedReports: 1,
+    pendingAttempts: 0,
+    missingAttempts: 0,
+    legacyTurnsWithoutReports: 0,
+  });
+  const [ticket] = report.tickets;
+  assert.ok(ticket);
+  assert.equal(ticket.ticketIdentifier, "EX-1");
+  const [first] = ticket.starts;
+  assert.ok(first);
+  assert.equal(first.tryNumber, 1);
+  assert.deepEqual(first.limit, { unit: "USD", amount: "1.00", hard: true });
+  assert.equal(first.state, "reached");
+  assert.deepEqual(first.crossed, [0.5, 1]);
+  assert.deepEqual(first.total, ticket.total);
+  assert.equal(ticket.total.atMost, true);
+  assert.equal(ticket.total.pricedUsd, "1.00");
+  assert.deepEqual(first.months, [{ month: "2026-01", total: ticket.total }]);
+  assert.deepEqual(ticket.months, first.months);
+  assert.deepEqual(
+    report.months.find(({ month }) => month === "2026-01"),
+    first.months[0],
+  );
+  assert.doesNotMatch(JSON.stringify(report), /Title|Body|objective|claude|effort/);
 });
 
 // Why: time and tokens are what the owner pays with. Another item's, a member's look or a wait must not get in.
