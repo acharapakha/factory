@@ -4,7 +4,7 @@
 
 import { type ActivityHandler, type ImplementedActivity, implementActivity } from "@acharapakha/factory-contracts";
 import type { ActivityName } from "@acharapakha/factory-contracts/temporal";
-import { quotaStateActivity } from "@acharapakha/factory-features/accounting/activities";
+import { createQuotaStateActivity } from "@acharapakha/factory-features/accounting/activities";
 import { releaseLeasesActivity } from "@acharapakha/factory-features/resources/activities";
 import * as item from "./item-stand-ins.ts";
 import * as run from "./run-stand-ins.ts";
@@ -59,7 +59,7 @@ export const TABLE: readonly Line[] = [
   // Called by the run, on the control queue.
   standIn("session.fenceAttempt.v1", run.fenceAttempt),
   standIn("scheduling.chooseProfile.v1", run.chooseProfile),
-  real("usage.quotaState.v1", () => quotaStateActivity),
+  real("usage.quotaState.v1", () => createQuotaStateActivity(async () => undefined)),
   standIn("scheduling.admit.v1", run.admit),
   standIn("scheduling.release.v1", run.release),
   standIn("session.recordAssembly.v1", run.recordAssembly),
@@ -78,6 +78,7 @@ export const TABLE: readonly Line[] = [
   offThePath("messaging.resolveWait.v1"),
   offThePath("recovery.ingestJournal.v1"),
   offThePath("usage.observe.v1"),
+  offThePath("usage.recordQuotaTurn.v1"),
 
   // Called by the run, on the queue of its host.
   standIn("session.provision.v1", run.provision),

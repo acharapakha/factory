@@ -952,6 +952,14 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "none",
     authority: "workflowControl",
   },
+  {
+    id: "usage.recordQuotaTurn.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["session.RunWorkflow"],
+    identity: "logicalTurnAndFence",
+    authority: "workflowControl",
+  },
 ];
 
 /**

@@ -1,0 +1,17 @@
+id: usage.recordQuotaTurn.v1
+kind: activity
+execution: control
+owner: accounting
+callers:
+  - session.RunWorkflow
+input: urn:factory:usage:QuotaTurn:1
+output: urn:factory:usage:ObservationDisposition:1
+identity: logicalTurnAndFence
+authority: workflowControl
+evidence: []
+failures:
+  - invalid_request
+  - stale_revision
+  - IDEMPOTENCY_CONFLICT
+lifecycle: draft
+version: 1.0.0

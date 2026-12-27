@@ -37,7 +37,7 @@ import {
 import { Client, DatabaseError } from "pg";
 // These three files are private. The boundary check admits them for this proof file alone.
 import { openAdmin } from "../src/admin.ts";
-import { openStore, recordActivityWith, TransactionError, type Tx } from "../src/bindings.ts";
+import { installBefore, openStore, recordActivityWith, TransactionError, type Tx } from "../src/bindings.ts";
 import * as session from "../src/index.ts";
 import {
   type Artifact,
@@ -57,6 +57,7 @@ import {
   readiness,
   readLedger,
   readProjectSetup,
+  readQuotaAccount,
   readReceipt,
   readRuntimeProfile,
   readSettingsLayer,
@@ -69,6 +70,7 @@ import {
   recordCitation,
   recordItemManifest,
   recordItemTransition,
+  recordQuotaActivity,
   recordRuntimeRelease,
   recordSettingsLayer,
   recordSnapshot,
@@ -196,7 +198,29 @@ test("fresh install and reboot through the app and service logins", async (t) =>
   assert.deepEqual((await client.query("select to_regclass('public.schema_migrations') as history")).rows, [
     { history: null },
   ]);
+  // An existing pool must survive the upgrade without acquiring a made-up quota reading.
+  assert.equal(await installBefore("quota_accounts", config), "ready");
+  assert.equal((await client.query("select to_regclass('public.quota_accounts') as quota")).rows[0]?.quota, null);
+  const { owner, ctx, other } = await freshProjects(t, "quota-upgrade");
+  const pool = await recordCapacityPool(ctx, {
+    ...subscription,
+    poolId: "pool",
+    profileId: "profile",
+    hostId: "host",
+    totalSlots: 1,
+    updatedAt: measured,
+  });
   assert.equal(run().status, 0);
+  assert.deepEqual(await readCapacityPools(ctx, "profile"), [pool]);
+  assert.equal(await readQuotaAccount(ctx, subscription), undefined);
+  // The inventory below counts every project.
+  for (const { projectId } of [ctx, other]) {
+    await owner.query(`set app.project_id='${projectId}'`);
+    await owner.query("delete from public.capacity_pools where project_id=$1", [projectId]);
+    await owner.query("delete from public.label_heads where project_id=$1", [projectId]);
+    await owner.query("delete from public.project_grants where target_project_id=$1", [projectId]);
+    await owner.query("delete from public.projects where id=$1", [projectId]);
+  }
   assert.equal(await gate.selfCheck(appConfig), true);
   const history = async () => (await client.query("select xmin::text,* from public.schema_migrations")).rows;
   const before = await history();
@@ -6078,6 +6102,171 @@ async function raceWrites<A, B>(
 
 const later = "2026-01-02T00:00:00.000Z";
 const conflict = /IDEMPOTENCY_CONFLICT/;
+
+const subscription = { provider: "provider", providerAccountRef: "shared" };
+const measured = "2026-01-01T00:00:00.000Z";
+const short: C.QuotaWindow = { kind: "5h", unit: "percent", remaining: 0, limitReached: true, resetsAt: later };
+const long: C.QuotaWindow = { kind: "7d", unit: "unknown", limitReached: false };
+const report = (evidenceRef: string, observedAt: string, ...windows: C.QuotaWindow[]) => ({
+  ...subscription,
+  variant: "observed" as const,
+  origin: "rpc" as const,
+  measurementQuality: "reported" as const,
+  evidenceRef,
+  observedAt,
+  windows,
+});
+
+function observeQuota(ctx: ProjectContext, effectSeq: number, value: C.QuotaObservation) {
+  return recordQuotaActivity(ctx, { ...activity, effectSeq, input: JSON.stringify(value) }, async ({ area }) => ({
+    result: await area.observe(value),
+  }));
+}
+
+// A poll can miss the exhausted window, or arrive late with a useful reading for just one of the windows.
+test("quota readings keep independent dates and evidence across partial, unavailable and repeated polls", async (t) => {
+  const { ctx } = await freshProjects(t, "quota-reader");
+  const middle = "2026-01-01T01:00:00.000Z";
+  const exhausted = report("limit", middle, short);
+  const old = report("old", measured, { ...short, remaining: 80, limitReached: false }, long);
+  assert.deepEqual(await observeQuota(ctx, 1, exhausted), { variant: "accepted", revision: 1 });
+  assert.deepEqual(await observeQuota(ctx, 2, old), { variant: "accepted", revision: 2 });
+  assert.deepEqual(await observeQuota(ctx, 3, exhausted), { variant: "duplicate", currentRevision: 2 });
+  assert.deepEqual(await observeQuota(ctx, 4, report("late", measured, long)), {
+    variant: "superseded",
+    currentRevision: 2,
+  });
+  await observeQuota(ctx, 5, { ...subscription, variant: "unavailable", observedAt: later });
+  assert.deepEqual(await readQuotaAccount(ctx, subscription), {
+    ...subscription,
+    revision: 3,
+    unavailableAt: later,
+    readings: [
+      { window: short, observedAt: middle, evidenceRef: "limit", measurementQuality: "reported" },
+      { window: long, observedAt: measured, evidenceRef: "old", measurementQuality: "reported" },
+    ],
+    limit: null,
+    outage: null,
+  });
+  const clear = { kind: "5h", unit: "percent", remaining: 50, limitReached: false } as const;
+  await observeQuota(ctx, 6, report("clear", later, clear));
+  assert.deepEqual(
+    (await readQuotaAccount(ctx, subscription))?.readings.map((r) => r.window),
+    [clear, long],
+  );
+});
+
+// Shared subscription names must not let a tenant see another tenant's allowance.
+test("quota is scoped by project, provider and opaque account", async (t) => {
+  const { ctx, other } = await freshProjects(t, "quota-member");
+  await observeQuota(ctx, 1, report("first", measured, short));
+  assert.equal(await readQuotaAccount(other, subscription), undefined);
+  assert.equal(await readQuotaAccount(ctx, { ...subscription, provider: "another" }), undefined);
+  assert.equal(await readQuotaAccount(ctx, { ...subscription, providerAccountRef: "another" }), undefined);
+  await observeQuota(other, 1, report("second", later, long));
+  assert.deepEqual((await readQuotaAccount(ctx, subscription))?.readings[0]?.window, short);
+  assert.deepEqual((await readQuotaAccount(other, subscription))?.readings[0]?.window, long);
+});
+
+// Hold a changed account until the second poll waits. Reading before taking the lock would lose one window.
+test("concurrent quota observations merge against the last committed revision", async (t) => {
+  const { ctx, owner } = await freshProjects(t, "quota-writers");
+  await observeQuota(ctx, 1, { ...subscription, variant: "unavailable", observedAt: measured });
+  const held = Promise.withResolvers<void>();
+  const first = recordQuotaActivity(ctx, { ...activity, effectSeq: 2 }, async ({ area }) => {
+    const result = await area.observe(report("first", later, short));
+    held.resolve();
+    const deadline = Date.now() + 3500;
+    while (!(await owner.query("select from pg_locks where not granted")).rows.length)
+      assert.ok(Date.now() < deadline, "The second poll did not wait for the account");
+    return { result };
+  });
+  await Promise.race([held.promise, first]);
+  const second = observeQuota(ctx, 3, report("second", later, long));
+  assert.deepEqual(await Promise.all([first, second]), [
+    { variant: "accepted", revision: 2 },
+    { variant: "accepted", revision: 3 },
+  ]);
+  assert.deepEqual(
+    (await readQuotaAccount(ctx, subscription))?.readings.map((r) => r.window),
+    [short, long],
+  );
+});
+
+function retryQuota(ctx: ProjectContext, effectSeq: number, cause: "limit" | "outage", state: session.QuotaRetry) {
+  return recordQuotaActivity(
+    ctx,
+    { ...activity, effectSeq, input: { ...subscription, cause, ...state } },
+    async ({ area }) => ({
+      result: await area.retry(subscription, cause, () => state),
+    }),
+  );
+}
+
+// A fast host clock must not prevent later corrections to either a reading or a retry.
+test("quota allows at most a minute ahead of the database clock", async (t) => {
+  const { ctx, owner } = await freshProjects(t, "quota-clock");
+  const at = (await owner.query("select clock_timestamp() as at")).rows[0]?.at;
+  assert.ok(at instanceof Date);
+  const ahead = (seconds: number) => new Date(at.getTime() + seconds * 1000).toISOString();
+  t.mock.timers.enable({ apis: ["Date"], now: at.getTime() + 120_000 });
+  const invalid = { code: "invalid_request" };
+  await assert.rejects(observeQuota(ctx, 1, report("fast", ahead(90), long)), invalid);
+  const block = { observedAt: ahead(90), retryAt: ahead(180), consecutiveFailures: 1 };
+  await assert.rejects(retryQuota(ctx, 2, "limit", block), invalid);
+  assert.equal(await readQuotaAccount(ctx, subscription), undefined);
+  assert.deepEqual(await observeQuota(ctx, 3, report("near", ahead(60), long)), { variant: "accepted", revision: 1 });
+  assert.equal(await retryQuota(ctx, 4, "limit", { ...block, observedAt: ahead(60) }), 2);
+});
+
+// A late reset can extend the wait without counting another failed trial.
+test("quota retries at the same time keep the highest failure count and break ties by deadline", async (t) => {
+  const { ctx } = await freshProjects(t, "quota-tie");
+  const retry = (seq: number, state: session.QuotaRetry) => retryQuota(ctx, seq, "limit", state);
+  const success = { observedAt: measured, retryAt: null, consecutiveFailures: 0 };
+  const first = { observedAt: measured, retryAt: "2026-01-01T00:00:30.000Z", consecutiveFailures: 1 };
+  const second = { observedAt: measured, retryAt: "2026-01-01T00:01:00.000Z", consecutiveFailures: 2 };
+  assert.equal(await retry(1, success), 1);
+  assert.equal(await retry(2, first), 2);
+  assert.equal(await retry(3, second), 3);
+  const longer = { ...second, retryAt: later };
+  assert.equal(await retry(4, longer), 4);
+  assert.equal(await retry(5, second), 4);
+  assert.equal(await retry(6, first), 4);
+  assert.deepEqual((await readQuotaAccount(ctx, subscription))?.limit, longer);
+});
+
+// A refusal may have no window at all. A successful trial must clear its wait without erasing a separate outage.
+test("quota retries survive activity replay and clear independently after a trial", async (t) => {
+  const { ctx } = await freshProjects(t, "quota-trial");
+  await recordQuotaActivity(ctx, { ...activity, effectSeq: 0 }, async ({ area }) => ({
+    result: await area.retry(subscription, "limit", () => undefined),
+  }));
+  assert.equal(await readQuotaAccount(ctx, subscription), undefined);
+  const block = { observedAt: measured, retryAt: later, consecutiveFailures: 1 };
+  const success = { observedAt: later, retryAt: null, consecutiveFailures: 0 };
+  assert.equal(await retryQuota(ctx, 1, "limit", block), 1);
+  assert.equal(await retryQuota(ctx, 2, "outage", block), 2);
+  assert.equal(await retryQuota(ctx, 3, "limit", success), 3);
+  assert.equal(await retryQuota(ctx, 1, "limit", block), 1);
+  assert.equal(await retryQuota(ctx, 4, "limit", block), 3);
+  const account = await readQuotaAccount(ctx, subscription);
+  assert.deepEqual(account?.limit, success);
+  assert.deepEqual(account?.outage, block);
+});
+
+// Only the closed observation shape may enter the account row.
+test("quota rejects extra provider data, repeated window kinds and impossible percentages", async (t) => {
+  const { ctx } = await freshProjects(t, "quota-invalid");
+  const raw = { ...report("extra", measured, long), raw: "unexpected" };
+  for (const value of [
+    raw,
+    report("twice", measured, long, long),
+    report("bad", measured, { ...short, remaining: 101 }),
+  ])
+    await assert.rejects(observeQuota(ctx, 1, value), /Invalid quota observation/);
+  assert.equal(await readQuotaAccount(ctx, subscription), undefined);
+});
 
 // A release change must see a concurrent open, and a pin must see a concurrent revocation.
 test("runtime releases pin manifests and stage runtimes, refuse revoked releases and block change while items are open", async (t) => {

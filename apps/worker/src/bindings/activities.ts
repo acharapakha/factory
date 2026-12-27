@@ -8,7 +8,7 @@ import {
 } from "@acharapakha/factory-contracts";
 import type { Clock, Instant } from "@acharapakha/factory-contracts/kernel";
 import { type ActivityName, activityNames } from "@acharapakha/factory-contracts/temporal";
-import { observeActivity, quotaStateActivity } from "@acharapakha/factory-features/accounting/activities";
+import { createQuotaStateActivity, quotaWrites } from "@acharapakha/factory-features/accounting/activities";
 import {
   type BrokerDependencies,
   brokerActivities,
@@ -40,7 +40,7 @@ import {
   shipStore,
 } from "@acharapakha/factory-features/ship/activities";
 import type { loadPacks } from "@acharapakha/factory-platform/packs";
-import { type ProjectContext, readTogether } from "@acharapakha/factory-platform-db";
+import { type ProjectContext, readQuotaAccount, readTogether } from "@acharapakha/factory-platform-db";
 import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
 import { type ShippingOptions, shipping, writesIn } from "./shipping.ts";
 
@@ -136,8 +136,8 @@ export function controlActivities(options: ControlOptions): readonly Implemented
   return [
     assessCheckInActivity,
     ingestJournalActivity,
-    observeActivity,
-    quotaStateActivity,
+    createQuotaStateActivity((query) => readQuotaAccount(context, query)),
+    ...listed(quotaWrites(context)),
     recordSummaryActivity,
     releaseLeasesActivity,
     ...unsupported,
@@ -259,4 +259,5 @@ export const calledActivities: readonly ActivityName[] = [
   "settings.snapshot.v1",
   "usage.observe.v1",
   "usage.quotaState.v1",
+  "usage.recordQuotaTurn.v1",
 ];

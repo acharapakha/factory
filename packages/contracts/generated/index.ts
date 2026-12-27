@@ -473,6 +473,7 @@ export type { ObservationDisposition } from "./types/usage/ObservationDispositio
 export type { QuotaObservation } from "./types/usage/QuotaObservation.ts";
 export type { QuotaQuery } from "./types/usage/QuotaQuery.ts";
 export type { QuotaState } from "./types/usage/QuotaState.ts";
+export type { QuotaTurn } from "./types/usage/QuotaTurn.ts";
 export type { QuotaWindow } from "./types/usage/QuotaWindow.ts";
 export type { SpendRollup } from "./types/usage/SpendRollup.ts";
 export type { SpendTotal } from "./types/usage/SpendTotal.ts";
@@ -1035,6 +1036,7 @@ export {
   validateQuotaObservation,
   validateQuotaQuery,
   validateQuotaState,
+  validateQuotaTurn,
   validateQuotaWindow,
   validateSpendRollup,
   validateSpendTotal,

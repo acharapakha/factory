@@ -345,4 +345,8 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
     validateInput: (v) => contractErrors(["urn:factory:usage:QuotaQuery:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:usage:QuotaState:1"], v),
   },
+  "usage.recordQuotaTurn.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:usage:QuotaTurn:1"], v),
+    validateOutput: (v) => contractResultErrors(["urn:factory:usage:ObservationDisposition:1"], v),
+  },
 };
