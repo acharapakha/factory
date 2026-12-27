@@ -1,6 +1,7 @@
 import * as C from "@acharapakha/factory-contracts";
 import type { ProjectContext } from "../bindings.ts";
 import * as sql from "../statements/quota.ts";
+import { clock } from "../statements/step-up.ts";
 import type { Tx } from "../transaction.ts";
 import { recordActivityWith, repository } from "./activity.ts";
 import { invalid, stale } from "./refusal.ts";
@@ -37,12 +38,20 @@ async function save(tx: Tx, account: sql.QuotaAccount) {
   return revision;
 }
 
+// A fast host clock could otherwise prevent newer readings and successful trials from taking effect.
+async function checkTime(tx: Tx, observedAt: C.Instant) {
+  const [now] = await tx.query(clock);
+  if (now === undefined) throw new Error("Missing database time");
+  if (Date.parse(observedAt) > now + 60_000) invalid("Quota observation too far in the future");
+}
+
 // A delayed poll can still have a newer reading for one window. Never date a retained window by that poll.
 async function observe(tx: Tx, project: string, value: C.QuotaObservation): Promise<C.ObservationDisposition> {
   const input = structuredClone(value);
   if (!C.validateContract("urn:factory:usage:QuotaObservation:1", input).ok) invalid("Invalid quota observation");
   const { provider, providerAccountRef, observedAt } = input;
   const account = await lock(tx, project, { provider, providerAccountRef });
+  await checkTime(tx, observedAt);
   const currentRevision = account.revision;
   if (input.variant === "unavailable" || !input.windows.length) {
     if (account.unavailableAt === observedAt) return { variant: "duplicate", currentRevision };
@@ -53,7 +62,7 @@ async function observe(tx: Tx, project: string, value: C.QuotaObservation): Prom
       return { variant: "superseded", currentRevision };
     account.unavailableAt = observedAt;
   } else {
-    const { origin, evidenceRef, measurementQuality } = input;
+    const { evidenceRef, measurementQuality } = input;
     const readings = new Map(account.readings.map((r) => [r.window.kind, r]));
     let changed = false;
     let duplicate = true;
@@ -62,7 +71,7 @@ async function observe(tx: Tx, project: string, value: C.QuotaObservation): Prom
       if (prior?.evidenceRef === evidenceRef) continue;
       duplicate = false;
       if (prior && prior.observedAt >= observedAt) continue;
-      readings.set(window.kind, { window, observedAt, origin, evidenceRef, measurementQuality });
+      readings.set(window.kind, { window, observedAt, evidenceRef, measurementQuality });
       changed = true;
     }
     if (!changed) return { variant: duplicate ? "duplicate" : "superseded", currentRevision };
@@ -86,8 +95,10 @@ export const recordQuotaActivity = recordActivityWith(
       const { observedAt, retryAt, consecutiveFailures } = next;
       const retry = { observedAt, retryAt, consecutiveFailures };
       if (!sql.validRetry(retry)) invalid("Invalid quota retry");
+      await checkTime(tx, observedAt);
       const prior = account[cause];
-      if (prior && prior.observedAt >= observedAt) return account.revision;
+      if (prior && prior.observedAt > observedAt) return account.revision;
+      if (prior?.observedAt === observedAt && prior.consecutiveFailures >= consecutiveFailures) return account.revision;
       account[cause] = retry;
       return save(tx, account);
     },

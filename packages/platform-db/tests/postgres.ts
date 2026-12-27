@@ -37,7 +37,7 @@ import {
 import { Client, DatabaseError } from "pg";
 // These three files are private. The boundary check admits them for this proof file alone.
 import { openAdmin } from "../src/admin.ts";
-import { openStore, recordActivityWith, TransactionError, type Tx } from "../src/bindings.ts";
+import { installBefore, openStore, recordActivityWith, TransactionError, type Tx } from "../src/bindings.ts";
 import * as session from "../src/index.ts";
 import {
   type Artifact,
@@ -191,7 +191,21 @@ test("fresh install and reboot through the app and service logins", async (t) =>
   assert.deepEqual((await client.query("select to_regclass('public.schema_migrations') as history")).rows, [
     { history: null },
   ]);
+  // An existing pool must survive the upgrade without acquiring a made-up quota reading.
+  assert.equal(await installBefore("quota_accounts", config), "ready");
+  assert.equal((await client.query("select to_regclass('public.quota_accounts') as quota")).rows[0]?.quota, null);
+  const { ctx } = await freshProjects(t, "quota-upgrade");
+  const pool = await recordCapacityPool(ctx, {
+    ...subscription,
+    poolId: "pool",
+    profileId: "profile",
+    hostId: "host",
+    totalSlots: 1,
+    updatedAt: measured,
+  });
   assert.equal(run().status, 0);
+  assert.deepEqual(await readCapacityPools(ctx, "profile"), [pool]);
+  assert.equal(await readQuotaAccount(ctx, subscription), undefined);
   assert.equal(await gate.selfCheck(appConfig), true);
   const history = async () => (await client.query("select xmin::text,* from public.schema_migrations")).rows;
   const before = await history();
@@ -5461,8 +5475,8 @@ test("quota readings keep independent dates and evidence across partial, unavail
     revision: 3,
     unavailableAt: later,
     readings: [
-      { window: short, observedAt: middle, origin: "rpc", evidenceRef: "limit", measurementQuality: "reported" },
-      { window: long, observedAt: measured, origin: "rpc", evidenceRef: "old", measurementQuality: "reported" },
+      { window: short, observedAt: middle, evidenceRef: "limit", measurementQuality: "reported" },
+      { window: long, observedAt: measured, evidenceRef: "old", measurementQuality: "reported" },
     ],
     limit: null,
     outage: null,
@@ -5512,6 +5526,47 @@ test("concurrent quota observations merge against the last committed revision", 
   );
 });
 
+function retryQuota(ctx: ProjectContext, effectSeq: number, cause: "limit" | "outage", state: session.QuotaRetry) {
+  return recordQuotaActivity(
+    ctx,
+    { ...activity, effectSeq, input: { ...subscription, cause, ...state } },
+    async ({ area }) => ({
+      result: await area.retry(subscription, cause, () => state),
+    }),
+  );
+}
+
+// A fast host clock must not prevent later corrections to either a reading or a retry.
+test("quota allows at most a minute ahead of the database clock", async (t) => {
+  const { ctx, owner } = await freshProjects(t, "quota-clock");
+  const at = (await owner.query("select clock_timestamp() as at")).rows[0]?.at;
+  assert.ok(at instanceof Date);
+  const ahead = (seconds: number) => new Date(at.getTime() + seconds * 1000).toISOString();
+  t.mock.timers.enable({ apis: ["Date"], now: at.getTime() + 120_000 });
+  const invalid = { code: "invalid_request" };
+  await assert.rejects(observeQuota(ctx, 1, report("fast", ahead(90), long)), invalid);
+  const block = { observedAt: ahead(90), retryAt: ahead(180), consecutiveFailures: 1 };
+  await assert.rejects(retryQuota(ctx, 2, "limit", block), invalid);
+  assert.equal(await readQuotaAccount(ctx, subscription), undefined);
+  assert.deepEqual(await observeQuota(ctx, 3, report("near", ahead(60), long)), { variant: "accepted", revision: 1 });
+  assert.equal(await retryQuota(ctx, 4, "limit", { ...block, observedAt: ahead(60) }), 2);
+});
+
+// Distinct activities can report the same millisecond. Only a higher count advances that retry.
+test("quota retries at the same time keep the highest failure count", async (t) => {
+  const { ctx } = await freshProjects(t, "quota-tie");
+  const retry = (seq: number, state: session.QuotaRetry) => retryQuota(ctx, seq, "limit", state);
+  const success = { observedAt: measured, retryAt: null, consecutiveFailures: 0 };
+  const first = { observedAt: measured, retryAt: "2026-01-01T00:00:30.000Z", consecutiveFailures: 1 };
+  const second = { observedAt: measured, retryAt: "2026-01-01T00:01:00.000Z", consecutiveFailures: 2 };
+  assert.equal(await retry(1, success), 1);
+  assert.equal(await retry(2, first), 2);
+  assert.equal(await retry(3, second), 3);
+  assert.equal(await retry(4, { ...second, retryAt: later }), 3);
+  assert.equal(await retry(5, first), 3);
+  assert.deepEqual((await readQuotaAccount(ctx, subscription))?.limit, second);
+});
+
 // A refusal may have no window at all. A successful trial must clear its wait without erasing a separate outage.
 test("quota retries survive activity replay and clear independently after a trial", async (t) => {
   const { ctx } = await freshProjects(t, "quota-trial");
@@ -5521,19 +5576,11 @@ test("quota retries survive activity replay and clear independently after a tria
   assert.equal(await readQuotaAccount(ctx, subscription), undefined);
   const block = { observedAt: measured, retryAt: later, consecutiveFailures: 1 };
   const success = { observedAt: later, retryAt: null, consecutiveFailures: 0 };
-  const retry = (effectSeq: number, cause: "limit" | "outage", state: session.QuotaRetry) =>
-    recordQuotaActivity(
-      ctx,
-      { ...activity, effectSeq, input: { ...subscription, cause, ...state } },
-      async ({ area }) => ({
-        result: await area.retry(subscription, cause, () => state),
-      }),
-    );
-  assert.equal(await retry(1, "limit", block), 1);
-  assert.equal(await retry(2, "outage", block), 2);
-  assert.equal(await retry(3, "limit", success), 3);
-  assert.equal(await retry(1, "limit", block), 1);
-  assert.equal(await retry(4, "limit", block), 3);
+  assert.equal(await retryQuota(ctx, 1, "limit", block), 1);
+  assert.equal(await retryQuota(ctx, 2, "outage", block), 2);
+  assert.equal(await retryQuota(ctx, 3, "limit", success), 3);
+  assert.equal(await retryQuota(ctx, 1, "limit", block), 1);
+  assert.equal(await retryQuota(ctx, 4, "limit", block), 3);
   const account = await readQuotaAccount(ctx, subscription);
   assert.deepEqual(account?.limit, success);
   assert.deepEqual(account?.outage, block);

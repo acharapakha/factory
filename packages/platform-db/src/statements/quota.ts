@@ -5,7 +5,6 @@ import { declare } from "./declare.ts";
 export interface QuotaReading {
   window: C.QuotaWindow;
   observedAt: C.Instant;
-  origin: Extract<C.QuotaObservation, { variant: "observed" }>["origin"];
   measurementQuality: C.MeasurementQuality;
   evidenceRef: C.Id;
 }
@@ -28,12 +27,10 @@ type Row = Readonly<Record<string, unknown>>;
 
 function reading(value: unknown): value is QuotaReading {
   if (!value || typeof value !== "object") return false;
-  const { window, observedAt, origin, measurementQuality, evidenceRef }: Partial<Record<keyof QuotaReading, unknown>> =
-    value;
+  const { window, observedAt, measurementQuality, evidenceRef }: Partial<Record<keyof QuotaReading, unknown>> = value;
   return (
     C.validateQuotaWindow(window) &&
     C.validateInstant(observedAt) &&
-    (origin === "stream" || origin === "rpc" || origin === "cli_command") &&
     C.validateMeasurementQuality(measurementQuality) &&
     C.validateId(evidenceRef)
   );
