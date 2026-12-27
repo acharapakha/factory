@@ -231,6 +231,7 @@ test("a change to the rules themselves needs the owner, and says that it can be 
   assert.match(found?.reason ?? "", /can be taken back/);
   // What works the mark out, what reads it and what refuses by it.
   for (const file of [
+    "packages/contracts/src/policy/paths.ts",
     "packages/domain/policy/src/workflows.ts",
     "packages/domain/policy/src/approval.ts",
     "packages/domain/policy/src/compile.ts",
