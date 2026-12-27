@@ -26,7 +26,7 @@ import { setTimeout as pause } from "node:timers/promises";
 import { detection } from "../../../apps/api/src/bindings/incident-case.ts";
 import { parseHostSettings, parseRunnerConfig } from "../../../apps/runner/src/bindings/runner.ts";
 import { places, writePrivate } from "../factory.ts";
-import { readAdditionHold } from "../maintenance.ts";
+import { onlyMaintenance, readAdditionHold } from "../maintenance.ts";
 
 const repository = realpathSync(join(import.meta.dirname, "../../.."));
 const PROJECT = "11111111-aaaa-4111-8111-111111111111";
@@ -1011,7 +1011,11 @@ test("drain waits for its hold, freezes a just-added project, and abort releases
   writePrivate(hold, JSON.stringify({ ...frozen, projects: [PROJECT] }));
   assert.deepEqual(await update("drain"), { code: 0, stderr: "" });
   assert.deepEqual(readAdditionHold(hold)?.projects, projects);
-  assert.deepEqual(await update("abort"), { code: 0, stderr: "" });
+  const unfinished = join(dirname(hold), `${"a".repeat(64)}.state.json`);
+  const draftDigest = `sha256:${"f".repeat(64)}`;
+  writePrivate(unfinished, JSON.stringify({ state: "setting_up", projectId: id(3), since: earlier, draftDigest }));
+  assert.deepEqual(await update("abort"), { code: 0, stderr: "" }, "an unfinished addition must not block an abort");
+  rmSync(unfinished);
   assert.equal(existsSync(hold), false);
   assert.equal(closed.size, 0);
 
@@ -1100,6 +1104,31 @@ test("only a finished start clears a frozen update", async (t) => {
   rmSync(join(root, `fail-${PROJECT}`));
   await start("up");
   assert.ok(!existsSync(hold));
+});
+
+test("a start that ends during a maintenance command keeps its hold and runs", async (t) => {
+  const { at, start } = recoveryHome(t);
+  const hold = holdPath(at.home);
+  mkdirSync(dirname(hold), { mode: 0o700 });
+  writePrivate(hold, JSON.stringify({ kind: "update", since: new Date().toISOString(), projects: [PROJECT] }));
+  using _command = onlyMaintenance(at);
+  const { text } = await start("up");
+  assert.match(text, /Project additions stay closed. Another maintenance command is running/);
+  assert.ok(existsSync(hold));
+});
+
+// Why: the launcher looks at the lock several times a second, and each look shares it for a moment.
+test("a maintenance command waits while the launcher looks at its lock", async (t) => {
+  const { at } = recoveryHome(t);
+  const look = `const { DatabaseSync } = require("node:sqlite");
+    const lock = new DatabaseSync(${JSON.stringify(join(at.home, "additions.lock"))});
+    lock.exec("BEGIN; SELECT * FROM sqlite_master");
+    console.log("looking"); setTimeout(() => process.exit(), 300);`;
+  const child = spawn(process.execPath, ["-e", look]);
+  const ended = once(child, "close");
+  await once(child.stdout, "data");
+  onlyMaintenance(at).close();
+  await ended;
 });
 
 test("drain requires a live recorded launcher and readable readiness even before additions", (t) => {
