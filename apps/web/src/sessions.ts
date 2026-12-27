@@ -106,5 +106,16 @@ export function sessions(folder: string, now: () => number = Date.now) {
       const digest = digestOf(`${session}.${key}`);
       return open().some((each) => each.digest === digest);
     },
+    leave(session: string | undefined, key: string | undefined): boolean {
+      if (session === undefined || key === undefined) return false;
+      const digest = digestOf(`${session}.${key}`);
+      return alone(() => {
+        const current = open();
+        const remaining = current.filter((each) => each.digest !== digest);
+        if (remaining.length === current.length) return false;
+        write("sessions.json", remaining);
+        return true;
+      });
+    },
   };
 }

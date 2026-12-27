@@ -62,6 +62,49 @@ enum Wire {
     }
   }
 
+  struct ApprovalQuestion: Decodable, Sendable {
+    let projectId: ProjectId
+    let approvalId: Id
+    let challengeId: Id
+    let method: Open<Method>
+    let expiresAt: Instant
+    let state: Open<State>
+    enum Method: String, Sendable {
+      case totp
+      case yes
+    }
+    enum State: String, Sendable {
+      case issued
+      case verified
+      case locked
+      case expired
+      case cancelled
+    }
+  }
+
+  struct Capabilities: Decodable, Sendable {
+    let versions: VersionsResponse
+    let authorizedChoices: [ProjectId]
+    let operations: [NonProjectOperationId]
+  }
+
+  struct CommandReceipt: Decodable, Sendable {
+    let instanceId: Id
+    let projectId: ProjectId
+    let commandId: CommandId
+    let principalScopeId: Id
+    let operationName: String
+    let normalizedInputDigest: Digest
+    let originalSchemaId: String
+    let actor: ActorRef
+    let acceptedAt: Instant
+    let disposition: CommandDisposition
+    let decline: CommandDecline?
+    let resultingRef: Ref?
+    let causation: Causation
+    let servingBuild: Id
+  }
+
   struct DeskEvidence: Decodable, Sendable {
     let projectId: ProjectId
     let entryId: Id
@@ -79,6 +122,28 @@ enum Wire {
     let snapshot: StreamSnapshot
     let entries: [DeskEntry]
     let next: String?
+  }
+
+  struct ProjectCapabilities: Decodable, Sendable {
+    let projectId: ProjectId
+    let name: ProjectName
+    let versions: VersionsResponse
+    let operations: [ProjectOperationId]
+    let channels: [Channel]
+    struct Channel: Decodable, Sendable {
+      let bindingId: Id
+      let connectorId: Id
+      let buttons: Bool
+      let threads: Bool
+      let richContent: Bool
+      let push: Bool
+      let maxBytes: Int
+      let delivery: Open<Delivery>
+      enum Delivery: String, Sendable {
+        case available
+        case unavailable
+      }
+    }
   }
 
   struct SpendRollup: Decodable, Sendable {
@@ -120,6 +185,34 @@ enum Wire {
       case unavailableCost = "unavailable_cost"
       case hiddenMembers = "hidden_members"
       case corruptCycle = "corrupt_cycle"
+    }
+  }
+
+  struct TicketText: Decodable, Sendable {
+    let projectId: ProjectId
+    let key: Id
+    let answer: Answer
+    enum Answer: Decodable, Sendable {
+      case ticket(Ticket)
+      case refusal(Refusal)
+      case other(String)
+      init(from decoder: any Decoder) throws {
+        switch try decoder.variant("variant") {
+        case "ticket": self = .ticket(try Ticket(from: decoder))
+        case "refusal": self = .refusal(try Refusal(from: decoder))
+        case let value: self = .other(value)
+        }
+      }
+      struct Ticket: Decodable, Sendable {
+        let title: String
+        let description: String
+        let comments: [String]
+        let labels: Labels
+        let revision: Digest
+      }
+      struct Refusal: Decodable, Sendable {
+        let reason: Id
+      }
     }
   }
 
@@ -187,200 +280,6 @@ enum Wire {
       }
     }
   }
-
-  struct WorkList: Decodable, Sendable {
-    let projectId: ProjectId
-    let items: [Item]
-    let next: String?
-    struct Item: Decodable, Sendable {
-      let ticket: Ticket
-      let startedAt: Instant
-      let status: WorkStatus
-      let reason: WorkReason
-      let progress: WorkProgress
-      struct Ticket: Decodable, Sendable {
-        let key: Id
-        let title: String?
-        let labels: Labels
-      }
-    }
-  }
-
-  typealias ProjectId = String
-
-  typealias Id = String
-
-  struct ApprovalScope: Decodable, Sendable {
-    let approvalId: Id
-    let kind: Open<Kind>
-    let actionKind: Open<ActionKind>?
-    let actorRef: ActorRef
-    let approverEligibilityRef: Id
-    let policyRevision: Id
-    let expiresAt: Instant?
-    let riskTier: Open<RiskTier>
-    let evidenceRefs: [Id]
-    let evidenceDigest: Digest
-    let steps: [ApprovalStepScope]
-    let scopeDigest: Digest
-    enum Kind: String, Sendable {
-      case action
-      case gate
-    }
-    enum ActionKind: String, Sendable {
-      case ordinary
-      case release
-    }
-    enum RiskTier: String, Sendable {
-      case t0 = "T0"
-      case t1 = "T1"
-      case t2 = "T2"
-      case t3 = "T3"
-    }
-  }
-
-  struct ApprovalEvidenceBundle: Decodable, Sendable {
-    let operationKey: Id
-    let items: [Item]
-    let labels: Labels
-    struct Item: Decodable, Sendable {
-      let variant: Open<Variant>
-      let ref: Ref
-      let digest: Digest
-      enum Variant: String, Sendable {
-        case diff
-        case migration
-        case checkResult = "check_result"
-        case provenance
-        case labels
-        case releaseReceipt = "release_receipt"
-        case other
-      }
-    }
-  }
-
-  struct DeskAction: Decodable, Sendable {
-    let operationId: Open<OperationId>
-    let targetId: Id
-    let expectedRevision: Id?
-    let expectedDigest: Digest?
-    let stepUpRequired: Bool
-    enum OperationId: String, Sendable {
-      case askDesk = "AskDesk"
-      case answerAsk = "AnswerAsk"
-      case discardDraft = "DiscardDraft"
-      case submitSteer = "SubmitSteer"
-      case pauseWork = "PauseWork"
-      case stopWork = "StopWork"
-      case resumeWork = "ResumeWork"
-      case cancelWork = "CancelWork"
-      case issueApprovalChallenge = "IssueApprovalChallenge"
-      case submitApprovalDecision = "SubmitApprovalDecision"
-      case withdrawApproval = "WithdrawApproval"
-      case humanReport = "HumanReport"
-    }
-  }
-
-  struct Labels: Decodable, Sendable {
-    let untrusted: Bool
-    let sensitive: Bool
-    let uSources: [Id]
-    let sSources: [Id]
-  }
-
-  typealias Digest = String
-
-  struct CriticalMark: Decodable, Sendable {
-    let hits: [Hit]
-    struct Hit: Decodable, Sendable {
-      let rule: String
-      let reason: String
-      let subjects: [String]
-      let subjectCount: Int
-    }
-  }
-
-  struct StreamSnapshot: Decodable, Sendable {
-    let projectId: ProjectId
-    let eventMajor: Int
-    let cursor: StreamCursor
-    let takenAt: Instant
-    let projection: Ref
-  }
-
-  struct DeskEntry: Decodable, Sendable {
-    let projectId: ProjectId
-    let entryId: Id
-    let revision: Id
-    let createdAt: Instant
-    let updatedAt: Instant
-    let actor: ActorRef
-    let thread: DeskThread?
-    let correlationId: Id
-    let replyTo: Id?
-    let body: ContentOfDeskBody
-    let links: [DeskLink]
-    let actions: [DeskAction]
-    let delivery: [DeliveryView]
-  }
-
-  typealias ItemId = String
-
-  struct SpendTotal: Decodable, Sendable {
-    let total: Money
-    let measurementQuality: MeasurementQuality
-  }
-
-  struct UsageQuantity: Decodable, Sendable {
-    let unit: String
-    let quantity: Int
-    let measurementQuality: MeasurementQuality
-  }
-
-  typealias Instant = Date
-
-  struct TicketList: Decodable, Sendable {
-    let tickets: [Ticket]
-    let complete: Bool
-    let backlog: Backlog
-    struct Ticket: Decodable, Sendable {
-      let key: Id
-      let title: String
-      let url: String
-      let state: Open<State>
-      let priority: Open<Priority>
-      let createdAt: Instant
-      let ready: Bool
-      let dependsOn: [DependsOn]
-      enum State: String, Sendable {
-        case unstarted
-        case started
-      }
-      enum Priority: String, Sendable {
-        case urgent
-        case high
-        case medium
-        case low
-        case none
-      }
-      struct DependsOn: Decodable, Sendable {
-        let key: Id
-        let state: Open<State>
-        enum State: String, Sendable {
-          case open
-          case closed
-          case cancelled
-          case unknown
-        }
-      }
-    }
-    struct Backlog: Decodable, Sendable {
-      let count: Int
-      let complete: Bool
-    }
-  }
-
-  typealias RunId = String
 
   struct WorkStatus: Decodable, Sendable {
     let projectId: ProjectId
@@ -495,6 +394,476 @@ enum Wire {
     }
   }
 
+  struct WorkList: Decodable, Sendable {
+    let projectId: ProjectId
+    let items: [Item]
+    let next: String?
+    struct Item: Decodable, Sendable {
+      let ticket: Ticket
+      let startedAt: Instant
+      let status: WorkStatus
+      let reason: WorkReason
+      let progress: WorkProgress
+      struct Ticket: Decodable, Sendable {
+        let key: Id
+        let title: String?
+        let labels: Labels
+      }
+    }
+  }
+
+  struct CancelWork: Codable, Sendable {
+    let target: DeskTarget
+    let reason: String?
+  }
+
+  struct IssueApprovalChallenge: Codable, Sendable {
+    let expectedDigest: Digest
+  }
+
+  struct ResumeWork: Codable, Sendable {
+    let target: DeskTarget
+  }
+
+  struct SubmitApprovalDecision: Codable, Sendable {
+    let expectedDigest: Digest
+    let decision: Open<Decision>
+    let note: String?
+    enum Decision: String, Sendable {
+      case approve
+      case deny
+    }
+  }
+
+  struct SubmitIntake: Codable, Sendable {
+    let ticketRef: Id
+    let workType: String?
+  }
+
+  struct WithdrawApproval: Codable, Sendable {
+    let expectedDigest: Digest
+  }
+
+  typealias ProjectId = String
+
+  typealias Id = String
+
+  struct ApprovalScope: Decodable, Sendable {
+    let approvalId: Id
+    let kind: Open<Kind>
+    let actionKind: Open<ActionKind>?
+    let actorRef: ActorRef
+    let approverEligibilityRef: Id
+    let policyRevision: Id
+    let expiresAt: Instant?
+    let riskTier: Open<RiskTier>
+    let evidenceRefs: [Id]
+    let evidenceDigest: Digest
+    let steps: [ApprovalStepScope]
+    let scopeDigest: Digest
+    enum Kind: String, Sendable {
+      case action
+      case gate
+    }
+    enum ActionKind: String, Sendable {
+      case ordinary
+      case release
+    }
+    enum RiskTier: String, Sendable {
+      case t0 = "T0"
+      case t1 = "T1"
+      case t2 = "T2"
+      case t3 = "T3"
+    }
+  }
+
+  struct ApprovalEvidenceBundle: Decodable, Sendable {
+    let operationKey: Id
+    let items: [Item]
+    let labels: Labels
+    struct Item: Decodable, Sendable {
+      let variant: Open<Variant>
+      let ref: Ref
+      let digest: Digest
+      enum Variant: String, Sendable {
+        case diff
+        case migration
+        case checkResult = "check_result"
+        case provenance
+        case labels
+        case releaseReceipt = "release_receipt"
+        case other
+      }
+    }
+  }
+
+  struct DeskAction: Decodable, Sendable {
+    let operationId: Open<OperationId>
+    let targetId: Id
+    let expectedRevision: Id?
+    let expectedDigest: Digest?
+    let stepUpRequired: Bool
+    enum OperationId: String, Sendable {
+      case askDesk = "AskDesk"
+      case answerAsk = "AnswerAsk"
+      case discardDraft = "DiscardDraft"
+      case submitSteer = "SubmitSteer"
+      case pauseWork = "PauseWork"
+      case stopWork = "StopWork"
+      case resumeWork = "ResumeWork"
+      case cancelWork = "CancelWork"
+      case issueApprovalChallenge = "IssueApprovalChallenge"
+      case submitApprovalDecision = "SubmitApprovalDecision"
+      case withdrawApproval = "WithdrawApproval"
+      case humanReport = "HumanReport"
+    }
+  }
+
+  struct Labels: Decodable, Sendable {
+    let untrusted: Bool
+    let sensitive: Bool
+    let uSources: [Id]
+    let sSources: [Id]
+  }
+
+  typealias Digest = String
+
+  struct CriticalMark: Decodable, Sendable {
+    let hits: [Hit]
+    struct Hit: Decodable, Sendable {
+      let rule: String
+      let reason: String
+      let subjects: [String]
+      let subjectCount: Int
+    }
+  }
+
+  typealias Instant = Date
+
+  struct VersionsResponse: Decodable, Sendable {
+    let bootstrap: Int
+    let families: [Family]
+    struct Family: Decodable, Sendable {
+      let family: String
+      let majors: [Int]
+      let current: Int
+      let deprecated: [Int]
+    }
+  }
+
+  enum NonProjectOperationIdValue: String, Sendable {
+    case createProject = "CreateProject"
+    case getCapabilities = "GetCapabilities"
+    case getInstanceEffectiveSettings = "GetInstanceEffectiveSettings"
+    case getInstanceSettingsChallenge = "GetInstanceSettingsChallenge"
+    case getMachineCommand = "GetMachineCommand"
+    case getVersions = "GetVersions"
+    case issueInstanceSettingsChallenge = "IssueInstanceSettingsChallenge"
+    case updateMachineSettings = "UpdateMachineSettings"
+    case updateUserSettings = "UpdateUserSettings"
+    case verifyInstanceSettingsChallenge = "VerifyInstanceSettingsChallenge"
+  }
+  typealias NonProjectOperationId = Open<NonProjectOperationIdValue>
+
+  typealias CommandId = String
+
+  struct ActorRef: Decodable, Sendable {
+    let instanceId: Id
+    let actorId: Id
+    let kind: Open<Kind>
+    let onBehalfOf: Id?
+    let via: Id?
+    enum Kind: String, Sendable {
+      case human
+      case client
+      case run
+      case connector
+      case service
+      case instance
+    }
+  }
+
+  enum CommandDispositionValue: String, Sendable {
+    case accepted
+    case applied
+    case declined
+  }
+  typealias CommandDisposition = Open<CommandDispositionValue>
+
+  struct CommandDecline: Decodable, Sendable {
+    let code: ProblemCode
+    let recovery: Recovery
+    enum Recovery: Decodable, Sendable {
+      case ref(Ref)
+      case none
+      case other(String)
+      init(from decoder: any Decoder) throws {
+        switch try decoder.variant("variant") {
+        case "ref": self = .ref(try Ref(from: decoder))
+        case "none": self = .none
+        case let value: self = .other(value)
+        }
+      }
+      struct Ref: Decodable, Sendable {
+        let recoveryRef: Id
+      }
+    }
+  }
+
+  struct Ref: Decodable, Sendable {
+    let projectId: ProjectId
+    let kind: String
+    let id: Id
+    let revision: Id?
+    let digest: Digest?
+    let schemaId: String
+    let labels: Labels
+    let provenanceRef: Id
+    let released: Id?
+  }
+
+  enum Causation: Decodable, Sendable {
+    case command(Command)
+    case event(Event)
+    case request(Request)
+    case operation(Operation)
+    case root(Root)
+    case other(String)
+    init(from decoder: any Decoder) throws {
+      switch try decoder.variant("variant") {
+      case "command": self = .command(try Command(from: decoder))
+      case "event": self = .event(try Event(from: decoder))
+      case "request": self = .request(try Request(from: decoder))
+      case "operation": self = .operation(try Operation(from: decoder))
+      case "root": self = .root(try Root(from: decoder))
+      case let value: self = .other(value)
+      }
+    }
+    struct Command: Decodable, Sendable {
+      let commandId: CommandId
+      let correlationId: Id
+    }
+    struct Event: Decodable, Sendable {
+      let eventId: Id
+      let correlationId: Id
+    }
+    struct Request: Decodable, Sendable {
+      let requestId: Id
+      let correlationId: Id
+    }
+    struct Operation: Decodable, Sendable {
+      let operationId: Id
+      let correlationId: Id
+    }
+    struct Root: Decodable, Sendable {
+      let correlationId: Id
+    }
+  }
+
+  struct StreamSnapshot: Decodable, Sendable {
+    let projectId: ProjectId
+    let eventMajor: Int
+    let cursor: StreamCursor
+    let takenAt: Instant
+    let projection: Ref
+  }
+
+  struct DeskEntry: Decodable, Sendable {
+    let projectId: ProjectId
+    let entryId: Id
+    let revision: Id
+    let createdAt: Instant
+    let updatedAt: Instant
+    let actor: ActorRef
+    let thread: DeskThread?
+    let correlationId: Id
+    let replyTo: Id?
+    let body: ContentOfDeskBody
+    let links: [DeskLink]
+    let actions: [DeskAction]
+    let delivery: [DeliveryView]
+  }
+
+  typealias ProjectName = String
+
+  enum ProjectOperationIdValue: String, Sendable {
+    case acquireLease = "AcquireLease"
+    case answerAsk = "AnswerAsk"
+    case askDesk = "AskDesk"
+    case cancelWork = "CancelWork"
+    case closeAttach = "CloseAttach"
+    case composeConfiguration = "ComposeConfiguration"
+    case controlEnrollment = "ControlEnrollment"
+    case controlProjectLifecycle = "ControlProjectLifecycle"
+    case discardDraft = "DiscardDraft"
+    case forceReleaseLease = "ForceReleaseLease"
+    case getApproval = "GetApproval"
+    case getApprovalChallenge = "GetApprovalChallenge"
+    case getAttachInstructions = "GetAttachInstructions"
+    case getCommand = "GetCommand"
+    case getConversation = "GetConversation"
+    case getEffectiveSettings = "GetEffectiveSettings"
+    case getEntryEvidence = "GetEntryEvidence"
+    case getHumanStep = "GetHumanStep"
+    case getInbox = "GetInbox"
+    case getInboxEntry = "GetInboxEntry"
+    case getLeaseQueuePosition = "GetLeaseQueuePosition"
+    case getProjectCapabilities = "GetProjectCapabilities"
+    case getSettingsChallenge = "GetSettingsChallenge"
+    case getSpend = "GetSpend"
+    case getWorkContext = "GetWorkContext"
+    case getWorkStatus = "GetWorkStatus"
+    case humanReport = "HumanReport"
+    case issueApprovalChallenge = "IssueApprovalChallenge"
+    case issueSettingsChallenge = "IssueSettingsChallenge"
+    case listHumanSteps = "ListHumanSteps"
+    case listLeases = "ListLeases"
+    case pauseWork = "PauseWork"
+    case prepareEnrollment = "PrepareEnrollment"
+    case registerResource = "RegisterResource"
+    case releaseLease = "ReleaseLease"
+    case renewLease = "RenewLease"
+    case requestInteractiveAttach = "RequestInteractiveAttach"
+    case resumeWork = "ResumeWork"
+    case retireResource = "RetireResource"
+    case stopWork = "StopWork"
+    case submitApprovalDecision = "SubmitApprovalDecision"
+    case submitAttachInstruction = "SubmitAttachInstruction"
+    case submitSteer = "SubmitSteer"
+    case updateProjectSettings = "UpdateProjectSettings"
+    case uploadEnrollmentSecret = "UploadEnrollmentSecret"
+    case verifySettingsChallenge = "VerifySettingsChallenge"
+    case withdrawApproval = "WithdrawApproval"
+  }
+  typealias ProjectOperationId = Open<ProjectOperationIdValue>
+
+  typealias ItemId = String
+
+  struct SpendTotal: Decodable, Sendable {
+    let total: Money
+    let measurementQuality: MeasurementQuality
+  }
+
+  struct UsageQuantity: Decodable, Sendable {
+    let unit: String
+    let quantity: Int
+    let measurementQuality: MeasurementQuality
+  }
+
+  struct TicketList: Decodable, Sendable {
+    let tickets: [Ticket]
+    let complete: Bool
+    let backlog: Backlog
+    struct Ticket: Decodable, Sendable {
+      let key: Id
+      let title: String
+      let url: String
+      let state: Open<State>
+      let priority: Open<Priority>
+      let createdAt: Instant
+      let ready: Bool
+      let dependsOn: [DependsOn]
+      enum State: String, Sendable {
+        case unstarted
+        case started
+      }
+      enum Priority: String, Sendable {
+        case urgent
+        case high
+        case medium
+        case low
+        case none
+      }
+      struct DependsOn: Decodable, Sendable {
+        let key: Id
+        let state: Open<State>
+        enum State: String, Sendable {
+          case open
+          case closed
+          case cancelled
+          case unknown
+        }
+      }
+    }
+    struct Backlog: Decodable, Sendable {
+      let count: Int
+      let complete: Bool
+    }
+  }
+
+  typealias RunId = String
+
+  enum ItemStatusValue: String, Sendable {
+    case received
+    case triaging
+    case ready
+    case awaitingType = "awaiting_type"
+    case running
+    case paused
+    case parkedMigration = "parked_migration"
+    case parkedRuntime = "parked_runtime"
+    case delivered
+    case failed
+    case closed
+    case cancelled
+    case unknown
+  }
+  typealias ItemStatus = Open<ItemStatusValue>
+
+  enum StageStatusValue: String, Sendable {
+    case pending
+    case resolvingRuntime = "resolving_runtime"
+    case planning
+    case running
+    case blockedRuntime = "blocked_runtime"
+    case gating
+    case exited
+    case unknown
+  }
+  typealias StageStatus = Open<StageStatusValue>
+
+  typealias AssignmentId = String
+
+  enum TaskStatusValue: String, Sendable {
+    case pending
+    case ready
+    case running
+    case waitingCapacity = "waiting_capacity"
+    case waitingLease = "waiting_lease"
+    case waitingAnswer = "waiting_answer"
+    case waitingApproval = "waiting_approval"
+    case waitingHumanStep = "waiting_human_step"
+    case waitingLinkedItem = "waiting_linked_item"
+    case waitingQuota = "waiting_quota"
+    case waitingCredential = "waiting_credential"
+    case done
+    case failed
+    case cancelled
+    case unknown
+  }
+  typealias TaskStatus = Open<TaskStatusValue>
+
+  enum RunPhaseValue: String, Sendable {
+    case requested
+    case provisioning
+    case suspended
+    case idle
+    case failed
+    case inTurn = "in_turn"
+    case awaitingApproval = "awaiting_approval"
+    case awaitingInput = "awaiting_input"
+    case recovering
+    case stopping
+    case stopped
+    case cancelled
+    case superseded
+    case attached
+    case completed
+    case admitting
+    case unknown
+  }
+  typealias RunPhase = Open<RunPhaseValue>
+
   struct WorkReason: Decodable, Sendable {
     let projectId: ProjectId
     let itemId: ItemId
@@ -538,19 +907,28 @@ enum Wire {
     }
   }
 
-  struct ActorRef: Decodable, Sendable {
-    let instanceId: Id
-    let actorId: Id
-    let kind: Open<Kind>
-    let onBehalfOf: Id?
-    let via: Id?
-    enum Kind: String, Sendable {
-      case human
-      case client
-      case run
-      case connector
-      case service
-      case instance
+  enum DeskTarget: Codable, Sendable {
+    case item
+    case run(Run)
+    case other(String)
+    init(from decoder: any Decoder) throws {
+      switch try decoder.variant("variant") {
+      case "item": self = .item
+      case "run": self = .run(try Run(from: decoder))
+      case let value: self = .other(value)
+      }
+    }
+    func encode(to encoder: any Encoder) throws {
+      switch self {
+      case .item: try encoder.variant("variant", "item")
+      case .run(let value):
+      try encoder.variant("variant", "run")
+      try value.encode(to: encoder)
+      case .other(let value): try encoder.variant("variant", value)
+      }
+    }
+    struct Run: Codable, Sendable {
+      let runId: RunId
     }
   }
 
@@ -568,17 +946,35 @@ enum Wire {
     let stepScopeDigest: Digest
   }
 
-  struct Ref: Decodable, Sendable {
-    let projectId: ProjectId
-    let kind: String
-    let id: Id
-    let revision: Id?
-    let digest: Digest?
-    let schemaId: String
-    let labels: Labels
-    let provenanceRef: Id
-    let released: Id?
+  enum ProblemCodeValue: String, Sendable {
+    case unauthenticated
+    case invalidRequest = "invalid_request"
+    case idempotencyConflict = "IDEMPOTENCY_CONFLICT"
+    case staleRevision = "stale_revision"
+    case attemptSuperseded = "attempt_superseded"
+    case accessDenied = "access_denied"
+    case projectRequired = "project_required"
+    case unroutable
+    case clientTooOld = "client_too_old"
+    case unsupportedVersion = "unsupported_version"
+    case cursorExpired = "cursor_expired"
+    case transcriptExpired = "transcript_expired"
+    case migrationRequired = "MIGRATION_REQUIRED"
+    case runtimeRevoked = "runtime_revoked"
+    case authIsolationUnsupported = "AUTH_ISOLATION_UNSUPPORTED"
+    case quarantined
+    case redacted
+    case policyStoreUnavailable = "POLICY_STORE_UNAVAILABLE"
+    case forbiddenAgentConfigWrite = "FORBIDDEN_AGENT_CONFIG_WRITE"
+    case invariantFloorViolation = "INVARIANT_FLOOR_VIOLATION"
+    case privilegedKeyUncited = "PRIVILEGED_KEY_UNCITED"
+    case settingsValidationFailed = "SETTINGS_VALIDATION_FAILED"
+    case emptyActiveBinding = "EMPTY_ACTIVE_BINDING"
+    case unverifiedClosingEvidence = "UNVERIFIED_CLOSING_EVIDENCE"
+    case validatorPending = "validator_pending"
+    case turnLost = "turn_lost"
   }
+  typealias ProblemCode = Open<ProblemCodeValue>
 
   typealias StreamCursor = String
 
@@ -665,77 +1061,6 @@ enum Wire {
     case estimated
   }
   typealias MeasurementQuality = Open<MeasurementQualityValue>
-
-  enum ItemStatusValue: String, Sendable {
-    case received
-    case triaging
-    case ready
-    case awaitingType = "awaiting_type"
-    case running
-    case paused
-    case parkedMigration = "parked_migration"
-    case parkedRuntime = "parked_runtime"
-    case delivered
-    case failed
-    case closed
-    case cancelled
-    case unknown
-  }
-  typealias ItemStatus = Open<ItemStatusValue>
-
-  enum StageStatusValue: String, Sendable {
-    case pending
-    case resolvingRuntime = "resolving_runtime"
-    case planning
-    case running
-    case blockedRuntime = "blocked_runtime"
-    case gating
-    case exited
-    case unknown
-  }
-  typealias StageStatus = Open<StageStatusValue>
-
-  typealias AssignmentId = String
-
-  enum TaskStatusValue: String, Sendable {
-    case pending
-    case ready
-    case running
-    case waitingCapacity = "waiting_capacity"
-    case waitingLease = "waiting_lease"
-    case waitingAnswer = "waiting_answer"
-    case waitingApproval = "waiting_approval"
-    case waitingHumanStep = "waiting_human_step"
-    case waitingLinkedItem = "waiting_linked_item"
-    case waitingQuota = "waiting_quota"
-    case waitingCredential = "waiting_credential"
-    case done
-    case failed
-    case cancelled
-    case unknown
-  }
-  typealias TaskStatus = Open<TaskStatusValue>
-
-  enum RunPhaseValue: String, Sendable {
-    case requested
-    case provisioning
-    case suspended
-    case idle
-    case failed
-    case inTurn = "in_turn"
-    case awaitingApproval = "awaiting_approval"
-    case awaitingInput = "awaiting_input"
-    case recovering
-    case stopping
-    case stopped
-    case cancelled
-    case superseded
-    case attached
-    case completed
-    case admitting
-    case unknown
-  }
-  typealias RunPhase = Open<RunPhaseValue>
 
   struct StepTarget: Decodable, Sendable {
     let system: Id
@@ -913,22 +1238,6 @@ enum Wire {
     }
   }
 
-  enum DeskTarget: Decodable, Sendable {
-    case item
-    case run(Run)
-    case other(String)
-    init(from decoder: any Decoder) throws {
-      switch try decoder.variant("variant") {
-      case "item": self = .item
-      case "run": self = .run(try Run(from: decoder))
-      case let value: self = .other(value)
-      }
-    }
-    struct Run: Decodable, Sendable {
-      let runId: RunId
-    }
-  }
-
   enum DeliveryStateValue: String, Sendable {
     case posted
     case pending
@@ -1028,14 +1337,29 @@ extension Wire {
   static func getApprovalMark(projectId: String, id: String) -> Read<ApprovalMark> {
     Read(path: "/v1/projects/\(segment(projectId))/approvals/\(segment(id))/mark", query: [])
   }
+  static func getApprovalQuestion(projectId: String, id: String) -> Read<ApprovalQuestion> {
+    Read(path: "/v1/projects/\(segment(projectId))/approvals/\(segment(id))/question", query: [])
+  }
+  static func getCapabilities() -> Read<Capabilities> {
+    Read(path: "/v1/capabilities", query: [])
+  }
+  static func getCommand(projectId: String, commandId: String) -> Read<CommandReceipt> {
+    Read(path: "/v1/projects/\(segment(projectId))/commands/\(segment(commandId))", query: [])
+  }
   static func getEntryEvidence(projectId: String, entryId: String, id: String) -> Read<DeskEvidence> {
     Read(path: "/v1/projects/\(segment(projectId))/inbox/\(segment(entryId))/evidence/\(segment(id))", query: [])
   }
   static func getInbox(projectId: String, state: String? = nil, limit: String? = nil, cursor: String? = nil, snapshotId: String? = nil) -> Read<DeskPage> {
     Read(path: "/v1/projects/\(segment(projectId))/inbox", query: [("state", state), ("limit", limit), ("cursor", cursor), ("snapshotId", snapshotId)])
   }
+  static func getProjectCapabilities(projectId: String) -> Read<ProjectCapabilities> {
+    Read(path: "/v1/projects/\(segment(projectId))/capabilities", query: [])
+  }
   static func getSpend(projectId: String, id: String, scope: String) -> Read<SpendRollup> {
     Read(path: "/v1/projects/\(segment(projectId))/work/\(segment(id))/spend", query: [("scope", scope)])
+  }
+  static func getTicket(projectId: String, id: String) -> Read<TicketText> {
+    Read(path: "/v1/projects/\(segment(projectId))/tickets/\(segment(id))", query: [])
   }
   static func getTicketQueue(projectId: String, refresh: String? = nil) -> Read<TicketQueue> {
     Read(path: "/v1/projects/\(segment(projectId))/tickets", query: [("refresh", refresh)])
@@ -1043,7 +1367,28 @@ extension Wire {
   static func getWorkReview(projectId: String, id: String) -> Read<WorkReview> {
     Read(path: "/v1/projects/\(segment(projectId))/work/\(segment(id))/review", query: [])
   }
+  static func getWorkStatus(projectId: String, id: String) -> Read<WorkStatus> {
+    Read(path: "/v1/projects/\(segment(projectId))/work/\(segment(id))", query: [])
+  }
   static func listWork(projectId: String, limit: String? = nil, cursor: String? = nil) -> Read<WorkList> {
     Read(path: "/v1/projects/\(segment(projectId))/work", query: [("limit", limit), ("cursor", cursor)])
+  }
+  static func cancelWork(projectId: String, id: String, command: UUID, expectedRevision: String, payload: CancelWork) -> Write<CancelWork> {
+    Write(operation: "CancelWork", path: "/v1/projects/\(segment(projectId))/work/\(segment(id))/commands/cancel", body: .init(command, "urn:factory:work:CancelWork:1", expectedRevision, payload))
+  }
+  static func issueApprovalChallenge(projectId: String, id: String, command: UUID, expectedRevision: String? = nil, payload: IssueApprovalChallenge) -> Write<IssueApprovalChallenge> {
+    Write(operation: "IssueApprovalChallenge", path: "/v1/projects/\(segment(projectId))/approvals/\(segment(id))/challenges", body: .init(command, "urn:factory:human-desk:IssueApprovalChallenge:1", expectedRevision, payload))
+  }
+  static func resumeWork(projectId: String, id: String, command: UUID, expectedRevision: String, payload: ResumeWork) -> Write<ResumeWork> {
+    Write(operation: "ResumeWork", path: "/v1/projects/\(segment(projectId))/work/\(segment(id))/commands/resume", body: .init(command, "urn:factory:work:ResumeWork:1", expectedRevision, payload))
+  }
+  static func submitApprovalDecision(projectId: String, id: String, command: UUID, expectedRevision: String? = nil, payload: SubmitApprovalDecision) -> Write<SubmitApprovalDecision> {
+    Write(operation: "SubmitApprovalDecision", path: "/v1/projects/\(segment(projectId))/approvals/\(segment(id))/responses", body: .init(command, "urn:factory:security:SubmitApprovalDecision:1", expectedRevision, payload))
+  }
+  static func submitIntake(projectId: String, command: UUID, expectedRevision: String? = nil, payload: SubmitIntake) -> Write<SubmitIntake> {
+    Write(operation: "SubmitIntake", path: "/v1/projects/\(segment(projectId))/intakes", body: .init(command, "urn:factory:intake:SubmitIntake:1", expectedRevision, payload))
+  }
+  static func withdrawApproval(projectId: String, id: String, command: UUID, expectedRevision: String? = nil, payload: WithdrawApproval) -> Write<WithdrawApproval> {
+    Write(operation: "WithdrawApproval", path: "/v1/projects/\(segment(projectId))/approvals/\(segment(id))/withdraw", body: .init(command, "urn:factory:human-desk:WithdrawApproval:1", expectedRevision, payload))
   }
 }

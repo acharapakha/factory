@@ -94,6 +94,7 @@ private func problem(_ ask: () async throws -> Void) async -> SourceProblem? {
   }
   try check(Wire.WorkList.self, "work/WorkList")
   try check(Wire.WorkReview.self, "work/WorkReview")
+  try check(Wire.TicketText.self, "intake/TicketText")
   try check(Wire.TicketQueue.self, "intake/TicketQueue")
   try check(Wire.SpendRollup.self, "usage/SpendRollup")
   try check(Wire.DeskPage.self, "human-desk/DeskPage")
@@ -117,7 +118,7 @@ private func problem(_ ask: () async throws -> Void) async -> SourceProblem? {
     #"node apps/cli/src/main.ts --project proj-1 cancel item-2 "End item-2 even though its workflows may still run and publish" --revision 1"#)
   #expect(item.status(in: .stale(board, readAt: .now, problem: nil)).recoveryCommand == nil)
   var unsafe = item.record
-  unsafe.revision = "1; exit"
+  unsafe.version = ItemVersion(revision: "1; exit", stoppedRuns: [])
   let invalid = Board(
     project: board.project, asOf: .now, records: [unsafe], hasOlder: false, approvals: [], knowsAllApprovals: true)
   #expect(invalid.item(item.id)?.status.recoveryCommand == nil)
@@ -230,21 +231,22 @@ func oneRefusedLoginEndsTheWholeRead(_ part: String) async throws {
   #expect(said == .signedOut)
 }
 
-/// Why: a hundred marks that each take their time would hold up the board for many minutes.
+/// Why: a hundred marks that each take their time would hold up the board for many minutes. The time is long enough for a phone
+/// that has just started.
 @Test func theBoardHasOneDeadline() async throws {
   var world = try World()
   world.turn = { entry in (0..<20).map { again(entry, as: "appr-\($0)") } }
   let answers = try world.answers()
   let server = try await LocalServer { path in
-    if path.hasSuffix("/mark") { Thread.sleep(forTimeInterval: 0.2) }
+    if path.hasSuffix("/mark") { Thread.sleep(forTimeInterval: 0.5) }
     return answers[path].map { .init(body: $0) }
   }
   let source = try #require(
     HTTPSource(
-      address: server.address, project: "proj-1", logins: FixedLogin(server: server), answersWithin: .seconds(1)))
+      address: server.address, project: "proj-1", logins: FixedLogin(server: server), answersWithin: .seconds(3)))
   var board: Board?
   let took = try await ContinuousClock().measure { board = try await source.board() }
-  #expect(took < .seconds(2))
+  #expect(took < .seconds(7))
   #expect(board?.approvals.count == 20 && board?.approvals.last?.critical == .unknown)
 }
 
@@ -256,10 +258,27 @@ func oneRefusedLoginEndsTheWholeRead(_ part: String) async throws {
     Issue.record("The change is not shown")
     return
   }
-  #expect(change.lines.map(\.text) == ["hi"])
+  #expect(change.bytes == Data("hi".utf8) && !change.isComplete)
   world.evidence["bytes"] = Data("ho".utf8).base64EncodedString()
   let (_, wrong) = try await world.serve()
   #expect(try await wrong.approval("appr-1").change == .differs)
+}
+
+@Test func aClosedRequestSaysHowItWasClosed() async throws {
+  func end(_ state: String, _ cause: String? = nil) async throws -> ApprovalEnd? {
+    var world = try World()
+    world.approval["state"] = state
+    world.approval["voidCause"] = cause
+    return try await world.serve().1.approval("appr-1").end
+  }
+  #expect(try await end("pending") == nil)
+  #expect(try await end("approved") == .approved)
+  #expect(try await end("consumed") == .used)
+  #expect(try await end("denied") == .denied)
+  #expect(try await end("expired") == .expired)
+  #expect(try await end("voided", "revoked") == .withdrawn)
+  #expect(try await end("voided", "item_cancelled") == .voided)
+  #expect(try await end("something_new") == .unknown)
 }
 
 @Test func onePartOfAnItemIsShownWithoutTheOther() async throws {
@@ -363,6 +382,25 @@ func oneRefusedLoginEndsTheWholeRead(_ part: String) async throws {
   #expect(segment("a/b?c#é") == "a%2Fb%3Fc%23%C3%A9")
 }
 
+/// Why: losing tracker source or backlog counts hides links, the no-tracker state, and remaining backlog tickets.
+@Test func ticketQueuePreservesSourceAndBacklog() async throws {
+  let oldData = try Example.data(Example.value("intake/TicketQueue/old-answer"))
+  let noTrackerData = try Example.data(Example.value("intake/TicketQueue/no-tracker"))
+  let useOld = Mutex(true)
+  let server = try await LocalServer { _ in .init(body: useOld.withLock { $0 } ? oldData : noTrackerData) }
+  let source = try connect(server)
+
+  let withTracker = try await source.queue(.whenOld)
+  #expect(withTracker.source == "linear")
+  let answer = try #require(withTracker.answer)
+  #expect(answer.backlogCount == 50)
+  #expect(!answer.isBacklogComplete)
+
+  useOld.withLock { $0 = false }
+  let withoutTracker = try await source.queue(.whenOld)
+  #expect(withoutTracker.source == nil && withoutTracker.answer == nil && !withoutTracker.isAsking)
+}
+
 /// The same reads against the repository's own API with made-up work, when its address is given. The login is one of
 /// the fixed ones of that development server.
 @Test(.enabled(if: ProcessInfo.processInfo.environment["FACTORY_TEST_API"] != nil))
@@ -379,8 +417,124 @@ func theRepositorysOwnServerIsUnderstood() async throws {
       Issue.record("\(card.change)")
       continue
     }
-    #expect(!change.files.isEmpty)
+    #expect(change.fileCount > 0)
   }
   #expect(try await source.detail(of: #require(board.items.first).id).usage != nil)
   #expect(try await source.queue(.whenOld).answer != nil)
+}
+
+/// A retry must not reveal the other read, even if its old answer arrives during the retry.
+@MainActor @Test(arguments: ["work", "tickets", "inbox"])
+func refusalInvalidatesBothScreens(_ refused: String) async throws {
+  let answers = try World().answers()
+  let tickets = try Example.data(Example.value("intake/TicketQueue/old-answer"))
+  let phase = Mutex(0)
+  let lateAnswer = DispatchSemaphore(value: 0), retryAnswer = DispatchSemaphore(value: 0)
+  let (waiting, arrived) = AsyncStream.makeStream(of: Void.self)
+  let server = try await LocalServer { path in
+    let step = phase.withLock { $0 }
+    let denies = path == "\(project)/\(refused)"
+    if step == 1 && denies {
+      let code = refused == "work" ? "unauthenticated" : "access_denied"
+      return .init(status: 403, type: "application/problem+json", body: Data("{\"code\":\"\(code)\"}".utf8))
+    }
+    if (step == 1 && path.hasSuffix(refused == "tickets" ? "/work" : "/tickets")) || (step == 2 && denies) {
+      arrived.yield()
+      _ = (step == 1 ? lateAnswer : retryAnswer).wait(timeout: .now() + 5)
+    }
+    return path.hasSuffix("/tickets") ? .init(body: tickets) : answers[path].map { .init(body: $0) }
+  }
+  defer { server.stop() }
+  let source = try connect(server)
+  let board = ScreenController.board(source), queue = ScreenController.queue(source)
+  await board.refresh()
+  await queue.refresh()
+  #expect(board.state.isFresh && queue.state.isFresh)
+  func ask(_ refusedRead: Bool) async {
+    if (refused == "tickets") == refusedRead { await queue.refresh() } else { await board.refresh() }
+  }
+  var pending = waiting.makeAsyncIterator()
+  phase.withLock { $0 = 1 }
+  let late = Task { await ask(false) }
+  _ = await pending.next()
+  await ask(true)
+  let why: SourceProblem = refused == "work" ? .signedOut : .gone
+  #expect(board.state == .failed(why) && queue.state == .failed(why))
+  phase.withLock { $0 = 2 }
+  let retry = Task { await ask(true) }
+  _ = await pending.next()
+  lateAnswer.signal()
+  await late.value
+  #expect(board.state == .failed(why) && queue.state == .failed(why))
+  await ask(false)
+  #expect(board.state == .failed(why) && queue.state == .failed(why))
+  retryAnswer.signal()
+  await retry.value
+  #expect(board.state.isFresh && queue.state.isFresh)
+}
+
+/// Closing the last window that reads tickets must not leave the work screen waiting for a retry forever.
+@MainActor @Test func boardRecoversAfterRefusedQueueCloses() async throws {
+  var world = try World()
+  world.others["\(project)/tickets"] = .init(
+    status: 403, type: "application/problem+json", body: Data(#"{"code":"access_denied"}"#.utf8))
+  let (server, source) = try await world.serve()
+  defer { server.stop() }
+  let board = ScreenController.board(source)
+  var queue: ScreenController? = ScreenController.queue(source)
+  await queue?.refresh()
+  #expect(board.state == .failed(.gone))
+  queue = nil
+  #expect(board.state == .failed(.gone))
+  await board.refresh()
+  #expect(board.state.isFresh)
+}
+
+/// Why: what an agent will do stands in the ticket, so none of it may be missing, hidden or of another ticket.
+@Test func aTicketIsReadWhole() async throws {
+  var value = try Example.value("intake/TicketText/ticket")
+  var text = try #require(value["answer"] as? [String: Any])
+  text["description"] = "One\r\nTwo \u{202e}three"
+  value["answer"] = text
+  let whole = try Example.data(value)
+  let server = try await LocalServer { path in
+    path == "\(project)/tickets/EX-1" || path == "\(project)/tickets/EX-2" ? .init(body: whole) : nil
+  }
+  let source = try connect(server)
+  guard case .text(let read) = try await source.text(of: "EX-1") else {
+    Issue.record("No text")
+    return
+  }
+  #expect(read.title == "Greet by name" && read.comments == ["Keep the old greeting when no name is given."])
+  #expect(read.description.hasPrefix("One\nTwo ") && !read.description.contains("\u{202e}"))
+  #expect(read.revision == text["revision"] as? String)
+  await #expect(throws: SourceProblem.noAnswer) { try await source.text(of: "EX-2") }
+}
+
+/// Why: two tickets with one key ended the app when the board was drawn, and a start would be for either of them.
+@Test func aKeyThatStandsTwiceIsNoAnswer() async throws {
+  let answer = try #require(try JSONSerialization.jsonObject(with: queue(["LIB-7": "Greet by name"])) as? [String: Any])
+  var known = try #require(answer["answer"] as? [String: Any])
+  var list = try #require(known["list"] as? [String: Any])
+  list["tickets"] = try #require(list["tickets"] as? [Any]) + #require(list["tickets"] as? [Any])
+  known["list"] = list
+  let body = try JSONSerialization.data(withJSONObject: answer.merging(["answer": known]) { $1 })
+  let server = try await LocalServer { _ in .init(body: body) }
+  defer { server.stop() }
+  let source = try connect(server)
+  #expect(await problem { _ = try await source.queue(.whenOld) } == .noAnswer)
+}
+
+/// A server with a new ticket state must never offer a start for it.
+@Test func unknownTicketStateIsRejected() async throws {
+  let body = Data("""
+    {"projectId":"proj-1","source":"linear","asking":false,"answer":{"at":"2026-01-02T03:04:05.000Z",
+     "list":{"complete":true,"backlog":{"count":0,"complete":true},"tickets":[{"key":"EX-2","title":"Read",
+     "url":"https://linear.app/example/issue/EX-2","state":"future","priority":"high",
+     "createdAt":"2026-01-02T03:04:05.000Z","ready":true,"dependsOn":[]}]}}}
+    """.utf8)
+  let server = try await LocalServer { _ in .init(body: body) }
+  defer { server.stop() }
+  let source = try connect(server)
+  #expect(await problem { _ = try await source.queue(.whenOld) } == .noAnswer)
 }

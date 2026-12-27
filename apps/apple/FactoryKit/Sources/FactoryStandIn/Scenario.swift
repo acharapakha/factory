@@ -1,3 +1,5 @@
+// No release has a made-up factory in it.
+#if DEBUG
 import Foundation
 
 /// The made-up situations that a screen has to look right in. Start an app in one with `-scenario <name>`.
@@ -7,6 +9,8 @@ public enum Scenario: String, CaseIterable, Identifiable, Sendable {
   case empty
   /// Work goes on or has ended, and nobody is needed.
   case nobodyNeeded
+  /// All work has ended, so the next ticket can be started. In the others an open item holds that up.
+  case nothingOpen
   /// 300 items and 500 tickets.
   case many
   /// Each answer takes four seconds.
@@ -31,6 +35,8 @@ public enum Scenario: String, CaseIterable, Identifiable, Sendable {
   /// Two devices decide at once. The factory keeps the command of this one, and five seconds later the other has won.
   case otherDeviceWins
   case refused
+  /// While a start is being confirmed somebody writes something else in the ticket, so it is asked for again.
+  case ticketChanges
   /// An approval needs a one-time code. `123456` is right.
   case code
   /// 20,000 lines in 41 files.
@@ -40,8 +46,10 @@ public enum Scenario: String, CaseIterable, Identifiable, Sendable {
 
   public var id: String { rawValue }
 
-  /// What `-scenario <name>` says, or `everyday`.
-  public static var fromLaunch: Scenario {
-    UserDefaults.standard.string(forKey: "scenario").flatMap(Scenario.init) ?? .everyday
+  /// What `-scenario <name>` says, `everyday` for a name that there is not, and nil without it: then the app shows the
+  /// real factory.
+  public static var fromLaunch: Scenario? {
+    UserDefaults.standard.string(forKey: "scenario").map { Scenario(rawValue: $0) ?? .everyday }
   }
 }
+#endif
