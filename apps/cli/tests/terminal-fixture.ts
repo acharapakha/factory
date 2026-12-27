@@ -25,9 +25,36 @@ export async function terminalServer(t: TestContext, scenario = "pending") {
       `
     import { startHttp } from "./src/bindings/http.ts";
     import { terminalFixture } from "./tests/fixtures/terminal-service.ts";
-    const { options, bindings, observed } = terminalFixture(process.env.SCENARIO);
+    const scenario = process.env.SCENARIO;
+    const { options, bindings, observed } = terminalFixture(scenario);
+    if (scenario.startsWith("paused")) {
+      let moved = false;
+      const status = bindings.find(([name]) => name === "GetWorkStatus");
+      const read = status[1];
+      status[1] = (...args) => {
+        const work = read(...args);
+        const items = [{ assignmentId: "task-1", state: "unknown", run: { runId: "run-1", phase: "superseded" } }];
+        if (scenario === "paused-with-stop")
+          items.push({ assignmentId: "task-2", state: "unknown", run: { runId: "run-2", phase: "stopped" } });
+        const tasks = { variant: "known", items, omitted: 0 };
+        return { ...work, tasks, status: moved ? "running" : "paused", revision: moved ? "8" : "7" };
+      };
+      if (scenario === "paused-meanwhile") {
+        const resume = bindings.find(([name]) => name === "ResumeWork");
+        const write = resume[1];
+        resume[1] = (...args) => {
+          moved = true;
+          const receipt = write(...args);
+          if (args[1].expectedRevision === "8") return receipt;
+          delete receipt.resultingRef;
+          receipt.disposition = "declined";
+          receipt.decline = { code: "stale_revision", recovery: { variant: "none" } };
+          return receipt;
+        };
+      }
+    }
     const server = await startHttp(options, bindings);
-    if (process.env.SCENARIO === "disconnect") server.prependListener("request", (request) => {
+    if (scenario === "disconnect") server.prependListener("request", (request) => {
       if (request.url.includes("item-1")) request.destroy();
     });
     process.on("message", () => process.send(observed()));

@@ -95,6 +95,10 @@ for (const [scenario, told] of [
     "The ticket is accepted. The work on it has not begun yet.\nNext: the factory's worker takes it up.\nPull request: ",
   ],
   [
+    "paused",
+    "The work is paused.\nNext: somebody has to let it go on.\n  Let it go on: node apps/cli/src/main.ts resume item-1\n",
+  ],
+  [
     "run-stopped",
     "The agent's run on the change was stopped. It doesn't go on by itself.\nNext: somebody has to let it go on or end the item. If the agent hadn't finished this step, it starts the step again and its work so far is lost.\n  Let it go on: node apps/cli/src/main.ts resume item-1\n  End the item now: node apps/cli/src/main.ts cancel item-1 --revision rev-4\n",
   ],
@@ -409,6 +413,7 @@ test("resume lets the stopped run go on and says what is lost, and refuses witho
   const nothing = await working.run("resume", "item-1");
   assert.equal(nothing.status, 1);
   assert.match(nothing.stderr, /no such stopped run/);
+  assert.deepEqual((await working.observed()).writes, []);
   assert.match(
     (await working.run("stop", "item-1")).stdout,
     /Let the run go on with: .* resume item-1 or see how to cancel it with: .* status item-1$/m,
@@ -422,6 +427,46 @@ test("resume lets the stopped run go on and says what is lost, and refuses witho
     (await observed()).writes.map(({ operationName, payload }) => [operationName, payload]),
     [["ResumeWork", { target: { variant: "run", runId: "run-1" } }]],
   );
+});
+
+test("resume help names the command for a paused item", async (t) => {
+  const { run } = await setup(t);
+  assert.match((await run("resume", "--help")).stdout, /resume <item>.*paused item/);
+});
+
+for (const scenario of ["paused", "paused-with-stop"]) {
+  // An unrelated stopped run must stay stopped when the owner releases the replacement.
+  test(`resume targets the paused item by default: ${scenario}`, async (t) => {
+    const { run, observed } = await setup(t, scenario);
+    const result = await run("resume", "item-1", "--command-id", "resume-1");
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /^Applied: resume-1 .* status item-1$/m);
+    assert.deepEqual((await observed()).writes, [
+      { operationName: "ResumeWork", expectedRevision: "7", payload: { target: { variant: "item" } } },
+    ]);
+  });
+}
+
+test("resume can name a paused item's predecessor and never substitutes the item for another run", async (t) => {
+  const { run, observed } = await setup(t, "paused");
+  assert.equal((await run("resume", "item-1", "run-other")).status, 1);
+  const result = await run("resume", "item-1", "run-1");
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual((await observed()).writes, [
+    { operationName: "ResumeWork", expectedRevision: "7", payload: { target: { variant: "run", runId: "run-1" } } },
+  ]);
+});
+
+test("resume does not retry if the paused item moved on after the read", async (t) => {
+  const { run, observed } = await setup(t, "paused-meanwhile");
+  const result = await run("resume", "item-1");
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /stale_revision/);
+  // The predecessor is still visible, but the item no longer waits for it.
+  assert.match((await run("resume", "item-1", "run-1")).stderr, /no_stopped_run/);
+  assert.deepEqual((await observed()).writes, [
+    { operationName: "ResumeWork", expectedRevision: "7", payload: { target: { variant: "item" } } },
+  ]);
 });
 
 const shown = `sha256:${"b".repeat(64)}`;

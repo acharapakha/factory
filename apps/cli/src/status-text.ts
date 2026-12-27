@@ -259,7 +259,10 @@ function openTold(facts: Facts): Told {
     case "running":
       return runningTold(facts, nobody);
     case "paused":
-      return ["The work is paused.", "somebody has to let it go on."];
+      return [
+        "The work is paused.",
+        `somebody has to let it go on.\n  Let it go on: ${commandLine(facts.project, "resume", facts.work.itemId)}`,
+      ];
     case "parked_migration":
     case "parked_runtime":
       return [
