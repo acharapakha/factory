@@ -15,7 +15,8 @@ const refusals = {
   POLICY_STORE_UNAVAILABLE: { mode: "unavailable", status: 503, retryable: true },
 } satisfies Record<Refusal, { mode: string; status: number; retryable: boolean }>;
 
-const commandId = "command-1";
+// ChangeProject takes only a UUID.
+const commandId = "00000000-0000-4000-8000-000000000003";
 const expectedDigest = `sha256:${"a".repeat(64)}`;
 const target = { variant: "run", runId: "run-1" };
 const requests = {
