@@ -340,9 +340,9 @@ function projectSentences(word: string, isProblem: boolean) {
 
 function projectCases() {
   const known = [
-    ...states["x-extensible-enum"].map((word) => [word, false] as const),
-    ["added", false] as const,
-  ].concat([...codes["x-extensible-enum"], "added"].map((word) => [word, true] as const));
+    ...[...states["x-extensible-enum"], "added"].map((word) => [word, false] as const),
+    ...[...codes["x-extensible-enum"], "added"].map((word) => [word, true] as const),
+  ];
   const teams = (count: number) =>
     Array.from({ length: count }, (_, i) => ({ key: `DOC${i}`, name: `Docs "${i}" / Ä\\` }));
   const facts = known.flatMap(([word, isProblem]) =>
