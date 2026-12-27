@@ -98,34 +98,42 @@ function reservation(row: Readonly<Record<string, unknown>>) {
     lineage.some((f) => f.runId !== runId)
   )
     throw new Error("Invalid reserved turn");
-  return { runId, turn, lineage };
+  return { runId, turn, lineage, sealed: row.sealed === true };
 }
 
-const pending = "t.reserved and t.sealed_digest is null and t.checkpoint is null";
-const fields = "t.project_id,t.run_id,t.assignment_id,t.logical_turn_seq,t.lineage";
+const pending = "t.reserved and t.checkpoint is null";
+const fields =
+  "t.project_id,t.run_id,t.assignment_id,t.logical_turn_seq,t.lineage,t.sealed_digest is not null as sealed";
 export const reserved = declare<[readonly RunId[]], ReturnType<typeof reservation>>(
   "callback",
   `select ${fields} from public.turns t where ${pending} and t.run_id=any($1::varchar[])`,
   reservation,
 );
 
-// Sample so that missing histories at the front of the list cannot keep others waiting forever.
-export const leftovers = declare<[], ReturnType<typeof reservation>>(
+export const leftoverLimit = 16;
+export const leftovers = declare<[string], ReturnType<typeof reservation>>(
   "callback",
   `select ${fields} from public.turns t join public.run_fences f using(project_id,run_id)
    join public.runs r using(project_id,run_id)
-   where ${pending} and ${ended} and not exists (
+   where t.run_id collate "C" > $1 and ${pending} and ${ended} and not exists (
      select from public.stage_turns s where s.active and
        (s.project_id,s.item_id,s.traversal_id)=(r.project_id,r.item_id,r.traversal_id))
-   order by random() limit 16`,
+   order by t.run_id collate "C" limit ${leftoverLimit}`,
   reservation,
 );
 
+// The caller stops this run under its fence in the same transaction.
+export const abandonReserved = declare<[string], void>(
+  "callback",
+  "update public.turns set reserved=false,abandon_reason='stop_or_cancel' where run_id=$1 and reserved",
+  () => {},
+);
+
 // The caller holds the run fence. A checkpoint, seal or adoption since inspection wins.
-export const abandonReserved = declare<[string, string, number, string], void>(
+export const abandonLeftover = declare<[string, string, number, string], void>(
   "callback",
   `update public.turns t set reserved=false,abandon_reason='stop_or_cancel'
-   where t.run_id=$1 and t.assignment_id=$2 and t.logical_turn_seq=$3 and t.lineage=$4 and ${pending}
+   where t.run_id=$1 and t.assignment_id=$2 and t.logical_turn_seq=$3 and t.lineage=$4 and t.sealed_digest is null and ${pending}
      and exists(select from public.run_fences f where f.run_id=t.run_id and f.project_id=t.project_id and ${ended})`,
   () => {},
 );

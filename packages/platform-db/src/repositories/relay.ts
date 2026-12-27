@@ -45,7 +45,7 @@ export interface RelayTargets {
   publishWake(topic: string, eventId: string, signal: AbortSignal): Promise<void>;
   check(intent: sql.Dispatch, limit: DeliveryLimit): Promise<RelayAnswer | "absent">;
   dispatch(intent: sql.Dispatch, limit: DeliveryLimit): Promise<RelayAnswer>;
-  /** Without a host check, leave reservations alone. */
+  /** Without a host check, leave reservations of previously ended runs alone. */
   canAbandon?: CanAbandon;
   /** Reject when the server cannot be asked. */
   inspect(target: WorkflowTarget, limit: DeliveryLimit): Promise<WorkflowPresence>;

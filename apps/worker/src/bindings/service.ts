@@ -184,8 +184,10 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
         repositories: [{ ...place.repo, defaultBranch: baseRef }],
       };
       const sweep = async () => {
+        const progress = { reported: new Set<string>() };
         while (!signal.aborted) {
           await recoverStageTurns(context, {
+            progress,
             signal,
             report,
             inspect: (target) => sink.inspect(target, { signal, deadline: Date.now() + 30_000 }),

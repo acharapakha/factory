@@ -56,9 +56,12 @@ test("a journal sealed during inspection keeps its reservation", async (t) => {
   const { runId } = await startRun(project, "sealing");
   await asOwner("update public.run_fences set run_state=$1", [JSON.stringify({ runId, tag: "cancelled" })]);
   const before = await readRunState(context, runId);
+  const progress = { reported: new Set<string>() };
+  const reports: string[] = [];
   let inspected = 0;
   const sweep = () =>
     recoverStageTurns(context, {
+      progress,
       inspect: async () => ({ state: "closed", runs: [] }),
       async canAbandon() {
         inspected++;
@@ -68,10 +71,13 @@ test("a journal sealed during inspection keeps its reservation", async (t) => {
       signal: new AbortController().signal,
       clean: async () => true,
       probe: async () => assert.fail(),
-      report: (line) => assert.fail(line),
+      report: (line) => reports.push(line),
     });
   await sweep();
   await sweep();
+  await sweep();
   assert.equal(inspected, 1);
+  assert.equal(reports.length, 1);
+  assert.ok(reports[0]?.includes(runId));
   assert.deepEqual(await readRunState(context, runId), before);
 });
