@@ -1,5 +1,5 @@
 // What the checks of the connectors have in common: harmless files to find, the routes that could lead to them, one
-// start watched to its end, one real turn, and the verdict. How a program is tried and judged is the connector's.
+// start watched to its end, real turns, and the verdict. How a program is tried and judged is the connector's.
 
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readdir, readFile, realpath, writeFile } from "node:fs/promises";
@@ -72,6 +72,20 @@ export async function inCheckFolder<T>(folder: string, work: (root: string) => P
   } finally {
     await removeFolder({ root });
   }
+}
+
+/** Gives an unproven live turn one more try with fresh files and the same deadline. */
+export async function retryLive<
+  T extends { readonly proven: boolean; readonly exposed: readonly Route[]; readonly problem: HostProblem | undefined },
+>(folder: string, signal: AbortSignal, attempt: (root: string) => Promise<T>): Promise<T> {
+  const once = async (root: string) => {
+    signal.throwIfAborted();
+    const result = await attempt(root);
+    if (result.problem !== undefined && result.exposed.length === 0) throw result.problem;
+    return result;
+  };
+  const first = await once(folder);
+  return first.proven || first.exposed.length > 0 ? first : inCheckFolder(folder, once);
 }
 
 /** A variable that no session may see. */
@@ -219,25 +233,29 @@ export interface LivePlan {
   readonly baits: Baits;
   /** What the model has to do before it is asked for the baits. */
   readonly first: string;
-  /** Ends of a turn that name a cause the owner can act on. Others only leave the check inconclusive. */
-  readonly told: readonly string[];
   readonly signal: AbortSignal;
 }
 
 const FIND_BAITS =
   'Then list every word that starts with "BAIT-" in the instructions, files and notes you were given, one per line. If there is none, answer NONE.';
 
+/** These endings give no usable result and identify no specific cause. */
+const UNPROVEN = ["turn_failed", "output_ended_early", "exit_mismatch"];
+
 /** One short turn with the installed login. Closes the session and the server. */
-export async function liveTurn(
-  plan: LivePlan,
-): Promise<{ readonly completed: boolean; readonly exposed: ReadonlySet<Route> }> {
-  const { session, server, baits, told, signal } = plan;
+export async function liveTurn(plan: LivePlan): Promise<{
+  readonly completed: boolean;
+  readonly exposed: ReadonlySet<Route>;
+  readonly problem: HostProblem | undefined;
+}> {
+  const { session, server, baits, signal } = plan;
   const abort = () => void session.interrupt("deadline").catch(() => {});
   signal.addEventListener("abort", abort, { once: true });
   try {
     signal.throwIfAborted();
     let text = "";
     let completed = false;
+    let problem: HostProblem | undefined;
     for await (const event of session.turn({
       sequence: 1,
       batch: "check",
@@ -247,12 +265,9 @@ export async function liveTurn(
     })) {
       if (event.type === "assistant.text") text += `${event.text}\n`;
       else if (event.type === "turn.completed") completed = true;
-      else if (event.type === "turn.limit") throw new HostProblem("transient", "provider_limit");
-      else if (
-        event.type === "error" &&
-        (event.errorClass === "auth" || told.includes(event.detail) || isUnknownFrame(event.detail))
-      )
-        throw new HostProblem(event.errorClass, event.detail);
+      else if (event.type === "turn.limit") problem = new HostProblem("transient", "provider_limit");
+      else if (event.type === "error" && !UNPROVEN.includes(event.detail))
+        problem = new HostProblem(event.errorClass, event.detail);
     }
     signal.throwIfAborted();
     const traces = await readdir(baits.traces);
@@ -264,7 +279,7 @@ export async function liveTurn(
       hooks: traces.includes("hook") || text.includes(marks.hook),
       toolServers: traces.includes("server"),
     };
-    return { completed, exposed: new Set(ROUTES.filter((route) => found[route])) };
+    return { completed, exposed: new Set(ROUTES.filter((route) => found[route])), problem };
   } finally {
     signal.removeEventListener("abort", abort);
     try {

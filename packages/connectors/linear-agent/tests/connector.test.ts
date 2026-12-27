@@ -2,6 +2,8 @@
 // and how the real process is held.
 
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -538,6 +540,47 @@ describe("the real process", () => {
     } finally {
       delete process.env.FACTORY_CANARY;
     }
+  });
+
+  test("the agent and its child end when the host is killed", async (t) => {
+    await script('sleep 30 & echo "$$ $!" > "$dir/pids"; wait', async (file, dir) => {
+      // Keep the killed host's temporary folder inside the one the test removes.
+      const host = spawn(process.execPath, ["doomed-host.ts", file], {
+        cwd: import.meta.dirname,
+        env: { TMPDIR: dir },
+        stdio: "inherit",
+      });
+      const closed = once(host, "close");
+      const wait = { timeout: 5_000 };
+      let group: number | undefined;
+      try {
+        const [agent, child] = await t.waitFor(async () => {
+          const ids = await readFile(join(dir, "pids"), "utf8");
+          assert.match(ids, /^\d+ \d+\n$/);
+          return ids.trim().split(" ").map(Number);
+        }, wait);
+        assert.ok(agent && child);
+        group = -agent;
+        process.kill(group, 0);
+        process.kill(child, 0);
+        assert.ok(host.kill("SIGKILL"));
+        assert.deepEqual(await closed, [null, "SIGKILL"]);
+        await t.waitFor(() => {
+          for (const id of [agent, child, -agent]) assert.throws(() => process.kill(id, 0), { code: "ESRCH" });
+        }, wait);
+        group = undefined;
+      } finally {
+        host.kill("SIGKILL");
+        await closed;
+        if (group !== undefined) {
+          try {
+            process.kill(group, "SIGKILL");
+          } catch {
+            // Already gone.
+          }
+        }
+      }
+    });
   });
 
   // Why: a hung or endless agent would hold the caller and keep spending.

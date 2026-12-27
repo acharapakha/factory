@@ -30,6 +30,7 @@ export type ProjectOperationId =
   | "GetResult"
   | "GetSettingsChallenge"
   | "GetSpend"
+  | "GetTicket"
   | "GetTicketQueue"
   | "GetWorkContext"
   | "GetWorkProgress"

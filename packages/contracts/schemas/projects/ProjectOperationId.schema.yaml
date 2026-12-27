@@ -34,6 +34,7 @@ enum:
   - GetResult
   - GetSettingsChallenge
   - GetSpend
+  - GetTicket
   - GetTicketQueue
   - GetWorkContext
   - GetWorkProgress

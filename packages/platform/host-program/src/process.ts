@@ -26,7 +26,7 @@ export interface Running {
   complaint(): Promise<string>;
   /** Settles when the program and all its children are gone. Null: ended by a signal. */
   readonly ended: Promise<number | null>;
-  /** Interrupts, then kills. Settles like `ended`. */
+  /** Interrupts, then kills, unless the command requires an immediate kill. Settles like `ended`. */
   stop(): Promise<void>;
 }
 
@@ -38,6 +38,8 @@ export interface Command {
   readonly input: string;
   /** Reads standard error. Otherwise it is dropped unread. */
   readonly complaint?: boolean;
+  /** End the group immediately on stop, without an interrupt and a grace period. */
+  readonly killOnStop?: boolean;
 }
 
 /** Signals the whole group. False when no process is left in it. */
@@ -62,22 +64,39 @@ export async function exitCode(running: Running, signal: AbortSignal): Promise<n
 
 /** Runs a short command to its end and gives what it printed. Undefined: it failed, took too long or was stopped. */
 export async function runBriefly(command: Command, timeoutMs: number, stop?: AbortSignal): Promise<string | undefined> {
+  const result = await runBounded(command, timeoutMs, BRIEF_BYTES, stop);
+  return result.code === 0 ? result.stdout : undefined;
+}
+
+/** Some programs explain a failed call on stdout. Keep that answer, but never a partial one after a stop. */
+export async function runBounded(command: Command, timeoutMs: number, maxBytes: number, stop?: AbortSignal) {
   const late = AbortSignal.timeout(timeoutMs);
   const signal = stop === undefined ? late : AbortSignal.any([stop, late]);
-  if (signal.aborted) return undefined;
-  const running = await launch(command);
+  const stopped = () =>
+    ({
+      code: null,
+      stdout: "",
+      stopped: late.aborted && signal.reason === late.reason ? "timeout" : "aborted",
+    }) as const;
+  if (signal.aborted) return stopped();
+  const running = await launch({ ...command, input: null });
   const abort = () => void running.stop().catch(() => {});
   signal.addEventListener("abort", abort, { once: true });
-  if (signal.aborted) abort();
   try {
+    // A stop while the gate was opening must not send the task.
+    if (signal.aborted) return stopped();
+    running.send(command.input);
+    running.send(null);
     const parts: Uint8Array[] = [];
     let size = 0;
     for await (const part of running.output) {
+      if (signal.aborted) return stopped();
       size += part.length;
-      if (size > BRIEF_BYTES) return undefined;
+      if (size > maxBytes) return { code: null, stdout: "", stopped: "output_limit" as const };
       parts.push(part);
     }
-    return (await exitCode(running, signal)) === 0 ? Buffer.concat(parts).toString("utf8") : undefined;
+    const code = await exitCode(running, signal);
+    return signal.aborted ? stopped() : { code, stdout: Buffer.concat(parts).toString("utf8") };
   } finally {
     signal.removeEventListener("abort", abort);
     await running.stop();
@@ -134,7 +153,7 @@ export async function launch(command: Omit<Command, "input"> & { readonly input:
   let stopping: Promise<void> | undefined;
   const stop = async (): Promise<void> => {
     try {
-      if (!over) signalGroup(id, "SIGINT");
+      if (!over) signalGroup(id, command.killOnStop ? "SIGKILL" : "SIGINT");
       if (!(await settles(ended, GRACE_MS))) {
         if (!over) signalGroup(id, "SIGKILL");
         if (!(await settles(ended, 2 * GONE_MS))) throw new HostProblem("fatal", "process_left_behind");

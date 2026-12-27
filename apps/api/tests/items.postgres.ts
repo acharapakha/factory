@@ -86,7 +86,11 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
       }
     }};
     const server = await startHttp({ host: "127.0.0.1", port: 0, clientAuth: clientAuth(PROJECT), checks }, [
-      ...intakeBindings({ db, servingBuild: "test", source: async () => source }),
+      ...intakeBindings({
+        db, servingBuild: "test",
+        // Simulate removing this setup before EX-10 returns to the preview binding.
+        source: async () => source.asked.has("EX-10") ? undefined : source,
+      }),
       ...workBindings(db, "test"),
       ...spendBindings(db),
       ...resultBindings(db, { get: async () => ({ ok: true, value: Buffer.from(process.env.RESULT) }) }),
@@ -115,11 +119,12 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
       projectId,
       onDeprecation: () => {},
     });
-  const start = (id: string, ticketRef = "EX-1", as = "owner", workType?: string) => {
+  const start = (id: string, ticketRef = "EX-1", as = "owner", workType?: string, expectedRevision?: string) => {
     assert.ok(validateCommandId(id));
     return client(as).submitIntake({
       commandId: id,
       schemaId: "urn:factory:intake:SubmitIntake:1",
+      ...(expectedRevision !== undefined && { expectedRevision }),
       payload: { ticketRef, ...(workType !== undefined && { workType }) },
     });
   };
@@ -137,11 +142,82 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
     owner: client("owner"),
     member: client("member"),
     stranger: client("stranger"),
+    unverified: client("unverified"),
     start,
     trackerReads,
   };
 }
 const problem = (code: string) => (error: unknown) => error instanceof ApiError && error.problem.code === code;
+
+// Unlike the queue, a preview spends a tracker read and reveals the full text.
+test("only the owner in person can preview a ticket", async (t) => {
+  const { owner, member, stranger, unverified, trackerReads } = await setup(t);
+  for (const client of [member, stranger, unverified])
+    await assert.rejects(client.getTicket("EX-1"), problem("access_denied"));
+  assert.equal(await trackerReads(), 0);
+  assert.deepEqual((await owner.getTicket("EX-3")).answer, { variant: "refusal", reason: "closed_ticket" });
+  assert.deepEqual((await owner.getTicket("EX-4")).answer, { variant: "refusal", reason: "timeout" });
+});
+
+test("a preview is refused if its project setup was removed during the tracker read", async (t) => {
+  const { owner, trackerReads } = await setup(t);
+  assert.deepEqual((await owner.getTicket("EX-10")).answer, {
+    variant: "refusal",
+    reason: "project_changed",
+  });
+  assert.equal(await trackerReads(), 1);
+});
+
+// A stale start must leave the project free, and its receipt must survive later edits.
+test("a ticket that changed after it was shown is not started", async (t) => {
+  const { owner, start, trackerReads } = await setup(t);
+  const { answer } = await owner.getTicket("EX-8");
+  assert.ok(answer.variant === "ticket");
+  const submit = (revision: string) => start("seen", "EX-8", "owner", undefined, revision);
+  const receipt = await submit(answer.revision);
+  assert.equal(receipt.disposition, "declined");
+  assert.deepEqual(receipt.decline, {
+    code: "stale_revision",
+    recovery: { variant: "ref", recoveryRef: "ticket_changed" },
+  });
+  assert.deepEqual((await owner.listWork()).items, []);
+  const fresh = (await owner.getTicket("EX-8")).answer;
+  assert.ok(fresh.variant === "ticket" && fresh.description === "Edited");
+  assert.deepEqual(await submit(answer.revision), receipt);
+  await assert.rejects(submit(fresh.revision), problem("IDEMPOTENCY_CONFLICT"));
+  assert.equal(await trackerReads(), 3);
+  assert.equal((await start("another")).disposition, "applied");
+});
+
+// The list title loses the end. Intake must use the full text, also on a retry after a timeout.
+test("start stores the shown text after a label change and replays without another read", async (t) => {
+  const { owner, start, trackerReads, context } = await setup(t);
+  const submit = (revision: string) => start("same", "EX-9", "owner", undefined, revision);
+  await assert.rejects(submit("no-digest"), problem("invalid_request"));
+  assert.equal(await trackerReads(), 0);
+  const { answer } = await owner.getTicket("EX-9");
+  assert.ok(answer.variant === "ticket");
+  assert.equal(answer.title, "Title".repeat(110));
+  assert.deepEqual(answer.comments, ["first", "second"]);
+  assert.equal(answer.labels.untrusted, true);
+  await assert.rejects(submit(answer.revision), problem("POLICY_STORE_UNAVAILABLE"));
+  const receipt = await submit(answer.revision);
+  const id = receipt.resultingRef?.id;
+  assert.ok(validateItemId(id));
+  const stored = await readItemIntake(context, id);
+  assert.ok(stored);
+  assert.deepEqual(stored.ticket.objective.labels, answer.labels);
+  const { text } = stored.ticket.objective;
+  const data: { title: { text: string }; description: { text: string }; comments: { text: string }[] } = JSON.parse(
+    text.slice(text.indexOf("\n") + 1),
+  );
+  assert.deepEqual(
+    [data.title.text, data.description.text, data.comments.map((comment) => comment.text)],
+    [answer.title, answer.description, answer.comments],
+  );
+  assert.deepEqual(await submit(answer.revision), receipt);
+  assert.equal(await trackerReads(), 3);
+});
 
 // Why: an identifier still needs the exact check. A timeout on a reason must leave the command retryable.
 test("exact checks cover identifiers and a pattern scan timeout can be retried", async (t) => {

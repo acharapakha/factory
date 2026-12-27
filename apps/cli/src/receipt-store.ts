@@ -5,13 +5,36 @@ import { dirname, join, resolve } from "node:path";
 
 export const ID = /^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$/;
 export const OPERATION = /^[A-Z][A-Za-z0-9]{0,63}$/;
-const DIGEST = /^sha256:[a-f0-9]{64}$/;
+export const DIGEST = /^sha256:[a-f0-9]{64}$/;
+
+interface SeenStart {
+  readonly ticketRef: string;
+  readonly workType?: string;
+  readonly expectedRevision: string;
+}
+
+/** Only these validated arguments may appear in a command to copy. Never keep the ticket text. */
+export function isSeenStart(input: unknown): input is SeenStart {
+  if (!input || typeof input !== "object") return false;
+  return (
+    "ticketRef" in input &&
+    typeof input.ticketRef === "string" &&
+    ID.test(input.ticketRef) &&
+    "expectedRevision" in input &&
+    typeof input.expectedRevision === "string" &&
+    DIGEST.test(input.expectedRevision) &&
+    (!("workType" in input) ||
+      (typeof input.workType === "string" && /^[a-z][a-z0-9_-]{0,63}$/.test(input.workType))) &&
+    Object.keys(input).length === ("workType" in input ? 3 : 2)
+  );
+}
 
 export interface Intent {
   readonly commandId: string;
   readonly operation: string;
   readonly project: string;
   readonly digest: string;
+  readonly start?: SeenStart;
 }
 
 export class StoreUnavailable extends Error {}
@@ -79,7 +102,7 @@ export function receiptStore(stateDir: string, baseUrl: string) {
       if (
         value === null ||
         typeof value !== "object" ||
-        Object.keys(value).length !== 4 ||
+        Object.keys(value).length !== ("start" in value ? 5 : 4) ||
         !("commandId" in value) ||
         value.commandId !== commandId ||
         !("operation" in value) ||
@@ -93,7 +116,10 @@ export function receiptStore(stateDir: string, baseUrl: string) {
         !DIGEST.test(value.digest)
       )
         throw new StoreUnavailable();
-      return { commandId, operation: value.operation, project: value.project, digest: value.digest };
+      const intent = { commandId, operation: value.operation, project: value.project, digest: value.digest };
+      if (!("start" in value)) return intent;
+      if (value.operation !== "SubmitIntake" || !isSeenStart(value.start)) throw new StoreUnavailable();
+      return { ...intent, start: value.start };
     } finally {
       await handle.close();
     }

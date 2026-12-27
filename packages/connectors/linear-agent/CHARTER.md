@@ -4,7 +4,7 @@ name: linear-agent
 purpose: Reads and updates Linear tickets through a short-lived headless agent that already has the owner's Linear integration.
 owner: core
 implements_port: work-source
-imports: [ports/work-source]
+imports: [platform-host-program, ports/work-source]
 external:
   - {
       name: marked,
@@ -21,14 +21,14 @@ Implements the `work-source` port without a Linear app or key. Each call starts 
 
 - **Owns:** the agent's command line and environment, the gate in front of its calls, the check of its event stream, strict decoding of Linear's tool results, the limits to one workspace and its teams, and the confirmation of writes.
 - **Does not own:** any login. It never reads, stores or passes a token. The agent finds its own login through the home folder.
-- **May import:** its own port, `marked` and Node's built-in modules.
+- **May import:** its own port, `platform-host-program`, `marked` and Node's built-in modules.
 
 ## Interface
 
 - `linearAgentWorkSource(options)` returns a `WorkSource` with `dispose()`, which kills running agents and waits for them.
   - `organization` is the workspace ID and its name in Linear's web addresses. Every ticket must carry that name in its address. `health()` also checks the ID. For another workspace its reason is `other_organization:<ID>:<name>` of the login's own one, because Linear shows that ID nowhere.
   - `agent` names the Claude Code executable and the plugin that carries the Linear integration: its folder, its name and the name of the server in it. A Linear integration that is not in a plugin is not supported yet.
-  - `run` is the test seam for the process. The default starts a process group without a shell, and ends the whole group on a deadline, too much output or `dispose()`.
+  - `run` is the test seam for the process. The default uses `platform-host-program` to start a watched process group and ends the whole group on a deadline, too much output or `dispose()`.
 
   - `getIssueFacts(ids)` reads identity, team, state, revision and relations in one tracker call without text or comments. Missing or out-of-team tickets refuse the batch.
   - `listQueue()` starts one process for each 20 tickets that are to do or in progress, 100 at most, and at the same time one that counts up to 50 in triage and backlog. Linear gives the state of a related ticket in the same answer. Only a completed one is closed. The original of a duplicate is not in that answer, so its state is unknown. A ticket of the list is open whatever a relation says, a relation counts when only one of the two tickets names it, and one with an unknown name makes its ticket wait for something unknown. Linear gives no total, so each page starts with the last ticket of the one before; when the list has moved, it says that it is not complete.
@@ -91,4 +91,4 @@ A write takes three processes, about 20 s. Its text is also written out by the m
 
 ## State
 
-None between calls, except which writes wait for each other. Running processes are held until they end. If the host is killed, a running agent finishes its one call on its own.
+None between calls, except which writes wait for each other. Running processes are held until they end. If the host is killed, the watcher ends the agent's group. The call's temporary folder may remain.
