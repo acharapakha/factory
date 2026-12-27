@@ -12,6 +12,18 @@ const MESSAGES = new Map<string, string>([
   ["stale_revision", "The target revision has changed."],
   ["attempt_superseded", "A later attempt superseded this one."],
   ["access_denied", "The requested resource is unavailable to this login."],
+  [
+    "agent_login_missing",
+    "Set FACTORY_TOKEN_FILE to the file with the agent's own login. FACTORY_TOKEN is not used here, because it can be the owner's. The owner makes the file as deploy/local/README.md says under \"Let an agent use the factory\".",
+  ],
+  [
+    "agent_login_required",
+    "This tool needs a chat login. Ask the owner to run login create <device> --chats and put that login in the file named by FACTORY_TOKEN_FILE.",
+  ],
+  [
+    "agent_login_unproven",
+    'This login opens no project, so the tool can\'t tell a chat\'s login from the owner\'s and does nothing. If the factory is starting, try again in a minute. Otherwise the owner runs node deploy/local/factory.ts project inventory. It lists every stored project, also archived ones, which are not served. Only if it lists none, the owner sets up the first one as deploy/local/README.md says under "Write the project file" and "Start".',
+  ],
   ["project_required", "Choose a project with --project."],
   ["unroutable", "The request has no eligible route."],
   ["client_too_old", "Upgrade the client to continue."],
@@ -38,6 +50,11 @@ const MESSAGES = new Map<string, string>([
   ["client_unconfigured", "Set FACTORY_API_URL to the API address."],
   ["spend_unavailable", "This factory does not offer a cost report. Update the factory to see estimated costs."],
   ["operation_unavailable", "This operation is unavailable in the selected project."],
+  ["viewer_ended", "The viewer ended unexpectedly."],
+  [
+    "viewer_unavailable",
+    "Run attach from a factory checkout with tmux installed and an xterm, screen or tmux terminal.",
+  ],
   ["receipt_store_unavailable", "The local receipt store is unavailable."],
   ["receipt_mismatch", "The receipt does not match the stored command."],
   ["result_unavailable", "The stored research brief could not be verified. Nothing was shown."],
@@ -101,9 +118,24 @@ const MESSAGES = new Map<string, string>([
     "no_stopped_run",
     "The item has no such stopped run, so there is nothing to let go on. The status command says what happens now.",
   ],
+  ["project_refused", "The factory refused the request. The list of projects says why."],
   ["request_failed", "The API request failed."],
 ]);
 
+/** With a login from a file it is an agent that reads this. It must not be told to make itself a login. */
+const FOR_AGENTS = new Map<string, string>([
+  [
+    "unauthenticated",
+    "The file in FACTORY_TOKEN_FILE holds no valid login. It is missing, others can read it, or the login is more than 30 days old, revoked or replaced. Ask the owner for a new one.",
+  ],
+  [
+    "access_denied",
+    "This login may not do that, or there is no such thing. A chat login can read and start tickets in the owner's projects. Ask the owner if a decision or more access is needed.",
+  ],
+]);
+
 export function refusalMessage(code: string): string {
+  const own = process.env.FACTORY_TOKEN_FILE ? FOR_AGENTS.get(code) : undefined;
+  if (own) return own;
   return MESSAGES.get(code) ?? "The request was refused.";
 }

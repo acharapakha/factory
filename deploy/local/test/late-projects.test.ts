@@ -30,6 +30,7 @@ import { deviceLogins } from "../../../packages/connectors/client-auth-file/src/
 import { fileSecretStore } from "../../../packages/connectors/secrets-file/src/index.ts";
 import { ApiError, createClient } from "../../../packages/contracts/src/sdk.ts";
 import { writePrivate } from "../factory.ts";
+import { freePorts } from "./free-ports.ts";
 import { id, PROJECT, recoveryHome } from "./home.ts";
 
 interface Readiness {
@@ -144,12 +145,8 @@ async function until(done: () => boolean, what: () => string) {
   }
 }
 
-/** The tests run side by side. Each factory takes four ports, beside the ones of the recovery tests. */
-let port = 29570;
-
 async function factory(t: TestContext) {
-  const first = port;
-  port += 10;
+  const first = await freePorts(4);
   const launchers: ChildProcess[] = [];
   // Before the home, which removes its folder and with it the list of the running programs.
   t.after(async () => {
@@ -230,6 +227,13 @@ done`;
     const ended = () => child.exitCode !== null || child.signalCode !== null;
     await until(
       () => ended() || text.includes("The factory runs"),
+      () => text,
+    );
+    // The queue opens a moment after that line. Until then the API sends every request away.
+    const starting = ({ additions: queue }: Readiness) =>
+      queue?.open === false && queue.because === "maintenance" && !queue.holdSince;
+    await until(
+      () => ended() || !starting(readiness()),
       () => text,
     );
     return {

@@ -1,9 +1,14 @@
+import { randomUUID } from "node:crypto";
+import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
+import { operations } from "@acharapakha/factory-contracts/operations";
 import { ApiError, type CallOptions, createClient } from "@acharapakha/factory-contracts/sdk";
 import { commandLine } from "@acharapakha/factory-contracts/words";
 import type { Outcome, Verb } from "./index.ts";
 import { InputCancelled, NoTerminal } from "./input-errors.ts";
+import { CLOSED, shownProject } from "./project-text.ts";
 import {
   digest,
   ID,
@@ -14,8 +19,12 @@ import {
   receiptStore,
   StoreUnavailable,
 } from "./receipt-store.ts";
+import { refusalMessage } from "./refusal-message.ts";
 
 export type Client = ReturnType<typeof createClient>;
+export type InstanceProjects = Awaited<ReturnType<Client["listInstanceProjects"]>>;
+type RequestProjectInput = Parameters<Client["requestProject"]>[0];
+type ProjectRequest = Omit<RequestProjectInput, "requestId"> & { readonly requestId?: string | undefined };
 type Receipt = Awaited<ReturnType<Client["getCommand"]>>;
 type Versions = Awaited<ReturnType<Client["getVersions"]>>;
 type Json = string | number | boolean | null | readonly Json[] | { readonly [key: string]: Json };
@@ -38,18 +47,70 @@ class Refusal extends Error {
   }
 }
 
+/** The login in a file of its own. It wins over FACTORY_TOKEN, so an agent in the owner's terminal keeps its own login. */
+function tokenIn(file: string): string {
+  try {
+    const stat = statSync(file);
+    if (stat.isFile() && stat.uid === process.getuid?.() && (stat.mode & 0o077) === 0 && stat.size <= 4096)
+      return readFileSync(file, "utf8").trim();
+  } catch {
+    // Said below, without the path.
+  }
+  throw new Refusal("unauthenticated");
+}
+
 export function environmentBinding(): Binding {
-  const { FACTORY_API_URL, FACTORY_STATE_DIR, FACTORY_TOKEN } = process.env;
+  const { FACTORY_API_URL, FACTORY_STATE_DIR, FACTORY_TOKEN_FILE: file } = process.env;
   // "localhost:8090" parses, with "localhost:" as its protocol.
   if (!FACTORY_API_URL || !["http:", "https:"].includes(URL.parse(FACTORY_API_URL)?.protocol ?? "")) {
     throw new Refusal("client_unconfigured");
   }
-  if (!FACTORY_TOKEN?.trim()) throw new Refusal("unauthenticated");
-  return { baseUrl: FACTORY_API_URL, token: FACTORY_TOKEN, stateDir: FACTORY_STATE_DIR || join(homedir(), ".factory") };
+  const token = file ? tokenIn(file) : process.env.FACTORY_TOKEN;
+  if (!token?.trim()) throw new Refusal("unauthenticated");
+  // Commands of two logins don't share a folder.
+  const stateDir = FACTORY_STATE_DIR || (file ? `${resolve(file)}.state` : join(homedir(), ".factory"));
+  return { baseUrl: FACTORY_API_URL, token, stateDir };
+}
+
+/** For a program that an agent's app starts: it inherits the owner's environment, so FACTORY_TOKEN never counts. */
+export function agentBinding(): Binding {
+  if (!process.env.FACTORY_TOKEN_FILE) throw new Refusal("agent_login_missing");
+  return environmentBinding();
 }
 
 function supportsPublicV1(versions: Versions): boolean {
   return versions.families.some(({ family, majors }) => family === "public" && majors.includes(1));
+}
+
+type ClientFor = (projectId?: string) => Client;
+type CheckLogin = (binding: Binding, client: ClientFor, call: CallOptions) => Promise<void>;
+const reads = new Set<string>(
+  operations.filter(({ method }) => method === "GET").map(({ operationId }) => operationId),
+);
+// An operation missing from this client's catalogue cannot be assumed to be a read.
+const chatOperation = (id: string) => reads.has(id) || id === "SubmitIntake" || id === "RequestProject";
+
+/** Qualify each API and credential before the tool's first request outside capability discovery. */
+export function chatLoginCheck(): CheckLogin {
+  let checked: { binding: Binding; allowed: boolean } | undefined;
+
+  async function inspect(client: ClientFor, call: CallOptions) {
+    const { operations, authorizedChoices, versions } = await client().getCapabilities(call);
+    if (!supportsPublicV1(versions)) throw new Refusal("unsupported_version");
+    if (!operations.every(chatOperation)) return false;
+    // Only a project's operations tell an owner from a chat. The instance can give both the same answer.
+    if (!authorizedChoices.length) throw new Refusal("agent_login_unproven");
+    const projects = await Promise.all(authorizedChoices.map((id) => client(id).getProjectCapabilities(call)));
+    return projects.every(({ operations }) => operations.every(chatOperation));
+  }
+
+  return async (binding, client, call) => {
+    if (checked?.binding.baseUrl !== binding.baseUrl || checked.binding.token !== binding.token) {
+      checked = undefined;
+      checked = { binding, allowed: await inspect(client, call) };
+    }
+    if (!checked.allowed) throw new Refusal("agent_login_required");
+  };
 }
 
 function knownFailure(error: unknown, commandId?: string): Outcome | undefined {
@@ -110,7 +171,19 @@ export function receiptOutcome(
   }
 }
 
-export function createCommands(binding: () => Binding, { requestMs = 30_000, dispositionMs = 2_000 } = {}) {
+interface Options {
+  readonly requestMs?: number;
+  readonly dispositionMs?: number;
+  /** How long to look what comes of a request for a project. Setup can take longer. */
+  readonly projectMs?: number;
+  readonly signal?: AbortSignal | undefined;
+  readonly checkLogin?: CheckLogin;
+}
+
+export function createCommands(
+  binding: () => Binding,
+  { requestMs = 30_000, dispositionMs = 2_000, projectMs = 20_000, signal, checkLogin }: Options = {},
+) {
   const request = { timeoutMs: requestMs };
   const wait = { timeoutMs: dispositionMs };
   // Counts the commands about to be sent, so that a read can tell whether one went out during it.
@@ -122,35 +195,50 @@ export function createCommands(binding: () => Binding, { requestMs = 30_000, dis
     return { status: "refused", code: "api_unreachable", origin: new URL(binding().baseUrl).origin };
   }
 
-  function context() {
-    const { stateDir, baseUrl, token } = binding();
+  async function context() {
+    const bound = binding();
+    const { stateDir, baseUrl, token } = bound;
     const base = new URL(baseUrl).href.replace(/\/$/, "");
     const client = (projectId?: string, beforeSend?: () => Promise<void>) =>
       createClient({
         baseUrl: base,
+        ...(signal && { signal }),
         token,
         ...(projectId === undefined ? {} : { projectId }),
         ...(beforeSend === undefined ? {} : { beforeSend }),
         onDeprecation: () => {},
       });
-    return { client, store: receiptStore(stateDir, base) };
+    await checkLogin?.(bound, client, request);
+    return { client, store: receiptStore(stateDir, base), binding: { baseUrl: base, token } };
   }
 
-  async function discover(
-    client: ReturnType<typeof context>["client"],
-    project: string | undefined,
-    operations: readonly string[],
-  ) {
+  function requireChatOperations(operations: readonly string[]) {
+    if (checkLogin && !operations.every(chatOperation)) throw new Refusal("agent_login_required");
+  }
+
+  async function instance(client: ClientFor) {
     const discovery = client();
     if (!supportsPublicV1(await discovery.getVersions(request))) throw new Refusal("unsupported_version");
-    const { authorizedChoices, versions } = await discovery.getCapabilities(request);
+    const { authorizedChoices, operations, versions } = await discovery.getCapabilities(request);
     if (!supportsPublicV1(versions)) throw new Refusal("unsupported_version");
+    requireChatOperations(operations);
+    return { authorizedChoices, operations };
+  }
+
+  async function projectCapabilities(client: Client) {
+    const capabilities = await client.getProjectCapabilities(request);
+    requireChatOperations(capabilities.operations);
+    return capabilities;
+  }
+
+  async function discover(client: ClientFor, project: string | undefined, operations: readonly string[]) {
+    const { authorizedChoices } = await instance(client);
     if (project === undefined && authorizedChoices.length > 1) throw new Refusal("project_required", authorizedChoices);
     const selected =
       project === undefined ? authorizedChoices[0] : authorizedChoices.find((choice) => choice === project);
     if (selected === undefined) throw new Refusal("access_denied");
     const scoped = client(selected);
-    const capabilities = await scoped.getProjectCapabilities(request);
+    const capabilities = await projectCapabilities(scoped);
     if (!supportsPublicV1(capabilities.versions)) throw new Refusal("unsupported_version");
     if (operations.some((operation) => !capabilities.operations.includes(operation))) {
       throw new Refusal("operation_unavailable");
@@ -169,15 +257,153 @@ export function createCommands(binding: () => Binding, { requestMs = 30_000, dis
   }
 
   return {
+    /** The projects that this login opens. */
+    async projects(): Promise<Outcome> {
+      try {
+        const { client } = await context();
+        const { authorizedChoices, operations } = await instance(client);
+        // The server offers this list to every login, and gives it only to the owner and their chats.
+        const instanceList = operations.includes("ListInstanceProjects")
+          ? await client()
+              .listInstanceProjects(request)
+              .catch((error: unknown) => {
+                if (error instanceof ApiError && error.problem.code === "access_denied") return undefined;
+                throw error;
+              })
+          : undefined;
+        if (instanceList) {
+          const { projects, acceptsProjects, closedBecause } = instanceList;
+          const rows = projects.map((row) => shownProject(row, projects, closedBecause));
+          const text = rows.map(({ projectId = "-", name, now }) => `${projectId}  ${JSON.stringify(name)}  ${now}`);
+          if (!rows.length) text.push("This login opens no project.");
+          if (closedBecause) text.push(CLOSED[closedBecause]);
+          return { status: "ok", data: { projects: rows, acceptsProjects, closedBecause }, text: text.join("\n") };
+        }
+        const projects = await Promise.all(
+          authorizedChoices.map(async (id) => {
+            const { projectId, name } = await projectCapabilities(client(id));
+            return { projectId, name };
+          }),
+        );
+        const text = projects.map(({ projectId, name }) => `${projectId}  ${JSON.stringify(name)}`);
+        return { status: "ok", data: { projects }, text: text.join("\n") || "This login opens no project." };
+      } catch (error) {
+        return knownFailure(error) ?? unreachable(error) ?? { status: "refused", code: "request_failed" };
+      }
+    },
+    /**
+     * Asks for one more project, and looks for a while what comes of it. With the `requestId` of an earlier call it asks
+     * for the same request again, which the factory stores only once.
+     */
+    async addProject({ requestId: earlier, ...input }: ProjectRequest): Promise<Outcome> {
+      const body = { ...input, requestId: earlier ?? randomUUID() };
+      const { requestId } = body;
+      let sent = false;
+      let checked = false;
+      // Whether an attempt without an answer may have stored the request already.
+      let doubt = earlier !== undefined;
+      try {
+        const { client: makeClient } = await context();
+        const { operations } = await instance(makeClient);
+        if (!["RequestProject", "ListInstanceProjects"].every((operation) => operations.includes(operation)))
+          throw new Refusal("operation_unavailable");
+        const client = makeClient();
+        // A request that the factory already has is answered even while it takes no new ones, or can't list any.
+        if (!earlier) {
+          const { closedBecause } = await client.listInstanceProjects(request);
+          if (closedBecause) return { status: "refused", code: "projects_closed", sentence: CLOSED[closedBecause] };
+        }
+        checked = true;
+        const submission = makeClient(undefined, async () => {
+          sent = true;
+        });
+        const send = () => submission.requestProject(body, request);
+        // The same request can be sent twice, so a lost answer is no reason to leave the caller in doubt.
+        const { name, state } = await send().catch((error: unknown) => {
+          if (error instanceof ApiError || !sent) throw error;
+          doubt = true;
+          return send();
+        });
+
+        // From here on the factory has the request. A look that fails changes nothing about it.
+        let row: InstanceProjects["projects"][number] = { name, state, ...input };
+        let rows: InstanceProjects["projects"] = [];
+        const end = Date.now() + projectMs;
+        const left = () => (signal?.aborted ? 0 : end - Date.now());
+        const over = () => ["ready", "down", "refused"].includes(row.state);
+        async function look() {
+          const timeoutMs = Math.min(requestMs, left());
+          if (timeoutMs <= 0) return;
+          const list = await client.listInstanceProjects({ timeoutMs }).catch(() => undefined);
+          rows = list?.projects ?? rows;
+          row = rows.find((each) => each.requestId === requestId) ?? row;
+        }
+        // The answer to a repeated request can be final, but only the list says why.
+        if (over()) await look();
+        while (!over() && left() > 0) {
+          await pause(Math.min(1_000, left()), undefined, { signal }).catch(() => {});
+          await look();
+        }
+        const project = shownProject(row, rows);
+        const { now } = project;
+        if (row.state === "refused")
+          return { status: "refused", code: row.problem?.code ?? "project_refused", sentence: now };
+        if (row.state === "down")
+          return { status: "refused", code: row.problem?.code ?? "project_down", sentence: now };
+        if (row.state !== "ready")
+          return {
+            status: "project_request",
+            state: "pending",
+            requestId,
+            project,
+            message: `The factory has the request. ${now}`,
+          };
+        return { status: "ok", data: { project, settled: true }, text: `${row.name}: ${now}` };
+      } catch (error) {
+        // The client checks the form of a request before it sends it.
+        if (checked && !sent && error instanceof TypeError)
+          return {
+            status: "refused",
+            code: "invalid_request",
+            sentence:
+              "Name the repository as owner/name or by its GitHub address, and the team by its key or its full name. A name for the project has small letters, digits and hyphens.",
+          };
+        const code = error instanceof ApiError ? error.problem.code : undefined;
+        const unavailable = code === "POLICY_STORE_UNAVAILABLE" || code === "login_unavailable";
+        const known = knownFailure(error);
+        // Without the launcher's word no project is served, so a login that was good before can't be told apart now.
+        const unproven = error instanceof Refusal && error.code === "agent_login_unproven";
+        // These two judge the request itself. Any other refusal of a repeat says nothing about the attempt before it.
+        const judged = code === "IDEMPOTENCY_CONFLICT" || code === "invalid_request";
+        if (!sent && (!doubt || (known && !unavailable && !unproven)))
+          return known ?? unreachable(error) ?? { status: "refused", code: "request_failed" };
+        if (sent && known && (judged || !(doubt || code === "POLICY_STORE_UNAVAILABLE"))) return known;
+        const why =
+          code === undefined || unavailable
+            ? "It did not answer, or it takes no new projects now."
+            : refusalMessage(code);
+        return {
+          status: "project_request",
+          state: "unknown",
+          requestId,
+          message: `It is not known whether the factory has the request. ${why}`,
+        };
+      }
+    },
     async read(
       project: string | undefined,
       operations: readonly string[],
-      run: (scope: Awaited<ReturnType<typeof discover>>, call: CallOptions) => Promise<Outcome>,
+      run: (
+        scope: Awaited<ReturnType<typeof discover>>,
+        call: CallOptions,
+        binding: Awaited<ReturnType<typeof context>>["binding"],
+      ) => Promise<Outcome>,
     ): Promise<Outcome> {
       const before = sends;
       try {
-        const scope = await discover(context().client, project, operations);
-        return await run(scope, request);
+        const { client, binding } = await context();
+        const scope = await discover(client, project, operations);
+        return await run(scope, request, binding);
       } catch (error) {
         if (error instanceof NoTerminal || error instanceof InputCancelled) throw error;
         const stopped = sends === before ? unreachable(error) : undefined;
@@ -205,7 +431,7 @@ export function createCommands(binding: () => Binding, { requestMs = 30_000, dis
       );
 
       try {
-        const { client: makeClient, store } = context();
+        const { client: makeClient, store } = await context();
         const { client, project, operations } = await discover(makeClient, command.project, [operation, "GetCommand"]);
         let start: Intent["start"];
         // Older servers accept expectedRevision but ignore it. Check again at dispatch after a long confirmation.
@@ -245,7 +471,7 @@ export function createCommands(binding: () => Binding, { requestMs = 30_000, dis
     async lookup(commandId: string, project: string | undefined): Promise<Outcome> {
       if (!ID.test(commandId)) return { status: "usage", message: "name a command ID" };
       try {
-        const { client: makeClient, store } = context();
+        const { client: makeClient, store } = await context();
         const intent = await store.lookup(commandId);
         if (!intent) return { status: "unknown", commandId, unsent: true };
         if (project !== undefined && project !== intent.project) throw new Refusal("receipt_mismatch");

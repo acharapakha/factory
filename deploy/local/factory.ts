@@ -106,6 +106,7 @@ export interface Stack {
   readonly database: string;
   readonly postgresPort: number;
   readonly temporalPort: number;
+  readonly tracesPort?: number;
   readonly passwords: Readonly<Record<string, string>>;
 }
 
@@ -135,6 +136,7 @@ export interface Project {
   readonly effort: string;
   readonly extraProfiles: WorkerProfiles;
   readonly allowedHosts?: readonly string[];
+  readonly trackerStatus?: { readonly connectorInstanceId: string; readonly teamIds: readonly string[] };
   /** Whether the owner confirms a merge with a code from their authenticator, or with a plain yes. */
   readonly approvalCode: boolean;
   /** Paths whose change always waits for the owner, besides what the factory's own rules find. */
@@ -340,33 +342,41 @@ function programs(
       command: [node, "apps/api/src/main.ts", "project", "find", request, first.file, projectId],
       withinMs: 300_000,
     }),
-    api: (projects: readonly Project[], recoveryOnly = false): Program => ({
-      name: "API",
-      command: [node, "apps/api/src/main.ts"],
-      cwd,
-      env: {
-        ...plain,
-        FACTORY_API_HOST: LOOPBACK,
-        FACTORY_API_PORT: String(own.api),
-        ...(projects[0] && mode(projects[0])),
-        FACTORY_DATA_ROOT: data,
-        FACTORY_LOGIN_ROOT: logins,
-        FACTORY_PROJECT_REQUESTS: requestFolder(at),
-        ...database,
-        FACTORY_INSTANCE_ID: INSTANCE_ID,
-        ...(projects.length && { FACTORY_PROJECTS: temporal(projects).FACTORY_PROJECTS }),
-        ...(projects.length &&
-          !recoveryOnly && {
-            FACTORY_MCP_PORT: String(own.tools),
-            FACTORY_RUNNER_PORT: String(own.runner),
-          }),
-        FACTORY_SCANNER: machine.scanner,
-        FACTORY_ACCOUNT_FILE: accountFile(at),
-        FACTORY_CLAUDE_PROGRAM: machine.claudeProgram,
-        FACTORY_LINEAR_PLUGIN: machine.linearPlugin,
-      },
-      ready: /^Listening on /,
-    }),
+    api: (projects: readonly Project[], recoveryOnly = false): Program => {
+      const permissions = projects.flatMap(({ projectId, trackerStatus }) =>
+        trackerStatus && !recoveryOnly ? [{ projectId, ...trackerStatus }] : [],
+      );
+      return {
+        name: "API",
+        // Allow the active Linear call and its read-back to finish, including their quota checks.
+        ...(permissions.length && { stopWithinMs: 150_000 }),
+        command: [node, "apps/api/src/main.ts"],
+        cwd,
+        env: {
+          ...plain,
+          FACTORY_API_HOST: LOOPBACK,
+          FACTORY_API_PORT: String(own.api),
+          ...(projects[0] && mode(projects[0])),
+          FACTORY_DATA_ROOT: data,
+          FACTORY_LOGIN_ROOT: logins,
+          FACTORY_PROJECT_REQUESTS: requestFolder(at),
+          ...database,
+          FACTORY_INSTANCE_ID: INSTANCE_ID,
+          ...(projects.length && { FACTORY_PROJECTS: temporal(projects).FACTORY_PROJECTS }),
+          ...(projects.length &&
+            !recoveryOnly && {
+              FACTORY_MCP_PORT: String(own.tools),
+              FACTORY_RUNNER_PORT: String(own.runner),
+              ...(permissions.length && { FACTORY_TRACKER_STATUS: JSON.stringify(permissions) }),
+            }),
+          FACTORY_SCANNER: machine.scanner,
+          FACTORY_ACCOUNT_FILE: accountFile(at),
+          FACTORY_CLAUDE_PROGRAM: machine.claudeProgram,
+          FACTORY_LINEAR_PLUGIN: machine.linearPlugin,
+        },
+        ready: /^Listening on /,
+      };
+    },
     board: ({ projectId }: Project) =>
       boardProgram(
         board,
@@ -445,6 +455,11 @@ function programs(
         ...plain,
         ...temporal([project]),
         FACTORY_HOST_ID: own.host,
+        ...(env.FACTORY_TELEMETRY === "true" &&
+          stack.tracesPort && {
+            FACTORY_WORKFLOW_BUILD: machine.build,
+            FACTORY_OTLP_TRACES_URL: `http://${LOOPBACK}:${stack.tracesPort}/v1/traces`,
+          }),
         ...runnerProfiles(project, env),
         ...(needsCodex(project) && codexEnv(true)),
         FACTORY_ACCOUNT_FILE: accountFile(at),
@@ -723,10 +738,12 @@ export function readStack(config: string): Stack {
   const { services } = JSON.parse(config);
   const port = (service: string) => Number(services[service].ports[0].published);
   const roles: Env = services["postgres-bootstrap"].environment;
+  const tracesPort = services.jaeger?.ports?.find(({ target }: { target: number }) => target === 4318)?.published;
   return {
     database: services.postgres.environment.POSTGRES_DB,
     postgresPort: port("postgres"),
     temporalPort: port("temporal"),
+    ...(tracesPort && { tracesPort: Number(tracesPort) }),
     passwords: Object.fromEntries(
       Object.entries(roles).flatMap(([name, password]) => {
         const role = ROLE.exec(name)?.[1]?.toLowerCase();
