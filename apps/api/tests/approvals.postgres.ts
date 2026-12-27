@@ -47,6 +47,8 @@ import {
 import { openProject, startRun } from "@acharapakha/factory-platform-db/live-run";
 import { aProjectPair } from "@acharapakha/factory-testkit";
 import { Client } from "pg";
+import { chatOf } from "./fixtures/client-sessions.ts";
+import { callHandlers } from "./fixtures/handlers.ts";
 import { inboxPages } from "./fixtures/read-pages.ts";
 import { boot, waiting } from "./fixtures/readiness.ts";
 
@@ -108,6 +110,8 @@ const program = (name: string, onBehalfOf = `holder-${run}`): ClientPrincipal =>
   clientId: `helper-${name}`,
 });
 const people: Readonly<Record<string, ClientPrincipal>> = {
+  talker: chatOf(human("holder", "one")),
+  "strange-chat": chatOf(human("somebody", "one")),
   owner: human("holder", "one"),
   "owner-again": human("holder", "two"),
   "colleague-login": human("colleague", "one"),
@@ -140,6 +144,7 @@ const SERVICE = `
   import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
   import { openRepositories } from "@acharapakha/factory-platform-db";
   import { approvalBindings } from "./src/bindings/approvals.ts";
+  import { chatReach } from "./src/bindings/chat-login.ts";
   import { commandBindings } from "./src/bindings/commands.ts";
   import { OperationProblem, startHttp } from "./src/bindings/http.ts";
   import { servedProjects } from "./src/bindings/items.ts";
@@ -148,9 +153,9 @@ const SERVICE = `
   import { workBindings } from "./src/bindings/work.ts";
   import { clientAuth as fileLogins } from "./src/bindings/logins.ts";
   process.once("message", async ({ address, password, people, owner, approvalCode, passthrough, scan, seed, recoveryHashes, projectId, fileRoot }) => {
-    const repositories = openRepositories({
+    const repositories = chatReach(openRepositories({
       ...address, password: { revealText: () => password }, max: 8, ready: { open: true },
-    });
+    }), async () => owner);
     // As src/bindings/items.ts does it: only approvals and receipts open the project with the mode on for a program.
     const { served, ready } = projectReadiness(process.env, passthrough);
     const db = servedProjects(repositories, served);
@@ -1058,6 +1063,104 @@ test("a program with its own login approves what is not critical, and nothing el
   assert.equal((await withdraw(asked, "program")).disposition, "applied");
   assert.equal(await state(asked), "voided");
   assert.equal(await state(owners), "approved");
+});
+
+// Why: a chat reads text from anywhere. With every switch on that lets a program or a plain yes approve, it still can't.
+test("a chat of the owner reads an approval and has no way to answer it", async (t) => {
+  const { admin, as, ask, challenge, decide, sendBack, withdraw, state, terminal } = await open(t, {
+    approvalCode: false,
+    passthrough: p1,
+  });
+  const asked = await ask("chat-reads", false, ["test"], undefined, harmless, Buffer.from("change"));
+  const chat = as("talker");
+  const view = await chat.getApproval(asked.approvalId);
+  assert.deepEqual(view, { ...(await as("owner").getApproval(asked.approvalId)), actions: [] });
+  assert.equal((await chat.getApprovalMark(asked.approvalId)).state, "not_critical");
+  const entry = (await chat.getInbox({ state: "open", limit: 100 })).entries.find(
+    ({ entryId }) => entryId === asked.approvalId,
+  );
+  assert.deepEqual(entry?.actions, []);
+  await assert.rejects(as("strange-chat").getApproval(asked.approvalId), refused("access_denied"));
+
+  const stepUp = { challengeId: await challenge(asked), proof: "yes" };
+  const attempts = [
+    () => decide(asked, { token: "talker" }),
+    () => decide(asked, { token: "talker", decision: "deny" }),
+    () => decide(asked, { token: "talker", stepUp }),
+    () => challenge(asked, "talker"),
+    () => sendBack(asked, { token: "talker" }),
+    () => withdraw(asked, "talker"),
+  ];
+  for (const attempt of attempts) await assert.rejects(attempt(), refused("access_denied"), String(attempt));
+  for (const args of [
+    ["approve", asked.approvalId, "--yes", asked.scopeDigest],
+    ["approve", asked.approvalId, "--yes", asked.scopeDigest, "--unless-critical"],
+    ["reject", asked.approvalId, "no"],
+  ])
+    assert.equal((await terminal(args, { token: "talker" })).status, 1, args.join(" "));
+  assert.equal(await state(asked), "pending");
+
+  // Behind the list of operations: the approvals themselves know no chat, with its own command or a used one.
+  const { owner, talker: caller, program: helper } = people;
+  assert.ok(owner && caller && helper);
+  type Attempt = readonly [operation: string, commandId: string, payload: object];
+  const answer = (who: ClientPrincipal, ...attempts: Attempt[]) =>
+    callHandlers(
+      'import { approvalBindings } from "./src/bindings/approvals.ts";',
+      `approvalBindings({
+        repositories: { resolveScope: (who, ref) => db.resolveScope(who, ref, owner) },
+        owner, ready: () => true, approvalCode: false, passthrough: true,
+        credentials: async () => null, servingBuild: "build",
+      })`,
+      owner.actor,
+      attempts.map(([operation, commandId, payload]) => ({
+        caller: who,
+        operation,
+        input: {
+          commandId,
+          schemaId: "urn:factory:test:Command:1",
+          payload: { expectedDigest: asked.scopeDigest, ...payload },
+        },
+        path: { projectId: p1, id: asked.approvalId },
+      })),
+    );
+  const no = { code: "access_denied" };
+  const programYes: Attempt = ["SubmitApprovalDecision", "program-yes", { decision: "approve" }];
+  assert.deepEqual(
+    await answer(
+      caller,
+      ["SubmitApprovalDecision", "chat-yes", { decision: "approve" }],
+      ["SubmitApprovalDecision", "chat-no", { decision: "deny" }],
+      ["IssueApprovalChallenge", "chat-ask", {}],
+      ["SendBackApproval", "chat-back", { note: "Again" }],
+    ),
+    [no, no, no, no],
+  );
+  assert.equal(await state(asked), "pending");
+  // The same yes counts from a program, so only the kind of login made the difference.
+  await answer(helper, programYes);
+  assert.equal(await state(asked), "approved");
+  assert.deepEqual(await answer(caller, programYes, ["WithdrawApproval", "chat-back-out", {}]), [no, no]);
+  assert.equal(await state(asked), "approved");
+  // Other tests share this database, and there a chat may start a ticket. So only this chat's receipts count.
+  const receipts = "select 1 from public.command_receipts where receipt->'actor'->>'actorId'=$1";
+  assert.notDeepEqual((await admin.query(receipts, [helper.actor.actorId])).rows, []);
+  assert.deepEqual((await admin.query(receipts, [caller.actor.actorId])).rows, []);
+
+  // Once the owner has lost the installation, their chats read no more than they do.
+  const { instanceId, kind, actorId } = owner.actor;
+  const installation = (state: number) =>
+    admin.query(
+      "update public.project_grants set state=$1 where principal_id=decode($2,'hex') and target_project_id=$3",
+      [state, digest({ instanceId, kind, actorId }).slice(7), INSTANCE],
+    );
+  await installation(2);
+  try {
+    for (const client of [as("owner"), chat])
+      await assert.rejects(client.getApproval(asked.approvalId), refused("access_denied"));
+  } finally {
+    await installation(1);
+  }
 });
 
 // Why: a mark from an assessment that never bound the review cannot authorize a program, even after a good answer.

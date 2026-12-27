@@ -78,7 +78,7 @@ You approve a merge with a plain yes. That is what the line `approvalCode: false
 With a 6-digit code from an authenticator app, on your phone or on this computer, such as Google Authenticator or Apple's Passwords, a stolen login alone can't merge anything. Write `approvalCode: true` into `~/.factory/project.yaml` and set the code up. **Run this yourself, in your own terminal.** Its output is secret: don't let an agent run it or read it.
 
 ```sh
-FACTORY_SECRETS_ROOT="$HOME/.factory/secrets" node apps/api/src/main.ts stepup enroll
+FACTORY_LOGIN_ROOT="$HOME/.factory/logins" FACTORY_SECRETS_ROOT="$HOME/.factory/secrets" node apps/api/src/main.ts stepup enroll
 ```
 
 The screen leads you through it:
@@ -204,6 +204,8 @@ If the check fails, keep the old build running. Even on success, check outstandi
 
 Keep the installed checkout as your working directory. Use the same environment as at startup and an owner login in `FACTORY_TOKEN`. The update commands cover the projects in `FACTORY_PROJECTS`, defaulting to the project files. If the running API serves fewer projects than have files, such as after archiving one, the command names the served ones and how to continue. A start ignores this variable: it serves the project files.
 
+The drain waits for project additions to finish and saves the project IDs in `project-requests/hold.json`. Both forms of `stopped` check that set. It has no expiry. Repeat the drain to replace it after a timeout or a change to the files. An abort, reopening admission after an update or a completed factory start clears it, unless another maintenance command runs at that moment. If an addition was interrupted, start the factory once so it can finish or refuse the request before updating, backing up or checking recovery.
+
 1. After checking the candidate, run `node "$candidate/deploy/local/update.ts" drain`. The owner must see every configured project. Each project's admission read must confirm that new starts are closed. Existing work can continue. If a project's revision changes during inspection, the command checks all work again. If admission is open, it stops. It waits up to an hour for project setup, open items, deliveries, approvals, effects, runs, turns, host cleanup and running workflows. A timeout leaves the old build running and starts closed.
 2. For the first update from a build with inventory but no admission commands, use `legacy` in place of `drain`. Start no tickets during this update. A build without inventory can't be checked this way: first update it to one that has the command and adds no migration steps. Never use this as a fallback for an unavailable admission read.
 3. Stop the verified old launcher. With only its stack running, repeat the check with `stopped`. It checks the start lock, recorded processes, API, tools and runner ports, and proxy before looking for late work. If work remains, restart the old build. Stop the stack and take a verified backup before expansion.
@@ -217,7 +219,7 @@ From the installed checkout, after a successful setup and with the launcher and 
 
 The private `maintenance/selection.json` in the factory home selects the data folder and doubles as the Compose override for the external Postgres volume. Keep the whole maintenance folder outside backups of project data. An unfinished switch, a missing register, a different incident generation or an open incident blocks managed starts and copies. Use the launcher for a managed stack. Direct `stack:*` commands do not select the pair or take the start lock.
 
-- Run `node deploy/local/maintenance.ts backup COMMAND [ARG...]` with a clean checkout. If the launcher is running, the helper checks for work before requesting a temporary stop. It takes the start lock, checks again with only Postgres and Temporal running, stops the stack and runs the command under the lock. A busy or unreadable installation skips the command.
+- Run `node deploy/local/maintenance.ts backup COMMAND [ARG...]` with a clean checkout. If the launcher is running, the helper defers backup during a project addition, checks for work before requesting a temporary stop and checks the project set again after the stop. It takes the start lock, checks again with only Postgres and Temporal running, stops the stack and runs the command under the lock. A busy or unreadable installation skips the command.
 - After every attempt, including a failure, run `node deploy/local/factory.ts resume --maintenance`. This starts the original installation only if a temporary restart is pending. If the launcher crashed or could not cancel the restart, check the installation before resuming manually. An ordinary successful resume also clears the request. To leave a temporarily stopped installation off, run `node deploy/local/maintenance.ts stop`.
 - For a managed update, keep the drain and verified launcher stop above. Use `node deploy/local/update.ts stopped COMMAND [ARG...]` in the installed checkout for the final inspection and offline work. It holds the same lock through the command. Without `init`, `stopped` still checks for work but refuses a command. Start with `--after-update` only after that command returns.
 
@@ -251,11 +253,11 @@ After a crash of `pnpm factory:up` itself, the parts it started can live on. The
 
 ## Start a ticket
 
-In a second terminal, make a login for the command line once, then use it:
+In a second terminal, make a login for the command line once, then use it. The same command renews it after 30 days:
 
 ```sh
 export FACTORY_API_URL=http://127.0.0.1:8090
-export FACTORY_TOKEN="$(FACTORY_LOGIN_ROOT="$HOME/.factory/logins" node apps/api/src/main.ts login create terminal)"
+export FACTORY_TOKEN="$(FACTORY_TOKEN= FACTORY_LOGIN_ROOT="$HOME/.factory/logins" node apps/api/src/main.ts login create terminal)"
 node apps/cli/src/main.ts --project <projectId> start <ticket>
 ```
 
@@ -336,6 +338,18 @@ Release `v1.0.0`, for example, supplies `factory-web-1.0.0.tgz`, a gzip-compress
 For a separate owner login, run `login create desk --channel macos` or `login create phone --channel ios` with the same login root and API program as above. The board uses `--channel web`. A new owner login defaults to `api`. You can also specify `--channel api`. Keep the printed credential private.
 
 `login list` shows the channel or the delegated program. Creating the same device again replaces its credential and preserves its channel or delegation. Use a new name to change either. Only programs use `--via`.
+
+## A login for your chats
+
+With this login an agent in any chat can start a ticket, ask for another project and read what the command line reads. It can't approve, reject, send back, remark, answer, cancel, or change a setting. What it starts is recorded under the login's name. Make it once, in the terminal that has your own `FACTORY_TOKEN`:
+
+```sh
+FACTORY_LOGIN_ROOT="$HOME/.factory/logins" node apps/api/src/main.ts login create chats --chats
+```
+
+Give the printed credential to the chat's tools as their `FACTORY_TOKEN`, never yours, and set `FACTORY_STATE_DIR` there to a private folder of its own. It lasts 30 days, and the same command replaces it. To end it at once, run `login revoke chats` the same way. An agent that runs as your user can also read your files, so keep your own login where chats don't look.
+
+An earlier version of the factory can't read any login once this one exists, and revoking it isn't enough, because its entry stays in the file. To keep a way back, run `cp -p "$HOME/.factory/logins/logins" "$HOME/.factory/logins/.before-chats"` before you make it, and put that copy back over `logins` with the factory stopped before you start the earlier version: logins made or renewed since then are gone, and those revoked since then work again, so revoke them once more.
 
 ## Good to know
 
