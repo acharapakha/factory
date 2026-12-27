@@ -348,7 +348,7 @@ node apps/cli/src/main.ts --project PROJECT cancel ITEM "End ITEM even though it
 
 ## See the board
 
-The board is optional. Startup works offline and uses the installed board. If none is installed it uses `apps/web` while that folder is part of the checkout. If the board is missing or fails a check, the factory says why and runs without it. You can still work in the terminal.
+The board is optional. Startup works offline and uses the installed board. If the board is missing or fails a check, the factory says why and runs without it. You can still work in the terminal.
 
 After `pnpm factory:secrets`, install the latest release or choose a version to go back to.
 

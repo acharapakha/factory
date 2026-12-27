@@ -137,7 +137,14 @@ export function recoveryHome(t: TestContext) {
       ${ready("Listening on loopback")}
     }`,
   );
-  put("apps/web/src/main.ts", ready("Board ready: loopback"));
+  put("board/main.js", ready("Board ready: loopback"));
+  putJson("board/factory-client.json", {
+    client: "web",
+    version: "1.0.0",
+    program: "main.js",
+    start: 1,
+    contract: "1.0.0",
+  });
   put("apps/worker/src/main.ts", ready("Worker ready here"));
   put("apps/runner/src/main.ts", 'console.log("No agent"); process.exitCode = 75');
   put("deploy/local/stack.sh", '#!/bin/sh\necho stack-"$1" >> calls\n');
@@ -230,6 +237,7 @@ esac
     FACTORY_LINEAR_PLUGIN: "/plugin",
     FACTORY_PORT: String(PORT),
     FACTORY_ALLOWED_HOSTS: "legacy.example.org",
+    FACTORY_BOARD_APP: join(root, "board"),
   };
   const command = (verb: string) => [file("deploy/local/factory.ts"), verb];
   const run = (verb: string, ...args: string[]) =>
