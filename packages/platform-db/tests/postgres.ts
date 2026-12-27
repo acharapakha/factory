@@ -595,9 +595,10 @@ test("project changes bind one proof to one command and its own project's snapsh
   const addition = [b, command, "add_protected_path", "old", "new", "proof"];
   await operator.query(insert, addition);
   await assert.rejects(operator.query(insert, [b, next, "archive", null, null, "proof"]), { code: "23505" });
-  await assert.rejects(operator.query(insert, [b, next, "add_protected_path", "old", null, "other"]), {
-    code: "23514",
-  });
+  for (const after of [null, "old"])
+    await assert.rejects(operator.query(insert, [b, next, "add_protected_path", "old", after, "other"]), {
+      code: "23514",
+    });
   await assert.rejects(operator.query(insert, [b, next, "add_protected_path", "old", "missing", "other"]), {
     code: "23503",
   });

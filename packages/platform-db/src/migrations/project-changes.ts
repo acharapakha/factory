@@ -27,7 +27,7 @@ export const projectChanges: Expansion = {
       ],
       checks: [
         "((old_revision >= 0) AND (new_revision = (old_revision + 1)))",
-        "((((operation)::text = 'add_protected_path'::text) AND (old_snapshot_id IS NOT NULL) AND (new_snapshot_id IS NOT NULL)) OR (((operation)::text = 'archive'::text) AND (old_snapshot_id IS NULL) AND (new_snapshot_id IS NULL)))",
+        "((((operation)::text = 'add_protected_path'::text) AND (old_snapshot_id IS NOT NULL) AND (new_snapshot_id IS NOT NULL) AND ((old_snapshot_id)::text <> (new_snapshot_id)::text)) OR (((operation)::text = 'archive'::text) AND (old_snapshot_id IS NULL) AND (new_snapshot_id IS NULL)))",
       ],
       rights: [{ feature: "projects", select: key(...Object.keys(history)) }],
     }),
