@@ -133,6 +133,11 @@ const ACTIVITIES: Readonly<Record<ActivityName, ContractPlaces>> = {
     run: FENCE,
   },
   "session.fenceAttempt.v1": { ...runOnly, project: PROJECT, run: RUN },
+  "session.meterTurn.v1": {
+    ...runOnly,
+    project: ["projectId", "logicalTurn.projectId", "snapshotRef.projectId"],
+    run: FENCE,
+  },
   "session.pollQuota.v1": { ...runOnly, project: PROJECT },
   "session.prepareCommit.v1": { ...runOnly, project: TURN, run: FENCE },
   "session.probe.v1": { ...runOnly, project: PROJECT },

@@ -5,6 +5,7 @@ export { rollupSpend, type SpendRows, type SpendTotal } from "./rollup.ts";
 export {
   type AttemptUsage,
   assessLimit,
+  decideTurnSpend,
   type LimitAssessment,
   type LimitSettings,
   priceAttempt,
