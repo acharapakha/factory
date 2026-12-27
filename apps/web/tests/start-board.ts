@@ -34,12 +34,19 @@ export async function startBoard(
       said += chunk;
       process.stderr.write(chunk);
     });
-    const ready = new Promise<true>((done) => {
-      createInterface({ input: child.stdout }).on("line", (line) => {
-        if (line.startsWith("Board ready: ")) done(true);
-      });
+    const limit = setTimeout(() => child.kill("SIGKILL"), 30_000);
+    const ready = await new Promise<boolean>((done) => {
+      createInterface({ input: child.stdout })
+        .on("line", (line) => {
+          if (line.startsWith("Board ready: ")) done(true);
+        })
+        .on("close", () => done(false));
     });
-    if ((await Promise.race([ready, closed])) === true) return child;
+    clearTimeout(limit);
+    if (ready) return child;
+    // Its output has ended, so it can't become ready any more, even if it still runs.
+    child.kill("SIGKILL");
+    await closed;
     const taken = said.startsWith(`Another program uses port ${env.FACTORY_BOARD_PORT} of `);
     if (!picks || !taken || tries === 3) throw new Error(`The board did not start: ${said}`);
   }
