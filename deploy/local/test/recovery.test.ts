@@ -23,7 +23,7 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { type TestContext, test } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
-import { places } from "../factory.ts";
+import { places, writePrivate } from "../factory.ts";
 
 const repository = realpathSync(join(import.meta.dirname, "../../.."));
 const PROJECT = "11111111-aaaa-4111-8111-111111111111";
@@ -862,7 +862,8 @@ test("backup waits for the paused launcher to release the lock", async (t) => {
   const until = Date.now() + 10_000;
   while (!existsSync(path(id)) && Date.now() < until && child.exitCode === null) await pause(25);
   renameSync(path(id), path("resume"));
-  writeFileSync(at.running, "[]");
+  // Replaced whole, as the launcher does. A half-written file ends the backup.
+  writePrivate(at.running, "[]");
   await pause(750);
   lock.close();
   assert.deepEqual(await result, [0, null]);
