@@ -5,9 +5,10 @@ import type { Result } from "@acharapakha/factory-contracts/kernel";
 import type { ProjectContext } from "../bindings.ts";
 import { launchOf } from "../statements/assemblies.ts";
 import * as sql from "../statements/channel.ts";
+import { head } from "../statements/core.ts";
 import * as turns from "../statements/runs.ts";
 import { TransactionError, type Tx } from "../transaction.ts";
-import { priorAnswer, recordActivityWith, repository } from "./activity.ts";
+import { type AfterPositions, priorAnswer, recordActivityWith, repository } from "./activity.ts";
 import { assertSameSummary, saveChangeSummary } from "./assemblies.ts";
 import type { LedgerEntry } from "./evidence.ts";
 import type { Intent } from "./outbox.ts";
@@ -319,6 +320,7 @@ async function publications(
 
 async function checkpoint(
   tx: Tx,
+  afterPositions: AfterPositions,
   command: C.TurnCommit,
   data: Checkpoint,
   outcome: C.CommittedTurn,
@@ -380,18 +382,25 @@ async function checkpoint(
   };
   if (!C.validateContract("urn:factory:messaging:TurnDisposition:1", disposition).ok)
     throw new Error("Invalid disposition");
-  if (
-    !(
-      await tx.query(
-        turns.commit,
-        ...key(t),
-        checkpointId,
-        bytes(hash),
-        JSON.stringify({ command, completion: data.completion, disposition, outcome, review: data.review }),
-      )
-    )[0]
-  )
-    superseded();
+  // The label lock holds the feed steady. Only new facts in this batch advance it.
+  afterPositions(async (locked) => {
+    const [coversThrough = 0] = await locked.query(head);
+    const [saved] = await locked.query(
+      turns.commit,
+      ...key(t),
+      checkpointId,
+      bytes(hash),
+      JSON.stringify({
+        command,
+        completion: data.completion,
+        disposition,
+        outcome,
+        review: data.review,
+        coversThrough,
+      }),
+    );
+    if (!saved) superseded();
+  });
   for (const request of mutations.value.staged)
     await tx.query(sql.finish, ...key(t), request.requestIdentity.publicationSlot, JSON.stringify(request));
   for (const delivery of mutations.value.deliveries) await saveDelivery(tx, t, delivery);
@@ -413,7 +422,9 @@ async function checkpoint(
   return { disposition, replay: false };
 }
 
-const activity = recordActivityWith((tx) => ({ checkpoint: checkpoint.bind(undefined, tx) }));
+const activity = recordActivityWith((tx, _project, afterPositions) => ({
+  checkpoint: checkpoint.bind(undefined, tx, afterPositions),
+}));
 /** One command, whatever the order of its sets. */
 function commitIdentity(command: C.TurnCommit) {
   const input = json({

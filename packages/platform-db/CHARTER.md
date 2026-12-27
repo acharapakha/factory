@@ -195,7 +195,7 @@ After the scope check, claim the activity identity where used. A bump takes a tr
 2. Lock the turn for update. Staging and binding reads take it for share. Fresh allocation inserts max plus one under the assignment's partial unique index. Concurrent identical requests replay the stored number.
 3. At commit lock staged rows for update in ascending slot order. Concurrent staging inserts use unique slots. Retry a slot collision in a new transaction.
 4. Lock the affected deliveries for update in ascending delivery ID order. Binding locks pending recipients and stores the resolution. Commit locks only this turn's deliveries. A scan first locks the staged rows, then the deliveries, of abandoned turns.
-5. Checkpoint locks the project label head, then takes the item for share if it stores a change summary. It updates the turn, staged requests and deliveries, then inserts messages and recipient deliveries in slot order. Append evidence and outbox intents. Lock aggregate counters by kind and ID, then the project feed head last.
+5. Checkpoint locks the project label head, then takes the item for share if it stores a change summary. It updates staged requests and deliveries, then inserts messages and recipient deliveries in slot order. Append evidence and outbox intents. Lock aggregate counters by kind and ID, then the project feed head last. Once new facts have their positions, save the checkpoint on the locked turn. Its private `coversThrough` is the project feed position including those facts, or zero for an empty feed. A retry preserves the original position.
 
 Transactions use the five-second lock timeout. Retry the whole activity on a lock conflict.
 

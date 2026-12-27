@@ -4777,6 +4777,57 @@ function commandForBatch({ logicalTurn, fence }: TurnCommit) {
   return { logicalTurn, fence };
 }
 
+async function coverage(owner: Client, { checkpointId }: TurnCommit) {
+  const { rows } = await owner.query(
+    "select checkpoint->'coversThrough' as position from public.turns where checkpoint_id=$1",
+    [checkpointId],
+  );
+  return rows[0]?.position;
+}
+
+// A replay in the checkpoint batch must not consume the position of the next fact.
+test("a checkpoint covers the project feed through its own new facts, even on retry", async (t) => {
+  const { owner } = await repositories(t);
+  const project = crypto.randomUUID();
+  assert.ok(validateProjectId(project));
+  await owner.query("insert into public.projects values ($1,1,2,1)", [project]);
+  await owner.query("insert into public.project_grants values (decode($2,'hex'),$1,2,1,1)", [project, key(worker)]);
+  const { ctx, owner: reader, base, reserve } = await setupRun(t, "coverage", project);
+  const bind = async (name: string) => {
+    const { batch, command } = turnInput(await reserve(name), base.fence);
+    await session.bindBatch(ctx, commandForBatch(command), batch, channelRules, digest("objective"));
+    return command;
+  };
+  const empty = await bind("empty");
+  await session.commitTurn(ctx, empty, completion(empty), channelRules);
+  assert.equal(await coverage(reader, empty), 0);
+
+  const fact = (eventId: string): LedgerEntry => ({
+    ...observation,
+    eventId,
+    body: { variant: "fact", statement: eventId, factType: "saved", subjectId: "same", evidence: [] },
+  });
+  const append = (id: string) =>
+    recordActivity(ctx, { ...activity, workflowId: id }, async ({ labelCursor }) => ({
+      result: id,
+      entries: [{ ...fact(id), labelCursor: await labelCursor() }],
+    }));
+  const command = await bind("facts");
+  await append("before");
+  const prepared = { ...completion(command), entries: [fact("before"), fact("during")] };
+  const commit = () => session.commitTurn(ctx, command, prepared, channelRules);
+  const stored = await commit();
+  assert.equal(await coverage(reader, command), 2);
+  await append("after");
+  assert.deepEqual(await commit(), stored);
+  const position = await coverage(reader, command);
+  assert.equal(position, 2);
+  assert.deepEqual(
+    (await readLedger(ctx, position, 10)).map((row) => row.eventId),
+    ["after"],
+  );
+});
+
 // A sealed completion can be adopted before replacement provisioning. A different seal cannot be substituted.
 test("a sealed checkpoint survives attempt replacement without a second launch", async (t) => {
   const { ctx, owner, reserve, base, bump, data, request } = await setupRun(t, "sealed");
@@ -4856,7 +4907,9 @@ test("a sealed checkpoint survives attempt replacement without a second launch",
   await owner.query("select public.raise_labels($1)", [
     JSON.stringify({ kind: "run", id: fence.runId, labels: marked, source: "source" }),
   ]);
+  const positions = await listPositions(ctx);
   const stored = await session.commitTurn(ctx, adopted, prepared, channelRules);
+  assert.equal(await coverage(owner, adopted), positions.at(-1));
   assert.deepEqual(await session.readChangeSummary(ctx, request.itemId, summary.headRevision), summary);
   assert.deepEqual(stored.committedFence, fence);
   assert.deepEqual(stored.labels, marked);
