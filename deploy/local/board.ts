@@ -115,11 +115,7 @@ export function findBoard(home: string, { FACTORY_BOARD_APP }: NodeJS.ProcessEnv
     if (FACTORY_BOARD_APP) return { program: check(resolve(FACTORY_BOARD_APP)) };
     const web = location(home);
     const current = join(web, "current");
-    if (!stat(current)) {
-      const program = join(repository, "apps/web/src/main.ts");
-      if (stat(program)?.isFile() && read(program).length) return { program };
-      return { problem: `No board is installed, so run ${install} to get one.` };
-    }
+    if (!stat(current)) return { problem: `No board is installed, so run ${install} to get one.` };
     const selected = version(readlinkSync(current));
     const folder = join(web, selected);
     if (!intact(folder)) throw new Error("The board changed.");

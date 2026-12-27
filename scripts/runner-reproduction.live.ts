@@ -11,6 +11,7 @@ import { openSessionHost } from "../apps/runner/src/bindings/session.ts";
 import { openTestRunner } from "../apps/runner/src/bindings/test-runner.ts";
 import { machine } from "../apps/runner/tests/machine.ts";
 import { digestBytes } from "../packages/contracts/src/digest.ts";
+import "../packages/testkit/src/leftovers.ts";
 import { testRunnerConformance } from "../packages/ports/src/test-runner/conformance.ts";
 
 const dockerSocket =

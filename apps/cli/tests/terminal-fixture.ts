@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
+import "./ends-with-runner.ts";
 
 interface Observed {
   readonly requests: readonly string[];
@@ -94,6 +95,8 @@ export async function terminalServer(t: TestContext, scenario = "pending", repor
     if (scenario === "disconnect") server.prependListener("request", (request) => {
       if (request.url.includes("item-1")) request.destroy();
     });
+    // The test process is gone, however it ended.
+    process.on("disconnect", () => process.exit());
     process.on("message", () => process.send({ ...observed(), costReads, stepReads, requests }));
     process.send("http://127.0.0.1:" + server.address().port);
   `,

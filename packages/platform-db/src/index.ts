@@ -115,6 +115,7 @@ export {
   acceptCommand,
   type CommandRequest,
   declineCommand,
+  disposeCommand,
   readDeliveredCommand,
   readReceipt,
   replayCommand,

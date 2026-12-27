@@ -15,6 +15,9 @@ type Stored = {
   readonly lifecycle: (typeof lifecycles)[number];
   readonly step?: string;
   readonly claims?: Partial<Claims>;
+  /** Grows with every move of the project, so also with a setup that took a changed file. */
+  readonly version?: number;
+  readonly ticket?: string;
   /** Its setup failed, and it was never active and has no work. */
   readonly unused?: boolean;
 };
@@ -41,12 +44,14 @@ export function inventory(
       try {
         const { projects }: { projects: (Stored & { projectId: string })[] } = JSON.parse(out);
         const states = new Map<string, Stored>();
-        for (const { projectId, lifecycle, step, claims, unused } of projects) {
+        for (const { projectId, lifecycle, step, claims, version, ticket, unused } of projects) {
           if (!uuid(projectId) || !lifecycles.includes(lifecycle) || states.has(projectId)) throw new Error();
           states.set(projectId, {
             lifecycle,
             ...(typeof step === "string" && { step }),
             ...(claims && { claims }),
+            ...(typeof version === "number" && { version }),
+            ...(typeof ticket === "string" && { ticket }),
             unused: unused === true,
           });
         }
@@ -283,6 +288,7 @@ export function launch(
     return [];
   };
   const onProjectFailure = (id: string) => {
+    held.delete(id);
     selected = selected.filter((p) => p.projectId !== id);
     ready = ready.filter((other) => other !== id);
     publish(ready);
@@ -319,6 +325,8 @@ export function launch(
       return [];
     },
   ];
+  /** Ready projects that take no ticket for the moment, while their programs go on. */
+  const held = new Set<string>();
   /** What an addition may do to a running factory. Repeating a call changes nothing. */
   const added = {
     bootId,
@@ -377,8 +385,36 @@ export function launch(
         waits.delete(id);
       }
     },
+    /** No new ticket gets in from here on. Its programs go on until they are ended. */
+    hold(id: string) {
+      if (!ready.includes(id)) return;
+      const kept = selected.find((p) => p.projectId === id);
+      try {
+        added.withdraw(id);
+      } finally {
+        if (kept) held.add(id);
+      }
+    },
+    /** False if its programs didn't run before, or have ended meanwhile. */
+    release(id: string) {
+      const project = known.find((p) => p.projectId === id);
+      if (!project || !held.delete(id)) return false;
+      selected = [...selected, project];
+      ready = [...ready, id];
+      publish(ready);
+      return true;
+    },
+    /** From now on it runs by this file. */
+    replace(project: LocalProject) {
+      known.splice(
+        known.findIndex((p) => p.projectId === project.projectId),
+        1,
+        project,
+      );
+    },
     /** Takes back that it is ready. Its programs end next. */
     withdraw(id: string) {
+      held.delete(id);
       selected = selected.filter((p) => p.projectId !== id);
       ready = ready.filter((other) => other !== id);
       publish(ready);
@@ -386,8 +422,9 @@ export function launch(
     /** False if its runner said something else than that it serves this project on this machine. */
     admit(project: LocalProject, { ready: lines }: Pick<StartupProgress, "ready">) {
       if (!isReady(lines.at(-1)?.line, project)) return false;
-      selected = [...selected, project];
-      ready = [...ready, project.projectId];
+      // It can be in already, if the last try could not be published.
+      selected = [...selected.filter((p) => p.projectId !== project.projectId), project];
+      ready = [...ready.filter((id) => id !== project.projectId), project.projectId];
       return true;
     },
     show(next: ProjectAdditions) {

@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { type TestContext, test } from "node:test";
 import { operations } from "@acharapakha/factory-contracts/operations";
 import { PROGRAM_LIMIT_MS } from "./fixtures/programs.ts";
+import "@acharapakha/factory-testkit/leftovers";
 
 /** What the owner's chats may do. A new operation belongs here or below, or the first test fails. */
 const READS = [
@@ -59,6 +60,7 @@ const REFUSED = [
   "WithdrawApproval",
   // Control over work, projects and access.
   "CancelWork",
+  "ChangeProject",
   "ControlEnrollment",
   "ControlProjectLifecycle",
   "CreateProject",

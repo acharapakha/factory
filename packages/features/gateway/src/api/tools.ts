@@ -89,7 +89,6 @@ const statuses = {
   body_timeout: 408,
   admission_timeout: 504,
   tool_timeout: 504,
-  scan_timeout: 504,
 };
 
 export function problem(code: keyof typeof statuses) {

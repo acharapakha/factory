@@ -22,6 +22,7 @@ import { type TestContext, test } from "node:test";
 import { deviceLogins } from "@acharapakha/factory-connectors/client-auth-file";
 import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import { PROGRAM_LIMIT_MS } from "./fixtures/programs.ts";
+import "@acharapakha/factory-testkit/leftovers";
 
 const cwd = new URL("../", import.meta.url);
 const ENDED =

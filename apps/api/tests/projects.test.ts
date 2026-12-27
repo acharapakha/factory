@@ -249,3 +249,56 @@ for (const [name, text, reason] of [
     assert.match(command(["check", file]), reason);
   });
 }
+
+// Why: a wrong path to a very large file cost its whole size in time and memory, only to be refused.
+test("a project file is read only as far as its size limit, also in short reads", (t) => {
+  const folder = realpathSync(mkdtempSync(join(tmpdir(), "project-size-")));
+  t.after(() => rmSync(folder, { recursive: true }));
+  const file = join(folder, "short-reads.yaml");
+  const report = join(folder, "report.json");
+  const check = (content: string) => {
+    writeFileSync(file, content);
+    const { status, stderr } = spawnSync(
+      process.execPath,
+      [
+        "--experimental-test-module-mocks",
+        "--disable-warning=ExperimentalWarning",
+        "--import",
+        "./tests/stand-ins/project-file.ts",
+        "src/main.ts",
+        "project",
+        "check",
+        file,
+      ],
+      {
+        cwd: new URL("../", import.meta.url),
+        env: { READ_REPORT: report },
+        encoding: "utf8",
+        timeout: PROGRAM_LIMIT_MS,
+      },
+    );
+    return { status, said: stderr.trim(), read: JSON.parse(readFileSync(report, "utf8")) };
+  };
+  const stopped = { bytes: 65_537, wholeReads: 0, opened: 1, closed: 1 };
+  for (const size of [100_000, 65_537]) {
+    assert.deepEqual(check("x".repeat(size)), {
+      status: 1,
+      said: "The project file is larger than 64 KiB.",
+      read: stopped,
+    });
+  }
+  const text = `${example()}\n#`;
+  const largest = text + "x".repeat(65_536 - Buffer.byteLength(text));
+  assert.deepEqual(check(largest), { status: 0, said: "", read: { ...stopped, bytes: 65_536 } });
+});
+
+test("a project file that can't be read or isn't UTF-8 is refused without quoting it", (t) => {
+  const folder = realpathSync(mkdtempSync(join(tmpdir(), "project-unreadable-")));
+  t.after(() => rmSync(folder, { recursive: true }));
+  const binary = join(folder, "binary.yaml");
+  writeFileSync(binary, Buffer.concat([Buffer.from("synthetic_canary: "), Buffer.from([0xff])]));
+  // A folder can be opened but not read.
+  for (const path of [join(folder, "missing.yaml"), folder, binary]) {
+    assert.equal(command(["check", path]), "Can't read the project file as UTF-8 text.");
+  }
+});

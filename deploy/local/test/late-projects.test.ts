@@ -12,15 +12,18 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { suite, type TestContext, test } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
 import {
+  type AdditionRequest,
   type ProjectAdditions,
   type ProjectRequest,
   type ProjectRequestState,
+  type ProjectSettingsChange,
   readState,
   requestKey,
   requestPaths,
@@ -28,8 +31,10 @@ import {
 } from "../../../apps/api/src/bindings/project-requests.ts";
 import { deviceLogins } from "../../../packages/connectors/client-auth-file/src/index.ts";
 import { fileSecretStore } from "../../../packages/connectors/secrets-file/src/index.ts";
+import { validateProjectId } from "../../../packages/contracts/src/index.ts";
 import { ApiError, createClient } from "../../../packages/contracts/src/sdk.ts";
 import { writePrivate } from "../factory.ts";
+import { additionProblem } from "../recovery.ts";
 import { freePorts } from "./free-ports.ts";
 import { id, PROJECT, recoveryHome } from "./home.ts";
 
@@ -52,8 +57,11 @@ const helpers = `
 const binding = (name: string) =>
   JSON.stringify(new URL(`../../../apps/api/src/bindings/${name}.ts`, import.meta.url).pathname);
 
+const source = (name: string) =>
+  JSON.stringify(new URL(`../../../packages/${name}/index.ts`, import.meta.url).pathname);
+
 const api = `${helpers}
-  const [, , command, verb, request, , projectId] = process.argv;
+  const [, , command, verb, request, projectOrProfile, projectId] = process.argv;
   const rows = () => JSON.parse(readFileSync("rows", "utf8"));
   const store = (row) => writeFileSync("rows", JSON.stringify([...rows().filter((r) => r.projectId !== row.projectId), row]));
   if (command === "login") console.log(verb === "list" ? "[]" : "token");
@@ -76,6 +84,19 @@ const api = `${helpers}
         skippedPaths: [] }));
       if (once("crash-find")) kill();
     }
+  } else if (verb === "edit") {
+    const { effort, linearTeams } = JSON.parse(readFileSync(request)).change;
+    const beside = (name, text) => writeFileSync(request.replace("request.json", name), text, { mode: 0o600 });
+    const text = readFileSync(request.replace("request.json", "earlier.yaml"), "utf8");
+    if (linearTeams) beside("found.json", JSON.stringify({ ok: false, code: "team_not_found" }));
+    else {
+      const { changeProjectFile, machineDefaults } = await import(${source("features/projects/src/api")});
+      const { loadPacks } = await import(${source("platform/packs/src")});
+      const defaults = machineDefaults({ image: "none", dataRoot: "/" }, await loadPacks());
+      beside("draft.yaml", changeProjectFile(text, { effort }, process.argv.slice(5), defaults).value.text);
+      beside("found.json", JSON.stringify({ ok: true }));
+      if (once("crash-edit")) kill();
+    }
   } else if (verb === "control") {
     const { variant, projectId, bootId } = JSON.parse(readFileSync(request));
     if (env.FACTORY_BOOT_ID !== bootId || env.FACTORY_PROJECTS !== projectId || !env.FACTORY_TOKEN) process.exit(1);
@@ -91,12 +112,15 @@ const api = `${helpers}
     appendFileSync("setups", env.FACTORY_PROJECTS + "\\n");
     writeFileSync("setup-pid", String(process.pid));
     while (existsSync("slow-setup")) await new Promise((done) => setTimeout(done, 20));
-    const failed = existsSync("fail-setup");
     const text = readFileSync(request, "utf8");
+    const effort = /effort: low/.test(text) ? "low" : "high";
+    const before = rows().find((r) => r.projectId === env.FACTORY_PROJECTS);
+    const failed = existsSync("fail-setup") || existsSync("fail-" + effort);
+    const version = (before?.version ?? 0) + (before?.effort === effort ? 0 : 2);
     const claims = { repositories: ["github.com/octo/" + /externalRepoId: octo:(\\w+)/.exec(text)[1]],
-      teams: [JSON.stringify(["org", /allowedTeamIds: \\[(\\w+)/.exec(text)[1]])] };
+      teams: [JSON.stringify(["org", /allowedTeamIds: \\[ *(\\w+)/.exec(text)[1]])] };
     const lifecycle = failed ? "provisioning_failed" : existsSync("unfinished-setup") ? "provisioning" : "active";
-    store({ projectId: env.FACTORY_PROJECTS, claims, lifecycle, ...(failed && { step: "repository_copy", unused: true }) });
+    store({ projectId: env.FACTORY_PROJECTS, claims, version, effort, lifecycle, ...(failed && { step: "repository_copy", unused: true }) });
     if (once("crash-setup")) kill();
     // The activation is what counts, not how the program ends after it.
     if (failed || existsSync("late-failure")) process.exit(1);
@@ -204,7 +228,7 @@ async function factory(t: TestContext) {
     const crash = `if test -f crash-${effect} && grep -q '"open":true' "$HOME/.factory/readiness.json" 2>/dev/null && ls "$HOME"/.factory/${evidence} >/dev/null 2>&1; then
   rm crash-${effect}; kill -9 $PPID; exit 1
 fi`;
-    const slow = `while test -f slow-record && ls "$HOME"/.factory/projects/*.yaml >/dev/null 2>&1; do
+    const slow = `while kill -0 ${process.pid} 2>/dev/null && test -f slow-record && ls "$HOME"/.factory/projects/*.yaml >/dev/null 2>&1; do
   : > recording; sleep 0.05
 done`;
     const more = `${crash}\n${slow.replaceAll("slow-record", `slow-${name}`)}`;
@@ -297,7 +321,7 @@ done`;
     return progress({ instanceId: instanceId ?? "", principalScopeId: login.value.principalScopeId, requestId });
   }
   /** A request that is there although the API would take none now. */
-  async function leave(more: Partial<ProjectRequest> = {}) {
+  async function leave(more: Partial<AdditionRequest> = {}) {
     const request: ProjectRequest = {
       instanceId: instanceId ?? "",
       principalScopeId: "owner",
@@ -310,6 +334,22 @@ done`;
     };
     await store(join(at.home, "project-requests"), request);
     return progress(request);
+  }
+  /** A change of project 2's settings, as the API stores it. */
+  async function change(more: Partial<ProjectSettingsChange> = { effort: "low" }) {
+    const projectId = id(2);
+    assert.ok(validateProjectId(projectId));
+    const request: ProjectRequest = {
+      instanceId: instanceId ?? "",
+      principalScopeId: "owner",
+      requestId: randomUUID(),
+      name: "repo2",
+      change: { projectId, ...more },
+      since: new Date().toISOString(),
+    };
+    await store(join(at.home, "project-requests"), request);
+    const { draft, earlier, found } = requestPaths(join(at.home, "project-requests"), requestKey(request));
+    return { ...progress(request), versions: { draft, earlier, found } };
   }
   /** As the API stores the owner's command. It returns once the launcher has carried it out. */
   async function control(projectId: string, variant: "suspend" | "resume", text: () => string) {
@@ -338,6 +378,7 @@ done`;
     ask,
     askInChat,
     leave,
+    change,
     control,
     files,
     rows,
@@ -972,6 +1013,222 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
       put("head", "a".repeat(40));
       const next = await launch();
       await request.to("ready", next.text);
+      await next.stop();
+    });
+});
+
+suite("a change of a project's settings", { concurrency: 4 }, () => {
+  async function two(t: TestContext) {
+    const f = await factory(t);
+    f.projectFile(2);
+    const up = await f.launch();
+    await until(() => f.readiness().additions.open && f.readiness().ready.length === 2, up.text);
+    const file = join(f.at.home, "projects/repo2.yaml");
+    const text = () => readFileSync(file, "utf8");
+    const gone = ({ versions }: Awaited<ReturnType<typeof f.change>>) =>
+      assert.deepEqual(
+        Object.values(versions).filter((path) => existsSync(path)),
+        [],
+      );
+    /** The programs that were started since, by role and project. */
+    const since = (before: number) =>
+      f
+        .lines("started")
+        .slice(before)
+        .map((line) => line.split(" ").slice(0, 2).join(" "));
+    return { ...f, up, file, text, gone, since, before: text() };
+  }
+  const pair = [`worker ${id(2)}`, `runner ${id(2)}`];
+
+  // Why: this is what the owner asks for. No file to edit, nothing to start again, and no other project notices.
+  test("takes effect without a restart, and the other project's programs stay up", async (t) => {
+    const { at, up, change, readiness, lines, text, gone, since } = await two(t);
+    const asked = await change();
+    await asked.to("ready", up.text);
+    assert.match(text(), /p-11111111:\n +provider: claude\n.*\n +effort: low/);
+    assert.deepEqual(readiness().ready.toSorted(), [PROJECT, id(2)].toSorted());
+    assert.deepEqual(since(4), pair);
+    running(lines("started").filter((line) => line.includes(PROJECT)));
+    assert.match(readFileSync(join(at.home, "installation.json"), "utf8"), new RegExp(id(2)));
+    await until(() => !Object.values(asked.versions).some((path) => existsSync(path)), up.text);
+    // Asking for what is there already ends nothing.
+    await (await change()).to("ready", up.text);
+    assert.deepEqual(since(6), []);
+    gone(asked);
+    await up.stop();
+  });
+
+  // Why: a ticket goes on with the settings that it began with, and the owner must know which one is in the way.
+  test("is refused before anything is touched", async (t) => {
+    const { up, change, rows, putJson, readiness, lines, text, before, gone, since, control } = await two(t);
+    const setups = lines("setups");
+    const refused = async (problem: object, more?: Partial<ProjectSettingsChange>) => {
+      const asked = await change(more);
+      assert.deepEqual((await asked.to("refused", up.text)).problem, { step: "checking", ...problem });
+      await until(() => !Object.values(asked.versions).some((path) => existsSync(path)), up.text);
+      gone(asked);
+    };
+    const quiet = rows();
+    const withTicket = (ticket: string) => quiet.map((r) => (r.projectId === id(2) ? { ...r, ticket } : r));
+    putJson("rows", withTicket("DOC-12"));
+    await refused({ code: "ticket_open", ticket: "DOC-12" });
+    // Work without a ticket of the tracker has only an ID of its own.
+    putJson("rows", withTicket(id(9)));
+    await refused({ code: "ticket_open" });
+    putJson("rows", quiet);
+    await refused({ code: "team_not_found" }, { linearTeams: ["Nobody"] });
+    assert.deepEqual(readiness().ready.toSorted(), [PROJECT, id(2)].toSorted());
+    assert.deepEqual([since(4), lines("setups"), text()], [[], setups, before]);
+    await control(id(2), "suspend", up.text);
+    await refused({ code: "project_stopped" });
+    await up.stop();
+  });
+
+  // Why: a wrong model must cost minutes, not the project.
+  test("that fails in setup leaves the earlier settings in force", async (t) => {
+    const { up, change, put, readiness, text, before, gone, since } = await two(t);
+    put("fail-low", "");
+    const asked = await change();
+    const { problem } = await asked.to("refused", up.text);
+    assert.deepEqual(problem, { step: "repository_copy", code: "setup_failed" });
+    assert.equal(text(), before);
+    assert.deepEqual(readiness().ready.toSorted(), [PROJECT, id(2)].toSorted());
+    assert.deepEqual(since(4), pair);
+    await until(() => !Object.values(asked.versions).some((path) => existsSync(path)), up.text);
+    gone(asked);
+    await up.stop();
+  });
+
+  // Why: GitHub can be away for hours. That is one project's trouble, and the owner must be told whose.
+  test("that can't be taken back yet holds up neither other projects nor a stop", async (t) => {
+    const { at, up, ask, change, put, readiness, remove, launch, text, before, gone } = await two(t);
+    const third = before.replace("octo:repo2", "octo:repo3").replace("team2", "team3");
+    put("draft", third);
+    put("fail-low", "");
+    put("fail-high", "");
+    const asked = await change();
+    await until(() => asked.read()?.restoring === true && up.text().includes("Will try again"), up.text);
+    remove("fail-high");
+    const added = await (await ask()).to("ready", up.text);
+    assert.deepEqual(readiness().ready.toSorted(), [PROJECT, added.projectId].toSorted());
+    assert.equal(asked.read()?.restoring, true);
+    const problem = additionProblem(at.home);
+    assert.match(problem ?? "", /^Project repo2 is going back .*setup_failed, repository_copy/);
+    assert.equal(additionProblem(at.home, true), undefined);
+    await up.stop();
+    assert.equal(asked.read()?.state, "setting_up");
+    const next = await launch();
+    await asked.to("refused", next.text);
+    assert.equal(text(), before);
+    assert.ok(readiness().ready.includes(id(2)));
+    await until(() => !Object.values(asked.versions).some((path) => existsSync(path)), next.text);
+    gone(asked);
+    await next.stop();
+  });
+
+  test("that can't be taken back is tried again a minute later", async (t) => {
+    const { up, change, put, readiness, remove, text, before } = await two(t);
+    put("fail-low", "");
+    put("fail-high", "");
+    const asked = await change();
+    await until(() => asked.read()?.restoring === true && up.text().includes("Will try again"), up.text);
+    remove("fail-high");
+    put("a-minute-later", "");
+    await asked.to("refused", up.text);
+    assert.equal(text(), before);
+    assert.ok(readiness().ready.includes(id(2)));
+    await up.stop();
+  });
+
+  // Why: nobody tries it again before the next start, so the owner must learn which file counts then.
+  test("that can't be taken back by the next start either names the file that counts", async (t) => {
+    const { up, change, put, launch, readiness, file, text, before } = await two(t);
+    put("fail-low", "");
+    put("fail-high", "");
+    const asked = await change();
+    await until(() => asked.read()?.restoring === true && up.text().includes("Will try again"), up.text);
+    await up.stop();
+    const next = await launch();
+    await asked.to("refused", next.text);
+    assert.ok(next.text().includes(`Its settings are those in ${file} again`), next.text());
+    assert.match(next.text(), /The next start of the factory tries again/);
+    assert.deepEqual([readiness().ready, text()], [[PROJECT], before]);
+    await next.stop();
+  });
+
+  // Why: the API refuses a list that names a project twice, and then takes no ticket for any project.
+  test("that couldn't be published at once is published once", async (t) => {
+    const { up, change, put, remove, readiness, lines } = await two(t);
+    put("slow-setup", "");
+    const count = lines("setups").length;
+    const asked = await change();
+    await until(() => lines("setups").length > count, up.text);
+    put("disk-broken", "");
+    remove("slow-setup");
+    await until(() => up.text().includes("Will try again"), up.text);
+    assert.equal(asked.read()?.state, "starting");
+    remove("disk-broken");
+    put("a-minute-later", "");
+    await asked.to("ready", up.text);
+    assert.deepEqual(readiness().ready, [PROJECT, id(2)]);
+    await up.stop();
+  });
+
+  // Why: what the owner writes by hand wins, always.
+  test("never overwrites an edit that was made meanwhile", async (t) => {
+    const { up, change, put, remove, file, text, before, lines } = await two(t);
+    put("slow-setup", "");
+    const count = lines("setups").length;
+    const asked = await change();
+    await until(() => lines("setups").length > count, up.text);
+    const { earlier, draft } = asked.versions;
+    assert.equal(readFileSync(earlier, "utf8"), before);
+    for (const path of [earlier, draft]) assert.equal(statSync(path).mode & 0o7777, 0o600);
+    const edited = `${before}\n# mine\n`;
+    writeFileSync(file, edited);
+    remove("slow-setup");
+    const { problem } = await asked.to("refused", up.text);
+    assert.deepEqual(problem, { step: "checking", code: "project_files_invalid" });
+    assert.equal(text(), edited);
+    await up.stop();
+  });
+
+  // Why: the same holds when the launcher was killed in between. The start has taken the edited file by then.
+  for (const step of ["setup", "worker"])
+    test(`gives way to an edit that was made after the launcher was killed in ${step}`, async (t) => {
+      const { up, change, put, clean, launch, readiness, file, text, before } = await two(t);
+      put(`crash-${step}`, "");
+      const asked = await change();
+      await until(up.ended, up.text);
+      await clean();
+      const edited = before.replace("effort: high", "effort: high # mine");
+      writeFileSync(file, edited);
+      const next = await launch();
+      const { problem } = await asked.to("refused", next.text);
+      assert.deepEqual(problem, { step: "checking", code: "project_files_invalid" });
+      assert.equal(text(), edited);
+      assert.ok(readiness().ready.includes(id(2)), next.text());
+      await next.stop();
+    });
+
+  // Why: the launcher can be killed at any step. One of the two versions must be in force after the next start.
+  for (const [step, wanted] of [
+    ["edit", "ready"],
+    ["setup", "ready"],
+    ["worker", "ready"],
+  ] as const)
+    test(`goes on after the launcher was killed in ${step}`, async (t) => {
+      const { up, change, put, clean, launch, readiness, text, gone } = await two(t);
+      put(`crash-${step}`, "");
+      const asked = await change();
+      await until(up.ended, up.text);
+      await clean();
+      const next = await launch();
+      await asked.to(wanted, next.text);
+      assert.match(text(), /p-11111111:\n +provider: claude\n.*\n +effort: low/);
+      assert.ok(readiness().ready.includes(id(2)), next.text());
+      await until(() => !Object.values(asked.versions).some((path) => existsSync(path)), next.text);
+      gone(asked);
       await next.stop();
     });
 });

@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { PROGRAM_LIMIT_MS } from "./fixtures/programs.ts";
+import "@acharapakha/factory-testkit/leftovers";
 
 async function events(t: TestContext, mode: string, messages?: string[]) {
   const plugin = mkdtempSync(join(tmpdir(), "tracker-"));

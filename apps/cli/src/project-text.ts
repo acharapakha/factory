@@ -6,8 +6,12 @@ type Problem = NonNullable<Row["problem"]>;
 const TEAMS = 10;
 
 /** What came of a request, or why it was refused, as one or two sentences that say who has to act. */
-function problemText({ name, repository, linearTeam }: Row, { code, step, subject, matches = [] }: Problem): string {
-  const team = JSON.stringify(linearTeam ?? "");
+function problemText(
+  { name, repository, linearTeam, changeOf }: Row,
+  { code, step, subject, ticket, matches = [] }: Problem,
+): string {
+  // A change names no team in its answer, because it can ask for several.
+  const team = linearTeam === undefined ? "that was asked for" : JSON.stringify(linearTeam);
   const teams = matches.slice(0, TEAMS).map((match) => `${match.key} (${JSON.stringify(match.name)})`);
   if (matches.length > TEAMS) teams.push(`and ${matches.length - TEAMS} more`);
   // Without a name it is a project that this login may not see.
@@ -26,7 +30,7 @@ function problemText({ name, repository, linearTeam }: Row, { code, step, subjec
     case "team_not_found":
       return `No Linear team has the key or the full name ${team}.${teams.length ? ` Similar teams: ${teams.join(", ")}.` : ""}`;
     case "team_ambiguous":
-      return `${team} does not name exactly one Linear team. Ask again with the key of the right one: ${teams.join(", ")}.`;
+      return `${linearTeam === undefined ? "One of the names" : team} does not name exactly one Linear team. Ask again with the key of the right one: ${teams.join(", ")}.`;
     case "team_in_use":
       return `The Linear team ${team} already belongs to ${other}. A team can have one project only.`;
     case "repository_in_use":
@@ -38,22 +42,34 @@ function problemText({ name, repository, linearTeam }: Row, { code, step, subjec
     case "passthrough_on":
       return "A project of this factory runs without approvals. Such a project can only be served alone.";
     case "project_files_invalid":
-      return "A project file on the factory's computer is not valid. The next start of the factory says which one.";
+      return changeOf !== undefined
+        ? "The project's file was edited meanwhile, or a project file on the factory's computer is not valid. Nothing was changed. Start the factory again: it takes the edited file, or says what is wrong."
+        : "A project file on the factory's computer is not valid. The next start of the factory says which one.";
     case "factory_outdated":
       return "The factory's code or settings changed since it started. The owner has to start it again first.";
     case "database_unavailable":
       return "The factory's database does not answer. The factory tries again by itself.";
+    case "ticket_open":
+      return `${ticket ? `The ticket ${ticket} is` : "A ticket is"} still open. Ask again when it has ended.`;
+    case "project_stopped":
+      return "The project is stopped. Start it, then ask again.";
+    case "custom_profiles":
+      return "The project's roles use several models or another program, so one new model or effort doesn't fit. The owner has to edit its file.";
     case "setup_failed":
-      return `Setup failed at the step "${step}". The factory's log says why.`;
+      return `Setup failed at the step "${step}". The factory's log says why.${changeOf !== undefined ? " The earlier settings stay." : ""}`;
   }
 }
 
 function projectText(row: Row, closedBecause?: InstanceProjects["closedBecause"]): string {
   if (row.problem) return problemText(row, row.problem);
+  const change = row.changeOf !== undefined;
   switch (row.state) {
     case "checking":
+      if (change) return "The factory checks the change. The project takes no new ticket meanwhile.";
       return "The factory checks the repository and the team.";
     case "setting_up":
+      if (change && closedBecause !== "restart_needed")
+        return "The factory sets the project up with the new settings. If that fails, it goes back to the earlier ones.";
       return closedBecause === "restart_needed"
         ? "Setup is not finished. If nothing changes in some minutes, it goes on with the next start of the factory."
         : "The factory sets the project up. The first copy of the repository can take minutes.";

@@ -14,8 +14,10 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import {
+  type AdditionRequest,
   type Control,
   encodeState,
+  isChange,
   isProjectRequestProblem,
   type ProjectRequest,
   type ProjectRequestFound,
@@ -30,10 +32,11 @@ import {
 } from "../../apps/api/src/bindings/project-requests.ts";
 import { type Digest, digestBytes } from "../../packages/contracts/src/digest.ts";
 import { type ProjectId, validateProjectId } from "../../packages/contracts/src/index.ts";
+import { advanceChange, type ChangeEffects } from "./changes.ts";
 
 type Paths = ReturnType<typeof requestPaths>;
-type Entry = { request: ProjectRequest; paths: Paths; state: ProjectRequestState | undefined };
-type Work = { request: ProjectRequest; projectId: ProjectId; draft: string; destination: string };
+type Entry<Request = ProjectRequest> = { request: Request; paths: Paths; state: ProjectRequestState | undefined };
+type Work = { request: AdditionRequest; projectId: ProjectId; draft: string; destination: string };
 type Prepared = Work & { draftDigest: Digest };
 type Inventory = {
   lifecycle: "active" | "provisioning" | "provisioning_failed" | "suspended" | "archived";
@@ -44,6 +47,7 @@ type Inventory = {
 export class FactoryChanged extends Error {}
 
 export type AdditionEffects = {
+  change?: ChangeEffects;
   /** `again` after a failure: the command may be stored already, so only follow what is. */
   control?(input: Control, file: string, signal: AbortSignal, again: boolean): Promise<void>;
   /** Write a durable private draft on success. A rejected promise means the child failed. */
@@ -93,7 +97,8 @@ function writeState(file: string, text: string) {
   }
 }
 
-function draftDigest(file: string): Digest | undefined {
+/** The digest of a private file of the queue. Undefined if it is missing or somebody else could write or read it. */
+export function draftDigest(file: string): Digest | undefined {
   try {
     return readDraft(file);
   } catch {
@@ -153,6 +158,8 @@ export function additions({
   const retried = new Set<string>();
   /** Setups that this launcher has run. */
   const tried = new Set<string>();
+  /** Changes without files of theirs. */
+  const removed = new Set<string>();
   const local = new Map<string, "placed" | "started">();
   const retryAt = new Map<string, number>();
   const reportOnce = (line: string) => {
@@ -240,7 +247,7 @@ export function additions({
     return { problem: checkFailed };
   }
 
-  async function advance(entry: Entry, state: ProjectRequestState) {
+  async function advance(entry: Entry<AdditionRequest>, state: ProjectRequestState) {
     const { request, paths } = entry;
     const work = {
       request,
@@ -396,11 +403,45 @@ export function additions({
     if (!signal.aborted) finish(result);
   }
 
+  async function change(entry: Entry, change: ChangeEffects) {
+    const { request, paths } = entry;
+    if (!isChange(request)) return;
+    const { projectId } = request.change;
+    const { draft, earlier } = paths;
+    const state = entry.state ?? save(entry, { state: "checking", projectId, since: time() });
+    await advanceChange({ request, projectId, draft, earlier }, state, {
+      effects: change,
+      save: (next) => save(entry, next),
+      time,
+      touched: {
+        has: () => tried.has(paths.request),
+        add: () => tried.add(paths.request),
+      },
+      retry: (stopped) => retryAt.set(paths.request, stopped ? Infinity : now() + retryDelay),
+      signal,
+    });
+  }
+  const addition = (e: Entry): e is Entry<AdditionRequest> => !isChange(e.request);
+  const over = ({ state }: Entry) => !!state && ["ready", "down", "refused"].includes(state.state);
+
+  /** The two versions of a project's file aren't needed once their change is over, also if a crash came in between. */
+  function removeVersions({ paths }: Entry) {
+    if (removed.has(paths.request)) return;
+    try {
+      for (const file of [paths.draft, paths.earlier, paths.found]) rmSync(file, { force: true });
+      removed.add(paths.request);
+    } catch {
+      reportOnce(`Cannot remove ${paths.earlier}. Will try again.`);
+    }
+  }
+
   /** Drops refused requests after a week. The database still knows what a set up project works on. */
   function withoutExpired(list: Entry[]) {
     return list.filter(({ state, paths }) => {
       if (state?.state !== "refused" || now() - Date.parse(state.since) < refusedRetention) return true;
       const { request, state: journal, ...outputs } = paths;
+      // The same ID can be used again now.
+      removed.delete(request);
       // The journal goes last: without it the request would run again.
       for (const file of [...Object.values(outputs), request, journal]) {
         try {
@@ -450,19 +491,32 @@ export function additions({
       }
     }
     const list = withoutExpired(entries());
+    for (const e of list) if (!addition(e) && over(e)) removeVersions(e);
     const due = (e: Entry) => now() >= (retryAt.get(e.paths.request) ?? 0);
     // Only an unresolved setup can hide a claim from the next project's file checks.
+    const added = list.filter(addition);
+    // One change of a project after the other. One that waits for its next try holds up no other project.
+    const changing = new Set<ProjectId>();
+    const next = list.filter((e) => {
+      if (over(e)) return false;
+      if (!isChange(e.request)) return !e.state || e.state.state === "checking";
+      const { projectId } = e.request.change;
+      return !!effects.change && !changing.has(projectId) && !!changing.add(projectId);
+    });
     const entry =
-      list.find((e) => e.state?.state === "starting" && due(e)) ??
-      list.find((e) => e.state?.state === "setting_up") ??
-      list.find((e) => (!e.state || e.state.state === "checking") && due(e));
+      added.find((e) => e.state?.state === "starting" && due(e)) ??
+      added.find((e) => e.state?.state === "setting_up") ??
+      next.find(due);
     if (!entry || !due(entry)) return;
     const { paths } = entry;
     busy = true;
     try {
       // Always an ID of its own. Only the same request goes on with its project after a crash.
-      await advance(entry, entry.state ?? save(entry, { state: "checking", projectId: newId(), since: time() }));
-      if (entry.state && ["ready", "down", "refused"].includes(entry.state.state)) {
+      if (!addition(entry)) {
+        if (effects.change) await change(entry, effects.change);
+      } else await advance(entry, entry.state ?? save(entry, { state: "checking", projectId: newId(), since: time() }));
+      if (over(entry)) {
+        if (!addition(entry)) removeVersions(entry);
         retryAt.delete(paths.request);
         retried.delete(paths.request);
         tried.delete(paths.request);

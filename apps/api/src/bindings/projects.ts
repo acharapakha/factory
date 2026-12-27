@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { lstat, mkdir, readFile, realpath, rm } from "node:fs/promises";
+import { lstat, mkdir, open, realpath, rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { LoginError } from "@acharapakha/factory-connectors/client-auth-file";
 import { githubCodeHost } from "@acharapakha/factory-connectors/github";
@@ -34,6 +34,7 @@ import { StartError } from "./database.ts";
 import { operatorError } from "./logins.ts";
 import { addPath } from "./project-add.ts";
 import { controlProject } from "./project-control.ts";
+import { editProject, editUsage } from "./project-edit.ts";
 import { type Discovery, findProject, findUsage } from "./project-find.ts";
 import {
   abandonProject,
@@ -53,10 +54,28 @@ export { WorkOpen } from "./project-operator.ts";
 
 const MAX_FILE = 64 * 1024;
 
+/** One byte more than a project file may have shows that it is too large, so the rest is never read. */
+async function readStart(path: string): Promise<Uint8Array> {
+  const file = await open(path);
+  try {
+    const buffer = new Uint8Array(MAX_FILE + 1);
+    let length = 0;
+    // One read may give less than asked for. Only an empty one is the end.
+    while (length < buffer.length) {
+      const { bytesRead } = await file.read(buffer, length, buffer.length - length);
+      if (bytesRead === 0) break;
+      length += bytesRead;
+    }
+    return buffer.subarray(0, length);
+  } finally {
+    await file.close();
+  }
+}
+
 async function readProjectFile(path: string): Promise<string> {
   try {
-    const text = await readFile(path);
-    if (text.length <= MAX_FILE) return new TextDecoder("utf-8", { fatal: true }).decode(text);
+    const bytes = await readStart(path);
+    if (bytes.length <= MAX_FILE) return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch {
     throw new SetupProblem("Can't read the project file as UTF-8 text.");
   }
@@ -485,15 +504,17 @@ export async function projectCommand(
   const [verb, file] = args;
   if (verb === "control" && file && args.length === 2) return controlProject(file, env);
   if (verb === "find") return findProject(args.slice(1), env, readProjectFile, outside);
+  if (verb === "edit") return editProject(args.slice(1), env, readProjectFile, outside);
   if (verb === "settings") return (file === "add" ? addPath : projectSettings)(args.slice(1), env);
-  if ((verb === "inventory" || verb === "idle") && args.length === 1) return projectOperator(verb, env);
+  if ((verb === "inventory" && args.length <= 2) || (verb === "idle" && args.length === 1))
+    return projectOperator(verb, env, file);
   if (verb === "abandon" && file && args.length === 2) return abandonProject(file, env);
   if (verb === "archive")
     throw new SetupProblem("Use node deploy/local/factory.ts project archive <project UUID> with the factory stopped.");
   if (verb === "delete") throw new SetupProblem("Deleting a project isn't supported.");
   if ((verb !== "setup" && verb !== "check") || !file || args.length !== 2)
     throw new SetupProblem(
-      `Use: project setup <file>, project check <file>, ${findUsage}, project inventory, project idle or ${settingsUsage}`,
+      `Use: project setup <file>, project check <file>, ${findUsage}, ${editUsage}, project inventory [project ID], project idle or ${settingsUsage}`,
     );
   if (verb === "check") {
     const { common, presets, roles, workTypes } = await loadPacks();

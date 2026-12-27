@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import type { ActorRef, ClientPrincipal } from "@acharapakha/factory-contracts";
 import { PROGRAM_LIMIT_MS } from "./programs.ts";
+import "@acharapakha/factory-testkit/leftovers";
 
 export interface Call {
   readonly caller: ClientPrincipal;

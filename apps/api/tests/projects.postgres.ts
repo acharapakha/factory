@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHmac, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import {
@@ -19,6 +19,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { after, before, type TestContext, test } from "node:test";
+import { promisify } from "node:util";
 import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
 import { deviceLogins } from "@acharapakha/factory-connectors/client-auth-file";
 import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
@@ -37,6 +38,7 @@ import {
   validateSessionAssembly,
 } from "@acharapakha/factory-contracts";
 import { approvalScopeDigest, digest, digestBytes, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
+import { createClient } from "@acharapakha/factory-contracts/sdk";
 import { gatewayStore } from "@acharapakha/factory-features/gateway/api";
 import { settleDisabledUpdates } from "@acharapakha/factory-features/intake/api";
 import {
@@ -72,6 +74,8 @@ import {
 import { openSetupRepositories } from "@acharapakha/factory-platform-db/provision";
 import { aFence, aLogicalTurn, aRelease, testRunRules } from "@acharapakha/factory-testkit";
 import { operatorClient } from "@acharapakha/factory-testkit/postgres";
+import { waitForApi } from "./fixtures/programs.ts";
+import "@acharapakha/factory-testkit/leftovers";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "project-setup-")));
 const data = join(root, "data");
@@ -1252,6 +1256,266 @@ test("a stop overtakes a tracker read, refuses a ticket that started first, and 
   assert.deepEqual(await waiting(), [{ contract: "urn:factory:pipeline:OwnerCommand:1" }]);
   assert.partialDeepStrictEqual(control("resume", "deliver"), { state: "ready", receipt: { disposition: "applied" } });
   assert.equal((await waiting()).length, 1, "the worker still has it to deliver");
+});
+
+// Why: the receipt is all that a client has after a lost answer. It must come once, and only for what the launcher will find.
+test("a change is taken in once, whatever was stored before the answer was lost", async () => {
+  const { projectId, run } = project("changing");
+  await run();
+  const folder = realpathSync(mkdtempSync(join(root, "changes-")));
+  const env = {
+    ...apiEnvironment(projectId),
+    FACTORY_PROJECT_REQUESTS: folder,
+    FACTORY_BOOT_ID: crypto.randomUUID(),
+    FACTORY_READINESS_FILE: join(folder, "ready"),
+  };
+  const { FACTORY_BOOT_ID: bootId } = env;
+  const readiness = { bootId, served: [projectId], ready: [projectId], additions: { open: true } };
+  writeFileSync(env.FACTORY_READINESS_FILE, JSON.stringify(readiness), { mode: 0o600 });
+  type Command = [commandId: string, revision: string, payload: object, projectId?: string];
+  /** Sends the commands one after the other, or all at once. Each gives its receipt, or the code of the refusal. */
+  const send = (...commands: Command[]) => sendAll(false, commands);
+  const sendAll = async (together: boolean, commands: Command[]) => {
+    const code = `
+      import { openItems } from "./src/bindings/items.ts";
+      import { ownerLogin } from "./src/bindings/project-operator.ts";
+      import { projectReadiness } from "./src/bindings/readiness.ts";
+      const env = process.env;
+      const projectId = env.FACTORY_PROJECTS;
+      const owner = await ownerLogin(env);
+      const items = await openItems(env, () => { throw new Error("no tracker"); }, { approvalCode: true }, projectReadiness(env));
+      const call = (name, body, id = projectId) => new Map(items.bindings).get(name)(owner, body, { projectId: id });
+      try {
+        const { together, commands } = JSON.parse(process.argv[1]);
+        const answers = [];
+        for (const [commandId, expectedRevision, payload, id] of commands) {
+          const sent = call("ChangeProject", { commandId, expectedRevision, payload,
+            schemaId: "urn:factory:projects:ChangeProjectCommand:1" }, id).catch((error) => error.code ?? String(error));
+          answers.push(together ? sent : await sent);
+        }
+        console.log(JSON.stringify({ answers: await Promise.all(answers), rows: (await call("ListInstanceProjects")).projects }));
+      } finally {
+        await items.close();
+      }
+    `;
+    const input = JSON.stringify({ together, commands });
+    const { stdout } = await promisify(execFile)(process.execPath, ["--input-type=module", "--eval", code, input], {
+      cwd: new URL("../", import.meta.url),
+      env,
+      timeout: 30_000,
+      encoding: "utf8",
+    });
+    return JSON.parse(stdout);
+  };
+  const requests = () => readdirSync(folder).filter((name) => name.endsWith(".request.json"));
+  const [first, second, third] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
+  const change = { linearTeams: ["Docs"], effort: "low" };
+  const { rows: before } = await send();
+  const revision: string = before[0].revision;
+  const stale = { disposition: "declined", decline: { code: "stale_revision" } };
+
+  // Whichever of the two is answered first, a refused one may leave nothing for the launcher.
+  const both = crypto.randomUUID();
+  const { answers: raced } = await sendAll(true, [
+    [both, "0", change],
+    [both, revision, change],
+  ]);
+  const kept = requests();
+  assert.equal(raced.filter((answer: unknown) => answer === "IDEMPOTENCY_CONFLICT").length, 1, JSON.stringify(raced));
+  assert.equal(kept.length, raced[1].disposition === "accepted" ? 1 : 0);
+  for (const file of kept) rmSync(join(folder, file));
+
+  // Another kind of command with this ID is being stored, and nobody can see it yet.
+  const taken = crypto.randomUUID();
+  const other = {
+    ...(raced[0].commandId ? raced[0] : raced[1]),
+    commandId: taken,
+    normalizedInputDigest: digest("other"),
+  };
+  const writer = await operatorClient();
+  try {
+    await writer.query("begin");
+    await writer.query(`set local app.project_id='${projectId}'`);
+    await writer.query(
+      `insert into public.command_receipts(project_id,principal_scope_id,command_id,command_key,input_digest,receipt)
+       values ($1,$2,$3,$4,decode($5,'hex'),$6)`,
+      [projectId, other.principalScopeId, taken, crypto.randomUUID(), other.normalizedInputDigest.slice(7), other],
+    );
+    const { rows: self } = await writer.query("select pg_backend_pid() as pid");
+    const late = send([taken, revision, change]);
+    for (let waiting = false; !waiting; await new Promise((resolve) => setTimeout(resolve, 20))) {
+      const sql = "select 1 from pg_stat_activity where $1 = any(pg_blocking_pids(pid))";
+      waiting = (await operator.query(sql, [self[0]?.pid])).rows.length > 0;
+    }
+    await writer.query("commit");
+    assert.deepEqual((await late).answers, ["IDEMPOTENCY_CONFLICT"]);
+    assert.deepEqual(requests(), []);
+  } finally {
+    await writer.end();
+  }
+
+  const { answers, rows } = await send(
+    ["no-uuid", revision, change],
+    [first, revision, {}],
+    [first, revision, { effort: "low", passthrough: true }],
+    [second, "0", change],
+    [first, revision, change],
+    [first, revision, change],
+    [first, revision, { effort: "low" }],
+    [third, revision, change],
+  );
+  assert.deepEqual(answers.slice(0, 3), ["invalid_request", "invalid_request", "invalid_request"]);
+  assert.partialDeepStrictEqual(answers[3], stale);
+  assert.partialDeepStrictEqual(answers[4], { commandId: first, disposition: "accepted" });
+  assert.equal(answers[4].resultingRef, undefined);
+  assert.deepEqual(answers[5], answers[4]);
+  assert.equal(answers[6], "IDEMPOTENCY_CONFLICT");
+  // The first one will leave other settings than this caller has seen.
+  assert.partialDeepStrictEqual(answers[7], stale);
+  assert.partialDeepStrictEqual(rows, [
+    { projectId, requestId: first, changeOf: projectId, state: "checking", revision },
+  ]);
+  const [file, ...more] = requests();
+  assert.ok(file && !more.length);
+  const request = JSON.parse(readFileSync(join(folder, file), "utf8"));
+  assert.deepEqual(request.change, { projectId, expectedRevision: revision, ...change });
+
+  // The launcher is done and has forgotten the request. A repeat of the command asks for nothing new.
+  rmSync(join(folder, file));
+  assert.deepEqual((await send([first, revision, change])).answers, [answers[4]]);
+  assert.deepEqual(requests(), []);
+
+  // The API ended between the request and its receipt, and the launcher has moved the project on since.
+  const { instanceId, principalScopeId } = request;
+  const lost = crypto.randomUUID();
+  const path = join(folder, digest({ instanceId, principalScopeId, requestId: lost }).slice(7));
+  writeFileSync(`${path}.request.json`, JSON.stringify({ ...request, requestId: lost }), { mode: 0o600 });
+  await operator.query("update public.projects set version=version+1 where id=$1", [projectId]);
+  const { answers: repeated } = await send(
+    [lost, revision, { effort: "low" }],
+    [lost, String(Number(revision) + 1), change],
+    [lost, revision, change],
+    [lost, revision, change],
+  );
+  const [conflict, newer, receipt, again] = repeated;
+  assert.deepEqual([conflict, newer], ["IDEMPOTENCY_CONFLICT", "IDEMPOTENCY_CONFLICT"]);
+  assert.partialDeepStrictEqual(receipt, { commandId: lost, disposition: "accepted" });
+  assert.deepEqual(again, receipt);
+  assert.equal(requests().length, 1);
+
+  // Setup closes the project meanwhile. That must not look like a project that is gone, and the list still shows it.
+  await operator.query("update public.projects set lifecycle=1 where id=$1", [projectId]);
+  const closed = await send([lost, revision, change]);
+  assert.deepEqual(closed.answers, ["POLICY_STORE_UNAVAILABLE"]);
+  assert.partialDeepStrictEqual(closed.rows, [{ projectId, requestId: lost, state: "checking" }]);
+  // Without a change of its own under way, a login can't tell a closed project from one that doesn't exist.
+  for (const file of requests()) rmSync(join(folder, file));
+  const nowhere = await send(
+    [crypto.randomUUID(), revision, change],
+    [crypto.randomUUID(), revision, change, crypto.randomUUID()],
+  );
+  assert.deepEqual(nowhere.answers, [null, null]);
+  await operator.query("update public.projects set lifecycle=2 where id=$1", [projectId]);
+});
+
+// Why: clients keep one login and one API for days. A new project must open to them, and a stopped one keeps its history.
+test("a login made before a project opens it without a restart, also while it is stopped", async (t) => {
+  const first = project("before");
+  await first.run();
+  const board = (await deviceLogins(logins, fileSecretStore).create("board", undefined, "web"))();
+  const folder = realpathSync(mkdtempSync(join(root, "publication-")));
+  const env = {
+    ...apiEnvironment(first.projectId),
+    FACTORY_PROJECT_REQUESTS: folder,
+    FACTORY_BOOT_ID: crypto.randomUUID(),
+    FACTORY_READINESS_FILE: join(folder, "ready"),
+  };
+  const publish = (served: string[], ready = served) =>
+    writeFileSync(
+      env.FACTORY_READINESS_FILE,
+      JSON.stringify({ bootId: env.FACTORY_BOOT_ID, served, ready, additions: { open: true } }),
+      { mode: 0o600 },
+    );
+  publish([first.projectId]);
+  const api = spawn(process.execPath, ["src/main.ts"], {
+    cwd: new URL("../", import.meta.url),
+    env,
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  const closed = once(api, "close");
+  t.after(async () => {
+    api.kill("SIGKILL");
+    await closed;
+  });
+  const baseUrl = await waitForApi(api.stdout, closed);
+  const client = (projectId?: ProjectId) =>
+    createClient({ baseUrl, token: board, ...(projectId !== undefined && { projectId }) });
+  const boardClient = client();
+  assert.deepEqual((await boardClient.getCapabilities()).authorizedChoices, [first.projectId]);
+  assert.deepEqual(
+    (await boardClient.listInstanceProjects()).projects.map(({ projectId }) => projectId),
+    [first.projectId],
+  );
+
+  const added = project("after");
+  await added.run();
+  const login = await deviceLogins(logins, fileSecretStore).clientAuth(board).authenticate();
+  assert.ok(login.ok);
+  const db = openRepositories(service);
+  t.after(() => db.close());
+  const scope = await db.resolveScope(login.value, added.projectId);
+  assert.ok(scope.ok);
+  const labels = { sensitive: false, untrusted: true, sSources: [], uSources: ["source"] };
+  const started = await submitIntake(
+    scope.value,
+    {
+      commandId: "start-history",
+      operationName: "SubmitIntake",
+      target: "HISTORY-1",
+      preconditions: {},
+      payload: { ticketRef: "HISTORY-1" },
+      originalSchemaId: "urn:factory:intake:SubmitIntake:1",
+      causation: { variant: "root", correlationId: "start-history" },
+      servingBuild: "test",
+    },
+    {
+      connectorInstanceId: "tracker",
+      sourceObjectId: "history",
+      ticket: { identifier: "HISTORY-1", objective: { text: "Keep the history", labels } },
+      workType: "ticket_with_review",
+    },
+    () => ({ ok: true, value: { itemId: "refused" } }),
+    () => ({ code: "invalid_request", recovery: { variant: "none" } }),
+  );
+  assert.equal(started.disposition, "applied");
+  await rejectedChange(added.projectId);
+  publish([first.projectId, added.projectId]);
+  const own = client(added.projectId);
+  const read = async () => {
+    const { projects } = await boardClient.listInstanceProjects();
+    const { authorizedChoices } = await boardClient.getCapabilities();
+    const { operations } = await own.getProjectCapabilities();
+    const { items } = await own.listWork({});
+    const { entries } = await own.getInbox({ state: "all" });
+    const state = projects.find(({ projectId }) => projectId === added.projectId)?.state;
+    return {
+      state,
+      choice: authorizedChoices.includes(added.projectId),
+      stops: operations.includes("ControlProjectLifecycle"),
+      items: items.map(({ ticket, status }) => [ticket?.key, status.projectId, status.itemId, status.status]),
+      entries: entries.map(({ entryId }) => entryId),
+    };
+  };
+  const readable = {
+    choice: true,
+    stops: true,
+    items: [["HISTORY-1", added.projectId, "refused", "failed"]],
+    entries: ["rejected"],
+  };
+  assert.deepEqual(await read(), { state: "ready", ...readable });
+  await operator.query("update public.projects set lifecycle=3 where id=$1", [added.projectId]);
+  publish([first.projectId, added.projectId], [first.projectId]);
+  assert.deepEqual(await read(), { state: "paused", ...readable });
 });
 
 // Why: a ticket that was read under the earlier file must not start with settings that the project no longer has.
@@ -2844,6 +3108,100 @@ criticalPaths: ["**/keys/**", "local/**"]
   const changed = await find(file);
   assert.deepEqual(changed.found, { ok: false, code: "project_files_invalid" });
   assert.ok(!existsSync(changed.draft));
+});
+
+/** The launcher's edit of a project's file: the request, the copy of the file as it is, and what comes back. */
+async function edit(first: string, change: Record<string, unknown>, ...taken: string[]) {
+  const login = await deviceLogins(logins, fileSecretStore).clientAuth(token).authenticate();
+  assert.ok(login.ok);
+  const projectId = crypto.randomUUID();
+  const { actor, principalScopeId } = login.value;
+  const identity = { instanceId: actor.instanceId, principalScopeId, requestId: crypto.randomUUID() };
+  const request = {
+    ...identity,
+    name: "docs",
+    change: { projectId, ...change },
+    since: new Date().toISOString(),
+  };
+  const path = join(root, digest(identity).slice(7));
+  const [file, earlier, draft] = [`${path}.request.json`, `${path}.earlier.yaml`, `${path}.draft.yaml`];
+  writeFileSync(file, JSON.stringify(request), { mode: 0o600 });
+  writeFileSync(earlier, readFileSync(first), { mode: 0o600 });
+  const result = await start(["edit", file, ...taken]).ended;
+  assert.ok(result.ok, result.output);
+  return { draft, earlier, answer: JSON.parse(readFileSync(`${path}.found.json`, "utf8")) };
+}
+
+// Why: a project keeps its profile name after its first ticket, and that name can be another project's too. Setup must
+// take the new profiles then, and it must be able to go back: the launcher does that whenever a change fails.
+test("a changed project gets its own model beside a shared profile name, and can go back", async () => {
+  const { projectId, file, write, run } = project("edited");
+  write("project.parallelism.max_sessions: 2", "ticket_with_review");
+  withTracker(file, "linear:agent:org:example");
+  await run();
+  const item = (id: string, status: string) =>
+    within(
+      projectId,
+      `insert into public.items_projection values ('${projectId}','${id}','ticket_with_review','${status}',0,'{"variant":"stable"}','manifest','[]',1,'origin')`,
+    );
+  await item("done", "closed");
+  const { draft, earlier, answer } = await edit(file, { linearTeams: ["Docs"], model: "claude-test-2" }, "main");
+  const own = `p-${projectId.slice(0, 8)}`;
+  assert.deepEqual(answer, { ok: true, ownProfile: own });
+  assert.equal(readFileSync(earlier, "utf8"), readFileSync(file, "utf8"));
+  const stored = async () => {
+    const { db, scope } = await open("worker", projectId);
+    try {
+      assert.ok(scope.ok);
+      const setup = await readProjectSetup(scope.value);
+      const values = setup?.snapshot?.values;
+      const lead = values?.["project.bindings.{role}"].lead?.chain[0] ?? "";
+      return [lead, values?.["user.model_profiles.{id}"][lead]?.model, setup?.setup.allowedTeamIds];
+    } finally {
+      await db.close();
+    }
+  };
+  const before = await stored();
+  for (const [path, expected] of [
+    [draft, [own, "claude-test-2", ["new-team"]]],
+    [earlier, before],
+    [draft, [own, "claude-test-2", ["new-team"]]],
+  ] as const) {
+    const { ok, output } = await start(["setup", path]).ended;
+    assert.ok(ok, output);
+    assert.deepEqual(await stored(), expected);
+  }
+
+  const inventory = async () => {
+    const { ok, output } = await start(["inventory", projectId]).ended;
+    assert.ok(ok, output);
+    const { projects }: { projects: { projectId: string; ticket?: string }[] } = JSON.parse(output);
+    return projects.find((p) => p.projectId === projectId);
+  };
+  assert.equal((await inventory())?.ticket, undefined);
+  await item("open", "running");
+  assert.equal((await inventory())?.ticket, "open");
+  const { ok, output } = await start(["setup", earlier]).ended;
+  assert.ok(!ok && output.includes("still open"), output);
+  await within(projectId, "update public.items_projection set status='closed'");
+});
+
+test("an edit refuses what the file can't hold and a team of another organization", async () => {
+  const { file, write } = project("not-edited");
+  withTracker(file, "linear:agent:other:elsewhere");
+  for (const [change, code] of [
+    [{ linearTeams: ["Docs"] }, "team_not_found"],
+    [{ effort: "HIGH" }, "setup_failed"],
+    [{ workType: "research" }, "setup_failed"],
+  ] as const) {
+    const refused = await edit(file, change);
+    assert.deepEqual(refused.answer, { ok: false, code });
+    assert.ok(!existsSync(refused.draft));
+  }
+  const bindings = { lead: { chain: ["main"] }, validator: { chain: ["second"] } };
+  write(`"project.bindings.{role}": ${JSON.stringify(bindings)}`, "ticket_with_review");
+  appendFileSync(file, "profiles:\n  second: { provider: claude, model: test, effort: high, modelClass: review }\n");
+  assert.deepEqual((await edit(file, { model: "claude-test-2" })).answer, { ok: false, code: "custom_profiles" });
 });
 
 test("a completed lookup survives a pool close failure", async () => {
