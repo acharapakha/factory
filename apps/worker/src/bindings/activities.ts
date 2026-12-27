@@ -157,7 +157,8 @@ export function controlActivities(options: ControlOptions): readonly Implemented
           const { repository, baseRevision } = (await read.intake(scope.itemId)) ?? {};
           if (!repository || !baseRevision) return undefined;
           const start = await resolver.earlier(scope, read);
-          return { repository, baseRevision, ...(start && { start }) };
+          const continueFrom = await read.continuation(scope.runId);
+          return { repository, baseRevision, ...(start && { start }), ...(continueFrom && { continueFrom }) };
         }),
       reviewed: (itemId, traversalId) => readTogether(context, (read) => resolver.reviewed(itemId, traversalId, read)),
       artifacts: files,

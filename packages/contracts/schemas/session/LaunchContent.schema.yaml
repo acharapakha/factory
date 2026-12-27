@@ -12,6 +12,7 @@ type: object
 additionalProperties: false
 required: [model, effort, sandboxImageDigest, skills, rules]
 properties:
+  writer: { type: boolean, description: This role writes the task branch. }
   workspace:
     type: object
     additionalProperties: false
@@ -20,6 +21,14 @@ properties:
       repository: { $ref: "urn:factory:common:Id:1" }
       baseRevision: { type: string, pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$" }
       start:
+        type: object
+        additionalProperties: false
+        required: [headRevision, journalId]
+        properties:
+          headRevision: { type: string, pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$" }
+          journalId: { type: string, pattern: "^journal-[0-9a-f]{64}$" }
+      continueFrom:
+        description: A sealed change of this run. Keep start as the earlier pass for comparison.
         type: object
         additionalProperties: false
         required: [headRevision, journalId]

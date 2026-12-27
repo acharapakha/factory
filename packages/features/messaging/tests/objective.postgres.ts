@@ -3,16 +3,39 @@ import { readFileSync } from "node:fs";
 import { type TestContext, test } from "node:test";
 import {
   type Labels,
+  type RunId,
   type TurnExecution,
   validateDigest,
   validatePublishOwnerRequest,
   validateResolveWaitRequest,
 } from "@acharapakha/factory-contracts";
 import { canonicalJson, digest, digestBytes } from "@acharapakha/factory-contracts/digest";
-import { keepShipRecord, readRunEvidence, recordActivity, recordItemText } from "@acharapakha/factory-platform-db";
-import { citeOwner, clean, openProject, startRun, untrusted } from "@acharapakha/factory-platform-db/live-run";
+import {
+  abandonTurn,
+  commitTurn,
+  fenceAttempt,
+  keepShipRecord,
+  postRemark,
+  readRunEvidence,
+  readTogether,
+  readTurn,
+  recordActivity,
+  recordItemText,
+  recordRunTransition,
+  reserveTurn,
+  writerTalk,
+} from "@acharapakha/factory-platform-db";
+import {
+  citeOwner,
+  clean,
+  openOwner,
+  openProject,
+  startRun,
+  untrusted,
+} from "@acharapakha/factory-platform-db/live-run";
 import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
-import { aFence, aLogicalTurn } from "@acharapakha/factory-testkit";
+import { aFence, aLogicalTurn, aTurnCommit, testChannelRules, testRunRules } from "@acharapakha/factory-testkit";
+import { operatorClient } from "@acharapakha/factory-testkit/postgres";
 import { contentReaders } from "../src/activities/host/index.ts";
 import { messagingActivities } from "../src/activities/index.ts";
 
@@ -484,4 +507,304 @@ test("the host gets launch and turn content only when it matches its receipt", a
   const forged = digest({ objective: "Do something else", messages: [] });
   assert.ok(validateDigest(forged));
   await assert.rejects(s.readers.readTurn({ ...execution, turnContentDigest: forged }), /not_found/);
+});
+
+const baseRevision = "a".repeat(40);
+const headRevision = "b".repeat(40);
+const journalId = `journal-${"1".repeat(64)}`;
+
+async function writing(t: TestContext) {
+  const s = await setup(t);
+  const { context, projectId } = s;
+  const run = await startRun(s, "writing", { writing: baseRevision });
+  const { itemId, assignmentId, runId, fence } = run;
+  const { context: owner } = await openOwner(s);
+  await s.save("ticket_objective", run, "Change the name", untrusted("tracker"));
+  const text = 'Keep the "old" spelling too.';
+  const talk = () => writerTalk(owner, itemId);
+  const post = (target = runId, commandId = "remark", revision = "0") =>
+    postRemark(owner, {
+      commandId,
+      operationName: "SubmitSteer",
+      target: itemId,
+      originalSchemaId: "urn:factory:work:SubmitSteer:1",
+      servingBuild: "test",
+      causation: { variant: "root", correlationId: "remark" },
+      preconditions: { expectedRevision: revision },
+      payload: { variant: "direct", text, reviewedThrough: 0, target: { variant: "run", runId: target } },
+    });
+  const next = async (current = fence) =>
+    present(s, {
+      ...run,
+      fence: current,
+      logicalTurn: await reserveTurn(
+        context,
+        { projectId, fence: current, assignmentId, requestId: crypto.randomUUID() },
+        testRunRules,
+      ),
+    });
+  async function finish({ logicalTurn, batchId }: TurnExecution, turnOutcome: "result" | "continue" = "result") {
+    const checkpointId = `finish-${logicalTurn.logicalTurnSeq}`;
+    const candidate = logicalTurn.logicalTurnSeq === 1;
+    const command = aTurnCommit({
+      logicalTurn,
+      fence,
+      batchId,
+      checkpointId,
+      ...(candidate && { journalRef: journalId }),
+    });
+    const { journalRef } = command;
+    const commit = () =>
+      commitTurn(
+        context,
+        command,
+        {
+          labels: clean,
+          ...(turnOutcome === "result" && { resultRef: journalRef }),
+          ...(candidate && {
+            summary: {
+              repository: "repo",
+              baseRevision,
+              headRevision,
+              truncated: false,
+              files: [],
+              diffRef: "diff",
+              diffDigest: digest("diff"),
+              commitCount: 1,
+              labels: clean,
+            },
+          }),
+          completion: {
+            variant: "completed",
+            logicalTurn,
+            fence,
+            journalRef,
+            journalDigest: digest(checkpointId),
+            ...(candidate && { wipCommit: headRevision }),
+            consumedDeliveryIds: [],
+            stagedRequests: [],
+            failureObservations: [],
+            stopReason: "end",
+            turnOutcome,
+            usageRef: journalRef,
+          },
+        },
+        testChannelRules,
+      );
+    const saved = await commit();
+    assert.deepEqual(await commit(), saved);
+    return readTurn(context, { logicalTurn, checkpointId });
+  }
+  return { s, run, post, talk, text, next, finish };
+}
+
+// Hold the project lock and queue the first transaction behind it, then the second behind the first.
+for (const postFirst of [true, false])
+  test(`the last checkpoint races a remark with the ${postFirst ? "remark" : "checkpoint"} first`, async (t) => {
+    const { s, run, post, talk, text, next, finish } = await writing(t);
+    const first = await present(s, run);
+    const lock = await operatorClient();
+    t.after(() => lock.end());
+    await lock.query("begin");
+    await lock.query(`set local app.project_id='${s.projectId}'`);
+    await lock.query("select from public.label_heads where project_id=$1 for update", [s.projectId]);
+    async function queued(count: number) {
+      const until = Date.now() + 3000;
+      while (Date.now() < until) {
+        const { rows } = await lock.query(`with recursive blocked(pid) as (
+        select pg_backend_pid() union select a.pid from pg_locks a join blocked b
+        on not a.granted and b.pid=any(pg_blocking_pids(a.pid))) select pid from blocked`);
+        if (rows.length > count) return;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      assert.fail("Transaction did not queue");
+    }
+    const earlier = postFirst ? post() : finish(first.execution);
+    await queued(1);
+    const later = postFirst ? finish(first.execution) : post();
+    await queued(2);
+    await lock.query("commit");
+    const [a, b] = await Promise.all([earlier, later]);
+    const receipt = "disposition" in a ? a : b;
+    const outcome = "turnOutcome" in a ? a : b;
+    assert.ok("disposition" in receipt && "turnOutcome" in outcome);
+    const published = await readTogether(s.context, (r) => r.changeSummary(run.itemId, headRevision));
+    const continuation = await readTogether(s.context, (r) => r.continuation(run.runId));
+    if (!postFirst) {
+      assert.equal(published?.headRevision, headRevision);
+      assert.equal(continuation, null);
+      assert.equal(outcome.turnOutcome, "result");
+      assert.equal(receipt.decline?.code, "attempt_superseded");
+      assert.deepEqual((await talk())?.entries, []);
+      return;
+    }
+    assert.equal(published, null);
+    assert.deepEqual(continuation, { headRevision, journalId });
+    assert.equal(receipt.disposition, "applied");
+    assert.deepEqual(await post(), receipt);
+    assert.equal(outcome.turnOutcome, "continue");
+    assert.equal(outcome.restart, true);
+    assert.equal(outcome.resultRef, undefined);
+    assert.deepEqual(
+      (await talk())?.entries.map((e) => e.state),
+      ["pending"],
+    );
+    assert.deepEqual(await readTogether(s.context, (r) => r.pendingRemarks(run.itemId)), [receipt.resultingRef?.id]);
+    const second = await next();
+    assert.ok(second.content.objective.includes(JSON.stringify(text)));
+    await finish(second.execution, "continue");
+    assert.deepEqual(
+      (await talk())?.entries.map((e) => e.state),
+      ["received"],
+    );
+    assert.deepEqual(await readTogether(s.context, (r) => r.pendingRemarks(run.itemId)), []);
+    const third = await next();
+    assert.equal(third.content.objective, first.content.objective);
+    assert.equal((await finish(third.execution)).turnOutcome, "result");
+  });
+
+// The order of the first transition facts tells which run began later.
+function firstMove(s: Setup, runId: RunId, toState: "stopped" | "provisioning") {
+  const causation = { variant: "root", correlationId: runId } as const;
+  return recordRunTransition(
+    s.context,
+    {
+      projectId: s.projectId,
+      runId,
+      workflowId: `run/${runId}`,
+      effectSeq: 1,
+      causation,
+      fromState: "requested",
+      toState,
+    },
+    () => ({
+      event: toState === "stopped" ? ({ type: "stop_authorized" } as const) : ({ type: "slots_granted" } as const),
+    }),
+    testRunRules,
+    {
+      eventId: runId,
+      contexts: [{ kind: "run", id: runId }],
+      labels: clean,
+      provenance: s.provenance(runId, clean),
+      causation,
+      servingBuild: "test",
+    },
+  );
+}
+
+// The objective cannot change under a running turn. An interrupted presentation is no receipt.
+test("a remark stays private until the next turn and survives abandonment", async (t) => {
+  const { s, run, post, talk, text, next } = await writing(t);
+  const first = await present(s, run);
+  const [a, b] = await Promise.all([post(), post()]);
+  assert.deepEqual(a, b);
+  assert.deepEqual(await present(s, run), first);
+  const evidence = await readRunEvidence(s.context, run.fence, (e) => ({ value: e, labels: e.labels }));
+  assert.ok(!JSON.stringify(evidence).includes(JSON.stringify(text)));
+  const abandon = ({ logicalTurn, fence }: TurnExecution) =>
+    abandonTurn(s.context, { logicalTurn, fence, event: "stop_or_cancel" }, testRunRules);
+  await abandon(first.execution);
+  const second = await next();
+  assert.ok(second.content.objective.includes(JSON.stringify(text)));
+  await firstMove(s, run.runId, "stopped");
+  await fenceAttempt(
+    s.context,
+    { variant: "stop", runId: run.runId, projectId: s.projectId, requestId: "stop" },
+    testRunRules,
+  );
+  await abandon(second.execution);
+  assert.equal((await talk())?.runId, run.runId);
+  const resumed = await run.replace();
+  await run.resume(resumed);
+  assert.equal((await next(resumed)).content.objective, second.content.objective);
+  assert.deepEqual(
+    (await talk())?.entries.map((e) => e.state),
+    ["pending"],
+  );
+  await s.asOwner("update public.items_projection set status='cancelled' where item_id=$1", [run.itemId]);
+  assert.deepEqual(
+    (await talk())?.entries.map((e) => e.state),
+    ["cancelled"],
+  );
+});
+
+// A remark must have an item and a place in its conversation even when written outside the command handler.
+test("remark rows require a positive sequence and an existing item", async (t) => {
+  const { s, post } = await writing(t);
+  await post();
+  await assert.rejects(s.asOwner("update public.owner_remarks set sequence=0"), { code: "23514" });
+  await assert.rejects(s.asOwner("update public.owner_remarks set item_id='missing'"), { code: "23503" });
+});
+
+// Talk, admission and the ship gate must agree about whether another turn can receive the remark.
+test("only a writer that can still take a turn keeps a remark pending", async (t) => {
+  const { s, run, post, talk } = await writing(t);
+  const { resultingRef } = await post();
+  const { runId, itemId } = run;
+  for (const [status, tag, reason, interrupt, pending] of [
+    ["running", "idle", "new_attempt", null, true],
+    ["paused", "stopped", "stop", null, true],
+    ["running", "stopping", "stop", "stop", true],
+    ["running", "stopping", "new_attempt", "stop", true],
+    ["running", "suspended", "new_attempt", null, true],
+    ["running", "stopping", "new_attempt", "cancel", false],
+    ["running", "stopping", "new_attempt", "fence", false],
+    ["running", "stopped", "revoked", null, false],
+    ["running", "stopped", "successor", null, false],
+    ["running", "idle", "stop", null, false],
+    ["running", "suspended", "stop", null, false],
+    ["running", "completed", "new_attempt", null, false],
+    ["running", "failed", "new_attempt", null, false],
+    ["running", "cancelled", "new_attempt", null, false],
+    ["running", "superseded", "new_attempt", null, false],
+    ["delivered", "idle", "new_attempt", null, false],
+    ["stopping", "idle", "new_attempt", null, false],
+  ] as const) {
+    await s.asOwner("update public.items_projection set status=$1", [status]);
+    await s.asOwner(
+      `update public.run_fences set run_state=$1, reason=$2, terminal=($2::varchar='successor'),
+       attempt_id=case when $2::varchar='new_attempt' then prior_attempt_id end`,
+      [JSON.stringify({ runId, tag, ...(interrupt && { interrupt: { kind: interrupt } }) }), reason],
+    );
+    const view = await talk();
+    assert.deepEqual(
+      [view?.entries[0]?.state, view?.runId],
+      pending ? ["pending", runId] : ["cancelled", undefined],
+      [status, tag, reason, interrupt].join(" "),
+    );
+    assert.deepEqual(await readTogether(s.context, (r) => r.pendingRemarks(itemId)), pending ? [resultingRef?.id] : []);
+  }
+  await s.asOwner("update public.items_projection set status='running',route='[]'");
+  assert.equal((await talk())?.entries[0]?.state, "cancelled");
+});
+
+// A stopped run can receive more remarks until another run takes over the same work.
+test("a replacement writer in the same traversal accepts remarks immediately", async (t) => {
+  const { s, run, post, talk } = await writing(t);
+  await post();
+  await abandonTurn(
+    s.context,
+    { logicalTurn: run.logicalTurn, fence: run.fence, event: "stop_or_cancel" },
+    testRunRules,
+  );
+  await firstMove(s, run.runId, "stopped");
+  await fenceAttempt(
+    s.context,
+    { variant: "stop", runId: run.runId, projectId: s.projectId, requestId: "close" },
+    testRunRules,
+  );
+  assert.equal((await talk())?.runId, run.runId);
+  const replacement = await startRun(s, "replacement", {
+    item: "writing",
+    assignment: run.assignmentId,
+    traversal: "writing",
+    writing: baseRevision,
+  });
+  await firstMove(s, replacement.runId, "provisioning");
+  assert.equal((await talk())?.runId, replacement.runId);
+  assert.equal((await post(replacement.runId, "another", "1")).disposition, "applied");
+  assert.deepEqual(
+    (await talk())?.entries.map((e) => e.state),
+    ["cancelled", "pending"],
+  );
 });

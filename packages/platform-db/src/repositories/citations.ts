@@ -32,7 +32,7 @@ export async function recordCitation(
 
 export async function listCitations(ctx: ProjectContext, itemId: string) {
   if (!validateItemId(itemId)) throw new Error("Invalid item");
-  const rows = await repository(ctx).run((tx) => tx.query(byItem, itemId));
+  const rows = await repository(ctx).run((tx) => tx.query(byItem, itemId, true));
   if (rows.some((c) => c.projectId !== scope(ctx) || c.itemId !== itemId)) throw new Error("Invalid citation scope");
   return rows;
 }

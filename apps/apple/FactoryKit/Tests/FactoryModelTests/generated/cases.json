@@ -2794,6 +2794,14 @@
  ],
  "reasons": [
   {
+   "code": "writer_finished",
+   "text": "The writer has finished. Use send-back at approval. (writer_finished)"
+  },
+  {
+   "code": "conversation_full",
+   "text": "The conversation is full. (conversation_full)"
+  },
+  {
    "code": "ci_wait_exhausted",
    "text": "Time ran out before the checks and merge finished. Check the pull request before starting the ticket again. (ci_wait_exhausted)"
   },

@@ -913,6 +913,12 @@
       "major": 1,
       "digest": "sha256:4ddfa31216e7796ae0bc4fe4b9f2dccd61e2fb2340ce6e0e5eebe738cf0a8fc6"
     },
+    "urn:factory:human-desk:WriterTalk:1": {
+      "family": "human-desk",
+      "name": "WriterTalk",
+      "major": 1,
+      "digest": "sha256:31f41767b0f552f21b2f8b8aaf638491e70206897fd8f9da65e9a596dd93c617"
+    },
     "urn:factory:intake:AdmissionAssessment:1": {
       "family": "intake",
       "name": "AdmissionAssessment",
@@ -1379,7 +1385,7 @@
       "family": "projects",
       "name": "ProjectOperationId",
       "major": 1,
-      "digest": "sha256:3c2edf49262d39bbe45141ada6f97aa831c5cd485d7c9bb11a9cb6ee1c9f4b41"
+      "digest": "sha256:06018c80ee7396577b329141696528a55cec5ed1557ea65991b73aa6dd04439e"
     },
     "urn:factory:publication:Publication:1": {
       "family": "publication",
@@ -2093,7 +2099,7 @@
       "family": "session",
       "name": "CommittedTurn",
       "major": 1,
-      "digest": "sha256:a5df0fd3b087efde4f053faf4621647505f19817cec275334c0c8135cb09141b"
+      "digest": "sha256:eacadbbf3b269dc83d1b3f1bc213c7bcd0f0e310ebda5b307a1ed79342c3cec1"
     },
     "urn:factory:session:CredentialIsolationEvidence:1": {
       "family": "session",
@@ -2129,7 +2135,7 @@
       "family": "session",
       "name": "LaunchContent",
       "major": 1,
-      "digest": "sha256:9c56c7f7629f066817b461c6c2c5509d9e20f9c2583682e1a9dd006360085585"
+      "digest": "sha256:c4b95867399834f7c36780d435e1cc375cf9531045514d6e6efac97bbcddc7aa"
     },
     "urn:factory:session:MailboxWakeup:1": {
       "family": "session",
@@ -5116,7 +5122,7 @@
       "inputDigest": "sha256:e58e9425eda4459062d43c827ae8efc9275dc7c98686ee3ee1b3a5e20234cdd1",
       "output": ["urn:factory:session:CommittedTurn:1"],
       "outputDigests": {
-        "urn:factory:session:CommittedTurn:1": "sha256:a5df0fd3b087efde4f053faf4621647505f19817cec275334c0c8135cb09141b"
+        "urn:factory:session:CommittedTurn:1": "sha256:eacadbbf3b269dc83d1b3f1bc213c7bcd0f0e310ebda5b307a1ed79342c3cec1"
       },
       "identity": "none",
       "authority": "workflowControl",
@@ -6744,6 +6750,27 @@
       "status": 200,
       "outputSchemaId": "urn:factory:work:WorkStatus:1",
       "outputDigest": "sha256:1b8d9649f1bd9aa499287b3d5540126fb82c7a9497805aeb110c974f3d1877cd"
+    },
+    {
+      "operationId": "GetWriterTalk",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/work/{id}/talk",
+      "actors": ["owner"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "project_required",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:human-desk:WriterTalk:1",
+      "outputDigest": "sha256:31f41767b0f552f21b2f8b8aaf638491e70206897fd8f9da65e9a596dd93c617"
     },
     {
       "operationId": "HumanReport",

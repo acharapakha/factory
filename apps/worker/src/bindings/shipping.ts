@@ -373,10 +373,19 @@ export function shipping({
         // No setting names paths that can't be taken back. The gate has its own list of them.
         policy: { version: String(policyVersion), protectedPaths, oneWayPaths: [] },
         settings: mergePolicy ? { snapshotId, policy: values["project.ship_gate.policy"], mergePolicy } : null,
-        // This version has no validator, no declared scope and no steers. The gate names what is missing to the owner.
+        // This version has no validator and no declared scope. The gate names what is missing to the owner.
         validation: { status: "missing" },
         declaredScope: null,
-        steers: { status: "present", steers: [] },
+        steers: !itemId
+          ? { status: "missing" }
+          : {
+              status: "present",
+              steers: (await read.pendingRemarks(itemId)).map((steerId) => ({
+                steerId,
+                citationRef: steerId,
+                state: "open" as const,
+              })),
+            },
         mayReturn: change !== null && workType !== undefined && leadsBack(workType, change.item, traversalId),
         amendments: [],
         justifications: [],
