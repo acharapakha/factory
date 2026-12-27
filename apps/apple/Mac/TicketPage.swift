@@ -78,8 +78,8 @@ extension StartHold? {
   var word: String {
     switch self {
     case nil: "Ready"
-    case .openWork: "Waits"
-    case .waitsFor: "Held up"
+    case .openWork: "Ready, but not now"
+    case .waitsFor: "Waiting"
     case .started: "Started"
     case .notCurrent, .trackerSilent, .notListed: "Not certain"
     }

@@ -24,6 +24,11 @@ final class Desk {
   var queue: ScreenController<TicketQueue> { core.queue }
   var page = Page.needsYou { didSet { if page != oldValue { core.goBack() } } }
   private(set) var place: Place?
+  /// The page from which the open entry was opened, and to which closing it leads.
+  private(set) var origin = Page.needsYou
+  let boardPlace = BoardPlace()
+  /// The requests whose change was on the screen since the app started. A digest stands for exactly one change.
+  private var readChanges: Set<Digest> = []
   /// Of the item that is open, or that the open request is about.
   private(set) var detail: ScreenController<ItemDetail>?
   @ObservationIgnored private var detailed: ItemID?
@@ -32,8 +37,11 @@ final class Desk {
 
   // MARK: Going from one to another
 
-  func open(_ next: Place) {
+  /// `from` is the page on which it was chosen. A link on an entry gives none: closing still leads to where the first one
+  /// was opened from.
+  func open(_ next: Place, from: Page? = nil) {
     guard core.open(next) else { return }
+    if let from { origin = from }
     if let place { core.close(place) }
     core.goBack()
     place = next
@@ -46,11 +54,24 @@ final class Desk {
       }
     show(item)
   }
+  func openCard(_ key: TicketKey) {
+    let model = boardPlace.model
+    model.choose(key)
+    guard let card = model.selectedCard else { return }
+    let next: Place =
+      switch card.kind {
+      case .work(let id, _, _): .item(id)
+      case .approval(let request): .approval(request.id)
+      case .trackerInProgress, .queue: .ticket(card.id)
+      }
+    open(next, from: .board)
+  }
   func leave() {
     if let place { core.close(place) }
     core.goBack()
     place = nil
     show(nil)
+    page = origin
   }
   private func show(_ item: ItemID?) {
     guard item != detailed else { return }
@@ -82,6 +103,17 @@ final class Desk {
     await withTaskGroup { all in for ask in asked { all.addTask { await ask() } } }
   }
 
+  // MARK: What the owner has read
+
+  func hasReadChange(of approval: ApprovalController) { readChanges.insert(approval.digest) }
+  /// Whether there is a change to read that was not on the screen yet.
+  func hasUnreadChange(_ place: Place) -> Bool {
+    guard case .approval(let id) = place, let approval = core.approval(id),
+      case .shown = approval.card.state.value?.change
+    else { return false }
+    return !readChanges.contains(approval.digest)
+  }
+
   // MARK: What the owner can do
 
   func listed(_ key: TicketKey) -> TicketQueue.Ticket? {
@@ -100,6 +132,21 @@ final class Desk {
     return core.command(place).flatMap { Answer($0, offers: core.offers(place), isListed: isListed) }
   }
 
+  /// Why what is being confirmed waits. When the last question failed, it says so instead of promising another one.
+  func whyChecking(_ place: Place) -> String {
+    var problem = board.state.problem
+    switch place {
+    case .approval(let id): problem = problem ?? core.approval(id)?.card.state.problem
+    case .ticket(let key):
+      problem = problem ?? queue.state.problem
+      if problem == nil, case .trackerSilent = core.startHold(of: key), let hold = core.startHold(of: key) {
+        return hold.text
+      }
+    case .item: break
+    }
+    return problem.map { "Not possible now. \($0.text)" } ?? Answer.checking.title
+  }
+
   /// What must not get lost: it stands at the side wherever the owner goes.
   var sent: [Sent] {
     core.outstanding.compactMap { place in
@@ -115,4 +162,9 @@ final class Desk {
     }
     .sorted { $0.title < $1.title }
   }
+}
+
+extension ScreenState {
+  /// Why the last question failed, while the answer before it is still shown.
+  fileprivate var problem: SourceProblem? { if case .stale(_, _, let problem) = self { problem } else { nil } }
 }

@@ -41,7 +41,7 @@ struct QueueList: View {
         selection: Binding {
           desk.place
         } set: {
-          if let next = $0 { desk.open(next) }
+          if let next = $0 { desk.open(next, from: desk.page) }
         }
       ) {
         let sent = desk.sent

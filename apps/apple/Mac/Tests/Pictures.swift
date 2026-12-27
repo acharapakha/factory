@@ -30,6 +30,20 @@
       try await draw(.everyday, shown, text: .accessibility5)
       try await draw(.everyday, shown, theme: .paper, text: .accessibility5, size: CGSize(width: 760, height: 520))
     }
+    /// The board where it has to choose between columns and a list, with a card chosen.
+    @Test(arguments: [900, 1_200, 1_700], [FactoryTheme.solarizedDark, .paper])
+    func boardWidths(_ width: Int, _ theme: FactoryTheme) async throws {
+      for scenario in [Scenario.everyday, .many, .nothingOpen] {
+        let desk = Desk(FactoryDesk(StandInSource(scenario, pace: 0.05)))
+        await desk.board.refresh()
+        await desk.queue.refresh()
+        desk.page = .board
+        if scenario == .everyday { desk.boardPlace.model.choose("LIB-40") }
+        try await save(
+          DeskView(desk: desk), "board-\(width)-\(scenario)-\(theme.id)", theme, .large,
+          CGSize(width: width, height: 900))
+      }
+    }
     /// Each page in the middle of a command: chosen, sent and at its end.
     @Test(arguments: FactoryCommand.Kind.allCases, [FactoryTheme.solarizedDark, .paper])
     func confirming(_ kind: FactoryCommand.Kind, _ theme: FactoryTheme) async throws {
@@ -76,6 +90,22 @@
       desk.core.confirm(.giveUp, about: .item("item-38"))
       try await save(
         DeskView(desk: desk), "confirm-giveUp-\(theme.id)", theme, .large, CGSize(width: 1_180, height: 900))
+    }
+    /// The factory is out of reach while an approval waits for its confirmation.
+    @Test(arguments: [FactoryTheme.solarizedDark, .paper]) func confirmingOffline(_ theme: FactoryTheme) async throws {
+      let desk = Desk(FactoryDesk(StandInSource(.goesOffline)))
+      await desk.board.refresh()
+      let place = Desk.Place.approval("approval-41")
+      desk.open(place)
+      let decision = try #require(desk.core.approval("approval-41"))
+      await decision.card.refresh()
+      desk.core.confirm(.command(.approve), about: place)
+      for _ in 0..<500 where desk.board.state.isFresh {
+        try await Task.sleep(for: .milliseconds(20))
+        await desk.board.refresh()
+      }
+      try await save(
+        DeskView(desk: desk), "confirm-offline-\(theme.id)", theme, .large, CGSize(width: 1_180, height: 900))
     }
     private func say(_ kind: FactoryCommand.Kind, at place: Desk.Place, _ desk: Desk) async throws {
       desk.core.confirm(.command(kind), about: place)

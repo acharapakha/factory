@@ -21,11 +21,15 @@ struct DecisionPage: View {
       VStack(spacing: 0) {
         if case .shown(let change) = card?.change {
           HStack {
-            Button(showsChange ? "Show request" : "Show change") { showsChange.toggle() }
-              .buttonStyle(DeskButton()).keyboardShortcut("d")
+            Button(showsChange ? "Show request" : "Show change") {
+              showsChange.toggle()
+              desk.hasReadChange(of: approval)
+            }
+            .buttonStyle(DeskButton()).keyboardShortcut("d")
             Words("Commit \(change.commit.prefix(12))", .codeSmall)
           }
           .padding(.vertical, FactorySpacing.sm)
+          .asColumn()
         }
         if showsChange, case .shown(let change) = card?.change {
           DiffView(bytes: change.bytes)
@@ -115,8 +119,22 @@ private struct ChecksCard: View {
       }
       Words("This app can't show yet which checks have run and how they ended.", .detail)
       ForEach(card.evidence, id: \.self) { evidence in
-        FactoryKeyValueRow(evidence.name, value: String(evidence.digest.rawValue.prefix(19)), monospacedValue: true)
+        FactoryKeyValueRow(evidence.words, value: String(evidence.digest.rawValue.prefix(19)), monospacedValue: true)
       }
+    }
+  }
+}
+
+extension ApprovalCard.Evidence {
+  /// The factory names it by a kind and an ID. A kind that has no words here stays as it is.
+  fileprivate var words: String {
+    let parts = name.split(separator: ": ", maxSplits: 1)
+    guard parts.count == 2 else { return name }
+    return switch (parts[0], parts[1]) {
+    case ("diff", _): "Record of the change"
+    case ("check_result", "critical"): "Record of the check for critical changes"
+    case ("check_result", let id): "Record of the check \(id)"
+    default: name
     }
   }
 }

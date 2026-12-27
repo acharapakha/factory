@@ -124,9 +124,16 @@ struct Document<Content: View>: View {
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: FactorySpacing.lg) { content }
-        .frame(maxWidth: 900, alignment: .leading)
-        .padding(FactorySpacing.xl)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, FactorySpacing.xl)
+        .asColumn()
     }
+  }
+}
+extension View {
+  /// The place of all that stands above and in a `Document`.
+  func asColumn() -> some View {
+    frame(maxWidth: 900, alignment: .leading)
+      .padding(.horizontal, FactorySpacing.xl)
+      .frame(maxWidth: .infinity, alignment: .leading)
   }
 }
