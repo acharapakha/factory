@@ -1053,7 +1053,7 @@ export async function runProject(
   const stack = readStack(config);
   if (recheck) {
     requireClear(at);
-    if (choice.config) verifiedStorage(choice.at, config, choice.env, "running");
+    if (choice.config) verifiedStorage(choice.at, config, choice.env, "recheck");
   }
   const command = recheck ? [join(import.meta.dirname, "recheck.ts"), ...args.slice(1)] : [program, "project", ...args];
   const result = spawnSync(process.execPath, command, {

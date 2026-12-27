@@ -2214,6 +2214,7 @@ test("retries cleanup twice before returning the completed run", async () => {
   const f = fixture();
   const asked: string[] = [];
   f.fakes["session.teardown.v1"] = async (request) => {
+    assert.ok(!f.releases.some((r) => r.reason === "ended"));
     asked.push(JSON.stringify(request));
     if (asked.length < 3) throw ApplicationFailure.nonRetryable("failed", "cleanup_failed");
     return { sessionId: request.sessionId, disposition: "absent" };
@@ -2238,6 +2239,7 @@ for (const stalled of [false, true])
     };
     assert.deepEqual(await unproven(f), { variant: "completed", runId: f.start.runId, resultRef: "result" });
     assert.equal(calls, stalled ? 1 : 3);
+    assert.ok(!f.releases.some((r) => r.reason === "ended"));
     const { startTime, closeTime } = await lab.handle(f).describe();
     assert.ok(closeTime && closeTime.getTime() - startTime.getTime() < 3 * 60_000);
     await assertNoSummary(f);
@@ -2254,6 +2256,7 @@ test("persistent cleanup failure blocks a queued resume", async () => {
     throw ApplicationFailure.nonRetryable("failed", "cleanup_failed");
   };
   await assert.rejects(lab.run(f), endedWith("cleanup_failed", /cleanup/, true));
+  assert.ok(!f.releases.some((r) => r.reason === "interrupted"));
   assert.equal(f.executions.length, 1);
   const history = await lab.handle(f).fetchHistory();
   assert.equal(
@@ -2348,7 +2351,7 @@ test("exhausts recovery after five minutes when the journal host disappears", as
   };
   await assert.rejects(lab.run(f), endedWith("journal_unread", /last turn/, true));
   assert.equal(states(f).at(-1), "failed");
-  assert.equal(f.releases.at(-1)?.reason, "ended");
+  assert.ok(!f.releases.some((r) => r.reason === "ended"));
   const { startTime, closeTime } = await lab.handle(f).describe();
   assert.ok(closeTime);
   const elapsed = closeTime.getTime() - startTime.getTime();

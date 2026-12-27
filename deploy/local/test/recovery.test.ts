@@ -841,7 +841,7 @@ test("an incident during the last drain read or abort discovery prevents success
 
 // A direct stack start can put an idle database on the right port while the selected one has work.
 test("managed updates verify the live mount before inventory", async (t) => {
-  const { start, local, put, putJson, containers, root, env } = await managedHome(t);
+  const { at, start, local, put, putJson, containers, root, env } = await managedHome(t);
   await start("up");
   put("mounted", "db");
   assert.equal(local("update", "stopped").status, 0);
@@ -849,6 +849,13 @@ test("managed updates verify the live mount before inventory", async (t) => {
   put("deploy/local/recheck.ts", 'console.log("checked")');
   const recheck = () => local("factory", "project", "recheck", PROJECT, "operation");
   assert.match(recheck().stdout, /checked/);
+  putJson(
+    "containers",
+    containers.filter((c) => c.Id === "db"),
+  );
+  renameSync(join(at.home, "project.yaml"), join(at.home, "saved.yaml"));
+  assert.match(recheck().stdout, /checked/);
+  renameSync(join(at.home, "saved.yaml"), join(at.home, "project.yaml"));
   putJson(
     "containers",
     containers.map((c) => ({ ...c, Mounts: [] })),

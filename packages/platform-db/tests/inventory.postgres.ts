@@ -36,6 +36,7 @@ test("operator inventory waits for starts and checks every stored project", asyn
         await db.query(`set app.project_id='${id}'`);
         await db.query("delete from public.run_fences where run_id='new'");
         await db.query("delete from public.outbox");
+        await db.query("delete from public.human_steps");
         await db.query("delete from public.command_receipts");
         await db.query("delete from public.items_projection");
         await db.query("delete from public.intakes where intake_id='fresh'");
@@ -131,10 +132,27 @@ test("operator inventory waits for starts and checks every stored project", asyn
            ($1,gen_random_uuid(),1,'result','other','urn:factory:pipeline:PipelineApprovalResolved:1','{}',3,now(),now(),1,'target_not_found',null,null)`,
     [active],
   );
+  await db.query(
+    `insert into public.outbox(project_id,id,kind,dedupe_key,event_id,topic,state,created_at,next_try,attempt_count)
+     values ($1,gen_random_uuid(),2,'wake','event','topic',3,now(),now(),2)`,
+    [active],
+  );
+  await db.query(
+    `insert into public.outbox(project_id,id,kind,dedupe_key,target_ref,contract,payload,state,created_at,next_try,attempt_count)
+     values ($1,gen_random_uuid(),1,'close','other','urn:factory:human-desk:HumanStepClosedSignal:1','{}',3,now(),now(),1),
+            ($1,gen_random_uuid(),1,'report','step','urn:factory:human-desk:HumanReportRef:1','{}',3,now(),now(),1)`,
+    [active],
+  );
   assert.deepEqual((await directory.inventory(owner)).openKinds, ["deliveries"]);
   await db.query(`insert into public.items_projection values ($1,'other','task','failed',0,'{}',null,'[]',1,'end')`, [
     active,
   ]);
+  assert.equal((await directory.inventory(owner)).idle, false);
+  await db.query(
+    `insert into public.human_steps(project_id,step_id,item_id,assignment_id,owner_key,setup,state,waiter,revision,outcome)
+     values ($1,'step','other','a',sha256('owner'::bytea),'{}','done','done',2,'{}')`,
+    [active],
+  );
   assert.equal((await directory.inventory(owner)).idle, true);
   await db.query(`set app.project_id='${evaluation}'`);
   // An evaluation can have a run before there is an item or even an intake.

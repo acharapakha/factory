@@ -22,7 +22,7 @@ import { RuntimeFault } from "@acharapakha/factory-ports/worker-runtime";
 import { aRelease } from "@acharapakha/factory-testkit";
 import { ApplicationFailure, CancelledFailure } from "@temporalio/activity";
 import { MockActivityEnvironment } from "@temporalio/testing";
-import { Refusal } from "../src/activities/host/index.ts";
+import { hostClean, Refusal } from "../src/activities/host/index.ts";
 import {
   callTool,
   email,
@@ -205,6 +205,20 @@ for (const [call, code] of [
     assert.equal(f.advice[at], "no room");
     assert.equal(f.errors.lastIndexOf(code), at);
   });
+
+test("a host marker read error reaches recovery", async () => {
+  await assert.rejects(hostClean(import.meta.filename), { code: "ENOTDIR" });
+});
+
+// A stop can commit while the host checks the program, before recovery can see the marker.
+test("a fenced launch cannot start a sandbox after the host was judged clean", async (t) => {
+  const f = fixtureHost(t);
+  f.options.binding = async () => (existsSync(join(f.root, "active.json")) ? "attempt_superseded" : "unbound");
+  const a = await f.open();
+  const result = await a.calls["session.provision.v1"](f.receipt);
+  assert.equal(result.variant === "provision_failed" && result.failingCheck, "attempt_superseded");
+  assert.deepEqual(f.sandboxes, []);
+});
 
 // A valid check of the installed program does not authorize an assembly for another release.
 test("every program pin must match the release before a sandbox is made", async (t) => {
@@ -1058,7 +1072,8 @@ test("restart removes stale folders and never guesses a token", async (t) => {
 for (const reason of ["check_missing", "attempt_superseded"]) {
   test(`dispatch rechecks ${reason}`, async (t) => {
     const f = fixtureHost(t);
-    if (reason === "attempt_superseded") f.options.binding = async () => "attempt_superseded";
+    if (reason === "attempt_superseded")
+      f.options.binding = async () => (f.state.bound ? "attempt_superseded" : "unbound");
     const a = await f.open();
     await a.ready();
     if (reason === "check_missing") f.pins.cliDigest = hash("update");

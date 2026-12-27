@@ -1,4 +1,3 @@
-import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
@@ -11,6 +10,7 @@ import {
   repositoryPath,
   serviceIdentities,
 } from "@acharapakha/factory-features/projects/api";
+import { hostClean } from "@acharapakha/factory-features/session/activities/host";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import { openScanner } from "@acharapakha/factory-platform/scan";
 import { connectProject, outboxSink, runWorkers } from "@acharapakha/factory-platform/temporal";
@@ -186,11 +186,7 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
             signal,
             report,
             inspect: (target) => sink.inspect(target, { signal, deadline: Date.now() + 30_000 }),
-            clean: () =>
-              lstat(join(dataRoot, projectId, "host/active.json")).then(
-                () => false,
-                (error: NodeJS.ErrnoException) => error.code === "ENOENT",
-              ),
+            clean: () => hostClean(join(dataRoot, projectId, "host")),
             async probe(id) {
               if ((await recoverShipment(probes, id)) === "needs_owner") report(`Operation ${id} needs an owner check`);
             },

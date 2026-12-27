@@ -327,6 +327,13 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     }
     return removed;
   }
+  async function clearAndRelease(reason: "interrupted" | "ended", closing = false, replacing = false) {
+    const after = patched("release-after-cleanup");
+    if (!after) await within(CLEAR_MS, () => release(reason));
+    const removed = await clearSession(!replacing, closing);
+    if (after && removed) await within(CLEAR_MS, () => release(reason));
+    return removed;
+  }
   async function beforeReplacement() {
     if (!session || !patched(PROVE_CLEANUP)) return teardown();
     await clearSession(false);
@@ -1425,8 +1432,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         leavingProvider = false;
         wait = undefined;
         // A resume must start with a fresh session, even when it arrived during the stop.
-        await within(CLEAR_MS, () => release("interrupted"));
-        await clearSession(true);
+        await clearAndRelease("interrupted");
         if (told) throw told;
         if (cancel) {
           await move({ type: "run_cancelled" }, cancel);
@@ -1545,10 +1551,10 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     // Nobody saw a turn to its end that was stopped. One that was lost was recovered, and the result is what followed.
     const whole = !handed && !unknown && !unread.some(({ stopped }) => stopped);
     // A failed call does not prove the reservation is uncommitted. Control takes back what an ended run still holds.
-    await within(CLEAR_MS, () => release(!outcome || outcome.variant === "cancelled" ? "interrupted" : "ended"));
     const replacing =
       outcome?.variant === "superseded" && outcome.cause === "failover_decided" && patched(PROFILE_WAITS);
-    const removed = await clearSession(!replacing, true);
+    const reason = !outcome || outcome.variant === "cancelled" ? "interrupted" : "ended";
+    const removed = await clearAndRelease(reason, true, replacing);
     if (cleanupFailed || (replacing && (!removed || (switching && (slot || quota.blockFailed()))))) safe = false;
     if (!outcome) return { safe };
 

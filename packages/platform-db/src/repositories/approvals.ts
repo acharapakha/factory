@@ -421,13 +421,11 @@ export async function saveApproval(
     response?.stepUpEvidenceRef ?? null,
   );
   if (!waiter) refuse("approval_incomplete");
+  if (state.tag !== "pending" && state.tag !== "approved") await tx.query(releaseFinished, waiter.itemId);
   // A use is not an answer. A run that waits has no receiver for its answer yet.
   if (waiter.kind !== "item" || state.tag === "pending" || state.tag === "consumed") return;
   // The item ended first, and an ended item takes no signals.
-  if (state.tag === "voided" && state.cause === "item_cancelled") {
-    await tx.query(releaseFinished, waiter.itemId);
-    return;
-  }
+  if (state.tag === "voided" && state.cause === "item_cancelled") return;
   await enqueueIntent(tx, project, {
     kind: "dispatch",
     target: waiter.itemId,

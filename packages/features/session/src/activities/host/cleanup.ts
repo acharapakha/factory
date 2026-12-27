@@ -1,4 +1,4 @@
-import { rm } from "node:fs/promises";
+import { lstat, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { type AssemblyReceipt, type Fence, validateAssemblyReceipt } from "@acharapakha/factory-contracts";
 import {
@@ -14,6 +14,16 @@ import { hash, read, replace, requireHost, take } from "./private.ts";
 import { publish } from "./proxy.ts";
 import { EMPTY_FOLDERS } from "./workspace-tools/empty.ts";
 import { emptyRunFolders, type WorkspaceToolsServer } from "./workspace-tools/index.ts";
+
+export function hostClean(root: string) {
+  return lstat(join(root, "active.json")).then(
+    () => false,
+    (error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return true;
+      throw error;
+    },
+  );
+}
 
 export function leftBehind(reason: unknown) {
   return reason === "process_left_behind" || reason === "run_folder_left_behind" || reason === "run_left_behind";

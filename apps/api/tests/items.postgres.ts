@@ -1369,8 +1369,12 @@ for (const expired of ["before", "after"] as const)
     };
     if (expired === "after") {
       assert.equal(await sweep(true), true);
+      await cancel("ordinary");
+      assert.equal((await relay(missing))?.outcome, "workflow_missing");
+      assert.equal((await project.owner.getWorkProgress(id)).waitsFor?.kind, "workflow_missing");
       await cancel("accept", acceptMissing(id));
       assert.equal((await relay(missing))?.state, "delivered");
+      assert.equal((await project.owner.getWorkProgress(id)).waitsFor, undefined);
     }
     assert.equal(await sweep(false), true);
     assert.deepEqual((await readAdmission(context)).activeItemIds, [id]);
@@ -1420,17 +1424,22 @@ test("a missing run needs its own proof even when the item workflow closed", asy
   await asOwner("update public.outbox set delivered_at=delivered_at-interval '8 days' where project_id=$1", [
     projectId,
   ]);
+  await asOwner("update public.run_fences set run_state='{}' where run_id=$1", [runId]);
   const missingRun: RelayTargets["inspect"] = async ({ kind }) =>
     kind === "work_item" ? { state: "closed", runs: [runId] } : { state: "missing" };
   await cancel("ordinary", acceptMissing("another-item"));
   assert.equal((await relay(missingRun))?.outcome, "workflow_missing");
   assert.equal((await owner.getWorkStatus(id)).status, "received");
-  assert.equal((await readRunState(context, runId))?.active, true);
   await cancel("accept", acceptMissing(id));
-  // Even the owner's exception cannot assign a different item's unassembled run to this cancel.
-  assert.equal((await relay(async () => ({ state: "closed", runs: [] })))?.state, "pending");
-  assert.equal((await readRunState(context, runId))?.active, true);
-  assert.equal((await relay(missingRun))?.state, "delivered");
+  // An open child still blocks recovery when the parent history is gone.
+  assert.equal((await relay(async ({ kind }) => ({ state: kind === "run" ? "open" : "missing" })))?.state, "pending");
+  await asOwner(`insert into public.items_projection values ($1,'other','task','running',0,'{}',null,'[]',1,'start')`, [
+    projectId,
+  ]);
+  const missing = async () => ({ state: "missing" }) as const;
+  assert.equal((await relay(missing))?.state, "pending");
+  await asOwner("update public.items_projection set status='closed' where item_id='other'");
+  assert.equal((await relay(missing))?.state, "delivered");
   assert.equal((await owner.getWorkReason(id)).endReason, "workflow_end_unproven");
   assert.equal((await readRunState(context, runId))?.state.tag, "cancelled");
 });

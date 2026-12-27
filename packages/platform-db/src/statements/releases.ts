@@ -10,7 +10,7 @@ import {
 import { counter } from "./core.ts";
 import { declare } from "./declare.ts";
 import { UNDELIVERED } from "./intakes.ts";
-import { deliveries, retained } from "./work.ts";
+import { pendingDeliveries, retained } from "./work.ts";
 
 export const active = declare<[], { releaseId: string; revision: number }>(
   "callback",
@@ -31,8 +31,8 @@ const openWork = (turns: boolean) => `select item_id,status,revision,null as int
   and not ${UNDELIVERED}`;
 export const OPEN_WORK = openWork(true);
 // An undelivered workflow message still needs a compatible receiver, even without an item row.
-export const needsBuild = (turns: boolean) =>
-  `exists(${openWork(turns)}) or exists(select from (${deliveries}) d where kind=1)`;
+export const needsBuild = (turns: boolean, humanSteps = true) =>
+  `exists(${openWork(turns)}) or exists(select from (${pendingDeliveries(humanSteps)}) d where kind=1)`;
 export const hasOpenItem = declare<[], boolean>("callback", `select where ${needsBuild(true)}`, () => true);
 
 export const insertRelease = declare<[string, string, string, string, string, string], boolean>(

@@ -12,6 +12,7 @@ import {
 import { canonicalJson, digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
 import type { Result } from "@acharapakha/factory-contracts/kernel";
 import type { ProjectContext } from "../bindings.ts";
+import { openOfItem } from "../statements/approvals.ts";
 import * as steps from "../statements/human-steps.ts";
 import { dismissObserved } from "../statements/intakes.ts";
 import * as sql from "../statements/items.ts";
@@ -228,6 +229,7 @@ export const itemArea = (tx: Tx, project: string) => ({
     if (enter) {
       if (active && (await tx.query(sql.pendingShipment, itemId)).length) stale("SHIPMENT_PENDING");
       const [previous] = active ? await tx.query(sql.releaseStageTurn, itemId, active.traversalId) : [];
+      if (previous === "delivery" && (await tx.query(openOfItem, itemId)).length) stale("APPROVAL_PENDING");
       if (turnKind) {
         const returned = previous === "delivery" && turnKind === "agent";
         await tx.query(sql.queueStageTurn, project, itemId, enter.traversalId, turnKind, returned);

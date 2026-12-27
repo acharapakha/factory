@@ -113,6 +113,21 @@ function wire(
         evidenceRef: ref,
       };
     case "present_conflicting":
+      // A moved base or closed PR can still prove that the merge did not happen.
+      if (
+        canSettle &&
+        step(op, stepId).action === "merge" &&
+        result.evidence.probe === "pr_merged_at_sha" &&
+        result.evidence.merged === false &&
+        result.evidence.prNumber === op.verifiedPrNumber &&
+        result.targetId === `${op.source.repo.owner}/${op.source.repo.name}#${op.verifiedPrNumber}`
+      )
+        return {
+          variant: "absent",
+          authoritative: true,
+          observedAt: new Date(result.evidence.observedAtMs).toISOString(),
+          evidenceRef: ref,
+        };
       // The exact approved lease proves the absence of the push's effect. Keep the actual ref observation in storage.
       if (canSettle && step(op, stepId).action === "git_push") {
         const { expectedOldRevision, headRevision, branch } = op.source;
@@ -298,10 +313,20 @@ export async function recoverShipment(deps: Probes & { context: ProjectContext }
     const op = required(tx.operation, "unknown_operation");
     const owner = tx.verifiedOwner;
     const decisionRef = randomUUID();
-    // A cached match or absence can predate a late write. Read the whole operation before deciding.
+    // Recheck released writes for late arrivals. Later edits cannot undo a verified step.
     const probes = [];
     for (const { stepKey, receipt: state } of op.plan.steps) {
-      if (!state.attempts) continue;
+      if (!state.attempts || state.tag === "verified" || state.tag === "abandoned") continue;
+      if (
+        owner &&
+        state.tag === "needs_owner" &&
+        state.cause === "retry_budget_spent" &&
+        state.applied === "not_applied"
+      ) {
+        move(op, stepKey, { type: "owner_abandon", decisionRef });
+        op.resolution = { owner, decisionRef };
+        continue;
+      }
       if (!owner && !["dispatching", "observed", "uncertain", "reconciling"].includes(state.tag)) continue;
       probes.push(await readProbe(deps, op, stepKey, beginProbe(op, stepKey)));
     }
@@ -345,7 +370,8 @@ export async function recoverShipment(deps: Probes & { context: ProjectContext }
       const end = operationTransition(op.plan, { type: "owner_resolved", decision: "abandon", decisionRef });
       if (!end.ok) throw new Refusal("invalid_transition");
       op.plan = end.value.state;
-      op.resolution = { owner, decisionRef, evidenceRef: required(probes.at(-1), "no_probe").observation.ref };
+      const proof = probes.at(-1)?.observation ?? op.observations.at(-1);
+      op.resolution = { owner, decisionRef, ...(proof && { evidenceRef: proof.ref }) };
     }
     return "settled";
   });

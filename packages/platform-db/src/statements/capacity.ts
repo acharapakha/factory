@@ -120,8 +120,9 @@ export const available = declare<[string, string | null], ReturnType<typeof pool
  */
 const ended = (slot: "r" | "c") => `(
   coalesce((select case
-      when i.status in ('delivered','failed','closed','cancelled') then i.item_id not in (${retained()})
-      when i.route->-1->>'traversalId'<>s.traversal_id then true end
+      when i.route->-1->>'traversalId'<>s.traversal_id then true
+      when i.item_id in (${retained()}) then false
+      when i.status in ('delivered','failed','closed','cancelled') then true end
     from public.activity_results a
     join public.stage_runtime_pins s on s.stage_runtime_ref=a.result->>'stageRuntimeRef'
     join public.items_projection i on (i.project_id,i.item_id)=(s.project_id,s.item_id)

@@ -6562,6 +6562,26 @@ for (const outcome of ["failed", "cancelled"] as const)
     assert.equal(await next.take("work", "two"), "waiting");
   });
 
+// A route change cannot leave a live approval behind. Voiding it after failure must free the claim.
+test("delivery waits for approval closure on a return and after an outcome", async (t) => {
+  const project = await freshProjects(t, "approval-turn");
+  const { ctx } = project;
+  const item = stageItem(project, "ticket");
+  await item.enter(1, "publish", "delivery");
+  await item.take("publish", "one");
+  const write = (name: string, work: Write) =>
+    recordApproval(ctx, { ...identity(name), operation: "approval", input: 1 }, approvalPolicy, work);
+  await write("gate", async ({ area }) => {
+    await area.open({ scope: gateScope("gate"), waiter: itemWait, bindingDigest });
+    return { result: true };
+  });
+  await assert.rejects(item.enter(2, "fix", "agent"), /stale_revision/);
+  await item.move(2, "running", "failed");
+  assert.equal((await listStageTurns(ctx, "delivery")).length, 1);
+  await write("void", async ({ area }) => ({ result: await area.close("gate", "digest_changed") }));
+  assert.deepEqual(await listStageTurns(ctx, "delivery"), []);
+});
+
 // An operation can outlast the stage that sent it.
 test("a pending shipment without a delivery turn still holds the build and the next delivery", async (t) => {
   const project = await freshProjects(t, "shipment");
@@ -6585,6 +6605,15 @@ test("a pending shipment without a delivery turn still holds the build and the n
   await next.enter(1, "send", "delivery");
   assert.equal(await next.take("send", "one"), "waiting");
 });
+
+async function pinRun(owner: Client, id: string, item: string, run: string) {
+  await owner.query(`set app.project_id='${id}';
+    insert into public.runtime_releases values ('${id}','r','m','{}','proof',now());
+    insert into public.item_manifests values ('${id}','${item}','m','a',sha256('a'),'r','{}');
+    insert into public.stage_runtime_pins values ('${id}','${item}','first','pin','{}',now());
+    insert into public.activity_results values ('${id}','run/${run}',1,'releases.resolveRuntime.v1',
+      sha256('a'),'{"stageRuntimeRef":"pin"}',null)`);
+}
 
 // A closed parent is insufficient. Neither an unrelated fence nor an owner decision can stand in for its children.
 test("an abandoned stage turn needs a recorded end, closed children and a clean host", async (t) => {
@@ -6623,21 +6652,34 @@ test("an abandoned stage turn needs a recorded end, closed children and a clean 
     assert.equal(await sweep(async () => ({ state, runs: [] })), 1);
   const runId = "child";
   assert.ok(validateRunId(runId));
-  const child = { state: "closed", runs: [runId] } as const;
+  const child = { state: "closed", runs: [runId, runId] } as const;
   assert.equal(await sweep(async (w) => (w.kind === "run" ? { state: "open" } : child)), 1);
   assert.equal(await sweep(async (w) => (w.kind === "run" ? { state: "missing" } : child)), 1);
-  assert.equal(await sweep(async () => closed, false), 1);
   await owner.query(
     `insert into public.run_fences values
     ($1,'child',0,null,'none','new_attempt',false,'{"tag":"requested","runId":"child"}',0)`,
     [ctx.projectId],
   );
-  assert.equal(await sweep(async () => closed), 1);
-  assert.equal((await session.readRunState(ctx, runId))?.state.tag, "requested");
-  assert.equal(await sweep(async (w) => (w.kind === "run" ? closed : child)), 0);
+  // Another item's pre-assembly child is still running. Its runtime selection proves whose it is.
+  await pinRun(owner, ctx.projectId, "other", "other");
+  await owner.query("insert into public.run_fences values ($1,'other',0,null,'none','new_attempt',false,'{}',0)", [
+    ctx.projectId,
+  ]);
+  assert.equal(
+    await sweep(async (w) => (w.kind === "run" && w.runId === "other" ? { state: "open" } : closed), false),
+    1,
+  );
   assert.equal((await session.readRunState(ctx, runId))?.state.tag, "cancelled");
   assert.deepEqual(await session.listOpenApprovals(ctx, "ticket"), []);
-  assert.equal(await sweep(async () => closed), 0);
+  const inspected: string[] = [];
+  assert.equal(
+    await sweep(async (w) => {
+      if (w.kind === "run") inspected.push(w.runId);
+      return { state: "closed", runs: ["unstored", "unstored"] };
+    }),
+    0,
+  );
+  assert.deepEqual(inspected, ["unstored"]);
 });
 
 const subscription = { provider: "provider", providerAccountRef: "shared" };
@@ -7069,6 +7111,14 @@ test("capacity slots serialize polls and withdrawals, preserve host affinity and
   assert.deepEqual(waiting, { ...noSlot, heldBy: ["a"] });
   for (const req of [a, b]) await assert.rejects(poll({ ...req, profileId: "changed" }), conflict);
   assert.deepEqual(await poll(a, "east", later), grant);
+
+  // The runtime pin identifies a run before assembly. Its final state can precede teardown.
+  await pinRun(owner, projectId, "item", "a");
+  await owner.query(`insert into public.items_projection values ('${projectId}','item','task','stopping',0,'{}',null,'[{"traversalId":"first"}]',1,'end');
+    insert into public.stage_turns values ('${projectId}','item','first','agent',1,false,true,now(),'claim',now(),null);
+    update public.run_fences set run_state='{"tag":"completed","runId":"a"}' where run_id='a'`);
+  assert.deepEqual(await poll(b), waiting);
+  await owner.query(`update public.run_fences set run_state='{"tag":"requested","runId":"a"}' where run_id='a'`);
 
   // A withdrawal has no grant fields, but it still has to match every part of the fence.
   const withdraw = withdrawal(a);

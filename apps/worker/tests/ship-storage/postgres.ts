@@ -377,7 +377,6 @@ before(async () => {
       "waiting-merge",
       "planned-only",
       "early-absence",
-      "late-absence",
       "first-owner",
     ])
       await asOperator(
@@ -908,7 +907,7 @@ test("a merge is not sent after the end that is stored with its item", async (t)
 
 // A worker may take over proof for an ended ticket, but it cannot decide for the owner or dispatch another merge.
 async function abandonedMerge(t: TestContext) {
-  for (const item of ["recheck-merge", "absent-merge", "recover-merge"]) {
+  for (const item of ["recheck-merge", "absent-merge", "early-absence", "first-owner", "recover-merge"]) {
     const f = await factory(t, item, merged);
     const queue = (id: string) =>
       asOperator(
@@ -943,7 +942,7 @@ async function abandonedMerge(t: TestContext) {
         inspect: async (w) =>
           w.kind === "work_item" && w.itemId === "waiting-merge" ? { state: "open" } : { state: "closed", runs: [] },
         report: (line) => assert.fail(line),
-        clean: async () => true,
+        clean: async () => assert.fail("delivery does not occupy a host"),
         probe: async (id) => {
           assert.equal(id, f.operationId);
           await f.recover();
@@ -952,7 +951,21 @@ async function abandonedMerge(t: TestContext) {
     const held = async () => (await listStageTurns(f.service, "delivery")).some((t) => t.itemId === item && t.held);
     assert.ok(await held());
     const match = f.host.probeMerge;
-    if (item !== "recover-merge") {
+    const absent = item !== "recover-merge" && item !== "recheck-merge";
+    if (item === "early-absence" || item === "first-owner") {
+      f.after.waited = 6 * MINUTE;
+      if (item === "early-absence") {
+        f.host.probeMerge = unmerged;
+        assert.equal(await f.recover(), "needs_owner");
+        // A late match contradicts the earlier absence.
+        f.host.probeMerge = match;
+        assert.equal(await f.recover(f.desk), "needs_owner");
+      }
+      f.host.probeMerge = unmerged;
+      const spies = (["probeRef", "probePr"] as const).map((name) => t.mock.method(f.host, name));
+      assert.equal(await f.recover(f.desk), "settled");
+      for (const spy of spies) assert.equal(spy.mock.callCount(), 0);
+    } else if (item !== "recover-merge") {
       f.host.probeMerge = async () => {
         throw new Error("offline");
       };
@@ -961,18 +974,7 @@ async function abandonedMerge(t: TestContext) {
       f.after.waited = 2 * 60 * 60_000;
       assert.equal(await f.recover(), "needs_owner");
       assert.equal(await f.recover(f.desk), "needs_owner");
-      f.host.probeMerge =
-        item === "absent-merge"
-          ? async () => ({
-              ok: true,
-              result: {
-                variant: "absent",
-                authoritative: true,
-                observedAt: at,
-                evidence: { probe: "pr_merged_at_sha", observedAtMs: at },
-              },
-            })
-          : match;
+      f.host.probeMerge = absent ? unmerged : match;
       assert.equal(await f.recover(), "needs_owner");
       assert.equal(await f.recover(f.desk), "settled");
     }
@@ -981,58 +983,27 @@ async function abandonedMerge(t: TestContext) {
     assert.equal(await held(), false);
     if (item === "recover-merge") assert.equal(await claim("waiting-merge"), "granted");
     assert.equal(await f.recover(), "settled");
-    assert.equal((await f.operation()).state, item === "absent-merge" ? "abandoned" : "complete");
+    assert.equal((await f.operation()).state, absent ? "abandoned" : "complete");
     const uses = await asOperator(
       "select state from public.step_invocations where operation_id=$1 and step_id='merge'",
       [f.operationId],
     );
-    assert.deepEqual(uses, [{ state: item === "absent-merge" ? "released" : "consumed" }]);
+    assert.deepEqual(uses, [{ state: absent ? "released" : "consumed" }]);
     assert.deepEqual(f.sent, ["push", "pr", "merge"]);
   }
 }
 
-// A prior absence or verification is no evidence about what the host shows at the owner's check.
-for (const item of ["early-absence", "late-absence", "first-owner"])
-  test(`owner rechecks every sent step with fresh evidence (${item})`, async (t) => {
-    const f = await factory(t, item, merged);
-    await shipToMerge(f);
-    assert.equal((await f.dispatch("merge")).receiptState, "uncertain");
-    await asOperator("update public.items_projection set status='failed' where item_id=$1", [item]);
-    f.after.waited = (item === "early-absence" ? 6 : 121) * MINUTE;
-    const match = f.host.probeMerge;
-    f.host.probeMerge = async () => ({
-      ok: true,
-      result: {
-        variant: "absent",
-        authoritative: true,
-        observedAt: at,
-        evidence: { probe: "pr_merged_at_sha", observedAtMs: at },
-      },
-    });
-    if (item !== "first-owner") assert.equal(await f.recover(), "needs_owner");
-    if (item === "early-absence") {
-      const absent = f.host.probeMerge;
-      f.host.probeMerge = match;
-      assert.equal(await f.recover(f.desk), "needs_owner");
-      f.host.probeMerge = absent;
-    }
-    const calls = ["probeRef", "probePr", "probeMerge"] as const;
-    const spies = calls.map((name) => t.mock.method(f.host, name));
-    if (item !== "first-owner") {
-      spies[0]?.mock.mockImplementationOnce(async () => {
-        throw new Error("offline");
-      });
-      assert.equal(await f.recover(f.desk), "needs_owner");
-      for (const spy of spies) spy.mock.resetCalls();
-    }
-    assert.equal(await f.recover(f.desk), "settled");
-    assert.deepEqual(
-      spies.map((spy) => spy.mock.callCount()),
-      [1, 1, 1],
-    );
-    assert.deepEqual(f.sent, ["push", "pr", "merge"]);
-    assert.equal((await f.operation()).state, "abandoned");
-  });
+// A moved base or closed pull request conflicts with the approval but proves the merge absent.
+const unmerged = async () =>
+  ({
+    ok: true,
+    result: {
+      variant: "present_conflicting",
+      targetId: "org/repo#7",
+      evidence: { probe: "pr_merged_at_sha", merged: false, prNumber: 7, observedAtMs: at },
+      difference: { summary: "closed", mismatches: [{ field: "merged", expected: "true", actual: "false" }] },
+    },
+  }) as const;
 
 test("after a push, only a merge that may have landed keeps a failed ticket out of To Do", async (t) => {
   const pushed = await factory(t, "pushed");

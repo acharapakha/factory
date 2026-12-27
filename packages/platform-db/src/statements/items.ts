@@ -189,18 +189,19 @@ export const activeTurns = declare<
     revision: number;
     endReason: string | null;
     acceptedReason: string | null;
+    needsHost: boolean;
   }
 >(
   "callback",
-  `select item_id,traversal_id,status,revision,end_reason,
+  `select item_id,traversal_id,status,revision,end_reason,kind='agent' and claim_id is not null as needs_host,
      (select o.preconditions->>'reason' from public.outbox o
-       where o.target_ref=t.item_id and o.state=2 and o.delivery_outcome='applied'
+       where o.project_id=t.project_id and o.kind=1 and o.target_ref=t.item_id and o.state=2 and o.delivery_outcome='applied'
          and o.contract='urn:factory:pipeline:OwnerCommand:1' and o.payload->>'variant'='cancel'
          and o.payload->>'runId' is null and o.payload->>'expectedRevision'=i.revision::text
        order by o.delivered_at desc limit 1) as accepted_reason
    from public.stage_turns t join public.items_projection i using(project_id,item_id)
    where active order by sequence`,
-  ({ item_id: itemId, traversal_id: traversalId, status, revision, end_reason, accepted_reason }) => {
+  ({ item_id: itemId, traversal_id: traversalId, status, revision, end_reason, accepted_reason, needs_host }) => {
     if (!validateId(itemId) || !validateId(traversalId) || !validateItemState(status))
       throw new Error("Invalid stage turn");
     return {
@@ -209,6 +210,7 @@ export const activeTurns = declare<
       status,
       revision: counter(revision),
       endReason: typeof end_reason === "string" ? end_reason : null,
+      needsHost: needs_host === true,
       acceptedReason: typeof accepted_reason === "string" ? accepted_reason : null,
     };
   },
