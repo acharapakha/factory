@@ -9,8 +9,4 @@ export interface TurnAbandonRequest {
   logicalTurn: LogicalTurn;
   fence: Fence;
   event: TurnAbandonEvent;
-  /**
-   * The workflow withheld the invocation or the host confirmed failure before input.
-   */
-  notLaunched?: boolean;
 }
