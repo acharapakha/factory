@@ -39,7 +39,8 @@ const FIX: Record<ImportRule, string> = {
     "An api zone never drives Temporal (platform-temporal, @temporalio/*). Record a receipt and dispatch through the outbox",
   "app-not-to-domain": "A server app never imports a domain. Register the feature entry points that use it",
   "app-ports-type-only": "A server app imports ports type-only. Use import type",
-  "client-contracts-only": "A client app imports only the contracts SDK entry and UI libraries",
+  "client-contracts-only":
+    "A client app imports only the contracts SDK, charter-declared HTTP operation metadata and UI libraries",
   "connector-own-port-only": "A connector imports only the port it implements (implements_port)",
   "ports-no-runtime": "Ports have no runtime imports besides kernel; contracts and others type-only",
   "entry-points-only":
@@ -252,13 +253,17 @@ export function depcruiseConfig(
       { path: "^packages/ports/", dependencyTypesNot: ["type-only", "local"] },
     );
   }
-  const contracts = ofKind("contracts").flatMap(({ unit }) => targetFiles(unit, (key) => key === "./sdk"));
-  for (const { unit } of apps.filter(({ charter }) => charter.bin !== undefined)) {
+  const contracts = ofKind("contracts");
+  for (const { unit, charter } of apps.filter(({ charter }) => charter.bin !== undefined)) {
+    const allowsOperations = charter.imports?.includes("contracts/operations") ?? false;
+    const entries = contracts.flatMap(({ unit }) =>
+      targetFiles(unit, (key) => key === "./sdk" || (key === "./operations" && allowsOperations)),
+    );
     add(
       `client-contracts-only:${unit.folder}`,
       { path: under(unit.dir) },
       {
-        pathNot: [under(unit.dir), ...contracts, INSTALLED, ...notOwnedByEntryRule],
+        pathNot: [under(unit.dir), ...entries, INSTALLED, ...notOwnedByEntryRule],
         dependencyTypesNot: ["core"],
       },
     );

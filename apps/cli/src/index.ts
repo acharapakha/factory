@@ -7,7 +7,7 @@ import { commandLine, PROGRAM } from "./program.ts";
 import { reasonText } from "./reason-text.ts";
 import { refusalMessage } from "./refusal-message.ts";
 
-export { commandVerb, createCommands, environmentBinding } from "./commands.ts";
+export { agentBinding, commandVerb, createCommands, environmentBinding } from "./commands.ts";
 
 export interface Io {
   readonly input: Readable & {
