@@ -16,6 +16,7 @@ import {
   type ServerUrls,
   stoppable,
   type Usage,
+  unknown,
 } from "@acharapakha/factory-platform/host-program";
 import type {
   RuntimeEvent,
@@ -118,20 +119,19 @@ async function checkServers(urls: ServerUrls, token: string, signal: AbortSignal
  */
 function meter() {
   const NAMES = ["inputTokens", "outputTokens", "cachedTokens"] as const;
-  const answers: Partial<Record<(typeof NAMES)[number], number>> = {};
+  /** By answer: a report that comes again replaces the one before. */
+  const answers = new Map<string, Usage>();
   let sum: Usage = {};
   return {
     read(frame: Frame): void {
-      if (frame.kind === "text")
-        for (const name of NAMES) {
-          const more = frame.usage[name];
-          if (more !== undefined) answers[name] = (answers[name] ?? 0) + more;
-        }
+      if (frame.kind === "text") answers.set(frame.id, { ...answers.get(frame.id), ...frame.usage });
       else if (frame.kind === "completed" || frame.kind === "failed") sum = frame.usage;
     },
     total(): Usage {
       const known = NAMES.flatMap((name) => {
-        const counts = [answers[name], sum[name]].filter((count) => count !== undefined);
+        const told = [...answers.values()].flatMap((usage) => usage[name] ?? []);
+        const all = told.length > 0 ? told.reduce((one, other) => one + other) : undefined;
+        const counts = [all, sum[name]].filter((count) => count !== undefined);
         return counts.length > 0 ? [[name, Math.max(...counts)] as const] : [];
       });
       return Object.fromEntries(known);
@@ -139,15 +139,37 @@ function meter() {
   };
 }
 
+/**
+ * Looks for signs that a tool of the host ran. It reads every line to the end, also after a problem or a stop: the
+ * next turn would start with the same pass.
+ */
+function watchHost(tools: readonly string[]) {
+  const ours = [...tools.map(programName), ...INERT_TOOLS];
+  const open = new Set<string>();
+  return {
+    /** Whether this line says that one ran. */
+    ran(frame: Frame): boolean {
+      if (frame.kind !== "tool" || ours.includes(frame.name)) return false;
+      if (frame.state === "open") open.add(frame.id);
+      else if (frame.state === "missing") open.delete(frame.id);
+      else return true;
+      return false;
+    },
+    /** A call that nobody refused. It may have run. */
+    left: () => open.size > 0,
+  };
+}
+
 /** What the lines of one turn mean. */
 class Output {
-  readonly #plan: SessionPlan;
   readonly #reading: Reading;
   readonly #version: string;
   readonly #own: ReadonlyMap<string, string>;
   readonly #open = new Map<string, string>();
   readonly #seen = new Set<string>();
   #words = "";
+  /** The answer that the model hasn't finished. */
+  #writing: string | undefined;
   /** The model's last answer had words and nothing came after it. */
   #answered = false;
   #blank = false;
@@ -155,7 +177,6 @@ class Output {
   #result: Result | undefined;
 
   constructor(plan: SessionPlan, reading: Reading, version: string) {
-    this.#plan = plan;
     this.#reading = reading;
     this.#version = version;
     this.#own = new Map(plan.tools.map((tool) => [programName(tool), tool]));
@@ -179,11 +200,15 @@ class Output {
         // Without an answer in between, the model wasn't reached. The program gives that up by itself.
         if (this.#blank) this.#empty += 1;
         this.#blank = false;
+        // The program asks again from the start.
+        this.#words = "";
+        this.#writing = undefined;
         if (this.#empty >= EMPTY_ANSWERS) throw new OutputProblem("transient", "empty_answers");
         return;
       case "tool":
         return this.#tool(frame);
       case "unnamed":
+        this.#expectFinished();
         this.#answered = false;
         return;
       default:
@@ -193,7 +218,15 @@ class Output {
     }
   }
 
-  #text({ text, done }: Extract<Frame, { kind: "text" }>): Event | undefined {
+  /** Else the words before a call would look like the answer after it. */
+  #expectFinished(next?: string): void {
+    if (this.#writing !== undefined && this.#writing !== next)
+      throw new OutputProblem("transient", "answer_unfinished");
+  }
+
+  #text({ id, text, done }: Extract<Frame, { kind: "text" }>): Event | undefined {
+    this.#expectFinished(id);
+    this.#writing = done ? undefined : id;
     this.#words += text;
     if (!done) return;
     const words = this.#words.trimEnd();
@@ -206,6 +239,8 @@ class Output {
   }
 
   #tool({ id, name, state }: Extract<Frame, { kind: "tool" }>): Event | undefined {
+    if (state === "other") throw unknown();
+    if (state === "open") this.#expectFinished();
     this.#blank = false;
     this.#answered = false;
     this.#empty = 0;
@@ -220,7 +255,6 @@ class Output {
       this.#open.set(id, tool);
       return { type: "tool.requested", tool, callId: id };
     }
-    if (own === undefined && state !== "missing") throw hostTool();
     if (this.#open.get(id) !== tool) throw new OutputProblem("adapter_incompatible", "answer_without_call");
     this.#open.delete(id);
     // The program goes on without a server that didn't answer it or refused the token.
@@ -230,7 +264,6 @@ class Output {
 
   /** How the turn ended, once the program said everything. */
   async end(): Promise<Ended> {
-    if ([...this.#open.values()].some((tool) => !this.#plan.tools.includes(tool))) throw hostTool();
     const result = this.#result;
     if (result?.kind !== "completed") {
       if (result?.cause === "quota") return failed(result);
@@ -240,7 +273,7 @@ class Output {
     // Nobody knows what such a call did.
     if (this.#open.size > 0) return failure("transient", "call_left_open");
     // The program's own summary also holds what the model said before its last call.
-    const whole = this.#answered && this.#words.trim() === "";
+    const whole = this.#answered && this.#writing === undefined;
     return whole ? { type: "turn.completed", stopReason: "end" } : failure("transient", "answer_missing");
   }
 }
@@ -249,29 +282,56 @@ class Output {
 async function* readTurn(plan: SessionPlan, reading: Reading, program: Program): AsyncGenerator<Event, Ended> {
   const output = new Output(plan, reading, program.version);
   const tokens = meter();
+  const host = watchHost(plan.tools);
   let problem: unknown;
+  let withdrawn = false;
+  const stop = () => void reading.running.stop().catch(() => {});
   const fail = (error: unknown) => {
-    if (problem !== undefined) return;
+    const answered = error instanceof OutputProblem && error.reason === "host_tool_answered";
+    if (answered && !withdrawn) {
+      withdrawn = true;
+      plan.onHostTool?.();
+    }
+    // Nothing outranks this one.
+    if (problem !== undefined && !answered) return;
     problem = error;
-    if (error instanceof OutputProblem && error.reason === "host_tool_answered") plan.onHostTool?.();
     // The program still tells what the turn has used. The turn's own end reports a stop that fails.
-    void reading.running.stop().catch(() => {});
+    stop();
+  };
+  const take = (line: string): readonly Event[] => {
+    const events: Event[] = [];
+    try {
+      for (const frame of readFrames(line)) {
+        tokens.read(frame);
+        if (host.ran(frame)) throw hostTool();
+        if (problem !== undefined || reading.state === "stopping") continue;
+        const event = output.read(frame);
+        if (event !== undefined) events.push(event);
+      }
+    } catch (error) {
+      fail(error);
+    }
+    return events;
+  };
+  const lines = readLines(reading.running.output);
+  let more = true;
+  const next = async (): Promise<string | undefined> => {
+    try {
+      const line = await lines.next();
+      if (!line.done) return line.value;
+    } catch (error) {
+      fail(error);
+    }
+    more = false;
+    return undefined;
   };
   try {
-    for await (const line of readLines(reading.running.output)) {
-      try {
-        for (const frame of readFrames(line)) {
-          tokens.read(frame);
-          if (problem !== undefined || reading.state === "stopping") continue;
-          const event = output.read(frame);
-          if (event !== undefined) yield event;
-        }
-      } catch (error) {
-        fail(error);
-      }
-    }
-  } catch (error) {
-    fail(error);
+    for (let line = await next(); line !== undefined; line = await next()) yield* take(line);
+  } finally {
+    // Whoever reads the turn has left. What the program still says about the host counts all the same.
+    if (more) stop();
+    for (let line = more ? await next() : undefined; line !== undefined; line = await next()) take(line);
+    if (host.left()) fail(hostTool());
   }
   let end: Ended | undefined;
   if (problem === undefined && reading.state !== "stopping")

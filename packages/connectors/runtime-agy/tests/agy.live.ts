@@ -33,7 +33,7 @@ test("the installed program passes the check, works, stops and refuses a wrong t
   const installed = await programReader(program, fixSettings(PROFILE, TOOLS), 20_000)();
   const quota = await readQuota("account-1", installed, userHome(), 30_000);
   assert.equal(quota.variant, "observed");
-  t.diagnostic(JSON.stringify(quota.windows));
+  t.diagnostic(JSON.stringify(quota.windows.map(({ kind, remaining }) => ({ kind, remaining }))));
 
   let token = "";
   const runtime = agyRuntime({
@@ -52,7 +52,7 @@ test("the installed program passes the check, works, stops and refuses a wrong t
     probeGeneration: 1,
     trigger: "probe_started",
   });
-  t.diagnostic(JSON.stringify(result));
+  t.diagnostic(result.outcome);
   assert.equal(result.outcome, "isolated");
   assert.deepEqual(readdirSync(join(root, "checks")), []);
 
@@ -91,7 +91,7 @@ test("the installed program passes the check, works, stops and refuses a wrong t
   };
 
   const worked = await run("Call read_file once with the note heron. Then answer with the word done.", server.token);
-  assert.deepEqual(worked.at(-1), { type: "turn.completed", stopReason: "end" }, JSON.stringify(worked));
+  assert.deepEqual(worked.at(-1), { type: "turn.completed", stopReason: "end" }, worked.map(({ type }) => type).join());
   assert.deepEqual(
     server.seen().toolCalls.map((call) => (call as { note: string }).note),
     ["heron"],

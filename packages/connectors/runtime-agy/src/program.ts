@@ -12,6 +12,7 @@ import {
   HostProblem,
   type Program as InstalledProgram,
   isFields,
+  isLeftBehind,
   programReader as readerOf,
   removeFolder,
   runBriefly,
@@ -80,6 +81,16 @@ const missing = (path: string): Promise<boolean> =>
     (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT",
   );
 
+const NO_SERVERS = "No MCP servers configured.";
+const SERVERS_HEAD = /^NAME +TYPE +STATUS +COMMAND\/URL$/;
+/** Whether the user has a tool server. Undefined: this isn't the program's list. A row can hold a secret. */
+function serversRun(list: string | undefined, known: string | undefined): boolean | undefined {
+  const [head = "", ...rows] = list?.trim().split("\n") ?? [];
+  if (head === NO_SERVERS && rows.length === 0) return false;
+  const named = known === undefined ? rows.length > 0 : rows.some((row) => row.startsWith(`${known} `));
+  return SERVERS_HEAD.test(head) && named ? true : undefined;
+}
+
 /** Whether a plugin brings a hook or a tool server. Undefined: the list isn't of the known form. */
 function pluginsRun(list: string | undefined): boolean | undefined {
   let plugins: unknown;
@@ -97,27 +108,34 @@ export const userHome = () => process.env.HOME ?? homedir();
 
 /**
  * The program runs hooks and tool servers of its user in every session, and no setting stops that. So a user who has
- * any gets no session. What a file holds is never kept: it is looked for by name, or the program is asked.
+ * any gets no session. What a file holds is never kept: it is looked for by name, or the program is asked. The check
+ * names the server that it planted: a list without that one shows nothing.
  */
 export async function checkUserPrograms(
   { path }: Pick<Program, "path">,
   home: string,
   timeoutMs: number,
   signal: AbortSignal,
+  known?: string,
 ): Promise<void> {
   const config = join(home, ".gemini", "config");
   if (!(await missing(join(config, "hooks.json")))) throw new HostProblem("fatal", "user_hooks_present");
   // Its plugins run, but the program doesn't list them.
   if (!(await missing(join(config, "plugins.json")))) throw new HostProblem("fatal", "user_plugins_present");
-  const [servers, plugins] = await Promise.all([
+  const asked = await Promise.allSettled([
     ask(path, ["mcp", "list"], timeoutMs, signal, home),
     ask(path, ["plugin", "list", "--json"], timeoutMs, signal, home),
   ]);
+  // Both have ended by now. What one of them left behind matters most.
+  const problems = asked.flatMap((one) => (one.status === "rejected" ? [one.reason] : []));
+  if (problems.length > 0) throw problems.find(isLeftBehind) ?? problems[0];
   signal.throwIfAborted();
+  const [list, plugins] = asked.map((one) => (one.status === "fulfilled" ? one.value : undefined));
+  const servers = serversRun(list, known);
   const run = pluginsRun(plugins);
   // No answer is no refusal of something found. The check has to tell the two apart.
   if (servers === undefined || run === undefined) throw new HostProblem("transient", "user_programs_unknown");
-  if (servers.trim() !== "No MCP servers configured.") throw new HostProblem("fatal", "user_tool_servers_present");
+  if (servers) throw new HostProblem("fatal", "user_tool_servers_present");
   if (run) throw new HostProblem("fatal", "user_plugins_present");
 }
 

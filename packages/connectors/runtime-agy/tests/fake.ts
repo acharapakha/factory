@@ -31,6 +31,8 @@ export interface Control {
   scenario: string;
   /** Lines to print instead of a recording. */
   lines?: readonly string[] | undefined;
+  /** What `hold` still prints when it is stopped. */
+  late?: readonly string[] | undefined;
   /** Gives the lines one byte at a time. */
   split?: boolean;
   /** Gives the lines one byte for each character, which isn't UTF-8 beyond ASCII. */

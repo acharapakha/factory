@@ -212,11 +212,42 @@ describe("a success that is none", () => {
   for (const [what, lines] of [
     ["words before a call and none after it", [answer, tool(10, name, "ACTIVE"), tool(10, name, "DONE")]],
     ["words before a call without a name", [answer, step(10, "unknown", "DONE")]],
+    // The words before the call would else be told as the answer.
     ["an answer that isn't finished", [answer, step(10, "agent_response", "ACTIVE", { text_delta: "And" })]],
   ] as const)
     test(what, async () => {
       assert.deepEqual((await play({ lines: [init, ...lines, end()] })).at(-1), error("transient", "answer_missing"));
     });
+
+  // Why: the host takes the last words for the result of the ticket.
+  for (const [what, between] of [
+    ["a call", [tool(10, name, "ACTIVE"), tool(10, name, "DONE")]],
+    ["a call without a name", [step(10, "unknown", "DONE")]],
+    ["another answer", [step(10, "agent_response", "DONE")]],
+  ] as const)
+    test(`an answer that ${what} interrupts is none`, async () => {
+      const begun = step(9, "agent_response", "ACTIVE", { text_delta: "I will look." });
+      const events = await play({ lines: [init, begun, ...between, step(9, "agent_response", "DONE"), end()] });
+      assert.deepEqual(events.at(-1), error("transient", "answer_unfinished"));
+    });
+
+  test("an answer that broke off is asked for again", async () => {
+    const begun = step(1, "agent_response", "ACTIVE", { text_delta: "I wi" });
+    const events = await play({ lines: [init, begun, step(2, "error_message", "DONE"), answer, end()] });
+    assert.deepEqual(events[1], { type: "assistant.text", text: "Done." });
+    assert.deepEqual(events.at(-1), completed);
+  });
+
+  // Why: the counts decide how much of the plan is left. Not seen in version 1.6.1, which tells them once for an answer.
+  test("counts that come again for the same answer are counted once", async () => {
+    const counts = { usage: { input_tokens: 40, output_tokens: 15, cache_read_tokens: 60 } };
+    const lines = [
+      init,
+      step(9, "agent_response", "ACTIVE", counts),
+      step(9, "agent_response", "DONE", { ...counts, text_delta: "Done." }),
+    ];
+    assert.deepEqual((await play({ lines: [...lines, end()] })).at(-2), usage(1));
+  });
 
   test("a call without an answer", async () => {
     const lines = [init, tool(1, "mcp_factory_record_evidence", "ACTIVE"), end()];
@@ -235,6 +266,7 @@ describe("the program did something it must not", () => {
       "a tool of ours that this session doesn't have",
       [tool(1, "mcp_factory_other", "ACTIVE"), tool(1, "mcp_factory_other", "DONE")],
     ],
+    ["a host tool in an unknown state", [tool(1, "run_command", "RUNNING")]],
     // Only documented: it could not be made to appear in a closed start.
     ["another agent", [step(1, "agent_response", "DONE", { subagent_info: { name: "x" } })]],
   ] as const)
@@ -244,9 +276,44 @@ describe("the program did something it must not", () => {
       assert.equal(withdrawn, 1);
     });
 
-  // Why: the name shows which line ended the ticket. It is stored, so nothing else of the line may be in it.
+  // Why: the next turn would start with the same pass. So the lines are read to the end for this, whatever came first.
+  const ran = [tool(1, "run_command", "ACTIVE"), tool(1, "run_command", "DONE")];
+  for (const [what, lines] of [
+    ["another tool", ran],
+    ["a call that nobody refused", ran.slice(0, 1)],
+    ["another agent", [step(1, "agent_response", "DONE", { subagent_info: { name: "x" } })]],
+  ] as const) {
+    test(`${what} after another problem: the pass is gone`, async () => {
+      const last = (await play({ lines: [init, line("mystery", {}), ...lines] })).at(-1);
+      assert.deepEqual(last, error("adapter_incompatible", "host_tool_answered"));
+      assert.equal(withdrawn, 1);
+    });
+
+    test(`${what} after a stop: the pass is gone`, async () => {
+      fake.set({ lines: undefined, scenario: "hold", late: lines });
+      const handle = openSession(fake.plan({ urls, onHostTool: () => (withdrawn += 1) }));
+      for await (const event of handle.turn(input)) if (event.type === "session.started") void handle.interrupt("stop");
+      fake.set({ late: undefined });
+      assert.equal(withdrawn, 1);
+    });
+  }
+
+  test("another tool when nobody reads the turn any more: the pass is gone", async () => {
+    fake.set({ lines: [init, ...ran] });
+    for await (const _ of openSession(fake.plan({ urls, onHostTool: () => (withdrawn += 1) })).turn(input)) break;
+    assert.equal(withdrawn, 1);
+  });
+
+  test("a made-up tool that the program refused leaves the pass, also after another problem", async () => {
+    const refused = tool(1, "run_command", "ERROR", { error: { message: 'unknown tool: "run_command"' } });
+    await play({ lines: [init, line("mystery", {}), tool(1, "run_command", "ACTIVE"), refused] });
+    assert.equal(withdrawn, 0);
+  });
+
+  // Why: the name shows which line ended the ticket. It is stored, so only names that are known here may be in it.
   for (const [given, detail] of [
-    [step(1, "new_thing", "DONE", { text: "secret" }), "unknown_frame_step_update_new_thing"],
+    [step(1, "new_thing", "DONE", { text: "secret" }), "unknown_frame_step_update"],
+    [line("someone_private", {}), "unknown_frame"],
     [line("a secret/../path", {}), "unknown_frame"],
     [tool(1, "mcp_factory_record_evidence", "DONE"), "answer_without_call"],
     [init, "second_start"],

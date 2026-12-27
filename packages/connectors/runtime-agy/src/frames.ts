@@ -19,14 +19,14 @@ export type Cause = "quota" | "rate" | "login" | "provider" | "settings" | "unkn
 export type Frame =
   | { readonly kind: "session"; readonly id: string }
   /** A piece of an answer of the model. An answer has several pieces and may have no words at all. */
-  | { readonly kind: "text"; readonly text: string; readonly done: boolean; readonly usage: Usage }
+  | { readonly kind: "text"; readonly id: string; readonly text: string; readonly done: boolean; readonly usage: Usage }
   | {
       readonly kind: "tool";
       readonly id: string;
       /** The program's name for it. */
       readonly name: string;
       /** `missing`: the program has no such tool, so nothing ran. */
-      readonly state: "open" | "ok" | "error" | "missing";
+      readonly state: "open" | "ok" | "error" | "missing" | "other";
     }
   /** A tool of the program that it doesn't name. */
   | { readonly kind: "unnamed" }
@@ -43,10 +43,12 @@ export interface Reason {
 
 const MISSING = /^unknown tool: "/;
 
+const stepId = (step: Fields) => `${text(step, "conversation_id")}/${count(step, "step_index") ?? ""}`;
+
 function tool(step: Fields): Frame {
   const { tool_info: info, state } = step;
   if (!isFields(info)) throw unknown();
-  const id = `${text(step, "conversation_id")}/${count(step, "step_index") ?? ""}`;
+  const id = stepId(step);
   const name = text(info, "name");
   switch (state) {
     case "ACTIVE":
@@ -57,8 +59,9 @@ function tool(step: Fields): Frame {
       const said = isFields(info.error) && typeof info.error.message === "string" ? info.error.message : "";
       return { kind: "tool", id, name, state: MISSING.test(said) ? "missing" : "error" };
     }
+    // Of a host tool even this is a sign that it ran.
     default:
-      throw unknown();
+      return { kind: "tool", id, name, state: "other" };
   }
 }
 
@@ -68,9 +71,8 @@ function step(step: Fields): readonly Frame[] {
     case "agent_response": {
       const { text_delta: words = "", state } = step;
       if (typeof words !== "string" || (state !== "ACTIVE" && state !== "DONE")) throw unknown();
-      return [
-        { kind: "text", text: words, done: state === "DONE", usage: isFields(step.usage) ? counts(step.usage) : {} },
-      ];
+      const usage = isFields(step.usage) ? counts(step.usage) : {};
+      return [{ kind: "text", id: stepId(step), text: words, done: state === "DONE", usage }];
     }
     case "tool":
       return [tool(step)];
@@ -156,9 +158,16 @@ function known(fields: Fields): readonly Frame[] {
   throw unknown();
 }
 
+/** An unknown name is the program's or the provider's word, and a reason is stored. So only these are told. */
+const NAMES: readonly unknown[] = ["init", "step_update", "result", "agent_response", "tool"];
+
 /** What one line says. Lines that only report progress give nothing. */
 export function readFrames(line: string): readonly Frame[] {
   const fields = parseLine(line);
   const { event, step_update } = fields;
-  return readNamed([event, isFields(step_update) ? step_update.step_type : undefined], () => known(fields));
+  const types = [event, isFields(step_update) ? step_update.step_type : undefined];
+  return readNamed(
+    types.map((type) => (NAMES.includes(type) ? type : undefined)),
+    () => known(fields),
+  );
 }

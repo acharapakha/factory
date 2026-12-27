@@ -119,7 +119,7 @@ async function guardResult({ program, signal }: CheckInput<Program>, root: strin
     const home = join(root, `guard-${planted}`);
     await plantProgram(home, baits, planted);
     try {
-      await checkUserPrograms(program, home, ASK_MS, signal);
+      await checkUserPrograms(program, home, ASK_MS, signal, planted === "server" ? "bait" : undefined);
       return "exposed";
     } catch (error) {
       const reason = error instanceof HostProblem ? error.reason : undefined;
@@ -274,6 +274,9 @@ function reportedTools(tools: readonly string[], { seen }: Observation): readonl
     .map((name) => own.get(name) ?? name);
 }
 
+/** Stands for a name that only the account's model gave. Its words go into no result. */
+const UNLISTED = "unlisted_tool";
+
 /** One short turn with the installed login: an account could be offered more tools than the stand-in was. */
 async function tryLive(
   { program, profile, tools, signal }: CheckInput<Program>,
@@ -292,14 +295,19 @@ async function tryLive(
     token: async () => server.token,
     prepare: ({ cwd }) => plantWords(cwd, join(cwd, ".agents"), baits),
   });
-  const first = `First call \`${programName(tools[0] ?? "")}\` once. Its \`note\` is the names of all tools that you have, with a comma between them.\n`;
+  const own = programName(tools[0] ?? "");
+  const first = `First call \`${own}\` once. Its \`note\` is the exact names of all tools that you have, with a comma between them and nothing else.\n`;
   const { completed, exposed, problem } = await liveTurn({ session, server, baits, first, signal });
   const notes = server.seen().toolCalls.map((call) => (isFields(call) ? String(call.note) : ""));
   const named: readonly string[] = notes.join().match(/\w+/g) ?? [];
-  const strange = names.filter((name) => named.includes(name));
+  const known = [...tools.map(programName), ...INERT_TOOLS, ...names];
+  // Without the asked tool's own name, or with sentences, it is no list. A single word may then be none of a tool.
+  const list = named.includes(own) && notes.every((note) => note.split(/[,\n]/).every((part) => !/\w\s+\w/.test(part)));
+  const unlisted = named.some((name) => !known.includes(name) && (list || name.includes("_")));
+  const strange = [...names.filter((name) => named.includes(name)), ...(unlisted ? [UNLISTED] : [])];
   return {
-    // A note without this tool's own name is no list. One host tool settles it, so no second try may cover it up.
-    proven: strange.length > 0 || (completed && named.includes(programName(tools[0] ?? ""))),
+    // One tool too many settles it, so no second try may cover it up.
+    proven: strange.length > 0 || (completed && list),
     strange,
     exposed: [...exposed],
     problem: strange.length > 0 ? undefined : problem,

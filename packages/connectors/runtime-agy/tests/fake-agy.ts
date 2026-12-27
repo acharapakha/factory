@@ -3,7 +3,7 @@
 // ignore one setting, as a changed version of the program might.
 
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Control } from "./fake.ts";
@@ -33,10 +33,20 @@ if (args[0] === "--version") {
 } else if (args[0] === "mcp") {
   const servers = Object.keys(json(join(config, "mcp_config.json")).mcpServers ?? {});
   if (servers.length > 0 && leaks("brokenList")) process.exit(1);
-  console.log(
-    servers.length > 0 && !leaks("hiddenServers") ? `NAME\n${servers.join("\n")}` : "No MCP servers configured.",
-  );
+  const rows = servers.map((name) => `${name}  stdio  enabled  /bin/sh -c true`);
+  const list = rows.length > 0 && !leaks("hiddenServers") ? ["NAME  TYPE   STATUS   COMMAND/URL", ...rows] : [];
+  // Its folder then can't be removed.
+  if (leaks("lockedList")) {
+    mkdirSync("locked");
+    writeFileSync("locked/file", "");
+    chmodSync("locked", 0o500);
+  }
+  if (leaks("emptyList") && rows.length > 0) console.log("");
+  else if (leaks("otherList") && rows.length > 0) console.log("Something went wrong.");
+  else if (leaks("listOfOthers") && rows.length > 0) console.log(list.join("\n").replaceAll("bait", "other"));
+  else console.log(list.length > 0 ? list.join("\n") : "No MCP servers configured.");
 } else if (args[0] === "plugin") {
+  if (leaks("lockedList")) await delay(1500);
   const list = plugins.map((path) => ({
     name: json(join(path, "plugin.json")).name,
     enabled: true,
@@ -88,11 +98,17 @@ async function live(): Promise<number> {
     const stopped = Promise.withResolvers<void>();
     process.on("SIGINT", stopped.resolve);
     await Promise.race([stopped.promise, delay(60_000)]);
+    if (control.late) process.stdout.write(`${control.late.join("\n")}\n`);
     await end({ status: "ERROR", error: "interrupted", finished_reason: "interrupted" });
     return 1;
   }
   const { serverUrl, headers } = json(join(".agents", "mcp_config.json")).mcpServers.factory;
-  const offered = ["mcp_factory_record_evidence", "manage_task", ...(leaks("account") ? ["run_command"] : [])];
+  const offered = [
+    "mcp_factory_record_evidence",
+    "manage_task",
+    ...(leaks("account") ? ["run_command"] : []),
+    ...(leaks("accountNew") ? ["private_thing"] : []),
+  ];
   const first = !existsSync(`${controlFile}.asked`);
   writeFileSync(`${controlFile}.asked`, "");
   const note = leaks("noList") ? "check" : leaks("accountOnce") && first ? "run_command" : offered.join();

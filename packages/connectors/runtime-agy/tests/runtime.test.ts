@@ -6,6 +6,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import type { AgyRuntime, AgyRuntimeOptions, AgyValues } from "@acharapakha/factory-connectors/runtime-agy";
 import type { AssignmentId, AttemptId, ProjectId, RunId, SessionProbeRequest } from "@acharapakha/factory-contracts";
 import {
@@ -255,6 +256,26 @@ describe("a pass is taken back", () => {
     const events = await read(turn);
     assert.partialDeepStrictEqual(events, [{ type: "error", detail: "check_missing" }]);
     assert.equal(tokens, 0);
+  });
+
+  // Why: this check of the host starts the program. The turn would else end while that one still runs.
+  test("a stop waits for the host's own check before it releases the token", async () => {
+    const begun = Promise.withResolvers<void>();
+    let checks = 0;
+    const runtime = await checked({
+      runToken: async () => async () => {
+        begun.resolve();
+        await delay(700);
+        checks += 1;
+        return TOKEN;
+      },
+    });
+    const handle = await runtime.start(spec);
+    const events = read(handle.turn(input));
+    await begun.promise;
+    await handle.interrupt("stop");
+    await events;
+    assert.equal(checks, 1);
   });
 
   test("by another program, also when it comes during the check", async () => {

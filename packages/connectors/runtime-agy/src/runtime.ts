@@ -17,7 +17,6 @@ import {
   faultsOf,
   HostProblem,
   isLeftBehind,
-  receiveToken,
   type ServerUrls,
   sameProgram,
 } from "@acharapakha/factory-platform/host-program";
@@ -212,7 +211,12 @@ export function agyRuntime(options: AgyRuntimeOptions): AgyRuntime {
             stillChecked: () => still(pass),
             rules: spec.prompt,
             urls,
-            token: (signal) => faults.inward(() => receiveToken(runToken(spec.fence, signal), signal)),
+            // Only the turn may give up the wait. What the host checks before it releases the token has to finish.
+            token: (signal) =>
+              faults.inward(async () => {
+                const token = await runToken(spec.fence, signal);
+                return typeof token === "string" ? token : () => faults.inward(token);
+              }),
             onHostTool: () => {
               withdraw();
               options.onHostTool?.();

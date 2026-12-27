@@ -1,7 +1,7 @@
 // The check on a stand-in for the program that can ignore any one of its settings.
 
 import assert from "node:assert/strict";
-import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { checkAbove, checkUserPrograms, fixSettings, outcomeOf } from "@acharapakha/factory-connectors/runtime-agy";
@@ -78,6 +78,15 @@ describe("one open route fails the check", () => {
     assert.ok(evidence.reportedTools.includes("run_command"));
   });
 
+  // Why: the name is known to nobody here, so it could do anything. It is the account's word and stays out of the result.
+  test("a tool that only the account knows", async () => {
+    fake.set({ leaks: ["accountNew"] });
+    const { evidence, outcome } = await check();
+    assert.equal(outcome, "failed");
+    assert.ok(evidence.reportedTools.includes("unlisted_tool"));
+    assert.equal(JSON.stringify(evidence).includes("private_thing"), false);
+  });
+
   // Why: a second, clean answer doesn't take back what the first one showed.
   test("a tool that only the first of two answers names", async () => {
     fake.set({ leaks: ["accountOnce"] });
@@ -104,6 +113,9 @@ test("what is not proven closed is no pass", async () => {
     "deadServers",
     "noList",
     "brokenList",
+    "emptyList",
+    "otherList",
+    "listOfOthers",
     "noAway",
   ]) {
     fake.set({ leaks: [leak] });
@@ -160,6 +172,30 @@ describe("a user's own programs", () => {
       if (path.startsWith("plugins/")) put(join(dirname(path), "plugin.json"), { name: "bait" });
       await assert.rejects(guard(), refusal(reason));
     });
+
+  // Why: an answer that isn't the list says nothing, neither that there is a server nor that there is none.
+  test("an answer in another form is refused as unknown", async () => {
+    put("mcp_config.json", { mcpServers: { bait: {} } });
+    for (const leak of ["emptyList", "otherList"]) {
+      fake.set({ leaks: [leak] });
+      await assert.rejects(guard(), refusal("user_programs_unknown"), leak);
+    }
+  });
+
+  // Why: the caller removes its folders next, and the other question would still be running in one.
+  test("a failed question waits for the other one", async () => {
+    fake.set({ leaks: ["lockedList"] });
+    await assert.rejects(guard(), refusal("run_folder_left_behind"));
+    const asked = fake.launches().filter(({ args }) => args[0] === "mcp" || args[0] === "plugin");
+    assert.equal(asked.length, 2);
+    assert.deepEqual(
+      asked.filter(({ pid }) => alive(pid)),
+      [],
+    );
+    const { cwd } = asked.find(({ args }) => args[0] === "mcp") ?? assert.fail("not asked");
+    chmodSync(join(cwd, "locked"), 0o700);
+    rmSync(cwd, { recursive: true });
+  });
 
   test("a run folder in a repository is refused", async () => {
     await checkAbove(join(fake.root, "runs"));

@@ -7,7 +7,10 @@ import { type Fields, isFields } from "@acharapakha/factory-platform/host-progra
 import { ask, checkUserPrograms, type Program } from "./program.ts";
 
 const GROUP = "Gemini Models";
-const KINDS: Readonly<Record<string, string>> = { "5h": "5h", weekly: "7d" };
+const KINDS: ReadonlyMap<unknown, string> = new Map([
+  ["5h", "5h"],
+  ["weekly", "7d"],
+]);
 
 const list = (value: unknown): readonly Fields[] | undefined =>
   Array.isArray(value) && value.every(isFields) ? value : undefined;
@@ -25,7 +28,7 @@ function windowsOf(answer: unknown, now: number): QuotaWindow[] | undefined {
   const windows: QuotaWindow[] = [];
   const told = new Set<string>();
   for (const { window, disabled, remaining_fraction: left, reset_time: reset } of buckets) {
-    const kind = KINDS[String(window)];
+    const kind = KINDS.get(window);
     if (kind === undefined || told.has(kind)) return;
     told.add(kind);
     if (disabled === true) continue;
@@ -42,7 +45,7 @@ function windowsOf(answer: unknown, now: number): QuotaWindow[] | undefined {
       ...(resetsAt !== undefined && { resetsAt: new Date(resetsAt).toISOString() }),
     });
   }
-  return windows.length > 0 && told.size === Object.keys(KINDS).length ? windows : undefined;
+  return windows.length > 0 && told.size === KINDS.size ? windows : undefined;
 }
 
 /** Asks the program once. `home` is where it finds its login. The account's name comes from the host, not from it. */

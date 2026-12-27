@@ -70,6 +70,7 @@ test("an answer in another form gives no windows", async () => {
     { ...gemini(weekly, short), status: "ERROR" },
     { ...gemini(weekly, short), command: { ...gemini(weekly, short).command, name: "models" } },
     gemini(weekly, { ...short, window: "daily" }),
+    gemini(weekly, { ...short, window: "constructor", disabled: true }),
     gemini(weekly, weekly),
     gemini(weekly, { ...short, remaining_fraction: 27 }),
     gemini(weekly, { ...short, remaining_fraction: "0.2" }),
