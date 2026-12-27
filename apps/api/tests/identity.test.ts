@@ -138,11 +138,8 @@ test("only validated input, route parameters and the verified principal reach th
     await expectProblem(await send(route, "synthetic-alice", JSON.stringify(input)), 400, "invalid_request");
   }
   await expectProblem(await send(`${route}?principalScopeId=bob`), 400, "invalid_request");
-  await expectProblem(
-    await send(route, "synthetic-alice", JSON.stringify(body), { "X-Factory-Actor-Id": "bob" }),
-    400,
-    "invalid_request",
-  );
+  for (const headers of [{ "X-Factory-Actor-Id": "bob" }, { "Factory-Channel": "web" }, { Channel: "ios" }])
+    await expectProblem(await send(route, "synthetic-alice", JSON.stringify(body), headers), 400, "invalid_request");
   assert.equal((await observed()).calls.length, 1);
 });
 

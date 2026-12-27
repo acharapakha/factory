@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import type { CodeHostHealth, CodeHostRepo, CodeHostResult } from "@acharapakha/factory-ports/code-host";
 import { type Access, type PermissionSet, rejected, renewOnce } from "./access.ts";
 import { entity, matchesFullName } from "./facts.ts";
-import { authFailed, type client, fail, invalid, ok, record, validRepo } from "./http.ts";
+import { authFailed, type client, fail, invalid, ok, readCheckpoint, record, validRepo } from "./http.ts";
 
 export type GhExec = (command: {
   readonly file: "gh";
@@ -94,6 +94,7 @@ export function ghCredentials(
   }
   async function load(): Promise<CodeHostResult<LoginToken>> {
     try {
+      readCheckpoint();
       const maxBuffer = 4096;
       const stdout = await exec({
         file: "gh",

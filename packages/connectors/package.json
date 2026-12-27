@@ -27,10 +27,12 @@
     "sandbox": "node --test container-docker/tests/docker.sandbox.ts",
     "live-claude": "node --test runtime-claude/tests/claude.live.ts",
     "live-claude-usage": "node --test runtime-claude/tests/usage.live.ts",
-    "live-codex": "node --test runtime-codex/tests/codex.live.ts"
+    "live-codex": "node --test runtime-codex/tests/codex.live.ts",
+    "live-github-guard": "node --test github/tests/protection.live.ts"
   },
   "dependencies": {
     "@acharapakha/factory-contracts": "workspace:*",
+    "@acharapakha/factory-platform": "workspace:*",
     "@acharapakha/factory-ports": "workspace:*",
     "marked": "18.4.4",
     "yaml": "2.9.1"
