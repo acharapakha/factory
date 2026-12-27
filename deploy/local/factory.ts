@@ -5,10 +5,13 @@ import { execFile, spawnSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   chmodSync,
+  closeSync,
+  constants,
   existsSync,
   globSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
   readlinkSync,
@@ -16,6 +19,7 @@ import {
   renameSync,
   rmSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
@@ -627,13 +631,34 @@ export function makeSecrets(at: Places): string {
 /** Writes a file for this user only, whole or not at all. The new file is this start's own: no link can lead it away. */
 export function writePrivate(path: string, text: string, mode = 0o600): void {
   const next = `${path}.${randomBytes(8).toString("hex")}.new`;
-  writeFileSync(next, text, { mode, flag: "wx" });
   try {
+    writeFileSync(next, text, { mode, flag: "wx" });
     chmodSync(next, mode);
     renameSync(next, path);
   } catch (error) {
     rmSync(next, { force: true });
     throw error;
+  }
+}
+/**
+ * Replaces what the API reads about this start. On a full disk it goes into the space that the file already has, so a
+ * project can always be withdrawn. The API takes a half-written answer for none.
+ */
+export function writeReadiness(path: string, text: string): void {
+  try {
+    writePrivate(path, text);
+  } catch (error) {
+    const next = Buffer.from(text);
+    const size = lstatSync(path, { throwIfNoEntry: false })?.size ?? 0;
+    if (next.length > size) throw error;
+    // JSON may end in spaces, so nothing of the old text is left behind it.
+    const padded = Buffer.concat([next, Buffer.alloc(size - next.length, " ")]);
+    const fd = openSync(path, constants.O_WRONLY | constants.O_NOFOLLOW);
+    try {
+      if (writeSync(fd, padded, 0, size, 0) !== size) throw error;
+    } finally {
+      closeSync(fd);
+    }
   }
 }
 /** Puts a password into place once. Another one than the stored one is never written: one of the two is wrong. */
@@ -1184,7 +1209,7 @@ export async function up(
       at,
       projects.map((p) => p.projectId),
     );
-  const boot = launch(at.home, projects, jobs, binding, restored, rehearse, writePrivate, say, check, updates, {
+  const boot = launch(at.home, projects, jobs, binding, restored, rehearse, writeReadiness, say, check, updates, {
     afterUpdate,
     managed: !!choice.pair,
   });
@@ -1381,14 +1406,21 @@ export async function runProject(
   program = join(import.meta.dirname, "../../apps/api/src/main.ts"),
 ) {
   const recheck = args[0] === "recheck" && args.length === 3;
+  const abandon = args[0] === "abandon" && args.length === 2;
   const settings = args[0] === "settings" && (args[1] === "explain" || args[1] === "history") && args.length === 4;
   const add =
     args[0] === "settings" &&
     args[1] === "add" &&
     (args.length === 5 || (args.length === 7 && args[5] === "--command-id"));
-  if (!recheck && !settings && !add && (args.length !== 1 || (args[0] !== "inventory" && args[0] !== "idle")))
+  if (
+    !recheck &&
+    !abandon &&
+    !settings &&
+    !add &&
+    (args.length !== 1 || (args[0] !== "inventory" && args[0] !== "idle"))
+  )
     throw new Error(
-      "Use factory.ts project inventory, idle, recheck <project UUID> <operation>, settings explain|history <project UUID> <settings key> or settings add <project UUID> policy.protected_paths <path> [--command-id <id>].",
+      "Use factory.ts project inventory, idle, abandon <project UUID>, recheck <project UUID> <operation>, settings explain|history <project UUID> <settings key> or settings add <project UUID> policy.protected_paths <path> [--command-id <id>].",
     );
   const problem = folderProblem(at.home);
   if (problem) throw new Error(problem);
@@ -1414,6 +1446,7 @@ export async function runProject(
       ...pick(env, PLAIN),
       ...databaseEnv(at, stack),
       ...defaults,
+      ...(abandon && { FACTORY_INSTANCE_ID: INSTANCE_ID }),
       FACTORY_LOGIN_ROOT: at.logins,
       FACTORY_TOKEN,
     },

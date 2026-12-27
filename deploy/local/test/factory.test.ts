@@ -2174,6 +2174,23 @@ test("the project launcher needs only the database and login settings", (t) => {
   assert.deepEqual([env.PGHOST, env.PGPORT, env.PGDATABASE], ["127.0.0.1", "5543", "demo"]);
 });
 
+// Why: an unfinished setup without its file holds up updates, and the log sends the owner to this command.
+test("the owner can give up an unfinished setup from the launcher", (t) => {
+  const { operator, env, args } = projectLauncher(t);
+  writeFileSync(
+    operator,
+    `console.log(JSON.stringify({args: process.argv.slice(2), instance: process.env.FACTORY_INSTANCE_ID}));`,
+  );
+  const result = spawnSync(process.execPath, [...args, "abandon", "a-project"], {
+    cwd: repository,
+    env,
+    encoding: "utf8",
+    timeout: 15_000,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), { args: ["project", "abandon", "a-project"], instance: "local" });
+});
+
 // The child must be able to hide input at the terminal. The stand-in asks for a code even though these reads never do.
 test("the project launcher forwards the terminal and exit status", (t) => {
   const { operator, env, args } = projectLauncher(t);

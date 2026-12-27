@@ -91,51 +91,76 @@ function checkContainers(
   if (containers.length !== lasting.length) throw new Error("Unexpected containers in the local stack.");
 }
 
-/** Docker's volume name alone survives removal and recreation. Keep the creation time and ownership as well. */
-function volumes(
-  config: Compose,
-  env: NodeJS.ProcessEnv,
-  state: "save" | "running" | "down" | "inspection" | "postgres" | "recheck",
-  cwd = directory,
-) {
-  function docker(...args: string[]) {
+type StorageState = "save" | "running" | "down" | "inspection" | "postgres" | "recheck";
+
+const unverified = () => new Error("Cannot verify the local stack.");
+const dockerOptions = (env: NodeJS.ProcessEnv, cwd: string) =>
+  ({ cwd, env, encoding: "utf8", timeout: 30_000, killSignal: "SIGKILL" }) as const;
+
+/** For commands that do nothing else meanwhile. */
+function volumes(config: Compose, env: NodeJS.ProcessEnv, state: StorageState, cwd = directory) {
+  const checks = storageChecks(config, state);
+  let step = checks.next();
+  while (!step.done) {
+    let answer: string;
     try {
-      return execFileSync("docker", args, {
-        cwd,
-        env,
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-        timeout: 30_000,
-        killSignal: "SIGKILL",
-      }).trim();
+      answer = execFileSync("docker", step.value, { ...dockerOptions(env, cwd), stdio: ["ignore", "pipe", "ignore"] });
     } catch {
-      throw new Error("Cannot verify the local stack.");
+      throw unverified();
     }
+    step = checks.next(answer.trim());
   }
+  return step.value;
+}
+
+/** For the launcher, which has to look after its programs even while Docker is slow. */
+async function volumesMeanwhile(config: Compose, env: NodeJS.ProcessEnv, state: StorageState) {
+  const checks = storageChecks(config, state);
+  let step = checks.next();
+  while (!step.done) {
+    const args = step.value;
+    const answer = await new Promise<string>((resolve, reject) => {
+      execFile("docker", args, dockerOptions(env, directory), (error, out) =>
+        error ? reject(unverified()) : resolve(out),
+      );
+    });
+    step = checks.next(answer.trim());
+  }
+  return step.value;
+}
+
+/**
+ * Asks for one Docker command after the other and gets their output.
+ * Docker's volume name alone survives removal and recreation. Keep the creation time and ownership as well.
+ */
+function* storageChecks(
+  config: Compose,
+  state: StorageState,
+): Generator<string[], { name: string; created: string }[], string> {
   const postgres = config.volumes["postgres-data"]?.name;
   if (!postgres) throw new Error("No database volume in the local stack.");
   const names = state === "recheck" ? [postgres] : Object.values(config.volumes).map(({ name }) => name);
   const found: { Name: string; CreatedAt: string; Labels: Record<string, string> }[] = JSON.parse(
-    docker("volume", "inspect", ...names),
+    yield ["volume", "inspect", ...names],
   );
   // A different Compose project can have the volume mounted even when our own stack is down.
-  const mountedBy = docker("ps", "-q", "--no-trunc", "--filter", `volume=${postgres}`);
+  const mountedBy = yield ["ps", "-q", "--no-trunc", "--filter", `volume=${postgres}`];
   if (state === "recheck") {
-    const id = docker("compose", "ps", "-q", "postgres");
+    const id = yield ["compose", "ps", "-q", "postgres"];
     if (!id) throw new Error("Postgres is down.");
-    const db: Container[] = JSON.parse(docker("inspect", "--type", "container", id));
+    const db: Container[] = JSON.parse(yield ["inspect", "--type", "container", id]);
     const selected = db.filter((c) => c.Id === id);
     checkContainers(config, selected, postgres, mountedBy, "postgres");
   } else if (state === "running" || state === "inspection" || state === "postgres") {
-    const ids = docker("compose", "ps", "-q").split(/\s+/).filter(Boolean);
+    const ids = (yield ["compose", "ps", "-q"]).split(/\s+/).filter(Boolean);
     if (!ids.length) throw new Error("The local stack is down.");
-    checkContainers(config, JSON.parse(docker("inspect", "--type", "container", ...ids)), postgres, mountedBy, state);
+    checkContainers(config, JSON.parse(yield ["inspect", "--type", "container", ...ids]), postgres, mountedBy, state);
   } else {
-    const id = state === "save" ? docker("compose", "ps", "-q", "postgres") : "";
+    const id = state === "save" ? yield ["compose", "ps", "-q", "postgres"] : "";
     if (mountedBy !== id) throw new Error("Another container may be using the database volume.");
     if (state === "save") {
       const mount = '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql"}}{{.Name}}{{end}}{{end}}';
-      if (!id || docker("inspect", "--format", mount, id) !== postgres)
+      if (!id || (yield ["inspect", "--format", mount, id]) !== postgres)
         throw new Error("Cannot verify the database mount.");
     }
   }
@@ -204,7 +229,7 @@ export function installation(
   }
   const images = Object.fromEntries(Object.entries(resolved.services).map(([name, spec]) => [name, spec.image]));
   const record = async (state: "save" | "running" | "down", selected: readonly LocalProject[]) => {
-    const storage = volumes(resolved, env, state);
+    const storage = await volumesMeanwhile(resolved, env, state);
     if (!(await unchanged()) || !projectDigest || files() !== projectDigest)
       throw new Error("The checkout, project file or stack settings changed during startup.");
     return {
