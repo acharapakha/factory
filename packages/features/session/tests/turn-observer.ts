@@ -4,6 +4,11 @@ import { observeTurns } from "../src/activities/host/index.ts";
 const mode: unknown = workerData;
 observeTurns((update) => {
   parentPort?.postMessage(update);
+  // Outside the callback's own promise, so nothing catches it and the worker dies.
+  if (mode === "crash")
+    setImmediate(() => {
+      throw new Error("the observer crashed");
+    });
   if (mode === "pending") return new Promise<void>(() => {});
   if (mode !== "broken") return;
   if (!update.rows.length) throw new Error("failed on start");

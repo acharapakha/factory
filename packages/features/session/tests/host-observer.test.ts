@@ -4,7 +4,7 @@ import { Worker } from "node:worker_threads";
 import type { TurnObservation } from "../src/activities/host/index.ts";
 import { execution, fixtureHost, hash, raw, turn } from "./host-fixture.ts";
 
-function watching(t: TestContext, mode?: "broken" | "pending" | "resume") {
+function watching(t: TestContext, mode?: "broken" | "crash" | "pending" | "resume") {
   const f = fixtureHost(t);
   const worker = new Worker(new URL("./turn-observer.ts", import.meta.url), { workerData: mode });
   t.after(async () => {
@@ -161,3 +161,24 @@ test("pending callbacks cannot fill the mailbox past its bound or crowd out fina
   assert.equal(f.seen.length, 200);
   assert.equal(f.seen.at(-1)?.timing?.callCount, 150);
 });
+
+// Why: an uncaught error of a worker is thrown in the host when nobody listens for it.
+for (const mode of ["crash", undefined] as const)
+  test(`an observer that ${mode ? "crashed" : "was ended"} cannot fail a turn`, { timeout }, async (t) => {
+    const f = watching(t, mode);
+    const { observer } = f.options;
+    assert.ok(observer);
+    // events.once would listen for the error, too, and hide that the host does not.
+    const gone = new Promise((resolve) => observer.once("exit", resolve));
+    if (!mode) await observer.terminate();
+    f.state.turn = async function* () {
+      yield f.start;
+      await gone;
+      yield { type: "assistant.text", text: raw };
+      yield { type: "turn.completed", stopReason: "end" };
+    };
+    const host = await f.ready();
+    assert.equal((await host.run(execution)).variant, "completed");
+    assert.deepEqual(f.released, [raw]);
+    assert.deepEqual(f.errors, []);
+  });
