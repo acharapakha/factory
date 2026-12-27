@@ -234,6 +234,9 @@ export async function supervise(options: Supervision): Promise<void> {
     return { program, child, ended, ready: ready.promise, letGo: () => child.stdin.end("go\n") };
   };
 
+  /** A stop can come while its PID is being recorded. Then it ends without having done anything. */
+  const mayRun = (started: Running) => !stopping && active.has(started);
+
   const end = async ({ program, child, ended }: Running): Promise<void> => {
     if (!inventory.has(child)) {
       await ended;
@@ -319,7 +322,7 @@ export async function supervise(options: Supervision): Promise<void> {
       if (!lines) stop();
       throw error;
     }
-    started.letGo();
+    if (mayRun(started)) started.letGo();
     const limit = timer(withinMs);
     const first = await Promise.race([over.promise, outcome, limit.done]);
     limit.clear();
@@ -363,7 +366,7 @@ export async function supervise(options: Supervision): Promise<void> {
     const stopped = over.promise.then(() => "stop" as const);
     const told = record().then(
       () => {
-        started.letGo();
+        if (mayRun(started)) started.letGo();
         return started.ready;
       },
       (error: unknown) => `could not be recorded: ${error instanceof Error ? error.message : String(error)}`,

@@ -10,7 +10,7 @@ import {
   repositoryPath,
   serviceIdentities,
 } from "@acharapakha/factory-features/projects/api";
-import { hostClean } from "@acharapakha/factory-features/session/activities/host";
+import { canAbandonTurn, hostClean } from "@acharapakha/factory-features/session/activities/host";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import { openScanner } from "@acharapakha/factory-platform/scan";
 import { connectProject, outboxSink, runWorkers } from "@acharapakha/factory-platform/temporal";
@@ -161,7 +161,12 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
     await runWorkers(temporalAddress, { namespaceMode, registrations }, async () => {
       await serveBuild(buildId, stop.signal);
       process.stdout.write(`Worker ready for ${projectId}\n`);
+      const root = join(dataRoot, projectId, "host");
+      const canAbandon = canAbandonTurn.bind(null, root);
+      const progress = { reported: new Set<string>() };
       const relay = runRelay({
+        turnReports: { ...progress, report },
+        canAbandon,
         context,
         client,
         // Every reader asks again after a while, so nobody listens for a wake.
@@ -184,10 +189,12 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
       const sweep = async () => {
         while (!signal.aborted) {
           await recoverStageTurns(context, {
+            progress,
             signal,
             report,
-            inspect: (target) => sink.inspect(target, { signal, deadline: Date.now() + 30_000 }),
-            clean: () => hostClean(join(dataRoot, projectId, "host")),
+            inspect: (target, deadline) => sink.inspect(target, { signal, deadline }),
+            clean: () => hostClean(root),
+            canAbandon,
             async probe(id) {
               if ((await recoverShipment(probes, id)) === "needs_owner") report(`Operation ${id} needs an owner check`);
             },

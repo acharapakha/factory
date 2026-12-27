@@ -83,6 +83,14 @@ async function play(control: Partial<Control>, spec: SessionSpec<ClaudeValues> =
   return read(await fake.runtime.start(spec));
 }
 
+const nothing = {
+  type: "usage",
+  inputTokens: 0,
+  cachedTokens: 0,
+  cacheWriteTokens: 0,
+  outputTokens: 0,
+  quality: "exact",
+};
 const lastLaunch = () => fake.launches().at(-1) ?? assert.fail("nothing was launched");
 
 describe("recordings of the real program", () => {
@@ -193,10 +201,42 @@ describe("recordings of the real program", () => {
     test(`${scenario} ends with its own cause`, async () => {
       const events = await play({ scenario });
       assert.deepEqual(events.at(-1), last);
-      // A turn that failed before anything was counted has no measurement.
-      assert.equal(
-        events.some((event) => event.type === "usage"),
-        false,
+      // The provider refused these two before the model did anything. After a stop zeros are no measurement.
+      assert.deepEqual(
+        events.filter((event) => event.type === "usage"),
+        ["logged-out", "limit"].includes(scenario) ? [nothing] : [],
+      );
+    });
+
+  // Why: a spending limit takes zeros as a full report. An answer that broke off also leaves zeros behind.
+  const refused = (...content: object[]) => ({
+    type: "assistant",
+    parent_tool_use_id: null,
+    session_id: "{{session}}",
+    error: "rate_limit",
+    message: { role: "assistant", content },
+  });
+  const words = { type: "text", text: "said" };
+  for (const [name, frames, result] of [
+    ["the refusal comes with thinking", [refused({ type: "thinking" }, words)], { api_error_status: 429 }],
+    ["the provider refused twice", [refused(words), refused(words)], { api_error_status: 429 }],
+    ["the model was thinking", [{ type: "system", subtype: "thinking_tokens" }], { api_error_status: 429 }],
+    ["the program had tried before", [{ type: "system", subtype: "api_retry" }], { api_error_status: 429 }],
+    ["the provider failed", [], { api_error_status: 503 }],
+    ["nothing names a cause", [], {}],
+  ] as const)
+    test(`zeros are no report when ${name}`, async () => {
+      const usage = {
+        input_tokens: 0,
+        cache_creation_input_tokens: 0,
+        cache_read_input_tokens: 0,
+        output_tokens: 0,
+      };
+      const events = await play({ scenario: "result_override", frames, result: { is_error: true, usage, ...result } });
+      const ends = "api_error_status" in result && result.api_error_status === 429 ? "turn.limit" : "error";
+      assert.deepEqual(
+        events.map((event) => event.type),
+        ["session.started", ends],
       );
     });
 

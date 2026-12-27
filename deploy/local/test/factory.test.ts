@@ -40,6 +40,7 @@ import {
   readStack,
   stackState,
   startLogins,
+  writeReadiness,
 } from "../factory.ts";
 import { type Program, type Projects, type Supervision, supervise } from "../supervisor.ts";
 import { reopen, waitForUpdate } from "../update.ts";
@@ -351,6 +352,22 @@ test("a program runs only once its PID is on record, and never if everything sto
   assert.equal(result, "stopped");
   assert.deepEqual(noted, ["start api", "stop api"]);
 });
+
+// Why: the shell that holds a program may live a while longer. It must not get the word to start it in that time.
+for (const more of [{}, { aside: "Start everything again." }])
+  test(`a program ${"aside" in more ? "that the others don't need " : ""}is never let go once everything stops`, async (t) => {
+    const stop = new AbortController();
+    const { result, noted } = await run(t, (log) => [lasting("api", log), { ...lasting("board", log), ...more }], {
+      signal: stop.signal,
+      running: (all) => {
+        if (all.some(({ name }) => name === "board")) stop.abort();
+      },
+      // Long enough for the program to start and say so, if it could.
+      onStopping: () => pause(500),
+    });
+    assert.equal(result, "stopped");
+    assert.deepEqual(noted, ["start api", "stop api"]);
+  });
 
 // Why: the next start only finds what is on record. Whatever isn't must end with the process that started it.
 test("a program that isn't on record yet ends when its supervisor is killed", async (t) => {
@@ -2226,6 +2243,45 @@ test("the project launcher needs only the database and login settings", (t) => {
   );
   assert.equal(env.TEMPORAL_ADDRESS, undefined);
   assert.deepEqual([env.PGHOST, env.PGPORT, env.PGDATABASE], ["127.0.0.1", "5543", "demo"]);
+});
+
+// Why: an addition that failed on a full disk leaves a longer list of projects, and the next one still has to be withdrawn.
+test("the readiness can still change, and also grow, when no new file can be written", (t) => {
+  const folder = home(t);
+  const file = join(folder, "readiness.json");
+  const read = () => JSON.parse(readFileSync(file, "utf8"));
+  writeReadiness(file, JSON.stringify({ served: ["a"], ready: ["a"] }));
+  chmodSync(folder, 0o500);
+  try {
+    for (const next of [
+      { served: ["a", "a longer näme"], ready: [] },
+      { served: [], ready: [] },
+    ]) {
+      writeReadiness(file, JSON.stringify(next));
+      assert.deepEqual(read(), next);
+    }
+    assert.throws(() => writeReadiness(file, JSON.stringify("x".repeat(5000))), { code: "EACCES" });
+    assert.deepEqual(read(), { served: [], ready: [] });
+  } finally {
+    chmodSync(folder, 0o700);
+  }
+});
+
+// Why: an unfinished setup without its file holds up updates, and the log sends the owner to this command.
+test("the owner can give up an unfinished setup from the launcher", (t) => {
+  const { operator, env, args } = projectLauncher(t);
+  writeFileSync(
+    operator,
+    `console.log(JSON.stringify({args: process.argv.slice(2), instance: process.env.FACTORY_INSTANCE_ID}));`,
+  );
+  const result = spawnSync(process.execPath, [...args, "abandon", "a-project"], {
+    cwd: repository,
+    env,
+    encoding: "utf8",
+    timeout: 15_000,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), { args: ["project", "abandon", "a-project"], instance: "local" });
 });
 
 // The child must be able to hide input at the terminal. The stand-in asks for a code even though these reads never do.
