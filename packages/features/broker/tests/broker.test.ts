@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { approvalScopeDigest, digest, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
+import { approvalScopeDigest, digest, type JsonValue, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
 import { type ChecksSummary, host_unreadable } from "@acharapakha/factory-ports/code-host";
 import { brokerActivities, readFailedMerge } from "../src/activities/index.ts";
 import { base, fixture, head, old } from "./fakes.ts";
@@ -579,7 +579,7 @@ const proofRequest = (operationId: string, dispatchAttemptId: string) => ({
 });
 
 // The writing pass needs the exact check identity. A waiting answer, even with the same reason, proves nothing.
-test("only the final denial proves which checks failed on the approved pull request", async () => {
+test("only the final denial proves which checks failed on the approved pull request", async (t) => {
   const f = await atMerge();
   const waiting = f.request("merge");
   f.remote.ci = "failed";
@@ -624,6 +624,28 @@ test("only the final denial proves which checks failed on the approved pull requ
   Object.assign(prior, { receipt: { prNumber: 7, mergeCommitSha: old } });
   assert.equal(readFailedMerge(late, key), null);
   assert.equal(readFailedMerge({ ...op, redSince: new Date(f.time.value).toISOString() }, key), null);
+  for (const [field, value] of Object.entries({
+    state: "closed",
+    merged: true,
+    draft: true,
+    headSha: old,
+    operationKey: "other",
+  })) {
+    await t.test(`rejects a mismatched ${field}`, () => {
+      const copy = structuredClone(op);
+      const attempt = copy.attempts.at(-1);
+      assert.ok(attempt?.check && attempt.snapshot);
+      const { check, snapshot } = attempt;
+      const pull = snapshot.live?.pr_state;
+      assert.ok(pull?.status === "known" && snapshot.facts.checks);
+      Object.assign(field === "operationKey" ? check : pull.pr, { [field]: value });
+      // Keep the evidence consistent so only the wrong field can invalidate the proof.
+      const factsRevision = digest([copy.proposal.operationKey, request.stepId, snapshot.live as JsonValue]);
+      snapshot.facts.checks.evidenceRef = factsRevision;
+      check.destination.factsRevision = factsRevision;
+      assert.equal(readFailedMerge(copy, key), null);
+    });
+  }
   for (const step of op.plan.steps) {
     const steps = op.plan.steps.map((s) => (s === step ? { ...s, receipt: { ...s.receipt, tag: "uncertain" } } : s));
     assert.equal(readFailedMerge({ ...op, plan: { ...op.plan, steps } }, key), null);

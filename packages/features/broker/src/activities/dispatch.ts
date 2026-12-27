@@ -336,20 +336,15 @@ async function readAgain(
   return afterRefusal(op, planned, current, error.reason);
 }
 
-function release(op: BrokerOperation, attempt: Attempt, grant: BrokerApproval) {
+/** No connector error means the broker stopped the call before send. */
+function release(op: BrokerOperation, attempt: Attempt, grant: BrokerApproval, error: CodeHostError | null) {
   settleInvocation(grant, attempt, false);
-  const local = attempt.refusal && NOT_SENT.has(attempt.refusal.reason);
-  const { stepId } = attempt.request;
-  move(op, stepId, { type: local ? "call_never_left" : "call_failed_definitely" });
-  if (receipt(op, stepId).tag !== "needs_owner" || step(op, stepId).action !== "merge") return null;
-  attempt.reason = "ci_dispatch_exhausted";
-  attempt.answer = { ...answer(attempt.request, "denied"), recoveryRef: attempt.reason };
-  return attempt.answer;
+  const local =
+    error === null || (error.kind === "precondition_failed" && (error.notSent || NOT_SENT.has(error.reason ?? "")));
+  move(op, attempt.request.stepId, { type: local ? "call_never_left" : "call_failed_definitely" });
 }
 
-function rejectWrite(op: BrokerOperation, attempt: Attempt, grant: BrokerApproval, reason: string) {
-  const exhausted = release(op, attempt, grant);
-  if (exhausted) return exhausted;
+function rejectWrite(op: BrokerOperation, attempt: Attempt, reason: string, recoveryRef?: string) {
   attempt.reason = reason;
   // Preserve the receipt proving non-mutation for the release. Stop retries at the operation level.
   if (op.plan.tag === "in_progress") {
@@ -358,6 +353,7 @@ function rejectWrite(op: BrokerOperation, attempt: Attempt, grant: BrokerApprova
     op.plan = stopped.value.state;
   }
   attempt.answer = answer(attempt.request, "denied");
+  if (recoveryRef) attempt.answer.recoveryRef = recoveryRef;
   return attempt.answer;
 }
 
@@ -395,15 +391,16 @@ export async function dispatch(deps: BrokerDependencies, request: StepDispatchRe
     if (!inFlight(op, attempt)) return attempt.answer ?? answer(request, "uncertain");
     const grant = required(await tx.lockApproval(key.approvalId), "missing_approval");
     required(reservation(grant, attempt), "missing_reservation");
-    if (grant.state.tag !== "approved" || grant.bindingDigest !== op.bindingDigest || !covers(op, grant, attempt))
-      return Object.assign(rejectWrite(op, attempt, grant, "approval_not_usable"), { recoveryRef: APPROVAL_OUTDATED });
+    if (grant.state.tag !== "approved" || grant.bindingDigest !== op.bindingDigest || !covers(op, grant, attempt)) {
+      release(op, attempt, grant, null);
+      return rejectWrite(op, attempt, "approval_not_usable", APPROVAL_OUTDATED);
+    }
     // The answer to an earlier attempt came after its use was released. This use stands for that write.
     if (answered(op, stepId)) return succeed(op, attempt, grant);
     // An ask can lie in the queue until the time that the owner was told is over. That says nothing about a merge that is done.
     until = merged ? null : await tx.waitsUntil(request.scope);
     if (isOver()) {
-      settleInvocation(grant, attempt, false);
-      move(op, stepId, { type: "call_never_left" });
+      release(op, attempt, grant, null);
       return wait(attempt, CI_PENDING);
     }
     return null;
@@ -438,27 +435,26 @@ export async function dispatch(deps: BrokerDependencies, request: StepDispatchRe
     }
     const grant = required(await tx.lockApproval(key.approvalId), "missing_approval");
     if (!result.ok) {
-      const { kind } = result.error;
-      const baseIsGone = () => {
-        const denied = rejectWrite(op, attempt, grant, kind);
-        invalidate(grant, "target_changed");
-        return Object.assign(denied, { recoveryRef: BASE_MOVED });
-      };
-      if (reasonOf(result.error) === BASE_SHA_MOVED) return baseIsGone();
-      if (result.error.kind === "precondition_failed" && result.error.checks)
-        noteFailure(op, result.error.checks, new Date(deps.clock.now()).toISOString());
-      const { awaited, failed, moved, landed } = await readAgain(deps, tx, op, attempt, result.error);
-      if (moved) return baseIsGone();
+      const { error } = result;
+      if (error.kind === "precondition_failed" && error.checks)
+        noteFailure(op, error.checks, new Date(deps.clock.now()).toISOString());
+      const { awaited, failed, moved, landed } = await readAgain(deps, tx, op, attempt, error);
       if (landed) return unclear("already_merged");
-      if (grant.state.tag !== "approved" || grant.bindingDigest !== op.bindingDigest || !covers(op, grant, attempt))
-        return Object.assign(rejectWrite(op, attempt, grant, kind), { recoveryRef: APPROVAL_OUTDATED });
-      if (!awaited && !failed) {
-        const denied = rejectWrite(op, attempt, grant, kind);
-        if (outdated(result.error)) denied.recoveryRef = APPROVAL_OUTDATED;
-        return denied;
+      release(op, attempt, grant, error);
+      if (moved || reasonOf(error) === BASE_SHA_MOVED) {
+        invalidate(grant, "target_changed");
+        return rejectWrite(op, attempt, error.kind, BASE_MOVED);
       }
-      const exhausted = release(op, attempt, grant);
-      if (exhausted) return exhausted;
+      if (grant.state.tag !== "approved" || grant.bindingDigest !== op.bindingDigest || !covers(op, grant, attempt))
+        return rejectWrite(op, attempt, error.kind, APPROVAL_OUTDATED);
+      if (!awaited && !failed)
+        return rejectWrite(op, attempt, error.kind, outdated(error) ? APPROVAL_OUTDATED : undefined);
+      if (receipt(op, stepId).tag === "needs_owner") {
+        if (awaited === HOST_UNREADABLE || step(op, stepId).action !== "merge")
+          return rejectWrite(op, attempt, error.kind);
+        const reason = "ci_dispatch_exhausted";
+        return rejectWrite(op, attempt, reason, reason);
+      }
       if (awaited) return wait(attempt, awaited);
       // The released use is free again. Recheck authority on the red snapshot without replacing the allowed check.
       const current = required(failed, "missing_failure");
