@@ -428,6 +428,65 @@ jobs:
             | if . == [] then true else error("not run as prepare asked: \(join(", "))") end' > /dev/null
           echo "$NEEDS" | jq -e '.prepare.result == "success" and .security.result == "success" and all(.[]; .result == "success" or .result == "skipped")' > /dev/null
 
+  release-client:
+    needs: ci-ok
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.ci-ok.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: version
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(jq -er '.version | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))' packages/contracts/client-release.json)
+          TAG="client-v$VERSION"
+          ASSET="factory-client-$VERSION.tgz"
+          STATE=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" |
+            jq -sr --arg tag "$TAG" --arg asset "$ASSET" --arg sha "$GITHUB_SHA" '
+              [.[][] | select(.tag_name == $tag)] |
+              if length == 0 then "new"
+              elif length != 1 then error("multiple releases for this tag")
+              elif .[0].draft and .[0].target_commitish == $sha then "draft"
+              elif .[0].draft then error("draft targets another commit")
+              elif .[0].assets | any(.name == $asset and .state == "uploaded") then "published"
+              else error("published client release is missing its tarball") end')
+          echo "state=$STATE" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "asset=$ASSET" >> "$GITHUB_OUTPUT"
+      - if: steps.version.outputs.state != 'published'
+        uses: $/.github/actions/setup
+        with:
+          mode: restore
+      - if: steps.version.outputs.state != 'published'
+        run: pnpm --filter @acharapakha/factory-contracts client-package build "$RUNNER_TEMP/client"
+      - if: steps.version.outputs.state != 'published'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          ASSET: ${{ steps.version.outputs.asset }}
+          STATE: ${{ steps.version.outputs.state }}
+        run: |
+          REFS=$(git ls-remote origin "refs/tags/$TAG" "refs/tags/$TAG^{}")
+          if [ -n "$REFS" ] && [ "$(printf '%s\n' "$REFS" | tail -1 | cut -f1)" != "$GITHUB_SHA" ]; then
+            echo "::error::Existing client tag points to another commit."
+            exit 1
+          fi
+          FILE="$RUNNER_TEMP/client/$ASSET"
+          if [ "$STATE" = draft ]; then
+            gh release upload "$TAG" "$FILE" --clobber
+            gh release edit "$TAG" --draft=false --latest=false
+          else
+            gh release create "$TAG" "$FILE" --target "$GITHUB_SHA" --latest=false \
+              --title "$TAG" --notes "Factory HTTP client, shared words, and compatibility fixtures."
+          fi
+
   release:
     # npm trusted publishing (OIDC, no token): npm checks this file's name (ci.yml), the
     # "npm" environment (main only) and the repo. Provenance is added automatically.
