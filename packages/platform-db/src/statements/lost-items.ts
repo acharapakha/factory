@@ -1,5 +1,6 @@
 import { type RunId, validateId, validateRunId } from "@acharapakha/factory-contracts";
 import { declare } from "./declare.ts";
+import { MAY_HAVE_APPLIED } from "./effects.ts";
 
 /** A refusal belongs to the revision that was cancelled, including zero before the first transition. */
 export const missingWorkflows = declare<[readonly string[]], string>(
@@ -47,7 +48,7 @@ export const sentOperation = declare<[string], string>(
   `select o.operation_id as unsettled from public.operations o
  where o.proposal->'scope'->>'itemId'=$1 and exists(select from public.steps s
   where (s.project_id,s.operation_id)=(o.project_id,o.operation_id)
-   and (s.receipt->>'applied'='unknown' or s.receipt->>'tag' not in ('proposed','authorized','denied','abandoned')))
+   and ${MAY_HAVE_APPLIED})
  order by o.operation_id limit 1`,
   ({ unsettled }) => {
     if (!validateId(unsettled)) throw new Error("Invalid stored effect");

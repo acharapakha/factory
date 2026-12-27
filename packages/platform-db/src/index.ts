@@ -142,6 +142,13 @@ export {
 } from "./repositories/settings.ts";
 export { keepShipRecord } from "./repositories/ship.ts";
 export { stepUpStore } from "./repositories/step-up.ts";
+export {
+  advanceTrackerUpdate,
+  readTrackerVersion,
+  reconcileTrackerUpdates,
+  type TrackerStatus,
+  type TrackerUpdate,
+} from "./repositories/tracker-updates.ts";
 export type { RunToken } from "./statements/assemblies.ts";
 export type { QuotaAccount, QuotaReading, QuotaRetry } from "./statements/quota.ts";
 export type { ReservedTurn, StoredRunState } from "./statements/runs.ts";

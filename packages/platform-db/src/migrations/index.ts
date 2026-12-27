@@ -24,6 +24,7 @@ import { settings } from "./settings.ts";
 import { ship } from "./ship.ts";
 import { stageTurns } from "./stage-turns.ts";
 import { stepUp } from "./step-up.ts";
+import { trackerUpdates } from "./tracker-updates.ts";
 import { turnUsage } from "./turn-usage.ts";
 
 export const migrations: readonly Expansion[] = [
@@ -53,4 +54,5 @@ export const migrations: readonly Expansion[] = [
   remarks,
   quota,
   stageTurns,
+  trackerUpdates,
 ];

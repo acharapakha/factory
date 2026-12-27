@@ -6,12 +6,12 @@ owner: core
 imports: []
 entries: ["./activities", "./api"]
 api:
-  imports: [contracts, kernel, domain-work, ports/work-source]
+  imports: [contracts, kernel, domain-work, platform-db, ports/work-source]
 activities:
   imports: [contracts, kernel, platform-db, ports/artifact-store]
   implements: [intake.prepareAdmission.v1]
 tables:
-  owns: [intakes]
+  owns: [intakes, tracker_updates]
 external:
   - { name: "@temporalio/activity", verdict: direct, reason: Final activity failures }
   - { name: "@temporalio/testing", verdict: direct, dev: true, reason: An activity with a heartbeat in its tests }
@@ -35,6 +35,11 @@ The app supplies a project-scoped reader. The reader must refuse incomplete page
 
 - `./activities` exports `intakeActivities({ context, producer, files, updateSource })` for one project's control worker. `intake.prepareAdmission.v1` brings the repository's copy up to date with `updateSource`, stores the ticket's text for the first turn with its untrusted labels, and admits the intake with the fetched revision as its base. An error of `updateSource` ends the start with `source_update_failed`; an old copy is never used. A file store that can never keep the text ends it with `ticket_not_stored`. A thrown failure is tried again. The first outcome stays. Updates run one after another, so a try that Temporal gave up never works on the copy together with the next one, and a heartbeat every ten seconds shows that a long one is alive.
 
+- `trackerUpdates(context)` repairs the queue from admissions, item outcomes and accepted revisions. An acceptance on the current route wins over cancellation. Stopping pauses new writes. A failed or cancelled item waits for merge compensation before returning to To Do. An end replaces an unsent start. A send with an unknown outcome must be checked first.
+- `observeTrackerUpdate(context, update, read)` takes a fresh issue state and team workflow, or null after an uncertain send. It returns a new claim only for an authorized team with one To Do, In Progress and Done in the matching categories and an unchanged previous state. Read back a sending or verifying row before proceeding. A fresh read at the expected state permits another claim up to three claims in all. After that, `write_not_applied` needs the owner. A move to another team or a change to the claimed mapping also needs the owner. A matching read also settles a manual correction. Neither function contacts a tracker.
+
 ## State
 
 The `intakes` table: one row for each start of a ticket, with its text, its try and its outcome.
+
+The `tracker_updates` table keeps each item’s desired statuses, expected and claimed state IDs, delivery states and reasons for manual correction.
