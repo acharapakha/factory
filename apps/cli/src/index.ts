@@ -2,6 +2,7 @@ import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 import { parseArgs } from "node:util";
 import { InputCancelled, NoTerminal } from "./input-errors.ts";
+import { ticketPreviewRefusal } from "./preview-refusal.ts";
 import { commandLine, PROGRAM } from "./program.ts";
 import { reasonText } from "./reason-text.ts";
 import { refusalMessage } from "./refusal-message.ts";
@@ -41,10 +42,12 @@ export type Outcome =
       readonly commandId: string;
       /** The exact reason, as a code. */
       readonly reason?: string | undefined;
+      readonly recoveryCommand?: string;
     }
   | {
       readonly status: "refused";
       readonly code: string;
+      readonly ticketPreview?: true;
       readonly commandId?: string;
       readonly projects?: readonly string[] | undefined;
       /** Scheme, host and port of the API, for `api_unreachable`. */
@@ -57,6 +60,7 @@ export type Outcome =
       readonly commandId: string;
       /** This computer has no record of sending the command to this API. */
       readonly unsent?: boolean;
+      readonly retry?: string;
     };
 
 export interface Verb {
@@ -68,6 +72,7 @@ export interface Verb {
     readonly options: Readonly<Record<string, unknown>>;
     /** The project named with --project, checked for shape only: not that it exists or may be used. */
     readonly project: string | undefined;
+    readonly terminal: boolean;
     /**
      * The line a person types, shown as typed: never ask for a secret with it.
      * Without a terminal the command ends as wrong usage, reading nothing.
@@ -227,6 +232,7 @@ export function createRegistry(): { add(verb: Verb): void; run(argv: readonly st
           args: positionals,
           options: values,
           project,
+          terminal: io.input.isTTY === true,
           ask: (question) => ask(io, prompt(question)),
           requireHiddenInput: () => requireHiddenInput(io.input),
           askHidden: (question) => askHidden(io, prompt(question)),
@@ -271,14 +277,16 @@ export function createRegistry(): { add(verb: Verb): void; run(argv: readonly st
             break;
           }
           case "unknown": {
-            const { status, commandId, unsent } = outcome;
+            const { status, commandId, unsent, retry } = outcome;
             writeLine(
               io.out,
               json
-                ? JSON.stringify({ status, commandId })
+                ? JSON.stringify({ status, commandId, retry })
                 : unsent
                   ? `No command with ID ${commandId} was sent from this computer to this API. Check the ID, FACTORY_API_URL and FACTORY_STATE_DIR.`
-                  : `the outcome is unknown, the command may not have arrived; check with "${commandLine(undefined, "command", commandId)}", or send the same command again with the same ID.`,
+                  : retry
+                    ? `The outcome is unknown. Check with "${commandLine(undefined, "command", commandId)}" or repeat this start with: ${retry}`
+                    : `The outcome is unknown. Check with "${commandLine(undefined, "command", commandId)}".`,
             );
             break;
           }
@@ -287,16 +295,29 @@ export function createRegistry(): { add(verb: Verb): void; run(argv: readonly st
             const { status, code, commandId } = outcome;
             const projects = status === "refused" ? outcome.projects : undefined;
             const reason = status === "declined" ? outcome.reason : undefined;
+            const recoveryCommand = status === "declined" ? outcome.recoveryCommand : undefined;
             const origin = status === "refused" ? outcome.origin : undefined;
             const refusal = origin === undefined ? refusalMessage(code) : unreachableMessage(origin);
-            const message = reason === undefined ? refusal : reasonText(reason);
+            const message =
+              status === "refused" && outcome.ticketPreview
+                ? ticketPreviewRefusal(code)
+                : reason === undefined
+                  ? refusal
+                  : reasonText(reason);
             const details = [commandId && `Command ${commandId}.`, projects && `Projects: ${projects.join(", ")}.`];
-            writeLine(
-              io.err,
-              json
-                ? JSON.stringify({ status, commandId, code, reason, message, projects })
-                : [`factory: ${status}: ${code}. ${message}`, ...details].filter(Boolean).join(" "),
-            );
+            const summary = [`factory: ${status}: ${code}. ${message}`, ...details].filter(Boolean).join(" ");
+            if (json)
+              writeLine(
+                io.err,
+                JSON.stringify({ status, commandId, code, reason, message, projects, recoveryCommand }),
+              );
+            else {
+              writeLine(io.err, summary);
+              if (recoveryCommand) {
+                writeLine(io.err, "Only if you accept this risk, run this in the factory's repository.");
+                writeLine(io.err, recoveryCommand);
+              }
+            }
             break;
           }
           default:

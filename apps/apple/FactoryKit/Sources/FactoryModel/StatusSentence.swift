@@ -21,7 +21,7 @@ extension ItemStatus {
   }
 
   /// Puts each value in once. A value is somebody else's text and may itself look like a name in brackets.
-  private static func fill(_ template: String, _ values: [String: String]) -> String {
+  static func fill(_ template: String, _ values: [String: String]) -> String {
     var text = ""
     var rest = template[...]
     while let start = rest.firstIndex(of: "{"), let end = rest[start...].firstIndex(of: "}") {
@@ -39,6 +39,7 @@ extension ItemStatus {
   private static func situation(
     _ facts: ItemFacts, openApprovals: Int?, at now: Date, clock: (Date) -> String
   ) -> Situation {
+    if facts.waitsFor?.kind.word == "workflow_missing" { return ("workflowMissing", .stuck, [:]) }
     switch facts.state {
     case .known(let state):
       switch state {
@@ -52,6 +53,9 @@ extension ItemStatus {
       case .stopping: return ("stopping", .waiting, [:])
       case .unknown: return ("unknown", .unknown, [:])
       case .delivered, .closed:
+        if let reason = facts.endReason, reason.split(separator: ":").first == "workflow_end_unproven" {
+          return ("delivered.unproven", .delivered, ["reason": reasonText(reason)])
+        }
         return (facts.pullRequest.isMerged ? "delivered.merged" : "delivered", .delivered, [:])
       case .failed, .cancelled:
         let attention: Attention = state == .failed ? .failed : .cancelled

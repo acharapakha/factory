@@ -131,6 +131,15 @@ const forDocker = (env: NodeJS.ProcessEnv): Env =>
 /** The stack takes its settings from the caller's variables, as `pnpm stack:up` does. */
 const forStack = (env: NodeJS.ProcessEnv): Env => pick(env, Object.keys(env));
 
+export function databaseEnv({ secrets }: Places, stack: Stack) {
+  return {
+    PGHOST: LOOPBACK,
+    PGPORT: String(stack.postgresPort),
+    PGDATABASE: stack.database,
+    FACTORY_SECRETS_ROOT: secrets,
+  };
+}
+
 /**
  * Everything the factory consists of, in the order in which it starts. `token` is a login of the owner. Only the setup
  * of the project gets it. `boardToken` is another one, for the board alone.
@@ -146,16 +155,11 @@ export function plan(
     boardToken,
   }: { readonly stackRuns: boolean; readonly token: string; readonly boardToken: string },
 ): Program[] {
-  const { secrets, logins, proxy, runner, data } = at;
+  const { logins, proxy, runner, data } = at;
   const cwd = REPOSITORY;
   const plain = pick(env, PLAIN);
   const node = process.execPath;
-  const database = {
-    PGHOST: LOOPBACK,
-    PGPORT: String(stack.postgresPort),
-    PGDATABASE: stack.database,
-    FACTORY_SECRETS_ROOT: secrets,
-  };
+  const database = databaseEnv(at, stack);
   const script = join(REPOSITORY, "deploy/local/stack.sh");
   const mount = (from: string, to: string) => ["--mount", `type=bind,src=${from},dst=${to},readonly`];
   const { projectId, profileId, model, effort, approvalCode, criticalPaths, passthrough } = machine.project;
@@ -471,6 +475,9 @@ function keepPassword(path: string, password: string): void {
     writePrivate(path, password);
     return;
   }
+  checkPassword(path, password);
+}
+function checkPassword(path: string, password: string): void {
   if (lstatSync(path).isFile() && readFileSync(path, "utf8") === password) return;
   throw new Error(
     `${path} differs from the local stack's own setting. Set the stack's password back, or remove that file`,
@@ -689,8 +696,10 @@ async function lookAtMachine(at: Places, env: NodeJS.ProcessEnv, docker: boolean
     : { missing };
 }
 
+type StartMode = "start" | "resume" | "update";
+
 /** Everything that stands in the way of a start, whatever the project. */
-async function problems(at: Places, env: NodeJS.ProcessEnv, docker: boolean, resume: boolean): Promise<string[]> {
+async function problems(at: Places, env: NodeJS.ProcessEnv, docker: boolean, mode: StartMode): Promise<string[]> {
   const found: string[] = [];
   for (const name of ["FACTORY_CLAUDE_PROGRAM", "FACTORY_TEST_STAND_INS"])
     if (env[name] !== undefined)
@@ -704,7 +713,9 @@ async function problems(at: Places, env: NodeJS.ProcessEnv, docker: boolean, res
   if (existsSync(lock))
     found.push(`Another login command runs, or one was stopped half-way. If none runs, run: rmdir '${lock}'`);
   const own = addresses(env);
-  const old = await leftOver(at, resume ? found : undefined);
+  // The installed build still owns its ports, processes and proxy during the update check.
+  if (mode === "update") return found;
+  const old = await leftOver(at, mode === "resume" ? found : undefined);
   if (old.length > 0) {
     // The first of them stops the others in order, if it still runs.
     const first = old.filter(({ name }) => name === SELF);
@@ -718,7 +729,7 @@ async function problems(at: Places, env: NodeJS.ProcessEnv, docker: boolean, res
     if (!(await portFree(port)))
       found.push(`Another program uses port ${port}, which the factory needs. Stop it, or set FACTORY_PORT.`);
   const proxy = docker ? await ask("docker", ["ps", "-aq", "--filter", `name=^${own.proxy}$`], forDocker(env)) : "";
-  if (resume && proxy === undefined) found.push("Docker cannot check for the proxy of an earlier start.");
+  if (mode === "resume" && proxy === undefined) found.push("Docker cannot check for the proxy of an earlier start.");
   else if (proxy)
     found.push(`The proxy's container of an earlier start is still there. Remove it with: docker rm -f ${own.proxy}`);
   return found;
@@ -767,6 +778,41 @@ export async function startLogins(
   return { token, boardToken };
 }
 
+/** Check the machine and the project before preparing files or issuing logins. */
+export async function prerequisites(
+  at: Places,
+  env: NodeJS.ProcessEnv,
+  mode: StartMode,
+  homeProblem = folderProblem(at.home),
+) {
+  const docker = (await ask("docker", ["info", "--format", "{{.ServerVersion}}"], forDocker(env))) !== undefined;
+  const found = await lookAtMachine(at, env, docker);
+  const missing = [
+    ...listed(homeProblem),
+    ...(await problems(at, env, docker, mode)),
+    ...("missing" in found ? found.missing : []),
+  ];
+  if (missing.length > 0 || !("machine" in found))
+    throw new Error(`The factory can't start yet:\n${missing.map((m) => `  - ${m}`).join("\n")}`);
+  const resume = mode === "resume";
+  const settings = () => compose(env, "config", "--format", "json");
+  const config = await settings();
+  if (config === undefined)
+    throw new Error(`The local stack's settings are not valid.${resume ? "" : " Run: pnpm stack:up"}`);
+  const state = stackState(config, await compose(env, "ps", "--format", "json"), resume);
+  if (mode === "update" && state !== "up") throw new Error("The running stack must be healthy to check an update.");
+  if (state === "unclear")
+    throw new Error(
+      "The local stack runs only in part, or Docker doesn't say. Run: " +
+        (resume ? "pnpm stack:down, then resume again." : "pnpm stack:up or pnpm stack:down"),
+    );
+  const stack = readStack(config);
+  if (mode === "update")
+    for (const [role, password] of Object.entries(stack.passwords))
+      checkPassword(join(at.secrets, "postgres", role), password);
+  return { stack, state, machine: found.machine, commit: found.commit, config, settings };
+}
+
 /** Starts everything and stops it on a signal. A rehearsal changes how a program reaches the outside world. */
 export async function up(
   at: Places,
@@ -779,31 +825,13 @@ export async function up(
   // Without a private home there is nothing to hold, and this start ends before it changes anything.
   const homeProblem = folderProblem(at.home);
   using _held = homeProblem === undefined ? onlyStart(at) : undefined;
-  const docker = (await ask("docker", ["info", "--format", "{{.ServerVersion}}"], forDocker(env))) !== undefined;
-  const found = await lookAtMachine(at, env, docker);
-  const missing = [
-    ...listed(homeProblem),
-    ...(await problems(at, env, docker, resume)),
-    ...("missing" in found ? found.missing : []),
-  ];
-  if (missing.length > 0 || !("machine" in found))
-    throw new Error(`The factory can't start yet:\n${missing.map((m) => `  - ${m}`).join("\n")}`);
-  const settings = () => compose(env, "config", "--format", "json");
-  const config = await settings();
-  if (config === undefined)
-    throw new Error(`The local stack's settings are not valid.${resume ? "" : " Run: pnpm stack:up"}`);
-  const state = stackState(config, await compose(env, "ps", "--format", "json"), resume);
-  if (state === "unclear")
-    throw new Error(
-      "The local stack runs only in part, or Docker doesn't say. Run: " +
-        (resume ? "pnpm stack:down, then resume again." : "pnpm stack:up or pnpm stack:down"),
-    );
-  const stack = readStack(config);
+  const mode = resume ? "resume" : "start";
+  const { stack, state, machine, commit, config, settings } = await prerequisites(at, env, mode, homeProblem);
   const unchanged = async () => {
     const [current, resolved] = await Promise.all([readBuild(env), settings()]);
-    return current?.commit === found.commit && current.build === found.machine.build && resolved === config;
+    return current?.commit === commit && current.build === machine.build && resolved === config;
   };
-  const binding = installation(at, config, env, found, own.host, PROXY_IMAGE, writePrivate, unchanged);
+  const binding = installation(at, config, env, { machine, commit }, own.host, PROXY_IMAGE, writePrivate, unchanged);
   if (resume) await binding.check(state === "up");
   prepare(at, stack);
   const { token, boardToken } = await startLogins(at, env, say, !resume);
@@ -819,7 +847,7 @@ export async function up(
   try {
     await supervise({
       programs: startup(
-        plan(at, stack, found.machine, env, { stackRuns: state === "up", token, boardToken }),
+        plan(at, stack, machine, env, { stackRuns: state === "up", token, boardToken }),
         binding,
         resume,
         rehearse,

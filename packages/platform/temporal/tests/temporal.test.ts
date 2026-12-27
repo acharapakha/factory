@@ -811,6 +811,7 @@ test("reconciliation reads the recorded Update and never interprets a lookup fai
     calls.map((c) => c.method),
     ["getWorkflowExecutionHistory", "pollWorkflowExecutionUpdate"],
   );
+  assert.deepEqual(await relay.check({ ...row, payload: { ...COMMAND, variant: "cancel" } }), applied);
   assert.equal(await relay.dispatch({ ...row, dedupeKey: "other" }), "invalid_dispatch_contract");
   const failed = recordingConnection(() => {
     throw new Error("offline");
@@ -834,12 +835,22 @@ test("a gap leaves delivery uncertain while a confirmed closed target has no rec
       ],
     },
   });
+  let ended = true;
   const gap = recordingConnection(({ request }) => {
     if (JSON.stringify(request.execution).includes("missing"))
       throw Object.assign(new Error("history unavailable"), { code: 5 });
-    return closed("missing");
+    const answer = closed("missing");
+    if (!ended) answer.history.events.pop();
+    return answer;
   });
-  await assert.rejects(outboxSink(clientFor(gap.connection, P1)).check(row), /history unavailable/);
+  const retry = outboxSink(clientFor(gap.connection, P1));
+  await assert.rejects(retry.check(row), /history unavailable/);
+  const cancel = { ...COMMAND, variant: "cancel" };
+  await assert.rejects(retry.check({ ...row, payload: { ...cancel, runId: "run-1" } }), /history unavailable/);
+  // Only a whole-item cancel can be settled by a separate inspection of the item and runs.
+  assert.equal(await retry.check({ ...row, payload: cancel }), "target_not_found");
+  ended = false;
+  await assert.rejects(retry.check({ ...row, payload: cancel }), /history unavailable/);
   const complete = recordingConnection(() => closed());
   const relay = outboxSink(clientFor(complete.connection, P1));
   assert.equal(await relay.check(row), "target_not_found");
@@ -973,7 +984,7 @@ const described = (status: number, length = 1) => ({
 });
 
 // Why: an item is ended on this answer. A workflow that still runs, or one nobody could ask about, must not look gone.
-test("only a closed or a missing workflow is confirmed as gone", async () => {
+test("inspection distinguishes missing workflows from closed workflows and failed reads", async () => {
   const ask = (answer: () => unknown) =>
     outboxSink(
       clientFor(
@@ -1035,50 +1046,29 @@ test("a closed item names every run that it started, also before it continued as
   });
 });
 
-// The first retained start bounds the missing run's close time, even if the latest run just started.
-const day = 86_400;
-const timestamp = (seconds: number) => ({ seconds: { toNumber: () => seconds } });
-function inspectWithGap(retentionDays?: number) {
+// A child that started before the gap may still be running, even after retention.
+test("cancel sees the gap as well as the runs in the retained history", async () => {
   const { connection } = recordingConnection(({ method, request }) => {
-    if (method === "describeWorkflowExecution") return described(5);
-    if (method === "describeNamespace") {
-      if (retentionDays === undefined) return {};
-      return { config: { workflowExecutionRetentionTtl: timestamp(retentionDays * day) } };
-    }
-    const run = valueAt(request, "execution.runId");
-    if (run === "missing") throw notFound();
-    const now = Math.floor(Date.now() / 1000);
-    const events =
-      run === "earlier"
-        ? [{ ...startEvent("missing"), eventTime: timestamp(now - 2 * day) }, startedChild("run/known"), continued]
-        : [{ ...startEvent("earlier"), eventTime: timestamp(now) }];
-    return { history: { events } };
+    if (method === "describeWorkflowExecution") return described(5, 2);
+    if (method === "describeNamespace")
+      return { config: { workflowExecutionRetentionTtl: { seconds: { toNumber: () => 86400 } } } };
+    if (valueAt(request, "execution.runId") === "missing") throw notFound();
+    const first = { ...startEvent("missing"), eventTime: { seconds: { toNumber: () => 1 } } };
+    return { history: { events: [first, startedChild("run/known")] } };
   });
-  return outboxSink(clientFor(connection, P1)).inspect({ kind: "work_item", itemId: "i1" });
-}
-
-test("cancel can use the retained runs after a predecessor expires", async () => {
-  assert.deepEqual(await inspectWithGap(1), { state: "closed", runs: ["known"] });
-});
-
-test("cancel cannot rely on a gap inside namespace retention", async () => {
-  await assert.rejects(inspectWithGap(3), /Incomplete item history/);
-});
-
-test("cancel cannot assume expiry when retention is unreadable or zero", async () => {
-  await assert.rejects(inspectWithGap(), /Incomplete item history/);
-  await assert.rejects(inspectWithGap(0), /Incomplete item history/);
+  assert.deepEqual(await outboxSink(clientFor(connection, P1)).inspect({ kind: "work_item", itemId: "i1" }), {
+    state: "incomplete",
+    runs: ["known"],
+  });
 });
 
 // Why: a child absent from the database can be discovered only from the item's history.
-test("the outbox refuses truncated history or a missing predecessor of unknown age", async () => {
-  for (const gap of ["latest", "earlier", "missing"]) {
+test("the outbox refuses truncated history", async () => {
+  for (const gap of ["latest", "earlier"]) {
     const { connection } = recordingConnection(({ method, request }) => {
       if (method === "describeWorkflowExecution") return described(5, 2);
-      if (method === "describeNamespace") return { config: { workflowExecutionRetentionTtl: timestamp(day) } };
       if (gap === "latest") return { history: { events: [startEvent()] } };
       if (valueAt(request, "execution.runId") === "earlier") {
-        if (gap === "missing") throw notFound();
         return { history: { events: [startEvent()] } };
       }
       return { history: { events: [startEvent("earlier"), startedChild("run/known")] } };

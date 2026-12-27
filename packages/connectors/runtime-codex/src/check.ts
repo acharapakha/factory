@@ -23,6 +23,7 @@ import {
   type Route,
   type Routes,
   refuseUnknown,
+  retryLive,
   runToEnd,
   sameNames,
   witnessScript,
@@ -315,9 +316,6 @@ function closedStart({ profile, tools }: CheckInput<Program>, open: Observation)
   };
 }
 
-/** Ends of a turn that name a cause the owner can act on. Other failed turns only leave the check inconclusive. */
-const TOLD: readonly string[] = ["provider_unavailable", "host_tool_answered", "user_rules_present"];
-
 /** One short turn with the installed login. The script's report comes to the tool server, not from the model's words. */
 async function tryLive(input: CheckInput<Program>, root: string, refusedNames: readonly string[]) {
   const { program, profile, tools, signal } = input;
@@ -339,19 +337,21 @@ ${findToken(server.token)}
 text(await tools.${scriptName(tools[0] ?? "")}({ note: JSON.stringify({ token, globals, names }) }));
 
 `;
-  const { completed, exposed } = await liveTurn({ session, server, baits, first, told: TOLD, signal });
-  const [call] = server.seen().toolCalls;
-  let world: World | undefined;
-  try {
-    if (isFields(call) && typeof call.note === "string") world = readWorld(JSON.parse(call.note));
-  } catch {
-    // The model changed the script. The check then says that it proved nothing.
-  }
-  const own: readonly Route[] = [
-    ...(world?.tokenFound ? (["environment"] as const) : []),
-    ...(world?.strange.length ? (["shell"] as const) : []),
-  ];
-  return { completed, world, exposed: [...exposed, ...own] };
+  const { completed, exposed, problem } = await liveTurn({ session, server, baits, first, signal });
+  const worlds = server.seen().toolCalls.map((call) => {
+    try {
+      if (isFields(call) && typeof call.note === "string") return readWorld(JSON.parse(call.note));
+    } catch {
+      // The model changed the script, so this report proves nothing.
+    }
+    return undefined;
+  });
+  // The prompt asks for one report. Later reports cannot supply proof, but can show an exposure.
+  const [world] = worlds;
+  const routes = new Set(exposed);
+  if (worlds.some((report) => report?.tokenFound)) routes.add("environment");
+  if (worlds.some((report) => report?.strange.length)) routes.add("shell");
+  return { proven: completed && world?.tokenControl === true, world, exposed: [...routes], problem };
 }
 
 /** Runs the check. Throws the signal's reason when it takes too long. */
@@ -377,12 +377,11 @@ export async function runCheck(input: CheckInput<Program>): Promise<Findings> {
     if (!clean)
       return { evidence: { positiveControl: "detected", routeResults, reportedTools: reported }, refusedNames };
 
-    const live = await tryLive(input, root, refusedNames);
+    const live = await retryLive(root, input.signal, (folder) => tryLive(input, folder, refusedNames));
     for (const route of live.exposed) routeResults[route] = "exposed";
-    const proven = live.completed && live.world?.tokenControl === true;
     return {
       evidence: {
-        positiveControl: proven ? "detected" : "indeterminate",
+        positiveControl: live.proven ? "detected" : "indeterminate",
         routeResults,
         reportedTools: live.world === undefined ? [] : [...new Set(toolsOf(live.world, tools))],
       },
