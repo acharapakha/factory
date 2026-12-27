@@ -621,7 +621,8 @@ for (const [program, action, kind] of [
       const ended = once(child, "exit");
       for (let i = 0; i < 800 && !existsSync(join(root, name)); i++) await pause(25);
       child.kill("SIGKILL");
-      await ended;
+      assert.deepEqual(await ended, [null, "SIGKILL"]);
+      assert.ok(existsSync(join(root, name)));
     };
     // Before the command is on record nothing may run, because nobody could name it.
     put("bin/ps", `#!/bin/sh\n: > "${join(root, "asked")}"\nsleep 1\necho today\n`);
@@ -632,11 +633,9 @@ for (const [program, action, kind] of [
     await killAt("pids");
     const [copy, helper]: number[] = JSON.parse(readFileSync(pids, "utf8"));
     assert.ok(copy && helper);
+    const left = new Set([copy, helper]);
     t.after(() => {
-      for (const pid of [copy, helper])
-        try {
-          process.kill(pid, "SIGKILL");
-        } catch {}
+      for (const pid of left) process.kill(pid, "SIGKILL");
     });
     const named = `The command of an earlier ${kind} still runs (process ${copy}). Wait until it has ended`;
     const refused = (hint: string) => {
@@ -656,13 +655,22 @@ for (const [program, action, kind] of [
     refused(`, or stop it with: kill -- -${copy}`);
     // The helper can still write after the program that leads the group has ended. Its start time isn't on record.
     process.kill(copy, "SIGKILL");
+    left.delete(copy);
     await pause(100);
     refused(`. See what is left of it with: pgrep -lg ${copy}`);
     process.kill(helper, "SIGKILL");
+    left.delete(helper);
     await pause(100);
     const again = local(program, action, "true");
     assert.equal(again.status, 0, again.stderr);
     assert.equal(readFileSync(at.running, "utf8"), "[]");
+    if (kind === "update") {
+      // Such a launcher must not be forgotten, or a pending resume would take its stop for a clean one.
+      const crashed = JSON.stringify([{ name: "factory:up", pid: copy, since: "yesterday" }]);
+      writePrivate(at.running, crashed);
+      assert.equal(local(program, action, "true").status, 0);
+      assert.equal(readFileSync(at.running, "utf8"), crashed);
+    }
     await start("up");
   });
 

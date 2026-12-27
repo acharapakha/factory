@@ -11,6 +11,7 @@ import { isDeepStrictEqual } from "node:util";
 import { checkRegister, type Register } from "../../apps/api/src/bindings/incident-case.ts";
 import { isProjectAdditions, type ProjectRequestHold, readHold } from "../../apps/api/src/bindings/project-requests.ts";
 import {
+  commandStart,
   databaseEnv,
   fileProblem,
   folderProblem,
@@ -24,7 +25,6 @@ import {
   readBuild,
   readStack,
   stackState,
-  startOf,
   writePrivate,
 } from "./factory.ts";
 import { directory as projectDirectory } from "./launch.ts";
@@ -419,8 +419,8 @@ async function runLocked(
   try {
     await prepare();
     if (interrupted || !incidentClear(at)) throw new Refused("Maintenance interrupted.");
-    // The shell would take it for an option of its own.
-    if (!command[0] || command[0].startsWith("-")) throw new Refused("Name a program as the maintenance command.");
+    // A launcher that didn't stop cleanly stays on record, so nothing resumes by itself after it.
+    const before = present(at.running) ? read<readonly Launcher[]>(at.running).filter(({ group }) => !group) : [];
     const child = spawn("/bin/sh", ["-c", HELD, "held", ...command], {
       env: { ...env, FACTORY_DATA_ROOT: at.data, FACTORY_POSTGRES_VOLUME: volume },
       stdio: ["inherit", "inherit", "inherit", "pipe"],
@@ -434,9 +434,9 @@ async function runLocked(
       gate.on("error", () => {});
       let go = "";
       try {
-        const since = await startOf(pid);
+        const since = await commandStart(pid);
         if (!since) throw new Refused("Cannot identify the maintenance command, so it was not started.");
-        writePrivate(at.running, JSON.stringify([{ name: kind, pid, since, group: true }]));
+        writePrivate(at.running, JSON.stringify([...before, { name: kind, pid, since, group: true }]));
         go = "go\n";
       } finally {
         gate.end(go);
@@ -446,7 +446,7 @@ async function runLocked(
     // The foreground command can exit while a helper is still writing.
     if (group(0)) stop();
     while (group(0)) await pause(50);
-    writePrivate(at.running, "[]");
+    writePrivate(at.running, JSON.stringify(before));
     if (interrupted || code !== 0 || !incidentClear(at)) throw new Refused("Maintenance command failed.");
   } finally {
     unwatch();
@@ -458,6 +458,8 @@ async function runLocked(
 export async function offline(home: Places, input: NodeJS.ProcessEnv, command: string[], kind: "backup" | "update") {
   const { FACTORY_TOKEN: _token, ...settings } = input;
   const backup = kind === "backup";
+  // The shell that holds the command back would take it for an option of its own.
+  if (!command[0] || command[0].startsWith("-")) throw new Refused("Name a program as the maintenance command.");
   using _command = onlyMaintenance(home);
   const { at, env, config, volume, pair } = selected(home, settings, "deploy/local");
   if (!pair || !config || !volume) throw new Refused("No managed installation.");

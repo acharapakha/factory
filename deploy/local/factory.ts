@@ -858,7 +858,10 @@ const portFree = (port: number, host = LOOPBACK) =>
   });
 
 /** A process ID is used again after a while, so the start time belongs to it. */
-export const startOf = (pid: number) => ask("ps", ["-o", "lstart=", "-p", String(pid)], pick(process.env, ["PATH"]));
+const startOf = (pid: number, zone?: { TZ: string }) =>
+  ask("ps", ["-o", "lstart=", "-p", String(pid)], { ...pick(process.env, ["PATH"]), ...zone });
+/** For the command of a backup or an update: ps prints local time, and the machine's time zone can change meanwhile. */
+export const commandStart = (pid: number) => startOf(pid, { TZ: "UTC" });
 
 type Started = {
   readonly name: string;
@@ -883,7 +886,7 @@ export async function liveLauncher({ name, pid, since }: Started) {
 async function leftOver({ running }: Places, problems?: string[]): Promise<Started[]> {
   if (!existsSync(running)) return [];
   const known: Started[] = JSON.parse(readFileSync(running, "utf8"));
-  const now = await Promise.all(known.map(({ pid }) => startOf(pid)));
+  const now = await Promise.all(known.map(({ pid, group }) => (group ? commandStart(pid) : startOf(pid))));
   return known.filter((each, index) => {
     const { pid, since, group } = each;
     // Its leader has ended, or ps doesn't answer. Nothing may start then, but it could also be another program.
