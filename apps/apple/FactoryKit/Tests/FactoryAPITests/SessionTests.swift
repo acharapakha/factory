@@ -59,8 +59,9 @@ private final class Gate: Sendable {
       if parts.last == "capabilities" {
         let id = parts[2]
         return answer(
-          #"{"projectId":"\#(id)","name":"Name of \#(id)","versions":\#(versions),"operations":["SubmitIntake","GetCommand"],"channels":[]}"#)
+          #"{"projectId":"\#(id)","name":"Name of \#(id)","versions":\#(versions),"operations":["SubmitIntake","GetTicketQueue","GetCommand"],"channels":[]}"#)
       }
+      if parts.last == "tickets" { return (try? queue(change: ["projectId": parts[2]])).map { .init(body: $0) } }
       if let sent = question.json, let id = sent["commandId"] as? String,
         let ticket = (sent["payload"] as? NSDictionary)?["ticketRef"] as? String
       {
@@ -121,7 +122,6 @@ private final class Gate: Sendable {
 @MainActor private func source(_ session: FactorySession) -> HTTPSource? {
   if case .open(let source) = session.state { source as? HTTPSource } else { nil }
 }
-private let start = FactoryCommand.Action.start("LIB-7")
 
 @MainActor @Test func aLoginIsPastedOnceAndEndsWithTheSignOut() async throws {
   let server = try await Gate().serve()
@@ -185,7 +185,7 @@ private let start = FactoryCommand.Action.start("LIB-7")
   _ = try? await source(session)?.send(command)
 
   let next = await device.start()
-  guard case .unsettled(command, .notKnown) = next.state else {
+  guard case .unsettled(let found, .notKnown) = next.state, found.id == command.id else {
     Issue.record("\(next.state)")
     return
   }
@@ -293,7 +293,7 @@ private let start = FactoryCommand.Action.start("LIB-7")
   let session = await device.start()
   await session.signIn(address: server.address.absoluteString, login: "made-up-1")
   _ = try? await source(session)?.send(FactoryCommand(start))
-  _ = try? await source(session)?.send(FactoryCommand(.start("LIB-8")))
+  _ = try? await source(session)?.send(FactoryCommand(nextStart))
   gate.set { $0.people = ["made-up-2": "alice"] }
   let next = await device.start()
   await next.signIn(address: server.address.absoluteString, login: "made-up-2")
@@ -312,10 +312,10 @@ private let start = FactoryCommand.Action.start("LIB-7")
   func posts() -> Int { server.questions.filter { $0.head.hasPrefix("POST") }.count }
   let open = try #require(source(session))
   #expect(try await open.send(FactoryCommand(start)) == .refused(.earlierUnsettled))
-  await until { session.stuck?.action == start }
+  await until { session.stuck?.action.subject == start.subject }
   #expect(await session.answerStuck(sendAgain: true))
   #expect(session.stuck == nil && posts() == 2)
-  #expect(try await open.noted().others.map(\.command.action) == [.start("LIB-8")])
+  #expect(try await open.noted().others.map(\.command.action) == [.start("LIB-8", seen: nil)])
   _ = try? await open.send(FactoryCommand(start))
   #expect(posts() == 3)
 }
@@ -339,8 +339,8 @@ private let start = FactoryCommand.Action.start("LIB-7")
   gate.set { $0.disposition = "applied" }
   #expect(await session.answerStuck(sendAgain: true))
   #expect(device.notes.count == 2)
-  await until { session.ends.first?.command.action == start }
-  #expect(try await open.send(FactoryCommand(.start("LIB-8"))) == .refused(.earlierUnsettled))
+  await until { session.ends.first?.command.action.subject == start.subject }
+  #expect(try await open.send(FactoryCommand(nextStart)) == .refused(.earlierUnsettled))
   try await Task.sleep(for: .milliseconds(30))
   #expect(session.stuck == nil)
 }
@@ -353,16 +353,18 @@ private let start = FactoryCommand.Action.start("LIB-7")
   defer { device.clear() }
   let session = await device.start()
   await session.signIn(address: server.address.absoluteString, login: "made-up-1")
-  let (first, second) = (FactoryCommand(start), FactoryCommand(.start("LIB-8")))
+  let (first, second) = (FactoryCommand(start), FactoryCommand(nextStart))
   _ = try? await source(session)?.send(first)
   _ = try? await source(session)?.send(second)
   gate.set { ($0.disposition, $0.hasNoReceipt) = ("applied", [second.id.wire]) }
   let next = await device.start()
-  guard case .unsettled(second, _) = next.state else {
+  guard case .unsettled(let found, _) = next.state, found.id == second.id else {
     Issue.record("\(next.state)")
     return
   }
   #expect(next.ends.map(\.command.id) == [first.id])
+  // Its note is all that the screens know of it, so it can't be put away before there are any.
+  #expect(next.shownEnd == nil)
   let folder = try #require(device.notes.first).deletingLastPathComponent().path()
   gate.set { $0.people = [:] }
   try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: folder)
@@ -379,7 +381,7 @@ private let start = FactoryCommand.Action.start("LIB-7")
   defer { device.clear() }
   let session = await device.start()
   await session.signIn(address: server.address.absoluteString, login: "made-up-1")
-  let (first, second) = (FactoryCommand(start), FactoryCommand(.start("LIB-8")))
+  let (first, second) = (FactoryCommand(start), FactoryCommand(nextStart))
   _ = try? await source(session)?.send(first)
   _ = try? await source(session)?.send(second)
   gate.set { $0.disposition = "applied" }

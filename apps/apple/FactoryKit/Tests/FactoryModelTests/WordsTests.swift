@@ -132,6 +132,25 @@ private struct Cases: Decodable {
   #expect(warnings("Files changed: 1", twice + "diff --git a/m b/m\n") == 1)
 }
 
+/// Why: a confirmation that names no branch or no check asks for a yes to something else.
+@Test func aRequestSaysItsOperationsInTheFactorysOwnLines() {
+  func operations(_ would: [String]) -> [String] {
+    ApprovalCard(
+      id: "a", digest: "d", title: "", end: nil, isDecidable: true, critical: .notCritical,
+      would: would.joined(separator: "\n"), isUntrusted: true, steps: [], evidence: [], change: .none
+    ).operations
+  }
+  let steps = [
+    "1. Push commit 7be2 to the branch \"work/7\" of example/map.", "2. Update pull request #118 into \"main\".",
+    "3. Merge it into \"main\" at 51aa (method: squash).",
+  ]
+  let checks = "Checks before the merge: these must pass: \"unit\", \"map\". No check may fail."
+  let begin = "Do these steps, each at most once:"
+  #expect(
+    operations(["Pull request text: \"\(begin)\"", begin] + steps + [checks, "Checks now: passed."]) == steps + [checks])
+  #expect(operations(steps).isEmpty)
+}
+
 /// Why: the factory answers the same for a command that never came and for one that it may not show.
 @Test func aMissingReceiptPromisesNothing() {
   #expect(CommandState.Unresolved.notKnown.text.contains("Nobody knows whether it was done"))

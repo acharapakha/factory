@@ -15,7 +15,7 @@ extension FactoryCommand.Kind {
     case .approve: ["SubmitApprovalDecision", "IssueApprovalChallenge", "GetApprovalQuestion", "GetApproval"]
     case .reject: ["SubmitApprovalDecision", "GetApproval"]
     case .withdraw: ["WithdrawApproval", "GetApproval"]
-    case .start: ["SubmitIntake"]
+    case .start: ["SubmitIntake", "GetTicketQueue"]
     case .resume: ["ResumeWork", "GetWorkStatus"]
     case .cancel: ["CancelWork", "GetWorkStatus"]
     }
@@ -238,22 +238,34 @@ extension HTTPSource {
         Wire.withdrawApproval(
           projectId: project, id: id.rawValue, command: command.id, payload: .init(expectedDigest: digest.rawValue)),
         on: id.rawValue, noRevision)
-    case .start(let ticket):
+    case .start(let ticket, let seen):
+      // The factory starts a ticket by its key alone, so all that can be compared is what the tracker says right before.
+      let now: TicketQueue
+      do throws(SourceProblem) { now = try await queue(.now) } catch { return .failure(NotReady(why: .notSent(error))) }
+      guard now.failure == nil, !now.isAsking, let answer = now.answer else {
+        return .failure(NotReady(why: .notSent(.noAnswer)))
+      }
+      guard let seen, answer.tickets.first(where: { $0.key == ticket }) == seen else {
+        return .failure(NotReady(why: .notAsShown))
+      }
       return ready(
         Wire.submitIntake(
           projectId: project, command: command.id, payload: .init(ticketRef: ticket.rawValue, workType: nil)),
         on: ticket.rawValue, [:])
-    case .resume(let id), .cancel(let id, _):
+    case .resume(let id, let seen), .cancel(let id, let seen, _):
       let work: Wire.WorkStatus
       do throws(SourceProblem) {
         work = try await transport.ask(Wire.getWorkStatus(projectId: project, id: id.rawValue))
       } catch {
         return .failure(NotReady(why: .notSent(error)))
       }
-      guard work.projectId == project, work.itemId == id.rawValue, let revision = work.revision else {
+      guard work.projectId == project, work.itemId == id.rawValue, let now = ItemVersion(work) else {
         return .failure(NotReady(why: .notSent(.noAnswer)))
       }
-      if case .cancel(_, let reason) = command.action {
+      // The newer one is never taken instead: the owner hasn't seen it.
+      guard now == seen else { return .failure(NotReady(why: .notAsShown)) }
+      let revision = now.revision
+      if case .cancel(_, _, let reason) = command.action {
         return ready(
           Wire.cancelWork(
             projectId: project, id: id.rawValue, command: command.id, expectedRevision: revision,
@@ -261,16 +273,14 @@ extension HTTPSource {
           on: id.rawValue, ["expectedRevision": revision].merging(reason.map { ["reason": $0] } ?? [:]) { $1 },
           stored: .init(target: .item, reason: nil))
       }
-      // A run that is still being stopped takes the command right after that.
-      let runs = if case .known(let known) = work.tasks { known.items.compactMap(\.run) } else { [Wire.WorkStatus.Tasks.Known.Item.Run]() }
-      let stopped = runs.filter { ["stopping", "stopped"].contains($0.phase.word) }
+      let stopped = now.stoppedRuns
       guard stopped.count == 1 else {
         return .failure(NotReady(why: .other(code: stopped.isEmpty ? "no_stopped_run" : "several_stopped_runs")))
       }
       return ready(
         Wire.resumeWork(
           projectId: project, id: id.rawValue, command: command.id, expectedRevision: revision,
-          payload: .init(target: .run(.init(runId: stopped[0].runId)))),
+          payload: .init(target: .run(.init(runId: stopped[0])))),
         on: id.rawValue, ["expectedRevision": revision])
     }
   }
@@ -314,6 +324,7 @@ extension HTTPSource {
     case (.approve(let id, _, _), "access_denied"):
       let now = try? await transport.ask(Wire.getApprovalQuestion(projectId: project, id: id.rawValue))
       return now.map { $0.state != .known(.issued) } == true ? .confirmationOver : .notAllowed
+    case (.resume, "stale_revision"), (.cancel, "stale_revision"): return .notAsShown
     case (_, "access_denied"): return .notAllowed
     default: return .other(code: code)
     }

@@ -18,7 +18,7 @@ public struct FactoryGate<Screens: View>: View {
 
   public var body: some View {
     VStack(spacing: 0) {
-      if let end = session.ends.first {
+      if let end = session.shownEnd {
         FactoryBanner(
           tone: end.answer == .done ? .success : .attention, title: "A request from before has ended",
           message: "\(end.command.action.text). \(end.answer.text)"

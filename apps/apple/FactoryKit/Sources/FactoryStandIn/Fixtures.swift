@@ -17,9 +17,15 @@ struct Fixtures {
   private func item(
     _ number: Int, _ title: String?, started: Double, _ facts: ItemFacts
   ) -> ItemRecord {
-    ItemRecord(
-      id: ItemID("item-\(number)"), ticket: TicketKey("LIB-\(number)"), title: title,
-      startedAt: ago(minutes: started), facts: facts)
+    let id = ItemID("item-\(number)")
+    return ItemRecord(
+      id: id, ticket: TicketKey("LIB-\(number)"), title: title, startedAt: ago(minutes: started), facts: facts,
+      version: Self.version(1, id, facts))
+  }
+  /// The one run of an item keeps its name.
+  static func version(_ revision: Int, _ id: ItemID, _ facts: ItemFacts) -> ItemVersion {
+    let isStopped = facts.tasks?.contains { $0.phase == .known(.stopped) } ?? false
+    return ItemVersion(revision: String(revision), stoppedRuns: isStopped ? ["run-of-\(id)"] : [])
   }
   private func atWork(_ stage: String, _ phase: ItemFacts.Phase, since: Double) -> ItemFacts {
     ItemFacts(

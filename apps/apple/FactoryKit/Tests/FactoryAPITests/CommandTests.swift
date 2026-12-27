@@ -37,25 +37,65 @@ private func problem(_ code: String, _ status: Int) -> LocalServer.Answer {
   .init(status: status, type: "application/problem+json", body: Data(#"{"code":"\#(code)"}"#.utf8))
 }
 
+/// What the tests saw of the ticket and of the item before they send something about them.
+let ticket = TicketQueue.Ticket(
+  key: "LIB-7", title: "Greet by name", url: nil, isStarted: false, priority: .known(.high),
+  createdAt: Date(timeIntervalSince1970: 1_767_323_045), isReady: true, dependsOn: [])
+let start = FactoryCommand.Action.start("LIB-7", seen: ticket)
+let nextStart = FactoryCommand.Action.start("LIB-8", seen: .init(
+  key: "LIB-8", title: ticket.title, url: nil, isStarted: false, priority: ticket.priority, createdAt: ticket.createdAt,
+  isReady: true, dependsOn: []))
+private let stopped = ItemVersion(revision: "rev-3", stoppedRuns: ["run-1"])
+private let resume = FactoryCommand.Action.resume("item-1", seen: stopped)
+private func cancel(_ reason: String? = nil) -> FactoryCommand.Action {
+  .cancel("item-1", seen: stopped, reason: reason)
+}
+/// The tracker's answer with these tickets.
+func queue(_ titles: [String: String] = ["LIB-7": "Greet by name", "LIB-8": "Greet by name"], change: [String: Any] = [:])
+  throws -> Data
+{
+  let tickets = titles.sorted { $0.key < $1.key }.map { key, title in
+    [
+      "key": key, "title": title, "url": "http://tracker.example", "state": "unstarted", "priority": "high",
+      "createdAt": "2026-01-02T03:04:05.000Z", "ready": true, "dependsOn": [String](),
+    ] as [String: Any]
+  }
+  let list: [String: Any] = ["tickets": tickets, "complete": true, "backlog": ["count": 0, "complete": true]]
+  return try JSONSerialization.data(
+    withJSONObject: [
+      "projectId": "proj-1", "source": "made-up", "asking": false,
+      "answer": ["at": "2026-01-02T03:04:05.000Z", "list": list],
+    ].merging(change) { $1 })
+}
+
 /// A factory that takes commands and gives receipts, and whose answers can be lost.
 private final class Desk: Sendable {
   struct World {
     var receipts: [String: Data] = [:]
     var losesReplies = false
     var losesCommands = false
+    /// The item and the queue as they are now.
+    var (revision, run, phase) = ("rev-3", "run-1", "stopped")
+    var queue: Data?
     /// What the folder held when a command came.
     var noted: [Int] = []
   }
   let world = Mutex(World())
   let folder = CommandTestsFolder()
   func serve() async throws -> LocalServer {
-    let run: [String: Any] = ["runId": "run-1", "phase": "stopped"]
-    let tasks: [String: Any] = [
-      "variant": "known", "omitted": 0, "items": [["assignmentId": "asg-1", "state": "running", "run": run]],
-    ]
-    let work = try example("work/WorkStatus/waiting", ["itemId": "item-1", "revision": "rev-3", "tasks": tasks])
     return try await LocalServer(whole: true) { [self] question in
-      if question.path == "\(project)/work/item-1" { return .init(body: work) }
+      if question.path == "\(project)/work/item-1" {
+        let (revision, run, phase) = world.withLock { ($0.revision, $0.run, $0.phase) }
+        let task: [String: Any] = [
+          "assignmentId": "asg-1", "state": "running", "run": ["runId": run, "phase": phase],
+        ]
+        let tasks: [String: Any] = ["variant": "known", "omitted": 0, "items": [task]]
+        return (try? example("work/WorkStatus/waiting", ["itemId": "item-1", "revision": revision, "tasks": tasks]))
+          .map { .init(body: $0) }
+      }
+      if question.path == "\(project)/tickets" {
+        return (world.withLock { $0.queue } ?? (try? queue())).map { .init(body: $0) }
+      }
       if question.path.hasPrefix("\(project)/commands/") {
         let id = String(question.path.split(separator: "/").last ?? "")
         return world.withLock { $0.receipts[id] }.map { .init(body: $0) } ?? problem("access_denied", 404)
@@ -105,7 +145,7 @@ extension LocalServer {
     #expect(await source.forget(command) && desk.folder.files.isEmpty)
     return (last.path, body)
   }
-  let start = try await sent(.start("LIB-7"))
+  let start = try await sent(start)
   #expect(start.path == "\(project)/intakes")
   #expect(start.body["payload"] as? NSDictionary == ["ticketRef": "LIB-7"])
   let reject = try await sent(.reject("appr-1", digest: digest, reason: "Not now"))
@@ -116,14 +156,64 @@ extension LocalServer {
   let withdraw = try await sent(.withdraw("appr-1", digest: digest))
   #expect(withdraw.path == "\(project)/approvals/appr-1/withdraw")
   #expect(withdraw.body["payload"] as? NSDictionary == ["expectedDigest": digest.rawValue])
-  let cancel = try await sent(.cancel("item-1", reason: nil))
+  let cancel = try await sent(cancel())
   #expect(cancel.path == "\(project)/work/item-1/commands/cancel")
   #expect(cancel.body["payload"] as? NSDictionary == ["target": ["variant": "item"]])
   #expect(cancel.body["expectedRevision"] as? String == "rev-3")
-  let resume = try await sent(.resume("item-1"))
+  let resume = try await sent(resume)
   #expect(resume.body["payload"] as? NSDictionary == ["target": ["variant": "run", "runId": "run-1"]])
   // Each was noted before it came.
   #expect(desk.world.withLock { $0.noted } == [1, 1, 1, 1, 1])
+}
+
+/// Why: the board can be some seconds old. What was shown is one stopped run, and the factory would take the next one.
+@Test func anItemThatIsNoLongerAsShownIsLeftAlone() async throws {
+  let desk = Desk()
+  let server = try await desk.serve()
+  let source = try connect(server.address, desk.folder.url)
+  func said(_ action: FactoryCommand.Action, _ change: (inout Desk.World) -> Void) async throws -> CommandAnswer {
+    desk.world.withLock {
+      ($0.revision, $0.run, $0.phase) = ("rev-3", "run-1", "stopped")
+      change(&$0)
+    }
+    return try await source.send(FactoryCommand(action))
+  }
+  for action in [resume, cancel()] {
+    #expect(try await said(action) { $0.revision = "rev-4" } == .refused(.notAsShown))
+    #expect(try await said(action) { $0.run = "run-2" } == .refused(.notAsShown))
+    #expect(try await said(action) { $0.phase = "in_turn" } == .refused(.notAsShown))
+  }
+  #expect(try await said(.resume("item-1", seen: nil)) { _ in } == .refused(.notAsShown))
+  #expect(server.commands.isEmpty && desk.folder.files.isEmpty)
+  // The factory itself says the same when it changes in between.
+  let late = try await LocalServer(whole: true) { question in
+    question.head.hasPrefix("POST") ? problem("stale_revision", 409) : (try? example(
+      "work/WorkStatus/waiting", ["itemId": "item-1", "revision": "rev-3", "tasks": ["variant": "unknown"]]))
+      .map { .init(body: $0) }
+  }
+  let seen = ItemVersion(revision: "rev-3", stoppedRuns: [])
+  let command = FactoryCommand(.cancel("item-1", seen: seen, reason: nil))
+  #expect(try await connect(late.address, folder()).send(command) == .refused(.notAsShown))
+}
+
+/// Why: the factory starts a ticket by its key, whatever it says by now.
+@Test func aTicketThatIsNoLongerAsShownIsNotStarted() async throws {
+  let desk = Desk()
+  let server = try await desk.serve()
+  let source = try connect(server.address, desk.folder.url)
+  func said(_ now: Data) async throws -> CommandAnswer {
+    desk.world.withLock { $0.queue = now }
+    return try await source.send(FactoryCommand(start))
+  }
+  #expect(try await said(queue(["LIB-7": "Delete everything"])) == .refused(.notAsShown))
+  #expect(try await said(queue(["LIB-8": "Greet by name"])) == .refused(.notAsShown))
+  // An answer that is not of now says nothing about now.
+  let failure = ["at": "2026-01-02T03:04:05.000Z", "reason": "timeout"]
+  #expect(try await said(queue(["LIB-7": "Greet by name"], change: ["failure": failure])) == .refused(.notSent(.noAnswer)))
+  #expect(try await said(queue(["LIB-7": "Greet by name"], change: ["asking": true])) == .refused(.notSent(.noAnswer)))
+  #expect(server.commands.isEmpty && desk.folder.files.isEmpty)
+  #expect(try await said(queue()) == .done)
+  #expect(server.questions.filter { $0.path.hasSuffix("/tickets") }.allSatisfy { $0.target.contains("refresh=now") })
 }
 
 /// Why: an owner who presses again after a lost answer, or starts the app again, must not decide twice.
@@ -131,7 +221,7 @@ extension LocalServer {
   let desk = Desk()
   let server = try await desk.serve()
   desk.world.withLock { $0.losesReplies = true }
-  let command = FactoryCommand(.cancel("item-1", reason: "Private words"))
+  let command = FactoryCommand(cancel("Private words"))
   let first = try connect(server.address, desk.folder.url)
   await #expect(throws: AnswerLost.self) { try await first.send(command) }
   let file = try #require(desk.folder.files.first)
@@ -139,7 +229,7 @@ extension LocalServer {
     || desk.folder.url.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
 
   let second = try connect(server.address, desk.folder.url)
-  #expect(try await second.send(FactoryCommand(.resume("item-1"))) == .refused(.earlierUnsettled))
+  #expect(try await second.send(FactoryCommand(resume)) == .refused(.earlierUnsettled))
   await #expect(throws: AnswerLost.self) { try await second.send(command) }
   let screen = CommandController(second, about: .item("item-1"))
   let other = CommandController(second, about: .item("item-2"))
@@ -164,7 +254,7 @@ extension LocalServer {
   let server = try await desk.serve()
   desk.world.withLock { $0.losesCommands = true }
   let screen = CommandController(try connect(server.address, desk.folder.url), about: .ticket("LIB-7"))
-  await screen.send(.start("LIB-7"))
+  await screen.send(start)
   guard case .unresolved(_, .notKnown) = screen.state else {
     Issue.record("\(screen.state)")
     return
@@ -172,7 +262,7 @@ extension LocalServer {
   await screen.giveUp()
   #expect(screen.state == .ready && desk.folder.files.isEmpty)
   desk.world.withLock { $0.losesCommands = false }
-  await screen.send(.start("LIB-7"))
+  await screen.send(start)
   if case .done = screen.state {} else { Issue.record("\(screen.state)") }
   #expect(Set(server.commands.compactMap { $0.json?["commandId"] as? String }).count == 2)
 }
@@ -183,18 +273,18 @@ extension LocalServer {
   let server = try await desk.serve()
   try Data().write(to: URL(filePath: desk.folder.url.path().trimmingSuffix("/")))
   let source = try connect(server.address, desk.folder.url)
-  #expect(try await source.send(FactoryCommand(.start("LIB-7"))) == .refused(.notSaved))
+  #expect(try await source.send(FactoryCommand(start)) == .refused(.notSaved))
   #expect(server.commands.isEmpty)
 }
 
 @Test func onlyWhatTheFactoryOffersIsSent() async throws {
   let desk = Desk()
   let server = try await desk.serve()
-  let source = try connect(server.address, desk.folder.url, ["SubmitIntake", "GetCommand", "CancelWork"])
+  let source = try connect(server.address, desk.folder.url, ["SubmitIntake", "GetTicketQueue", "GetCommand", "CancelWork"])
   #expect(FactoryCommand.Kind.allCases.filter(source.takes) == [.start])
   // Why: a question takes the place of one that the owner is just answering elsewhere.
   await #expect(throws: SourceProblem.gone) { try await source.question(for: "appr-1", digest: digest) }
-  #expect(try await source.send(FactoryCommand(.cancel("item-1", reason: nil))) == .refused(.notOffered))
+  #expect(try await source.send(FactoryCommand(cancel())) == .refused(.notOffered))
   #expect(server.questions.isEmpty)
 }
 
@@ -202,9 +292,9 @@ extension LocalServer {
 @Test func whatWasSentStaysNotedAndTheRestDoesNot() async throws {
   func said(_ answer: LocalServer.Answer) async throws -> (CommandAnswer?, notes: Int) {
     let folder = CommandTestsFolder()
-    let server = try await LocalServer { _ in answer }
+    let server = try await LocalServer { $0.hasSuffix("/tickets") ? (try? queue()).map { .init(body: $0) } : answer }
     let source = try connect(server.address, folder.url)
-    let said = try? await source.send(FactoryCommand(.start("LIB-7")))
+    let said = try? await source.send(FactoryCommand(start))
     return (said, folder.files.count)
   }
   #expect(try await said(problem("access_denied", 404)) == (.refused(.notAllowed), 1))
@@ -223,7 +313,7 @@ extension LocalServer {
   let saved = SavedCommands(in: folder.url, factory: URL(filePath: "/"), project: "p", login: "made-up-login")
   let sent: [FactoryCommand.Action] = [
     .approve("appr-1", digest: digest, code: "secret-code"), .reject("appr-2", digest: digest, reason: "Private words"),
-    .withdraw("appr-3", digest: digest), .start("LIB-7"), .resume("item-1"), .cancel("item-2", reason: "Private words"),
+    .withdraw("appr-3", digest: digest), start, resume, .cancel("item-2", seen: stopped, reason: "Private words"),
   ]
   for action in sent { try saved.keep(FactoryCommand(action), input: "sha256:made-up") }
   let bytes = try folder.files.map { String(decoding: try Data(contentsOf: $0), as: UTF8.self) }
@@ -234,7 +324,7 @@ extension LocalServer {
   #expect(
     found.own.map(\.action) == [
       .approve("appr-1", digest: digest, code: nil), .reject("appr-2", digest: digest, reason: ""),
-      .withdraw("appr-3", digest: digest), .start("LIB-7"), .resume("item-1"), .cancel("item-2", reason: nil),
+      .withdraw("appr-3", digest: digest), .start("LIB-7", seen: nil), .resume("item-1", seen: nil), .cancel("item-2", seen: nil, reason: nil),
     ])
 }
 
@@ -244,7 +334,7 @@ extension LocalServer {
   let server = try await desk.serve()
   desk.world.withLock { $0.losesReplies = true }
   let source = try connect(server.address, desk.folder.url)
-  _ = try? await source.send(FactoryCommand(.start("LIB-7")))
+  _ = try? await source.send(FactoryCommand(start))
   let file = try #require(desk.folder.files.first)
   let folder = file.deletingLastPathComponent().path()
   try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: folder)
@@ -261,7 +351,7 @@ extension LocalServer {
   #expect(screen.problem == nil)
   #expect(await source.forget(done))
 
-  _ = try? await source.send(FactoryCommand(.start("LIB-8")))
+  _ = try? await source.send(FactoryCommand(nextStart))
   let next = try #require(desk.folder.files.first)
   try Data("{}".utf8).write(to: next)
   #expect(try await source.noted().unreadable == 1)
@@ -273,11 +363,12 @@ extension LocalServer {
   let folder = CommandTestsFolder()
   let mayAnswer = Mutex(false)
   let slow = try await LocalServer(whole: true) { question in
+    if question.path.hasSuffix("/tickets") { return (try? queue()).map { .init(body: $0) } }
     while question.head.hasPrefix("POST"), !mayAnswer.withLock({ $0 }) { Thread.sleep(forTimeInterval: 0.01) }
     return LocalServer.Answer.none
   }
   let screen = CommandController(try connect(slow.address, folder.url))
-  async let sending: Void = screen.send(.start("LIB-7"))
+  async let sending: Void = screen.send(start)
   while folder.files.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
   #expect(await !screen.giveUp())
   #expect(folder.files.count == 1)
@@ -292,14 +383,14 @@ extension LocalServer {
   let desk = Desk()
   let server = try await desk.serve()
   desk.world.withLock { $0.losesCommands = true }
-  _ = try? await connect(server.address, desk.folder.url).send(FactoryCommand(.start("LIB-7")))
+  _ = try? await connect(server.address, desk.folder.url).send(FactoryCommand(start))
   let transport = try #require(Transport(address: server.address, logins: TestLogin(token: "next")))
   let offered = Mutex(false)
   let next = HTTPSource(
     transport, FactoryProject(id: "proj-1", name: "one", operations: everything), login: "next",
     commandsIn: desk.folder.url
   ) { _ in offered.withLock { $0 = true } }
-  #expect(try await next.send(FactoryCommand(.start("LIB-7"))) == .refused(.earlierUnsettled))
+  #expect(try await next.send(FactoryCommand(start)) == .refused(.earlierUnsettled))
   #expect(!offered.withLock { $0 })
 }
 
@@ -313,10 +404,10 @@ extension LocalServer {
   let expected: [(FactoryCommand.Action, String)] = [
     (.reject("appr-1", digest: digest, reason: "No, \"später\"/\n"), "f918b86dad815e1e140fea73e032c039e1e896c26ba010e3ca0588a9c1cedc8e"),
     (.withdraw("appr-1", digest: digest), "86e445a716408eb9d86e5419f608b7cc46fe42a0db5416058fed1560e2e280ad"),
-    (.start("LIB-7"), "0e39a0e358f4ccded8993e6a42a5327c503ad926ed8d7ae2438d8235fd741938"),
-    (.resume("item-1"), "c42a6c451330dc0f674b487624094d37638c743e0e7053c138a973d6dab3ee0e"),
-    (.cancel("item-1", reason: "Too late"), "088fe71d17fb094543a6a3aa8a22165106ef3a700ce4c58ba0c81d5b9f983cf4"),
-    (.cancel("item-1", reason: nil), "76516b8f6bcbe5ba900ed39a0e5ae38447c768b75f4be6ee265007cef9c69b6e"),
+    (start, "0e39a0e358f4ccded8993e6a42a5327c503ad926ed8d7ae2438d8235fd741938"),
+    (resume, "c42a6c451330dc0f674b487624094d37638c743e0e7053c138a973d6dab3ee0e"),
+    (cancel("Too late"), "088fe71d17fb094543a6a3aa8a22165106ef3a700ce4c58ba0c81d5b9f983cf4"),
+    (cancel(), "76516b8f6bcbe5ba900ed39a0e5ae38447c768b75f4be6ee265007cef9c69b6e"),
   ]
   for (action, input) in expected {
     let command = FactoryCommand(action)
@@ -332,6 +423,7 @@ extension LocalServer {
   func settles(_ change: [String: any Sendable], without gone: String? = nil) async throws -> Bool {
     let folder = CommandTestsFolder()
     let server = try await LocalServer(whole: true) { question in
+      if question.path.hasSuffix("/tickets") { return (try? queue()).map { .init(body: $0) } }
       guard let id = question.json?["commandId"] as? String,
         let whole = try? example(
           "commands/CommandReceipt/applied",
@@ -342,7 +434,7 @@ extension LocalServer {
       if let gone { receipt[gone] = nil }
       return (try? JSONSerialization.data(withJSONObject: receipt)).map { .init(status: 202, body: $0) }
     }
-    let said = try? await connect(server.address, folder.url).send(FactoryCommand(.start("LIB-7")))
+    let said = try? await connect(server.address, folder.url).send(FactoryCommand(start))
     #expect(folder.files.count == 1)
     return said != nil
   }

@@ -37,6 +37,8 @@ public final class FactorySession {
   public private(set) var state = State.opening
   /// Shown one by one, from the first. Each stays noted until the owner has seen it.
   public private(set) var ends: [End] = []
+  /// The end to show now. It waits for the screens: they take up an approval from its note, which goes with the OK.
+  package var shownEnd: End? { if case .open = state { ends.first } else { nil } }
   /// The owner wants to send what an earlier login has sent, too, and nobody can say how that ended.
   public private(set) var stuck: FactoryCommand?
   /// False when this device can't keep the login, so that it is asked for again at the next start.

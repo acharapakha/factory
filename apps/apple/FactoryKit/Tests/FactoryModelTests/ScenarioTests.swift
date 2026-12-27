@@ -164,6 +164,23 @@ func aRequestThatMovesOnCanNotBeDecided(_ scenario: Scenario, _ standing: Approv
   #expect(!late.canApprove && late.question == nil)
 }
 
+/// Why: a yes to an earlier question would else stand in for the one that never got an answer.
+@MainActor @Test func aQuestionFromBeforeAnswersForNoOther() async throws {
+  let source = StandInSource(.everyday, pace: quick)
+  let board = ScreenController<Board>.board(source)
+  await board.refresh()
+  let listed = try #require(board.state.value?.approvals.first)
+  let screen = ApprovalController(listed, board: board, source)
+  await screen.card.refresh()
+  await screen.prepare()
+  #expect(screen.question == .yes)
+  // Somebody else closes it, and nothing here has asked since.
+  _ = try await source.send(FactoryCommand(.reject(listed.id, digest: listed.digest, reason: "No")))
+  await screen.prepare()
+  #expect(screen.question == nil && screen.questionProblem == .gone)
+  #expect(await !screen.approve())
+}
+
 /// Why: the factory has one item of a project open at a time, and refuses a start until that has ended.
 @MainActor @Test func anOpenItemHoldsUpTheNextStart() async throws {
   let source = StandInSource(.nothingOpen, pace: quick)
@@ -176,7 +193,7 @@ func aRequestThatMovesOnCanNotBeDecided(_ scenario: Scenario, _ standing: Approv
   #expect(commands.startHold(of: "LIB-40", board, queue) == .started)
   #expect(commands.startHold(of: "LIB-48", board, queue) == .waitsFor(["LIB-40"]))
   #expect(commands.startHold(of: "LIB-99", board, queue) == .notListed)
-  #expect(await commands.send(.start("LIB-51"), board, queue))
+  #expect(await commands.send(start(queue, "LIB-51"), board, queue))
   commands.dismiss()
   await board.refresh()
   let hold = commands.startHold(of: "LIB-52", board, queue)
@@ -185,7 +202,7 @@ func aRequestThatMovesOnCanNotBeDecided(_ scenario: Scenario, _ standing: Approv
     return
   }
   #expect(items.map(\.ticket) == ["LIB-51"] && hold?.text.contains("LIB-51") == true)
-  #expect(await !commands.send(.start("LIB-52"), board, queue))
+  #expect(await !commands.send(start(queue, "LIB-52"), board, queue))
   #expect(commands.state == .ready)
   // Why: delivered work is open until it is closed, although nobody is at work on it.
   #expect(try await StandInSource(.everyday, pace: quick).board().openWork.contains { $0.ticket == "LIB-31" })
@@ -210,19 +227,58 @@ func aRequestThatMovesOnCanNotBeDecided(_ scenario: Scenario, _ standing: Approv
   #expect(hold(boardAt: now, queueAt: now - 61, askedAt: now) == .notCurrent)
 }
 
+/// What a screen sends for what it shows now.
+@MainActor private func start(_ queue: ScreenController<TicketQueue>, _ key: TicketKey) -> FactoryCommand.Action {
+  .start(key, seen: queue.state.value?.answer?.tickets.first { $0.key == key })
+}
+@MainActor private func version(_ board: ScreenController<Board>, _ id: ItemID) -> ItemVersion? {
+  board.state.value?.item(id)?.record.version
+}
+
 /// Why: a sheet that was opened for a stopped run must not end the work that somebody else has let go on since.
 @MainActor @Test func anItemsCommandIsCheckedAgainWhenItIsSent() async throws {
   let source = StandInSource(.everyday, pace: quick)
   let (board, queue) = (ScreenController<Board>.board(source), ScreenController<TicketQueue>.queue(source))
   await board.refresh()
   let commands = CommandController(source, about: .item("item-35"))
-  #expect(commands.offers(.resume("item-35"), board, queue) && commands.offers(.cancel("item-35", reason: nil), board, queue))
-  #expect(!commands.offers(.resume("item-40"), board, queue))
-  await CommandController(source).send(.resume("item-35"))
+  let seen = version(board, "item-35")
+  let (resume, cancel) = (
+    FactoryCommand.Action.resume("item-35", seen: seen), FactoryCommand.Action.cancel("item-35", seen: seen, reason: nil)
+  )
+  #expect(commands.offers(resume, board, queue) && commands.offers(cancel, board, queue))
+  #expect(!commands.offers(.resume("item-35", seen: nil), board, queue))
+  // The same offer for another stopped run is another offer.
+  let other = ItemVersion(revision: seen?.revision ?? "", stoppedRuns: ["run-other"])
+  #expect(!commands.offers(.resume("item-35", seen: other), board, queue))
+  #expect(!commands.offers(.resume("item-40", seen: version(board, "item-40")), board, queue))
+  await CommandController(source).send(resume)
+  // The board doesn't know it yet, and the source does.
+  #expect(await commands.send(cancel, board, queue))
+  guard case .refused(_, .notAsShown) = commands.state else {
+    Issue.record("\(commands.state)")
+    return
+  }
+  commands.dismiss()
   await board.refresh()
-  #expect(await !commands.send(.resume("item-35"), board, queue))
-  #expect(await !commands.send(.cancel("item-35", reason: nil), board, queue))
+  #expect(await !commands.send(resume, board, queue))
+  #expect(await !commands.send(cancel, board, queue))
   #expect(commands.state == .ready)
+}
+
+/// Why: a ticket with another title is another thing to do.
+@MainActor @Test func aTicketIsStartedOnlyAsItWasSeen() async throws {
+  let source = StandInSource(.nothingOpen, pace: quick)
+  let (board, queue) = (ScreenController<Board>.board(source), ScreenController<TicketQueue>.queue(source))
+  await board.refresh()
+  await queue.refresh()
+  let commands = CommandController(source)
+  let ticket = try #require(queue.state.value?.answer?.tickets.first { $0.key == "LIB-51" })
+  let earlier = TicketQueue.Ticket(
+    key: ticket.key, title: "Something else", url: ticket.url, isStarted: false, priority: ticket.priority,
+    createdAt: ticket.createdAt, isReady: true, dependsOn: [])
+  #expect(commands.offers(.start("LIB-51", seen: ticket), board, queue))
+  #expect(!commands.offers(.start("LIB-51", seen: earlier), board, queue))
+  #expect(!commands.offers(.start("LIB-51", seen: nil), board, queue))
 }
 
 #if os(macOS)
@@ -262,7 +318,7 @@ func theMadeUpChangesAreGits(_ bytes: Data) throws {
   // An item that is at work counts, also when the tracker doesn't know it yet.
   let ticket = try #require(try await source.queue(.whenOld).answer?.tickets.first { $0.key == "LIB-51" })
   let commands = CommandController(source, about: .ticket("LIB-51"))
-  await commands.send(.start("LIB-51"))
+  await commands.send(.start("LIB-51", seen: ticket))
   #expect(try await startable() == [])
   #expect(try await !source.board().canStart(ticket))
 }
@@ -316,7 +372,7 @@ func theMadeUpChangesAreGits(_ bytes: Data) throws {
 
 @MainActor @Test func aCommandThatNeverLeftSaysSo() async {
   let commands = CommandController(StandInSource(.commandNotSent, pace: quick))
-  await commands.send(.resume("item-35"))
+  await commands.send(.resume("item-35", seen: nil))
   guard case .refused(_, .notSent(.offline)) = commands.state else {
     Issue.record("\(commands.state)")
     return

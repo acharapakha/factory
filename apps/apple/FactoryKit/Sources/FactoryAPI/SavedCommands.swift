@@ -20,8 +20,8 @@ struct SavedCommands: Sendable {
       switch command.action {
       case .approve(let approval, let digest, _), .reject(let approval, let digest, _), .withdraw(let approval, let digest):
         (subject, self.digest) = (approval.rawValue, digest.rawValue)
-      case .start(let ticket): (subject, digest) = (ticket.rawValue, nil)
-      case .resume(let item), .cancel(let item, _): (subject, digest) = (item.rawValue, nil)
+      case .start(let ticket, _): (subject, digest) = (ticket.rawValue, nil)
+      case .resume(let item, _), .cancel(let item, _, _): (subject, digest) = (item.rawValue, nil)
       }
     }
     var command: FactoryCommand? {
@@ -30,9 +30,9 @@ struct SavedCommands: Sendable {
       case (.approve, let digest?): action = .approve(ApprovalID(subject), digest: digest, code: nil)
       case (.reject, let digest?): action = .reject(ApprovalID(subject), digest: digest, reason: "")
       case (.withdraw, let digest?): action = .withdraw(ApprovalID(subject), digest: digest)
-      case (.start, nil): action = .start(TicketKey(subject))
-      case (.resume, nil): action = .resume(ItemID(subject))
-      case (.cancel, nil): action = .cancel(ItemID(subject), reason: nil)
+      case (.start, nil): action = .start(TicketKey(subject), seen: nil)
+      case (.resume, nil): action = .resume(ItemID(subject), seen: nil)
+      case (.cancel, nil): action = .cancel(ItemID(subject), seen: nil, reason: nil)
       default: return nil
       }
       return FactoryCommand(action, id: id)
