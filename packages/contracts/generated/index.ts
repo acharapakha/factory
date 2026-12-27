@@ -470,11 +470,15 @@ export type { ToolCatalogueEntry } from "./types/tools/ToolCatalogueEntry.ts";
 export type { UsageGetInput } from "./types/tools/UsageGetInput.ts";
 export type { MeasurementQuality } from "./types/usage/MeasurementQuality.ts";
 export type { ObservationDisposition } from "./types/usage/ObservationDisposition.ts";
+export type { ProjectSpend } from "./types/usage/ProjectSpend.ts";
 export type { QuotaObservation } from "./types/usage/QuotaObservation.ts";
 export type { QuotaQuery } from "./types/usage/QuotaQuery.ts";
 export type { QuotaState } from "./types/usage/QuotaState.ts";
 export type { QuotaWindow } from "./types/usage/QuotaWindow.ts";
+export type { SpendMonth } from "./types/usage/SpendMonth.ts";
 export type { SpendRollup } from "./types/usage/SpendRollup.ts";
+export type { SpendStart } from "./types/usage/SpendStart.ts";
+export type { SpendSubtotal } from "./types/usage/SpendSubtotal.ts";
 export type { SpendTotal } from "./types/usage/SpendTotal.ts";
 export type { UsageEntry } from "./types/usage/UsageEntry.ts";
 export type { UsageQuantity } from "./types/usage/UsageQuantity.ts";
@@ -1030,11 +1034,15 @@ export {
 export {
   validateMeasurementQuality,
   validateObservationDisposition,
+  validateProjectSpend,
   validateQuotaObservation,
   validateQuotaQuery,
   validateQuotaState,
   validateQuotaWindow,
+  validateSpendMonth,
   validateSpendRollup,
+  validateSpendStart,
+  validateSpendSubtotal,
   validateSpendTotal,
   validateUsageEntry,
   validateUsageQuantity,

@@ -27,6 +27,7 @@ export type ProjectOperationId =
   | "GetInboxEntry"
   | "GetLeaseQueuePosition"
   | "GetProjectCapabilities"
+  | "GetProjectSpend"
   | "GetSettingsChallenge"
   | "GetSpend"
   | "GetTicket"

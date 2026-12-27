@@ -101,6 +101,22 @@ test("the work status client binds the result to the requested project and item"
   await assert.rejects(client.getWorkStatus("item-1"), /invalid/i);
 });
 
+test("the spend report is bound to the project and rejects floating-point money", async (t) => {
+  const report = fixture("usage/ProjectSpend/estimate");
+  assert.ok("total" in report && report.total && typeof report.total === "object");
+  const requests = replies(
+    t,
+    Response.json(report),
+    Response.json({ ...report, projectId: "other" }),
+    Response.json({ ...report, total: { ...report.total, pricedUsd: 2 } }),
+  );
+  const client = sdk.createClient(options);
+  assert.deepEqual(await client.getProjectSpend(), report);
+  assert.equal(requests[0]?.url, `${baseUrl}/v1/projects/proj-1/spend`);
+  await assert.rejects(client.getProjectSpend(), /Invalid API response/);
+  await assert.rejects(client.getProjectSpend(), /Invalid API response/);
+});
+
 test("the work status client accepts new states and enforces omission rules", async (t) => {
   const status = { ...waiting.value, status: "waiting_review" };
   replies(t, Response.json(status), Response.json({ ...status, tasks: { ...status.tasks, omitted: 1 } }));
@@ -145,6 +161,7 @@ test("catalogued routes are callable, with scoped paths, queries and one depreca
     "getLeaseQueuePosition",
     "getMachineCommand",
     "getProjectCapabilities",
+    "getProjectSpend",
     "getSettingsChallenge",
     "getSpend",
     "getTicket",

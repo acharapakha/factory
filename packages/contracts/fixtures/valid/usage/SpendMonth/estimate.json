@@ -1,0 +1,16 @@
+{
+  "value": {
+    "month": "2026-01",
+    "total": {
+      "tokens": "500000",
+      "pricedUsd": "2.00",
+      "atMost": true,
+      "reports": 1,
+      "unpricedAttempts": 0,
+      "receiptDatedReports": 1,
+      "pendingAttempts": 0,
+      "missingAttempts": 0,
+      "legacyTurnsWithoutReports": 0
+    }
+  }
+}

@@ -110,11 +110,11 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
   const { stdout } = child;
   assert.ok(stdout);
   const [port]: unknown[] = await Promise.race([once(createInterface({ input: stdout }), "line"), closed]);
-  const client = (who: string) =>
+  const client = (who: string, target = projectId) =>
     createClient({
       baseUrl: `http://127.0.0.1:${port}`,
       token: `token-${who}`,
-      projectId,
+      projectId: target,
       onDeprecation: () => {},
     });
   const start = (id: string, ticketRef = "EX-1", as = "owner", workType?: string, expectedRevision?: string) => {
@@ -135,6 +135,7 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
   };
   return {
     ...project,
+    client,
     release,
     owner: client("owner"),
     member: client("member"),
@@ -1098,6 +1099,94 @@ test("a missing run needs its own proof even when the item workflow closed", asy
   assert.equal((await relay(missingRun))?.state, "delivered");
   assert.equal((await owner.getWorkReason(id)).endReason, "workflow_end_unproven");
   assert.equal((await readRunState(context, runId))?.state.tag, "cancelled");
+});
+
+test("only the owner in person can read project spend and only for their own project", async (t) => {
+  const { client, owner, member, unverified, start } = await setup(t);
+  const other = await openProject(t);
+  const itemId = (await start("first")).resultingRef?.id;
+  assert.ok(validateItemId(itemId));
+  for (const caller of [member, unverified, client("program"), client("owner", other.projectId)])
+    await assert.rejects(caller.getProjectSpend(), problem("access_denied"));
+  const report = await owner.getProjectSpend();
+  assert.equal(report.tickets[0]?.starts[0]?.itemId, itemId);
+  assert.equal(report.total.pricedUsd, null);
+});
+
+// An estimate can be an upper bound on the priced part while the project still has gaps.
+test("project spend keeps gaps separate and prices a late report in its admission month", async (t) => {
+  const project = await setup(t);
+  const { owner, context, asOwner, start } = project;
+  const id = (await start("first")).resultingRef?.id;
+  assert.ok(validateItemId(id));
+  const run = await startRun(project, "priced", {
+    item: id.slice("item-".length),
+    provider: "claude",
+    model: "claude-sonnet-5-6",
+  });
+  const other = await startRun(project, "unlisted");
+  await asOwner(`update public.settings_snapshots set snapshot=jsonb_set(snapshot,'{values,spend.hard_cap}',
+    '{"variant":"money","limit":{"amount":"1.00","currency":"USD"}}')`);
+  await asOwner(`insert into public.turn_meter
+    select t.project_id,t.run_id,t.generation,t.attempt_id,t.logical_turn_seq,a.snapshot_id,
+      '2026-02-01 00:30+01'::timestamptz,'allow',null
+    from public.turns t join public.session_assemblies a using(project_id,run_id) where t.run_id='run-priced'`);
+  const count = (attempt: typeof run, newInputTokens: number) =>
+    recordTurnUsage(context, {
+      runId: attempt.runId,
+      generation: attempt.fence.generation,
+      turn: attempt.logicalTurn.logicalTurnSeq,
+      newInputTokens,
+      cachedInputTokens: 0,
+      outputTokens: 0,
+    });
+  await count(other, 25);
+  const pending = await owner.getProjectSpend();
+  assert.equal(pending.total.pendingAttempts, 1);
+  assert.equal(pending.total.unpricedAttempts, 1);
+  assert.equal(pending.total.pricedUsd, null);
+  assert.equal(pending.unlinked[0]?.itemId, other.itemId);
+  assert.equal(pending.unlinked[0]?.total.unpricedAttempts, 1);
+  await run.replace();
+  const missing = (await owner.getProjectSpend()).tickets[0]?.total;
+  assert.ok(missing);
+  assert.deepEqual(
+    [missing.pendingAttempts, missing.missingAttempts, missing.tokens, missing.pricedUsd],
+    [0, 1, null, null],
+  );
+
+  await count(run, 250_000);
+  const report = await owner.getProjectSpend();
+  assert.deepEqual(report.total, {
+    tokens: "250025",
+    pricedUsd: "1.00",
+    atMost: true,
+    reports: 2,
+    unpricedAttempts: 1,
+    receiptDatedReports: 1,
+    pendingAttempts: 0,
+    missingAttempts: 0,
+    legacyTurnsWithoutReports: 0,
+  });
+  const [ticket] = report.tickets;
+  assert.ok(ticket);
+  assert.equal(ticket.ticketIdentifier, "EX-1");
+  const [first] = ticket.starts;
+  assert.ok(first);
+  assert.equal(first.tryNumber, 1);
+  assert.deepEqual(first.limit, { unit: "USD", amount: "1.00", hard: true });
+  assert.equal(first.state, "reached");
+  assert.deepEqual(first.crossed, [0.5, 1]);
+  assert.deepEqual(first.total, ticket.total);
+  assert.equal(ticket.total.atMost, true);
+  assert.equal(ticket.total.pricedUsd, "1.00");
+  assert.deepEqual(first.months, [{ month: "2026-01", total: ticket.total }]);
+  assert.deepEqual(ticket.months, first.months);
+  assert.deepEqual(
+    report.months.find(({ month }) => month === "2026-01"),
+    first.months[0],
+  );
+  assert.doesNotMatch(JSON.stringify(report), /Title|Body|objective|claude|effort/);
 });
 
 // Why: time and tokens are what the owner pays with. Another item's, a member's look or a wait must not get in.

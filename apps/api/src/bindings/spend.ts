@@ -1,7 +1,8 @@
 import { type SpendRollup, validateItemId } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
+import { projectSpend } from "@acharapakha/factory-features/session/api";
 import { isOwner, type ProjectContext, readTogether } from "@acharapakha/factory-platform-db";
-import { open, type Repositories } from "./commands.ts";
+import { open, openForOwner, type Repositories } from "./commands.ts";
 import { type Binding, OperationProblem } from "./http.ts";
 
 /**
@@ -52,6 +53,13 @@ const spendOf = (context: ProjectContext, itemId: SpendRollup["rootItemId"]): Pr
 /** Only the project's owner sees what its work uses. A member and a stranger get the same refusal. */
 export function spendBindings(db: Repositories): readonly Binding[] {
   return [
+    [
+      "GetProjectSpend",
+      async (caller, _input, { projectId }) => {
+        const context = await openForOwner(db, caller, projectId);
+        return context && projectSpend(context);
+      },
+    ],
     [
       "GetSpend",
       async (caller, input, { projectId, id }) => {

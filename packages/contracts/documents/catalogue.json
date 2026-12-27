@@ -1379,7 +1379,7 @@
       "family": "projects",
       "name": "ProjectOperationId",
       "major": 1,
-      "digest": "sha256:496d67894c45721f3752b03f0871ffbef7b0c80b71c26b70a28223eac6a0282a"
+      "digest": "sha256:a9e45c36a842696d757b4c0838daa70bb1ad98632659c2b27b20ec668188845f"
     },
     "urn:factory:publication:Publication:1": {
       "family": "publication",
@@ -2833,6 +2833,12 @@
       "major": 1,
       "digest": "sha256:65791a63b0091c1522dc1404b2ab0e5a1cb53df1485c985822966a847827f20e"
     },
+    "urn:factory:usage:ProjectSpend:1": {
+      "family": "usage",
+      "name": "ProjectSpend",
+      "major": 1,
+      "digest": "sha256:378c17ffa98a1197e2adb755de0cac37f8a04ccf5029fcf8cd9612a9a85e29d6"
+    },
     "urn:factory:usage:QuotaObservation:1": {
       "family": "usage",
       "name": "QuotaObservation",
@@ -2857,11 +2863,29 @@
       "major": 1,
       "digest": "sha256:d2c62465f27ead1b6fc23129762a7bf26b8a5855698e6c0c9274f962f0036a60"
     },
+    "urn:factory:usage:SpendMonth:1": {
+      "family": "usage",
+      "name": "SpendMonth",
+      "major": 1,
+      "digest": "sha256:3a555750e44b782bca2d98d7239c44833bfb2696933eedaecc8f77c4c9993aca"
+    },
     "urn:factory:usage:SpendRollup:1": {
       "family": "usage",
       "name": "SpendRollup",
       "major": 1,
       "digest": "sha256:f21980eed9d63367fa78fc991b13ae1054a5975a1f9c5ddb714a0a95585e6944"
+    },
+    "urn:factory:usage:SpendStart:1": {
+      "family": "usage",
+      "name": "SpendStart",
+      "major": 1,
+      "digest": "sha256:87ab49a17c7de474aa4a78a6d7d19af35a812c790f7a85f86e0b762deb5ce7ec"
+    },
+    "urn:factory:usage:SpendSubtotal:1": {
+      "family": "usage",
+      "name": "SpendSubtotal",
+      "major": 1,
+      "digest": "sha256:3b347d8ee2652de6b1796d21d3c41cae7ab13e540c44e4b338db3c8b25e7b237"
     },
     "urn:factory:usage:SpendTotal:1": {
       "family": "usage",
@@ -6481,6 +6505,26 @@
       "status": 200,
       "outputSchemaId": "urn:factory:projects:ProjectCapabilities:1",
       "outputDigest": "sha256:a573f257b77f369ed674fe4b2ec444d1af0442ee7d5837dc6eb5d06606850b94"
+    },
+    {
+      "operationId": "GetProjectSpend",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/spend",
+      "actors": ["owner"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:usage:ProjectSpend:1",
+      "outputDigest": "sha256:378c17ffa98a1197e2adb755de0cac37f8a04ccf5029fcf8cd9612a9a85e29d6"
     },
     {
       "operationId": "GetSettingsChallenge",
