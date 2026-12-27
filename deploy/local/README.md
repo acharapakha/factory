@@ -78,6 +78,8 @@ With `approvalCode: false`, don't open the API's port to other machines, for exa
 
 Some changes can't be taken back. The card then begins with `MAKE A CRITICAL CHANGE` and says why. Fixed rules decide that: they look for changes to stored data, removed or changed parts of a published contract, a package version to publish, workflow jobs that can act outside the repository, local actions, private text, and questions that are still open. A change to these rules counts too. No rule judges whether a change is right. An install script in a `package.json` counts as ordinary code, because the tests of a change can run any code as well: look at it in the review.
 
+Not quite right? `send-back <approval> "<what should be different>"` closes the request for good. The agent goes on from its change with your words, and then the factory asks you again. A ticket can go back twice. From then on only you can approve what comes of it, as after `withdraw`. `reject` ends it. If you start the ticket again, that is a new start, and its returns count from zero. Your words go to the agent and into the factory's storage. The factory puts them into no commit, branch or pull request, and tells the agent not to quote them. The card shows every commit message before you approve. A ticket that was started before this version can't go back.
+
 `approve <approval> --yes <digest> --unless-critical` approves only a change that no rule calls critical. This is a promise of the program that asks: whoever has your login can leave the option out.
 
 To add files of your own, write one line into `~/.factory/project.yaml`. It counts from the next start and for changes that are checked after it:
@@ -204,8 +206,16 @@ pnpm factory:board
 The browser stays signed in for 30 days, also after a restart. If the board ends or can't start, the rest of the factory goes on. The board is started again up to three times, after 5 seconds, 30 seconds and 2 minutes. If it then stays off, a line in the factory's terminal says why and how to get it back. To sign out every browser, remove `~/.factory/board/sessions.json`. The board has a login of its own. This ends it until the next start:
 
 ```sh
-FACTORY_LOGIN_ROOT="$HOME/.factory/logins" node apps/api/src/main.ts login revoke web
+FACTORY_LOGIN_ROOT="$HOME/.factory/logins" node apps/api/src/main.ts login revoke factory-board
 ```
+
+Earlier versions used the login `web` on the `api` channel for the board. On startup the factory revokes that login once and prints a line when it does. A login named `web` on another channel stays active.
+
+## Device logins
+
+For a separate owner login, run `login create desk --channel macos` or `login create phone --channel ios` with the same login root and API program as above. The board uses `--channel web`. A new owner login defaults to `api`. You can also specify `--channel api`. Keep the printed credential private.
+
+`login list` shows the channel or the delegated program. Creating the same device again replaces its credential and preserves its channel or delegation. Use a new name to change either. Only programs use `--via`.
 
 ## Good to know
 

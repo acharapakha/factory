@@ -144,6 +144,31 @@ test("a workflow is critical when a job that can act outside changes in any way"
     assert.deepEqual(rules([changed(path, flow("if: true"), flow(plain)), added(path, flow(plain))]), [], plain);
 });
 
+// Why: anyone can give a runner of their own a name that looks like a hosted one, and it keeps what a job did to it.
+test("only the labels that GitHub documents name a hosted runner", () => {
+  const path = ".github/workflows/a.yml";
+  const on = (runsOn: string) => {
+    const text = (minutes: number) =>
+      flow(`timeout-minutes: ${minutes}`).replace("runs-on: ubuntu-latest", `runs-on: ${runsOn}`);
+    return rules([changed(path, text(5), text(9))]);
+  };
+  for (const runsOn of [
+    "macos-mini",
+    "ubuntu-gpu",
+    "windows-build",
+    "ubuntu-latest-mine",
+    "ubuntu-24.04-arm64",
+    "Ubuntu-Latest",
+    "[ubuntu-latest, mine]",
+    "{ group: ubuntu-latest }",
+    "{ labels: ubuntu-latest }",
+    "ubuntu-${{ inputs.version }}",
+  ])
+    assert.deepEqual(on(runsOn), [["outside_effect", path]], runsOn);
+  for (const label of ["ubuntu-slim", "ubuntu-24.04-arm", "windows-11-vs2026-arm", "macos-26-intel", "xcode-27-xlarge"])
+    assert.deepEqual(on(label), [], label);
+});
+
 // Why: a local action runs inside the jobs that use it, and nobody can tell from the change which ones these are.
 test("any change to a local action is critical, and any other file beside the workflows when it sends something out", () => {
   for (const file of [".github/actions/a/action.yml", ".github/actions/a/run.sh"]) {
@@ -241,7 +266,7 @@ test("in the larger files only the code that decides who approves needs the owne
     ["packages/features/broker/src/activities/dispatch.ts", 1],
     ["packages/features/ship/src/activities/assess.ts", 3],
     ["packages/features/ship/src/activities/bind.ts", 2],
-    ["packages/features/ship/src/activities/store.ts", 3],
+    ["packages/features/ship/src/activities/store.ts", 4],
     ["packages/features/session/src/activities/host/push.ts", 4],
     ["packages/features/projects/src/api/index.ts", 4],
     ["apps/api/src/bindings/approvals.ts", 3],
@@ -358,6 +383,7 @@ const facts: CriticalGateFacts = {
   ownSources: ["ticket", "comment"],
   ticketNamed: [],
   takenBack: false,
+  sentBack: false,
 };
 
 // Why: these findings stand on every change today, so counting them would make every change critical.
@@ -384,6 +410,7 @@ test("the usual findings of the gate are not critical, and every other open one 
     assert.equal(found?.rule, "taken_back");
     assert.match(found?.reason ?? "", reason);
   }
+  assert.deepEqual(said({ sentBack: true }), [["sent_back", "Your words to the agent"]]);
 });
 
 // Why: the wire takes 50 subjects, and the owner must still see that there are more.

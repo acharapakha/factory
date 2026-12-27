@@ -22,6 +22,15 @@ describe("apps/worker process startup", () => {
     assert.match(out.stderr, /shared.*not supported/i);
   });
 
+  // Why: the switch that kills a process at a chosen point must never pass unnoticed into a real one.
+  test("refuses the test switch for faults", () => {
+    for (const NODE_ENV of ["production", "test"]) {
+      const out = runWorker({ FACTORY_PROJECTS: P1, FACTORY_FAULTS: "commit-turn.before-commit", NODE_ENV });
+      assert.equal(out.status, 1);
+      assert.match(out.stderr, /FACTORY_FAULTS is a test switch/);
+    }
+  });
+
   // Why: a worker without its one project, or with an invalid project ID, must fail closed before connecting.
   test("refuses missing, several or invalid projects at startup", () => {
     for (const [projects, reason] of [
@@ -48,6 +57,7 @@ describe("apps/worker process startup", () => {
     const own = {
       ...{ FACTORY_PROJECTS: P1, FACTORY_WORKFLOW_BUILD: "build", FACTORY_INSTANCE_ID: "local" },
       ...{ FACTORY_HOST_ID: "host", FACTORY_DATA_ROOT: "/nowhere", FACTORY_SANDBOX_IMAGE: "image" },
+      FACTORY_SCANNER: "/nowhere/scanner",
     };
     const other = "22222222-aaaa-4222-8222-222222222222";
     for (const [settings, reason] of [

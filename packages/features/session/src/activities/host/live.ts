@@ -35,6 +35,7 @@ export function liveAnswers(options: {
     } catch {
       throw new Error("no_live_answer");
     }
+    if (name === "used" && (status === 400 || status === 409)) throw new Refusal("usage_refused");
     if (typeof body === "object" && body !== null) {
       if (status === 200 && "answer" in body && valid(body.answer)) return body.answer;
       if (status === 409 && "code" in body && body.code === "attempt_superseded") throw new Refusal(body.code);

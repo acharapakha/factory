@@ -7,7 +7,7 @@ import { defaults, expired, within } from "./limits.ts";
 import { clean, type GatewayConfig, type GatewayOptions, problem, toolsFor } from "./tools.ts";
 
 export { type GatewayStoreOptions, gatewayStore } from "../store.ts";
-export type { Admission, GatewayOptions } from "./tools.ts";
+export { type Admission, type GatewayOptions, scanJson } from "./tools.ts";
 
 const address = "127.0.0.1";
 const path = "/mcp/v1";
@@ -109,11 +109,12 @@ async function handle(request: IncomingMessage, response: ServerResponse, option
   // A reply can repeat the ID and the protocol version.
   const repeated = ["id" in message ? message.id : null, ...headers.values()];
   if (!clean(repeated, token, options)) return refuse(response, "invalid_request");
-  const tools = toolsFor(run, options, token, message);
+  if (response.destroyed) return;
+  const controller = new AbortController();
+  response.once("close", () => controller.abort());
+  const tools = toolsFor(run, options, token, message, controller.signal);
   if (!tools.ok) return refuse(response, tools.error);
   const handler = createMcpHandler(() => tools.value.server);
-  const controller = new AbortController();
-  response.on("close", () => controller.abort());
   try {
     const reply = await handler.fetch(
       new Request(`http://${host}${path}`, { method: "POST", headers, signal: controller.signal }),

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { test } from "node:test";
-import { type BoundBatch, validateLogicalTurn } from "@acharapakha/factory-contracts";
+import { type BoundBatch, type JournalRef, validateLogicalTurn } from "@acharapakha/factory-contracts";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { deliveryTransition } from "@acharapakha/factory-domain/channel";
 import { bindBatch, readTogether, recordSettingsLayer, reserveTurn } from "@acharapakha/factory-platform-db";
@@ -111,10 +111,28 @@ test("the live attempt gets the stored facts of its own run, and a replaced one 
   // Numbers for a turn that this attempt never held would stay and keep the right ones out.
   for (const wrong of [{ turn: used.turn + 1 }, { generation: next.generation + 1 }])
     await assert.rejects(host.used({ ...used, ...numbers, ...wrong }), { code: "attempt_superseded" });
-  await assert.rejects(host.used({ ...used, ...numbers, cachedInputTokens: 1e12 }), { code: "invalid_request" });
+  await assert.rejects(host.used({ ...used, ...numbers, cachedInputTokens: 1e10 + 1 }), { code: "invalid_request" });
   await host.used({ ...used, ...numbers });
   await host.used({ ...used, ...numbers, outputTokens: 999 });
+  const attempts = () => readTogether(context, (read) => read.itemAttemptUsage(itemId));
+  const identity = {
+    ...used,
+    traversalId: run.assembly.traversalId,
+    stageId: "build",
+    provider: "local",
+    model: "model",
+  };
+  assert.deepEqual(await attempts(), [
+    { ...identity, counts: numbers },
+    { ...identity, generation: next.generation, counts: null },
+  ]);
+  assert.equal(await readTogether(context, async (read) => (await read.itemUsage(itemId)).uncounted), 0);
   await host.used({ ...used, ...numbers, generation: next.generation });
+  await host.used({ ...used, ...numbers, generation: next.generation, cachedInputTokens: 1e10 });
+  assert.deepEqual(
+    (await attempts()).map(({ counts }) => counts),
+    [numbers, numbers],
+  );
   await assert.rejects(host.used({ ...used, ...numbers, runId: aFence({ runId: "unknown" }).runId }));
   const usage = await readTogether(context, (read) => read.itemUsage(itemId));
   assert.deepEqual(
@@ -128,6 +146,72 @@ test("the live attempt gets the stored facts of its own run, and a replaced one 
       ],
     ],
   );
+
+  // Give the adopting fence an assembly too, so it would be counted without the explicit exclusion.
+  const third = await run.replace();
+  assert.ok(!("refused" in (await run.resume(third))));
+  const journalRef = "sealed-journal";
+  const journal: JournalRef = {
+    variant: "found",
+    projectId,
+    runId: fence.runId,
+    logicalTurn,
+    fence: next,
+    batchId: batch.batchId,
+    phase: "completed",
+    journalId: journalRef,
+    digest: objective,
+    result: {
+      variant: "completed",
+      logicalTurn,
+      fence: next,
+      journalRef,
+      journalDigest: objective,
+      consumedDeliveryIds: [],
+      stagedRequests: [],
+      failureObservations: [],
+      stopReason: "end",
+      turnOutcome: "continue",
+      usageRef: "usage",
+    },
+  };
+  await reserveTurn(
+    context,
+    {
+      projectId,
+      assignmentId,
+      fence: third,
+      requestId: "adopt-sealed",
+      adoption: {
+        variant: "adopt_completed_journal",
+        turn: logicalTurn,
+        priorFence: next,
+        journalDigest: journal.digest,
+      },
+    },
+    testRunRules,
+    journal,
+  );
+  assert.deepEqual(
+    (await attempts()).map(({ generation }) => generation),
+    [fence.generation, next.generation],
+  );
+  // Re-enter build with a different traversal, provider and model.
+  const otherRun = await startRun(project, "two", { item: "one", provider: "other", model: "other-model" });
+  assert.deepEqual(await attempts(), [
+    { ...identity, stageId: null, counts: numbers },
+    { ...identity, stageId: null, generation: next.generation, counts: numbers },
+    {
+      runId: otherRun.runId,
+      turn: otherRun.logicalTurn.logicalTurnSeq,
+      generation: otherRun.fence.generation,
+      traversalId: otherRun.assembly.traversalId,
+      stageId: "build",
+      provider: "other",
+      model: "other-model",
+      counts: null,
+    },
+  ]);
 
   // A stopping item may still push, so what its runs left has to stay.
   const asked = { projectId, runIds: [fence.runId, aFence({ runId: "unknown" }).runId] };

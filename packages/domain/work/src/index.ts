@@ -33,6 +33,7 @@ export {
   type WaitCycle,
   type WaitForEdge,
 } from "./lineage.ts";
+export { assessCandidate, type LocalCandidateState, orderCandidates } from "./readiness.ts";
 export {
   type ChosenBy,
   candidateEdges,

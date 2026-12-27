@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { chmodSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { serveHostQuestions } from "@acharapakha/factory-features/session/api";
+import { type HostQuestions, serveHostQuestions } from "@acharapakha/factory-features/session/api";
 import { ACCOUNT, KEY, machine, PROJECT } from "./machine.ts";
 
 function start(env: Readonly<Record<string, string>>) {
@@ -23,7 +23,10 @@ function start(env: Readonly<Record<string, string>>) {
 // and an answer for every called activity. A runner that took work without the check would have to refuse each start.
 test("the runner checks the program before it connects", (t) => {
   const { env } = machine(t);
-  assert.match(start(env), /^Runner stopped: .*(connect|transport)/i);
+  assert.match(
+    start({ ...env, FACTORY_PROJECTS: `${PROJECT},22222222-aaaa-4111-8111-111111111111` }),
+    /^Runner stopped: .*(connect|transport)/i,
+  );
 });
 
 // Why: a session's own listener and a worker that can't stop outlive a failure. The start would wait for this program.
@@ -42,14 +45,17 @@ test("a runner that failed ends, though something is still open", () => {
 /** An API that knows only whether work is open. The runner runs beside it, because it has to answer meanwhile. */
 async function startBeside(t: TestContext, open: () => boolean, made: Parameters<typeof machine>[1]) {
   const unasked = async () => assert.fail("not asked at a start");
-  const server = await serveHostQuestions(
-    {
-      ...{ binding: unasked, original: unasked, policy: unasked, turn: unasked, staged: unasked, used: unasked },
-      ended: async () => [],
-      open: async ({ projectId }) => projectId === PROJECT && open(),
-    },
-    KEY,
-  );
+  const questions: HostQuestions = {
+    binding: unasked,
+    original: unasked,
+    policy: unasked,
+    turn: unasked,
+    staged: unasked,
+    used: unasked,
+    ended: async () => [],
+    open: async () => open(),
+  };
+  const server = await serveHostQuestions(new Map([[PROJECT, questions]]), KEY);
   t.after(() => server.close());
   const child = spawn(process.execPath, ["src/main.ts"], {
     cwd: new URL("../", import.meta.url),
@@ -98,6 +104,8 @@ test("a missing or readable private file stops the start and names its place", (
   for (const name of ["account", "key"]) {
     const { env, home } = machine(t);
     const path = join(home, name);
+    writeFileSync(path, "a@b.co");
+    assert.match(start(env), /at least 8 bytes/);
     chmodSync(path, 0o644);
     assert.ok(start(env).includes(`chmod 600 '${path}'`));
     rmSync(path);
@@ -109,7 +117,7 @@ test("a missing or readable private file stops the start and names its place", (
 });
 
 // Why: each forgotten setting must be named at the start, not in the middle of the first run.
-test("every setting of the host is required, and a second project is refused", (t) => {
+test("every setting of the host is required, and a repeated project is refused", (t) => {
   const { env } = machine(t);
   for (const name of Object.keys(env).filter((key) => key.startsWith("FACTORY_"))) {
     const { [name]: _, ...others } = env;
@@ -124,6 +132,5 @@ test("every setting of the host is required, and a second project is refused", (
   const proxy = { FACTORY_PROXY_ID_FILE: "/nonexistent/proxy.id", FACTORY_PROXY_SETTINGS: "/nonexistent/settings" };
   assert.match(start({ ...env, ...proxy }), /proxy's container is not known/);
   assert.match(start({ ...env, FACTORY_SANDBOX_IMAGE: "sandbox-base:local" }), /by digest/);
-  const second = `${env.FACTORY_PROJECTS},22222222-aaaa-4111-8111-111111111111`;
-  assert.match(start({ ...env, FACTORY_PROJECTS: second }), /exactly one project/);
+  assert.match(start({ ...env, FACTORY_PROJECTS: `${PROJECT}, ${PROJECT}` }), /more than once/);
 });

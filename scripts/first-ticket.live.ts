@@ -9,14 +9,15 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { SETTLE_TIME_MS, seedRepository } from "../apps/worker/tests/stand-ins/code-host.ts";
-import { type Machine, plan, prepare, readProject, readStack } from "../deploy/local/factory.ts";
+import { moveBranch, SETTLE_TIME_MS, seedRepository } from "../apps/worker/tests/stand-ins/code-host.ts";
+import { type Machine, plan, prepare, readProject, readStack, startLogins } from "../deploy/local/factory.ts";
 import { type Program, supervise } from "../deploy/local/supervisor.ts";
 import {
   ACCOUNT,
   emptyHome,
   inRepository,
   installClaude,
+  OWNERS_NOTE,
   ownerSteps,
   ownersTerminal,
   repository,
@@ -24,6 +25,7 @@ import {
 } from "./first-ticket-machine.ts";
 
 const run = promisify(execFile);
+const repo = { owner: "octo", name: "widget", defaultBranch: "main" };
 
 /** The code that an authenticator shows for this secret now. */
 function codeOf(seed: Buffer): string {
@@ -35,8 +37,11 @@ function codeOf(seed: Buffer): string {
 
 /** When the worker is killed. After the push is the hardest moment: it went out, and nothing here knows. */
 const moment = process.env.FIRST_TICKET_WORKER_DIES ?? "after the push";
-/** With one of the moments a second agent reads the change before the owner is asked. The rest stays the same. */
-const reviewed = moment === "before the push";
+/**
+ * With one of the moments a second agent reads the change before the owner is asked. It is the one with a join, because
+ * only there does the owner approve another commit than the one that was read. The rest stays the same.
+ */
+const reviewed = moment === "during the join";
 
 /** A machine with the owner's three steps done, and the outside world in a folder. */
 async function machine(workType: string) {
@@ -49,12 +54,11 @@ async function machine(workType: string) {
   approvalCode();
   writeProject(true, workType);
 
-  const repo = { owner: "octo", name: "widget", defaultBranch: "main" };
   await seedRepository({ folder: outside, repo }, { "greeting.txt": "Hello\n" }, "sha1");
   const ticket = { identifier: "EX-1", teamId: "team-1", title: "Greet the world", description: "Say hello to all." };
   writeFileSync(join(outside, "tickets.json"), JSON.stringify([ticket]));
 
-  const { claude, turns, tokens } = installClaude(user);
+  const { claude, turns, tokens, faults } = installClaude(user);
   const docker = (...args: string[]) =>
     execFileSync("docker", args, { cwd: inRepository("deploy/local"), env, encoding: "utf8" });
   const image = docker("image", "inspect", "sandbox-base:local", "--format", "{{index .RepoDigests 0}}").trim();
@@ -72,23 +76,19 @@ async function machine(workType: string) {
     claudeProgram: claude,
   };
   const stack = readStack(docker("compose", "config", "--format", "json"));
-  const logins: string[] = [];
-  const login = async (device: string) => {
-    const token = (await node("apps/api/src/main.ts", "login", "create", device)).trim();
-    logins.push(token);
-    return token;
-  };
-  return { user, at, env, outside, turns, tokens, secret, facts, stack, project, login, logins };
+  const token = (await node("apps/api/src/main.ts", "login", "create", "desk")).trim();
+  return { user, at, env, outside, turns, tokens, faults, secret, facts, stack, project, token };
 }
 
 // Why: every part is tested alone. Only this shows that what one program writes is what the next one reads, that the
 // owner's three steps are enough for a merge, and that a killed program costs neither the work nor a second push.
-test("a ticket is worked on, approved and merged once, though the runner and the worker are killed", {
+test("a ticket is worked on, sent back, corrected, approved and merged once, though the runner and the worker are killed", {
   timeout: 2_100_000,
 }, async (t) => {
-  const { user, at, env, outside, turns, tokens, secret, facts, stack, project, login, logins } = await machine(
+  const { user, at, env, outside, turns, tokens, faults, secret, facts, stack, project, token } = await machine(
     reviewed ? "ticket_with_review" : "ticket_without_validation",
   );
+  const logins = [token];
   const output: string[] = [];
   const report = (line: string) => {
     output.push(line);
@@ -121,8 +121,9 @@ test("a ticket is worked on, approved and merged once, though the runner and the
   async function start() {
     prepare(at, stack);
     keys.push(readFileSync(join(at.runner, "key"), "utf8"));
-    const logins = { token: await login("factory-up"), boardToken: await login("web") };
-    const programs = plan(at, stack, facts, env, { stackRuns: true, ...logins }).map((program) => ({
+    const issued = await startLogins(at, env, report);
+    logins.push(issued.token, issued.boardToken);
+    const programs = plan(at, stack, facts, env, { stackRuns: true, ...issued }).map((program) => ({
       ...program,
       command: standIns[program.name] ?? program.command,
       env: {
@@ -168,7 +169,6 @@ test("a ticket is worked on, approved and merged once, though the runner and the
     };
   }
 
-  const token = await login("desk");
   const factory = ownersTerminal(user, env.FACTORY_PORT, token, output);
   const writes = (): string[] => {
     const remote = join(outside, "remote.json");
@@ -202,7 +202,7 @@ test("a ticket is worked on, approved and merged once, though the runner and the
     }).catch((error: Error) => {
       // What each program said last, since the reason is seldom in the one that waits.
       const said = [...started].flatMap((name) => output.filter((line) => line.startsWith(`[${name}]`)).slice(-5));
-      error.message += `\nstatus: ${last}\nwrites: ${writes().join(", ") || "none"}\n${said.join("\n")}`;
+      error.message += `\nstatus: ${last}\nwrites: ${writes().join(", ") || "none"}\nagent: ${existsSync(faults) ? readFileSync(faults, "utf8") : "no fault"}\n${said.join("\n")}`;
       throw error;
     });
   };
@@ -212,36 +212,94 @@ test("a ticket is worked on, approved and merged once, though the runner and the
   assert.match(await first.ended, /^runner was stopped by SIGKILL/);
 
   const second = await start();
-  const waiting = await item("the approval request", 300_000, second.ended, (text) =>
-    /"waitingApprovals":\["/.test(text),
-  );
-  assert.deepEqual(writes(), [], "something left before the approval");
-  const { text: told } = await factory(["status", itemId]);
-  if (reviewed) {
-    // What the reviewer answered is there in time, and its objection stops nothing.
-    const review = { variant: "answered", answer: "ask_owner", summary: "It changes the greeting." };
-    assert.partialDeepStrictEqual(waiting.review, review);
-    assert.match(told, /unsure: "Is this the wanted greeting\?" in "greeting\.txt"/);
-  } else assert.doesNotMatch(told, /Review/);
-  const answer = JSON.stringify(waiting);
-  const approvalId = /"waitingApprovals":\["([^"]+)"/.exec(answer)?.[1] ?? "";
+  const approvalIn = (text: string) => /"waitingApprovals":\["([^"]+)"/.exec(text)?.[1];
+  /** The run of the review that each request came with. */
+  const reviews: string[] = [];
+  const request = async (what: string, other?: string) => {
+    const waiting = await item(what, 300_000, second.ended, (text) => ![undefined, other].includes(approvalIn(text)));
+    assert.deepEqual(writes(), [], "something left before the approval");
+    const { text: told } = await factory(["status", itemId]);
+    if (reviewed) {
+      // What the reviewer answered is there in time, and its objection stops nothing.
+      const review = { variant: "answered", answer: "ask_owner", summary: "It changes the greeting." };
+      assert.partialDeepStrictEqual(waiting.review, review);
+      assert.match(told, /unsure: "Is this the wanted greeting\?" in "greeting\.txt"/);
+      assert.ok(told.includes(`\n  For commit: ${waiting.review.headRevision}\n`), told);
+      reviews.push(waiting.review.runId);
+    } else assert.doesNotMatch(told, /Review/);
+    return approvalIn(JSON.stringify(waiting)) ?? "";
+  };
+  const firstId = await request("the first approval request");
+  // Were every real change critical, nobody could ever approve for the owner.
+  const firstCard = await factory(["approve", firstId, "--full"]);
+  assert.match(firstCard.text, /No fixed rule calls this change critical/, firstCard.text);
+  const back = await factory(["send-back", firstId, OWNERS_NOTE]);
+  assert.equal(back.code, 0, back.text);
+  // The next run gets the owner's words and goes on from the first change, or it would have nothing new to commit.
+  const approvalId = await request("the request for the corrected change", firstId);
+  assert.equal(new Set(reviews).size, reviewed ? 2 : 0, "the corrected change is reviewed again");
+  const late = await factory(["approve", firstId], codeOf(secret));
+  assert.match(late.text, /This approval request is closed/);
   // The card shows what the push publishes, read from the real mirror. The ticket's title is another text.
   const shown = await factory(["approve", approvalId, "--full"]);
-  assert.match(shown.text, /Commits: 1, published with these messages:\n\s+[0-9a-f]{12} "Say hello to the world"\n/);
+  assert.match(
+    shown.text,
+    /Commits: 2, published with these messages:\n\s+[0-9a-f]{12} "Say hello to the world"\n\s+[0-9a-f]{12} "Say how big the world is"\n/,
+  );
   assert.match(shown.text, /ticket's code and address were searched for/);
-  // Were every real change critical, nobody could ever approve for the owner.
-  assert.match(shown.text, /No fixed rule calls this change critical/, shown.text);
+  // Only the owner can say whether the corrected change does what they wrote.
+  assert.match(shown.text, /MAKE A CRITICAL CHANGE.*You sent this ticket's change back/s, shown.text);
+  const unlessCritical = await factory(["approve", approvalId, "--unless-critical"], codeOf(secret));
+  assert.notEqual(unlessCritical.code, 0, unlessCritical.text);
   const wrong = await factory(["approve", approvalId], codeOf(randomBytes(20)));
   assert.notEqual(wrong.code, 0, wrong.text);
   assert.deepEqual(writes(), []);
   const dying = join(outside, "worker-dies");
   writeFileSync(dying, moment);
-  const approved = await factory(["approve", approvalId, "--unless-critical"], codeOf(secret));
+  // Main moves while the owner decides, so their yes is for a commit that no longer fits. The worker dies in the join.
+  const newMain =
+    moment === "during the join" ? await moveBranch({ folder: outside, repo }, { "other.txt": "Other work\n" }) : null;
+  const code = codeOf(secret);
+  const approved = await factory(["approve", approvalId], code);
   assert.equal(approved.code, 0, approved.text);
   assert.match(await second.ended, /^worker was stopped by SIGKILL/);
   assert.equal(existsSync(dying), false, "the worker did not die where it should");
 
   const third = await start();
+  let card = shown.text;
+  let read = "";
+  if (newMain) {
+    let nextId = "";
+    await item("the second approval request", 300_000, third.ended, (text) => {
+      nextId = /"waitingApprovals":\["([^"]+)"/.exec(text)?.[1] ?? "";
+      return nextId !== "" && nextId !== approvalId;
+    });
+    assert.deepEqual(writes(), [], "something left with the approval of the earlier commit");
+    card = (await factory(["approve", nextId, "--full"])).text;
+    assert.match(card, /The target branch "main" has moved\./);
+    assert.match(card, /no second agent has read it/);
+    // The join began no other review, and the owner must not take the one there was for one of this commit.
+    const { text: joined } = await factory(["status", itemId]);
+    const { review } = JSON.parse((await factory(["status", itemId, "--json"])).text);
+    assert.equal(review.runId, reviews.at(-1));
+    assert.ok(joined.includes(`commit ${review.headRevision}). It read this commit`), joined);
+    assert.match(joined, /Later work, if any, was not reviewed\./);
+    const asked = /^ {2}For commit: ([0-9a-f]{40})$/m.exec(joined)?.[1];
+    assert.ok(asked !== undefined && asked !== review.headRevision, joined);
+    assert.ok(card.includes(`now:    ${newMain}`), card);
+    // The agent's own commits aren't published: one commit with their messages is. The correction is in it, too.
+    assert.match(
+      card,
+      /Commits: 1, published with these messages:\n\s+[0-9a-f]{12} "Say hello to the world\\n\\nSay how big the world is"\n/,
+    );
+    // Other people's work is not a part of what the owner approves.
+    assert.ok(card.includes("greeting.txt") && !card.includes("other.txt"), card);
+    read = (await factory(["diff", nextId, "--json"])).text;
+    // A code opens one approval only.
+    const fresh = await until("the next code", 60_000, () => (codeOf(secret) === code ? undefined : codeOf(secret)));
+    const again = await factory(["approve", nextId], fresh);
+    assert.equal(again.code, 0, again.text);
+  }
   // A write that never left is sent again only when it can't land any more: once the code host's settle time is over.
   await item("the merge", 900_000, third.ended, (text) => /"status":"closed"/.test(text));
   assert.deepEqual(
@@ -251,19 +309,18 @@ test("a ticket is worked on, approved and merged once, though the runner and the
   // The runner's numbers came all the way to the owner's terminal.
   const used = (await factory(["status", itemId])).text;
   assert.match(used, /^Agent time: /m);
-  // The reviewer's turn costs the owner as much as the writer's.
+  // The reviewer's turns cost the owner as much as the writer's.
   const counted = reviewed
-    ? /^Tokens: 30 new input, 2,000 cached input, 40 output/m
-    : /^Tokens: 15 new input, 1,000 cached input, 20 output/m;
+    ? /^Tokens: 60 new input, 4,000 cached input, 80 output/m
+    : /^Tokens: 30 new input, 2,000 cached input, 40 output/m;
   assert.match(used, counted);
   // The words came from the commit, and are the ones that the card showed.
   const { pulls } = JSON.parse(readFileSync(join(outside, "remote.json"), "utf8"));
   const title = "Say hello to the world";
-  const words =
-    "```\nSay hello to the world\n```\n\nThis change was made by the factory and approved there. Its records name who approved it.";
+  const words = `\`\`\`\nSay hello to the world\n\n${newMain ? "" : "---\n\n"}Say how big the world is\n\`\`\`\n\nThis change was made by the factory and approved there. Its records name who approved it.`;
   assert.partialDeepStrictEqual(pulls, [{ title, body: words }]);
-  assert.ok(shown.text.includes(`Pull request title: ${JSON.stringify(title)}\n`), shown.text);
-  assert.ok(shown.text.includes(`Pull request text: ${JSON.stringify(words)}\n`), shown.text);
+  assert.ok(card.includes(`Pull request title: ${JSON.stringify(title)}\n`), card);
+  assert.ok(card.includes(`Pull request text: ${JSON.stringify(words)}\n`), card);
   // The write that died with its worker. An absence that is taken for a proof too soon would send it twice on a real host.
   const lost = { "before the push": "push", "before the opening": "open" }[moment];
   if (lost) {
@@ -281,7 +338,27 @@ test("a ticket is worked on, approved and merged once, though the runner and the
   }
   const git = (...args: string[]) =>
     execFileSync("git", ["-C", join(outside, "repository.git"), ...args], { encoding: "utf8" });
-  assert.equal(git("show", "main:greeting.txt"), "Hello, world\n");
+  assert.equal(git("show", "main:greeting.txt"), "Hello, wide world\n");
+  // The owner wrote it to the agent, and to nobody else.
+  assert.ok(
+    ![git("log", "--all", "--format=%B%n%D"), readFileSync(join(outside, "remote.json"), "utf8")].some((text) =>
+      text.includes(OWNERS_NOTE),
+    ),
+  );
+  if (newMain) {
+    assert.equal(git("show", "main:other.txt"), "Other work\n");
+    assert.equal(git("rev-list", "--first-parent", `${newMain}..main`).trim().split("\n").length, 1);
+    // What the owner approved is what was pushed: one commit on the new main, with exactly the diff that they could read.
+    const seen = JSON.parse(read);
+    const pushed = git("rev-parse", "main^2").trim();
+    assert.equal(seen.commit, pushed);
+    assert.ok(card.includes(seen.scopeDigest), card);
+    assert.equal(git("show", "-s", "--format=%P", pushed).trim(), newMain);
+    const same = ["--no-renames", "--no-ext-diff", "--no-textconv", "--binary", "--full-index"];
+    const diff = git("diff", ...same, newMain, pushed);
+    assert.equal(Buffer.from(seen.bytes, "base64").toString(), diff);
+    assert.equal(seen.diffDigest, `sha256:${createHash("sha256").update(diff).digest("hex")}`);
+  }
   assert.equal(await third.stop(), "stopped");
 
   const said = output.join("\n");

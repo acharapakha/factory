@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
-import type { ImplementedActivity, ProjectId } from "@acharapakha/factory-contracts";
+import type { ProjectId } from "@acharapakha/factory-contracts";
 import { type ActivityName, activities as declared } from "@acharapakha/factory-contracts/temporal";
 import {
   assertNamespaceMode,
@@ -9,6 +9,7 @@ import {
   type SupportedNamespaceMode,
   type WorkerRegistration,
 } from "@acharapakha/factory-platform/temporal";
+import { openSessionHost } from "./session.ts";
 
 /** The only variables a runner may be started with: its own settings and what a plain login shell sets. */
 const ALLOWED_ENV: ReadonlySet<string> = new Set([
@@ -166,6 +167,8 @@ export function parseRunnerConfig(env: Readonly<Record<string, string | undefine
   if (projectIds.length === 0) {
     throw new Error("FACTORY_PROJECTS must name at least one project ID");
   }
+  if (new Set(projectIds).size !== projectIds.length)
+    throw new Error("FACTORY_PROJECTS names a project more than once");
   for (const projectId of projectIds) {
     projectNamespace(projectId);
   }
@@ -179,9 +182,21 @@ const calls = Object.keys(declared)
   .filter((name) => declared[name].execution === "host");
 
 /** One unversioned host worker per configured project on `run.<hostId>`, with no workflows. */
-export function hostRegistrations(
+export async function hostRegistrations(
   config: RunnerShellConfig,
-  activities: readonly ImplementedActivity[],
-): WorkerRegistration[] {
-  return config.projectIds.map((projectId) => ({ role: "host", projectId, hostId: config.hostId, activities, calls }));
+  settings: HostSettings,
+  report: (line: string) => void,
+) {
+  const registrations = [];
+  for (const projectId of config.projectIds) {
+    const activities = await openSessionHost(settings, projectId, config.hostId, report);
+    registrations.push({
+      role: "host",
+      projectId,
+      hostId: config.hostId,
+      activities,
+      calls,
+    } satisfies WorkerRegistration);
+  }
+  return registrations;
 }

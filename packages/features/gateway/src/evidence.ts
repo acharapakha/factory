@@ -84,7 +84,10 @@ function resolved(evidence: RunEvidence, projectId: ProjectId) {
     ref: refOf({ kind: "ledger", id: stored.id }),
     evidence: stored.agent ? bodyOf(stored.body) : stored.body,
   }));
-  const citations = new Map(evidence.citations.map((c) => [c.citationId, c]));
+  // A value with actors of two instances is refused by its contract. The owner's login has an instance of its own, so an
+  // entry that cited their note would make everything about the item unreadable. The objective tells the note instead.
+  const own = evidence.citations.filter(({ actor }) => actor.instanceId === evidence.producer.instanceId);
+  const citations = new Map(own.map((c) => [c.citationId, c]));
   const checks = new Map<string, ResolvedCheck>();
   for (const { id: entryId, producer, evidence: body } of entries)
     if (body.variant === "fact" && body.outcome)
@@ -123,11 +126,16 @@ function resolved(evidence: RunEvidence, projectId: ProjectId) {
 const join = (first: Labels, others: readonly Labels[]) => others.reduce(joinLabels, first);
 const none: Labels = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
 
-/**
- * The run's labels once it can read the content. No tool served here lets a run choose where content goes, so
- * there is no such capability to take away.
- */
-export function received(context: Labels, content: Labels): Labels {
+/** Check the whole snapshot before a lookup, a replay, or even an omission can reveal anything. */
+export function checkEvidence(snapshot: RunEvidence | null) {
+  if (!snapshot) throw new Refused("access_denied");
+  const { labels, entries, citations, artifacts } = snapshot;
+  const sensitive = (row: { labels: Labels }) => row.labels.sensitive;
+  if (labels.sensitive || entries.some(sensitive) || citations.some(sensitive) || artifacts.some(sensitive))
+    throw new Refused("access_denied");
+}
+
+function received(context: Labels, content: Labels): Labels {
   return presentationCheck({ labels: context, discretionaryEgress: [] }, content, undefined, { sensitive: [] }).after
     .labels;
 }
@@ -184,7 +192,7 @@ export function deriveRecord(evidence: RunEvidence, projectId: ProjectId, input:
 /** The briefing of the run's item. A part that is read here for the first time leaves `notProvided`. */
 export function selectContext(evidence: RunEvidence, projectId: ProjectId, input: GetWorkContextInput) {
   if (input.itemId !== evidence.run.itemId) throw new Refused("access_denied");
-  const { entries } = resolved(evidence, projectId);
+  const { entries, citations } = resolved(evidence, projectId);
   const selected = selectBriefing({
     projectId,
     itemRef: input.itemId,
@@ -200,7 +208,7 @@ export function selectContext(evidence: RunEvidence, projectId: ProjectId, input
         body,
       }),
     ),
-    citations: evidence.citations,
+    citations: [...citations.values()],
     artifactRefs: evidence.artifacts.map(({ id, digest, labels, provenanceRef }) => ({
       projectId,
       kind: "artifact",

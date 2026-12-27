@@ -12,14 +12,14 @@ export function reviewLines({ review }: Partial<Review>): string[] {
     case "running":
       return [line("Under way")];
     case "unanswered":
-      return [line("No valid answer")];
+      return [line("No valid answer for the present change")];
     case "answered": {
       const known: Readonly<Record<string, string>> = {
         approve: "No objection",
         ask_owner: "It asks you to look at the change",
       };
       return [
-        `${line(known[review.answer] ?? review.answer)}. It read the change and was told not to run tests. It decides nothing. In its own words:`,
+        `${line(known[review.answer] ?? review.answer)}. It read this commit and was told not to run tests. Later work, if any, was not reviewed. It decides nothing. In its own words:`,
         `  ${quoted(review.summary)}`,
         ...review.reasons.map(
           ({ code, text, paths }) =>

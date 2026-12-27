@@ -20,7 +20,8 @@ const MESSAGES = new Map<string, string>([
   ["MIGRATION_REQUIRED", "The target requires migration."],
   ["runtime_revoked", "The runtime's access was revoked."],
   ["AUTH_ISOLATION_UNSUPPORTED", "The required credential isolation is unavailable."],
-  ["quarantined", "The target is quarantined."],
+  ["quarantined", "Remove credentials, key-like examples and repeated encoding. Try again with plain text."],
+  ["scan_timeout", "The secret scan timed out. Try again."],
   ["redacted", "The requested material is redacted."],
   [
     "POLICY_STORE_UNAVAILABLE",
@@ -53,6 +54,14 @@ const MESSAGES = new Map<string, string>([
   [
     "approval_already_started",
     "A step of this approval was already sent, or may have been, so it can't be taken back. To end the work, cancel its item.",
+  ],
+  [
+    "return_used_up",
+    "This ticket's change was sent back as often as it can be. Nothing was sent. Approve this one, or reject it and start the ticket again.",
+  ],
+  [
+    "return_unsupported",
+    "The work on this ticket began in a way that knows no way back. Nothing was sent. Approve the change, or reject it and start the ticket again.",
   ],
   [
     "approval_digest_differs",

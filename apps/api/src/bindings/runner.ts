@@ -1,7 +1,7 @@
-import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
-import { type ProjectId, validateProjectId } from "@acharapakha/factory-contracts";
+import { formats, type ProjectId, validateProjectId } from "@acharapakha/factory-contracts";
 import { hostStore, serveHostQuestions } from "@acharapakha/factory-features/session/api";
 import { databaseLogin, gateway, openDatabase, optionalPort, StartError } from "./database.ts";
+import { runnerKey } from "./scan.ts";
 
 function parseRunnerProjects(raw: string | undefined): readonly ProjectId[] {
   const trimmed = raw?.trim() ?? "";
@@ -10,7 +10,8 @@ function parseRunnerProjects(raw: string | undefined): readonly ProjectId[] {
   const seen = new Set<string>();
   for (const part of trimmed.split(",")) {
     const projectId = part.trim();
-    if (!validateProjectId(projectId)) throw new StartError("FACTORY_PROJECTS names an invalid projectId");
+    if (!validateProjectId(projectId) || !formats.uuid(projectId))
+      throw new StartError("FACTORY_PROJECTS names an invalid projectId");
     if (seen.has(projectId)) throw new StartError("FACTORY_PROJECTS names a project more than once");
     seen.add(projectId);
     projectIds.push(projectId);
@@ -27,14 +28,12 @@ export async function startRunnerAnswers(env: NodeJS.ProcessEnv) {
   const port = optionalPort(env, "FACTORY_RUNNER_PORT");
   if (port === undefined) return undefined;
   const projectIds = parseRunnerProjects(env.FACTORY_PROJECTS);
-  const key = await fileSecretStore({ root: env.FACTORY_SECRETS_ROOT ?? "" }).get("runner/key");
-  if (!key.ok) throw new StartError("The runner's key is not available");
+  const key = await runnerKey(env);
   const principal = gateway(env);
   const { db, close } = await openDatabase(await databaseLogin(env), Math.min(8, Math.max(2, projectIds.length * 2)));
   try {
-    const text = new TextDecoder().decode(key.value.reveal());
     const stores = new Map(projectIds.map((projectId) => [projectId, hostStore({ db, principal, projectId })]));
-    const server = await serveHostQuestions(stores, text, port);
+    const server = await serveHostQuestions(stores, key, port);
     return {
       url: server.url,
       async close() {

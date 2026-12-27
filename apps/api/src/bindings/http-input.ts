@@ -3,7 +3,7 @@ import { checkRules, validateContract, validateId } from "@acharapakha/factory-c
 import type { HttpOperation } from "@acharapakha/factory-contracts/operations";
 
 type Params = Readonly<Record<string, string>>;
-type Input = { readonly value: unknown };
+type Input = { readonly value: unknown; readonly commandId?: string };
 
 export interface StepUp {
   readonly challengeId: string;
@@ -48,11 +48,12 @@ const callerHeaders = new Set([
   "clientid",
   "sessionid",
   "onbehalfof",
+  "channel",
   "verifiedownerchannel",
   "user",
   "userid",
 ]);
-const callerContextHeaders = new Set(["account", "client", "session", "via", "origin", "channel"]);
+const callerContextHeaders = new Set(["account", "client", "session", "via", "origin"]);
 const headerPrefix = /^(?:(?:x|factory|forwarded|remote)[-_])+/;
 
 function claimsCaller(headers: IncomingMessage["headers"]): boolean {
@@ -73,6 +74,7 @@ function decodeCommand(
 ) {
   if (
     !object(value) ||
+    typeof value.commandId !== "string" ||
     value.schemaId !== input.schemaId ||
     Object.keys(value).some((key) => key !== "schemaId" && !input.fields.some(({ name }) => name === key))
   )
@@ -86,7 +88,7 @@ function decodeCommand(
   if (!object(payload) || input.targets.some((name) => payload[name] !== params[name])) return;
   if (input.matchCommandId && payload.commandId !== value.commandId) return;
   if (checkRules(value, context).length > 0) return;
-  return { value };
+  return { value, commandId: value.commandId };
 }
 
 function readBody(request: IncomingMessage, timeout: number): Promise<Buffer | undefined> {

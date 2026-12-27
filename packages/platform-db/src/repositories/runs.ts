@@ -10,8 +10,6 @@ import { priorAnswer, recordActivityWith, repository } from "./activity.ts";
 import type { LedgerEntry } from "./evidence.ts";
 import { conflict, invalid, stale, superseded } from "./refusal.ts";
 
-/** Far more than one attempt can use. An item would need 900,000 attempts of this size before a sum is not exact. */
-const MAX_COUNT = 1e10;
 type FenceState = { tag: "live"; fence: C.Fence } | { tag: "terminal"; fence: C.Fence };
 type FenceEvent =
   | { type: "fence_new_attempt"; attemptId: C.AttemptId }
@@ -386,7 +384,10 @@ export async function readRunItem(ctx: ProjectContext, runId: C.RunId) {
 export async function recordTurnUsage(ctx: ProjectContext, usage: sql.TurnUsage): Promise<void> {
   const { runId, generation, turn, newInputTokens, cachedInputTokens, outputTokens } = usage;
   const numbers = [generation, turn, newInputTokens, cachedInputTokens, outputTokens] as const;
-  if (!C.validateRunId(runId) || !numbers.every((n) => Number.isSafeInteger(n) && n >= 0 && n <= MAX_COUNT))
+  if (
+    !C.validateRunId(runId) ||
+    !numbers.every((n) => Number.isSafeInteger(n) && n >= 0 && n <= C.MAX_TURN_USAGE_COUNT)
+  )
     invalid("usage");
   await repository(ctx).run(async (tx) => {
     // Its numbers would stay, and the attempt that does hold the turn could no longer store its own.

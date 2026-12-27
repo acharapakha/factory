@@ -5,9 +5,9 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, write
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { parseHostSettings, parseRunnerConfig } from "../apps/runner/src/bindings/runner.ts";
+import { hostRegistrations, parseHostSettings, parseRunnerConfig } from "../apps/runner/src/bindings/runner.ts";
 import { openSessionHost } from "../apps/runner/src/bindings/session.ts";
-import { ACCOUNT, KEY, machine } from "../apps/runner/tests/machine.ts";
+import { ACCOUNT, KEY, machine, PROJECT } from "../apps/runner/tests/machine.ts";
 import { fsArtifactStore } from "../packages/connectors/artifacts-fs/src/index.ts";
 import { canonicalJson, digest, digestBytes, type JsonValue } from "../packages/contracts/src/digest.ts";
 import {
@@ -130,24 +130,22 @@ async function run(
     turnContentDigest: await put(content),
     possiblySeen: false,
   };
-  const api = await serveHostQuestions(
-    {
-      binding: async () => "bound",
-      original: async () => ({ batchId: execution.batchId, turnContentDigest: execution.turnContentDigest }),
-      policy: async () => ({
-        protectedPaths: [".github/**"],
-        labels: { untrusted: true, sensitive: false, uSources: ["ticket"], sSources: [] },
-        branch: "factory/item",
-      }),
-      turn: async () => execution,
-      staged: async () => [],
-      ended: async () => [],
-      open: async () => false,
-      used: async () => true,
-      ...change,
-    },
-    KEY,
-  );
+  const questions: HostQuestions = {
+    binding: async () => "bound",
+    original: async () => ({ batchId: execution.batchId, turnContentDigest: execution.turnContentDigest }),
+    policy: async () => ({
+      protectedPaths: [".github/**"],
+      labels: { untrusted: true, sensitive: false, uSources: ["ticket"], sSources: [] },
+      branch: "factory/item",
+    }),
+    turn: async () => execution,
+    staged: async () => [],
+    ended: async () => [],
+    open: async () => false,
+    used: async () => true,
+    ...change,
+  };
+  const api = await serveHostQuestions(new Map([[projectId, questions]]), KEY);
   t.after(() => api.close());
   const reports: string[] = [];
   const settings = parseHostSettings({
@@ -196,7 +194,13 @@ test("a finished turn leaves its commit, its summary and its diff where the work
   assert.ok(diff.ok && Buffer.from(diff.value).includes("done.txt"));
   const mirror = join(host, `${result.journalRef}.git`);
   assert.equal(execFileSync("git", ["-C", mirror, "cat-file", "-t", result.wipCommit]).toString().trim(), "commit");
-  assert.deepEqual([list("usage"), list("quarantine")], [[`${result.journalRef}.json`], []]);
+  // The count was sent, so no copy of it waits here.
+  const waiting = readdirSync(join(host, "usage"), { recursive: true, withFileTypes: true });
+  assert.deepEqual(
+    waiting.filter((entry) => entry.isFile()),
+    [],
+  );
+  assert.deepEqual(list("quarantine"), []);
   assert.deepEqual(reports, []);
 });
 
@@ -208,9 +212,13 @@ for (const [name, says] of [
   ["the account's address", JSON.stringify(ACCOUNT)],
 ] as const)
   test(`an answer with ${name} is withheld`, async (t) => {
-    const { calls, execution, list, reports } = await run(t, says);
+    const canary = "withheld-transcript";
+    const { calls, execution, host, list, reports } = await run(t, `"${canary} " + ${says}`);
     await assert.rejects(calls["session.runTurn.v1"](execution), { type: "turn_lost" });
-    assert.equal(list("quarantine").length, 1);
+    for (const file of readdirSync(host, { recursive: true, withFileTypes: true })) {
+      if (file.isFile()) assert.ok(!readFileSync(join(file.parentPath, file.name)).includes(canary));
+    }
+    assert.deepEqual(list("quarantine"), []);
     assert.deepEqual(list("outputs"), []);
     assert.deepEqual(reports, [
       "Session host: protected_value_shown. The agent had a value that no output may contain. The turn failed",
@@ -273,4 +281,63 @@ test("what a crash left is removed also after the sandbox image was updated", as
   writeFileSync(left, JSON.stringify({ ...marker, image: `sandbox-base@sha256:${"0".repeat(64)}` }));
   await again();
   assert.ok(!existsSync(left));
+});
+
+const second = "22222222-aaaa-4111-8111-111111111111";
+
+// Why: both workers answer the same activity names. Only the host of the registered project may answer its calls.
+test("each project has its own host activities", async (t) => {
+  const { env } = machine(t);
+  const config = parseRunnerConfig({ ...env, FACTORY_PROJECTS: `${PROJECT},${second}` });
+  const registrations = await hostRegistrations(config, parseHostSettings(env), assert.fail);
+  assert.deepEqual(
+    registrations.map(({ projectId }) => projectId),
+    [PROJECT, second],
+  );
+  for (const { activities, projectId } of registrations) {
+    const poll = registerActivities(activities)["session.pollQuota.v1"];
+    const request = { projectId, provider: "claude", providerAccountRef: "host-login" };
+    assert.equal((await poll(request)).variant, "unavailable");
+    const other = config.projectIds.find((id) => id !== projectId);
+    assert.ok(other);
+    await assert.rejects(poll({ ...request, projectId: other }), /access_denied/);
+  }
+});
+
+// Why: another project's API can accept the same attempt numbers. Its acknowledgement would erase our checkpoint.
+test("old usage stays pending when only the other project answers for the same run", { timeout: 60_000 }, async (t) => {
+  const { env, data } = machine(t);
+  const {
+    hostId,
+    projectIds: [id],
+  } = parseRunnerConfig(env);
+  assert.ok(id);
+  const folder = join(data, id, "host", "usage", "pending", hostId);
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  const file = join(folder, `journal-${"1".repeat(64)}.json`);
+  const attempt = { runId: "shared", generation: 1, turn: 1 };
+  writeFileSync(file, JSON.stringify({ ...attempt, newInputTokens: 1, cachedInputTokens: 2, outputTokens: 3 }));
+  const outcome = Promise.withResolvers<string>();
+  const unasked = async () => assert.fail("not asked at a start");
+  const other: HostQuestions = {
+    binding: unasked,
+    original: unasked,
+    policy: unasked,
+    turn: unasked,
+    staged: unasked,
+    open: unasked,
+    ended: async () => [],
+    used: async ({ runId, generation, turn, outputTokens }) => {
+      assert.deepEqual({ runId, generation, turn }, attempt);
+      outcome.resolve(`credited ${outputTokens} tokens to the other project`);
+      return true;
+    },
+  };
+  const api = await serveHostQuestions(new Map([[second, other]]), KEY);
+  t.after(() => api.close());
+  await openSessionHost(parseHostSettings({ ...env, FACTORY_RUNNER_URL: api.url }), id, hostId, (line) =>
+    outcome.resolve(line),
+  );
+  assert.match(await outcome.promise, /usage_store_failed/);
+  assert.ok(existsSync(file));
 });

@@ -30,21 +30,13 @@ async function setup(t: TestContext) {
     });
     return child;
   };
-  const code = `
-    import { startHttp } from "./src/bindings/http.ts";
-    import { boardFixture } from "./tests/fixtures/board-service.ts";
-    import { queueAnswers } from "./tests/fixtures/queue-answers.ts";
-    const { options, bindings } = boardFixture(queueAnswers());
-    const server = await startHttp(options, bindings);
-    console.log("API " + server.address().port);
-  `;
   const api = lives(
-    spawn(process.execPath, ["--input-type=module", "--eval", code], {
-      cwd: join(import.meta.dirname, "../../api"),
-      stdio: ["ignore", "pipe", "ignore", "ipc"],
+    spawn("bash", [join(import.meta.dirname, "../../api/tests/stand-in/start.sh")], {
+      env: { ...process.env, NODE: process.execPath },
+      stdio: ["ignore", "pipe", "inherit", "ipc"],
     }),
   );
-  const apiPort = (await lineOf(api, "API ")).slice(4);
+  const apiUrl = (await lineOf(api, "API ")).slice(4);
   const free = createServer().listen(0, "127.0.0.1");
   await once(free, "listening");
   const at = free.address();
@@ -52,7 +44,7 @@ async function setup(t: TestContext) {
   await new Promise((done) => free.close(done));
   const env = {
     PATH: process.env.PATH,
-    FACTORY_API_URL: `http://127.0.0.1:${apiPort}`,
+    FACTORY_API_URL: apiUrl,
     FACTORY_TOKEN: "synthetic-alice",
     FACTORY_PROJECT: "proj-1",
     FACTORY_BOARD_PORT: String(port),
@@ -109,7 +101,7 @@ test("the queue shows what is ready, and what every other ticket waits for", { t
   const { page, queue, answers } = await setup(t);
   const cards = queue.locator(".card");
   await cards.first().waitFor();
-  // EX-1 is marked as to do as well, but the factory works on it, so it has no card.
+  // The queue marks EX-1 in progress because the factory works on it.
   await queue.getByText("Already in progress, in Linear or in this factory: 2.").waitFor();
   assert.deepEqual(
     (await cards.locator("h4 code").allTextContents()).join(" "),

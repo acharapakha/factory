@@ -4,12 +4,13 @@ import { digest, sortSet, verifyLaunchContent } from "@acharapakha/factory-contr
 import type { ProjectContext } from "../bindings.ts";
 import * as sql from "../statements/assemblies.ts";
 import * as releases from "../statements/releases.ts";
-import { runSnapshot } from "../statements/settings.ts";
+import { runSnapshot, tokenAndPolicy } from "../statements/settings.ts";
 import type { Tx } from "../transaction.ts";
 import { repository } from "./activity.ts";
 import { labelCursor } from "./evidence.ts";
 import { conflict, invalid, revoked, stale, superseded } from "./refusal.ts";
 import { assertFence, bytes, execution, isLive, json } from "./runs.ts";
+import { checkedLayer } from "./settings.ts";
 
 type Assembly = { assembly: C.SessionAssembly; content: C.LaunchContent; snapshotId: string };
 function receiptFor(request: C.AssemblyRequest, { assembly: a, content, snapshotId }: Assembly): C.AssemblyReceipt {
@@ -149,9 +150,12 @@ export async function readLaunchBinding(ctx: ProjectContext, input: C.Fence) {
   const fence = structuredClone(input);
   return repository(ctx).run(async (tx) => {
     await assertFence(tx, fence);
-    const found = (await stored(tx, fence)) ?? invalid("the attempt has no assembly");
-    return { ...found, assembly: { ...found.assembly, attemptId: fence.attemptId } };
+    return launchBinding(tx, fence);
   });
+}
+async function launchBinding(tx: Tx, fence: C.Fence) {
+  const found = (await stored(tx, fence)) ?? invalid("the attempt has no assembly");
+  return { ...found, assembly: { ...found.assembly, attemptId: fence.attemptId } };
 }
 /** The item a live attempt works on and the settings its session was built with. */
 export async function readRunSettings(ctx: ProjectContext, input: C.Fence) {
@@ -194,13 +198,34 @@ export async function checkRunTokenBinding(
 ): Promise<"bound" | "unbound" | "attempt_superseded"> {
   const request = structuredClone(input);
   if (!C.validateBindRunTokenRequest(request) || request.projectId !== ctx.projectId) invalid("token binding");
-  const { projectId, fence, assemblyDigest, tokenHash } = request;
+  const { fence, tokenHash } = request;
   return repository(ctx).run(async (tx) => {
     if (!(await isLive(tx, fence))) return "attempt_superseded";
     const [found] = await tx.query(sql.lookupToken, bytes(tokenHash));
-    if (!found) return "unbound";
-    const { expiresAt: _, ...binding } = found;
-    return isDeepStrictEqual(binding, { projectId, fence, assemblyDigest }) ? "bound" : "unbound";
+    return matches(found, request) ? "bound" : "unbound";
+  });
+}
+function matches(found: sql.RunToken | undefined, { projectId, fence, assemblyDigest }: C.BindRunTokenRequest) {
+  if (!found) return false;
+  const { expiresAt: _, ...binding } = found;
+  return isDeepStrictEqual(binding, { projectId, fence, assemblyDigest });
+}
+
+export function readRunAdmission(ctx: ProjectContext, input: C.BindRunTokenRequest) {
+  const request = structuredClone(input);
+  if (!C.validateBindRunTokenRequest(request) || request.projectId !== ctx.projectId) invalid("token binding");
+  const { projectId, fence, assemblyDigest, tokenHash } = request;
+  return repository(ctx).run(async (tx) => {
+    await assertFence(tx, fence);
+    // Refuse an expired token even when the policy read would block.
+    const hash = bytes(tokenHash);
+    if (!matches((await tx.query(sql.lookupToken, hash))[0], request)) return;
+    const { assembly, receipt } = await launchBinding(tx, fence);
+    if (receipt.assemblyDigest !== assemblyDigest) invalid("assembly digest");
+    const [live] = await tx.query(tokenAndPolicy, hash, projectId);
+    if (!live || !matches(live.token, request)) return;
+    const layer = live.policy && checkedLayer({ layer: "project", subjectId: projectId }, live.policy);
+    return { assembly, fence, hardDeny: layer?.values["policy.hard_deny"] ?? [] };
   });
 }
 export async function recordTranscript(
@@ -232,12 +257,21 @@ async function newest(tx: Tx, lineage: C.Fence[]) {
   }
   return invalid("the turn has no assembly");
 }
-const summaryFields = ({ itemId }: C.AssemblyRequest, summary: C.ChangeSummary) =>
+const summaryFields = ({ itemId }: { itemId: string }, summary: C.ChangeSummary) =>
   [itemId, summary.headRevision, bytes(digest(json(summary)))] as const;
 /** A repeated commit must bring the summary that was stored with it. */
 export async function assertSameSummary(tx: Tx, lineage: C.Fence[], summary: C.ChangeSummary) {
   const { request } = await newest(tx, lineage);
   if (!(await tx.query(sql.sameSummary, ...summaryFields(request, summary)))[0]) conflict();
+}
+/** A commit of an item has one summary for ever. */
+export async function insertChangeSummary(tx: Tx, project: string, itemId: string, summary: C.ChangeSummary) {
+  const fields = summaryFields({ itemId }, summary);
+  if (
+    !(await tx.query(sql.insertSummary, project, ...fields, JSON.stringify(summary)))[0] &&
+    !(await tx.query(sql.sameSummary, ...fields))[0]
+  )
+    conflict();
 }
 /**
  * Part of the turn's commit, so work that was given up leaves no summary behind. It locks the item, so the caller
@@ -252,12 +286,7 @@ export async function saveChangeSummary(tx: Tx, project: string, lineage: C.Fenc
     (await tx.query(sql.activeItem, request.itemId, request.traversalId))[0] === undefined
   )
     stale("STALE_BASE");
-  const fields = summaryFields(request, summary);
-  if (
-    !(await tx.query(sql.insertSummary, project, ...fields, JSON.stringify(summary)))[0] &&
-    !(await tx.query(sql.sameSummary, ...fields))[0]
-  )
-    conflict();
+  await insertChangeSummary(tx, project, request.itemId, summary);
   const [first] = lineage;
   if (!first) invalid("the turn has no assembly");
   // The stage check finds the work of a run by its head. It counts only from the commit on.

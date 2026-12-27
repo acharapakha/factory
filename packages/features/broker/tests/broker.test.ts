@@ -97,11 +97,13 @@ test("proposal replay refreshes only the planned facts and rejects conflicting k
 });
 
 // A caller's local classification cannot hide a workflow, a stale runner or a forwarding hook.
-test("active reach and human approval survive all three execution paths", async () => {
+test("active reach and human approval cover listeners as well as direct execution", async () => {
   const job = { source: "pushed", workflowPath: "build", jobId: "job", event: "push", runsOn: ["linux"] } as const;
-  for (const path of ["unlisted", "stale", "forwarder"]) {
+  for (const path of ["unlisted", "stale", "forwarder", "listener", "unreadable"]) {
     const f = fixture();
-    f.remote.facts.triggers_executor = { status: "known", triggeredJobs: [job] };
+    const files = path === "listener" ? [{ path: "deploy.yml", name: "Deploy" }] : [];
+    const listeners = { files, digest: digest(files), incomplete: path === "unreadable" };
+    f.remote.facts.triggers_executor = { status: "known", triggeredJobs: [job], listeners };
     if (path === "forwarder")
       f.remote.facts.integrations = {
         status: "known",

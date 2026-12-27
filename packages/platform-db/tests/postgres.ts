@@ -17,11 +17,11 @@ import {
   type ActorRef,
   type Citation,
   type ItemLink,
+  OWNER_CHANNELS,
   type SettingsSnapshotResult,
   type TransitionRecordRequest,
   validateItemId,
   validateProjectId,
-  validateTransitionRecordRequest,
 } from "@acharapakha/factory-contracts";
 import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
 import {
@@ -82,6 +82,7 @@ import {
 import { type Expansion, migrationPlan } from "../src/migrate.ts";
 import { openDirectory, openSetupRepositories } from "../src/provision.ts";
 import { authorities, declareForLiveProofOnly, recordAudit } from "../src/statements.ts";
+import { rebuildFromLedger } from "./rebuild-items.ts";
 
 const [first, second] = aProjectPair();
 const p1 = first.turn.projectId;
@@ -178,14 +179,24 @@ test("fresh install and reboot through the app and service logins", async (t) =>
   const gate = readiness("factory_app");
   t.after(() => gate.close());
   assert.equal(await gate.selfCheck(appConfig), false);
-  const run = () => spawnSync(process.execPath, ["apps/migrate/src/main.ts"], { encoding: "utf8" });
-  assert.equal(run().status, 0);
-  assert.equal(await gate.selfCheck(appConfig), true);
+  const run = (...args: string[]) =>
+    spawnSync(process.execPath, ["apps/migrate/src/main.ts", ...args], { encoding: "utf8" });
   const client = await login("factory_migrator");
   t.after(() => client.end());
+  const verification = run("verify");
+  assert.equal(verification.status, 1);
+  assert.equal(verification.stderr, "Database verification stopped.\n");
+  assert.deepEqual((await client.query("select to_regclass('public.schema_migrations') as history")).rows, [
+    { history: null },
+  ]);
+  assert.equal(run().status, 0);
+  assert.equal(await gate.selfCheck(appConfig), true);
   const history = async () => (await client.query("select xmin::text,* from public.schema_migrations")).rows;
   const before = await history();
   assert.equal(before.length, migrationPlan().checksums.length);
+  assert.equal(run("verify").status, 0);
+  assert.equal(await plan.verify(config), "stopped");
+  assert.deepEqual(await history(), before);
   assert.equal(run().status, 0);
   assert.deepEqual(await history(), before);
   // The owner goes back to an earlier version after an update, and has to read what to do.
@@ -204,8 +215,10 @@ test("fresh install and reboot through the app and service logins", async (t) =>
     ],
   );
   assert.deepEqual(await history(), newer);
+  assert.equal(run("verify").status, 1);
   await client.query("delete from public.schema_migrations where sequence=$1", [newer.length]);
   await client.query("update public.schema_migrations set checksum=sha256('wrong'::bytea)");
+  assert.equal(run("verify").status, 1);
   assert.equal(run().status, 1);
   assert.equal(await gate.selfCheck(appConfig), false);
   for (const row of before)
@@ -215,6 +228,16 @@ test("fresh install and reboot through the app and service logins", async (t) =>
     ]);
   assert.deepEqual(await Promise.all([plan.run(config), plan.run(config)]), ["ready", "ready"]);
   assert.equal(await migrationPlan([]).run(config), "RECOVERY_PLAN_REQUIRED");
+  assert.equal(
+    await plan.verify({
+      ...config,
+      password(role) {
+        assert.equal(role, "factory_migrator");
+        return config.password(role);
+      },
+    }),
+    "ready",
+  );
 });
 
 async function login(user: string) {
@@ -222,6 +245,18 @@ async function login(user: string) {
   await client.connect();
   return client;
 }
+
+// A new owner channel needs a database change before its commands can be recorded.
+test("command channels admit exactly the verified owner channels", async (t) => {
+  const owner = await login("factory_migrator");
+  t.after(() => owner.end());
+  const { rows } = await owner.query(
+    `select pg_get_expr(conbin, conrelid) as guard from pg_constraint
+     where conrelid='public.command_channels'::regclass and contype='c'`,
+  );
+  const channels = OWNER_CHANNELS.map((channel) => `'${channel}'::text`).join(", ");
+  assert.deepEqual(rows, [{ guard: `((channel)::text = ANY (ARRAY[${channels}]))` }]);
+});
 
 // The owner is subject to FORCE too. Only a scoped transaction can seed a tenant.
 test("raw service SQL enforces visibility, write checks and complete references", async (t) => {
@@ -1616,11 +1651,13 @@ test("service admission closes on reconnect and catalog or role drift", async (t
       assert.equal(gate.open, false);
       assert.equal(await check, false, change);
       assert.equal(await plan.run(config), "stopped", change);
+      assert.equal(await plan.verify(config), "stopped", change);
     } finally {
       await admin.query(restore);
     }
   }
   assert.equal(await gate.selfCheck(appConfig), true);
+  assert.equal(await plan.verify(config), "ready");
   await gate.close();
   assert.equal(gate.open, false);
 });
@@ -1661,6 +1698,9 @@ test("resumes a scoped copy and retains the expansion without clearance", async 
     if (project === p2) await owner.query("delete from public.protected_rows where id=3");
     await owner.query("commit");
   }
+  // The pending copy can now succeed. Verification must still leave it pending.
+  assert.equal(await copy.verify(config), "stopped");
+  assert.equal(await gate.selfCheck(appConfig), false);
   assert.equal(await copy.run(config), "ready");
   assert.equal(await gate.selfCheck(appConfig), true);
   await owner.query("begin");
@@ -2245,81 +2285,6 @@ test("citation guards bind authority, evidence and replay independently", async 
   }
 });
 
-// Rebuild using the same paged reader available to a service. Never consult a projection during replay.
-async function rebuild(ctx: ProjectContext) {
-  type Item = NonNullable<Awaited<ReturnType<typeof readItem>>>;
-  type Output = Awaited<ReturnType<typeof readStageOutputs>>[number];
-  const items = new Map<string, Item>();
-  const stages = new Map<string, Output[]>();
-  const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
-  let after = 0;
-  for (;;) {
-    const rows = await readLedger(ctx, after, 2);
-    if (!rows.length) break;
-    for (const { body, eventId, position } of rows) {
-      after = position;
-      if (body.variant !== "fact" || body.factType !== "item.transition") continue;
-      const request = body.data?.value;
-      assert.ok(validateTransitionRecordRequest(request));
-      const delta = JSON.parse(body.statement) as Parameters<typeof recordItemTransition>[2];
-      const previous = items.get(request.itemId);
-      const links = [...(previous?.links ?? []), ...(delta.links ?? [])];
-      const parent = links.find((l) => l.kind === "spawned");
-      const depth = parent ? Number(items.get(parent.sourceItemId)?.depth) + 1 : 0;
-      const revision = (previous?.revision ?? 0) + 1;
-      if (request.stageEvidence) {
-        const { traversalId, outputs } = request.stageEvidence;
-        const recorded = stages.get(request.itemId) ?? [];
-        for (const output of outputs)
-          recorded.push({ ...output, traversalId, headRevision: delta.headRevision ?? null });
-        stages.set(request.itemId, recorded);
-      }
-      const route = previous?.route ?? [];
-      const enter = delta.enter ?? request.enteredStage;
-      if (enter) {
-        const traversalSeq = (route.at(-1)?.traversalSeq ?? 0) + 1;
-        const cut = route.findIndex((r) => r.stageId === enter.stageId);
-        if (cut !== -1) route.length = cut;
-        route.push({ ...enter, traversalSeq });
-      }
-      const edges = previous?.edges ?? [];
-      if (delta.edge) {
-        const edge = edges.find((e) => e.edgeId === delta.edge?.edgeId);
-        if (edge) {
-          edge.count++;
-          edge.revision = revision;
-          edge.cap = delta.edge.cap ?? null;
-        } else edges.push({ edgeId: delta.edge.edgeId, cap: delta.edge.cap ?? null, count: 1, revision });
-      }
-      items.set(request.itemId, {
-        status: request.toState,
-        workType: delta.workType ?? previous?.workType ?? null,
-        cohort: delta.cohort ?? previous?.cohort ?? { variant: "stable" },
-        manifestId: delta.manifestId ?? previous?.manifestId ?? null,
-        route,
-        depth,
-        revision,
-        factRef: eventId,
-        edges,
-        links,
-        endReason: request.reasonRef ?? previous?.endReason ?? null,
-        ciWaitUntil: request.ciWaitUntil ?? null,
-      });
-    }
-  }
-  const rebuilt = new Map<string, { item: Item; outputs: Output[] }>();
-  for (const [id, item] of items) {
-    item.links.sort((a, b) => compare(a.sourceItemId, b.sourceItemId) || compare(a.kind, b.kind));
-    item.edges.sort((a, b) => compare(a.edgeId, b.edgeId));
-    const latest = new Map<string, Output>();
-    for (const step of item.route)
-      for (const output of stages.get(id) ?? [])
-        if (output.traversalId === step.traversalId) latest.set(output.outputId, output);
-    rebuilt.set(id, { item, outputs: [...latest.values()].sort((a, b) => compare(a.outputId, b.outputId)) });
-  }
-  return rebuilt;
-}
-
 // Rework must invalidate old evidence, and a rejected write must leave the ledger and every projection unchanged.
 test("item facts rebuild the route, lineage and edge counts within each project", async (t) => {
   const { db } = await repositories(t);
@@ -2433,7 +2398,7 @@ test("item facts rebuild the route, lineage and edge counts within each project"
     assert.deepEqual(await readStageOutputs(ctx, itemId), [
       { outputId: "code", outputRef, traversalId: "build1", headRevision: "head" },
     ]);
-    assert.deepEqual((await rebuild(ctx)).get(itemId)?.outputs, await readStageOutputs(ctx, itemId));
+    assert.deepEqual((await rebuildFromLedger(ctx)).get(itemId)?.outputs, await readStageOutputs(ctx, itemId));
     const rework = { ...start, fromState: "running", toState: "running", effectSeq: 5 } as const;
     const next = { expectedRevision: 4, edge: change.edge, enter: { ...firstPass, traversalId: "build2" } };
     const before = await listPositions(ctx);
@@ -2442,7 +2407,7 @@ test("item facts rebuild the route, lineage and edge counts within each project"
     assert.equal((await readItem(ctx, itemId))?.revision, 4);
     await recordItemTransition(ctx, rework, next, fact("rework"));
     assert.deepEqual(await readStageOutputs(ctx, itemId), []);
-    assert.deepEqual((await rebuild(ctx)).get(itemId)?.outputs, []);
+    assert.deepEqual((await rebuildFromLedger(ctx)).get(itemId)?.outputs, []);
     await assert.rejects(
       recordItemTransition(ctx, { ...pass, effectSeq: 6 }, { expectedRevision: 5 }, fact("late")),
       /STALE_TRAVERSAL/,
@@ -2529,7 +2494,7 @@ test("item facts rebuild the route, lineage and edge counts within each project"
       ["failed", null, "ci_failed", 11],
     );
     await assert.rejects(move(12, {}), /STALE_ITEM/);
-    const rebuilt = await rebuild(ctx);
+    const rebuilt = await rebuildFromLedger(ctx);
     assert.equal(rebuilt.size, 3);
     for (const [id, { item, outputs }] of rebuilt) {
       assert.deepEqual(await readStageOutputs(ctx, id), outputs);
@@ -2846,6 +2811,8 @@ function deskWrite(ctx: ProjectContext, client: C.ClientPrincipal) {
     );
 }
 const itemWait = { kind: "item", itemId: "ticket" } as const;
+/** An item of its own, because one has a single open request. */
+const waitOf = (approvalId: string) => ({ kind: "item", itemId: `ticket-${approvalId}` }) as const;
 const bindingDigest = digest("binding");
 const operationKey = "publish";
 const destination = {
@@ -2979,7 +2946,7 @@ test("one owner session may spend a matching approval proof once before expiry",
   const { issue, approve, proof, response, subject } = proofFor(scope);
   const open = (scope: C.ApprovalScope) =>
     write(async ({ area }) => {
-      await area.open({ scope, waiter: itemWait, bindingDigest });
+      await area.open({ scope, waiter: waitOf(scope.approvalId), bindingDigest });
       return { result: true };
     });
   await open(scope);
@@ -3206,7 +3173,7 @@ test("approval storage locks in one order and lets one of two racing decisions w
   const write = deskWrite(ctx, client);
   const open = (approvalId: string) =>
     write(async ({ area }) => {
-      await area.open({ scope: gateScope(approvalId), waiter: itemWait, bindingDigest });
+      await area.open({ scope: gateScope(approvalId), waiter: waitOf(approvalId), bindingDigest });
       return { result: true };
     });
   for (const id of ["order-one", "order-two", "race-close", "race-answer"]) await open(id);
@@ -3249,6 +3216,97 @@ test("approval storage locks in one order and lets one of two racing decisions w
   }
 });
 
+// Why: a return locks the item and then the labels, and an item's move the other way round. PostgreSQL ends one of two
+// that stop each other. The workflow repeats its move, but nobody types the owner's words a second time.
+test("a return and an item's move that stop each other are both kept", async (t) => {
+  const { client, owner, context } = await desk(t, "stuck-owner");
+  const ctx = await context(p1);
+  await owner.query(`set app.project_id='${p1}'`);
+  for (const [name, toState, ended, answer] of [
+    ["stuck-move", "stopping", "move", "denied"],
+    ["stuck-return", "paused", "return", "denied"],
+    // The cancel is stored first, so the return comes too late, and the owner hears that.
+    ["stuck-late", "stopping", "return", "pending"],
+  ] as const) {
+    const write = deskWrite(ctx, { ...client, sessionId: name });
+    const scope = gateScope(name);
+    const { itemId } = waitOf(name);
+    assert.ok(validateItemId(itemId));
+    await owner.query(
+      `insert into public.items_projection values ($1,$2,'task','running',0,'{"variant":"stable"}','manifest','[]',1,'origin')`,
+      [p1, itemId],
+    );
+    await write(async ({ area }) => {
+      await area.open({ scope, waiter: waitOf(name), bindingDigest });
+      return { result: true };
+    });
+    const held = Promise.withResolvers<void>();
+    const go = Promise.withResolvers<void>();
+    let tries = 0;
+    const back = write(async ({ area, labelCursor }) => {
+      tries += 1;
+      await area.sendBack(
+        {
+          commandId: command(`back-${name}`),
+          approvalId: name,
+          expectedDigest: scope.scopeDigest,
+          decision: "deny",
+          citationRef: "words",
+        },
+        async () => true,
+      );
+      held.resolve();
+      await go.promise;
+      return { result: await labelCursor() };
+    }).then(ok, err<unknown>);
+    await Promise.race([
+      held.promise,
+      back.then((end) => assert.fail(`${name}: the return ended early: ${end.ok ? "ok" : end.error}`)),
+    ]);
+    const move = () => {
+      const fact = { ...observation, eventId: `moved-${name}` };
+      const request = { projectId: ctx.projectId, itemId, workflowId: `wi/${itemId}`, effectSeq: 1 };
+      // Only a command stops an item.
+      const source =
+        toState === "stopping"
+          ? { commandKey: "00000000-0000-4000-8000-000000000001" }
+          : { causation: observation.causation };
+      return recordItemTransition(ctx, { ...request, ...source, fromState: "running", toState }, {}, fact);
+    };
+    const moving = outside(move).then(ok, err<unknown>);
+    let early = "still running";
+    void moving.then((end) => {
+      early = end.ok ? "stored" : String(end.error);
+    });
+    try {
+      const deadline = Date.now() + 3500;
+      while (!(await owner.query("select from pg_locks where not granted")).rows.length)
+        assert.ok(Date.now() < deadline, `${name}: the move did not wait for the return, but is ${early}`);
+      // Each side looks for a circle once, a second after its own wait began, and the one that finds it is ended. So the
+      // return begins to wait half a second before the move looks, or half a second after.
+      await setTimeout(ended === "return" ? 1500 : 500);
+    } finally {
+      // Otherwise a failure leaves the return open, and the pool never closes.
+      go.resolve();
+    }
+    const [returned, moved] = await Promise.all([back, moving]);
+    assert.equal(tries, ended === "return" ? 2 : 1, name);
+    assert.equal(moved.ok, ended === "return", name);
+    if (!moved.ok) {
+      assert.ok(moved.error instanceof TransactionError && moved.error.code === "conflict");
+      await move();
+    }
+    assert.equal(returned.ok, answer === "denied", name);
+    if (!returned.ok) assert.match(String(returned.error), /stale_revision/);
+    assert.equal((await readItem(ctx, itemId))?.status, toState);
+    assert.equal((await readApproval(ctx, name))?.state.tag, answer);
+    const { rows } = await owner.query("select from public.ship_records where kind='sent_back' and subject_id=$1", [
+      itemId,
+    ]);
+    assert.equal(rows.length, answer === "denied" ? 1 : 0, name);
+  }
+});
+
 // The suite supplies its own deterministic clocks while all credential state goes through PostgreSQL.
 let conformanceOwner = 0;
 let conformanceDb: ReturnType<typeof openRepositories> | undefined;
@@ -3279,7 +3337,7 @@ interface ProofOperation {
   approvalId?: string;
 }
 function proposed(projectId: C.ProjectId, scope: C.ApprovalScope): ProofOperation {
-  const itemId = itemWait.itemId;
+  const { itemId } = waitOf(scope.approvalId);
   assert.ok(validateItemId(itemId));
   const proposal: C.EffectProposal = {
     operationKey,
@@ -3364,7 +3422,7 @@ test("approval reservations serialize per step and settle only on definite resul
     refresh.steps.map((s) => s.facts),
   );
   await write(async ({ area }) => {
-    await area.open({ scope, waiter: itemWait, bindingDigest });
+    await area.open({ scope, waiter: waitOf(scope.approvalId), bindingDigest });
     return { result: true };
   });
   const at = await write(issue);
@@ -3486,7 +3544,7 @@ test("approval reservations serialize per step and settle only on definite resul
   // The broker can record definite failure and deny the next dispatch in the same commit.
   const secondDesk = deskWrite(foreign, client);
   await secondDesk(async ({ area }) => {
-    await area.open({ scope, waiter: itemWait, bindingDigest });
+    await area.open({ scope, waiter: waitOf(scope.approvalId), bindingDigest });
     return { result: true };
   });
   await secondDesk(issue);
@@ -3521,7 +3579,7 @@ test("approval reservations serialize per step and settle only on definite resul
     const desk = deskWrite(racing, client);
     await start(racing, proposed(racing.projectId, scope));
     await desk(async ({ area }) => {
-      await area.open({ scope, waiter: itemWait, bindingDigest });
+      await area.open({ scope, waiter: waitOf(scope.approvalId), bindingDigest });
       return { result: true };
     });
     await desk(issue);
@@ -3576,7 +3634,7 @@ test("reads inside an effect transaction and in one snapshot see one state", asy
 
   const scope = gateScope("snapshot");
   await write(async ({ area }) => {
-    await area.open({ scope, waiter: itemWait, bindingDigest });
+    await area.open({ scope, waiter: waitOf(scope.approvalId), bindingDigest });
     return { result: true };
   });
   const close = outside.bind(null, () =>
@@ -3592,7 +3650,7 @@ test("reads inside an effect transaction and in one snapshot see one state", asy
 
   // A record is built from one commit, although another one lands meanwhile. The first of two writers wins.
   await write(async ({ area }) => {
-    await area.open({ scope: gateScope("pinned"), waiter: itemWait, bindingDigest });
+    await area.open({ scope: gateScope("pinned"), waiter: waitOf("pinned"), bindingDigest });
     return { result: true };
   });
   const closePinned = () => write(async ({ area }) => ({ result: await area.close("pinned", "revoked") }));
@@ -3639,6 +3697,45 @@ test("reads inside an effect transaction and in one snapshot see one state", asy
     return read.item("missing");
   });
   await assert.rejects(lost, (e) => e instanceof StorageError && e.code === "unavailable" && !e.final);
+});
+
+// Why: a join looks at its item and is stored a moment later. A cancel in between would leave a new commit with an item
+// that has ended. The caller tries again and then finds the end.
+test("a new commit is not stored for an item that changed after the look at it", async (t) => {
+  const { owner, context } = await desk(t, "join-owner");
+  const ctx = await context(p1);
+  await owner.query(`set app.project_id='${p1}'`);
+  const headRevision = "e".repeat(40);
+  const summary = {
+    ...{ repository: "repo", baseRevision: "d".repeat(40), headRevision, truncated: false, commitCount: 1 },
+    ...{ files: [], diffRef: "diff", diffDigest: digest("diff") },
+    labels: { untrusted: false, sensitive: false, uSources: [], sSources: [] },
+  };
+  for (const [itemId, ends] of [
+    ["join-ended", true],
+    ["join-goes-on", false],
+  ] as const) {
+    await owner.query(
+      `insert into public.items_projection values ($1,$2,'task','running',0,'{"variant":"stable"}','manifest','[]',1,'origin')`,
+      [p1, itemId],
+    );
+    const stored = keepShipRecord(ctx, "joined", `join-${itemId}`, async (read) => {
+      assert.equal((await read.item(itemId))?.status, "running");
+      if (ends)
+        await outside(() =>
+          owner.query("update public.items_projection set status='cancelled' where item_id=$1", [itemId]),
+        );
+      return { body: "joined", subjectId: itemId, change: { itemId, summary } };
+    });
+    if (ends) await assert.rejects(stored, code("conflict"));
+    else assert.equal(await stored, "joined");
+    const kept = await readTogether(ctx, async (read) => [
+      await read.shipRecord("joined", `join-${itemId}`),
+      (await read.changeSummary(itemId, headRevision))?.headRevision,
+    ]);
+    assert.deepEqual(kept[1], ends ? undefined : headRevision);
+    assert.equal(kept[0] === null || kept[0] === undefined, ends);
+  }
 });
 
 // A locked row, slow receiver or lost wake must leave other work claimable only in its own project.

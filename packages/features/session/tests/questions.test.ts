@@ -7,7 +7,7 @@ import { type TestContext, test } from "node:test";
 import { validateLogicalTurn, validateProjectId } from "@acharapakha/factory-contracts";
 import { StorageRefusal } from "@acharapakha/factory-platform-db";
 import { aFence } from "@acharapakha/factory-testkit";
-import { liveAnswers, turnUsed, usageRecorder } from "../src/activities/host/index.ts";
+import { liveAnswers, Refusal } from "../src/activities/host/index.ts";
 import { type HostQuestions, serveHostQuestions } from "../src/api/index.ts";
 import { execution, hash, scope } from "./host-fixture.ts";
 
@@ -97,16 +97,7 @@ test("the host gets the answers of the store", async (t) => {
   assert.equal(await live.open({ projectId: scope.projectId }), true);
 });
 
-// Why: new and cached input differ in price by far, and a number that the program left out must not count as zero.
 test("the host sends what a turn used as numbers alone", async (t) => {
-  const reported = { inputTokens: 1015, cachedTokens: 1000, outputTokens: 20 };
-  const counted = turnUsed(execution, [reported]);
-  assert.ok(counted);
-  assert.deepEqual(counted, {
-    ...used,
-    generation: fence.generation,
-    turn: execution.logicalTurn.logicalTurnSeq,
-  });
   const got: unknown[] = [];
   const { live } = await open(t, {
     used: async (question) => {
@@ -114,37 +105,26 @@ test("the host sends what a turn used as numbers alone", async (t) => {
       return true;
     },
   });
-  assert.equal(await live.used(counted), true);
-  assert.deepEqual(got, [counted]);
-  assert.equal(turnUsed(execution, []), undefined);
-  for (const missing of ["inputTokens", "cachedTokens", "outputTokens"])
-    assert.equal(turnUsed(execution, [reported, { ...reported, [missing]: undefined }]), undefined, missing);
+  assert.equal(await live.used(used), true);
+  assert.deepEqual(got, [used]);
 });
 
-// Why: the turn is finished work. If it waited for the API or failed with the disk, it would be done and paid for again.
-test("a finished turn neither waits for its numbers nor fails for them", async () => {
-  const reported = [{ inputTokens: 1015, cachedTokens: 1000, outputTokens: 20 }];
-  const lines: string[] = [];
-  const sent: unknown[] = [];
-  const never = usageRecorder({
-    keep: () => new Promise(() => {}),
-    send: (counted) => {
-      sent.push(counted);
-      return new Promise(() => {});
+test("usage rejects counts past the storage limit and distinguishes permanent refusals from outages", async (t) => {
+  const { live, asked } = await open(t, {
+    used: async ({ turn }) => {
+      if (turn === 2) throw new StorageRefusal("attempt_superseded");
+      if (turn === 3) throw new StorageRefusal("invalid_request");
+      if (turn === 4) throw new Error("unavailable");
+      return true;
     },
-    report: (line) => lines.push(line),
   });
-  assert.equal(never(execution, reported, "journal"), undefined);
-  // The slow disk doesn't hold the numbers back either.
-  assert.deepEqual(sent, [turnUsed(execution, reported)]);
-  const refused = async () => {
-    throw new Error("refused");
-  };
-  usageRecorder({ keep: refused, send: refused, report: (line) => lines.push(line) })(execution, reported, "journal");
-  await new Promise(setImmediate);
-  assert.deepEqual(
-    lines.map((line) => line.replace(/^.* could not be /, "")),
-    ["written to this machine's disk", "stored"],
+  assert.equal(await live.used({ ...used, outputTokens: 1e10 }), true);
+  await assert.rejects(live.used({ ...used, outputTokens: 1e10 + 1 }), Refusal);
+  assert.deepEqual(asked, ["used"]);
+  for (const turn of [2, 3]) await assert.rejects(live.used({ ...used, turn }), Refusal);
+  await assert.rejects(
+    live.used({ ...used, turn: 4 }),
+    (error) => error instanceof Error && !(error instanceof Refusal) && error.message === "no_live_answer",
   );
 });
 

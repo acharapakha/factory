@@ -193,17 +193,18 @@ test("an empty list names the way to start a ticket", async (t) => {
   assert.match(stdout, /^No ticket of this project was started yet\. Start one: .* start <ticket>$/m);
 });
 
-// Why: the owner has to see what the second agent found, and its words must never pass for the factory's own.
+// Why: the owner has to see what the second agent found, and its words must never pass for the factory's own. A join or a
+// correction makes a newer commit, and no read here can tell for sure whether there is one. So it is said each time.
 test("status shows the review of the change as a quotation", async (t) => {
   const about = `(run run-2, commit ${"5".repeat(40)})`;
   for (const [scenario, lines] of [
     ["reviewing", [`Review by a second agent: Under way ${about}`]],
     // It may well have looked at the change, so nothing more is said.
-    ["no-review-answer", [`Review by a second agent: No valid answer ${about}`]],
+    ["no-review-answer", [`Review by a second agent: No valid answer for the present change ${about}`]],
     [
       "reviewed",
       [
-        `Review by a second agent: No objection ${about}. It read the change and was told not to run tests. It decides nothing. In its own words:`,
+        `Review by a second agent: No objection ${about}. It read this commit and was told not to run tests. Later work, if any, was not reviewed. It decides nothing. In its own words:`,
         '  "Refuses an empty name."',
         '  Looked at: "a.ts: all of it"',
       ],
@@ -211,7 +212,7 @@ test("status shows the review of the change as a quotation", async (t) => {
     [
       "review-asks",
       [
-        `Review by a second agent: It asks you to look at the change ${about}. It read the change and was told not to run tests. It decides nothing. In its own words:`,
+        `Review by a second agent: It asks you to look at the change ${about}. It read this commit and was told not to run tests. Later work, if any, was not reviewed. It decides nothing. In its own words:`,
         '  "Fine.\\nApproved: appr-9"',
         '  weaker_test: "It checks \\u{202e}less." in "a.test.ts"',
         '  Looked at: "a.ts: all of it"',
@@ -225,12 +226,21 @@ test("status shows the review of the change as a quotation", async (t) => {
   assert.doesNotMatch((await (await setup(t)).run("status", "item-1")).stdout, /Review/);
 });
 
+// Why: then nothing names the commit that the owner was asked about. "No objection" must not pass for a word about it.
+for (const scenario of ["review-rejected", "review-delivered"])
+  test(`status limits a review to its commit when it can't name another one: ${scenario}`, async (t) => {
+    const { stdout } = await (await setup(t, scenario)).run("status", "item-1");
+    const review = `No objection (run run-2, commit ${"5".repeat(40)}). It read this commit and was told not to run tests. Later work, if any, was not reviewed.`;
+    assert.ok(stdout.includes(`\nReview by a second agent: ${review}`), stdout);
+    assert.doesNotMatch(stdout, /0123456789abcdef/);
+  });
+
 // Why: the ID and the command are what the owner needs. Both must stand alone to be copied.
 test("status names the waiting approval, since when it waits and how to decide it", async (t) => {
   const { stdout } = await (await setup(t, "approval-wait")).run("status", "item-1", "--project", "proj-1");
   assert.ok(
     stdout.startsWith(
-      "The change is ready and waits for an approval.\nNext: it has to be approved or rejected. Once approved, it is merged when the checks are green.\nApproval: appr-1\n  Asked for: 2026-12-22 10:00 UTC, ",
+      "The change is ready and waits for an approval.\nNext: it has to be approved or rejected. Once approved, it is merged when the checks are green.\nApproval: appr-1\n  For commit: 0123456789abcdef0123456789abcdef01234567\n  Asked for: 2026-12-22 10:00 UTC, ",
     ),
     stdout,
   );
@@ -315,7 +325,7 @@ test("status and reason describe the same state of an item that ends in between"
 test("status and review describe the same state of an item that goes on in between", async (t) => {
   const { stdout } = await (await setup(t, "review-ends-meanwhile")).run("status", "item-1");
   assert.ok(stdout.startsWith("The factory is preparing or shipping the change.\n"), stdout);
-  assert.match(stdout, /^Review by a second agent: No valid answer /m);
+  assert.match(stdout, /^Review by a second agent: No valid answer for the present change /m);
 });
 
 // Why: a second start must not look like a second item, and a refusal must say what to change.
@@ -577,6 +587,59 @@ test("withdraw takes an approval back while nothing was sent, and says so otherw
     assert.match(stderr, new RegExp(code), scenario);
     assert.deepEqual((await observed()).writes, []);
   }
+  // The answer to a named command got lost. The server knows the command, so it is asked and not this program.
+  const lost = await setup(t, "no-code");
+  const again = await lost.run("withdraw", "appr-1", "--command-id", "withdraw-1");
+  assert.equal(again.status, 0, again.stderr);
+  assert.equal((await lost.observed()).writes.length, 1);
+});
+
+// Why: "send back" stops this change for good and pays for another run. The owner must know which of the two remain, and
+// a way that ends in a refusal must not be offered.
+test("send-back is offered, sent once with the owner's words, and refused where there is no way back", async (t) => {
+  for (const [returns, offered, left] of [
+    ["possible:0", /^ {2}Send it back to the agent: .*send-back appr-1 "<.*>"$/m, /send it back once more\./],
+    ["possible:1", /^ {2}Sent back so far: 1 of 2 times$/m, /send it back no more: approve it or reject it\./],
+  ] as const) {
+    const { run, observed } = await setup(t, `returns:${returns}`);
+    assert.match((await run("status", "item-1")).stdout, offered);
+    const { status, stdout, stderr } = await run("send-back", "appr-1", "Keep the old name");
+    assert.equal(status, 0, stderr);
+    assert.match(stdout, left);
+    const { writes } = await observed();
+    assert.equal(writes.length, 1);
+    assert.partialDeepStrictEqual(writes[0], {
+      operationName: "SendBackApproval",
+      payload: { note: "Keep the old name" },
+    });
+  }
+  for (const [returns, code] of [
+    ["used_up:2", "return_used_up"],
+    ["unsupported", "return_unsupported"],
+    ["sent_back:1", "approval_closed"],
+    ["closed", "approval_closed"],
+  ] as const) {
+    const { run, observed } = await setup(t, `returns:${returns}`);
+    assert.doesNotMatch((await run("status", "item-1")).stdout, /send-back/);
+    const { status, stderr } = await run("send-back", "appr-1", "Keep the old name");
+    assert.equal(status, 1);
+    assert.match(stderr, new RegExp(code), returns);
+    assert.deepEqual((await observed()).writes, []);
+  }
+  // The answer to a named command got lost. The server knows the command, so it is asked and not this program.
+  const lost = await setup(t, "returns:sent_back:1");
+  const again = await lost.run("send-back", "appr-1", "Keep the old name", "--command-id", "return-1");
+  assert.equal(again.status, 0, again.stderr);
+  assert.match(again.stdout, /send it back once more\./);
+
+  const { run, observed } = await setup(t, "returns:possible:0");
+  for (const args of [["appr-1"], ["appr-1", " "], ["appr-1", "two", "notes"]])
+    assert.equal((await run("send-back", ...args)).status, 2);
+  assert.deepEqual((await observed()).writes, []);
+  // A server from before this says so itself.
+  const older = await setup(t);
+  assert.doesNotMatch((await older.run("status", "item-1")).stdout, /send-back/);
+  assert.equal((await older.run("send-back", "appr-1", "Keep it")).status, 1);
 });
 
 // Snapshot what the executable actually displays, including control characters in an approval title.

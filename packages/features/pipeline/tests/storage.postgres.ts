@@ -234,7 +234,8 @@ test("a cancel is recorded with its command, and an unknown key is refused", asy
   const { item } = (await readWork(context, "item-1")) ?? {};
   assert.deepEqual([item?.status, item?.endReason], ["cancelled", "owner_cancelled"]);
   const causes = await asOwner(
-    "select header->'causation' as causation from public.ledger_entries where project_id=$1 and header->'causation'->>'variant'='command'",
+    `select header->'causation' as causation from public.ledger_entries
+     where project_id=$1 and body->>'factType'='item.transition' and header->'causation'->>'variant'='command'`,
     [projectId],
   );
   const cause = { causation: { variant: "command", commandId: "cancel-1", correlationId: "cancel-1" } };

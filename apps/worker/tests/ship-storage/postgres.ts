@@ -1,12 +1,17 @@
 // The real broker and gate activities on PostgreSQL with a fake code host. Run by packages/platform-db/tests/postgres.sh.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { type TestContext, test } from "node:test";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { before, type TestContext, test } from "node:test";
 import {
   type ActorRef,
   type ClientPrincipal,
   type GateAssessmentInput,
   validateApprovalEvidenceBundle,
+  validateApprovalResponse,
   validateCommandId,
   validateDigest,
   validateId,
@@ -23,10 +28,12 @@ import {
   brokerStore,
   readShipment,
 } from "@acharapakha/factory-features/broker/activities";
-import { closeItemApprovals } from "@acharapakha/factory-features/human-desk/activities";
+import { approvalActivities, closeItemApprovals } from "@acharapakha/factory-features/human-desk/activities";
 import { pipelineActivities } from "@acharapakha/factory-features/pipeline/activities";
 import {
   acceptedLookup,
+  type JoinOutcome,
+  lastJoin,
   type ShipSource,
   shipActivities,
   shipStore,
@@ -41,6 +48,7 @@ import {
   recordSnapshot,
 } from "@acharapakha/factory-platform-db";
 import { approvalPolicy, resolveTestSettings } from "@acharapakha/factory-testkit";
+import { operatorClient } from "@acharapakha/factory-testkit/postgres";
 
 const projectId = "5a000000-0000-4000-8000-000000000001";
 const head = "1".repeat(40);
@@ -72,11 +80,17 @@ const probes = {
 /** The times the GitHub connector declares. */
 const settleTimes = { git_push: "5m", open_pr: "5m", update_pr: "never", merge: "5m" } as const;
 
+/** The commits of the change and of its target branch. A join moves both. */
+interface Tip {
+  head: string;
+  base: string;
+}
+
 /**
  * A code host with one branch and one pull request. Opening the pull request works, but its answer gets lost.
  * With `lateMerge` so does the answer to the merge, which makes that commit.
  */
-function fakeHost(branch: string, lateMerge?: string) {
+function fakeHost(branch: string, tip: Tip, lateMerge?: string) {
   const mergeCommitSha = lateMerge ?? merged;
   const sent: string[] = [];
   let ref: string | null = null;
@@ -91,7 +105,7 @@ function fakeHost(branch: string, lateMerge?: string) {
   const evidence = () => ({
     prNumber: 7,
     baseRef: "main",
-    headSha: head,
+    headSha: tip.head,
     representationDigest: pr?.expectedRepresentationDigest ?? landed ?? digest("nothing"),
     observedAtMs: at,
   });
@@ -117,19 +131,19 @@ function fakeHost(branch: string, lateMerge?: string) {
         integrations: { status: "known", webhooks: [], appInstallations: [] },
         triggers_executor: { status: "known", triggeredJobs: [] },
         ref_state: ref ? { status: "known", state: "present", sha: ref } : { status: "known", state: "absent" },
-        base_ref: { status: "known", state: "present", sha: isMerged ? mergeCommitSha : base },
+        base_ref: { status: "known", state: "present", sha: isMerged ? mergeCommitSha : tip.base },
         branch_protection: { status: "unknown", reason: "missing_permission" },
         headIncludesBase: {
           status: "known",
-          headSha: head,
-          baseSha: isMerged ? mergeCommitSha : base,
+          headSha: tip.head,
+          baseSha: isMerged ? mergeCommitSha : tip.base,
           baseBranch: "main",
           includesBase: !isMerged,
         },
         checks_on_head: {
           status: "known",
           checks: {
-            headSha: head,
+            headSha: tip.head,
             overall: ref ? "green" : "none",
             entries: ref ? [{ name: "test", kind: "check_run", status: "completed", conclusion: "success" }] : [],
           },
@@ -144,9 +158,9 @@ function fakeHost(branch: string, lateMerge?: string) {
                   merged: isMerged,
                   draft: false,
                   headRef: branch,
-                  headSha: head,
+                  headSha: tip.head,
                   baseRef: "main",
-                  baseSha: base,
+                  baseSha: tip.base,
                   title: pr.title,
                   body: pr.body,
                   representationDigest: pr.expectedRepresentationDigest,
@@ -182,8 +196,8 @@ function fakeHost(branch: string, lateMerge?: string) {
           prNumber: 7,
           merged: true,
           mergeCommitSha,
-          firstParentSha: base,
-          headSha: head,
+          firstParentSha: tip.base,
+          headSha: tip.head,
           baseRef: "main",
           representationDigest,
         },
@@ -223,7 +237,7 @@ function fakeHost(branch: string, lateMerge?: string) {
                 probe: "pr_merged_at_sha",
                 merged: true,
                 mergeCommitSha,
-                firstParentSha: base,
+                firstParentSha: tip.base,
                 ...evidence(),
               },
             },
@@ -235,12 +249,12 @@ function fakeHost(branch: string, lateMerge?: string) {
   };
   /** Git outlived its worker, and its push lands. */
   const landPush = () => {
-    ref = head;
+    ref = tip.head;
   };
   return { host, sent, land, landPush };
 }
 
-function shipSource(branch: string): ShipSource {
+function shipSource(branch: string, tip: Tip): ShipSource {
   const destination = (targetRef: string) => ({
     targetRef,
     connectorInstanceId: "host",
@@ -257,8 +271,8 @@ function shipSource(branch: string): ShipSource {
     repo,
     branch,
     baseBranch: "main",
-    baseRevision: base,
-    headRevision: head,
+    baseRevision: tip.base,
+    headRevision: tip.head,
     expectedOldRevision: null,
     openPr: null,
     mergeMethod: "merge",
@@ -268,6 +282,26 @@ function shipSource(branch: string): ShipSource {
   };
 }
 
+/** Runs one statement as the owner of the schema in this project. */
+async function asOperator(text: string, values: readonly unknown[]) {
+  const client = await operatorClient();
+  try {
+    await client.query(`set app.project_id='${projectId}'`);
+    return (await client.query(text, [...values])).rows;
+  } finally {
+    await client.end();
+  }
+}
+/** More items like the seeded ones, copied before a test changes these. */
+before(async () => {
+  for (const table of ["items_projection", "change_summaries"])
+    for (const itemId of ["joined", "joined-late", "joined-back", "crossed", "sent-back", "rejected"])
+      await asOperator(
+        `insert into public.${table} select (jsonb_populate_record(t, jsonb_build_object('item_id', $1::text))).* from public.${table} t where item_id='shipped'`,
+        [itemId],
+      );
+});
+
 function instant(value: number): value is Instant {
   return Number.isSafeInteger(value) && value >= 0;
 }
@@ -275,8 +309,17 @@ function instant(value: number): value is Instant {
 type Verdict = Awaited<ReturnType<ReturnType<typeof shipActivities>["gate.assess.v1"]>>;
 type Asked = Pick<Extract<Verdict, { variant: "owner_required" }>, "approvalScope" | "assessmentRef">;
 
-async function factory(t: TestContext, itemId: string, lateMerge?: string) {
+/** What the gate and the broker are told of a change, and its commits. Without one the commits say it all. */
+interface Lookup {
+  readonly tip: Tip;
+  look(): { source: ShipSource; input: Awaited<ReturnType<Parameters<typeof brokerStore>[1]["resolve"]>> };
+}
+
+async function factory(t: TestContext, itemId: string, lateMerge?: string, lookup?: Lookup) {
   const branch = `factory/${itemId}`;
+  const tip: Tip = lookup ? { ...lookup.tip } : { head, base };
+  /** What a join of the change makes, and how often one was made. */
+  const joins = { made: 0, outcome: (): JoinOutcome | Promise<JoinOutcome> => ({ variant: "unmoved" }) };
   const password = process.env.FACTORY_APP_PASSWORD;
   assert.ok(password);
   const ready = { open: true };
@@ -302,13 +345,17 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string) {
     { scope: { projectId: service.projectId }, applyPoint: "next_session" },
     resolveTestSettings,
   );
-  const { host, sent, land, landPush } = fakeHost(branch, lateMerge);
+  const { host, sent, land, landPush } = fakeHost(branch, tip, lateMerge);
   // Runs after a commit of the broker, where a crash or another writer can come in between.
   // `body` stands in for an operation record that no longer decodes.
   // `waited` moves the clock of the broker on.
   const after: { commit?: () => Promise<unknown>; body?: object; waited: number } = { waited: 0 };
   const gateStore = shipStore(service, {
-    source: async () => shipSource(branch),
+    source: async () => lookup?.look().source ?? shipSource(branch, tip),
+    join: async () => async () => {
+      joins.made += 1;
+      return joins.outcome();
+    },
     async facts(_input, source, read) {
       const settings = await read.settingsSnapshot(machineId);
       assert.ok(settings);
@@ -330,6 +377,7 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string) {
         validation: { status: "missing" },
         declaredScope: { globs: ["src/**"], contractTests: [], evidenceRefs: [] },
         steers: { status: "present", steers: [] },
+        mayReturn: false,
         amendments: [],
         justifications: [],
         actor: control,
@@ -345,7 +393,8 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string) {
       // Proves that a resolver can read the item on the operation's own transaction.
       const { traversalId } = proposal.scope;
       assert.equal((await read.item(itemId))?.route.at(-1)?.traversalId, traversalId);
-      const { repository, textVisibility, prDigest, destinations, ...source } = shipSource(branch);
+      if (lookup) return lookup.look().input;
+      const { repository, textVisibility, prDigest, destinations, ...source } = shipSource(branch, tip);
       return {
         ...source,
         destination: "inside",
@@ -354,7 +403,7 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string) {
         requiredChecks: ["test"],
         labels,
         provenanceDigest: digest("origin"),
-        mirror: { path: "/checked/mirror", headSha: head },
+        mirror: { path: "/checked/mirror", headSha: tip.head },
       };
     },
     async access(_request, _decision, read) {
@@ -416,11 +465,10 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string) {
     );
   // The desk opens the question from the stored assessment, never from what a workflow passes on.
   async function approve({ approvalScope: approved, assessmentRef }: Asked = asked) {
-    const { approvalId } = approved;
     const assessed = await readTogether(desk, (read) => read.shipRecord("assessment", assessmentRef));
     const { bundle, bindingDigest } = Object(assessed?.body);
     assert.ok(validateApprovalEvidenceBundle(bundle) && validateDigest(bindingDigest));
-    const { scopeDigest: expectedDigest } = approved;
+    const { approvalId, scopeDigest: expectedDigest } = approved;
     const stepUpEvidenceRef = `challenge-${approvalId}`;
     const commandId = `approve-${approvalId}`;
     assert.ok(validateCommandId(commandId));
@@ -485,6 +533,7 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string) {
       gate,
       gateStore,
     },
+    ...{ joins, tip },
     ...{ mergeStepId, operation, operationId, probe, proposal, ready, request, sent, service, verdict },
   };
 }
@@ -731,6 +780,21 @@ test("a change whose approval was taken back before its first step is asked abou
   assert.deepEqual(f.sent, ["push"]);
 });
 
+// Why: the owner wrote what should be different, so only they can say whether the next version does it. A pass after
+// that has no approval before it that could carry their no on.
+test("once the owner sent a change back, every later version of the ticket waits for them", async (t) => {
+  const f = await factory(t, "corrected");
+  const { scope: where, operationKey } = f.proposal;
+  const asked = async () =>
+    (await f.gateStore.readGate({ gateKind: "ship", scope: where, operationKey }))?.critical?.sentBack;
+  assert.equal(await asked(), false);
+  await keepShipRecord(f.service, "sent_back", "sent-back-before", async () => ({
+    body: { approvalId: "sent-back-before", citationRef: "note", number: 1 },
+    subjectId: "corrected",
+  }));
+  assert.equal(await asked(), true);
+});
+
 // The owner withdraws after the use was reserved and before the call. Nothing may leave, and the reason stays readable.
 test("a void between the reservation and the call stops the send", async (t) => {
   const f = await factory(t, "withdrawn");
@@ -864,3 +928,429 @@ test("an approval voided during the wait stops the second attempt", async (t) =>
   assert.equal((await f.dispatch("pr")).receiptState, "denied");
   assert.deepEqual(f.sent, f.before);
 });
+
+// Why: main moves after the owner took an approval back. The joined commit is another change, but their no was to the
+// same work. And a crash after the join must neither make a second one nor leave a commit without its summary.
+test("a joined change is stored once with its summary, needs a new approval and remembers the owner's no", async (t) => {
+  const f = await factory(t, "joined");
+  await f.approve();
+  const { scopeDigest } = f.verdict.approvalScope;
+  await f.atDesk(async ({ area }) => ({ result: await area.withdraw(f.approvalId, scopeDigest) }));
+
+  const { itemId } = f.request;
+  const [joinedHead, newBase] = ["5".repeat(40), "6".repeat(40)];
+  const old = await readTogether(f.service, (read) => read.changeSummary(itemId, head));
+  assert.ok(old);
+  const discarded: string[] = [];
+  const joined = (headRevision: string, commitCount = 1): JoinOutcome => ({
+    ...{ variant: "joined", from: head, previousBase: base, mirror: `joined.${headRevision.slice(0, 4)}` },
+    summary: { ...old, headRevision, baseRevision: newBase, commitCount },
+    discard: async () => void discarded.push(headRevision),
+  });
+  f.joins.outcome = () => joined(joinedHead);
+  const status = (now: string) =>
+    asOperator("update public.items_projection set status=$2 where item_id=$1", [itemId, now]);
+  // The owner stops the item while Git is at work. The join is kept for the resume.
+  await status("paused");
+  const request = { ...f.request, requestId: "join-first", number: 1 };
+  const answer = { variant: "joined", headRevision: joinedHead, baseRevision: newBase };
+  assert.deepEqual(await f.gate["gate.joinBase.v1"](request), answer);
+  await status("running");
+  // The worker died before Temporal heard of it. The branch moved on, and still the first commit counts.
+  f.joins.outcome = () => joined("7".repeat(40));
+  assert.deepEqual(await f.gate["gate.joinBase.v1"](request), answer);
+  assert.equal(f.joins.made, 1);
+  await assert.rejects(f.gate["gate.joinBase.v1"]({ ...request, stageId: "build" }), { code: "IDEMPOTENCY_CONFLICT" });
+  // Two attempts of one join end at the same time. One commit counts, and only its copy stays.
+  const twice = { ...request, requestId: "join-twice", number: 2 };
+  const heads = ["8".repeat(40), "9".repeat(40)];
+  const waiting = heads.map((each) => joined(each));
+  f.joins.outcome = () => waiting.shift() ?? assert.fail("a third join");
+  const [one, other] = await Promise.all([twice, twice].map((each) => f.gate["gate.joinBase.v1"](each)));
+  assert.deepEqual(one, other);
+  assert.ok(one?.variant === "joined");
+  assert.deepEqual(
+    discarded,
+    heads.filter((each) => each !== one.headRevision),
+  );
+  // Nothing but the storage keeps two joins from one number.
+  f.joins.outcome = () => joined("a".repeat(40));
+  await assert.rejects(f.gate["gate.joinBase.v1"]({ ...twice, requestId: "join-else" }), {
+    code: "IDEMPOTENCY_CONFLICT",
+  });
+  // The join failed by time and ended the ticket, but its worker went on. What it made comes too late.
+  f.joins.outcome = async () => {
+    await status("failed");
+    return joined("b".repeat(40));
+  };
+  await assert.rejects(f.gate["gate.joinBase.v1"]({ ...request, requestId: "join-late", number: 4 }), refused("stage"));
+  await status("running");
+  const summaryOf = (revision: string) => readTogether(f.service, (read) => read.changeSummary(itemId, revision));
+  assert.equal((await summaryOf(joinedHead))?.baseRevision, newBase);
+
+  // Another summary of the same commit is refused, and then there is no record of that join either.
+  f.joins.outcome = () => joined(joinedHead, 3);
+  const second = { ...request, requestId: "join-second", number: 3 };
+  await assert.rejects(f.gate["gate.joinBase.v1"](second));
+  const stored = await readTogether(f.service, async (read) => ({
+    joins: (await read.shipRecords("joined", itemId)).length,
+    last: await lastJoin(read, request),
+  }));
+  assert.equal(stored.joins, 2);
+  assert.equal(stored.last?.headRevision, one.headRevision);
+  assert.equal(stored.last?.previousBase, base);
+
+  Object.assign(f.tip, { head: joinedHead, base: newBase });
+  const { proposal } = await f.gate["gate.planShip.v1"]({ ...f.request, requestId: "plan-joined-2" });
+  assert.notEqual(proposal.operationKey, f.proposal.operationKey);
+  await f.broker["effect.propose.v1"](proposal);
+  const verdict = await f.gate["gate.assess.v1"]({
+    ...{ gateKind: "ship", scope: proposal.scope, operationKey: proposal.operationKey },
+    previousApprovalId: f.approvalId,
+  });
+  assert.ok(verdict.variant === "owner_required", JSON.stringify(verdict));
+  assert.notEqual(verdict.approvalScope.approvalId, f.approvalId);
+  const { body } =
+    (await readTogether(f.service, (read) => read.shipRecord("assessment", verdict.assessmentRef))) ?? {};
+  assert.match(JSON.stringify(Object(body).mark), /"rule":"taken_back"/);
+});
+
+/** Asks the worker's own binding what ships, in a process of its own, because only the worker's programs may import it. */
+const LOOKUP = `
+  import { openRepositories, readTogether } from "@acharapakha/factory-platform-db";
+  import { shipping } from "./src/bindings/shipping.ts";
+  const { port, projectId, itemId, service, dataRoot, finished } = JSON.parse(process.env.GIVEN);
+  const db = openRepositories({
+    host: "127.0.0.1", port, database: "factory", max: 1, ready: { open: true },
+    password: { revealText: () => process.env.FACTORY_APP_PASSWORD },
+  });
+  const scope = await db.resolveScope(service, projectId);
+  if (!scope.ok) throw new Error(scope.error);
+  const resolver = shipping({
+    projectId, dataRoot, service, machineId: "machine", workTypes: [], criticalPaths: [], passthrough: false, writes: () => true,
+    repository: {
+      repoId: "repo", baseRef: "main", connectorInstanceId: "host", place: { repo: { owner: "org", name: "repo" } },
+    },
+  });
+  const at = { itemId, traversalId: "pass" };
+  const found = await readTogether(scope.value, async (stored) => {
+    // Many records tell of the run that finished the change. Here only its commit counts, and the rest is as stored.
+    const read = {
+      ...stored,
+      intake: async () => ({
+        repository: "repo", baseRevision: finished.base, record: { sourceObject: { sourceObjectId: "id" } },
+        ticket: { identifier: "EX-1", objective: { labels: { uSources: [] } } },
+      }),
+      traversalRuns: async () => [{ runId: "run", phase: "completed", headRevision: finished.head }],
+      runResult: async () => "finished",
+    };
+    return { source: await resolver.source(at, read), input: await resolver.resolve({ scope: at }, read) };
+  });
+  console.log(JSON.stringify(found));
+  await db.close();
+`;
+
+/** A change, the target branch that moved beside it, and both joined, with the copies that the worker keeps of them. */
+function repositories(t: TestContext) {
+  const root = mkdtempSync(join(tmpdir(), "factory-joined-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const work = join(root, "work");
+  mkdirSync(work);
+  const git = (...args: string[]) =>
+    execFileSync(
+      "git",
+      ["-c", "user.name=a", "-c", "user.email=a@example.org", "-c", "commit.gpgsign=false", ...args],
+      {
+        cwd: work,
+        env: { PATH: process.env.PATH, HOME: root, GIT_CONFIG_NOSYSTEM: "1" },
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    ).trim();
+  const commit = (file: string) => {
+    writeFileSync(join(work, file), `${file}\n`);
+    git("add", file);
+    git("commit", "-qm", `Add ${file}`);
+    return git("rev-parse", "HEAD");
+  };
+  git("init", "-qb", "main", "--object-format=sha1");
+  const began = commit("start");
+  git("switch", "-qc", "change");
+  const finished = commit("change");
+  git("switch", "-q", "main");
+  const moved = commit("other");
+  git("switch", "-q", "change");
+  git("merge", "-q", "--no-edit", "main");
+  const joined = git("rev-parse", "HEAD");
+  const mirror = "joined.copy";
+  for (const copy of [join("host", "finished.git"), join("joined", mirror)]) {
+    const path = join(root, projectId, copy);
+    mkdirSync(join(path, ".."), { recursive: true });
+    cpSync(join(work, ".git"), path, { recursive: true });
+  }
+  return { root, mirror, finished: { head: finished, base: began }, joined: { head: joined, base: moved } };
+}
+
+// Why: a worker that stopped looking for the stored join would plan the agent's own commit again, and an approval that the
+// owner gave for it would send it. The host here still takes that commit, so only the lookup can stop it.
+test("after a join only the joined commit ships, and an approval of the commit before it sends nothing", async (t) => {
+  const itemId = "joined-late";
+  const { root, mirror, finished, joined } = repositories(t);
+  await summaryOn(itemId, finished);
+  await asOperator("update public.items_projection set route=$2 where item_id=$1", [
+    itemId,
+    JSON.stringify([
+      { stageId: "build", traversalId: "work" },
+      { stageId: "ship", traversalId: "pass" },
+    ]),
+  ]);
+  const given = { port: Number(process.env.POSTGRES_PORT), projectId, itemId, service: control };
+  const f = await factory(t, itemId, undefined, {
+    tip: finished,
+    look: () =>
+      JSON.parse(
+        execFileSync(process.execPath, ["--input-type=module", "--eval", LOOKUP], {
+          cwd: new URL("../../", import.meta.url),
+          env: {
+            PATH: process.env.PATH,
+            FACTORY_APP_PASSWORD: process.env.FACTORY_APP_PASSWORD,
+            GIVEN: JSON.stringify({ ...given, dataRoot: root, finished }),
+          },
+          encoding: "utf8",
+        }),
+      ),
+  });
+  await f.approve();
+
+  const summary = await readTogether(f.service, (read) => read.changeSummary(itemId, finished.head));
+  assert.ok(summary);
+  f.joins.outcome = () => ({
+    ...{ variant: "joined", from: finished.head, previousBase: finished.base, mirror },
+    summary: { ...summary, headRevision: joined.head, baseRevision: joined.base },
+    discard: async () => assert.fail("the copy is in use"),
+  });
+  await f.gate["gate.joinBase.v1"]({ ...f.request, requestId: "join-late", number: 1 });
+
+  assert.equal((await f.dispatch("push")).receiptState, "denied");
+  assert.deepEqual(f.sent, []);
+  Object.assign(f.tip, joined);
+  const { proposal } = await f.gate["gate.planShip.v1"]({ ...f.request, requestId: "plan-joined-late-2" });
+  assert.notEqual(proposal.operationKey, f.proposal.operationKey);
+  await f.broker["effect.propose.v1"](proposal);
+  const verdict = await f.gate["gate.assess.v1"]({
+    ...{ gateKind: "ship", scope: proposal.scope, operationKey: proposal.operationKey },
+    previousApprovalId: f.approvalId,
+  });
+  assert.ok(verdict.variant === "owner_required", JSON.stringify(verdict));
+  assert.ok(verdict.approvalScope.steps.every((step) => step.artifactRevision === joined.head));
+});
+
+/** A join stores its summary with it. Here it only has to be there. */
+const summaryOn = (itemId: string, { head, base }: Tip) =>
+  asOperator(
+    `insert into public.change_summaries select (jsonb_populate_record(t, jsonb_build_object('head_revision', $2::text,
+      'body', t.body || jsonb_build_object('headRevision', $2::text, 'baseRevision', $3::text)))).*
+     from public.change_summaries t where item_id=$1`,
+    [itemId, head, base],
+  );
+
+/** The gate and the desk of an item, for requests that come in any order. */
+function asking(f: Awaited<ReturnType<typeof factory>>) {
+  const [activity] = approvalActivities({
+    context: async () => f.service,
+    actor: control,
+    servingBuild: "test",
+    clock: {
+      now: () => {
+        const time = Date.now();
+        assert.ok(instant(time));
+        return time;
+      },
+    },
+  });
+  let plans = 0;
+  /** Plans the change on `tip` and has the gate ask for an approval that follows `previous`. */
+  return async (tip: Tip, previous?: string, traversalId: string = f.request.traversalId) => {
+    Object.assign(f.tip, tip);
+    plans += 1;
+    const requestId = `plan-${f.request.itemId}-${traversalId}-${plans}`;
+    assert.ok(validateId(traversalId));
+    assert.ok(previous === undefined || validateId(previous));
+    const { proposal } = await f.gate["gate.planShip.v1"]({ ...f.request, traversalId, requestId });
+    const { operationId } = await f.broker["effect.propose.v1"](proposal);
+    assert.ok(operationId);
+    const verdict = await f.gate["gate.assess.v1"]({
+      ...{ gateKind: "ship", scope: proposal.scope, operationKey: proposal.operationKey },
+      ...(previous !== undefined && { previousApprovalId: previous }),
+    });
+    assert.ok(verdict.variant === "owner_required", JSON.stringify(verdict));
+    const { approvalScope, assessmentRef: authorizationRef } = verdict;
+    const input = { variant: "open", scope: proposal.scope, authorizationRef, proposalRef: operationId, approvalScope };
+    const { body } = (await readTogether(f.service, (read) => read.shipRecord("assessment", authorizationRef))) ?? {};
+    return {
+      id: approvalScope.approvalId,
+      mark: Object(body).mark,
+      ask: () => activity.run(input as Parameters<typeof activity.run>[0]),
+    };
+  };
+}
+
+// Why: a revoked runtime makes the workflow forget an open approval, and main can go to another commit and back. The owner
+// must never find two questions about one ticket, and an answer to the old one must not count.
+test("an item never has two open approvals, whatever the order in which they are asked for", async (t) => {
+  const f = await factory(t, "joined-back");
+  const assess = asking(f);
+  const stateOf = async (id: string) => {
+    const approval = await readApproval(f.service, id);
+    return approval && [approval.state.tag, "cause" in approval.state ? approval.state.cause : null];
+  };
+  const open = async () =>
+    (
+      await asOperator(
+        "select approval_id from public.approvals where item_id=$1 and state in ('pending','approved') order by 1",
+        [f.request.itemId],
+      )
+    ).map((row) => row.approval_id);
+  const [here, there] = [
+    { head, base },
+    { head: "5".repeat(40), base: "6".repeat(40) },
+  ];
+  await summaryOn(f.request.itemId, there);
+
+  const first = await assess(here);
+  await first.ask();
+  const lost = await assess(there);
+  const second = await assess(there, first.id);
+  await second.ask();
+  assert.deepEqual(await stateOf(first.id), ["voided", "digest_changed"]);
+  assert.deepEqual(await open(), [second.id]);
+  // The request of a pass that was given up arrives late, and one that was answered is repeated. Neither opens again.
+  await assert.rejects(Promise.resolve(lost.ask()), refused("approval_conflict"));
+  assert.equal((await first.ask()).state, "voided");
+  assert.deepEqual(await open(), [second.id]);
+
+  // Main is back where it was. This is the first commit again, and still a new question.
+  const third = await assess(here, second.id);
+  assert.notEqual(third.id, first.id);
+  await third.ask();
+  assert.deepEqual(await open(), [third.id]);
+  assert.equal((await readApproval(f.service, third.id))?.previousApprovalId, second.id);
+
+  // The owner says no between the assessment and the request. This approval would not know of it, but the next one does.
+  const unaware = await assess(there, third.id);
+  await f.atDesk(async ({ area }) => ({ result: await area.close(third.id, "revoked") }));
+  await assert.rejects(Promise.resolve(unaware.ask()), refused("late_answer"));
+  assert.deepEqual(await open(), []);
+  const fourth = await assess(there, third.id);
+  assert.notEqual(fourth.id, unaware.id);
+  await fourth.ask();
+  assert.deepEqual(await open(), [fourth.id]);
+
+  // A request that never arrived is still named by the next one. The one before it is closed all the same.
+  const unasked = await assess(here, fourth.id);
+  const fifth = await assess(there, unasked.id);
+  await fifth.ask();
+  assert.deepEqual(await open(), [fifth.id]);
+  // It then arrives after all, and so does one that follows a request that never arrived. Both are older.
+  await assert.rejects(Promise.resolve(unasked.ask()), refused("approval_conflict"));
+  const missing = await assess(here, fifth.id);
+  const late = await assess(there, missing.id);
+  const newest = await assess(here, late.id);
+  await newest.ask();
+  await assert.rejects(Promise.resolve(late.ask()), refused("approval_conflict"));
+  assert.deepEqual(await open(), [newest.id]);
+
+  // All of them can have opened in one millisecond. The next one still follows the last, and not one that was replaced.
+  await f.atDesk(async ({ area }) => ({ result: await area.close(newest.id, "revoked") }));
+  await asOperator(
+    "update public.approvals set opened_at=(select min(opened_at) from public.approvals where item_id=$1) where item_id=$1",
+    [f.request.itemId],
+  );
+  const last = await assess(there, newest.id);
+  await last.ask();
+  assert.deepEqual(await open(), [last.id]);
+  assert.equal((await readApproval(f.service, last.id))?.previousApprovalId, newest.id);
+});
+
+// Why: a revoked runtime doesn't stop a request that is already on its way. Whichever is stored first, only the newer one
+// may stay open, and it must not be refused for ever because of the older one.
+test("a request that is still on its way neither outlives the next one nor keeps it out", async (t) => {
+  const f = await factory(t, "crossed");
+  const assess = asking(f);
+  const here = { head, base };
+  let previous: string | undefined;
+  for (const olderFirst of [true, false]) {
+    const older = await assess(here, previous);
+    const newer = await assess(here, older.id);
+    const operator = await operatorClient();
+    const answers: Promise<PromiseSettledResult<{ state: string }>[]>[] = [];
+    try {
+      await operator.query("begin");
+      await operator.query(`set local app.project_id='${projectId}'`);
+      await operator.query("select from public.items_projection where item_id=$1 for update", [f.request.itemId]);
+      for (const { ask } of olderFirst ? [older, newer] : [newer, older]) {
+        answers.push(Promise.allSettled([ask()]));
+        const waiting = "select count(distinct pid)::int as n from pg_locks where not granted";
+        const deadline = Date.now() + 3500;
+        while ((await operator.query(waiting)).rows[0]?.n !== answers.length)
+          assert.ok(Date.now() < deadline, "a request did not wait for the item");
+      }
+    } finally {
+      await operator.query("commit");
+      await operator.end();
+    }
+    const [first, second] = (await Promise.all(answers)).flat();
+    assert.equal(first?.status, "fulfilled");
+    assert.equal(second?.status, olderFirst ? "fulfilled" : "rejected");
+    if (second?.status === "rejected")
+      await assert.rejects(Promise.reject(second.reason), refused("approval_conflict"));
+    const stored = await readApproval(f.service, older.id);
+    assert.equal(stored?.state.tag, olderFirst ? "voided" : undefined);
+    assert.equal((await readApproval(f.service, newer.id))?.state.tag, "pending");
+    previous = newer.id;
+  }
+});
+
+// Why: the owner answered while nobody listened. Asked again about the same work, they would think that it was changed.
+// And whatever comes after their no, no program may answer it, also when it is another commit.
+for (const kind of ["sent-back", "rejected"] as const)
+  test(`a change that was ${kind} is not asked about again in its pass, and its no goes on to the next one`, async (t) => {
+    const f = await factory(t, kind);
+    const { itemId } = f.request;
+    const [here, there] = [
+      { head, base },
+      { head: "5".repeat(40), base: "6".repeat(40) },
+    ];
+    await summaryOn(itemId, there);
+    const assess = asking(f);
+    const first = await assess(here);
+    await first.ask();
+    const unaware = await assess(there, first.id);
+    const { scopeDigest } = (await readApproval(f.service, first.id))?.state.scope ?? assert.fail();
+    const response = {
+      commandId: `no-${first.id}`,
+      approvalId: first.id,
+      expectedDigest: scopeDigest,
+      decision: "deny",
+      citationRef: "words",
+    };
+    assert.ok(validateApprovalResponse(response));
+    await f.atDesk(async ({ area }) => {
+      if (kind === "sent-back") await area.sendBack(response, async () => true);
+      else await area.decide(response, true);
+      return { result: true };
+    });
+    await assert.rejects(Promise.resolve(unaware.ask()), refused("late_answer"));
+    // This one was assessed with the answer. The pass that it belongs to is over all the same.
+    const aware = await assess(there, unaware.id);
+    await assert.rejects(Promise.resolve(aware.ask()), refused("late_answer"));
+
+    const pass = `after-${kind}`;
+    await asOperator("update public.items_projection set route=$2 where item_id=$1", [
+      itemId,
+      JSON.stringify([{ stageId: "ship", traversalId: pass }]),
+    ]);
+    const next = await assess(there, aware.id, pass);
+    assert.equal((await next.ask()).state, "pending");
+    assert.match(JSON.stringify(next.mark), /"rule":"taken_back"/);
+  });

@@ -1,12 +1,12 @@
 .queue [data-state="ready"] {
-  --fill: #1a4038;
-  --edge: #3d6239;
-  --word: #b9cc58;
+  --fill: var(--state-ready-fill);
+  --edge: var(--state-ready-edge);
+  --word: var(--state-ready-word);
 }
 .queue [data-state="look"] {
-  --fill: #494731;
-  --edge: #897328;
-  --word: #e3b830;
+  --fill: var(--state-needs-you-fill);
+  --edge: var(--state-needs-you-edge);
+  --word: var(--state-needs-you-word);
 }
 .queue details > ul {
   margin-top: 10px;
@@ -17,38 +17,38 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 14px;
+  gap: var(--spacing-1) 14px;
 }
 .keys a,
 .blocker a {
   align-self: center;
   color: var(--card-link);
-  min-width: 44px;
+  min-width: var(--size-element-md);
 }
 .waits > .card,
 .blocker {
   position: relative;
 }
-.queue h3 {
-  font-size: 1.12rem;
-}
 .queue h4 {
-  color: var(--strong);
-  font-size: 1.05rem;
-  font-weight: 700;
-  line-height: 1.35;
+  font-size: var(--text-heading-4-size);
+}
+.queue button[aria-disabled="true"] {
+  opacity: 1;
+  background-color: var(--color-neutral);
+  color: var(--color-text-secondary);
+  border-style: dashed;
 }
 .queue .card {
   scroll-margin-top: 90px;
 }
 .card:target {
-  outline: 3px solid var(--color-border-emphasized);
+  outline: 3px solid var(--color-border-control);
   outline-offset: 2px;
 }
 .queue .card:focus-visible,
 .queue h2:focus-visible {
-  outline: 3px solid var(--focus-outline-color);
-  outline-offset: 3px;
+  outline: var(--focus-outline-width) solid var(--focus-outline-color);
+  outline-offset: var(--focus-outline-offset);
 }
 .queue .card .command {
   margin-top: auto;
@@ -60,9 +60,9 @@
   gap: 18px;
 }
 .waits {
-  --line: #6b828a;
-  --reach: 32px;
-  --space: 12px;
+  --line: var(--color-text-secondary);
+  --reach: var(--spacing-8);
+  --space: var(--spacing-3);
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   align-items: center;
@@ -74,7 +74,7 @@
   gap: var(--space);
 }
 .waits > .card {
-  gap: 4px;
+  gap: var(--spacing-1);
   padding-block: 14px;
 }
 .waits > .card::after,
@@ -113,10 +113,10 @@
   border-top-style: dashed;
 }
 .blocker {
-  padding: 8px 16px;
+  padding: var(--spacing-2) var(--spacing-4);
   background: var(--fill);
-  border: 1px solid var(--edge);
-  border-radius: 8px;
+  border: var(--border-width) solid var(--edge);
+  border-radius: var(--radius-element);
 }
 .blocker .stateWord {
   white-space: normal;
@@ -141,7 +141,7 @@
     gap: 0;
   }
   .waits > ul {
-    margin-left: 32px;
+    margin-left: var(--spacing-8);
     padding-top: var(--space);
   }
   .waits > .card::after {
