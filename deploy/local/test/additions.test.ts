@@ -627,6 +627,20 @@ for (const [index, step] of stages.entries()) {
   });
 }
 
+test("a stop during the look before a repeated setup leaves the request for the next start", async (t) => {
+  const f = fixture(t);
+  const r = await f.request({}, settingUp);
+  f.rows.set(projectId, { lifecycle: "provisioning" });
+  const stop = new AbortController();
+  f.effects.checkSet = async () => {
+    stop.abort();
+    return { step: "checking", code: "repository_in_use" };
+  };
+  await f.boot(stop).poll();
+  assert.deepEqual(r.state(), settingUp);
+  assert.ok(!f.trace.includes("setup") && !f.trace.includes("abandon"));
+});
+
 test("requests run by age, and a hold waits for the current request while closing the queue", async (t) => {
   const f = fixture(t);
   const newer = await f.request({ name: "newer", since: "2026-01-02T05:05:05.000Z" });

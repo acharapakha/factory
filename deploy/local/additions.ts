@@ -374,6 +374,10 @@ export function additions({
           retryAt.set(paths.request, Infinity);
           return;
         }
+        // The other projects may have changed since the first look.
+        const problem = await effects.checkSet(prepared, signal);
+        if (signal.aborted) return;
+        if (problem) return await giveUp(row, problem);
         if (row) retried.add(paths.request);
         if (!(await runSetup(prepared))) return;
       }
