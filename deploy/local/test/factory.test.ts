@@ -36,7 +36,7 @@ import {
   stackState,
   startLogins,
 } from "../factory.ts";
-import { type Program, type Supervision, supervise } from "../supervisor.ts";
+import { type Program, type Projects, type Supervision, supervise } from "../supervisor.ts";
 import { reopen, waitForUpdate } from "../update.ts";
 
 const repository = realpathSync(join(import.meta.dirname, "../../.."));
@@ -410,6 +410,210 @@ for (const failure of ["readiness timeout", "PID record failure"]) {
     assert.ok(!reported.includes("Starting board again"));
   });
 }
+
+/**
+ * Serves an API and one project without a name, and then lets `act` start and end others. `said` resolves once a line
+ * was reported. Everything stops when `act` is done.
+ */
+async function serving(
+  t: TestContext,
+  act: (projects: Projects, the: { log: string; said(line: string): Promise<void>; stop(): void }) => Promise<void>,
+  more: Partial<Supervision> = {},
+) {
+  const stop = new AbortController();
+  const lines: string[] = [];
+  const waiting = new Map<string, () => void>();
+  const said = (line: string) =>
+    new Promise<void>((resolve) => (lines.includes(line) ? resolve() : waiting.set(line, resolve)));
+  let log = "";
+  let acted: Promise<void> | undefined;
+  const outcome = await run(
+    t,
+    (file) => {
+      log = file;
+      return [lasting("api", log), lasting("worker", log)];
+    },
+    {
+      ...more,
+      signal: stop.signal,
+      report: (line) => {
+        lines.push(line);
+        waiting.get(line)?.();
+      },
+      onReady: (_without, _off, projects) => {
+        acted = act(projects, { log, said, stop: () => stop.abort() }).finally(() => stop.abort());
+        // It is awaited below, once everything has stopped.
+        acted.catch(() => {});
+      },
+    },
+  );
+  await acted;
+  return { ...outcome, reported: lines };
+}
+const pair = (log: string, id: string) => [lasting(`worker-${id}`, log), lasting(`runner-${id}`, log)];
+/** Prints `ready`, which isn't what it is waited for. */
+const never = (name: string, log: string): Program => ({ ...lasting(name, log), ready: /^never$/ });
+/** Needs a moment to end. */
+const slow = (name: string, log: string): Program =>
+  lasting(
+    name,
+    log,
+    `process.removeAllListeners("SIGTERM");
+     process.on("SIGTERM", () => setTimeout(() => { say("stop ${name}"); process.exit(0); }, 200))`,
+  );
+const both = (id: string) => ({
+  is: "ready",
+  lines: [
+    { name: `worker-${id}`, line: "ready" },
+    { name: `runner-${id}`, line: "ready" },
+  ],
+});
+
+// Why: with one project at the start its programs have no project. One added later must still fail alone, and a repair
+// may not need a restart of the others. Its new worker must not meet the old runner.
+test("a project added while the factory runs fails alone and starts again once its old programs are gone", async (t) => {
+  const failed = Promise.withResolvers<string>();
+  const { result, noted, reported } = await serving(
+    t,
+    async (projects, { log }) => {
+      const dies = join(home(t), "die");
+      const worker = lasting(
+        "worker-b",
+        log,
+        `setInterval(() => { if (require("node:fs").existsSync(${JSON.stringify(dies)})) process.exit(4); }, 5)`,
+      );
+      assert.deepEqual(await projects.start("b", [worker, slow("runner-b", log)]), both("b"));
+      writeFileSync(dies, "");
+      assert.equal(await failed.promise, "b");
+      assert.deepEqual(await projects.start("b", pair(log, "b")), both("b"));
+    },
+    {
+      onProjectFailure: (id) => {
+        failed.resolve(id);
+        return true;
+      },
+    },
+  );
+  assert.equal(result, "stopped");
+  assert.ok(reported.includes("worker-b ended with exit code 4. Project b stopped."));
+  assert.deepEqual(noted, [
+    ...["start api", "start worker", "start worker-b", "start runner-b"],
+    ...["stop runner-b", "start worker-b", "start runner-b"],
+    ...["stop runner-b", "stop worker-b", "stop worker", "stop api"],
+  ]);
+});
+
+// Why: whatever goes wrong with a new project, those that work must not notice it, and the caller has to hear why.
+test("a project that can't start is taken back with the reason, and the others go on", async (t) => {
+  let unwritable = false;
+  const { result, noted } = await serving(
+    t,
+    async (projects, { log }) => {
+      const start = async (last: Program) => projects.start("b", [lasting("worker-b", log), last]);
+      const optsOut: Program = { ...lasting("runner-b", log, "process.exit(75)"), maySitOut: "continue" };
+      assert.deepEqual(await start(optsOut), { is: "failed", reason: "runner-b ended with exit code 75" });
+      assert.deepEqual(await start({ ...never("runner-b", log), withinMs: 300 }), {
+        is: "failed",
+        reason: "runner-b was not ready in 0.3 s",
+      });
+      unwritable = true;
+      assert.deepEqual(await start(lasting("runner-b", log)), { is: "failed", reason: "could not save the ID" });
+      unwritable = false;
+      await assert.rejects(start({ ...step("runner-b", ""), aside: "Start it again." }), /can't be an aside/);
+      writeFileSync(log, "all failed\n", { flag: "a" });
+      assert.deepEqual(await projects.start("b", pair(log, "b")), both("b"));
+    },
+    {
+      onProjectFailure: () => assert.fail("asked about a project that never served"),
+      running: (all) => {
+        if (unwritable && all.some(({ name }) => name === "runner-b")) throw new Error("could not save the ID");
+      },
+    },
+  );
+  assert.equal(result, "stopped");
+  const before = noted.slice(0, noted.indexOf("all failed"));
+  assert.equal(before.filter((line) => line === "start worker-b").length, 3);
+  assert.equal(before.filter((line) => line === "stop worker-b").length, 3);
+  assert.ok(!before.includes("stop worker") && !before.includes("stop api"));
+});
+
+// Why: setup has to end before the project's file is saved, so it runs alone and leaves the project free to start.
+test("one project ends and starts again beside another, also after a start of steps only", async (t) => {
+  const { result, noted } = await serving(
+    t,
+    async (projects, { log }) => {
+      assert.deepEqual(await projects.start("b", [step("setup", "")]), { is: "ready", lines: [] });
+      assert.equal(await projects.end("b"), false);
+      await projects.start("b", pair(log, "b"));
+      await projects.start("c", [lasting("worker-c", log)]);
+      assert.equal(await projects.end("b"), true);
+      writeFileSync(log, "b is gone\n", { flag: "a" });
+      assert.deepEqual(await projects.start("b", pair(log, "b")), both("b"));
+    },
+    { onProjectFailure: () => assert.fail("a project that was ended has not failed") },
+  );
+  assert.equal(result, "stopped");
+  assert.deepEqual(noted, [
+    ...["start api", "start worker", "start worker-b", "start runner-b", "start worker-c"],
+    ...["stop runner-b", "stop worker-b", "b is gone", "start worker-b", "start runner-b"],
+    ...["stop runner-b", "stop worker-b", "stop worker-c", "stop worker", "stop api"],
+  ]);
+});
+
+// Why: Ctrl-C can come at any moment. A program still starting is on nobody's list of ready programs.
+test("a stop while a project starts ends its programs first, in the opposite order", async (t) => {
+  const { result, noted } = await serving(t, async (projects, { log, said, stop }) => {
+    // It takes its time to end, and those it relies on have to wait for it.
+    const runner: Program = { ...slow("runner-b", log), ready: /^never$/ };
+    const started = projects.start("b", [lasting("worker-b", log), runner, lasting("late-b", log)]);
+    await said("[runner-b] ready");
+    stop();
+    assert.deepEqual(await started, { is: "stopped" });
+    assert.deepEqual(await projects.start("c", pair(log, "c")), { is: "stopped" });
+  });
+  assert.equal(result, "stopped");
+  assert.deepEqual(noted, [
+    ...["start api", "start worker", "start worker-b", "start runner-b"],
+    ...["stop runner-b", "stop worker-b", "stop worker", "stop api"],
+  ]);
+});
+
+// Why: a start under way must not hide that a program everything needs is gone.
+test("a required program that ends while a project starts still ends everything", async (t) => {
+  let api = 0;
+  const { result, noted } = await serving(
+    t,
+    async (projects, { log, said }) => {
+      const started = projects.start("b", [never("runner-b", log)]);
+      await said("[runner-b] ready");
+      process.kill(api, "SIGKILL");
+      assert.deepEqual(await started, { is: "stopped" });
+    },
+    {
+      running: (all) => {
+        api = all.find(({ name }) => name === "api")?.pid ?? api;
+      },
+    },
+  );
+  assert.equal(result, "api was stopped by SIGKILL");
+  assert.deepEqual(noted, ["start api", "start worker", "start runner-b", "stop runner-b", "stop worker"]);
+});
+
+// Why: a second start would run a project's worker twice. An owner who ends a project must not wait for its start.
+test("only one project starts at a time, and it can be ended meanwhile", async (t) => {
+  const { result, reported } = await serving(t, async (projects, { log, said }) => {
+    const started = projects.start("b", [lasting("worker-b", log), never("runner-b", log)]);
+    assert.deepEqual(await projects.start("c", pair(log, "c")), { is: "refused", because: "busy" });
+    assert.deepEqual(await projects.start("b", pair(log, "b")), { is: "refused", because: "running" });
+    await said("[runner-b] ready");
+    assert.equal(await projects.end("b"), true);
+    assert.deepEqual(await started, { is: "failed", reason: "The project was ended." });
+    assert.deepEqual(await projects.start("c", pair(log, "c")), both("c"));
+    assert.deepEqual(await projects.start("c", pair(log, "c")), { is: "refused", because: "running" });
+  });
+  assert.equal(result, "stopped");
+  assert.equal(reported.filter((line) => line === "Starting worker-c").length, 1);
+});
 
 // Why: a program that is gone while its child holds the output open would count as running for as long as that child lives.
 test("a program that ends is noticed although something it started keeps its output open", {
