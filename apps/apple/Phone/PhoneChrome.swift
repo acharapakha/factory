@@ -144,12 +144,12 @@ struct PhoneSheet<Content: View, Bar: View>: View {
   let onClose: () -> Void
   @ViewBuilder let content: Content
   /// Stands above the keyboard.
-  @ViewBuilder let bar: Bar
+  @ViewBuilder let bar: (ScrollViewProxy) -> Bar
   var body: some View {
     NavigationStack {
       ScrollViewReader { proxy in
         PhoneScroll { content }
-          .safeAreaInset(edge: .bottom, spacing: 0) { bar }
+          .safeAreaInset(edge: .bottom, spacing: 0) { bar(proxy) }
           // The system brings the cursor above the keyboard, but not above the bar.
           .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
             withAnimation { proxy.scrollTo(PhoneField.place, anchor: .bottom) }
@@ -292,7 +292,7 @@ struct OutstandingMenu: ToolbarContent {
   var current: PhoneRoute?
 
   var subjects: [PhoneRoute] {
-    desk.outstanding.filter { $0 != current }.sorted { desk.title(of: $0) < desk.title(of: $1) }
+    desk.outstanding.filter { $0 != current }.sorted { desk.name(of: $0) < desk.name(of: $1) }
   }
 
   var body: some ToolbarContent {
@@ -302,7 +302,7 @@ struct OutstandingMenu: ToolbarContent {
           ForEach(subjects, id: \.self) { subject in
             NavigationLink(value: subject) {
               let action = desk.command(subject)?.state.command?.action.text ?? "Check approval"
-              Text(verbatim: "\(action) — \(desk.title(of: subject))")
+              Text(verbatim: "\(action) — \(desk.name(of: subject))")
             }
           }
         } label: {

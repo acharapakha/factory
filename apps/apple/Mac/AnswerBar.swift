@@ -145,6 +145,8 @@ struct AnswerBar: View {
   let answer: Answer
   let command: CommandController
   @State private var words = ""
+  /// Whether all that stands beside the last yes was on the screen. In a low window or large words it has to be scrolled.
+  @State private var reading = FactoryReading()
   @FocusState private var isWriting: Bool
 
   private var confirming: Confirmation? {
@@ -160,7 +162,15 @@ struct AnswerBar: View {
     }
   }
 
+  private var isUnread: Bool { confirming?.isRead == false }
+
   var body: some View {
+    ScrollViewReader { bar(scroll: $0) }
+      .onChange(of: reading.isWhole, initial: true) {
+        if reading.isWhole, let confirming { desk.core.hasShownAll(confirming.id) }
+      }
+  }
+  private func bar(scroll: ScrollViewProxy) -> some View {
     VStack(alignment: .leading, spacing: FactorySpacing.md) {
       ViewThatFits(in: .vertical) {
         said
@@ -170,13 +180,14 @@ struct AnswerBar: View {
       if confirming != nil && desk.core.confirmationStatus == .checking {
         Words(desk.whyChecking(), .detail, tone: .attention)
       }
+      if isUnread { Words(FactoryModel.Confirmation.unreadText, .detail, tone: .attention) }
       if approves && desk.hasUnreadChange(place) {
         Words("You have not opened the change yet.", .detail, tone: .attention)
       }
       input.layoutPriority(1)
       ViewThatFits(in: .horizontal) {
-        HStack(spacing: FactorySpacing.md) { buttons }
-        VStack(alignment: .leading, spacing: FactorySpacing.sm) { buttons }
+        HStack(spacing: FactorySpacing.md) { buttons(scroll) }
+        VStack(alignment: .leading, spacing: FactorySpacing.sm) { buttons(scroll) }
       }
       .layoutPriority(1)
     }
@@ -185,7 +196,6 @@ struct AnswerBar: View {
     .frame(maxWidth: .infinity, alignment: .leading)
     .background(theme.surface)
     .overlay(alignment: .top) { Rectangle().fill(theme.mark(answer.tone)).frame(height: 2) }
-    .onChange(of: confirming?.id) { words = "" }
   }
 
   @ViewBuilder private var said: some View {
@@ -198,9 +208,12 @@ struct AnswerBar: View {
             ForEach(Array(lines.enumerated()), id: \.offset) {
               Words($1.text, .detail, tone: $1.isWarning ? .danger : nil)
             }
+            Words(text.consequence)
           }
+          .factoryRead(reading)
+        } else {
+          Words(text.consequence)
         }
-        Words(text.consequence)
       } else {
         heading(answer.title, answer.tone)
         Words(answer.text)
@@ -247,7 +260,7 @@ struct AnswerBar: View {
     }
   }
 
-  @ViewBuilder private var buttons: some View {
+  @ViewBuilder private func buttons(_ scroll: ScrollViewProxy) -> some View {
     if let confirming {
       Button("Go back", action: desk.core.goBack).buttonStyle(DeskButton()).keyboardShortcut(.cancelAction)
       if case .failed = confirming.readiness {
@@ -256,6 +269,7 @@ struct AnswerBar: View {
       } else {
         let text = asking(confirming.what)
         let typed = words
+        if isUnread { DeskAction("Read on", key: .downArrow, .command, isMain: true) { reading.readOn(scroll) } }
         // It takes two keys, so that a key pressed twice confirms nothing.
         DeskAction(text.confirm, key: .return, .command, tone: text.tone, isMain: text.tone == nil) {
           Task { await desk.core.carryOut(confirming.id, typed) }
@@ -310,6 +324,6 @@ private struct DeskAction: View {
       .keyboardShortcut(key, modifiers: modifiers)
       .help(
         (modifiers.contains(.shift) ? "⇧" : "") + (modifiers.contains(.command) ? "⌘" : "")
-          + (key == .return ? "↩" : String(key.character).uppercased()))
+          + (key == .return ? "↩" : key == .downArrow ? "↓" : String(key.character).uppercased()))
   }
 }

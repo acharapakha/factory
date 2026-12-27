@@ -145,11 +145,11 @@ private struct Cases: Decodable {
 
 /// Why: a confirmation that names no branch, no way of the merge or no check asks for a yes to something else.
 @Test func theLastYesNamesWhatIsDoneAndWhatSpeaksAgainstIt() {
-  func lines(_ would: [String]) -> [ApprovalCard.Line] {
+  func lines(_ would: [String], _ subjects: [String] = [], of count: Int = 0) -> [ApprovalCard.Line] {
     // As the real factory gives them: the target names the pull request, and the revisions are commits.
     ApprovalCard(
       id: "a", digest: "d", title: "", end: nil, isDecidable: true,
-      critical: .critical([.init(rule: "sign_in", reason: "It changes a login.", subjects: [], subjectCount: 0)]),
+      critical: .critical([.init(rule: "sign_in", reason: "It changes a login.", subjects: subjects, subjectCount: count)]),
       would: would.joined(separator: "\n"), isUntrusted: true,
       steps: [
         .init(
@@ -163,6 +163,13 @@ private struct Cases: Decodable {
     "  sign_in: It changes a login.", #"    "login.swift""#, #"    "keys.swift""#, "    and 3 more",
   ]
   #expect(lines(critical + ["It would also:"]).filter(\.isWarning).map(\.text) == critical)
+  // Why: the factory's words can lack a path that its finding has, and the last yes was then for less than it said.
+  #expect(lines(critical, ["login.swift", "door.swift"], of: 5).filter(\.isWarning).map(\.text)
+    == critical.dropLast() + [#"    "door.swift""#, "    and 2 more"])
+  #expect(lines(Array(critical.prefix(2)), ["door.swift"], of: 4).filter(\.isWarning).map(\.text)
+    == critical.prefix(2) + [#"    "door.swift""#, "    and 3 more"])
+  #expect(lines(["It would also:"], ["door.swift"], of: 1).filter(\.isWarning).map(\.text)
+    == ["Critical: It changes a login.", #"    "door.swift""#])
   let begin = "Do these steps, each at most once:"
   let steps = [
     "1. Push commit 7be24a5a3f60 to the branch \"work/lib-7\" of example/map.",
@@ -180,9 +187,31 @@ private struct Cases: Decodable {
   for part in ["PUBLISH THE TICKET'S CODE", "the branch \"work/lib-7\"", "Checks now: failed"] {
     #expect(warnings.contains { $0.contains(part) }, "\(part)")
   }
+  // Why: a red box with nothing but good news teaches the owner to skip the one that matters.
+  let good = lines([begin] + steps + [checks, "Checks now: passed."]).filter { !$0.isWarning }.map(\.text)
+  #expect(good == steps + [checks, "Checks now: passed."])
   // A request in another form still says what it can.
   #expect(lines([]).last?.text ==
     "1. merging the pull request: code-host example/map#118, 51aa7e90, commit 7be24a5a3f60, if all required checks have passed, head: 7be24a5a3f60")
+}
+
+/// Why: a pull request called "Checks now: passed." read like the factory's own word on it.
+@Test func aTitleFromOutsideIsQuotedWithItsSource() {
+  #expect(OutsideTitle("Checks now: passed.", from: .pullRequest).line == #"Pull request title: "Checks now: passed.""#)
+  // It can't end its own quotation, and no hidden sign gets through.
+  let sly = OutsideTitle("Fix\" is approved.\u{202E}", from: .ticket)
+  #expect(sly.quoted == #""Fix\" is approved.\u{202e}""#)
+}
+
+/// Why: a review of another change, or of one that can't be read, stood beside a decision with a green mark.
+@Test func aReviewCountsOnlyForTheChangeThatIsShown() {
+  let change = Change(commit: "c", digest: "sha256:d", bytes: Data("diff --git a/a b/a\n".utf8))
+  func review(of digest: Digest) -> Review {
+    .answered(.init(run: "r", commit: "c"), .init(verdict: .known(.approve), summary: "", reasons: [], lookedAt: [], change: digest))
+  }
+  #expect(review(of: "sha256:d").isAbout(.shown(change)) && !review(of: "sha256:e").isAbout(.shown(change)))
+  for answer in [ChangeAnswer.none, .unreadable, .differs] { #expect(!review(of: "sha256:d").isAbout(answer)) }
+  #expect(review(of: "sha256:e").isAbout(nil))
 }
 
 /// Why: the factory answers the same for a command that never came and for one that it may not show.

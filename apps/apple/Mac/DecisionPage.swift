@@ -1,3 +1,4 @@
+import FactoryBoard
 import FactoryDiff
 import FactoryModel
 import FactoryTheme
@@ -55,9 +56,7 @@ struct DecisionPage: View {
     let item = approval.listed.flatMap { desk.board.state.value?.item($0.item) }
     return VStack(alignment: .leading, spacing: FactorySpacing.sm) {
       if let critical { FactoryStateChip(critical.word, tone: critical == .notCritical ? .neutral : .danger) }
-      Text(verbatim: approval.title).factoryFont(.h2).foregroundStyle(theme.textStrong)
-        .fixedSize(horizontal: false, vertical: true)
-        .accessibilityAddTraits(.isHeader)
+      OutsideTitleView(approval.outsideTitle, .h2, isHeading: true, otherwise: "Request \(approval.id)")
       if let summary = approval.listed { Words("Asked \(Clock.short(summary.askedAt))", .detail) }
       if let item {
         Button("Item \(item.ticket.rawValue)") { desk.open(.item(item.id)) }
@@ -67,27 +66,17 @@ struct DecisionPage: View {
   }
 
   @ViewBuilder private func parts(_ card: ApprovalCard) -> some View {
-    if !card.warnings.isEmpty || card.critical != .notCritical {
+    // The same lines that stand beside the last yes.
+    let warnings = card.finalLines.filter(\.isWarning)
+    if !warnings.isEmpty {
       TitledCard(title: "Read this first", tone: .danger) {
-        switch card.critical {
-        case .critical(let hits):
-          ForEach(hits, id: \.self) { hit in
-            VStack(alignment: .leading, spacing: FactorySpacing.xs) {
-              Words("Critical: \(hit.reason)", .bodyStrong)
-              let more = hit.subjectCount - hit.subjects.count
-              Words((hit.subjects + (more > 0 ? ["and \(more) more"] : [])).joined(separator: "\n"), .codeSmall)
-            }
-          }
-        case .unknown: Words("Nobody can say whether this is critical. Read it as if it were.", .bodyStrong)
-        case .notCritical: EmptyView()
-        }
-        ForEach(Array(card.warnings.enumerated()), id: \.offset) { Words($1.text) }
+        ForEach(Array(warnings.enumerated()), id: \.offset) { Words($1.text) }
       }
     }
     TitledCard(title: "What an approval would do") {
       if card.isUntrusted { Words("Text in quotation marks comes from the change itself.", .detail) }
       VStack(alignment: .leading, spacing: FactorySpacing.sm) {
-        ForEach(Array(card.lines.enumerated()), id: \.offset) { if !$1.isWarning { Words($1.text) } }
+        ForEach(Array(card.otherLines.enumerated()), id: \.offset) { Words($1.text) }
       }
     }
     ChecksCard(card: card)

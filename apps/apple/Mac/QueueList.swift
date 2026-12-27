@@ -1,3 +1,4 @@
+import FactoryBoard
 import FactoryEntry
 import FactoryModel
 import FactoryTheme
@@ -95,13 +96,13 @@ struct QueueList: View {
   }
 
   private func row(_ sent: Desk.Sent) -> some View {
-    QueueRow(tone: sent.tone, title: sent.title, state: sent.state, detail: nil)
+    QueueRow(tone: sent.tone, title: sent.title, otherwise: sent.name, state: sent.state, detail: nil)
       .selectable(sent.place, in: desk)
   }
   private func row(_ request: ApprovalSummary, at now: Date) -> some View {
     let isHarmless = request.critical == .notCritical
     return QueueRow(
-      tone: isHarmless ? .attention : .danger, title: request.title,
+      tone: isHarmless ? .attention : .danger, title: request.outsideTitle,
       state: request.critical.word, detail: "Asked \(Clock.age(of: request.askedAt, at: now))"
     )
     .selectable(.approval(request.id), in: desk)
@@ -109,7 +110,7 @@ struct QueueList: View {
   private func row(_ item: WorkItem, at now: Date) -> some View {
     let since = item.status.since.map { ", since \(Clock.age(of: $0, at: now))" } ?? ""
     return QueueRow(
-      tone: item.status.attention.tone, title: item.title ?? "No title", state: item.status.now,
+      tone: item.status.attention.tone, title: item.outsideTitle, state: item.status.now,
       detail: "\(item.ticket)\(since)"
     )
     .selectable(.item(item.id), in: desk)
@@ -122,7 +123,8 @@ struct QueueRow: View {
   /// In large words two lines hold too little of a title.
   private var lines: Int? { textSize.isAccessibilitySize ? nil : 2 }
   let tone: FactoryTone
-  let title: String
+  let title: OutsideTitle?
+  var otherwise = "No title"
   let state: String
   let detail: String?
 
@@ -130,7 +132,7 @@ struct QueueRow: View {
     HStack(alignment: .firstTextBaseline, spacing: FactorySpacing.sm) {
       FactoryToneMark(tone: tone, size: 11)
       VStack(alignment: .leading, spacing: 2) {
-        Text(verbatim: title).factoryFont(.detailStrong).foregroundStyle(theme.textStrong).lineLimit(lines)
+        OutsideTitleView(title, .detailStrong, lines: lines, otherwise: otherwise)
         Text(verbatim: state).factoryFont(.caption).foregroundStyle(theme.text(tone)).lineLimit(lines)
         if let detail { Text(verbatim: detail).factoryFont(.caption).foregroundStyle(theme.textSecondary) }
       }

@@ -1,3 +1,4 @@
+import FactoryBoard
 import FactoryModel
 import FactoryTheme
 import SwiftUI
@@ -18,18 +19,18 @@ struct ItemDetailScreen: View {
 
   var body: some View {
     PhoneScroll {
-      StaleBanner(state: board.state, isAsking: board.isAsking) { await board.refresh() }
+      StaleBanner(state: board.state, isAsking: board.isAsking) { await desk.refresh() }
       if board.state.isFresh { StaleBanner(state: detail.state, isAsking: detail.isAsking) { await detail.refresh() } }
       if let item = board.state.value?.item(itemID) { itemBody(item) }
       else if case .failed(let problem) = board.state {
         FactoryEmptyState(title: "Could not load item", message: problem.text, tone: .danger) {
-          Button("Try again") { Task { await board.refresh() } }.buttonStyle(PhoneButtonStyle(.primary))
+          Button("Try again") { Task { await desk.refresh() } }.buttonStyle(PhoneButtonStyle(.primary))
         }
       } else if case .loading = board.state { LoadingCard("Loading item…") }
       else { FactoryEmptyState(title: "Item not found", message: "This item is no longer on the board.", tone: .neutral) }
     }
     .safeAreaInset(edge: .bottom, spacing: 0) { CommandDock(controller: command) }
-    .refreshable { async let b: Void = board.refresh(); async let d: Void = detail.refresh(); _ = await (b, d) }
+    .refreshable { async let b: Void = desk.refresh(); async let d: Void = detail.refresh(); _ = await (b, d) }
     .navigationTitle(board.state.value?.item(itemID)?.ticket.rawValue ?? itemID.rawValue)
     .navigationBarTitleDisplayMode(.inline).toolbarVisibility(.hidden, for: .tabBar)
     .task(id: phase == .background) {
@@ -43,7 +44,7 @@ struct ItemDetailScreen: View {
     let status = item.status(in: board.state)
     let isEnded = [.delivered, .failed, .cancelled].contains(status.attention)
     FactoryStateChip(status.attention.word, tone: status.attention.tone)
-    Text(verbatim: item.title ?? "No title").factoryFont(.h2).foregroundStyle(theme.heading).fixedSize(horizontal: false, vertical: true)
+    OutsideTitleView(item.outsideTitle, .h2, isHeading: true)
 
     if !item.approvals.isEmpty {
       SectionHeading(title: "Waiting for your decision")
@@ -52,7 +53,7 @@ struct ItemDetailScreen: View {
         NavigationLink(value: PhoneRoute.approval(approval.id)) {
           FactoryCard(tone: tone, toneLabel: "", padding: FactorySpacing.lg) {
             FactoryStateChip(approval.critical.chipTitle ?? "Approval waiting", tone: tone, showsIndicator: false)
-            Text(verbatim: approval.title).factoryFont(.bodyStrong).foregroundStyle(theme.heading)
+            OutsideTitleView(approval.outsideTitle, .bodyStrong)
             Text("Asked at \(Clock.short(approval.askedAt)) · Tap to read before deciding").factoryFont(.detail).foregroundStyle(theme.link)
           }
         }.buttonStyle(.plain)
@@ -93,7 +94,7 @@ struct ItemDetailScreen: View {
       }
     }
 
-    ReviewSection(detail: detail, expectedChange: nil, showsStaleBanner: !board.state.isFresh)
+    ReviewSection(detail: detail, decides: nil, showsStaleBanner: !board.state.isFresh)
     if let value = detail.state.value { usageSection(value.usage) }
   }
 
@@ -166,7 +167,8 @@ struct ReviewVerdictBadge: Equatable {
 struct ReviewSection: View {
   @Environment(\.factoryTheme) private var theme
   let detail: ScreenController<ItemDetail>
-  let expectedChange: Change?
+  /// The change on whose page this stands. Nil on the page of an item, which decides nothing.
+  let decides: ChangeAnswer?
   var showsStaleBanner = true
 
   var body: some View {
@@ -190,11 +192,10 @@ struct ReviewSection: View {
           }
         case .unanswered(let s):
           FactoryBanner(tone: .attention, title: "No valid answer", message: "The review of commit \(s.commit.prefix(12)) ended without a usable answer.")
+        case .answered(let s, _) where !review.isAbout(decides):
+          FactoryBanner(tone: .attention, title: "Not about this change", message: "\(Review.isNotAboutText) It read commit \(s.commit.prefix(12)).")
         case .answered(let s, let answer):
           let badge = ReviewVerdictBadge.make(verdict: answer.verdict, detailState: detail.state)
-          if let expectedChange, !review.isAbout(expectedChange) {
-            FactoryBanner(tone: .attention, title: "Review is of an earlier change", message: "The review read an earlier change, not the one in this request.")
-          }
           let cardTone: FactoryTone? = badge.tone == .attention ? .attention : nil
           FactoryCard(tone: cardTone, toneLabel: "") {
             FactoryStateChip(badge.text, tone: badge.tone, showsIndicator: cardTone == nil)

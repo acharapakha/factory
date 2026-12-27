@@ -89,12 +89,14 @@ struct Fixtures {
   /// The critical one comes first.
   static let critical: ApprovalID = "approval-41"
   static let harmless: ApprovalID = "approval-42"
+  /// Also for a request that follows the first one.
+  static func isCritical(_ id: ApprovalID) -> Bool { id.rawValue.hasPrefix(critical.rawValue) }
 
   static let base = "51aa7e90c8d2e1b7a4968035fce8129d1f0c7be2"
   static let criticalCommit = "7be24a5a3f60c8d2e1b7a4968035fce8129d1f0c"
 
   func card(_ id: ApprovalID, revision: Int = 1, change: ChangeAnswer? = nil) -> ApprovalCard {
-    let isCritical = id == Self.critical
+    let isCritical = Self.isCritical(id)
     let commit = isCritical ? Self.criticalCommit : "3f60c8d2e1b7a4968035fce8129d1f0c7be24a5a"
     let number = isCritical ? 119 : 120
     let bytes = isCritical ? Diffs.secondFactor : Diffs.openingHours
@@ -149,15 +151,15 @@ struct Fixtures {
   }
 
   static func digest(_ id: ApprovalID, revision: Int) -> Digest {
-    let part = id == critical ? "4\(revision)" : "7\(revision)"
+    let part = isCritical(id) ? "4\(revision % 10)" : "7\(revision % 10)"
     return Digest("sha256:\(String(repeating: part, count: 32))")
   }
 
-  func summary(_ card: ApprovalCard) -> ApprovalSummary {
-    let isCritical = card.id == Self.critical
+  func summary(_ card: ApprovalCard, askedAt: Date? = nil) -> ApprovalSummary {
+    let isCritical = Self.isCritical(card.id)
     return ApprovalSummary(
       id: card.id, item: isCritical ? "item-41" : "item-42", title: card.title,
-      askedAt: ago(minutes: isCritical ? 34 : 12), critical: card.critical, digest: card.digest,
+      askedAt: askedAt ?? ago(minutes: isCritical ? 34 : 12), critical: card.critical, digest: card.digest,
       isDecidable: card.isDecidable)
   }
 
@@ -208,7 +210,7 @@ struct Fixtures {
       return .init(
         key: TicketKey("LIB-\(number)"), title: title, url: URL(string: "https://example.com/tickets/LIB-\(number)"),
         isStarted: started, priority: .known(priority), createdAt: ago(minutes: days * 1_440),
-        isReady: !started && !dependsOn.contains(where: \.holdsUp), dependsOn: dependsOn)
+        isReady: !dependsOn.contains(where: \.holdsUp), dependsOn: dependsOn)
     }
     return TicketQueue(
       answer: .init(

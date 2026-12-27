@@ -28,11 +28,9 @@ struct TicketPage: View {
           }
           Text(verbatim: key.rawValue).factoryFont(.detail).foregroundStyle(theme.textSecondary)
         }
-        Text(verbatim: ticket.title).factoryFont(.h2).foregroundStyle(theme.textStrong)
-          .fixedSize(horizontal: false, vertical: true)
-          .accessibilityAddTraits(.isHeader)
+        OutsideTitleView(ticket.outsideTitle, .h2, isHeading: true)
       }
-      Answered(controller: desk.board) { board in
+      Answered(controller: desk.board, ask: desk.core.refresh) { board in
         let items = board.items.filter { $0.ticket == key }
         if !items.isEmpty {
           TitledCard(title: "Its work here") {
@@ -51,6 +49,11 @@ struct TicketPage: View {
         }
         facts(ticket)
       }
+    } else {
+      // Nothing of the ticket is known any more, for example because this login may not read the queue.
+      Answered(controller: desk.queue, ask: desk.refresh) { _ in
+        FactoryEmptyState(title: "Ticket not listed", message: StartHold.notListed.text)
+      }
     }
   }
 
@@ -60,7 +63,7 @@ struct TicketPage: View {
       FactoryKeyValueRow("Written", value: Clock.short(ticket.createdAt))
       FactoryKeyValueRow(
         "Waits for", value: ticket.holding.isEmpty ? "Nothing" : ticket.holding.joined(separator: "; "))
-      if let url = ticket.url {
+      if let url = desk.core.link(to: ticket) {
         Link("Read it in the tracker", destination: url).factoryFont(.bodyStrong).foregroundStyle(theme.link)
       }
     }

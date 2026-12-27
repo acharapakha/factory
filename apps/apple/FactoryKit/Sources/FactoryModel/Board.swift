@@ -25,10 +25,12 @@ public struct Board: Hashable, Sendable {
   public var nobodyIsNeeded: Bool {
     knowsAllApprovals && approvals.isEmpty && needsYou.isEmpty && unknown.isEmpty
   }
-  /// How many things need the owner. Every screen shows this number. Two requests about one item are one thing.
+  /// Requests that stand alone, because their item is not shown here or they have none. The others belong to their item.
+  public let loneApprovals: [ApprovalSummary]
+  /// How many things need the owner. Every screen shows this number, and the board has a card for each: an item with all
+  /// that it asks is one thing.
   public var needsYouCount: Int {
-    let items = Set(approvals.compactMap(\.item))
-    return items.count + approvals.count { $0.item == nil } + needsYou.count + unknown.count
+    items.count { !$0.approvals.isEmpty } + loneApprovals.count + needsYou.count + unknown.count
   }
   public func item(_ id: ItemID?) -> WorkItem? { items.first { $0.id == id } }
 
@@ -66,6 +68,8 @@ public struct Board: Hashable, Sendable {
     // A request of an item that ends or has ended is only not cleared away yet.
     let waiting = (approvals ?? []).filter { $0.item.map { !over.contains($0) } ?? true }.sorted(by: Self.isMoreUrgent)
     self.approvals = waiting
+    let shown = Set(records.map(\.id))
+    loneApprovals = waiting.filter { $0.item.map { !shown.contains($0) } ?? true }
     let byItem = Dictionary(grouping: waiting, by: \.item)
     let items = records.map { record in
       let own = byItem[record.id] ?? []

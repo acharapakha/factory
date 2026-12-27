@@ -1,3 +1,4 @@
+import FactoryBoard
 import FactoryModel
 import FactoryTheme
 import SwiftUI
@@ -14,7 +15,7 @@ struct ItemPage: View {
   }
 
   @ViewBuilder private var page: some View {
-    Answered(controller: desk.board) { board in
+    Answered(controller: desk.board, ask: desk.core.refresh) { board in
       if let item = board.item(id) {
         facts(item, at: board.asOf)
       } else {
@@ -38,9 +39,7 @@ struct ItemPage: View {
         FactoryStateChip(status.attention.word, tone: status.attention.tone)
         Text(verbatim: item.ticket.rawValue).factoryFont(.detail).foregroundStyle(theme.textSecondary)
       }
-      Text(verbatim: item.title ?? "No title").factoryFont(.h2).foregroundStyle(theme.textStrong)
-        .fixedSize(horizontal: false, vertical: true)
-        .accessibilityAddTraits(.isHeader)
+      OutsideTitleView(item.outsideTitle, .h2, isHeading: true)
     }
     TitledCard(title: "Now", tone: status.attention.tone) {
       Words(status.now)
@@ -95,9 +94,7 @@ struct ReviewCard: View {
         if isAboutThis {
           said(answer)
         } else {
-          Words(
-            "This review is not about the change of this request, or nobody can say so. The item's page shows it.",
-            .bodyStrong, tone: .attention)
+          Words(Review.isNotAboutText, .bodyStrong, tone: .attention)
         }
         Words("About commit \(subject.commit.prefix(12)). A review decides nothing.", .detail)
       }
@@ -130,13 +127,7 @@ struct ReviewCard: View {
     case .some(.none), .underWay: nil
     }
   }
-  private var isAboutThis: Bool {
-    switch decides {
-    case nil: true
-    case .shown(let change): review?.isAbout(change) ?? false
-    case .some: false
-    }
-  }
+  private var isAboutThis: Bool { review?.isAbout(decides) ?? false }
 }
 
 private struct UsageCard: View {

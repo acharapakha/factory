@@ -80,6 +80,7 @@
     let end = ContinuousClock.now + .seconds(20)
     while desk.confirmation?.readiness == .asking, ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(5)) }
     #expect(desk.confirmation?.readiness == .ready(needsCode: false))
+    desk.hasShownAll(id)
     return id
   }
 

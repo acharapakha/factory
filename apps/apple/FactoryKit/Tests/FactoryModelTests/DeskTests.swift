@@ -113,6 +113,7 @@ private let item = FactoryDesk.Subject.item("item-35")
   desk.confirm(.command(kind), about: subject)
   let id = try #require(desk.confirmation?.id)
   try await until { desk.confirmation?.readiness != .asking }
+  desk.hasShownAll(id)
   #expect(await desk.carryOut(id, kind == .reject ? "No" : ""))
 }
 
@@ -355,7 +356,7 @@ private let item = FactoryDesk.Subject.item("item-35")
   #expect(!desk.open(subject))
   desk.seen(command, .done)
   try await until { desk.approval(Fixtures.critical)?.canWithdraw == true }
-  #expect(desk.outstanding == [subject] && desk.title(of: subject).contains("second factor"))
+  #expect(desk.outstanding == [subject] && desk.name(of: subject).contains("second factor"))
   #expect(desk.open(subject))
   try await yes(desk, .withdraw)
   #expect(desk.approval(Fixtures.critical)?.end == .withdrawn)

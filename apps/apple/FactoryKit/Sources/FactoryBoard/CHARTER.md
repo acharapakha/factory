@@ -6,7 +6,7 @@ Purpose: One-project native ticket readiness projection, the layout of a depende
 
 Depends only on `FactoryModel`, `FactoryTheme`, and Apple system frameworks (`Foundation`, `CoreGraphics`, `Observation`, `SwiftUI`). Displays one project at a time and starts no work. Host apps own navigation, refresh, and data loading.
 
-One evaluator (`BoardProjection.make`) decides readiness, contradictory answer fallback to unknown/look, active work and unmatched approval inclusion, dependencies for all visible tickets, circle membership, direct holds-up counts, tracker link validation, backlog counts, and clock-derived stale/incomplete notices for both views and tests, matching `apps/web/src/page/queue-rules.ts` and `Queue.tsx` against `Tests/FactoryBoardTests/Fixtures/board-cases.json`.
+One evaluator (`BoardProjection.make`) decides readiness, contradictory answer fallback to unknown/look, active work and unmatched approval inclusion, dependencies for all visible tickets, circle membership, direct holds-up counts, backlog counts, and clock-derived stale/incomplete notices for both views and tests, matching `apps/web/src/page/queue-rules.ts` and `Queue.tsx` against `Tests/FactoryBoardTests/Fixtures/board-cases.json`.
 
 An item and what it asks for are one card, under the ticket's key. With one request the card leads to it, with several or a stuck item to the item. A request whose item is not shown has a card of its own. The summary and the headers count these cards, and `Board.needsYouCount` is the same number for every other screen.
 
@@ -26,4 +26,5 @@ In each app, check scrolling and VoiceOver focus by hand or with a UI test. At a
 - `BoardModel` — `@MainActor @Observable` coordinator running one asynchronous off-main-actor projection (and optional scene) for both views, invalidating on clock freshness deadlines, resetting trail on graph changes, and wiping data and selection on access refusal.
 - `BoardLayout.buildScene(for:geometry:)` — immutable scene with current-index column placement, interval-colored lane routing, Dynamic Type card scaling through `.xxxLarge`, and `BoardWalker` keyboard navigation.
 - `BoardProjection.ticket(_:board:queue:now:)` — the card of one ticket as the board shows it, for a page of its own.
+- `OutsideTitleView` — a title that somebody else wrote, quoted and with its source, for every screen of both apps.
 - `BoardListView` — accessible sectioned `List` with adaptive vertical layouts and initial VoiceOver focus synchronization.

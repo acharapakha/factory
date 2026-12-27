@@ -26,6 +26,8 @@ public actor HTTPSource: FactorySource {
   let onStuck: @Sendable (FactoryCommand) -> Void
   /// Commands that have ended, until the owner has seen it.
   var ended: [FactoryCommand.ID: CommandAnswer] = [:]
+  /// The questions about receipts that have no answer yet. One that is no longer here has nothing to tell any more.
+  var lookups: [FactoryCommand.ID: (id: UUID, answer: Task<Result<CommandAnswer?, SourceProblem>, Never>)] = [:]
   /// When a receipt was last asked for, by a screen or by the session.
   var asked: [FactoryCommand.ID: ContinuousClock.Instant] = [:]
   /// The mark of a request belongs to its exact content, so an answer stays true. Two requests can have the same digest,
@@ -233,7 +235,7 @@ public actor HTTPSource: FactorySource {
       return nil
     }
   }
-  private func result<Answer: Sendable>(
+  func result<Answer: Sendable>(
     _ ask: () async throws(SourceProblem) -> Answer
   ) async -> Result<Answer, SourceProblem> {
     do throws(SourceProblem) { return .success(try await ask()) } catch { return .failure(error) }

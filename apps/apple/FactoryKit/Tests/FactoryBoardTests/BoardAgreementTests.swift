@@ -18,6 +18,7 @@ private struct ExpectedWaiting: Decodable {
 }
 private struct ExpectedQueue: Decodable {
   let current, complete: Bool; let backlogText: String?; let inProgress: Int
+  let startedLooks: [String]?
   let ready: [ExpectedReady]; let waiting: [ExpectedWaiting]
 }
 private struct SharedCase: Decodable {
@@ -86,11 +87,13 @@ struct BoardAgreementTests {
         let card = try #require(projection.cardsByID[TicketKey(ticket.key)])
         if let record = records.first(where: { $0.ticket.rawValue == ticket.key }) {
           guard case .work(let id, _, _) = card.kind else { Issue.record("Missing work for \(ticket.key)"); continue }
-          #expect(id == record.id && card.title == (record.title ?? "Untitled"))
+          #expect(id == record.id && card.outsideTitle?.text == record.title)
         } else {
-          #expect(card.kind == .trackerInProgress && card.title == ticket.title)
+          #expect(card.kind == .trackerInProgress && card.outsideTitle?.text == ticket.title)
         }
         #expect(card.url?.absoluteString == ticket.url)
+        let saysLook = card.stateWord == BoardQueueState.look.word || card.ticketNote == "The ticket with this key needs attention."
+        #expect(saysLook == (shared.expected.startedLooks ?? []).contains(ticket.key), "\(shared.name): look at \(ticket.key)")
       }
       for record in records where record.facts.state == .known(.running) {
         let work = try #require(projection.cardsByID.values.first {
@@ -202,7 +205,7 @@ struct BoardAgreementTests {
     let p = BoardProjection.make(board: .fresh(Self.board(records: [rec]), readAt: now), queue: .fresh(q, readAt: now), now: now)
     let work = try #require(p.cardsByID["OLD-1"])
     guard case .work(let id, _, _) = work.kind else { Issue.record("Expected work at the shared key"); return }
-    #expect(id == rec.id && work.title == (title ?? "Untitled"))
+    #expect(id == rec.id && work.outsideTitle?.text == title)
     #expect(p.cardsByID.count == 2 && p.readyCount == 0 && p.phase == .content)
     #expect(work.url == link && work.blockers.map(\.key) == ["NEW-1"])
     #expect(work.ticketNote == (title == "Original" ? "The ticket with this key has a different title." : nil))
@@ -219,7 +222,7 @@ struct BoardAgreementTests {
       let p = BoardProjection.make(board: state, queue: .fresh(q, readAt: now), now: now)
       let cards = p.columns[BoardColumn.needsYou.rawValue]
       #expect(b.needsYouCount == 7 && cards.count == 7 && p.countText(for: .needsYou) == "7")
-      #expect(Set(p.cardsByID.values.map(\.title)).count == p.cardsByID.count)
+      #expect(Set(p.cardsByID.values.map(\.outsideTitle)).count == p.cardsByID.count)
       let critical = try #require(p.cardsByID["LIB-41"])
       #expect(critical.stateWord == "Critical" && critical.tone == .danger && critical.kind == .approval(b.approvals[0]))
       #expect(p.cardsByID["LIB-42"]?.stateWord == "Needs you" && p.cardsByID["LIB-42"]?.kind == .approval(b.approvals[1]))
@@ -241,6 +244,44 @@ struct BoardAgreementTests {
     guard case .work(let id, _, _) = cards.first?.kind else { Issue.record("Expected the item"); return }
     #expect(id == rec.id && b.item(id)?.approvals == [first, last])
     #expect(cards.first?.stateWord == "Critical" && cards.first?.tone == .danger)
+  }
+
+  /// Why: "Waits for TK-2" hides that TK-2 was cancelled, so that the wait never ends without a person.
+  @Test func aShortReasonNamesTheBlockerToLookAt() throws {
+    let now = Self.refNow
+    func reason(_ dependencies: [TicketQueue.Ticket.Dependency]) -> String? {
+      let q = Self.queue(tickets: [.init(key: "TK-1", title: "One", url: nil, isStarted: false, priority: .known(.high),
+                                         createdAt: now, isReady: false, dependsOn: dependencies)])
+      return BoardProjection.make(board: .fresh(Self.board(), readAt: now), queue: .fresh(q, readAt: now), now: now)
+        .cardsByID["TK-1"]?.shortReason
+    }
+    let open = TicketQueue.Ticket.Dependency(key: "TK-3", state: .known(.open))
+    #expect(reason([open]) == "Waits for TK-3")
+    #expect(reason([open, .init(key: "TK-2", state: .known(.cancelled))])
+      == "TK-2: Cancelled, so it was never done. Somebody should look.")
+  }
+
+  /// Why: the badge counted one where the board had two cards. Without a card for the item each request stands alone.
+  @Test func requestsOfAnItemThatIsNotListedCountEach() {
+    let now = Self.refNow
+    let requests = ["appr-1", "appr-2"].map {
+      ApprovalSummary(id: ApprovalID($0), item: "item-9", title: "Same", askedAt: now, critical: .notCritical, digest: "d", isDecidable: true)
+    }
+    let b = Self.board(approvals: requests)
+    let p = BoardProjection.make(board: .fresh(b, readAt: now), queue: .fresh(Self.queue(), readAt: now), now: now)
+    #expect(b.needsYouCount == 2 && p.columns[BoardColumn.needsYou.rawValue].count == 2)
+  }
+
+  /// Why: the board had its own table of the tracker's failures, and showed the code of one that it didn't know.
+  @Test func aTrackerFailureIsSaidInWords() {
+    let now = Self.refNow
+    let failure = TicketQueue.Failure(at: now, reason: "new_tracker_code")
+    for answer in [Self.queue().answer, nil] {
+      let q = TicketQueue(answer: answer, failure: failure, isAsking: false, canRefreshFrom: nil, source: "linear")
+      let p = BoardProjection.make(board: .fresh(Self.board(), readAt: now), queue: .fresh(q, readAt: now), now: now)
+      let said = p.notices.map(\.message) + [String(describing: p.phase)]
+      #expect(said.contains { $0.contains(failure.text) } && !said.contains { $0.contains("new_tracker_code") }, "\(said)")
+    }
   }
 
   /// A started ticket may still need a person, whether or not its factory work is on this page.
@@ -304,10 +345,10 @@ struct BoardAgreementTests {
   /// Why: ticket links must match the tracker's origin, normalizing the default HTTPS port 443.
   @Test func trackerLinkValidationNormalizesDefaultPort() {
     let (normal, port443) = (URL(string: "https://linear.app/team/issue/TK-1"), URL(string: "https://LINEAR.APP:443/team/issue/TK-1"))
-    #expect(BoardProjection.validatedURL(normal, source: "linear") == normal && BoardProjection.validatedURL(port443, source: "linear") == port443)
+    #expect(Tracker.link(normal, source: "linear") == normal && Tracker.link(port443, source: "linear") == port443)
     for bad in ["https://linear.app:8443/x", "http://linear.app/x", "https://linear.app.evil.example/x", "https://user@linear.app/x"] {
-      #expect(BoardProjection.validatedURL(URL(string: bad), source: "linear") == nil)
+      #expect(Tracker.link(URL(string: bad), source: "linear") == nil)
     }
-    #expect(BoardProjection.validatedURL(normal, source: nil) == nil && BoardProjection.validatedURL(normal, source: "other") == nil)
+    #expect(Tracker.link(normal, source: nil) == nil && Tracker.link(normal, source: "other") == nil)
   }
 }

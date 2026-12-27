@@ -1,3 +1,4 @@
+import FactoryBoard
 import FactoryModel
 import FactoryTheme
 import SwiftUI
@@ -25,7 +26,8 @@ struct NeedsYouSummary: Equatable {
 struct NeedsYouScreen: View {
   @Environment(\.factoryTheme) private var theme
   @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-  let board: ScreenController<Board>
+  let desk: FactoryDesk
+  private var board: ScreenController<Board> { desk.board }
   let appearance: FactoryAppearance
   @State private var showAllUnderWay = false
   @State private var showAllEnded = false
@@ -36,14 +38,14 @@ struct NeedsYouScreen: View {
       case .loading: LoadingCard("Asking the factory…")
       case .failed(let problem):
         FactoryEmptyState(title: "No answer from the factory", message: "\(problem.text) We do not know whether anything needs you.", tone: .danger) {
-          Button("Try again") { Task { await board.refresh() } }.buttonStyle(PhoneButtonStyle(.primary))
+          Button("Try again") { Task { await desk.refresh() } }.buttonStyle(PhoneButtonStyle(.primary))
         }
       case .fresh(let shown, _), .stale(let shown, _, _):
-        StaleBanner(state: board.state, isAsking: board.isAsking) { await board.refresh() }
+        StaleBanner(state: board.state, isAsking: board.isAsking) { await desk.refresh() }
         loadedContent(shown)
       }
     }
-    .refreshable { await board.refresh() }
+    .refreshable { await desk.refresh() }
     .navigationTitle("Needs you")
     .toolbar { PhoneToolbarControls(appearance: appearance) }
   }
@@ -92,7 +94,7 @@ struct NeedsYouScreen: View {
     return NavigationLink(value: PhoneRoute.approval(approval.id)) {
       FactoryCard(tone: tone, toneLabel: "", padding: isLead ? FactorySpacing.card : FactorySpacing.lg) {
         CardHeader(chip: approval.critical.chipTitle ?? (isLead ? "Approval waiting" : "Approval"), tone: tone, showsIndicator: false, key: board.item(approval.item)?.ticket.rawValue)
-        Text(verbatim: approval.title).factoryFont(isLead ? .h3 : .bodyStrong).foregroundStyle(theme.heading).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+        OutsideTitleView(approval.outsideTitle, isLead ? .h3 : .bodyStrong)
         Text("Waiting since \(Clock.short(approval.askedAt))").factoryFont(.detail).foregroundStyle(theme.textSecondary)
         if isLead {
           HStack { Text("Read before deciding").factoryFont(.bodyStrong); Spacer(); Image(systemName: "arrow.right").accessibilityHidden(true) }
@@ -110,8 +112,7 @@ struct NeedsYouScreen: View {
     return NavigationLink(value: PhoneRoute.item(item.id)) {
       FactoryCard(tone: cardTone, toneLabel: "", padding: FactorySpacing.lg) {
         CardHeader(chip: status.attention.word, tone: tone, showsIndicator: cardTone == nil, key: item.ticket.rawValue)
-        Text(verbatim: item.title ?? "No title").factoryFont(.bodyStrong).foregroundStyle(theme.heading).multilineTextAlignment(.leading)
-          .lineLimit(NeedsYouSummary.titleLineLimit(for: dynamicTypeSize)).fixedSize(horizontal: false, vertical: true)
+        OutsideTitleView(item.outsideTitle, .bodyStrong, lines: NeedsYouSummary.titleLineLimit(for: dynamicTypeSize))
         Text(status.now).factoryFont(.detail).foregroundStyle(theme.text).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
         if let since = status.since { Text("Since \(Clock.short(since))").factoryFont(.caption).foregroundStyle(theme.textSecondary) }
       }

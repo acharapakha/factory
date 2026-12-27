@@ -18,19 +18,21 @@ extension Attention {
 /// Shows each state of a controller. `content` stays the same view when an answer becomes old, so nothing scrolls away.
 struct Answered<Value: Sendable, Content: View>: View {
   let controller: ScreenController<Value>
+  /// What "Ask again" asks for. Without it that is only this answer.
+  var ask: (() async -> Void)?
   @ViewBuilder let content: (Value) -> Content
 
   var body: some View {
     if let value = controller.state.value {
       VStack(alignment: .leading, spacing: FactorySpacing.lg) {
         if case .stale(_, let readAt, _) = controller.state {
-          StaleNotice(readAt: readAt, note: controller.state.staleNote) { Task { await controller.refresh() } }
+          StaleNotice(readAt: readAt, note: controller.state.staleNote, ask: again)
         }
         content(value)
       }
     } else if case .failed(let problem) = controller.state {
       FactoryEmptyState(title: "No answer", message: problem.text, tone: .danger) {
-        Button("Ask again") { Task { await controller.refresh() } }.buttonStyle(DeskButton())
+        Button("Ask again", action: again).buttonStyle(DeskButton())
       }
     } else {
       ProgressView { Text("Asking the factory").factoryFont(.detail) }
@@ -38,6 +40,7 @@ struct Answered<Value: Sendable, Content: View>: View {
         .padding(FactorySpacing.xl)
     }
   }
+  private func again() { Task { await (ask ?? controller.refresh)() } }
 }
 
 /// Says how old the shown answer is, and keeps counting.

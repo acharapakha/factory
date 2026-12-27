@@ -100,7 +100,7 @@ extension HTTPSource {
         $0.command.action.subject == command.action.subject && $0.command.action.kind == command.action.kind
       }
       if let same {
-        if await isStuck(same) { onStuck(same.command) }
+        if await standing(same) == .stuck { onStuck(same.command) }
         return .refused(.earlierUnsettled)
       }
       if own.contains(where: { ended[$0.id] == nil }) { return .refused(.earlierUnsettled) }
@@ -131,17 +131,31 @@ extension HTTPSource {
     return answer
   }
 
+  /// A page, the desk and the session can ask at once. All of them get the answer to one question.
   public func outcome(of command: FactoryCommand) async throws(SourceProblem) -> CommandAnswer? {
     if let end = ended[command.id] { return end }
+    if let lookup = lookups[command.id] { return try await lookup.answer.value.get() }
+    let mine = UUID()
+    let answer = Task { await result { () throws(SourceProblem) in try await self.look(for: command, as: mine) } }
+    lookups[command.id] = (mine, answer)
+    defer { if lookups[command.id]?.id == mine { lookups[command.id] = nil } }
+    return try await answer.value.get()
+  }
+  /// Nil also when the note went while the factory was asked: the owner is done with this command, and nothing of it may
+  /// come back.
+  private func look(for command: FactoryCommand, as mine: UUID) async throws(SourceProblem) -> CommandAnswer? {
     guard let note = try saved?.details(of: command) else { return nil }
     if let code = note.refusal {
       let why = await refusal(code, of: command.action, restored: true)
+      guard lookups[command.id]?.id == mine else { return nil }
       ended[command.id] = .refused(why)
       return .refused(why)
     }
     asked[command.id] = .now
     guard let receipt = try await receipt(of: command) else { return nil }
-    guard let answer = await answer(receipt, to: command, input: note.input) else { throw .noAnswer }
+    let answer = await answer(receipt, to: command, input: note.input)
+    guard lookups[command.id]?.id == mine else { return nil }
+    guard let answer else { throw .noAnswer }
     if answer != .accepted { ended[command.id] = answer }
     return answer
   }
@@ -162,6 +176,7 @@ extension HTTPSource {
     guard (try? saved?.remove(command)) != nil else { return false }
     asked[command.id] = nil
     ended[command.id] = nil
+    lookups[command.id] = nil
     return true
   }
 
@@ -175,22 +190,38 @@ extension HTTPSource {
     guard let receipt = try await receipt(of: command),
       let answer = await answer(receipt, to: command, input: input)
     else { return nil }
+    // It was dropped while the factory was asked.
+    let notes = try noted()
+    guard notes.others.contains(where: { $0.command.id == command.id }) || notes.own.contains(where: { $0.id == command.id })
+    else { return nil }
     do { try saved?.keep(command, input: input) } catch { throw .loginUnavailable }
     if answer != .accepted { ended[command.id] = answer }
     return answer
   }
-  /// Whether no receipt can come for this login: the factory was asked and has none, and the command left so long ago
-  /// that it isn't on its way any more. A factory that can't be asked says nothing about it.
-  private func isStuck(_ note: SavedCommands.Other) async -> Bool {
-    guard note.at.addingTimeInterval((every * 12) / .seconds(1)) < .now else { return false }
-    do throws(SourceProblem) { return try await claim(note.command, input: note.input) == nil } catch { return false }
+  private enum Standing: Equatable {
+    /// No receipt can come for this login: the factory was asked and has none, and the command left so long ago that it
+    /// isn't on its way any more.
+    case stuck
+    /// It has a receipt, or can still get one.
+    case known
+    /// Nobody could be asked, which says nothing about it.
+    case notAsked(SourceProblem)
   }
-  /// Drops the note of one command that is still stuck, and sends nothing. False when this device can't do that now.
-  func release(_ command: FactoryCommand) async -> Bool {
-    guard let note = try? noted().others.first(where: { $0.command.id == command.id }), await isStuck(note) else {
-      return true
+  private func standing(_ note: SavedCommands.Other) async -> Standing {
+    guard note.at.addingTimeInterval((every * 12) / .seconds(1)) < .now else { return .known }
+    do throws(SourceProblem) {
+      return try await claim(note.command, input: note.input) == nil ? .stuck : .known
+    } catch { return .notAsked(error) }
+  }
+  /// Drops the note of one command that is still stuck, and sends nothing. It throws, and the note stays, when nobody can
+  /// say whether it still is.
+  func release(_ command: FactoryCommand) async throws(SourceProblem) {
+    guard let note = try noted().others.first(where: { $0.command.id == command.id }) else { return }
+    switch await standing(note) {
+    case .known: return
+    case .notAsked(let problem): throw problem
+    case .stuck: if !forget(command) { throw .loginUnavailable }
     }
-    return forget(command)
   }
   func noted() throws(SourceProblem) -> SavedCommands.Found {
     do { return try saved?.all() ?? .init() } catch { throw .loginUnavailable }

@@ -154,12 +154,13 @@ public final class FactorySession {
   }
 
   /// The owner has checked what `stuck` did, or leaves it at that. Only with `sendAgain` its note goes, so that the
-  /// same thing can be sent anew; this sends nothing. False when this device can't forget it now.
-  public func answerStuck(_ id: FactoryCommand.ID, signIn: UUID, sendAgain: Bool) async -> Bool {
-    guard signIn == signInID, let command = stuck, command.id == id, let source else { return true }
-    if sendAgain, await !source.release(command) { return false }
+  /// same thing can be sent anew; this sends nothing. It says why nothing has changed when the factory or this device
+  /// can't tell now whether that is right, and the question stays.
+  public func answerStuck(_ id: FactoryCommand.ID, signIn: UUID, sendAgain: Bool) async -> SourceProblem? {
+    guard signIn == signInID, let command = stuck, command.id == id, let source else { return nil }
+    if sendAgain { do throws(SourceProblem) { try await source.release(command) } catch { return error } }
     if source === self.source, stuck == command { stuck = nil }
-    return true
+    return nil
   }
 
   /// Removes the login and then its notes from this device. The login itself is ended in the terminal. False when not
@@ -235,6 +236,7 @@ public final class FactorySession {
     do throws(SourceProblem) {
       let notes = try await source.noted()
       var others = 0
+      var underWay: [FactoryCommand] = []
       for note in notes.others {
         let answer = try await source.claim(note.command, input: note.input)
         guard turn == mine else { return }
@@ -242,7 +244,7 @@ public final class FactorySession {
           others += 1
           continue
         }
-        if answer != .accepted { ends.append(End(command: note.command, answer: answer)) }
+        if answer == .accepted { underWay.append(note.command) } else { ends.append(End(command: note.command, answer: answer)) }
       }
       for command in notes.own where !ends.contains(where: { $0.command.id == command.id }) {
         var why = CommandState.Unresolved.notKnown
@@ -250,23 +252,35 @@ public final class FactorySession {
         do throws(SourceProblem) { answer = try await source.outcome(of: command) } catch { why = .notAsked(error) }
         guard turn == mine else { return }
         guard let answer else { return state = .unsettled(command, why) }
-        if answer != .accepted { ends.append(End(command: command, answer: answer)) }
+        if answer == .accepted { underWay.append(command) } else { ends.append(End(command: command, answer: answer)) }
       }
       guard turn == mine else { return }
       let isClear = notes.unreadable + others == 0 || passedUnclear
+      // An approval that is under way is in no list of the factory. On the desk it has a page until it has an end.
+      if isClear { for command in underWay { desk.takeUp(command) } }
       state = isClear ? .open(desk) : .unclear(unreadable: notes.unreadable, ofOthers: others)
     } catch {
       if turn == mine { state = .waiting(error) }
     }
   }
-  /// What is still under way when the desk doesn't know of it.
+  /// What is noted when the desk doesn't know of it. It is shown whatever the factory says about it, also nothing.
   private func follow() async {
     guard let source, let desk else { return }
-    for command in (try? await source.unattended()) ?? []
-    where !desk.holds(command.id) && !ends.contains(where: { $0.command.id == command.id }) {
-      let answer = try? await source.outcome(of: command)
+    func isShown(_ command: FactoryCommand) -> Bool {
+      desk.holds(command.id) || ends.contains { $0.command.id == command.id }
+    }
+    for command in (try? await source.unattended()) ?? [] where !isShown(command) {
+      var (answer, why) = (CommandAnswer?.none, CommandState.Unresolved.notKnown)
+      do throws(SourceProblem) { answer = try await source.outcome(of: command) } catch { why = .notAsked(error) }
+      // Its note can have gone since, because the owner has just put it away.
+      let isNoted = (try? await source.unsettled())?.contains { $0.id == command.id } == true
       guard source === self.source else { return }
-      if let answer, answer != .accepted { ends.append(End(command: command, answer: answer)) }
+      if !isNoted || isShown(command) { continue }
+      switch answer {
+      case nil: desk.takeUp(command, why)
+      case .accepted: desk.takeUp(command)
+      case let end?: ends.append(End(command: command, answer: end))
+      }
     }
   }
 

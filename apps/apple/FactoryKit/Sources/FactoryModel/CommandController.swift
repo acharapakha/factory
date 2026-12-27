@@ -66,6 +66,10 @@ public final class CommandController {
       done = (command.action.kind, digest, .now)
     }
   }
+  func takeUp(_ command: FactoryCommand, _ why: CommandState.Unresolved?) {
+    guard state.apply(.found(command)) else { return }
+    state.apply(why.map { .unresolved(command.id, $0) } ?? .answered(command.id, .accepted))
+  }
   /// The owner has seen elsewhere how this one ended.
   func seen(_ command: FactoryCommand, _ answer: CommandAnswer) {
     state.apply(.found(command))

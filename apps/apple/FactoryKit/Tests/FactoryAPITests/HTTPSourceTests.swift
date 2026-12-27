@@ -489,6 +489,20 @@ func refusalInvalidatesBothScreens(_ refused: String) async throws {
   #expect(board.state.isFresh)
 }
 
+/// Why: two tickets with one key ended the app when the board was drawn, and a start would be for either of them.
+@Test func aKeyThatStandsTwiceIsNoAnswer() async throws {
+  let answer = try #require(try JSONSerialization.jsonObject(with: queue(["LIB-7": "Greet by name"])) as? [String: Any])
+  var known = try #require(answer["answer"] as? [String: Any])
+  var list = try #require(known["list"] as? [String: Any])
+  list["tickets"] = try #require(list["tickets"] as? [Any]) + #require(list["tickets"] as? [Any])
+  known["list"] = list
+  let body = try JSONSerialization.data(withJSONObject: answer.merging(["answer": known]) { $1 })
+  let server = try await LocalServer { _ in .init(body: body) }
+  defer { server.stop() }
+  let source = try connect(server)
+  #expect(await problem { _ = try await source.queue(.whenOld) } == .noAnswer)
+}
+
 /// A server with a new ticket state must never offer a start for it.
 @Test func unknownTicketStateIsRejected() async throws {
   let body = Data("""

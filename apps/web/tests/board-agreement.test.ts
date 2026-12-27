@@ -24,6 +24,8 @@ interface BoardCase {
     readonly complete: boolean;
     readonly backlogText?: string;
     readonly inProgress: number;
+    /** Tickets under way at which somebody should look. */
+    readonly startedLooks?: readonly string[];
     readonly ready: readonly {
       readonly key: string;
       readonly state: QueueState;
@@ -99,6 +101,11 @@ test("web production queue display agrees with shared board-cases.json", async (
     assert.equal(view.countSuffix, c.expected.complete ? "" : "+", `${c.name}: countSuffix`);
     assert.equal(view.backlogText, c.expected.backlogText ?? "none", `${c.name}: backlogText`);
     assert.equal(view.inProgress, c.expected.inProgress, `${c.name}: inProgress`);
+    assert.deepEqual(
+      view.startedIssues.filter(({ state }) => state === "look").map(({ key }) => key),
+      c.expected.startedLooks ?? [],
+      `${c.name}: started tickets to look at`,
+    );
     assert.deepEqual(
       view.ready.map((card) => ({
         key: card.key,

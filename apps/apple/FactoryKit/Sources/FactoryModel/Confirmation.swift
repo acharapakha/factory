@@ -28,10 +28,14 @@ public struct Confirmation: Identifiable, Equatable, Sendable {
   public let subject: FactoryCommand.Subject
   public let facts: Facts
   public internal(set) var readiness: Readiness
+  /// Whether all that has to be read before this very yes was on the screen. Only an approval asks for that.
+  public internal(set) var isRead: Bool
+  /// Why the button is off as long as that is not so.
+  public static let unreadText = "First read to the end what stands above. The button works when all of it was on the screen."
 
   /// Whether the button works with this code or reason.
   public func isComplete(_ words: String) -> Bool {
-    guard case .ready(let needsCode) = readiness else { return false }
+    guard isRead, case .ready(let needsCode) = readiness else { return false }
     return !Self.trimmed(words).isEmpty || !(needsCode || what == .command(.reject))
   }
 

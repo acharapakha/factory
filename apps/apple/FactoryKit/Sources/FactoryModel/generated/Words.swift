@@ -238,6 +238,7 @@ enum Words {
     ("^Do these steps, each at most once:$", nil),
     ("^1\\. Push commit |^2\\. (Open a|Update) pull request |^3\\. Merge it into ", nil),
     ("^Checks before the merge: ", nil),
+    ("^Checks now: passed\\.$", nil),
     ("^The ticket's code and address were searched for in all of this and in every added line, and not found\\.$", nil),
     ("^No fixed rule calls this change critical\\. ", nil),
   ]

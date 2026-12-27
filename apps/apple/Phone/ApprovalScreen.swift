@@ -1,3 +1,4 @@
+import FactoryBoard
 import FactoryDiff
 import FactoryModel
 import FactoryTheme
@@ -88,11 +89,11 @@ struct ApprovalScreen: View {
     ScrollViewReader { proxy in
       PhoneScroll {
         StaleBanner(state: approval.card.state, isAsking: approval.card.isAsking) { await approval.card.refresh() }
-        if approval.card.state.isFresh { StaleBanner(state: board.state, isAsking: board.isAsking) { await board.refresh() } }
+        if approval.card.state.isFresh { StaleBanner(state: board.state, isAsking: board.isAsking) { await desk.refresh() } }
         standingBanner
         cardBody
       }
-      .refreshable { async let b: Void = board.refresh(); async let c: Void = approval.card.refresh(); async let d: Void = detail?.refresh() ?? (); _ = await (b, c, d) }
+      .refreshable { async let b: Void = desk.refresh(); async let c: Void = approval.card.refresh(); async let d: Void = detail?.refresh() ?? (); _ = await (b, c, d) }
       .safeAreaInset(edge: .bottom, spacing: 0) { dock(presentation, proxy: proxy) }
     }
     .fullScreenCover(isPresented: $isReadingChange) { changeReader }
@@ -109,7 +110,7 @@ struct ApprovalScreen: View {
     case .loading: LoadingCard("Reading approval card…")
     case .failed(.gone) where approval.standing == .unsettled:
       FactoryCard(tone: .attention) {
-        Text(verbatim: approval.title).factoryFont(.h3).foregroundStyle(theme.heading).fixedSize(horizontal: false, vertical: true)
+        title(.h3)
         Text("This request is no longer open while the app checks what became of your decision. Do not decide again until the outcome is known.")
           .factoryFont(.body).foregroundStyle(theme.text).fixedSize(horizontal: false, vertical: true)
       }
@@ -117,8 +118,18 @@ struct ApprovalScreen: View {
     case .failed(.gone) where approval.standing == .decided:
       let isApproved: Bool = if case .done(let cmd) = approval.command.state { cmd.action.kind == .approve } else { false }
       FactoryCard(tone: isApproved ? .success : nil) {
-        Text(verbatim: approval.title).factoryFont(.h3).foregroundStyle(theme.heading).fixedSize(horizontal: false, vertical: true)
+        title(.h3)
         Text("Your decision was recorded and this request is closed.").factoryFont(.body).foregroundStyle(theme.text).fixedSize(horizontal: false, vertical: true)
+      }
+      details(approval.digest)
+    // After OK the request is gone because of what was done here. That is no failure.
+    case .failed(.gone) where approval.end != nil:
+      let end = approval.end ?? .unknown, chip = ApprovalPresentation.endChip(end)
+      FactoryStateChip(chip.title, tone: chip.tone)
+      FactoryCard {
+        title(.h3)
+        Text(end.text).factoryFont(.body).foregroundStyle(theme.text).fixedSize(horizontal: false, vertical: true)
+        Text("Nothing is left to do here.").factoryFont(.body).foregroundStyle(theme.text).fixedSize(horizontal: false, vertical: true)
       }
       details(approval.digest)
     case .failed(let problem):
@@ -130,11 +141,17 @@ struct ApprovalScreen: View {
     }
   }
 
+  private func title(_ style: FactoryTypeStyle) -> some View {
+    OutsideTitleView(approval.outsideTitle, style, isHeading: true, otherwise: desk.name(of: subject))
+  }
+
   @ViewBuilder
   private var standingBanner: some View {
     switch approval.standing {
     case .changed:
       FactoryBanner(tone: .danger, title: "This request changed while it was open", message: "Nothing was decided. Go back and open the new request.")
+    // Without a card the page itself says how it ended.
+    case .closedElsewhere where approval.end != nil && approval.card.state.value == nil: EmptyView()
     case .closedElsewhere(let end) where !approval.canWithdraw:
       let isYes = end == .approved || end == .used
       FactoryBanner(tone: isYes ? .success : .neutral, title: isYes ? "Approved" : "Request closed", message: end.text)
@@ -150,7 +167,7 @@ struct ApprovalScreen: View {
   private func cardContent(_ card: ApprovalCard) -> some View {
     let chip = ApprovalPresentation.cardChip(card, approval: approval)
     FactoryStateChip(chip.title, tone: chip.tone)
-    Text(verbatim: card.title).factoryFont(.h2).foregroundStyle(theme.heading).fixedSize(horizontal: false, vertical: true)
+    title(.h2)
     if let summary = approval.listed {
       Text("Asked at \(Clock.short(summary.askedAt))").factoryFont(.detail).foregroundStyle(theme.textSecondary)
     }
@@ -158,21 +175,23 @@ struct ApprovalScreen: View {
       NavigationLink(value: PhoneRoute.item(itemID)) { Label("Open work item", systemImage: "doc.text") }.buttonStyle(PhoneButtonStyle(.secondary))
     }
 
-    let warnings = card.finalLines.filter(\.isWarning), said = Set(warnings.map(\.text))
-    // Good news has its place under Checks. Everything else that nobody called harmless stands here.
-    WarningsCard(lines: warnings.filter { $0.text != "Checks now: passed." }) { subjects(card.critical, notIn: said) }
+    WarningsCard(lines: card.finalLines.filter(\.isWarning))
 
     // The steps in the factory's own words. A card without them has its list of steps, which says less.
-    let steps = card.finalLines.filter { !$0.isWarning && !card.checks.contains($0) }
+    // A request can have thousands of lines, so none is looked for in a list.
+    let checks = Set(card.checks)
+    let steps = card.finalLines.filter { !$0.isWarning && !checks.contains($0) }, isStep = Set(steps)
     SectionHeading(title: "What approving would do")
     FactoryCard {
       if card.isUntrusted {
         Text("Parts of this come from the ticket and the agent. They stand in quotes.").factoryFont(.caption).foregroundStyle(theme.textSecondary)
       }
-      let lines = card.lines.filter { !said.contains($0.text) && !card.checks.contains($0) }
-      ForEach(Array((lines + steps.filter { !lines.contains($0) }).enumerated()), id: \.offset) { _, line in
-        Text(verbatim: steps.contains(line) ? line.text.withShortCommits : line.text).factoryFont(.detail)
-          .foregroundStyle(theme.text).fixedSize(horizontal: false, vertical: true)
+      let lines = card.otherLines.filter { !checks.contains($0) }, shown = Set(lines)
+      LazyVStack(alignment: .leading, spacing: FactorySpacing.md) {
+        ForEach(Array((lines + steps.filter { !shown.contains($0) }).enumerated()), id: \.offset) { _, line in
+          Text(verbatim: isStep.contains(line) ? line.text.withShortCommits : line.text).factoryFont(.detail)
+            .foregroundStyle(theme.text).fixedSize(horizontal: false, vertical: true)
+        }
       }
     }
 
@@ -180,8 +199,7 @@ struct ApprovalScreen: View {
     checksCard(card)
 
     if let detail {
-      let shownChange: Change? = if case .shown(let c) = card.change { c } else { nil }
-      ReviewSection(detail: detail, expectedChange: shownChange)
+      ReviewSection(detail: detail, decides: card.change)
     }
 
     SectionHeading(title: "The change")
@@ -200,20 +218,6 @@ struct ApprovalScreen: View {
     decisionSection(card).id("decide").onScrollVisibilityChange(threshold: 0.05) { atDecision = $0 }
 
     details(card.digest, evidence: card.evidence)
-  }
-
-  /// What a rule found, where the factory's own lines don't name it.
-  @ViewBuilder private func subjects(_ critical: Critical, notIn said: Set<String>) -> some View {
-    if case .critical(let hits) = critical {
-      ForEach(Array(hits.enumerated()), id: \.offset) { _, hit in
-        ForEach(hit.subjects.filter { subject in !said.contains { $0.contains(subject) } }, id: \.self) { subject in
-          Text(verbatim: subject).factoryFont(.codeSmall).foregroundStyle(theme.text)
-        }
-        if hit.subjectCount > hit.subjects.count {
-          Text("and \(hit.subjectCount - hit.subjects.count) more").factoryFont(.detail).foregroundStyle(theme.text)
-        }
-      }
-    }
   }
 
   private func checksCard(_ card: ApprovalCard) -> some View {
@@ -293,7 +297,7 @@ struct ApprovalScreen: View {
         .factoryFont(.detailStrong).foregroundStyle(theme.text(.attention)).fixedSize(horizontal: false, vertical: true)
       let isAsking = approval.card.isAsking || board.isAsking
       Button(isAsking ? "Checking…" : "Check now") {
-        Task { async let c: Void = approval.card.refresh(); async let b: Void = board.refresh(); _ = await (c, b) }
+        Task { async let c: Void = approval.card.refresh(); async let b: Void = desk.refresh(); _ = await (c, b) }
       }.buttonStyle(PhoneButtonStyle(.secondary)).disabled(isAsking)
     }
   }

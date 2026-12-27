@@ -75,6 +75,8 @@ private final class Desk: Sendable {
     var losesReplies = false
     var losesCommands = false
     var wrongInput = false
+    /// Receipts get no answer for now.
+    var holdsReceipts = false
     var refusal: String?
     /// The item and the queue as they are now.
     var (revision, run, phase) = ("rev-3", "run-1", "stopped")
@@ -100,6 +102,7 @@ private final class Desk: Sendable {
       }
       if question.path.hasPrefix("\(project)/commands/") {
         let id = String(question.path.split(separator: "/").last ?? "")
+        while world.withLock({ $0.holdsReceipts }) { Thread.sleep(forTimeInterval: 0.005) }
         return world.withLock { $0.receipts[id] }.map { .init(body: $0) } ?? problem("access_denied", 404)
       }
       if question.path.hasSuffix("/question") {
@@ -323,6 +326,28 @@ extension LocalServer {
   screen.dismiss()
   await screen.ask()
   #expect(screen.state == .ready && desk.folder.files.isEmpty)
+}
+
+/// Why: a page and the desk ask for the same receipt, and what the owner has put away since came back as a new result.
+@Test func aLateReceiptBringsNothingBack() async throws {
+  let desk = Desk()
+  let server = try await desk.serve()
+  desk.world.withLock { $0.losesReplies = true }
+  let command = FactoryCommand(cancel())
+  let source = try connect(server.address, desk.folder.url)
+  await #expect(throws: AnswerLost.self) { try await source.send(command) }
+  desk.world.withLock { $0.holdsReceipts = true }
+  func lookups() -> Int { server.questions.filter { $0.path.contains("/commands/") }.count }
+  let before = lookups()
+  async let page = source.outcome(of: command)
+  async let session = source.outcome(of: command)
+  while lookups() == before { try await Task.sleep(for: .milliseconds(5)) }
+  try await Task.sleep(for: .milliseconds(50))
+  #expect(await source.forget(command))
+  desk.world.withLock { $0.holdsReceipts = false }
+  let late = try await (page, session)
+  #expect(late.0 == nil && late.1 == nil && lookups() == before + 1)
+  #expect(try await source.unsettled().isEmpty && desk.folder.files.isEmpty)
 }
 
 /// Why: a command that never arrived has no receipt, ever. The owner has to be able to go on.

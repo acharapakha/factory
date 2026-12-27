@@ -121,7 +121,7 @@ struct PhoneRootView: View {
     TabView(selection: $navigation.selectedTab) {
       Tab("Needs you", systemImage: "tray.full", value: PhoneTab.needsYou) {
         NavigationStack(path: needsYouPath) {
-          NeedsYouScreen(board: desk.board, appearance: appearance)
+          NeedsYouScreen(desk: desk, appearance: appearance)
             .navigationDestination(for: PhoneRoute.self) { PhoneDestination(route: $0, desk: desk) }
         }
       }.badge(NeedsYouSummary.from(desk.board.state)?.badgeCount ?? 0)

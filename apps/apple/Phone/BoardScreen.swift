@@ -64,13 +64,13 @@ struct TicketDetailView: View {
     let startedItem = board.state.value?.openWork.first { $0.ticket == ticketKey }
     PhoneScroll {
       StaleBanner(state: queue.state, isAsking: queue.isAsking) { await queue.refresh() }
-      if queue.state.isFresh { StaleBanner(state: board.state, isAsking: board.isAsking) { await board.refresh() } }
+      if queue.state.isFresh { StaleBanner(state: board.state, isAsking: board.isAsking) { await desk.refresh() } }
 
       if let ticket {
         if let card = BoardProjection.ticket(ticket.key, board: board.state, queue: queue.state) {
           FactoryStateChip(card.stateWord, tone: card.tone)
         } else if startedItem != nil || ticket.isStarted { FactoryStateChip("Started", tone: .active) }
-        Text(verbatim: ticket.title).factoryFont(.h2).foregroundStyle(theme.heading).fixedSize(horizontal: false, vertical: true)
+        OutsideTitleView(ticket.outsideTitle, .h2, isHeading: true)
 
         FactoryCard {
           FactoryKeyValueRow("Ticket", value: ticket.key.rawValue, monospacedValue: true)
@@ -106,10 +106,17 @@ struct TicketDetailView: View {
             }
           }
         }
-        if let url = ticket.url {
+        if let url = desk.link(to: ticket) {
           Link(destination: url) { Label("Open \(ticket.key.rawValue) in tracker", systemImage: "arrow.up.right.square") }
             .buttonStyle(PhoneButtonStyle(.secondary))
         }
+      } else if case .failed(let problem) = queue.state {
+        // Nothing of the ticket is shown to a login that may not read the queue.
+        FactoryEmptyState(title: "Could not read tickets", message: problem.text, tone: .danger) {
+          Button("Try again") { Task { await queue.refresh(); await desk.refresh() } }.buttonStyle(PhoneButtonStyle(.primary))
+        }
+      } else if case .loading = queue.state {
+        LoadingCard("Reading tickets…")
       } else {
         FactoryEmptyState(title: "Ticket not listed", message: StartHold.notListed.text, tone: .neutral)
       }

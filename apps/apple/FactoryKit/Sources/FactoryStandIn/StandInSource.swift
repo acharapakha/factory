@@ -17,6 +17,8 @@ public actor StandInSource: FactorySource {
   private var cards: [ApprovalID: ApprovalCard] = [:]
   private var tickets = TicketQueue(answer: nil, failure: nil, isAsking: false, canRefreshFrom: nil)
   private var isFilled = false
+  /// When each request that followed a withdrawal was asked.
+  private var askedAnew: [ApprovalID: Date] = [:]
   /// Requests with a decision that is accepted and not done yet. Another one comes too late.
   private var taken: Set<ApprovalID> = []
   private var receipts: [UUID: CommandAnswer] = [:]
@@ -68,7 +70,7 @@ public actor StandInSource: FactorySource {
     try await answer()
     if scenario == .goesOffline, !hasStarted { later(10) { $0.isReachable = false } }
     hasStarted = true
-    let open = cards.values.filter(\.isPending).map(fixtures.summary)
+    let open = cards.values.filter(\.isPending).map { fixtures.summary($0, askedAt: askedAnew[$0.id]) }
     let isKnown = scenario != .inboxUnknown
     return Board(
       project: "library-map", asOf: now(), records: records, hasOlder: scenario == .many,
@@ -96,7 +98,8 @@ public actor StandInSource: FactorySource {
 
   public func queue(_ refresh: QueueRefresh) async throws(SourceProblem) -> TicketQueue {
     try await answer()
-    if refresh == .now, let answer = tickets.answer {
+    // Like the real one it asks the tracker anew when its answer is ten minutes old.
+    if let answer = tickets.answer, refresh == .now || now().timeIntervalSince(answer.at) > 10 * 60 {
       tickets = TicketQueue(
         answer: .init(at: now(), tickets: answer.tickets, isComplete: answer.isComplete), failure: nil,
         isAsking: false, canRefreshFrom: now().addingTimeInterval(60))
@@ -253,28 +256,38 @@ public actor StandInSource: FactorySource {
 
   private func close(_ id: ApprovalID, approved: Bool) {
     guard let card = cards[id], let item = fixtures.summary(card).item else { return }
-    // An approval can be taken back for as long as nothing was pushed.
-    cards[id] = approved ? card.approved() : nil
-    if approved { later(60) { $0.cards[id] = nil } }
-    let end = now().addingTimeInterval(2 * 3_600)
-    change(item) {
-      if approved {
+    guard approved else {
+      cards[id] = nil
+      return change(item) {
+        $0.state = .known(.cancelled)
+        $0.endReason = "rejected"
+      }
+    }
+    // An approval can be taken back for as long as nothing was pushed. Only after that something is done under it.
+    cards[id] = card.approved()
+    change(item) { $0.waitsFor = nil }
+    later(60) {
+      guard $0.cards[id]?.isWithdrawable == true else { return }
+      $0.cards[id] = nil
+      let end = $0.now().addingTimeInterval(2 * 3_600)
+      $0.change(item) {
         $0.waitsFor = .init(.known(.checks))
         $0.waitUntil = end
         $0.pullRequest = .known(
           repository: "example/library-map", number: 121, url: URL(string: "https://example.com/library-map/pull/121"),
           mergedAs: nil)
-      } else {
-        $0.state = .known(.cancelled)
-        $0.endReason = "rejected"
       }
     }
   }
 
-  /// The factory asks again after that, and only the owner can answer.
+  /// The factory asks again after that, and only the owner can answer. Nothing of the approval is left.
   private func withdraw(_ id: ApprovalID) {
-    guard let card = cards[id], let item = fixtures.summary(card).item else { return }
-    cards[id] = nil
+    guard let card = cards.removeValue(forKey: id), let item = fixtures.summary(card).item else { return }
+    // The same change in a new request, for which no earlier yes counts.
+    let round = askedAnew.count + 3
+    let next = ApprovalID("\(Fixtures.isCritical(id) ? Fixtures.critical : Fixtures.harmless)-\(round)")
+    askedAnew[next] = now()
+    cards[next] = fixtures.card(next, revision: round, change: card.change)
     change(item) { $0.waitsFor = nil }
   }
   private func start(_ key: TicketKey) {

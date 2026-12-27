@@ -65,7 +65,7 @@ public final class ApprovalController {
     await settling
   }
 
-  public var title: String { listed?.title ?? card.state.value?.title ?? "Request \(id)" }
+  public var outsideTitle: OutsideTitle? { listed?.outsideTitle ?? card.state.value?.outsideTitle }
   /// What was done from here, as long as no card was asked for later. It says more than the older card that is shown.
   private var newer: FactoryCommand.Kind? {
     guard let done = command.done, done.digest == digest else { return nil }

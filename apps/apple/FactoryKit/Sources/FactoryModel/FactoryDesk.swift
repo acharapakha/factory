@@ -17,8 +17,8 @@ public final class FactoryDesk {
   private var approvals: [ApprovalID: ApprovalController] = [:]
   /// Those about items and tickets.
   private var commands: [Subject: CommandController] = [:]
-  /// A ticket that is started is no longer listed.
-  private var tickets: [TicketKey: TicketQueue.Ticket] = [:]
+  /// A ticket that is started is no longer listed. Each is of the time before the next loss of access.
+  private var tickets: [TicketKey: (ticket: TicketQueue.Ticket, losses: Int)] = [:]
   /// How many pages show it.
   @ObservationIgnored private var pages: [Subject: Int] = [:]
   /// The factory knows only the last question about a request, so the next one waits for the one before.
@@ -40,6 +40,13 @@ public final class FactoryDesk {
     await reading
   }
 
+  /// Asks again for the board, and for the queue when its refusal is what hides the board. For every "Try again".
+  public func refresh() async {
+    async let reading: Void = board.refresh()
+    if source.boardReads.refusesQueue { await queue.refresh() }
+    await reading
+  }
+
   // MARK: Pages
 
   /// For a page that shows it, before it is shown. False for a request that is neither listed nor outstanding. A request that
@@ -56,7 +63,7 @@ public final class FactoryDesk {
       }
       if approvals[id] == nil { return false }
     case .ticket, .item:
-      if case .ticket(let key) = subject { tickets[key] = ticket(key) }
+      if case .ticket(let key) = subject { tickets[key] = ticket(key).map { ($0, source.boardReads.losses) } }
       if commands[subject] == nil { commands[subject] = CommandController(source, about: subject) }
     }
     pages[subject, default: 0] += 1
@@ -74,14 +81,31 @@ public final class FactoryDesk {
   public func command(_ subject: Subject) -> CommandController? {
     if case .approval(let id) = subject { approvals[id]?.command } else { commands[subject] }
   }
-  /// As listed, or as it was when it was opened.
-  public func ticket(_ key: TicketKey) -> TicketQueue.Ticket? { listed(key) ?? tickets[key] }
-  public func title(of subject: Subject) -> String {
+  /// As listed, or as it was when it was opened. Nil once this login may not read the board or the queue: what it showed
+  /// before is gone for good then.
+  public func ticket(_ key: TicketKey) -> TicketQueue.Ticket? {
+    listed(key) ?? tickets[key].flatMap { $0.losses == source.boardReads.losses ? $0.ticket : nil }
+  }
+  /// The only address of a ticket that a page may lead to.
+  public func link(to ticket: TicketQueue.Ticket) -> URL? { Tracker.link(ticket.url, source: queue.state.value?.source) }
+  /// Nil when nobody has given it one, or it is not known here.
+  public func outsideTitle(of subject: Subject) -> OutsideTitle? {
     switch subject {
-    case .approval(let id): approvals[id]?.title ?? "Request \(id)"
-    case .item(let id): board.state.value?.item(id)?.title ?? "Item \(id)"
-    case .ticket(let key): ticket(key)?.title ?? "Ticket \(key)"
+    case .approval(let id): approvals[id]?.outsideTitle
+    case .item(let id): board.state.value?.item(id)?.outsideTitle
+    case .ticket(let key): ticket(key)?.outsideTitle
     }
+  }
+  /// What a list calls it, on one line.
+  public func name(of subject: Subject) -> String {
+    outsideTitle(of: subject)?.line
+      ?? {
+        switch subject {
+        case .approval(let id): "Request \(id)"
+        case .item(let id): "Item \(id)"
+        case .ticket(let key): "Ticket \(key)"
+        }
+      }()
   }
   private func listed(_ key: TicketKey) -> TicketQueue.Ticket? {
     queue.state.value?.answer?.tickets.first { $0.key == key }
@@ -123,6 +147,21 @@ public final class FactoryDesk {
   /// Whether it says itself how this command ends.
   package func holds(_ id: FactoryCommand.ID) -> Bool {
     (approvals.values.map(\.command) + commands.values).contains { $0.state.command?.id == id }
+  }
+  /// Shows one from before as if it had been sent from here: the factory has it, or `why` nobody can say what became of
+  /// it. Where another one about the same thing is still shown, that one comes first.
+  package func takeUp(_ command: FactoryCommand, _ why: CommandState.Unresolved? = nil) {
+    let subject = command.action.subject
+    if case .approval(let id) = subject {
+      if approvals[id] == nil, let digest = command.action.digest {
+        let approval = ApprovalController(id, digest: digest, board: board, source)
+        approvals[id] = approval
+        Task { await approval.card.refresh() }
+      }
+    } else if commands[subject] == nil {
+      commands[subject] = CommandController(source, about: subject)
+    }
+    self.command(subject)?.takeUp(command, why)
   }
   /// The owner has seen elsewhere how it ended. The factory no longer lists what is approved, so that is kept here.
   package func seen(_ command: FactoryCommand, _ answer: CommandAnswer) {
@@ -167,7 +206,8 @@ public final class FactoryDesk {
     guard let facts = facts(what, subject) else { return }
     let isApproval = what == .command(.approve)
     let mine = Confirmation(
-      what: what, subject: subject, facts: facts, readiness: isApproval ? .asking : .ready(needsCode: false))
+      what: what, subject: subject, facts: facts, readiness: isApproval ? .asking : .ready(needsCode: false),
+      isRead: !isApproval)
     confirmation = mine
     guard isApproval, case .approval(let id) = subject, case .request(let digest, _) = facts else { return }
     enqueue(id) { [self] in
@@ -180,6 +220,8 @@ public final class FactoryDesk {
       if confirmation?.id == mine.id { confirmation?.readiness = readiness }
     }
   }
+  /// A screen has shown the whole of what stands above the button of exactly this confirmation.
+  public func hasShownAll(_ id: Confirmation.ID) { if confirmation?.id == id { confirmation?.isRead = true } }
   private func enqueue(_ id: ApprovalID, _ work: @escaping @MainActor () async -> Void) {
     let key = UUID()
     questions[id] = (key, Task { [before = questions[id]?.task] in

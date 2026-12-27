@@ -56,10 +56,18 @@ public enum Review: Hashable, Sendable {
   case unanswered(Subject)
   case answered(Subject, Answer)
 
-  /// Whether it speaks about exactly this change. A review of an earlier one says nothing about it.
-  public func isAbout(_ change: Change) -> Bool {
-    if case .answered(_, let answer) = self { answer.change == change.digest } else { false }
+  /// Whether it may stand beside a decision about this change: it speaks of exactly the one that is shown. A review of
+  /// another one, or of one that can't be shown, says nothing about it. Nil is the page of an item, which decides nothing.
+  public func isAbout(_ decided: ChangeAnswer?) -> Bool {
+    switch (self, decided) {
+    case (_, nil): true
+    case (.answered(_, let answer), .shown(let change)): answer.change == change.digest
+    default: false
+    }
   }
+  /// What a decision shows in place of an answer that isn't about its change.
+  public static let isNotAboutText =
+    "This review is not about the change of this request, or nobody can say so. The item's page shows it."
 }
 
 /// What the agents of an item used. The cost is recorded nowhere.

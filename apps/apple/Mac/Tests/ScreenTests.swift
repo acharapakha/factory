@@ -149,6 +149,7 @@
       desk.core.confirm(.command(kind), about: place)
       guard let id = desk.core.confirmation?.id else { return }
       try await Self.until { desk.core.confirmation?.readiness != .asking }
+      desk.core.hasShownAll(id)
       await desk.core.carryOut(id, words)
     }
     /// Says yes to what is being confirmed.
@@ -236,7 +237,7 @@
       }
       func queueRow(_ words: Int) -> some View {
         QueueRow(
-          tone: .info, title: Array(repeating: "library", count: words).joined(separator: " "), state: "", detail: nil)
+          tone: .info, title: .init(Array(repeating: "library", count: words).joined(separator: " "), from: .ticket), state: "", detail: nil)
       }
       #expect(height(queueRow(40)) > height(queueRow(20)))
     }
@@ -532,6 +533,7 @@
     }
     /// Presses keys in a window that is never on the screen. The keyboard of this Mac is not touched.
     private struct Keys {
+      static let down = "\u{F701}"
       let window: NSWindow
       private var isDrawn: () -> Bool = { true }
       init(_ desk: Desk, _ text: DynamicTypeSize = .large, size: CGSize = CGSize(width: 1_180, height: 900))
@@ -558,7 +560,7 @@
           NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: window.windowNumber,
             context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false,
-            keyCode: key == "\r" ? 36 : key == "\u{1b}" ? 53 : 0))
+            keyCode: key == "\r" ? 36 : key == "\u{1b}" ? 53 : key == Self.down ? 125 : 0))
         return window.performKeyEquivalent(with: event)
       }
       /// Presses until something takes it, which happens once.
@@ -610,6 +612,35 @@
         #expect(desk.core.command(place)?.state == .ready, "\(key)")
         keys.window.close()
       }
+    }
+
+    /// Why: in a low window or in large words ⌘↩ approved while warnings stood out of sight. The keyboard alone has to
+    /// lead to them, too.
+    @Test func anApprovalWaitsUntilAllWarningsWereInSight() async throws {
+      let source = TestSource(.everyday)
+      let desk = await made(source)
+      let place = Desk.Place.approval(try await opened(desk).id)
+      let keys = try await Keys(desk, .accessibility5, size: CGSize(width: 900, height: 620))
+      defer { keys.window.close() }
+      for round in 0..<2 {
+        try await keys.press("a", [.command, .shift])
+        try await Self.until { desk.core.confirmation?.readiness == .ready(needsCode: false) }
+        try await Task.sleep(for: .milliseconds(200))
+        // What was read before Escape counts for nothing the next time.
+        #expect(desk.core.confirmation?.isRead == false, "\(round)")
+        #expect(try await !keys.tryKey("\r", .command), "\(round)")
+        #expect(await source.sent.isEmpty)
+        var pages = 0
+        while desk.core.confirmation?.isRead == false, pages < 40 {
+          try await keys.press(Keys.down, .command)
+          try await Task.sleep(for: .milliseconds(60))
+          pages += 1
+        }
+        #expect(desk.core.confirmation?.isRead == true && pages > 1, "\(pages) pages")
+        if round == 0 { try await keys.press("\u{1b}") }
+      }
+      try await keys.press("\r", .command)
+      try await Self.until { desk.answer(place)?.title == "You approved this" }
     }
 
     @Test func aRejectionNeedsAReasonAndIsSentWithTheKeys() async throws {

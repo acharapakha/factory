@@ -92,6 +92,8 @@ struct AnsweredPage<Content: View>: View {
         }
         if let answer = desk.answer(place), let command = desk.core.command(place) {
           AnswerBar(desk: desk, place: place, answer: answer, command: command).layoutPriority(1)
+            // Nothing of one confirmation counts for the next: neither what was typed nor what was read.
+            .id(desk.core.confirmation?.id)
         } else {
           // There is always a way out, also when nothing can be sent and the queue is not in sight.
           Button("Close", action: desk.leave).buttonStyle(DeskButton()).keyboardShortcut(.cancelAction)

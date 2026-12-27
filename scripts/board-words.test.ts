@@ -158,6 +158,8 @@ test("the board puts every warning of an approval's card into its box, also one 
     "Approving is not possible: …",
   ])
     assert.equal(warningsIn(text.split("\n"), true).at(-1), true, text);
+  // Why: a red box with nothing but good news teaches the owner to skip the one that matters.
+  assert.deepEqual(warningsIn(["Checks now: passed.", "Checks now: passed. Not all."], false), [false, true]);
   // The board doesn't call it critical itself, so the card's word for it counts.
   assert.equal(warningsIn(["MAKE A CRITICAL CHANGE. Nobody but you should approve it:"], false)[0], true);
 });

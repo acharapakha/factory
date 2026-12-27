@@ -76,7 +76,7 @@ public struct BoardListView: View {
             HStack(alignment: .firstTextBaseline, spacing: FactorySpacing.sm) { cardMeta(card, horizontal: true) }
             VStack(alignment: .leading, spacing: FactorySpacing.xs) { cardMeta(card, horizontal: false) }
           }
-          Text(verbatim: card.title).factoryFont(.bodyStrong).foregroundStyle(theme.textStrong).fixedSize(horizontal: false, vertical: true)
+          OutsideTitleView(card.outsideTitle, .bodyStrong)
           if !card.summary.isEmpty {
             Text(card.summary).factoryFont(.detail).foregroundStyle(theme.textSecondary).fixedSize(horizontal: false, vertical: true)
           }

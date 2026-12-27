@@ -20,11 +20,23 @@ nonisolated final class PhoneUITests: XCTestCase {
     app.activate()
   }
 
+  /// The way of somebody who can't scroll by sight: the same button until all was on the screen.
+  @MainActor private func readOn(_ app: XCUIApplication) {
+    let more = app.buttons["Read on"]
+    tap(more)
+    // It goes a moment after the last page has come to rest, so it must not be looked for and tapped in between.
+    for _ in 0..<30 where !more.waitForNonExistence(timeout: 1) { more.tap() }
+    XCTAssertFalse(more.exists)
+  }
+
   @MainActor func testCodeConfirmsTheDisplayedMergeAndBothMenusLeadBackToIt() {
     let app = launch("-textSize", "ax5")
     tap(app.buttons["Go to decision"])
     tap(app.buttons["Approve…"])
     let code = app.secureTextFields.firstMatch
+    XCTAssertTrue(app.buttons["Read on"].waitForExistence(timeout: 10))
+    XCTAssertFalse(code.exists || app.buttons["Confirm approval"].exists)
+    readOn(app)
     XCTAssertTrue(code.waitForExistence(timeout: 10))
     XCTAssertEqual(code.label, "One-time authenticator code")
     // Only the sheet's lines count. The page underneath also names this merge.
@@ -56,9 +68,13 @@ nonisolated final class PhoneUITests: XCTestCase {
     tap(menu)
     let entry = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Approve request approval-41' AND label CONTAINS 'second factor'")).firstMatch
     tap(entry)
-    // The result at the bottom may cover the middle of this large button.
+    // In the largest text the result at the bottom covers this button until the page is scrolled, and perhaps its middle.
     let work = app.buttons["Open work item"]
     XCTAssertTrue(work.waitForExistence(timeout: 10))
+    for _ in 0..<4 where work.frame.minY > app.frame.midY * 0.8 {
+      app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
+        .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)))
+    }
     work.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)).tap()
     tap(menu)
     tap(entry)
@@ -87,7 +103,16 @@ nonisolated final class PhoneUITests: XCTestCase {
   @MainActor func testRefusedCodeIsInSightWithoutScrolling() {
     let app = launch("-scenario", "code", "-open", "approval:approval-41")
     tap(app.buttons["Read the change"])
-    XCTAssertTrue(app.buttons["Find"].waitForExistence(timeout: 10))
+    // Why: the count that comes with the first letter took the keyboard away.
+    tap(app.buttons["Find"])
+    let search = app.textFields["Find in the change"]
+    XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+    search.typeText("t")
+    XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS ' of '")).firstMatch.waitForExistence(timeout: 10))
+    XCTAssertTrue(app.keyboards.firstMatch.exists)
+    search.typeText("otp")
+    XCTAssertEqual(search.value as? String, "totp")
+    tap(app.buttons["Close"])
     tap(app.buttons["Back to request"])
     tap(app.buttons["Approve…"])
     let confirm = app.buttons["Confirm approval"]
@@ -103,6 +128,20 @@ nonisolated final class PhoneUITests: XCTestCase {
     XCTAssertTrue(ok.isHittable)
     let refusal = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'The code was refused'")).firstMatch
     XCTAssertTrue(refusal.exists && refusal.isHittable)
+  }
+
+  /// Why: the answer had worked, and its page then said in red that the request can't be read.
+  @MainActor func testAfterARejectionThePageSaysHowItEnded() {
+    let app = launch("-scenario", "everyday", "-open", "approval:approval-42")
+    tap(app.buttons["Go to decision"])
+    tap(app.buttons["Reject and end item…"])
+    let reason = app.textViews.firstMatch.exists ? app.textViews.firstMatch : app.textFields.firstMatch
+    tap(reason)
+    reason.typeText("No")
+    tap(app.buttons["Reject and end item"])
+    tap(app.buttons["OK"])
+    XCTAssertTrue(app.staticTexts["It was rejected or sent back."].waitForExistence(timeout: 10))
+    XCTAssertFalse(app.staticTexts["Could not read request"].exists || app.buttons["Try again"].exists)
   }
 
   @MainActor func testBoardOpensATicketWithoutShowingTrackerCodes() {

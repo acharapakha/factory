@@ -10,6 +10,9 @@ import Observation
   }
   fileprivate let boards = NSHashTable<ScreenController<Board>>.weakObjects()
   fileprivate let queues = NSHashTable<ScreenController<TicketQueue>>.weakObjects()
+  /// How often access was lost. What was kept before the last time may no longer be shown.
+  private(set) var losses = 0
+  var refusesQueue: Bool { refused[ObjectIdentifier(TicketQueue.self)] != nil }
   public nonisolated init() {}
 
   fileprivate func answered(_ read: ObjectIdentifier) {
@@ -21,6 +24,7 @@ import Observation
 
   fileprivate func refuse(_ read: ObjectIdentifier, _ problem: SourceProblem) {
     refused[read] = problem
+    losses += 1
     for board in boards.allObjects { board.invalidate() }
     for queue in queues.allObjects { queue.invalidate() }
   }

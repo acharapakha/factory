@@ -97,6 +97,8 @@ extension TicketQueue {
   init(_ wire: Wire.TicketQueue) throws(SourceProblem) {
     guard wire.answer?.list.tickets.allSatisfy({ $0.state == .known(.unstarted) || $0.state == .known(.started) }) != false
     else { throw .noAnswer }
+    // Every list and every start goes by the key. With one key for two tickets nobody can say which is meant.
+    if let tickets = wire.answer?.list.tickets, Set(tickets.map(\.key)).count != tickets.count { throw .noAnswer }
     let answer = wire.answer.map { answer in
       Answer(
         at: answer.at,

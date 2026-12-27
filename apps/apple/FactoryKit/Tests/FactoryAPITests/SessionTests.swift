@@ -249,13 +249,9 @@ private final class Gate: Sendable {
   let command = FactoryCommand(start)
   _ = try? await source(session)?.send(command)
 
-  // Known to the factory, but not done yet: the screens can come, and no one of them asks about it.
-  gate.set { $0.disposition = "accepted" }
+  gate.set { $0.disposition = "applied" }
   let next = await device.start()
   await until { source(next) != nil }
-  #expect(next.ends.isEmpty)
-  gate.set { $0.disposition = "applied" }
-  await until { !next.ends.isEmpty }
   #expect(next.ends.map(\.command.id) == [command.id] && next.ends.map(\.answer) == [.done])
   // An app that ends before the owner has seen it shows it again.
   let again = await device.start()
@@ -263,6 +259,39 @@ private final class Gate: Sendable {
   await again.seen(command.id)
   #expect(again.ends.isEmpty && device.notes.isEmpty)
   #expect(await device.start().ends.isEmpty)
+}
+
+/// Why: what is under way from before has no page. When its receipt couldn't be read later, nothing led to it any more.
+@MainActor @Test func whatIsUnderWayFromBeforeStaysInReach() async throws {
+  let gate = Gate()
+  let server = try await gate.serve()
+  let device = try Device()
+  defer { device.clear() }
+  let session = await device.start()
+  await session.signIn(address: server.address.absoluteString, login: "made-up-1")
+  let command = FactoryCommand(start)
+  _ = try? await source(session)?.send(command)
+  gate.set { $0.disposition = "accepted" }
+  let next = await device.start()
+  let desk = try #require(desk(next))
+  func controller() -> CommandController? { desk.command(start.subject) }
+  #expect(desk.outstanding == [start.subject] && controller()?.state.isUnsettled == true)
+  // Neither a factory that gives no answer nor one that has lost it takes it away.
+  gate.set { $0.isBroken = true }
+  await desk.follow()
+  #expect(desk.outstanding == [start.subject])
+  gate.set { ($0.isBroken, $0.hasNoReceipt) = (false, [command.id.wire]) }
+  await desk.follow()
+  #expect(desk.outstanding == [start.subject] && device.notes.count == 1)
+  gate.set { ($0.hasNoReceipt, $0.disposition) = ([], "applied") }
+  await desk.follow()
+  guard case .done(let done) = controller()?.state, done.id == command.id else {
+    Issue.record("\(String(describing: controller()?.state))")
+    return
+  }
+  controller()?.dismiss()
+  await until { device.notes.isEmpty }
+  #expect(desk.outstanding.isEmpty && next.ends.isEmpty)
 }
 
 /// Why: the factory no longer lists what is approved. After the OK nothing else would lead to it.
@@ -426,7 +455,7 @@ private final class Gate: Sendable {
   #expect(session.stuck?.action.subject == nextStart.subject && device.notes.count == 2)
   _ = try await open.send(FactoryCommand(start))
   await until { session.stuck?.id == first }
-  #expect(await session.answerStuck(try #require(session.stuck?.id), signIn: session.signInID, sendAgain: true))
+  #expect(await session.answerStuck(try #require(session.stuck?.id), signIn: session.signInID, sendAgain: true) == nil)
   #expect(session.stuck == nil && posts() == 2)
   #expect(try await open.noted().others.map(\.command.action) == [.start("LIB-8", seen: nil)])
   _ = try? await open.send(FactoryCommand(start))
@@ -448,9 +477,14 @@ private final class Gate: Sendable {
   gate.set { $0.isBroken = false }
   _ = try await open.send(FactoryCommand(start))
   await until { session.stuck != nil }
+  // Why: without an answer nothing was dropped, and a question that went away looked as if it had been.
+  gate.set { $0.isBroken = true }
+  #expect(await session.answerStuck(try #require(session.stuck?.id), signIn: session.signInID, sendAgain: true) != nil)
+  #expect(session.stuck != nil && device.notes.count == 2)
+  gate.set { $0.isBroken = false }
   // The receipt comes after all, between the offer and the answer: the note stays, and its end is shown.
   gate.set { $0.disposition = "applied" }
-  #expect(await session.answerStuck(try #require(session.stuck?.id), signIn: session.signInID, sendAgain: true))
+  #expect(await session.answerStuck(try #require(session.stuck?.id), signIn: session.signInID, sendAgain: true) == nil)
   #expect(device.notes.count == 2)
   await until { session.ends.first?.command.action.subject == start.subject }
   #expect(try await open.send(FactoryCommand(nextStart)) == .refused(.earlierUnsettled))
@@ -706,7 +740,7 @@ private final class Gate: Sendable {
   #expect(below.height > free * 0.4)
 
   // Without a notice the screens have it all.
-  #expect(await stuck.answerStuck(try #require(stuck.stuck?.id), signIn: stuck.signInID, sendAgain: false))
+  #expect(await stuck.answerStuck(try #require(stuck.stuck?.id), signIn: stuck.signInID, sendAgain: false) == nil)
   let alone = try await look(stuck, .accessibility5, size)
   #expect(abs(alone.1.height - alone.2) < 1)
 

@@ -112,7 +112,9 @@
       for _ in 0..<300 where kind == .approve && desk.core.confirmation?.readiness == .asking {
         try await Task.sleep(for: .milliseconds(10))
       }
-      await desk.core.carryOut(try #require(desk.core.confirmation?.id))
+      let id = try #require(desk.core.confirmation?.id)
+      desk.core.hasShownAll(id)
+      await desk.core.carryOut(id)
     }
 
     /// The pages before the screens, with a login store and settings that end with the test.

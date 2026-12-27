@@ -13,7 +13,9 @@ final class Desk {
   /// Something that was sent and that the owner has not put away, as the side of the window shows it.
   struct Sent: Identifiable {
     let place: Place
-    let title: String
+    let title: OutsideTitle?
+    /// What the app calls it when it has no title.
+    let name: String
     let state: String
     let tone: FactoryTone
     var id: Place { place }
@@ -88,7 +90,7 @@ final class Desk {
 
   /// Asks again for all that is on the screen.
   func refresh() async {
-    var asked: [@MainActor () async -> Void] = [board.refresh]
+    var asked: [@MainActor () async -> Void] = [core.refresh]
     if page == .board {
       asked.append(queue.refresh)
     } else if let place {
@@ -140,17 +142,17 @@ final class Desk {
   /// What must not get lost: it stands at the side wherever the owner goes.
   var sent: [Sent] {
     core.outstanding.compactMap { place in
-      let title = core.title(of: place)
+      let (title, name) = (core.outsideTitle(of: place), core.name(of: place))
       if case .approval(let id) = place, let approval = core.approval(id), approval.command.state == .ready,
         !approval.canWithdraw
       {
         return Sent(
-          place: place, title: title, state: "You approved this. Not known now whether it can be taken back.",
+          place: place, title: title, name: name, state: "You approved this. Not known now whether it can be taken back.",
           tone: .info)
       }
-      return answer(place).map { Sent(place: place, title: title, state: $0.title, tone: $0.tone) }
+      return answer(place).map { Sent(place: place, title: title, name: name, state: $0.title, tone: $0.tone) }
     }
-    .sorted { $0.title < $1.title }
+    .sorted { $0.name < $1.name }
   }
 }
 

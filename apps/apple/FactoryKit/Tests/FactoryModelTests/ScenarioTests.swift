@@ -1,6 +1,7 @@
 // The made-up factory is in no release build.
 #if DEBUG
 import Foundation
+import Synchronization
 import Testing
 
 @testable import FactoryModel
@@ -38,6 +39,7 @@ extension FactoryDesk {
     confirm(.command(kind), about: subject)
     let id = try #require(confirmation?.id)
     try #require(await until { self.confirmation?.readiness != .asking })
+    hasShownAll(id)
     return await carryOut(id, words)
   }
 }
@@ -69,6 +71,10 @@ extension FactoryDesk {
   #expect(await !desk.carryOut(id))
   #expect(desk.critical.command.state == .ready && desk.confirmation?.id == id)
   #expect(await until { desk.confirmation?.readiness == .ready(needsCode: false) })
+  // Why: a yes to warnings that were never on the screen is no yes. What was read for another confirmation doesn't count.
+  desk.hasShownAll(UUID())
+  #expect(await !desk.carryOut(id))
+  desk.hasShownAll(id)
   #expect(await desk.carryOut(id))
   #expect(desk.critical.standing == .decided)
 }
@@ -186,6 +192,40 @@ func aRequestThatMovesOnCanNotBeDecided(_ scenario: Scenario, _ standing: Approv
   #expect(hold(boardAt: now, queueAt: now, askedAt: now, failure) == .trackerSilent(failure))
   #expect(hold(boardAt: now - 61, queueAt: now, askedAt: now) == .notCurrent)
   #expect(hold(boardAt: now, queueAt: now - 61, askedAt: now) == .notCurrent)
+}
+
+/// Why: the example said that a withdrawn approval had shipped nothing, and showed its pull request.
+@MainActor @Test func aWithdrawnExampleIsAskedAgain() async throws {
+  let desk = try await opened(.everyday)
+  let item = try #require(desk.critical.listed?.item)
+  func shown() -> WorkItem? { desk.board.state.value?.item(item) }
+  let digest = desk.critical.digest
+  #expect(try await desk.say(.approve))
+  desk.critical.command.dismiss()
+  await desk.board.refresh()
+  #expect(shown()?.pullRequest == PullRequest.none)
+  #expect(try await desk.say(.withdraw))
+  await desk.board.refresh()
+  let next = try #require(shown()?.approvals.first)
+  #expect(next.id != Fixtures.critical && next.digest != digest && next.isDecidable)
+  // The time in which the first one could be taken back is over by then. Nothing is done under it.
+  try await Task.sleep(for: .seconds(1))
+  await desk.board.refresh()
+  #expect(shown()?.pullRequest == PullRequest.none && shown()?.approvals == [next])
+  #expect(desk.open(.approval(next.id)))
+  await desk.approval(next.id)?.card.refresh()
+  #expect(desk.offers(.approval(next.id)) == [.approve, .reject])
+}
+
+/// Why: after a quarter of an hour no example ticket could be started any more, whatever one pressed.
+@Test func theExampleTrackerAnswersAgain() async throws {
+  let clock = Mutex(Date())
+  let source = StandInSource(.nothingOpen, pace: quick, now: { clock.withLock { $0 } })
+  let first = try #require(try await source.queue(.whenOld).answer?.at)
+  clock.withLock { $0 += 60 }
+  #expect(try await source.queue(.whenOld).answer?.at == first)
+  clock.withLock { $0 += 20 * 60 }
+  #expect(try await source.queue(.whenOld).answer?.at == clock.withLock { $0 })
 }
 
 /// Why: what was shown is one stopped run, and somebody else may have let it go on since.

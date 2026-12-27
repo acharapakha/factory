@@ -20,7 +20,7 @@ nonisolated struct BoardPicture: Equatable, Sendable {
     let (count, height, gutter) = (CGFloat(max(1, columns.count)), max(1, scale), CGFloat(28))
     geometry = BoardGeometry(
       // One card as wide as the window would be no longer read at a glance.
-      columnWidth: min(440, (width / count).rounded(.down) - gutter), cardHeight: (136 * height).rounded(.up),
+      columnWidth: min(440, (width / count).rounded(.down) - gutter), cardHeight: (152 * height).rounded(.up),
       rowGap: (16 * height).rounded(.up), gutterWidth: gutter, rightGutter: gutter)
     cells = BoardLayout.place(columns: cards.map { $0.map(\.id) })
     rows = (0..<(cards.map(\.count).max() ?? 0)).map { row in cards.map { row < $0.count ? $0[row] : nil } }
@@ -144,12 +144,11 @@ private struct CardButton: View {
   let isSelected: Bool
 
   var body: some View {
-    let waits = card.blockers.isEmpty ? nil : "Waits for \(card.blockers.map(\.key.rawValue).joined(separator: ", "))"
-    let circle = card.circle.isEmpty ? nil : "Circle: \(card.circle.map(\.rawValue).joined(separator: ", "))"
     let isQueued = if case .queue = card.kind { true } else { false }
-    let reason = isQueued ? circle ?? waits ?? card.summary : card.summary
+    let isBlocked = !card.circle.isEmpty || !card.blockers.isEmpty
+    let reason = isQueued ? card.shortReason : card.summary
     let more =
-      card.ticketNote ?? (isQueued ? nil : circle ?? waits)
+      card.ticketNote ?? (!isQueued && isBlocked ? card.shortReason : nil)
       ?? (card.holdsUp.isEmpty ? nil : "Holds up \(card.holdsUp.count)")
     Button {
       desk.openCard(card.id)
@@ -167,13 +166,12 @@ private struct CardButton: View {
               meta
             }
           }
-          Text(verbatim: card.title).factoryFont(.detailStrong).foregroundStyle(theme.textStrong)
-            .lineLimit(card.ticketNote == nil ? 2 : 1)
-          Text(verbatim: reason).factoryFont(.caption).foregroundStyle(theme.text).lineLimit(2)
+          OutsideTitleView(card.outsideTitle, .detailStrong, lines: card.ticketNote == nil ? 2 : 1)
+          Text(verbatim: reason).factoryFont(.caption).foregroundStyle(theme.text).lineLimit(more == nil ? 3 : 2)
           Spacer(minLength: 0)
           if let more {
             Text(verbatim: more).factoryFont(.caption)
-              .foregroundStyle(circle == nil ? theme.textSecondary : theme.text(.attention)).lineLimit(
+              .foregroundStyle(card.circle.isEmpty ? theme.textSecondary : theme.text(.attention)).lineLimit(
                 card.ticketNote == nil ? 1 : 2)
           }
         }

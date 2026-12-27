@@ -849,13 +849,24 @@
           "createdAt": "2026-01-01T09:00:00.000Z",
           "ready": false,
           "dependsOn": [{ "key": "TK-90", "state": "open" }]
+        },
+        {
+          "key": "TK-93",
+          "title": "Under way, and claims not ready without a reason",
+          "url": "https://linear.app/example/issue/TK-93",
+          "state": "started",
+          "priority": "low",
+          "createdAt": "2026-01-01T09:30:00.000Z",
+          "ready": false,
+          "dependsOn": []
         }
       ],
       "expected": {
         "current": true,
         "complete": true,
         "backlogText": "none",
-        "inProgress": 0,
+        "inProgress": 1,
+        "startedLooks": ["TK-93"],
         "ready": [],
         "waiting": [
           {

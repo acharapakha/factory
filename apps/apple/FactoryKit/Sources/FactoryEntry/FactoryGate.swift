@@ -119,7 +119,7 @@ private struct StuckNote: View {
   let session: FactorySession
   let command: FactoryCommand
   let signIn: UUID
-  @State private var failed = false
+  @State private var problem: SourceProblem?
 
   var body: some View {
     FactoryEmptyState(
@@ -130,13 +130,16 @@ private struct StuckNote: View {
     ) {
       VStack(alignment: .leading, spacing: FactorySpacing.sm) {
         Button("I have checked, let me send it again") {
-          Task { failed = await !session.answerStuck(command.id, signIn: signIn, sendAgain: true) }
+          Task { problem = await session.answerStuck(command.id, signIn: signIn, sendAgain: true) }
         }
         Button("Not now") { Task { _ = await session.answerStuck(command.id, signIn: signIn, sendAgain: false) } }
       }
       .buttonStyle(.bordered).controlSize(.large)
     }
-    .notRemoved($failed)
+    .alert("Not possible now", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
+    } message: {
+      Text("\(problem?.textOnce ?? "") The earlier request stays noted, and nothing was sent.")
+    }
   }
 }
 

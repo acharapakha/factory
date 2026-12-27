@@ -195,9 +195,13 @@
       return (src, desk, ctrl)
     }
 
-    private static func confirm(_ desk: FactoryDesk, _ kind: FactoryCommand.Kind, _ subject: PhoneRoute) async throws -> Confirmation {
+    /// `reading` stands for the sheet, which says so when all of an approval was on the screen.
+    private static func confirm(
+      _ desk: FactoryDesk, _ kind: FactoryCommand.Kind, _ subject: PhoneRoute, reading: Bool = true
+    ) async throws -> Confirmation {
       desk.confirm(.command(kind), about: subject)
       try await waitUntil("question") { desk.confirmation?.readiness != .asking }
+      if reading, let id = desk.confirmation?.id { desk.hasShownAll(id) }
       return try expectSome(desk.confirmation, "confirmation for \(kind)")
     }
 
@@ -453,11 +457,57 @@
           try await waitUntil("secure one-time field") {
             descendants(window).compactMap { $0 as? UITextField }.contains { $0.isSecureTextEntry && $0.textContentType == .oneTimeCode }
           }
-          src.cardOverride[ctrl.id] = ApprovalCard(id: ctrl.id, digest: ctrl.digest, title: ctrl.title,
+          src.cardOverride[ctrl.id] = ApprovalCard(id: ctrl.id, digest: ctrl.digest, title: ctrl.outsideTitle?.text ?? "",
             end: nil, isDecidable: true, critical: .notCritical, would: "", isUntrusted: false, steps: [], evidence: [], change: .unreadable)
           await ctrl.card.refresh()
           try expect(ctrl.standing == .open && !ctrl.canApprove, "standing open while approve off")
           try expect(await !desk.carryOut(sheet.id, "123456") && desk.note != nil && src.sent.isEmpty, "unreadable change closes confirmation")
+        }),
+
+        // Why: the button worked as soon as the end was in view, also when nobody had seen the warnings above it.
+        ("approvalWaitsUntilEveryPartWasOnTheScreen", {
+          let (src, desk, ctrl) = try await opened()
+          let subject = PhoneRoute.approval(ctrl.id)
+          let pending = try expectSome(ctrl.card.state.value, "card")
+          @MainActor func ask(_ warnings: Int, steps: Int, _ size: DynamicTypeSize) async throws -> (Confirmation.ID, UIWindow) {
+            let would = (0..<warnings).map { "Something nobody has called harmless, number \($0)." }
+            src.cardOverride[ctrl.id] = ApprovalCard(id: ctrl.id, digest: ctrl.digest, title: pending.title, end: nil,
+              isDecidable: true, critical: .notCritical, would: would.joined(separator: "\n"), isUntrusted: false,
+              steps: Array(pending.steps.prefix(steps)), evidence: [], change: pending.change)
+            await ctrl.card.refresh()
+            let id = try await confirm(desk, .approve, subject, reading: false).id
+            return (id, try mount(ConfirmationSheet(desk: desk, id: id).dynamicTypeSize(size)))
+          }
+          let (short, shortWindow) = try await ask(1, steps: 1, .large)
+          try await waitUntil("a short request is read at once") { desk.confirmation?.isRead == true }
+          shortWindow.isHidden = true
+          try expect(desk.confirmation?.id == short, "the same confirmation")
+          desk.goBack()
+
+          let (long, window) = try await ask(40, steps: 3, .accessibility3)
+          defer { window.isHidden = true }
+          @MainActor func page() -> UIScrollView? {
+            descendants(window).compactMap { $0 as? UIScrollView }.filter { $0.contentSize.height > 2_000 }.max { $0.bounds.height < $1.bounds.height }
+          }
+          try await waitUntil("long page") { page() != nil }
+          let scroll = try expectSome(page(), "page")
+          @MainActor func go(to y: CGFloat) async throws {
+            scroll.setContentOffset(CGPoint(x: 0, y: y), animated: false)
+            try await Task.sleep(for: .milliseconds(60))
+          }
+          let inset = scroll.adjustedContentInset
+          let top = -inset.top, end = scroll.contentSize.height + inset.bottom - scroll.bounds.height
+          let sight = scroll.bounds.height - inset.top - inset.bottom
+          try await go(to: end)
+          try expect(desk.confirmation?.isRead == false, "a jump to the end reads nothing between")
+          try expect(await !desk.carryOut(long) && src.sent.isEmpty && desk.confirmation?.id == long, "nothing goes out unread")
+          // What the bar at the bottom covers is not in sight.
+          for y in stride(from: top, to: end, by: sight + inset.bottom / 2) { try await go(to: y) }
+          try expect(desk.confirmation?.isRead == false, "the bar covers a part of each page")
+          for y in stride(from: top, to: end, by: sight - 20) { try await go(to: y) }
+          try await go(to: end)
+          try await waitUntil("read page by page") { desk.confirmation?.isRead == true }
+          try expect(await desk.carryOut(long) && src.sent.count == 1, "then it goes out")
         }),
 
         ("closingConfirmationKeepsTheTheme", {
