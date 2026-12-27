@@ -28,11 +28,14 @@ import {
   readObject,
 } from "./baseline.ts";
 import type { Finding } from "./checks.ts";
+import { compareShapes, httpShapes, type ShapeRule, type ShapeSide } from "./compat-shapes.ts";
 import { closure, EVENTS_FILE } from "./events.ts";
 import type { ValidFixture } from "./fixtures.ts";
 import { validatorAjv } from "./generate.ts";
-import { type Authored, isObject, type Json, type JsonObject, subschemas } from "./schemas.ts";
+import { HTTP_DOCUMENTS } from "./http.ts";
+import { type Authored, isObject, type Json, type JsonObject, parseId } from "./schemas.ts";
 import { outputsOf } from "./temporal.ts";
+import { CATALOGUE_FILE } from "./tools.ts";
 
 const SEVERITY = join(import.meta.dirname, "oasdiff-severity-levels.txt");
 const DOC_KEYS = new Set(["description", "$comment", "examples"]);
@@ -48,7 +51,11 @@ const FIX: Readonly<Record<string, string>> = {
   breaking: "Revert the breaking change or publish a new major version",
   "oasdiff-error": "Ensure both OpenAPI 3.1 documents are valid",
   "schema-removed": "Restore the published schema",
-  "closed-object-field-added": "Keep the published shape and introduce a new schema for the additional field",
+  "closed-object-field-added":
+    "Revert the added field (old closed validators reject unknown fields), publish a new major version, or expose a new schema on a new contract or route",
+  "closed-object-opened":
+    "Keep the answer closed or publish a new major version (old validators reject unknown fields)",
+  "open-object-closed": "Keep the input open or publish a new major version (old senders may supply extra fields)",
   "digest-rule-changed": "Revert the x-factory-digest or x-factory-set change or publish a new major",
   "directional-old-to-new": "Revert the breaking schema change or publish a new major",
   "directional-new-to-old": "Revert the breaking schema change or publish a new major",
@@ -105,10 +112,10 @@ function loadBaseFromGit(root: string, baseRef: string | undefined) {
   const nonBoot = allRels.filter((r) => !r.startsWith("bootstrap/"));
   if (nonBoot.length === 0) return first;
   const show = (rel: string) => {
-    const r = git(root, ["show", `${pkg}${PUB}/${rel}`]);
+    const r = git(root, ["show", `${pkg}${rel}`]);
     return r.ok ? parseObject(r.out) : undefined;
   };
-  const doc = show(BASELINE);
+  const doc = show(`${PUB}/${BASELINE}`);
   if (doc === undefined || !isBaseline(doc))
     return {
       status: "invalid" as const,
@@ -125,7 +132,7 @@ function loadBaseFromGit(root: string, baseRef: string | undefined) {
   )
     bad(BASELINE, "unexpected or incomplete document inventory");
   for (const rel of DOCUMENT_PATHS) {
-    const data = show(rel);
+    const data = show(`${PUB}/${rel}`);
     if (!isDocument(data) || (rel === COMPAT_REL && Object.keys(data.paths).length === 0))
       bad(rel, "missing or invalid document on base");
     else if (digest(data) !== doc.files[rel]) bad(rel, "digest does not match baseline");
@@ -133,7 +140,7 @@ function loadBaseFromGit(root: string, baseRef: string | undefined) {
   }
   const authored: Authored[] = [];
   for (const rel of allRels.filter((r) => r.startsWith("bootstrap/v1/") && r.endsWith(".schema.json"))) {
-    const data = show(rel);
+    const data = show(`${PUB}/${rel}`);
     if (!data || typeof data.$id !== "string") bad(rel, "missing or invalid bootstrap schema");
     else authored.push({ file: `${PUB}/${rel}`, family: "bootstrap", name: rel.slice(13, -12), schema: data });
   }
@@ -150,7 +157,7 @@ function loadBaseFromGit(root: string, baseRef: string | undefined) {
   if (!schemas.size) bad(BASELINE, "empty schema inventory");
   return findings.length > 0
     ? { status: "invalid" as const, findings }
-    : { status: "loaded" as const, doc, documents, schemas, authored, fixtures };
+    : { status: "loaded" as const, doc, documents, schemas, authored, fixtures, tools: show(CATALOGUE_FILE)?.tools };
 }
 
 type Pos = "node" | "names" | "data";
@@ -177,55 +184,6 @@ const digestRuleChanged = (a: Json | undefined, b: Json | undefined, pos: Pos = 
     Object.keys(a).some((k) => Object.hasOwn(b, k) && digestRuleChanged(a[k], b[k], nextPos(pos, k)))
   );
 };
-
-// Match tagged variants by their wire tag so rearranging oneOf does not change which fields are compared.
-function childKey(path: string, schema: JsonObject): string {
-  const variant = path.startsWith("/oneOf/") && isObject(schema.properties) ? schema.properties.variant : undefined;
-  return isObject(variant) && typeof variant.const === "string" ? `/oneOf/variant=${variant.const}` : path;
-}
-
-function* addedFields(before: JsonObject, after: JsonObject, path = ""): Iterable<string> {
-  if (before.additionalProperties === false && before.patternProperties === undefined && isObject(after.properties)) {
-    const known = isObject(before.properties) ? before.properties : {};
-    for (const name of Object.keys(after.properties)) {
-      if (!Object.hasOwn(known, name)) yield `${path}/properties/${name}`;
-    }
-  }
-  const previous = new Map(subschemas(before, "").map(([key, schema]) => [childKey(key, schema), schema]));
-  for (const [key, schema] of subschemas(after, "")) {
-    const old = previous.get(childKey(key, schema));
-    if (old !== undefined) yield* addedFields(old, schema, path + key);
-  }
-}
-
-// Published HTTP responses can refer to schemas that still carry a draft comment in the source.
-function responseComponents(doc: OpenApiDocument): ReadonlySet<string> {
-  const prefix = "#/components/schemas/";
-  const names = new Set<string>();
-  const values = (value: Json | undefined) => (isObject(value) ? Object.values(value) : []);
-  const visit = (schema: Json | undefined): void => {
-    if (!isObject(schema)) return;
-    if (typeof schema.$ref === "string" && schema.$ref.startsWith(prefix)) {
-      const name = schema.$ref.slice(prefix.length);
-      if (!names.has(name)) {
-        names.add(name);
-        visit(doc.components.schemas[name]);
-      }
-    }
-    for (const [, child] of subschemas(schema, "")) visit(child);
-  };
-  for (const path of Object.values(doc.paths)) {
-    for (const operation of values(path)) {
-      if (!isObject(operation) || operation["x-factory-lifecycle"] === "draft") continue;
-      for (const response of values(operation.responses)) {
-        const json =
-          isObject(response) && isObject(response.content) ? response.content["application/json"] : undefined;
-        if (isObject(json)) visit(json.schema);
-      }
-    }
-  }
-  return names;
-}
 
 const isStepAllowed = (from: string, to: string): boolean =>
   from === to ||
@@ -313,30 +271,61 @@ export function compatCheck(
     return out;
   }
 
-  const tmp = mkdtempSync(join(tmpdir(), "contracts-compat-"));
-  try {
-    for (const [rel, before] of base.documents) {
-      const b = join(tmp, "base.json");
-      const r = join(tmp, "current.json");
-      const after = current.get(rel);
-      writeFileSync(b, JSON.stringify(before));
-      writeFileSync(r, JSON.stringify(after));
-      out.push(...runOasdiff(bin, b, r, `${PUB}/${rel}`));
-      if (rel === COMPAT_REL || after === undefined) continue;
-      for (const name of responseComponents(before)) {
-        const old = before.components.schemas[name];
-        const next = after.components.schemas[name];
-        if (!isObject(old) || !isObject(next)) continue;
-        for (const path of addedFields(old, next))
-          push("closed-object-field-added", `${PUB}/${rel}`, `${name} adds ${path}`);
-      }
-    }
-  } finally {
-    rmSync(tmp, { recursive: true, force: true });
-  }
-
   const curById = new Map(col.expanded.map((s) => [String(s.schema.$id), s]));
+  const oldSide = { ids: new Map(base.authored.map(({ schema }) => [String(schema.$id), schema])) };
+  const newSide = { ids: new Map(col.expanded.map(({ schema }) => [String(schema.$id), schema])) };
+  const componentIds = new Map<string, string>();
+  for (const id of new Set([...oldSide.ids.keys(), ...newSide.ids.keys()])) {
+    const p = parseId(id);
+    if (p) componentIds.set(`#/components/schemas/${p.name}_v${p.major}`, id);
+  }
+  const inputs = new Set<string>();
+  const outputs = new Set<string>();
+  const uses = (schema: JsonObject, side: ShapeSide, ids: Set<string>) =>
+    compareShapes(
+      schema,
+      schema,
+      {
+        ...side,
+        onRef: (ref) => {
+          const id = ref.startsWith("#") ? componentIds.get(ref.split("/").slice(0, 4).join("/")) : ref.split("#")[0];
+          if (id) ids.add(id);
+        },
+      },
+      side,
+      { input: false, output: false },
+      () => {},
+    );
+  for (const [rel, doc] of base.documents) {
+    if (rel === COMPAT_REL) continue;
+    for (const { schema, input } of httpShapes(doc).values())
+      uses(schema, { ...oldSide, document: doc }, input ? inputs : outputs);
+  }
+  const tools: readonly Json[] = Array.isArray(base.tools) ? base.tools : [];
+  for (const tool of tools) {
+    if (!isObject(tool)) continue;
+    if (typeof tool.inputSchemaId === "string") uses({ $ref: tool.inputSchemaId }, oldSide, inputs);
+    if (typeof tool.outputSchemaId === "string") uses({ $ref: tool.outputSchemaId }, oldSide, outputs);
+  }
+  for (const family of Object.values(base.doc.families))
+    for (const d of Object.values(family.declarations)) for (const id of d.output) uses({ $ref: id }, oldSide, outputs);
+  for (const event of Object.values(base.doc.events))
+    for (const id of [event.envelope, event.data]) uses({ $ref: id }, oldSide, outputs);
+
   const breaking = new Set<string>();
+  const reported = new Set<string>();
+  const shapeFinding = (label: string, file: string, rule: ShapeRule, path: string, ref?: string) => {
+    const id = ref ? (componentIds.get(ref) ?? ref) : label;
+    const source = curById.get(id)?.file;
+    const subject = source || !ref ? id : `${label} ${ref}`;
+    const what = `${subject} ${rule === "closed-object-field-added" ? "adds" : rule === "closed-object-opened" ? "opens" : "closes"} ${path || "/"}`;
+    const key = JSON.stringify([rule, source ?? file, what]);
+    if (reported.has(key)) return;
+    reported.add(key);
+    push(rule, source ?? file, what);
+  };
+  const inputOnly = (id: string) => inputs.has(id) && !outputs.has(id);
+  const outputOnly = (id: string) => outputs.has(id) && !inputs.has(id);
   for (const [id, oldS] of base.schemas) {
     const cur = curById.get(id);
     if (cur === undefined) {
@@ -348,11 +337,66 @@ export function compatCheck(
       breaking.add(id);
       push("digest-rule-changed", cur.file, `${id} changed digest annotation`);
     }
-    for (const path of addedFields(oldS, cur.schema)) {
-      breaking.add(id);
-      push("closed-object-field-added", cur.file, `${id} adds ${path}`);
-    }
+    compareShapes(
+      oldS,
+      cur.schema,
+      oldSide,
+      newSide,
+      { input: !outputOnly(id), output: !inputOnly(id) },
+      (rule, path, ref) => {
+        breaking.add(id);
+        shapeFinding(id, cur.file, rule, path, ref);
+      },
+    );
   }
+
+  // The synthetic routes model both directions unless a published binding supplies the direction.
+  const directionalDocument = (doc: OpenApiDocument): OpenApiDocument => {
+    const paths = { ...doc.paths };
+    for (const [path, methods] of Object.entries(paths)) {
+      if (!path.startsWith("/schemas/") || !isObject(methods) || !isObject(methods.post)) continue;
+      const id = componentIds.get(`#/components/schemas/${methods.post.operationId}`);
+      if (!id) continue;
+      const post = { ...methods.post };
+      if (outputOnly(id)) delete post.requestBody;
+      if (inputOnly(id)) post.responses = { "200": { description: "OK" } };
+      paths[path] = { ...methods, post };
+    }
+    return { ...doc, paths };
+  };
+
+  const tmp = mkdtempSync(join(tmpdir(), "contracts-compat-"));
+  try {
+    for (const [rel, before] of base.documents) {
+      const b = join(tmp, "base.json");
+      const r = join(tmp, "current.json");
+      const after = current.get(rel);
+      if (after === undefined) {
+        push("missing-document", `${PUB}/${rel}`, `missing ${rel}`);
+        continue;
+      }
+      writeFileSync(b, JSON.stringify(rel === COMPAT_REL ? directionalDocument(before) : before));
+      writeFileSync(r, JSON.stringify(rel === COMPAT_REL ? directionalDocument(after) : after));
+      out.push(...runOasdiff(bin, b, r, `${PUB}/${rel}`));
+      if (rel === COMPAT_REL) continue;
+      const next = httpShapes(after);
+      for (const [label, { schema, input }] of httpShapes(before)) {
+        const cur = next.get(label);
+        if (!cur) continue;
+        compareShapes(
+          schema,
+          cur.schema,
+          { ...oldSide, document: before },
+          { ...newSide, document: after },
+          { input, output: !input },
+          (rule, path, ref) => shapeFinding(label, HTTP_DOCUMENTS.source, rule, path, ref),
+        );
+      }
+    }
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+
   const runFixtures = (
     ajv: ReturnType<typeof validatorAjv>,
     sets: ReadonlyMap<string, readonly ValidFixture[]>,
@@ -360,7 +404,7 @@ export function compatCheck(
     fileOf: (id: string, name: string) => string,
   ) => {
     for (const [id, list] of sets) {
-      if (!base.schemas.has(id)) continue;
+      if (!base.schemas.has(id) || (rule === "directional-new-to-old" ? inputOnly(id) : outputOnly(id))) continue;
       const validate = ajv.getSchema(id);
       if (!validate) {
         push("blocked", id, `missing validator for ${id}`);
