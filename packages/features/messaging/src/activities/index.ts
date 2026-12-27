@@ -75,13 +75,17 @@ export function messagingActivities({ context, files }: MessagingOptions) {
       work,
       reason,
       words.map(({ text: said }) => said),
+      found.remarks.map(({ text }) => text),
     );
     // The bytes come first, so a stored digest always has its content.
     const put = await files.put(projectId, content.bytes, content.digest);
     if (!put.ok) throw new Error(`The file store refused the turn content: ${put.error.kind}`);
     const used = finding ? [ticket, finding] : [ticket];
-    const stored = await recordTurnObjective(context, request, content, (now) =>
-      objectiveDerivation(now.labels, used, words),
+    const stored = await recordTurnObjective(
+      context,
+      request,
+      { digest: content.digest, size: content.size, remarkIds: found.remarks.map((c) => c.citationId) },
+      (now) => objectiveDerivation(now.labels, used, [...words, ...found.remarks]),
     );
     return bindBatch(
       context,

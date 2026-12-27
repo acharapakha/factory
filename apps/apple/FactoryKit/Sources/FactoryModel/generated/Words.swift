@@ -98,6 +98,8 @@ enum Words {
     "cancelled.unknown": Sentence(now: "Cancelled. The reason is unknown.", next: "nothing more happens with this item. A new start of the ticket makes a new one."),
   ]
   static let reasons: [String: String] = [
+    "writer_finished": "The writer has finished. Use send-back at approval.",
+    "conversation_full": "The conversation is full.",
     "ci_wait_exhausted": "The time for the checks and the merge was over. Nothing was merged.",
     "ci_never_started": "No check ever appeared for this commit. Nothing was merged. Does the repository run CI?",
     "ci_check_missing": "A check that the merge needs never came or never passed, or came from another app than the one that has to report it. Nothing was merged.",

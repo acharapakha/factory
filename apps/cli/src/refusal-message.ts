@@ -3,6 +3,7 @@ const MESSAGES = new Map<string, string>([
     "unauthenticated",
     'FACTORY_TOKEN holds no valid login. It is unset, more than 30 days old, revoked or replaced. In the repository\'s folder, make a new one with: export FACTORY_TOKEN="$(FACTORY_LOGIN_ROOT="$HOME/.factory/logins" node apps/api/src/main.ts login create terminal)"',
   ],
+  ["writer_finished", "There is no active writer. To change finished work, use send-back at approval."],
   ["invalid_request", "The request is invalid."],
   [
     "IDEMPOTENCY_CONFLICT",

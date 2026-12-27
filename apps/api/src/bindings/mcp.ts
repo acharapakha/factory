@@ -14,7 +14,7 @@ export async function startMcp(env: NodeJS.ProcessEnv, shared: Checks | undefine
   if (port === undefined) return undefined;
   const principal = gateway(env);
   const login = await databaseLogin(env);
-  const checks = shared ?? (await openChecks(env));
+  const checks = shared ?? (await openChecks(env, login.password));
   const { db, close } = await openDatabase(login, 8);
   try {
     const store = gatewayStore({ db, principal, servingBuild: build });

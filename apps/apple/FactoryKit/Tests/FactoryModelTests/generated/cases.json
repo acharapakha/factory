@@ -2794,6 +2794,14 @@
  ],
  "reasons": [
   {
+   "code": "writer_finished",
+   "text": "The writer has finished. Use send-back at approval. (writer_finished)"
+  },
+  {
+   "code": "conversation_full",
+   "text": "The conversation is full. (conversation_full)"
+  },
+  {
    "code": "ci_wait_exhausted",
    "text": "The time for the checks and the merge was over. Nothing was merged. (ci_wait_exhausted)"
   },

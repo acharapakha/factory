@@ -11,6 +11,7 @@ import { StorageRefusal } from "../errors.ts";
 import { binding, labelSources } from "../statements/channel.ts";
 import { byItem } from "../statements/citations.ts";
 import * as items from "../statements/items.ts";
+import { bindRemarks, pending } from "../statements/remarks.ts";
 import * as sql from "../statements/run-evidence.ts";
 import { sentBack } from "../statements/ship.ts";
 import type { Tx } from "../transaction.ts";
@@ -80,7 +81,7 @@ async function evidence(
     run: { runId, ...run },
     item,
     ...content,
-    citations: await tx.query(byItem, run.itemId),
+    citations: await tx.query(byItem, run.itemId, false),
     labels,
   };
   check?.(stored);
@@ -115,6 +116,9 @@ export function readRunEvidence<T>(
 }
 
 const activity = recordActivityWith((tx, project) => ({
+  async bind(runId: string, turn: C.LogicalTurn, ids: readonly string[]) {
+    if (ids.length && (await tx.query(bindRemarks, runId, ...key(turn), ids)).length !== ids.length) conflict();
+  },
   async hasRoom(itemId: C.ItemId) {
     if (!(await contentWithin(tx, itemId, maxItemEvidence - 1))) invalid("the item has too many records");
   },
@@ -238,7 +242,12 @@ export async function readTurnSources(ctx: ProjectContext, input: C.BatchRequest
     const stored = await evidence(ctx, tx, fence.runId);
     const [earlierPasses] = await tx.query(sql.earlierPasses, fence.runId);
     if (earlierPasses === undefined) throw new Error("Missing pass count");
-    return { evidence: stored, earlierPasses, sentBack: await tx.query(sentBack, stored.run.itemId) };
+    return {
+      evidence: stored,
+      remarks: await tx.query(pending, fence.runId),
+      earlierPasses,
+      sentBack: await tx.query(sentBack, stored.run.itemId),
+    };
   });
 }
 
@@ -246,12 +255,12 @@ export async function readTurnSources(ctx: ProjectContext, input: C.BatchRequest
 export async function recordTurnObjective(
   ctx: ProjectContext,
   input: C.BatchRequest,
-  content: { digest: C.Digest; size: number },
+  content: { digest: C.Digest; size: number; remarkIds?: readonly string[] },
   derive: (evidence: RunEvidence) => Derivation,
 ): Promise<{ objectiveRef: string; digest: C.Digest }> {
   const { logicalTurn, fence } = batchRequest(input);
   const { assignmentId, logicalTurnSeq } = logicalTurn;
-  const { digest, size } = content;
+  const { digest, size, remarkIds = [] } = structuredClone(content);
   const stored = await activity(
     ctx,
     {
@@ -262,6 +271,7 @@ export async function recordTurnObjective(
     },
     async ({ area, labelCursor }) => {
       const sources = await area.open(ctx, logicalTurn, fence);
+      await area.bind(fence.runId, logicalTurn, remarkIds);
       const artifactId = `turn-content-${digestOf(json(logicalTurn)).slice(7)}`;
       return {
         result: { objectiveRef: artifactId, digest },
