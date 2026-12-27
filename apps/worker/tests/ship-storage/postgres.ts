@@ -14,6 +14,7 @@ import {
   validateApprovalResponse,
   validateAssignmentId,
   validateCommandId,
+  validateCriticalMark,
   validateDigest,
   validateId,
   validateItemId,
@@ -329,6 +330,7 @@ before(async () => {
     for (const itemId of [
       "red",
       "returned",
+      "twice",
       "joined",
       "joined-late",
       "joined-back",
@@ -408,6 +410,7 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
   // `body` stands in for an operation record that no longer decodes.
   // `waited` moves the clock of the broker on.
   const after: { commit?: () => Promise<unknown>; body?: object; waited: number } = { waited: 0 };
+  const comparison = { available: true };
   const gateStore = shipStore(service, {
     source: async () => lookup?.look().source ?? shipSource(branch, tip),
     join: async () => {
@@ -417,7 +420,7 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
         return joins.outcome();
       };
     },
-    async facts(_input, source, read) {
+    async facts(_input, source, read, firstFailedHead) {
       const settings = await read.settingsSnapshot(machineId);
       assert.ok(settings);
       const diffDigest = `sha256:${createHash("sha256").update("diff").digest("hex")}`;
@@ -442,7 +445,12 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
         amendments: [],
         justifications: [],
         actor: control,
-        critical: { files: [{ path: "src/a.ts", change: "changed" }], paths: [], ownSources: ["text"] },
+        critical: {
+          files: [{ path: "src/a.ts", change: "changed" }],
+          paths: [],
+          ownSources: ["text"],
+          ...(firstFailedHead && comparison.available && { afterRed: { headRevision: firstFailedHead, paths: [] } }),
+        },
         evidence: [{ variant: "diff", digest: diffDigest, ref }],
       };
     },
@@ -594,7 +602,7 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
       gate,
       gateStore,
     },
-    ...{ host, joins, tip, checks },
+    ...{ host, joins, tip, checks, comparison },
     ...{ mergeStepId, operation, operationId, probe, proposal, ready, request, sent, service, verdict },
   };
 }
@@ -903,6 +911,29 @@ test("once the owner sent a change back, every later version of the ticket waits
     subjectId: "corrected",
   }));
   assert.equal(await asked(), true);
+});
+
+// The second failure must not hide edits made after the first. No comparison is different from an empty one.
+test("the gate requires a comparison with the first failed head across two automatic returns", async (t) => {
+  const f = await factory(t, "twice");
+  const first = "4".repeat(40);
+  for (const [index, headRevision] of [first, "5".repeat(40)].entries()) {
+    const approvalId = `attempt-${index}`;
+    await keepShipRecord(f.service, "automatic_return", approvalId, async () => ({
+      subjectId: f.request.itemId,
+      body: { ...f.request, approvalId, number: index + 1, baseRevision: base, headRevision },
+    }));
+  }
+  const result = await f.assess();
+  assert.equal(result.variant, "owner_required");
+  const stored = await readTogether(f.service, (read) => read.shipRecord("assessment", result.assessmentRef));
+  const body = stored?.body;
+  assert.ok(typeof body === "object" && body && "mark" in body && validateCriticalMark(body.mark));
+  const [hit] = body.mark.hits;
+  assert.equal(hit?.rule, "changed_after_red_check");
+  assert.ok(hit.reason.includes(first));
+  f.comparison.available = false;
+  assert.equal((await f.assess()).variant, "failed");
 });
 
 // The owner withdraws after the use was reserved and before the call. Nothing may leave, and the reason stays readable.

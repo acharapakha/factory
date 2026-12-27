@@ -870,6 +870,28 @@ const none = { hits: [] };
 const harmless = { mark: none, covered: digest(none) };
 const lost = { hits: [{ rule: "stored_data", reason: "Data is lost.", subjects: ["db/1.sql"], subjectCount: 1 }] };
 
+// Only the paths in the verified mark may lead the card. They can contain text that looks like another fact.
+test("the owner sees the changes after a red check before other warnings", async (t) => {
+  const { as, ask } = await open(t, { approvalCode: false, passthrough: p1 });
+  const reason = `The first check failed on ${"a".repeat(40)}.`;
+  const red = { rule: "changed_after_red_check", reason, subjects: ["old\nname", "test.ts"], subjectCount: 3 };
+  const mark = { hits: [red, ...lost.hits] };
+  const { approvalId } = await ask("red", false, ["test"], undefined, { mark, covered: digest(mark) });
+  const view = await as("owner").getApproval(approvalId);
+  assert.deepEqual(view.consequences.approve.split("\n").slice(0, 5), [
+    "CHANGED AFTER A RED CHECK",
+    reason,
+    '    "old\\nname"',
+    '    "test.ts"',
+    "    and 1 more",
+  ]);
+  assert.match(view.consequences.approve, /stored_data/);
+  assert.ok(view.actions.some(({ operationId }) => operationId === "SubmitApprovalDecision"));
+  assert.deepEqual((await as("program").getApproval(approvalId)).actions, []);
+  const stale = await ask("stale-red", false, ["test"], undefined, { mark, covered: digest(none) });
+  assert.doesNotMatch((await as("owner").getApproval(stale.approvalId)).consequences.approve, /CHANGED AFTER/);
+});
+
 // Why: the owner said yes to nearly the same change a moment ago. Without a word they would take the question for a repeat.
 test("the card of a joined change says why it is asked again and names both states of the target branch", async (t) => {
   const { as, ask, ctx } = await open(t);
@@ -1110,6 +1132,12 @@ test("a program's yes is judged again in the moment it is stored", async (t) => 
       "returned",
       `insert into public.ship_records select project_id,'sent_back',item_id,item_id,
        '{"approvalId":"earlier","citationRef":"words","number":1}' from public.approvals where approval_id=$1`,
+      "access_denied",
+    ],
+    [
+      "red",
+      `insert into public.ship_records select project_id,'automatic_return',item_id,item_id,
+       '{"approvalId":"earlier","number":1}' from public.approvals where approval_id=$1`,
       "access_denied",
     ],
   ] as const) {

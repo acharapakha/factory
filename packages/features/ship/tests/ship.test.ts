@@ -830,6 +830,29 @@ test("the mark is stored with the assessment and is part of what the approval co
   }
 });
 
+// A correction can restore the first failed tree. Even then the owner must see why only they can decide.
+test("the first failure and the paths since it lead the approval mark, even for an empty comparison", async () => {
+  const { snapshot, assess, store } = await fixture();
+  assert.ok(snapshot.critical);
+  const headRevision = "7".repeat(40);
+  const names = Array.from({ length: 52 }, (_, i) => `file-${i}`);
+  for (const paths of [names, []]) {
+    snapshot.critical.afterRed = { headRevision, paths };
+    const verdict = await assess();
+    assert.equal(verdict.variant, "owner_required");
+    const record = store.records.get(verdict.assessmentRef);
+    assert.ok(record?.mark && record.bundle);
+    const [first, next] = record.mark.hits;
+    assert.equal(first?.rule, "changed_after_red_check");
+    assert.ok(first.reason.includes(headRevision));
+    assert.deepEqual(first.subjects, paths.toSorted().slice(0, 50));
+    assert.equal(first.subjectCount, paths.length);
+    assert.equal(next?.rule, "private_text");
+    const evidence = record.bundle.items.find(({ ref }) => ref.kind === "critical_mark");
+    assert.equal(evidence?.digest, digest(JSON.parse(JSON.stringify(record.mark))));
+  }
+});
+
 // Why: a file that the rules never saw would pass as harmless.
 test("a change whose files were not all judged gets no approval", async () => {
   const { snapshot, assess, store } = await fixture();

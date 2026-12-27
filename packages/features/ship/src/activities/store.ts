@@ -22,6 +22,7 @@ import {
   readTogether,
   StorageError,
 } from "@acharapakha/factory-platform-db";
+import { GIT_OBJECT_ID } from "@acharapakha/factory-ports/code-host";
 import { branchTarget } from "./accept.ts";
 import { fingerprint, IDEMPOTENCY_CONFLICT } from "./identity.ts";
 import { type JoinOutcome, joinId, joinRecord } from "./join.ts";
@@ -45,6 +46,7 @@ export interface ShipResolver {
     input: GateAssessmentInput,
     source: ShipSource,
     read: Reads,
+    firstFailedHead: string | undefined,
   ): Promise<
     Omit<ShipSnapshot, "source" | "operation" | "steps" | "summary" | "critical"> & {
       critical: Omit<NonNullable<ShipSnapshot["critical"]>, "ticketNamed" | "takenBack" | "sentBack"> | null;
@@ -122,6 +124,24 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
       return refuse(activity, "stored_operation");
     }
   };
+  /** The lease moves with each push. The comparison for the owner always starts at the first failure. */
+  async function returnHistory(read: Reads, itemId: string, baseRevision: string) {
+    const history = await read.returns(itemId);
+    const sentBack = history.some(({ kind }) => kind === "sent_back");
+    const first = history.find(({ kind }) => kind === "automatic_return");
+    if (!first) return { sentBack, firstFailedHead: undefined };
+    const body = (await read.shipRecord(first.kind, first.recordId))?.body;
+    if (
+      !record(body) ||
+      body.projectId !== context.projectId ||
+      body.itemId !== itemId ||
+      body.baseRevision !== baseRevision ||
+      typeof body.headRevision !== "string" ||
+      !GIT_OBJECT_ID.test(body.headRevision)
+    )
+      refuse("gate.assess.v1", "automatic_return");
+    return { sentBack, firstFailedHead: body.headRevision };
+  }
   /** The item is at work on the stage that the request names. */
   async function atStage(
     activity: GateActivity,
@@ -205,15 +225,16 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
           const { effect, source } = found;
           const { proposal, state, bindingDigest, steps } = effect;
           const { mergeDenied, ticketNamed } = shipment("gate.assess.v1", effect.body);
-          const { critical, ...facts } = await resolver.facts(input, source, read);
+          const { firstFailedHead, sentBack } = await returnHistory(read, itemId, source.baseRevision);
+          const { critical: observed, ...facts } = await resolver.facts(input, source, read, firstFailedHead);
+          const critical = observed?.afterRed?.headRevision === firstFailedHead ? observed : null;
           return {
             ...facts,
             critical: critical && {
               ...critical,
               ticketNamed,
               takenBack: await takenBack(read, input.previousApprovalId),
-              // Asked of the item: a new commit is another operation, and no approval before it tells of the return.
-              sentBack: (await read.sentBack(itemId)).length > 0,
+              sentBack,
             },
             source,
             operation: { proposal, state, bindingDigest, mergeDenied },

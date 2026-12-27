@@ -12,19 +12,19 @@ import { fingerprint, recordId } from "./identity.ts";
 import type { ShipSnapshot } from "./types.ts";
 
 type Known = NonNullable<ShipSnapshot["critical"]>;
-export type MarkInputs = { changes: CriticalHit[] } & Omit<Known, "files" | "paths">;
+export type MarkInputs = { changes: CriticalHit[] } & Omit<Known, "files" | "paths" | "afterRed">;
 
 /**
  * What the rules say about the files. Null when they did not see each file that the approval names. `oneWayPaths` are
  * those that the policy adds.
  */
 export function markInputs(
-  { files, paths, ...known }: Known,
+  { files, paths, afterRed, ...known }: Known,
   named: readonly string[],
   oneWayPaths: readonly string[],
 ): MarkInputs | null {
   if (named.some((path) => !files.some((file) => file.path === path))) return null;
-  return { ...known, changes: criticalChange(files, [...oneWayPaths, ...paths]) };
+  return { ...known, changes: criticalChange(files, [...oneWayPaths, ...paths], afterRed) };
 }
 
 /** `labels` are those of the evidence, which can be private although the change itself is not. */

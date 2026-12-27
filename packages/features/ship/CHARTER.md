@@ -57,7 +57,9 @@ a given item and traversal. It answers false on a miss and throws when storage f
   scope for owner review. The stored findings name unresolved inputs. With the scope it
   stores whether the change is critical, by the rules of `domain/policy`, and the evidence
   that the approval covers names that mark. Once the owner sent a change of the item back, every
-  later one is critical (`sent_back`). A changed file that the rules did not see leaves
+  later one is critical (`sent_back`). After an automatic return, the gate asks the app to compare
+  the new head with the first failed head. A missing comparison prevents approval. The first hit
+  is `changed_after_red_check` even if the trees match. A changed file that the rules did not see leaves
   the inputs unresolved. `contentMatters` tells the app which files need their texts.
   The record also says whether the work type can take the change back (`mayReturn`, from the
   app). The desk offers that way only then.

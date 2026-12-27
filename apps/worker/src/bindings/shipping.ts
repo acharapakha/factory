@@ -347,7 +347,7 @@ export function shipping({
         destinations: { push: destination("branch"), pr: destination("pull-request"), merge: destination("base") },
       };
     },
-    async facts({ scope: { itemId, traversalId } }, source, read) {
+    async facts({ scope: { itemId, traversalId } }, source, read, firstFailedHead) {
       const change = await changeOf(itemId, traversalId, read);
       const { snapshot, snapshotId } = await settingsNow(read);
       const { values, policyVersion } = snapshot;
@@ -369,7 +369,7 @@ export function shipping({
         amendments: [],
         justifications: [],
         actor: service,
-        critical: current && (await criticalFacts(current, criticalPaths)),
+        critical: current && (await criticalFacts(current, criticalPaths, firstFailedHead)),
         evidence: current ? [evidenceOf(current.summary)] : [],
       };
     },

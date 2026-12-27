@@ -125,21 +125,26 @@ test("a returned writer resumes the sealed change and ships the whole correction
   const journal = `journal-${"1".repeat(64)}`;
   const mirror = join(root, "project", "host", `${journal}.git`);
   mkdirSync(mirror, { recursive: true });
-  const git = (...args: string[]) =>
+  const run = (input: string, ...args: string[]) =>
     execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.org", ...args], {
       cwd: mirror,
       env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
       encoding: "utf8",
-      input: "",
+      input,
     }).trim();
+  const git = (...args: string[]) => run("", ...args);
   git("init", "--bare", "--template=", "-q");
-  const tree = git("mktree");
-  const make = (subject: string, parent?: string) =>
+  const empty = git("hash-object", "-w", "--stdin");
+  const treeOf = (name: string, text: string) => {
+    const blob = run(text, "hash-object", "-w", "--stdin");
+    return run(`100644 blob ${empty}\t${name}\n100644 blob ${blob}\tsource.ts\n`, "mktree");
+  };
+  const make = (subject: string, parent?: string, tree = git("mktree")) =>
     git("commit-tree", tree, "-m", subject, ...(parent ? ["-p", parent] : []));
   const base = make("Base");
-  const pushed = make("Original", base);
-  const revised = make("Corrected", pushed);
-  const final = make("Reviewed", revised);
+  const pushed = make("Original", base, treeOf("old.test.ts", "old"));
+  const revised = make("Corrected", pushed, treeOf("new.test.ts", "old"));
+  const final = make("Reviewed", revised, treeOf("new.test.ts", "new"));
   const amended = make("Rewritten", base);
   const proof = {
     projectId: "project",
@@ -156,26 +161,28 @@ test("a returned writer resumes the sealed change and ships the whole correction
     representationDigest: digest("previous"),
     traversalId: "red",
   };
-  execFileSync(process.execPath, ["--input-type=module", "--eval", CORRECTION], {
-    cwd: new URL("../", import.meta.url),
-    input: JSON.stringify({ root, journal, base, pushed, revised, final, amended, proof }),
-  });
+  for (const check of [CORRECTION, COMPARISON]) {
+    execFileSync(process.execPath, ["--input-type=module", "--eval", RETURNED_WRITER + check], {
+      cwd: new URL("../", import.meta.url),
+      input: JSON.stringify({ root, journal, base, pushed, revised, final, amended, proof }),
+    });
+  }
 });
 
-const CORRECTION = `
+const RETURNED_WRITER = `
   import assert from "node:assert/strict";
   import { readFileSync } from "node:fs";
   import { digest } from "@acharapakha/factory-contracts/digest";
   import { shipping } from "./src/bindings/shipping.ts";
   const { root, journal, base, pushed, revised, final, amended, proof } = JSON.parse(readFileSync(0, "utf8"));
-  const { repo } = proof;
+  const { repo, itemId, assignmentId, projectId } = proof;
   const resolver = shipping({
-    projectId: "project", dataRoot: root, writes: () => true,
+    projectId, dataRoot: root, writes: () => true, workTypes: [], criticalPaths: [],
     repository: { repoId: "repo", baseRef: "main", connectorInstanceId: "host", place: { repo } },
   });
-  const scope = { itemId: "item", traversalId: "ship" };
-  const writer = { itemId: "item", assignmentId: "writer", traversalId: "work" };
-  const history = [{ kind: "automatic_return", approvalId: "yes", number: 1, recordId: digest(["automatic_return", "item", "red"]) }];
+  const scope = { itemId, traversalId: "ship" };
+  const writer = { itemId, assignmentId, traversalId: "work" };
+  const history = [{ kind: "automatic_return", approvalId: "yes", number: 1, recordId: "red" }];
   const records = new Map([[history[0].recordId, proof]]);
   let start = pushed;
   let head = revised;
@@ -187,7 +194,7 @@ const CORRECTION = `
     }),
     earlierPass: async () => "previous",
     traversalRuns: async (_, id) => [
-      { runId: id, phase: "completed", assignmentId: "writer", headRevision: id === "previous" ? start : head },
+      { runId: id, phase: "completed", assignmentId, headRevision: id === "previous" ? start : head },
     ],
     changeSummary: async (_, headRevision) => ({ repository: "repo", baseRevision: base, headRevision }),
     runResult: async id => id === "previous" ? "journal-" + "2".repeat(64) : journal,
@@ -198,6 +205,9 @@ const CORRECTION = `
   const resume = (overrides = {}) => resolver.earlier(writer, { ...read, ...overrides });
   const ships = () => resolver.source(scope, read);
   const resolves = () => resolver.resolve({ scope }, read);
+`;
+
+const CORRECTION = `
   const check = async () => {
     const input = await resolves();
     for (const answer of [await ships(), input]) {
@@ -235,9 +245,23 @@ const CORRECTION = `
   assert.deepEqual(await check(), [pushed, revised, final]);
   const second = { ...proof, number: 2, traversalId: "again", approvalId: "next", headRevision: revised,
     representationDigest: digest("updated") };
-  const recordId = digest(["automatic_return", "item", "again"]);
+  const recordId = "again";
   records.set(recordId, second);
   history[1] = { kind: "automatic_return", number: 2, approvalId: "next", recordId };
   assert.equal((await ships()).expectedOldRevision, revised);
   assert.equal((await resolves()).expectedPreviousRepresentationDigest, second.representationDigest);
+`;
+
+// Both sides of the rename and the ordinary edit must reach the gate, including the path absent from the full diff.
+const COMPARISON = `
+  head = final;
+  const facts = async failure => resolver.facts({ scope }, await ships(), {
+    ...read,
+    settingsSnapshot: async () => ({ snapshot: { values: { "policy.protected_paths": [] } } }),
+    settingsLayer: async () => null,
+  }, failure);
+  assert.deepEqual((await facts(pushed)).critical.afterRed, {
+    headRevision: pushed, paths: ["new.test.ts", "old.test.ts", "source.ts"],
+  });
+  await assert.rejects(facts("f".repeat(40)), /can't be read/);
 `;
