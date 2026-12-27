@@ -19,12 +19,20 @@ const tokens = (limit: number): Cap => ({ variant: "tokens", limit });
 const money = (amount: string, currency = "USD"): Cap => ({ variant: "money", limit: { amount, currency } });
 const model = "claude-sonnet-5-6";
 
-async function turn(project: LiveProject, name: string, cap: Cap, proposed = model, item = "one") {
+async function turn(
+  project: LiveProject,
+  name: string,
+  cap: Cap,
+  proposed = model,
+  item = "one",
+  { provider = "claude", assignment = name } = {},
+) {
   const { projectId, context } = project;
   const { logicalTurn, fence, assembly, replace } = await startRun(project, name, {
     item,
     traversal: item,
-    provider: "claude",
+    assignment,
+    provider,
     model: proposed,
   });
   const snapshot = async (value: Cap, effectSeq: number) => {
@@ -97,6 +105,27 @@ test("concurrent runs share one allowance and replay their decisions after a lat
   const restart = await turn(project, "restart", tokens(1), model, "two");
   assert.equal((await restart.admit()).decision, "allow");
 });
+
+// A provider switch starts another run on the same assignment. It cannot reset the item's spending.
+for (const reported of [true, false])
+  test(`a replacement provider inherits ${reported ? "spent tokens" : "a missing report"} after failover`, async (t) => {
+    const project = await openProject(t);
+    const cap = tokens(10);
+    const prior = await turn(project, "first", cap);
+    assert.equal((await prior.admit()).decision, "allow");
+    if (reported) await prior.report(7); // Seven new inputs, two cached inputs and one output.
+    const { logicalTurn, fence } = prior.request;
+    const handoff = { logicalTurn, fence, event: "failover_fresh_session" } as const;
+    await assert.rejects(abandonTurn(project.context, { ...handoff, notLaunched: true }, testRunRules), {
+      code: "invalid_request",
+    });
+    await abandonTurn(project.context, handoff, testRunRules);
+    const next = await turn(project, "second", cap, "gpt-5", "one", {
+      provider: "codex",
+      assignment: logicalTurn.assignmentId,
+    });
+    assert.equal((await next.admit()).decision, reported ? "spend_limit" : "spend_unknown");
+  });
 
 test("only the live reservation and the original settings snapshot can repeat an admission", async (t) => {
   const project = await openProject(t);

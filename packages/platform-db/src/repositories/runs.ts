@@ -456,6 +456,7 @@ export async function abandonTurn(
   const request = structuredClone(input);
   const { logicalTurn, fence, event } = request;
   if (!C.validateTurnAbandonRequest(request) || logicalTurn.projectId !== ctx.projectId) superseded();
+  if (request.notLaunched && event !== "nothing_presented") invalid("turn abandonment");
   return repository(ctx).run(async (tx) => {
     const [current] = await tx.query(sql.shareFence, fence.runId);
     if (!current) superseded();
@@ -466,7 +467,6 @@ export async function abandonTurn(
     if (row.reason && row.reason !== event) conflict();
     if (!row.reason) {
       if (!isDeepStrictEqual(current.fence, fence)) {
-        const notLaunched = event === "nothing_presented" && request.notLaunched;
         const cleanup =
           current.reason === "new_attempt"
             ? event === "fresh_rehydration" || event === "failover_fresh_session"
@@ -474,7 +474,7 @@ export async function abandonTurn(
               ? event === "failover_fresh_session"
               : event === "stop_or_cancel";
         // Several bumps can pass before cleanup. The turn still names the only fence that held it.
-        if ((!notLaunched && !cleanup) || current.fence.generation <= fence.generation) superseded();
+        if ((!request.notLaunched && !cleanup) || current.fence.generation <= fence.generation) superseded();
       }
       const next = runs.logicalTurnTransition({ tag: "reserved", turn: logicalTurn, fence }, { type: event });
       if (

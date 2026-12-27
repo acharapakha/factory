@@ -969,15 +969,23 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     return done === true;
   }
   /** Takes note of how a turn ended. Only a journal that says so shows that the turn is no reason to stop. */
-  function judge(turn: UnreadTurn, journal: wire.JournalRef | undefined) {
-    const same = (other?: HandedTurn) =>
-      other?.attemptId === turn.attemptId && other.logicalTurn.logicalTurnSeq === turn.logicalTurn.logicalTurnSeq;
-    if (same(handed)) handed = undefined;
-    unread = unread.filter((other) => !same(other));
+  function judge(lost: UnreadTurn, journal: wire.JournalRef | undefined) {
+    const matches = (attemptId: string, logicalTurn: wire.LogicalTurn) =>
+      attemptId === lost.attemptId && logicalTurn.logicalTurnSeq === lost.logicalTurn.logicalTurnSeq;
+    // Only a missing journal leaves the host's before-input report uncontested.
+    if (
+      turn?.notLaunched &&
+      matches(turn.state.fence.attemptId, turn.state.turn) &&
+      journal?.variant !== "missing" &&
+      patched("check-launch-against-journal")
+    )
+      turn.notLaunched = false;
+    if (handed && matches(handed.attemptId, handed.logicalTurn)) handed = undefined;
+    unread = unread.filter(({ attemptId, logicalTurn }) => !matches(attemptId, logicalTurn));
     const refusal = journal?.variant === "found" && withheld(journal.loss?.reason);
     if (refusal) told = refusal;
     // A file that says only that the turn began was cut off before the host could write down what it saw.
-    else if (journal?.variant !== "found" || journal.phase === "started") unread = [...unread, turn];
+    else if (journal?.variant !== "found" || journal.phase === "started") unread = [...unread, lost];
   }
   async function lastJournal(hostId: string, request: wire.JournalRequest) {
     let journal: wire.JournalRef | undefined;
