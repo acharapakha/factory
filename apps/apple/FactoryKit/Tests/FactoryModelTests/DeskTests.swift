@@ -1,0 +1,262 @@
+// The made-up factory is in no release build.
+#if DEBUG
+import Foundation
+import Testing
+
+@testable import FactoryModel
+@testable import FactoryStandIn
+
+/// The made-up factory, in which a test holds back an answer, changes something unseen or lets an answer fail.
+private actor Held: FactorySource {
+  enum Call: Hashable { case question, send }
+  nonisolated let inner = StandInSource(.everyday, pace: 0.01)
+  private(set) var sent: [FactoryCommand] = []
+  private(set) var questions = 0
+  private var held: Set<Call> = []
+  private var waiting: [Call: [CheckedContinuation<Void, Never>]] = [:]
+  private var questionProblem: SourceProblem?
+  private var cardProblem: SourceProblem?
+  private var sendProblem: SourceProblem?
+  private var hasNewTitle = false
+  /// The approved request has been acted on.
+  private var isUsed = false
+
+  func set(_ change: @Sendable (isolated Held) -> Void) { change(self) }
+  func failQuestion(_ problem: SourceProblem?) { questionProblem = problem }
+  func failCard(_ problem: SourceProblem?) { cardProblem = problem }
+  func failSend(_ problem: SourceProblem?) { sendProblem = problem }
+  func rename() { hasNewTitle = true }
+  func use() { isUsed = true }
+  func hold(_ call: Call) { held.insert(call) }
+  /// Lets the oldest one go on.
+  func letOne(_ call: Call) { waiting[call]?.removeFirst().resume() }
+  func isWaiting(_ call: Call) -> Bool { waiting[call]?.isEmpty == false }
+  private func pass(_ call: Call) async {
+    if held.contains(call) { await withCheckedContinuation { waiting[call, default: []].append($0) } }
+  }
+
+  func board() async throws(SourceProblem) -> Board {
+    let board = try await inner.board()
+    let records = board.items.map { item in
+      let old = item.record
+      return ItemRecord(
+        id: old.id, ticket: old.ticket, title: hasNewTitle ? "Something else" : old.title, startedAt: old.startedAt,
+        facts: old.facts, version: old.version)
+    }
+    return Board(
+      project: board.project, asOf: board.asOf, records: records, hasOlder: board.hasOlder, approvals: board.approvals,
+      knowsAllApprovals: board.knowsAllApprovals)
+  }
+  func approval(_ id: ApprovalID) async throws(SourceProblem) -> ApprovalCard {
+    if let cardProblem { throw cardProblem }
+    let card = try await inner.approval(id)
+    guard isUsed else { return card }
+    return ApprovalCard(
+      id: card.id, digest: card.digest, title: card.title, end: .used, isDecidable: false, critical: card.critical,
+      would: "", isUntrusted: false, steps: [], evidence: [], change: .none)
+  }
+  func detail(of item: ItemID) async throws(SourceProblem) -> ItemDetail { try await inner.detail(of: item) }
+  func queue(_ refresh: QueueRefresh) async throws(SourceProblem) -> TicketQueue { try await inner.queue(refresh) }
+  nonisolated func changes() -> AsyncStream<Void> { AsyncStream { _ in } }
+  nonisolated func takes(_ kind: FactoryCommand.Kind) -> Bool { true }
+  func question(for approval: ApprovalID, digest: Digest) async throws(SourceProblem) -> ApprovalQuestion {
+    questions += 1
+    await pass(.question)
+    if let questionProblem { throw questionProblem }
+    return .yes
+  }
+  func send(_ command: FactoryCommand) async throws(AnswerLost) -> CommandAnswer {
+    sent.append(command)
+    await pass(.send)
+    if let sendProblem { return .refused(.notSent(sendProblem)) }
+    return try await inner.send(command)
+  }
+  func outcome(of command: FactoryCommand) async throws(SourceProblem) -> CommandAnswer? {
+    try await inner.outcome(of: command)
+  }
+  func unsettled() -> [FactoryCommand] { [] }
+  func forget(_: FactoryCommand) -> Bool { true }
+}
+
+private let subject = FactoryDesk.Subject.approval(Fixtures.critical)
+private let item = FactoryDesk.Subject.item("item-35")
+
+@MainActor private func desk(_ source: Held, _ subject: FactoryDesk.Subject = subject) async throws -> FactoryDesk {
+  let desk = FactoryDesk(source)
+  await desk.board.refresh()
+  try #require(desk.open(subject))
+  if case .approval(let id) = subject { await desk.approval(id)?.card.refresh() }
+  return desk
+}
+/// The limit is only for a test that fails.
+@MainActor private func until(_ location: SourceLocation = #_sourceLocation, _ isSo: () async -> Bool) async throws {
+  let end = ContinuousClock.now + .seconds(30)
+  while await !isSo() {
+    try #require(ContinuousClock.now < end, "It never came", sourceLocation: location)
+    try await Task.sleep(for: .milliseconds(2))
+  }
+}
+/// Says yes as soon as the factory has said how.
+@MainActor private func yes(_ desk: FactoryDesk, _ kind: FactoryCommand.Kind, _ subject: FactoryDesk.Subject = subject) async throws {
+  desk.confirm(.command(kind), about: subject)
+  let id = try #require(desk.confirmation?.id)
+  try await until { desk.confirmation?.readiness != .asking }
+  #expect(await desk.carryOut(id, kind == .reject ? "No" : ""))
+}
+
+/// Why: between the owner's yes and the task that sends, a new board can say something else, and still offer the same.
+@MainActor @Test func aYesIsForWhatTheConfirmationShowed() async throws {
+  let source = Held()
+  let desk = try await desk(source, item)
+  desk.confirm(.command(.cancel), about: item)
+  let id = try #require(desk.confirmation?.id)
+  await source.rename()
+  await desk.board.refresh()
+  #expect(desk.offers(item).contains(.cancel))
+  #expect(await !desk.carryOut(id))
+  #expect(await source.sent.isEmpty)
+  #expect(desk.confirmation == nil && desk.note?.contains("has changed") == true)
+
+  // What the board doesn't know yet, the source finds. It gets what was shown.
+  let seen = try #require(desk.board.state.value?.item("item-35")?.record.version)
+  desk.confirm(.command(.cancel), about: item)
+  _ = try await source.inner.send(FactoryCommand(.resume("item-35", seen: seen)))
+  #expect(await desk.carryOut(try #require(desk.confirmation?.id)))
+  #expect(await source.sent.map(\.action) == [.cancel("item-35", seen: seen, reason: nil)])
+  guard case .refused(_, .notAsShown) = desk.command(item)?.state else {
+    Issue.record("\(String(describing: desk.command(item)?.state))")
+    return
+  }
+}
+
+/// Why: two questions at once replace each other at the factory, and a late one must not answer for another decision.
+@MainActor @Test func aRequestHasOneQuestionAtATime() async throws {
+  let source = Held()
+  let desk = try await desk(source)
+  await source.hold(.question)
+  desk.confirm(.command(.approve), about: subject)
+  let first = try #require(desk.confirmation?.id)
+  try await until { await source.isWaiting(.question) }
+  // The owner leaves, comes back and asks again.
+  desk.close(subject)
+  #expect(desk.confirmation == nil)
+  #expect(desk.open(subject))
+  await desk.approval(Fixtures.critical)?.card.refresh()
+  desk.confirm(.command(.approve), about: subject)
+  let second = try #require(desk.confirmation?.id)
+  for _ in 0..<100 { await Task.yield() }
+  #expect(await source.questions == 1)
+  await source.letOne(.question)
+  try await until { await source.isWaiting(.question) }
+  #expect(await source.questions == 2)
+  #expect(desk.confirmation?.readiness == .asking)
+  #expect(await !desk.carryOut(first))
+  #expect(await !desk.carryOut(second))
+  // A rejection is chosen while the second one is open.
+  desk.confirm(.command(.reject), about: subject)
+  let rejection = try #require(desk.confirmation)
+  await source.letOne(.question)
+  for _ in 0..<100 { await Task.yield() }
+  #expect(desk.confirmation == rejection)
+  #expect(await !desk.carryOut(second, "No"))
+  #expect(await !desk.carryOut(rejection.id, "  "))
+  #expect(await source.sent.isEmpty)
+  #expect(await desk.carryOut(rejection.id, "No"))
+}
+
+/// Why: an earlier question is gone at the factory, so a yes to it can't count any more.
+@MainActor @Test func aFailedQuestionLeavesNoEarlierOne() async throws {
+  let source = Held()
+  let desk = try await desk(source)
+  desk.confirm(.command(.approve), about: subject)
+  try await until { desk.confirmation?.readiness == .ready(needsCode: false) }
+  desk.goBack()
+  await source.failQuestion(.offline)
+  desk.confirm(.command(.approve), about: subject)
+  try await until { desk.confirmation?.readiness == .failed(.offline) }
+  #expect(await !desk.carryOut(try #require(desk.confirmation?.id)))
+  #expect(await source.sent.isEmpty)
+}
+
+/// Why: a command that never left has no note, so only the desk knows of it.
+@MainActor @Test func whatIsSentOutlivesItsPage() async throws {
+  let source = Held()
+  let desk = try await desk(source, item)
+  await source.hold(.send)
+  await source.failSend(.offline)
+  desk.confirm(.command(.cancel), about: item)
+  let id = try #require(desk.confirmation?.id)
+  let sending = Task { await desk.carryOut(id) }
+  try await until { await source.isWaiting(.send) }
+  desk.close(item)
+  #expect(desk.outstanding == [item])
+  await source.letOne(.send)
+  _ = await sending.value
+  await desk.follow()
+  guard case .refused(_, .notSent(.offline)) = desk.command(item)?.state else {
+    Issue.record("\(String(describing: desk.command(item)?.state))")
+    return
+  }
+  desk.command(item)?.dismiss()
+  await desk.follow()
+  #expect(desk.outstanding.isEmpty && desk.command(item) == nil)
+}
+
+/// Why: the factory no longer lists what is approved, and an older card must not hide what was done since.
+@MainActor @Test func anApprovalStaysInReachUntilACardSaysOtherwise() async throws {
+  let source = Held()
+  let desk = try await desk(source)
+  let approval = try #require(desk.approval(Fixtures.critical))
+  await source.failCard(.offline)
+  try await yes(desk, .approve)
+  #expect(approval.end == .approved && approval.card.state.value?.end == nil)
+  // Why: taking it back must not wipe away how the approval ended before the owner has seen it.
+  #expect(approval.standing == .decided && desk.offers(subject).isEmpty)
+  approval.command.dismiss()
+  desk.close(subject)
+  await desk.follow()
+  #expect(desk.outstanding == [subject] && desk.board.state.value?.approvals.contains { $0.id == Fixtures.critical } == false)
+  #expect(approval.standing == .closedElsewhere(.approved))
+
+  await source.failCard(nil)
+  await desk.follow()
+  #expect(desk.open(subject) && desk.offers(subject) == [.withdraw])
+  await source.failCard(.offline)
+  try await yes(desk, .withdraw)
+  // The card that is shown is from before, and says that it is approved.
+  #expect(approval.card.state.value?.end == .approved && approval.end == .withdrawn)
+  approval.command.dismiss()
+  #expect(approval.standing == .closedElsewhere(.withdrawn) && desk.offers(subject).isEmpty)
+  desk.close(subject)
+  #expect(desk.outstanding.isEmpty && desk.approval(Fixtures.critical) == nil)
+}
+
+@MainActor @Test func aUsedApprovalIsNoLongerKept() async throws {
+  let source = Held()
+  let desk = try await desk(source)
+  try await yes(desk, .approve)
+  desk.approval(Fixtures.critical)?.command.dismiss()
+  desk.close(subject)
+  #expect(desk.outstanding == [subject])
+  await source.use()
+  await desk.follow()
+  #expect(desk.outstanding.isEmpty && desk.approval(Fixtures.critical) == nil)
+}
+
+/// Why: after a new start the note of the approval is all that leads to it.
+@MainActor @Test func anApprovalFromBeforeIsKept() async throws {
+  let source = Held()
+  let before = try await desk(source)
+  try await yes(before, .approve)
+  let command = try #require(before.command(subject)?.state.command)
+  let desk = FactoryDesk(source)
+  await desk.board.refresh()
+  #expect(!desk.open(subject))
+  desk.seen(command, .done)
+  try await until { desk.approval(Fixtures.critical)?.canWithdraw == true }
+  #expect(desk.outstanding == [subject] && desk.title(of: subject).contains("second factor"))
+  #expect(desk.open(subject))
+  try await yes(desk, .withdraw)
+  #expect(desk.approval(Fixtures.critical)?.end == .withdrawn)
+}
+#endif

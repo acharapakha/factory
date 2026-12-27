@@ -17,9 +17,15 @@ struct Fixtures {
   private func item(
     _ number: Int, _ title: String?, started: Double, _ facts: ItemFacts
   ) -> ItemRecord {
-    ItemRecord(
-      id: ItemID("item-\(number)"), ticket: TicketKey("LIB-\(number)"), title: title,
-      startedAt: ago(minutes: started), facts: facts)
+    let id = ItemID("item-\(number)")
+    return ItemRecord(
+      id: id, ticket: TicketKey("LIB-\(number)"), title: title, startedAt: ago(minutes: started), facts: facts,
+      version: Self.version(1, id, facts))
+  }
+  /// The one run of an item keeps its name.
+  static func version(_ revision: Int, _ id: ItemID, _ facts: ItemFacts) -> ItemVersion {
+    let isStopped = facts.tasks?.contains { $0.phase == .known(.stopped) } ?? false
+    return ItemVersion(revision: String(revision), stoppedRuns: isStopped ? ["run-of-\(id)"] : [])
   }
   private func atWork(_ stage: String, _ phase: ItemFacts.Phase, since: Double) -> ItemFacts {
     ItemFacts(
@@ -84,6 +90,7 @@ struct Fixtures {
   static let critical: ApprovalID = "approval-41"
   static let harmless: ApprovalID = "approval-42"
 
+  static let base = "51aa7e90c8d2e1b7a4968035fce8129d1f0c7be2"
   static let criticalCommit = "7be24a5a3f60c8d2e1b7a4968035fce8129d1f0c"
 
   func card(_ id: ApprovalID, revision: Int = 1, change: ChangeAnswer? = nil) -> ApprovalCard {
@@ -102,10 +109,10 @@ struct Fixtures {
       "  \(commit.prefix(12)) \"\(title)\"",
       "Files changed: \(files)",
       "Do these steps, each at most once:",
-      "1. Push commit \(commit) to the branch \"work/\(number)\"",
-      "2. Open a pull request into \"main\"",
-      "3. Merge it into \"main\"",
-      "Checks before the merge: all that the repository asks for",
+      "1. Push commit \(commit) to the branch \"work/\(number)\" of example/library-map.",
+      "2. Open a pull request into \"main\".",
+      "3. Merge it into \"main\" at \(Self.base) (method: squash).",
+      "Checks before the merge: these must pass: \"unit\", \"map\". Every check that the target branch requires must be there.",
     ]
     if isCritical {
       would.insert("MAKE A CRITICAL CHANGE. Fixed rules say so:", at: 0)
@@ -121,14 +128,17 @@ struct Fixtures {
       id: id, digest: Self.digest(id, revision: revision), title: title, end: nil, isDecidable: true,
       critical: isCritical ? .critical([hit]) : .notCritical, would: would.joined(separator: "\n"), isUntrusted: true,
       steps: [
-        .init(id: "push", action: ApprovalCard.Step.words("git_push"), target: "git work/\(number)",
+        .init(id: "push", action: ApprovalCard.Step.words("git_push"), target: "code-host example/library-map:refs/heads/work/\(number)",
           revision: nil, commit: commit, conditions: []),
         .init(
-          id: "open", action: ApprovalCard.Step.words("open_pr"), target: "code host example/library-map", revision: nil,
+          id: "open", action: ApprovalCard.Step.words("open_pr"), target: "code-host example/library-map:work/\(number)->main", revision: commit,
           commit: commit, conditions: []),
         .init(
-          id: "merge", action: ApprovalCard.Step.words("merge"), target: "code host example/library-map", revision: "main",
-          commit: commit, conditions: [ApprovalCard.Step.words("ci_green")]),
+          id: "merge", action: ApprovalCard.Step.words("merge"), target: "code-host example/library-map:work/\(number)->main", revision: Self.base,
+          commit: commit, conditions: [
+            "\(ApprovalCard.Step.words("base_precondition")), base: \(Self.base)",
+            "\(ApprovalCard.Step.words("ci_green")), head: \(commit)",
+          ]),
       ],
       evidence: [
         .init(name: "diff: change", digest: digest),

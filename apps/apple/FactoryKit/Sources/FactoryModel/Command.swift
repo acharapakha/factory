@@ -8,9 +8,11 @@ public struct FactoryCommand: Identifiable, Hashable, Sendable {
     case reject(ApprovalID, digest: Digest, reason: String)
     /// Takes an approval back, as long as nothing was done under it.
     case withdraw(ApprovalID, digest: Digest)
-    case start(TicketKey)
-    case resume(ItemID)
-    case cancel(ItemID, reason: String?)
+    /// The next three carry what the owner saw. When it is no longer so, or is nil, nothing is sent: `notAsShown`. It is
+    /// nil in a command from before this start of the app, for a note doesn't hold it.
+    case start(TicketKey, seen: TicketQueue.Ticket?)
+    case resume(ItemID, seen: ItemVersion?)
+    case cancel(ItemID, seen: ItemVersion?, reason: String?)
   }
   public enum Kind: String, CaseIterable, Sendable { case approve, reject, withdraw, start, resume, cancel }
   /// What a command is about. Only one at a time is under way for each.
@@ -41,8 +43,18 @@ extension FactoryCommand.Action {
   public var subject: FactoryCommand.Subject {
     switch self {
     case .approve(let id, _, _), .reject(let id, _, _), .withdraw(let id, _): .approval(id)
-    case .start(let ticket): .ticket(ticket)
-    case .resume(let id), .cancel(let id, _): .item(id)
+    case .start(let ticket, _): .ticket(ticket)
+    case .resume(let id, _), .cancel(let id, _, _): .item(id)
+    }
+  }
+}
+
+extension FactoryCommand.Action {
+  /// Nil for what is not about a request.
+  public var digest: Digest? {
+    switch self {
+    case .approve(_, let digest, _), .reject(_, let digest, _), .withdraw(_, let digest): digest
+    case .start, .resume, .cancel: nil
     }
   }
 }
@@ -57,6 +69,8 @@ public enum CommandAnswer: Hashable, Sendable {
 public enum Refusal: Hashable, Sendable {
   /// The request is no longer the one that was read.
   case changed
+  /// The item or the ticket is no longer what the owner saw.
+  case notAsShown
   case decidedElsewhere
   case wrongCode
   /// This login may not do it.

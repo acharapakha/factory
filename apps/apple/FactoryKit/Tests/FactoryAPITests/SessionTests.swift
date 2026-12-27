@@ -1,9 +1,15 @@
-import FactoryModel
+@testable import FactoryModel
 import Foundation
 import Synchronization
 import Testing
 
 @testable import FactoryAPI
+
+#if os(macOS)
+  import AppKit
+  import FactoryEntry
+  import SwiftUI
+#endif
 
 /// Keeps logins in memory. It can refuse to, like a Mac app without a team.
 private final class MemoryLogins: LoginStore {
@@ -35,6 +41,8 @@ private final class Gate: Sendable {
     /// How far each command is. Without that there is no receipt.
     var disposition: String?
     var hasNoReceipt: Set<String> = []
+    /// What a command is, when it is no start.
+    var kinds: [String: FactoryCommand.Kind] = [:]
     /// Receipts can't be read for now.
     var isBroken = false
   }
@@ -59,8 +67,9 @@ private final class Gate: Sendable {
       if parts.last == "capabilities" {
         let id = parts[2]
         return answer(
-          #"{"projectId":"\#(id)","name":"Name of \#(id)","versions":\#(versions),"operations":["SubmitIntake","GetCommand"],"channels":[]}"#)
+          #"{"projectId":"\#(id)","name":"Name of \#(id)","versions":\#(versions),"operations":["SubmitIntake","GetTicketQueue","GetCommand"],"channels":[]}"#)
       }
+      if parts.last == "tickets" { return (try? queue(change: ["projectId": parts[2]])).map { .init(body: $0) } }
       if let sent = question.json, let id = sent["commandId"] as? String,
         let ticket = (sent["payload"] as? NSDictionary)?["ticketRef"] as? String
       {
@@ -74,8 +83,9 @@ private final class Gate: Sendable {
         let receipt = try? example(
           "commands/CommandReceipt/applied",
           [
-            "projectId": parts[2], "commandId": id, "operationName": "SubmitIntake", "disposition": disposition,
-            "originalSchemaId": "urn:factory:intake:SubmitIntake:1", "normalizedInputDigest": input,
+            "projectId": parts[2], "commandId": id, "operationName": (world.kinds[id] ?? .start).operations[0],
+            "disposition": disposition, "originalSchemaId": (world.kinds[id] ?? .start).schema,
+            "normalizedInputDigest": input,
           ])
       else { return problem("access_denied", 404) }
       return .init(body: receipt)
@@ -111,17 +121,17 @@ private final class Gate: Sendable {
     return all.filter { $0.pathExtension == "json" }
   }
 }
-@MainActor private func until(_ isSo: @MainActor () async -> Bool) async {
+@MainActor private func until(_ isSo: @MainActor () async throws -> Bool) async rethrows {
   for _ in 0..<500 {
-    if await isSo() { return }
+    if try await isSo() { return }
     try? await Task.sleep(for: .milliseconds(10))
   }
   Issue.record("It never came")
 }
-@MainActor private func source(_ session: FactorySession) -> HTTPSource? {
-  if case .open(let source) = session.state { source as? HTTPSource } else { nil }
+@MainActor private func desk(_ session: FactorySession) -> FactoryDesk? {
+  if case .open(let desk) = session.state { desk } else { nil }
 }
-private let start = FactoryCommand.Action.start("LIB-7")
+@MainActor private func source(_ session: FactorySession) -> HTTPSource? { desk(session)?.source as? HTTPSource }
 
 @MainActor @Test func aLoginIsPastedOnceAndEndsWithTheSignOut() async throws {
   let server = try await Gate().serve()
@@ -185,7 +195,7 @@ private let start = FactoryCommand.Action.start("LIB-7")
   _ = try? await source(session)?.send(command)
 
   let next = await device.start()
-  guard case .unsettled(command, .notKnown) = next.state else {
+  guard case .unsettled(let found, .notKnown) = next.state, found.id == command.id else {
     Issue.record("\(next.state)")
     return
   }
@@ -228,6 +238,54 @@ private let start = FactoryCommand.Action.start("LIB-7")
   await again.seen(command.id)
   #expect(again.ends.isEmpty && device.notes.isEmpty)
   #expect(await device.start().ends.isEmpty)
+}
+
+/// Why: the factory no longer lists what is approved. After the OK nothing else would lead to it.
+@MainActor @Test func anApprovalFromBeforeStaysOnTheDesk() async throws {
+  let gate = Gate()
+  let server = try await gate.serve()
+  let device = try Device()
+  defer { device.clear() }
+  let session = await device.start()
+  await session.signIn(address: server.address.absoluteString, login: "made-up-1")
+  let digest = Digest("sha256:" + String(repeating: "a", count: 64))
+  let command = FactoryCommand(.approve("appr-1", digest: digest, code: nil))
+  let notes = SavedCommands(in: device.folder, factory: server.address, project: "proj-1", login: "made-up-1")
+  try notes.keep(command, input: digest.rawValue)
+  gate.set {
+    ($0.disposition, $0.kinds) = ("applied", [command.id.wire: .approve])
+    $0.sent["alice"] = [command.id.wire: digest.rawValue]
+  }
+  let next = await device.start()
+  #expect(next.shownEnd?.command.id == command.id && next.shownEnd?.answer == .done)
+  await next.seen(command.id)
+  #expect(device.notes.isEmpty && next.ends.isEmpty)
+  let desk = try #require(desk(next))
+  #expect(desk.approval("appr-1")?.digest == digest && desk.approval("appr-1")?.end == .approved)
+}
+
+/// Why: a result that the desk shows would else stand above the screens a second time.
+@MainActor @Test func whatTheDeskHoldsIsNotShownTwice() async throws {
+  let gate = Gate()
+  gate.set { $0.disposition = "applied" }
+  let server = try await gate.serve()
+  let device = try Device()
+  defer { device.clear() }
+  let session = await device.start()
+  await session.signIn(address: server.address.absoluteString, login: "made-up-1")
+  let desk = try #require(desk(session))
+  #expect(desk.open(start.subject))
+  await desk.command(start.subject)?.send(start)
+  await desk.follow()
+  guard case .done(let command) = desk.command(start.subject)?.state else {
+    Issue.record("\(String(describing: desk.command(start.subject)?.state))")
+    return
+  }
+  // The session has looked for commands that nobody asks about more than once by then.
+  let source = try #require(source(session))
+  try await until { try await source.unattended().map(\.id) == [command.id] }
+  try await Task.sleep(for: .milliseconds(100))
+  #expect(session.ends.isEmpty && desk.outstanding == [start.subject])
 }
 
 /// Why: a different person must neither see nor drop what was sent, and the same one with a new login has to go on.
@@ -293,7 +351,7 @@ private let start = FactoryCommand.Action.start("LIB-7")
   let session = await device.start()
   await session.signIn(address: server.address.absoluteString, login: "made-up-1")
   _ = try? await source(session)?.send(FactoryCommand(start))
-  _ = try? await source(session)?.send(FactoryCommand(.start("LIB-8")))
+  _ = try? await source(session)?.send(FactoryCommand(nextStart))
   gate.set { $0.people = ["made-up-2": "alice"] }
   let next = await device.start()
   await next.signIn(address: server.address.absoluteString, login: "made-up-2")
@@ -312,10 +370,10 @@ private let start = FactoryCommand.Action.start("LIB-7")
   func posts() -> Int { server.questions.filter { $0.head.hasPrefix("POST") }.count }
   let open = try #require(source(session))
   #expect(try await open.send(FactoryCommand(start)) == .refused(.earlierUnsettled))
-  await until { session.stuck?.action == start }
+  await until { session.stuck?.action.subject == start.subject }
   #expect(await session.answerStuck(sendAgain: true))
   #expect(session.stuck == nil && posts() == 2)
-  #expect(try await open.noted().others.map(\.command.action) == [.start("LIB-8")])
+  #expect(try await open.noted().others.map(\.command.action) == [.start("LIB-8", seen: nil)])
   _ = try? await open.send(FactoryCommand(start))
   #expect(posts() == 3)
 }
@@ -339,8 +397,8 @@ private let start = FactoryCommand.Action.start("LIB-7")
   gate.set { $0.disposition = "applied" }
   #expect(await session.answerStuck(sendAgain: true))
   #expect(device.notes.count == 2)
-  await until { session.ends.first?.command.action == start }
-  #expect(try await open.send(FactoryCommand(.start("LIB-8"))) == .refused(.earlierUnsettled))
+  await until { session.ends.first?.command.action.subject == start.subject }
+  #expect(try await open.send(FactoryCommand(nextStart)) == .refused(.earlierUnsettled))
   try await Task.sleep(for: .milliseconds(30))
   #expect(session.stuck == nil)
 }
@@ -353,16 +411,18 @@ private let start = FactoryCommand.Action.start("LIB-7")
   defer { device.clear() }
   let session = await device.start()
   await session.signIn(address: server.address.absoluteString, login: "made-up-1")
-  let (first, second) = (FactoryCommand(start), FactoryCommand(.start("LIB-8")))
+  let (first, second) = (FactoryCommand(start), FactoryCommand(nextStart))
   _ = try? await source(session)?.send(first)
   _ = try? await source(session)?.send(second)
   gate.set { ($0.disposition, $0.hasNoReceipt) = ("applied", [second.id.wire]) }
   let next = await device.start()
-  guard case .unsettled(second, _) = next.state else {
+  guard case .unsettled(let found, _) = next.state, found.id == second.id else {
     Issue.record("\(next.state)")
     return
   }
   #expect(next.ends.map(\.command.id) == [first.id])
+  // Its note is all that the screens know of it, so it can't be put away before there are any.
+  #expect(next.shownEnd == nil)
   let folder = try #require(device.notes.first).deletingLastPathComponent().path()
   gate.set { $0.people = [:] }
   try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: folder)
@@ -379,7 +439,7 @@ private let start = FactoryCommand.Action.start("LIB-7")
   defer { device.clear() }
   let session = await device.start()
   await session.signIn(address: server.address.absoluteString, login: "made-up-1")
-  let (first, second) = (FactoryCommand(start), FactoryCommand(.start("LIB-8")))
+  let (first, second) = (FactoryCommand(start), FactoryCommand(nextStart))
   _ = try? await source(session)?.send(first)
   _ = try? await source(session)?.send(second)
   gate.set { $0.disposition = "applied" }
@@ -516,3 +576,60 @@ private let start = FactoryCommand.Action.start("LIB-7")
   try await Task.sleep(for: .milliseconds(50))
   #expect(source(next)?.project == "proj-2")
 }
+
+#if os(macOS)
+  /// Marks where the screens are.
+  private struct Below: NSViewRepresentable {
+    final class Mark: NSView {}
+    func makeNSView(context: Context) -> Mark { Mark() }
+    func updateNSView(_: Mark, context: Context) {}
+  }
+
+  /// Why: in the largest words these notices are higher than a phone on its side, and their buttons are the only way on.
+  @MainActor @Test func whatStandsAboveTheScreensScrollsWithItsButtons() async throws {
+    let gate = Gate()
+    let server = try await gate.serve()
+    let device = try Device()
+    defer { device.clear() }
+    let stuck = await renewed(gate, device, server)
+    _ = try await source(stuck)?.send(FactoryCommand(start))
+    await until { stuck.stuck != nil }
+    /// The window is never on the screen.
+    func look(_ session: FactorySession, _ text: DynamicTypeSize, _ size: CGSize) async throws -> (NSScrollView?, CGRect) {
+      let window = NSWindow(
+        contentRect: CGRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
+      window.isReleasedWhenClosed = false
+      let host = NSHostingView(rootView: FactoryGate(session) { _ in Below() }.environment(\.dynamicTypeSize, text))
+      host.sizingOptions = []
+      window.contentView = host
+      window.setContentSize(size)
+      func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
+      await until {
+        host.layoutSubtreeIfNeeded()
+        return all(host).contains { $0 is Below.Mark && $0.frame.height > 0 }
+      }
+      let views = all(host)
+      let below = try #require(views.first { $0 is Below.Mark })
+      let found = (views.compactMap { $0 as? NSScrollView }.first, below.convert(below.bounds, to: host))
+      window.close()
+      return found
+    }
+    let size = CGSize(width: 700, height: 340)
+    let (scroll, below) = try await look(stuck, .accessibility5, size)
+    let notice = try #require(scroll)
+    let content = try #require(notice.documentView)
+    #expect(content.frame.height > notice.contentView.bounds.height && notice.contentView.bounds.height > 100)
+    #expect(below.height > size.height * 0.4)
+
+    // Without a notice the screens have it all.
+    #expect(await stuck.answerStuck(sendAgain: false))
+    #expect(try await look(stuck, .accessibility5, size).1.height == size.height)
+
+    // The same for what has ended.
+    gate.set { $0.disposition = "applied" }
+    let ended = await device.start()
+    await until { ended.shownEnd != nil }
+    #expect(try await look(ended, .accessibility5, CGSize(width: 320, height: 200)).0 != nil)
+    #expect(try await look(ended, .large, size).0 == nil)
+  }
+#endif

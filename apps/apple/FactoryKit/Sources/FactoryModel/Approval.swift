@@ -112,6 +112,20 @@ public struct ApprovalCard: Identifiable, Hashable, Sendable {
   public let change: ChangeAnswer
 
   public var warnings: [Line] { lines.filter(\.isWarning) }
+  /// What stands beside the last yes, for the page above can be scrolled anywhere: what speaks against it, and then what
+  /// is done, where, how and after which checks.
+  public var finalLines: [Line] {
+    let critical =
+      switch critical {
+      case .critical(let hits): hits.map { "Critical: \($0.reason)" }
+      case .unknown: ["Nobody can say whether this is critical."]
+      case .notCritical: [String]()
+      }
+    // The factory's own lines name the branch and the way of the merge. `steps` say less, but always something.
+    let own = CardLines.operations(in: lines.map(\.text))
+    return critical.map { Line(text: $0, isWarning: true) } + warnings
+      + (own.isEmpty ? steps.enumerated().map { "\($0 + 1). \($1.inShort)" } : own).map { Line(text: $0, isWarning: false) }
+  }
 
   /// `would` is the factory's own text, one fact per line.
   public init(
@@ -139,6 +153,13 @@ public struct ApprovalCard: Identifiable, Hashable, Sendable {
   }
 }
 
+extension ApprovalCard.Step {
+  fileprivate var inShort: String {
+    let place = [target, revision, commit.map { "commit \($0.prefix(12))" }].compactMap(\.self).joined(separator: ", ")
+    return "\(action): \(place)\(conditions.isEmpty ? "" : ", if \(conditions.joined(separator: " and "))")"
+  }
+}
+
 /// Which lines of a request are no warning. The patterns are the board's own.
 enum CardLines {
   private struct Rule {
@@ -155,6 +176,15 @@ enum CardLines {
   }
   private static func matches(_ pattern: NSRegularExpression, _ line: String) -> Bool {
     pattern.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) != nil
+  }
+
+  /// Text from outside stands in quotation marks or below the line it belongs to, so none of it can begin such a list. The
+  /// last one counts all the same.
+  static func operations(in lines: [String]) -> [String] {
+    guard let start = lines.lastIndex(of: "Do these steps, each at most once:") else { return [] }
+    let own = lines[start...].dropFirst()
+    let steps = own.prefix { $0.contains(/^[0-9]+\.\s/) }
+    return steps.isEmpty ? [] : steps + own.filter { $0.hasPrefix("Checks before the merge: ") }
   }
 
   /// A warning when the request doesn't say how many files its change has, or says another number.

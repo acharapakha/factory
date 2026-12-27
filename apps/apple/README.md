@@ -3,21 +3,32 @@
 Native apps in Swift 6 and SwiftUI, for macOS 26 and iOS 26 and later. They use no web view and no package of anybody else.
 
 - `Mac/`, `Phone/`: the screens of each app. Xcode finds new files there by itself, so the project file rarely changes.
-- `FactoryKit/Sources/FactoryModel`: what the screens show, the states of a screen and of a command, the controllers, and `FactorySource`, the only way to the factory.
+- `FactoryKit/Sources/FactoryModel`: what the screens show, the states of a screen and of a command, the controllers, `FactoryDesk`, which holds them and is the only one that sends, and `FactorySource`, the only way to the factory.
 - `FactoryKit/Sources/FactoryStandIn`: a made-up factory with a scenario for each state that is hard to reach. A release build has nothing of it.
 - `FactoryKit/Sources/FactoryAPI`: the real factory over HTTP. Each command is noted on the device before it is sent, once, and the note goes when the owner has seen its end. A note holds the ID, the operation, the subject and digests, never a code or a reason. `FactorySession` leads from the start of an app to a source: sign-in, project, and a command from before. An app has one, shared by all its windows. The login is behind `LoginStore`.
-- `FactoryKit/Sources/FactoryEntry`: `FactoryGate`, the page that stands before the screens while there is no source, and `SignOutButton`. On the iPhone it also covers everything while the app is not active. That was checked by hand: with a sheet open, the picture that the system keeps of the app showed only the cover.
+- `FactoryKit/Sources/FactoryEntry`: `FactoryGate`, the page that stands before the screens while there is no desk, and `SignOutButton`. On the iPhone it also covers everything while the app is not active. That was checked by hand: with a sheet open, the picture that the system keeps of the app showed only the cover.
 - `generated/`: words and types that `node scripts/apple-generate.ts` takes from the terminal, the board and the HTTP contract. `scripts/apple-generate.test.ts` fails when they are out of date.
 
 Both apps link the one product `FactoryKit`. A new target is added to its list in `Package.swift`.
 
 ## Build a screen
 
-1. Take a controller: `ScreenController.board(source)`, `.queue(source)`, `.detail(of: id, source)`, or `ApprovalController(approval, board: board, source)` and `CommandController(source)`. Keep it in `@State`, and let the board go on running while a request is open: a decision needs both.
-2. Start it with `.task { await controller.run() }`. It asks again by itself and stops when the view is gone.
-3. Show each case of `state`. An old answer stays visible with `staleNote`, and `item.status(in: state)` then promises and offers nothing. Whether a decision is offered is only `canApprove` and `canReject`. Everything is sorted and worded already, so a view does no work.
-4. A command is sent once. While its end is unknown the controller asks for it; `ask()` asks at once, and `giveUp()` lets the owner decide anew where `state.canGiveUp` says so. It is false when the device could not forget the command. `CommandController(source, about: .item(id))` also takes up what was sent before the page was opened. A confirmation shows its button only while `offers(action, board, queue)`, or `offers(action)` for a request, is true, and sends with `send(action, board, queue)`, or `approve`, `reject` and `withdraw`: they look once more and are false when it was no longer offered. `startHold(of: key, board, queue)` says why a ticket can't be started. After a command the next one is offered when the owner has seen its end, `dismiss()`.
-5. Look at it in every scenario.
+1. Take the `FactoryDesk` that `FactoryGate` gives, or make one with the made-up source. There is one for the whole app and it lives as long as the sign-in: what was sent and how it ended stays there when a page goes. The app starts `desk.run()` once with `.task`. It keeps `desk.board` up to date and asks about all that is outstanding; `desk.queue.run()` runs only while tickets are shown.
+2. A page calls `desk.open(subject)` before it is shown and `desk.close(subject)` when it is gone for good. Between them `desk.approval(id)` and `desk.command(subject)` are there. It reads them from the desk each time, for a request that changed is opened anew. The page starts their `run()`, or `ScreenController.detail(of: id, source)`, with `.task`. That stops when the view is gone.
+3. Show each case of `state`. An old answer stays visible with `staleNote`, and `item.status(in: state)` then promises and offers nothing. Everything is sorted and worded already, so a view does no work. How a request was closed is `approval.end` and not the card's, for a card can be older than what was done here.
+4. Send with a confirmation. `desk.offers(subject)` says for which commands there can be one. `desk.confirm(.command(kind), about: subject)` makes `desk.confirmation`: show its `facts`, for an approval with all lines. An approval is `.asking` at first. The button is there when `isComplete(words)` says so, and calls `desk.carryOut(confirmation.id, words)`. Don't close the confirmation before that, for it is what is compared and sent. Call `desk.checkConfirmation()` when `desk.isConfirmationValid` changes. `desk.goBack()`, `close` and another confirmation make it void, with any late answer to it. `desk.note` says why one closed by itself.
+5. A command is sent once. While its end is unknown it is asked for, and the owner can stop that with a confirmation of `.giveUp` where `state.canGiveUp` says so. The next command is offered when the owner has read the end, `dismiss()`. `desk.outstanding` is what the owner still has to read, and each approval that can perhaps be taken back: show a way to all of it on every page. `desk.startHold(of: key)` says why a ticket can't be started.
+6. Look at it in every scenario.
+
+## What a command is bound to
+
+- An approval, a rejection and a withdrawal name the digest that was read, and the factory compares it.
+- Right before it sends, the desk compares what the confirmation showed with what is known then, and nothing can come between the two. The source gets what was shown, never something newer.
+- One question at a time is open for each request, whatever page asks. After a failed one there is none.
+- `resume` and `cancel` name the revision and the stopped run that were shown. The item is read again right before, and one that differs is refused here, as `notAsShown`. The factory compares the revision once more. A run that changes without another revision, between that last look and the factory, is noticed only by a resume, which names the run.
+- `start` can name only the key, for the factory has nothing yet to compare a ticket with. The queue is read again right before, and a ticket that differs in anything that the queue says of it is refused. A small window is left: the tracker is asked at most once a minute, so that answer can be a minute old, and the factory reads the ticket once more when it starts it. The queue doesn't hold the ticket's description, so a change of only that is never noticed here. Closing this needs a revision or a digest of the ticket in the contract.
+
+An approval from before a new start of the app is known by its note. After the owner's OK the desk keeps the way to it, until a card says that it can't be taken back. When the app ends after that OK, this way is lost, and only the terminal can take it back.
 
 Text from outside (`title`, a review, a line of a change) is shown as plain text: `Text(verbatim:)`.
 

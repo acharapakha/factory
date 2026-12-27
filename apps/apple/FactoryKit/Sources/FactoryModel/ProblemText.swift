@@ -26,6 +26,7 @@ extension Refusal {
   public var text: String {
     switch self {
     case .changed: "The request changed in the meantime. Nothing was decided. Read the present one first."
+    case .notAsShown: "This has changed since it was shown. Nothing was done. Look at it as it is now, then decide anew."
     case .decidedElsewhere: "The request is already closed. Nothing more was done."
     case .wrongCode: "The code was refused. Nothing was approved. Wait for the next code, then try again."
     case .notAllowed: "This login may not do that. Nothing was done."
@@ -57,7 +58,7 @@ extension ApprovalEnd {
 }
 
 extension TicketQueue.Failure {
-  public var text: String { Words.trackerFailures[reason] ?? unknownReason(reason) }
+  public var text: String { Words.trackerFailures[reason] ?? unknownReason }
 }
 
 extension StartHold {
@@ -127,9 +128,9 @@ extension FactoryCommand.Action {
     case .approve(let id, _, _): "Approve request \(id)"
     case .reject(let id, _, _): "Reject request \(id)"
     case .withdraw(let id, _): "Take back the approval of request \(id)"
-    case .start(let ticket): "Start ticket \(ticket)"
-    case .resume(let id): "Let item \(id) go on"
-    case .cancel(let id, _): "End item \(id)"
+    case .start(let ticket, _): "Start ticket \(ticket)"
+    case .resume(let id, _): "Let item \(id) go on"
+    case .cancel(let id, _, _): "End item \(id)"
     }
   }
 }

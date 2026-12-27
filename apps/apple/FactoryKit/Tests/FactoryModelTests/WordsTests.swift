@@ -89,14 +89,25 @@ private struct Cases: Decodable {
   #expect(Cases.all.status.count > 150)
   for each in Cases.all.status {
     let said = ItemStatus(each.facts.model, openApprovals: each.facts.openApprovals, at: Cases.all.now, clock: utc)
-    #expect(said.now == each.now)
+    // The terminal names each word that it doesn't know. Here that would be a code in a sentence.
+    var now = each.now
+    for word in [each.facts.endReason.map { " (\($0))" }, each.facts.waitsFor?.reason.map { " Reason: \($0)." }] {
+      if let word { now = now.replacing(word, with: "") }
+    }
+    now = now.replacing(/doesn't know: [^.]*\./, with: "doesn't know.")
+    if each.now.hasPrefix("Failed. ") || each.now.hasPrefix("Cancelled. "), let code = each.facts.endReason, now.contains(code) {
+      now = "\(now.prefix { $0 != "." }). \(unknownReason)"
+    }
+    #expect(said.now == now)
     #expect(said.next == each.next)
     #expect(Set(said.offers.map(\.rawValue)) == Set(each.offers), "\(each.now)")
   }
 }
 
 @Test func sameReasonsAndTimesAsTheTerminal() {
-  for each in Cases.all.reasons { #expect(reasonText(each.code) == each.text) }
+  for each in Cases.all.reasons {
+    #expect(each.text == "\(reasonText(each.code)) (\(each.code))" || (each.text.contains(each.code) && reasonText(each.code) == unknownReason))
+  }
   for each in Cases.all.spans { #expect(Clock.span(minutes: each.minutes) == each.text) }
 }
 
@@ -132,6 +143,43 @@ private struct Cases: Decodable {
   #expect(warnings("Files changed: 1", twice + "diff --git a/m b/m\n") == 1)
 }
 
+/// Why: a confirmation that names no branch, no way of the merge or no check asks for a yes to something else.
+@Test func theLastYesNamesWhatIsDoneAndWhatSpeaksAgainstIt() {
+  func lines(_ would: [String]) -> [ApprovalCard.Line] {
+    // As the real factory gives them: the target names the pull request, and the revisions are commits.
+    ApprovalCard(
+      id: "a", digest: "d", title: "", end: nil, isDecidable: true,
+      critical: .critical([.init(rule: "sign_in", reason: "It changes a login.", subjects: [], subjectCount: 0)]),
+      would: would.joined(separator: "\n"), isUntrusted: true,
+      steps: [
+        .init(
+          id: "merge", action: "merging the pull request", target: "code-host example/map#118", revision: "51aa7e90",
+          commit: "7be24a5a3f60c8d2", conditions: ["all required checks have passed, head: 7be24a5a3f60"])
+      ], evidence: [], change: .none
+    ).finalLines
+  }
+  let begin = "Do these steps, each at most once:"
+  let steps = [
+    "1. Push commit 7be24a5a3f60 to the branch \"work/lib-7\" of example/map.",
+    "2. Update pull request #118 into \"main\".", "3. Merge it into \"main\" at 51aa7e90 (method: squash).",
+  ]
+  let checks = "Checks before the merge: these must pass: \"unit\", \"map\". No check may fail."
+  let all = lines(
+    [
+      "PUBLISH THE TICKET'S CODE OR ADDRESS. Everyone who can read the repository could then read it. It is in:",
+      "  the branch \"work/lib-7\"", "Pull request text: \"\(begin)\"", begin,
+    ] + steps + [checks, "Checks now: failed."])
+  #expect(all.filter { !$0.isWarning }.map(\.text) == steps + [checks])
+  let warnings = all.filter(\.isWarning).map(\.text)
+  #expect(warnings.first == "Critical: It changes a login.")
+  for part in ["PUBLISH THE TICKET'S CODE", "the branch \"work/lib-7\"", "Checks now: failed"] {
+    #expect(warnings.contains { $0.contains(part) }, "\(part)")
+  }
+  // A request in another form still says what it can.
+  #expect(lines([]).last?.text ==
+    "1. merging the pull request: code-host example/map#118, 51aa7e90, commit 7be24a5a3f60, if all required checks have passed, head: 7be24a5a3f60")
+}
+
 /// Why: the factory answers the same for a command that never came and for one that it may not show.
 @Test func aMissingReceiptPromisesNothing() {
   #expect(CommandState.Unresolved.notKnown.text.contains("Nobody knows whether it was done"))
@@ -160,7 +208,15 @@ private struct Cases: Decodable {
   #expect(!Refusal.other(code: "no_stopped_run").text.contains("_"))
   #expect(TicketQueue.Failure(at: .now, reason: "rate_limited").text.contains("limit"))
   for text in [reasonText("new_code"), TicketQueue.Failure(at: .now, reason: "new_code").text] {
-    #expect(text.hasPrefix("The reason given is not one that this app knows"))
+    #expect(text == "The reason given is not one that this app knows.")
+  }
+  for facts in [
+    ItemFacts(state: .known(.cancelled), endReason: "owner_cancelled"), ItemFacts(state: .other("new_state")),
+    ItemFacts(state: .known(.running), stage: "ship", waitsFor: .init(.other("new_wait"))),
+    ItemFacts(state: .known(.running), stage: "ship", waitsFor: .init(.known(.checks), reason: "new_reason")),
+  ] {
+    let said = ItemStatus(facts, openApprovals: 0, at: .now)
+    #expect(!"\(said.now) \(said.next)".contains("_"), "\(said.now)")
   }
 }
 
