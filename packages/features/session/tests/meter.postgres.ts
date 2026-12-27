@@ -127,6 +127,25 @@ for (const reported of [true, false])
     assert.equal((await next.admit()).decision, reported ? "spend_limit" : "spend_unknown");
   });
 
+// Why: its program can end without a sum, and then the connector reports nothing. No run may go on uncounted.
+test("an Antigravity turn counts by its report, and without one the ticket stops", async (t) => {
+  const project = await openProject(t);
+  const agy = async (name: string, cap: Cap, item: string) =>
+    turn(project, name, cap, "gemini-4-hydrogen-low", item, { provider: "agy" });
+  const reported = await agy("reported", tokens(10), "one");
+  assert.equal((await reported.admit()).decision, "allow");
+  await reported.report(6); // Nine tokens with the cached input and the output.
+  const under = await agy("under", tokens(10), "one");
+  assert.equal((await under.admit()).decision, "allow");
+  await under.report(1);
+  assert.equal((await (await agy("over", tokens(10), "one")).admit()).decision, "spend_limit");
+  const silent = await agy("silent", tokens(10), "two");
+  assert.equal((await silent.admit()).decision, "allow");
+  assert.equal((await (await agy("after", tokens(10), "two")).admit()).decision, "spend_unknown");
+  // The price list has no model of this provider.
+  assert.equal((await (await agy("priced", money("1"), "three")).admit()).decision, "spend_unknown");
+});
+
 test("only the live reservation and the original settings snapshot can repeat an admission", async (t) => {
   const project = await openProject(t);
   const a = await turn(project, "writer", tokens(10));
