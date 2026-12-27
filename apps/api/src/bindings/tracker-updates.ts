@@ -163,7 +163,7 @@ export function trackerDelivery(env: NodeJS.ProcessEnv, db: Repositories, source
     // A tool refusal can look like a lost connection. Even if the project waited long enough
     // to retry it, let fresh work and older failures go first.
     // Reading a sent update back needs no team lookup, so a broken team must not hold it up.
-    const canReadBack = (u: TrackerUpdate) => u.skipWorkflow || u.targetStateId !== null;
+    const canReadBack = (u: (typeof updates)[number]) => u.skipWorkflow || u.targetStateId !== null;
     const lastFailure = (u: TrackerUpdate) =>
       Math.max(
         retries.get(`item ${u.itemId}`)?.at ?? 0,
