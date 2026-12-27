@@ -135,6 +135,10 @@ const ACTIVITY_PAIR_CHECKS: {
       : ["checkpointId: the observations belong to another"],
   "session.abandonTurn.v1": (input, output) =>
     sameTurn(input.logicalTurn, output.logicalTurn) ? [] : ["logicalTurn: abandoned another"],
+  "session.workerStatus.v1": (input, output) =>
+    input.projectId === output.projectId && input.hostId === output.hostId
+      ? []
+      : ["hostId: status belongs to another host or project"],
   "session.pollQuota.v1": (input, output) =>
     input.provider === output.provider && input.providerAccountRef === output.providerAccountRef
       ? []

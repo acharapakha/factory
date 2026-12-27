@@ -12,7 +12,7 @@ import type {
 import { Context } from "@temporalio/activity";
 import { Worker } from "@temporalio/worker";
 import { ApplicationFailure, CancelledFailure } from "@temporalio/workflow";
-import { at, completion, exhausted, fixture, Lab, projectId, selected, turnContentDigest } from "./harness.ts";
+import { at, completion, fixture, Lab, projectId, selected, turnContentDigest } from "./harness.ts";
 
 const lab = new Lab();
 before(() => lab.open());
@@ -65,6 +65,87 @@ test("runs on the granted host and returns the committed result", async () => {
   }
   assert.equal(f.executions[0]?.turnContentDigest, turnContentDigest);
   assert.equal(f.commits[0]?.journalRef, "journal");
+});
+
+// Readiness is needed only for a role, before a slot has named a host.
+test("asks the snapshot machine again when the role binding can retry", async () => {
+  const f = fixture();
+  const { provider, profileId, ...base } = f.start;
+  const start = { ...base, role: "lead" };
+  f.snapshot.effectiveScope.machineId = "host";
+  const asked: ProfileChoiceRequest[] = [];
+  let checks = 0;
+  const times: number[] = [];
+  f.fakes["session.workerStatus.v1"] = async (input) => ({
+    ...input,
+    profiles: [
+      {
+        variant: "ready",
+        profileId,
+        provider,
+        providerAccountRef: "account",
+        adapterVersion: "v1",
+        cliVersion: `v${++checks}`,
+        pollQuota: false,
+        cliDigest: turnContentDigest,
+        configDigest: turnContentDigest,
+      },
+    ],
+  });
+  f.fakes["scheduling.chooseProfile.v1"] = async (request) => {
+    asked.push(request);
+    times.push(await lab.env.currentTimeMs());
+    if (asked.length === 1)
+      return {
+        variant: "binding_exhausted",
+        retryAt: new Date(Number(times[0]) + 90_000).toISOString(),
+        skipped: [{ profileId, reason: "rate_limited" }],
+      };
+    return { ...selected, skipped: [] };
+  };
+  const { histories, result } = await lab.run({ start, fakes: f.fakes });
+  assert.equal(result.variant, "completed");
+  assert.deepEqual(
+    asked.map((i) => {
+      const p = i.workerStatus?.profiles[0];
+      return [i.role, i.profileId, i.provider, p?.variant === "ready" && p.cliVersion];
+    }),
+    [
+      ["lead", undefined, undefined, "v1"],
+      ["lead", undefined, undefined, "v2"],
+    ],
+  );
+  const events = histories[0]?.events ?? [];
+  const status = events
+    .flatMap((e) => e.activityTaskScheduledEventAttributes ?? [])
+    .filter((a) => a.activityType?.name === "session.workerStatus.v1");
+  assert.deepEqual(
+    status.map((a) => a.taskQueue?.name),
+    ["run.host", "run.host"],
+  );
+  assert.ok(status.every((a) => Number(a.scheduleToCloseTimeout?.seconds) === 60));
+  assert.ok(Number(times[1]) >= Number(times[0]) + 90_000);
+});
+
+test("refuses a role choice without a current check", async () => {
+  const f = fixture();
+  const { provider, profileId, ...base } = f.start;
+  f.snapshot.effectiveScope.machineId = "host";
+  let asked = false;
+  f.fakes["scheduling.chooseProfile.v1"] = async () => {
+    asked = true;
+    return { ...selected, skipped: [] };
+  };
+  f.fakes["session.workerStatus.v1"] = async (input) => ({
+    ...input,
+    profiles: [{ variant: "refused", profileId, reason: "program_changed" }],
+  });
+  await assert.rejects(
+    lab.run({ start: { ...base, role: "lead" }, fakes: f.fakes }),
+    endedWith("contract_violation", /Invalid run data/),
+  );
+  assert.ok(asked);
+  assert.equal(f.executions.length, 0);
 });
 
 // Why: even a retry after an uncertain commit must settle before cancellation.
@@ -126,10 +207,12 @@ test("polls and reads quota while suspended before provisioning", async () => {
   let polled = false;
   const poll = f.fakes["session.pollQuota.v1"];
   assert.ok(poll);
-  f.fakes["scheduling.chooseProfile.v1"] = async () =>
-    polled ? { ...selected, skipped: [] } : { ...exhausted, skipped: [] };
+  const grant = f.fakes["scheduling.admit.v1"];
+  assert.ok(grant);
+  f.fakes["scheduling.admit.v1"] = async (i) =>
+    polled ? grant(i) : { variant: "binding_exhausted", providerAccountRef: "account", hostId: "host" };
   f.fakes["session.pollQuota.v1"] = async (input) => {
-    assert.equal(f.releases.length, 0);
+    assert.equal(f.releases[0]?.reason, "limit");
     polled = true;
     return poll(input);
   };
@@ -1064,8 +1147,12 @@ test("backs off after polling a stale reset", async () => {
     polls++;
     return poll(input);
   };
-  f.fakes["scheduling.chooseProfile.v1"] = async () =>
-    polls > 1 ? { ...selected, skipped: [] } : { ...exhausted, skipped: [], resetsAt: at };
+  const grant = f.fakes["scheduling.admit.v1"];
+  assert.ok(grant);
+  f.fakes["scheduling.admit.v1"] = async (i) =>
+    polls > 1
+      ? grant(i)
+      : { variant: "binding_exhausted", providerAccountRef: "account", hostId: "host", resetsAt: at };
   f.fakes["usage.quotaState.v1"] = async (i) => ({ ...(await quota(i)), freshness: polls === 1 ? "stale" : "fresh" });
   const { histories } = await lab.run(f);
   const delays =

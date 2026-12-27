@@ -181,6 +181,9 @@ test("a run that has ended loses its slot to the next one", async (t) => {
 test("the profile is the only one with a slot, and an unclear or revoked choice fails", async (t) => {
   const { call, choice, pool, context } = await setup(t, ["main", "spare", "bare"]);
   const choose = call["scheduling.chooseProfile.v1"];
+  // A role must never fall through to the only pool while role selection is unavailable.
+  const workerStatus = { projectId: choice.projectId, hostId: "mac", profiles: [] };
+  await assert.rejects(choose({ ...choice, role: "lead", workerStatus }), type("invalid_request"));
   assert.deepEqual(await choose(choice), {
     variant: "selected",
     profileId: "main",
@@ -195,7 +198,7 @@ test("the profile is the only one with a slot, and an unclear or revoked choice 
   const named = await choose({ ...choice, provider: "claude", profileId: "spare" });
   assert.equal(named.variant === "selected" && named.profileId, "spare");
   for (const wrong of [{ profileId: "unknown" }, { profileId: "main", provider: "codex" }, { profileId: "bare" }])
-    await assert.rejects(choose({ ...choice, ...wrong }), type("invalid_request"));
+    await assert.rejects(choose({ ...choice, provider: "claude", ...wrong }), type("invalid_request"));
   await revokeRuntimeRelease(
     context,
     { workflowId: "revoke", effectSeq: 0 },

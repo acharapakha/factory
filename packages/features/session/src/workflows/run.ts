@@ -75,6 +75,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         "assignmentId",
         "runId",
         "traversalId",
+        "role",
         "provider",
         "profileId",
         "roleMode",
@@ -102,7 +103,6 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       start.itemId,
       start.runId,
       start.traversalId,
-      start.profileId,
       runtime.itemManifestRef,
       runtime.runtimeManifestRef,
       runtime.settingsSnapshotRef,
@@ -112,8 +112,12 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       runtime.traversalId === start.traversalId &&
       Number.isSafeInteger(runtime.selectionRevision) &&
       runtime.selectionRevision >= 0 &&
-      typeof start.provider === "string" &&
-      /^[a-z][a-z0-9_-]{0,63}$/.test(start.provider) &&
+      (start.role === undefined
+        ? id(start.profileId) && typeof start.provider === "string" && /^[a-z][a-z0-9_-]{0,63}$/.test(start.provider)
+        : start.provider === undefined &&
+          start.profileId === undefined &&
+          typeof start.role === "string" &&
+          /^[a-z][a-z0-9_-]{0,63}$/.test(start.role)) &&
       ["default", "code", "web"].includes(start.roleMode) &&
       ["standard", "released_question", "check_in_validator"].includes(start.purpose) &&
       (start.predecessor === undefined ||
@@ -141,6 +145,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   const boundaryIO = boundary(start, pending, io, count);
   let settings = carried?.settings;
   let session = carried?.session;
+  // A stop tears down the session. A resume must still ask for its exact profile.
+  let chosen = session?.profile;
   let fenceState: runs.RunFenceState | undefined =
     carried?.fenceState ?? (session && { tag: "live", fence: session.fence });
   let slot: wire.SlotRelease | undefined;
@@ -165,7 +171,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   let cancel: Cause | undefined;
   let successorRunId: wire.RunId | undefined;
   let polling:
-    | (Extract<wire.ProfileChoice, { variant: "binding_exhausted" }> & { reportedReset?: boolean })
+    | Extract<wire.ProfileChoice, { variant: "binding_exhausted" }>
+    | (Extract<wire.SlotDisposition, { variant: "binding_exhausted" }> & { provider: string; reportedReset?: boolean })
     | undefined;
   let quotaRetries = carried?.quotaRetries ?? 0;
   let misses = 0;
@@ -381,19 +388,44 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       trigger: { variant: "provision_session", assignmentId, sessionId },
     });
     if (resolution.variant !== "resolved") return { resolution };
+    let binding: { role: string; workerStatus: wire.WorkerStatus } | { provider: string; profileId: string };
+    const exact = start.role === undefined ? start : chosen;
+    if (exact) {
+      const { provider, profileId } = exact;
+      requireValid(provider && profileId);
+      binding = { provider, profileId };
+    } else {
+      requireValid(start.role);
+      const hostId = settings?.effectiveScope.machineId;
+      requireValid(id(hostId));
+      const workerStatus = await io.workerStatus(hostId)({ projectId, hostId });
+      requireValid(workerStatus.projectId === projectId && workerStatus.hostId === hostId);
+      binding = { role: start.role, workerStatus };
+    }
     const choice = await io.chooseProfile({
       ...scope,
       fence: current,
       runtimeManifestRef: resolution.runtimeManifestRef,
       selectionRevision: resolution.selectionRevision,
-      provider: start.provider,
-      profileId: start.profileId,
+      ...binding,
     });
-    if (choice.variant === "selected" && (choice.provider !== start.provider || choice.profileId !== start.profileId))
-      throw ApplicationFailure.nonRetryable(
-        `The run needs profile ${start.profileId} of ${start.provider}, but was given ${choice.profileId} of ${choice.provider}`,
-        "contract_violation",
-      );
+    if (choice.variant === "selected") {
+      if ("workerStatus" in binding) {
+        requireValid(
+          binding.workerStatus.profiles.some(
+            (p) =>
+              p.variant === "ready" &&
+              p.profileId === choice.profileId &&
+              p.provider === choice.provider &&
+              p.providerAccountRef === choice.providerAccountRef,
+          ),
+        );
+      } else if (choice.provider !== binding.provider || choice.profileId !== binding.profileId)
+        throw ApplicationFailure.nonRetryable(
+          `The run needs profile ${binding.profileId} of ${binding.provider}, but was given ${choice.profileId} of ${choice.provider}`,
+          "contract_violation",
+        );
+    }
     return { resolution, choice };
   }
   async function admit(current: wire.Fence, profile: Selected) {
@@ -410,10 +442,11 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       if (answer.variant === "granted") {
         slot = { ...slot, reservationIds: answer.reservationIds, generation: answer.generation };
         requireValid(!session || session.hostId === answer.hostId);
+        if (start.role !== undefined) requireValid(answer.hostId === settings?.effectiveScope.machineId);
         return answer.hostId;
       }
       if (answer.variant === "binding_exhausted") {
-        polling = { ...answer, provider, skipped: [] };
+        polling = { ...answer, provider };
         await release("limit");
         return;
       }
@@ -449,6 +482,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     if (interrupted()) return;
     await teardown();
     if (interrupted()) return;
+    chosen = profile;
     session = { hostId, receipt, profile, fence: current, native: false };
     let result: wire.ProvisionDisposition;
     try {
@@ -597,7 +631,6 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       hostId,
       provider: profile.provider,
       providerAccountRef: profile.providerAccountRef,
-      skipped: [],
       ...(result.resetsAt ? { resetsAt: result.resetsAt, reportedReset: patched(REPORTED_QUOTA_RESET) } : {}),
     };
     if (patched("finished-turn-first")) {
@@ -945,12 +978,18 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
 
   async function suspended() {
     requireValid(polling);
-    const { hostId, provider, providerAccountRef } = polling;
     const now = () => {
       const t = runs.parseWireInstant(new Date().toISOString());
       requireValid(t !== null);
       return t;
     };
+    // Earlier choices in history carry a single account and follow the original poll path below.
+    if ("retryAt" in polling) {
+      const delay = runs.profileRetryDelayMs({ variant: "binding_exhausted", resetsAt: polling.retryAt }, { now }, 0);
+      if (await condition(() => pending.commands.length > 0, delay)) return;
+      return move({ type: "quota_reset" });
+    }
+    const { hostId, provider, providerAccountRef } = polling;
     if (polling.reportedReset && quotaRetries >= MAX_QUOTA_RETRIES)
       throw ApplicationFailure.nonRetryable(`The run still hit a plan limit of ${provider}`, "quota_retries_exhausted");
     const delay = runs.profileRetryDelayMs(polling, { now }, misses);

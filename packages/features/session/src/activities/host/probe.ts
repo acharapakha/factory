@@ -4,6 +4,7 @@ import {
   type SessionProbeRequest,
   type SessionProbeResult,
   validateContract,
+  type WorkerStatus,
 } from "@acharapakha/factory-contracts";
 import {
   type CredentialProbeState,
@@ -123,18 +124,45 @@ export function checks(options: SessionHostOptions, profileId: string, runtime: 
     state = done.value.state;
     return answer;
   }
-  async function passed(approved: ProgramPins, signal?: AbortSignal) {
-    requireHost(state?.tag === "isolated", "check_missing");
+  async function current(approved: ProgramPins | undefined, signal?: AbortSignal) {
+    const checked = state;
+    requireHost(checked?.tag === "isolated", "check_missing");
     const pins = await runtime.pins(signal);
+    requireHost(state === checked, "check_missing");
     const changed =
       pins.provider !== provider || !sameProbeTuple(state.tuple, tuple(pins)) || !sameTools(pins.expectedTools, tools);
-    if (!changed && sameProbeTuple(tuple(approved), tuple(pins))) return { pins, evidence: state.evidenceRef };
+    if (!changed && (!approved || sameProbeTuple(tuple(approved), tuple(pins))))
+      return { pins, evidence: state.evidenceRef };
     if (changed) withdraw(tuple(pins));
     options.report(
       "program_changed",
       `The program or settings for ${profileId} differ from the check or release. Start the factory again.`,
     );
-    throw new Refusal(changed ? "check_missing" : "program_changed");
+    throw new Refusal(changed && approved ? "check_missing" : "program_changed");
+  }
+  async function status(signal: AbortSignal): Promise<WorkerStatus["profiles"][number]> {
+    try {
+      const { pins } = await current(undefined, signal);
+      const { adapterVersion, cliVersion, cliDigest, configDigest } = pins;
+      return {
+        variant: "ready",
+        profileId,
+        provider,
+        providerAccountRef,
+        pollQuota: typeof runtime.pollQuota === "function",
+        adapterVersion,
+        cliVersion,
+        cliDigest,
+        configDigest,
+      };
+    } catch (error) {
+      const reason = error instanceof Refusal ? error.message : undefined;
+      return {
+        variant: "refused",
+        profileId,
+        reason: reason === "check_missing" || reason === "program_changed" ? reason : "program_unavailable",
+      };
+    }
   }
   return {
     profileId,
@@ -145,6 +173,7 @@ export function checks(options: SessionHostOptions, profileId: string, runtime: 
     sessions: nativeSessions(runtime),
     probe,
     withdraw,
-    passed,
+    status,
+    passed: (approved: ProgramPins, signal?: AbortSignal) => current(approved, signal),
   };
 }

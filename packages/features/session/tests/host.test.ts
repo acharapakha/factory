@@ -219,6 +219,33 @@ test("every program pin must match the release before a sandbox is made", async 
   assert.deepEqual(f.sandboxes, []);
 });
 
+test("worker status withdraws a changed check and gives no program output", async (t) => {
+  const f = fixtureHost(t);
+  const a = await f.open();
+  const status = a.calls["session.workerStatus.v1"];
+  const request = { projectId: scope.projectId, hostId: f.options.hostId };
+  await assert.rejects(status({ ...request, hostId: "other" }), /invalid_request/);
+  const { expectedTools, ...pins } = f.pins;
+  assert.deepEqual(await status(request), {
+    ...request,
+    profiles: [{ ...pins, variant: "ready", profileId: "profile", providerAccountRef: "account", pollQuota: false }],
+  });
+  f.state.pinsFault = new Error(raw);
+  assert.deepEqual((await status(request)).profiles, [
+    { variant: "refused", profileId: "profile", reason: "program_unavailable" },
+  ]);
+  delete f.state.pinsFault;
+  f.pins.configDigest = hash("changed");
+  assert.deepEqual((await status(request)).profiles, [
+    { variant: "refused", profileId: "profile", reason: "program_changed" },
+  ]);
+  f.pins.configDigest = pins.configDigest;
+  assert.deepEqual((await status(request)).profiles, [
+    { variant: "refused", profileId: "profile", reason: "check_missing" },
+  ]);
+  assert.deepEqual(f.sandboxes, []);
+});
+
 // Two profile pools still have just one host, and a failed check of one can't withdraw the other's pass.
 test("the assembly selects Codex even when Claude is unavailable", async (t) => {
   const f = fixtureHost(t);
@@ -234,6 +261,7 @@ test("the assembly selects Codex even when Claude is unavailable", async (t) => 
       ? create(options)
       : {
           ...codex.options.createRuntime(options),
+          pollQuota: async () => null,
           provider: "codex",
           capabilities: () => ({ runsOn: "host", resume: false }),
         };
@@ -247,6 +275,14 @@ test("the assembly selects Codex even when Claude is unavailable", async (t) => 
   f.state.check = "timeout";
   assert.equal((await a.check()).outcome, "timeout");
   const poll = a.calls["session.pollQuota.v1"];
+  const { profiles } = await a.calls["session.workerStatus.v1"]({
+    projectId: scope.projectId,
+    hostId: f.options.hostId,
+  });
+  assert.equal(profiles[0]?.variant, "refused");
+  assert.ok(
+    profiles[1]?.variant === "ready" && profiles[1].pollQuota && profiles[1].providerAccountRef === providerAccountRef,
+  );
   const query = { projectId: scope.projectId, provider: "codex", providerAccountRef };
   assert.equal((await poll(query)).variant, "unavailable");
   await assert.rejects(poll({ ...query, providerAccountRef: "account" }), /access_denied/);

@@ -86,4 +86,5 @@ export const TABLE: readonly Line[] = [
   standIn("session.readJournal.v1", run.readJournal),
   standIn("session.teardown.v1", run.teardown),
   offThePath("session.pollQuota.v1"),
+  offThePath("session.workerStatus.v1"),
 ];

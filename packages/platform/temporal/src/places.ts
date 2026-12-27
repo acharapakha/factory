@@ -119,7 +119,7 @@ const ACTIVITIES: Readonly<Record<ActivityName, ContractPlaces>> = {
   "remediation.tombstone.v1": { ...itemOnly, project: PROJECT },
   "remediation.verifyRotation.v1": { ...itemOnly, project: PROJECT },
   "scheduling.admit.v1": { ...runOnly, project: PROJECT, run: RUN_AND_FENCE },
-  "scheduling.chooseProfile.v1": { ...runOnly, project: PROJECT, run: FENCE },
+  "scheduling.chooseProfile.v1": { ...runOnly, project: ["projectId", "workerStatus.projectId?"], run: FENCE },
   "scheduling.release.v1": { ...runOnly, project: PROJECT, run: RUN_AND_FENCE },
   "session.abandonTurn.v1": { ...runOnly, project: TURN, run: FENCE },
   "session.bindRunToken.v1": { ...runOnly, project: PROJECT, run: FENCE },
@@ -152,6 +152,7 @@ const ACTIVITIES: Readonly<Record<ActivityName, ContractPlaces>> = {
     run: FENCE,
   },
   "session.teardown.v1": { ...runOnly, project: PROJECT, run: RUN_AND_FENCE },
+  "session.workerStatus.v1": { ...runOnly, project: PROJECT },
   "settings.recordItemExtension.v1": { ...itemOnly, project: PROJECT, item: ITEM },
   "settings.snapshot.v1": {
     workflows: ["work_item", "run"],

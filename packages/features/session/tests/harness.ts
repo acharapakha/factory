@@ -19,7 +19,7 @@ const labels = { sensitive: false, untrusted: false, uSources: [], sSources: [] 
 export const projectId = "p-1";
 const account = { provider: "provider", providerAccountRef: "account" };
 export const selected = { variant: "selected", ...account, profileId: "profile", skipped: [] } as const;
-export const exhausted = { variant: "binding_exhausted", ...account, hostId: "host", skipped: [] } as const;
+
 export function completion(
   { logicalTurn, fence }: Pick<wire.TurnExecution, "logicalTurn" | "fence">,
   turnOutcome: Extract<wire.TurnExecutionResult, { variant: "completed" }>["turnOutcome"] = "result",
@@ -293,7 +293,7 @@ export class Lab {
     return this.env.client.workflow.getHandle(`run/${f.start.runId}`);
   }
   stopHost!: () => void;
-  async run(f: ReturnType<typeof fixture>, act?: () => Promise<void>, pollHost?: string) {
+  async run(f: { start: wire.RunStart; fakes: Partial<AllActivities> }, act?: () => Promise<void>, pollHost?: string) {
     const fakes = (site: "host" | "control") =>
       Object.fromEntries(
         activityNames.flatMap((name) => {

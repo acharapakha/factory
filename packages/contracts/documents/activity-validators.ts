@@ -329,6 +329,10 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
     validateInput: (v) => contractErrors(["urn:factory:session:TeardownRequest:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:session:TeardownResult:1"], v),
   },
+  "session.workerStatus.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:session:WorkerStatusRequest:1"], v),
+    validateOutput: (v) => contractResultErrors(["urn:factory:session:WorkerStatus:1"], v),
+  },
   "settings.recordItemExtension.v1": {
     validateInput: (v) => contractErrors(["urn:factory:settings:ItemExtensionRequest:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:settings:ItemExtensionReceipt:1"], v),

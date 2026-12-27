@@ -39,6 +39,7 @@ async function chooseProfile(
   { context, hostId }: SchedulingHost,
   request: ProfileChoiceRequest,
 ): Promise<ProfileChoice> {
+  if (request.role !== undefined) refuse("Role selection is unavailable");
   const { itemId, traversalId, runtimeManifestRef, selectionRevision } = request;
   const selected = await stored(readStageRuntime(context, itemId, traversalId));
   if (selected?.runtimeManifestRef !== runtimeManifestRef || selected.selectionRevision !== selectionRevision)

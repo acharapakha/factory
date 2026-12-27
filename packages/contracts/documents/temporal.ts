@@ -178,6 +178,8 @@ import type { TurnAbandonRequest } from "../generated/types/session/TurnAbandonR
 import type { TurnExecution } from "../generated/types/session/TurnExecution.ts";
 import type { TurnExecutionResult } from "../generated/types/session/TurnExecutionResult.ts";
 import type { TurnReservationRequest } from "../generated/types/session/TurnReservationRequest.ts";
+import type { WorkerStatus } from "../generated/types/session/WorkerStatus.ts";
+import type { WorkerStatusRequest } from "../generated/types/session/WorkerStatusRequest.ts";
 import type { ItemExtensionReceipt } from "../generated/types/settings/ItemExtensionReceipt.ts";
 import type { ItemExtensionRequest } from "../generated/types/settings/ItemExtensionRequest.ts";
 import type { SettingsSnapshotActivatedEvent } from "../generated/types/settings/SettingsSnapshotActivatedEvent.ts";
@@ -283,6 +285,7 @@ export const activityNames = [
   "session.reserveTurn.v1",
   "session.runTurn.v1",
   "session.teardown.v1",
+  "session.workerStatus.v1",
   "settings.recordItemExtension.v1",
   "settings.snapshot.v1",
   "usage.observe.v1",
@@ -454,6 +457,7 @@ export const activities = {
   "session.reserveTurn.v1": { kind: "activity", name: "session.reserveTurn.v1", execution: "control" } as const,
   "session.runTurn.v1": { kind: "activity", name: "session.runTurn.v1", execution: "host" } as const,
   "session.teardown.v1": { kind: "activity", name: "session.teardown.v1", execution: "host" } as const,
+  "session.workerStatus.v1": { kind: "activity", name: "session.workerStatus.v1", execution: "host" } as const,
   "settings.recordItemExtension.v1": {
     kind: "activity",
     name: "settings.recordItemExtension.v1",
@@ -550,6 +554,7 @@ export interface AllActivities {
   readonly "session.reserveTurn.v1": (input: TurnReservationRequest) => Promise<LogicalTurn>;
   readonly "session.runTurn.v1": (input: TurnExecution) => Promise<TurnExecutionResult>;
   readonly "session.teardown.v1": (input: TeardownRequest) => Promise<TeardownResult>;
+  readonly "session.workerStatus.v1": (input: WorkerStatusRequest) => Promise<WorkerStatus>;
   readonly "settings.recordItemExtension.v1": (input: ItemExtensionRequest) => Promise<ItemExtensionReceipt>;
   readonly "settings.snapshot.v1": (input: SettingsSnapshotRequest) => Promise<SettingsSnapshotResult>;
   readonly "usage.observe.v1": (input: QuotaObservation) => Promise<ObservationDisposition>;

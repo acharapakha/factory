@@ -923,6 +923,14 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "none",
   },
   {
+    id: "session.workerStatus.v1",
+    kind: "activity",
+    execution: "host",
+    callers: ["session.RunWorkflow"],
+    authority: "workflowControl",
+    identity: "none",
+  },
+  {
     id: "settings.recordItemExtension.v1",
     kind: "activity",
     execution: "control",

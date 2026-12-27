@@ -95,6 +95,14 @@ export function declaredCalls(count: () => void) {
     bindRunToken: activity("session.bindRunToken.v1", (i) => callActivity("session.bindRunToken.v1", write, i)),
     commitTurn: activity("session.commitTurn.v1", (i) => callActivity("session.commitTurn.v1", write, i)),
     fenceAttempt: activity("session.fenceAttempt.v1", (i) => callActivity("session.fenceAttempt.v1", write, i)),
+    workerStatus: (hostId: string) =>
+      activity("session.workerStatus.v1", (i) =>
+        callActivity(
+          "session.workerStatus.v1",
+          { ...host(hostId), startToCloseTimeout: "15s", scheduleToCloseTimeout: "1m" },
+          i,
+        ),
+      ),
     pollQuota: (hostId: string) =>
       activity("session.pollQuota.v1", (i) => callActivity("session.pollQuota.v1", host(hostId), i)),
     prepareCommit: activity("session.prepareCommit.v1", (i) => callActivity("session.prepareCommit.v1", write, i)),

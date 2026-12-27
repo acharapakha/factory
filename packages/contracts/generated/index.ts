@@ -380,6 +380,8 @@ export type { TurnExecution } from "./types/session/TurnExecution.ts";
 export type { TurnExecutionResult } from "./types/session/TurnExecutionResult.ts";
 export type { TurnLoss } from "./types/session/TurnLoss.ts";
 export type { TurnReservationRequest } from "./types/session/TurnReservationRequest.ts";
+export type { WorkerStatus } from "./types/session/WorkerStatus.ts";
+export type { WorkerStatusRequest } from "./types/session/WorkerStatusRequest.ts";
 export type { EffectiveSettings } from "./types/settings/EffectiveSettings.ts";
 export type { EnrollmentCheck } from "./types/settings/EnrollmentCheck.ts";
 export type { EnrollmentControl } from "./types/settings/EnrollmentControl.ts";
@@ -927,6 +929,8 @@ export {
   validateTurnExecutionResult,
   validateTurnLoss,
   validateTurnReservationRequest,
+  validateWorkerStatus,
+  validateWorkerStatusRequest,
 } from "./validators/session.js";
 export {
   validateEnrollmentCheck,

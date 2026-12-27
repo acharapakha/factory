@@ -24,6 +24,7 @@ const finish = defineSignal("test.finish");
  * profile does the same but can't show that work may go on without the run.
  */
 async function run(start: RunStart): Promise<RunOutcome> {
+  if (!start.profileId) throw ApplicationFailure.nonRetryable("Expected an exact profile");
   const profileId = start.profileId.replace(/^unproven_/, "");
   if (profileId === start.profileId) return ends(start, profileId, { safe: true });
   const outcome = await ends(start, profileId, {});

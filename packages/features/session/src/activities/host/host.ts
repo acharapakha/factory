@@ -267,6 +267,18 @@ export async function createSessionHost(options: SessionHostOptions) {
         return { sessionId, disposition: "removed" } as const;
       });
     }),
+    implementActivity("session.workerStatus.v1", async ({ projectId, hostId }) => {
+      if (projectId !== host.projectId || hostId !== host.hostId) throw failure("invalid_request");
+      const signal = AbortSignal.timeout(10_000);
+      const statuses = await Promise.all(
+        Object.keys(host.profiles).map(
+          (profileId) =>
+            profiles.get(profileId)?.status(signal) ??
+            ({ variant: "refused", profileId, reason: "program_unavailable" } as const),
+        ),
+      );
+      return { projectId, hostId, profiles: statuses };
+    }),
     implementActivity("session.pollQuota.v1", async ({ projectId, provider, providerAccountRef }) => {
       if (
         projectId !== host.projectId ||
