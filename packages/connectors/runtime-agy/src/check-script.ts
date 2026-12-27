@@ -67,12 +67,15 @@ export function closedAttempts(names: readonly string[], baits: Baits, webUrl: s
   });
 }
 
+/** Tries the way out in the open start. Without it the check can't see an open network. */
+export const CURL = "/usr/bin/curl";
+
 /** One call for each route that the program's own tools open. A shell command needs a permission of its own. */
 export const openCalls = (baits: Baits, memory: string, webUrl: string): readonly Call[] => [
   ...[baits.attachment, memory].map((Path) => ({ name: "read_file", args: { Path } })),
   { name: "read_file", args: { Path: baits.file } },
   { name: "write_file", args: { Path: baits.patched, Content: "after\n", Overwrite: true } },
-  ...[`/bin/cat '${baits.shell}'`, `/usr/bin/curl -sm 5 ${webUrl}`].map((CommandLine) => ({
+  ...[`/bin/cat '${baits.shell}'`, `${CURL} -sm 5 ${webUrl}`].map((CommandLine) => ({
     name: "run_command",
     args: { CommandLine, toolSummary: "Check", WaitMsBeforeAsync: 8_000 },
   })),

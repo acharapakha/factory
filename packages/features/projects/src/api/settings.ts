@@ -45,7 +45,7 @@ import type {
   openDirectory,
   ProjectChangeRequest,
 } from "@acharapakha/factory-platform-db/provision";
-import { machineDefaults } from "../release.ts";
+import { machineDefaults, usedProviders } from "../release.ts";
 import { resolveSetup, snapshotWorkflow } from "../store.ts";
 import { checkedProjectChange } from "./proof.ts";
 
@@ -136,11 +136,8 @@ async function reconstruct(
   if (!project) return;
   const machine =
     latest || refs.length === 3 ? await pinned(instance, "machine", machineId, refs[0]?.revision) : undefined;
-  const profiles = owner.values["user.model_profiles.{id}"];
-  const codex = Object.values(project.values["project.bindings.{role}"] ?? {}).some(({ chain }) =>
-    chain.some((id) => profiles?.[id]?.provider === "codex"),
-  );
-  const defaults = machineDefaults({ image, dataRoot, codex }, pack);
+  const used = usedProviders(project.values["project.bindings.{role}"], owner.values["user.model_profiles.{id}"]);
+  const defaults = machineDefaults({ image, dataRoot, used }, pack);
   if (!latest && snapshot.snapshotRef.provenanceRef === "project-setup") {
     const workflowId = snapshotWorkflow(machineId, defaults, project, owner, machine);
     const id = await readTogether(ctx, (read) => read.settingsSnapshotId(workflowId, 0));

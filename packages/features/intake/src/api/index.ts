@@ -252,8 +252,7 @@ export function buildWorkItemStart(
         if (!chain?.length) return err(`one_profile:${primaryRole}`);
         for (const id of chain) {
           const profile = choices.profiles[id];
-          if (!profile || (profile.provider !== "claude" && profile.provider !== "codex"))
-            return err(`unknown_profile:${id}`);
+          if (!profile || !["claude", "codex", "agy"].includes(profile.provider)) return err(`unknown_profile:${id}`);
           if (chain.length === 1) selected = profile.provider;
         }
       }
