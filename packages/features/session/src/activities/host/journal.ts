@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
   type Digest,
+  type Fence,
   type JournalRef,
   type JournalRequest,
   type LogicalTurn,
@@ -15,6 +16,7 @@ import {
 import { canonicalJson } from "@acharapakha/factory-contracts/digest";
 import { isCurrent } from "@acharapakha/factory-domain/runs";
 import type { SessionHostOptions } from "./bindings.ts";
+import { hostClean } from "./cleanup.ts";
 import { hash, Refusal, read, replace, requireHost } from "./private.ts";
 
 type Found = Extract<JournalRef, { variant: "found" }>;
@@ -98,6 +100,16 @@ async function open(root: string, journalId: string) {
   );
   return { execution, record };
 }
+/** After workflow closure a host may still be sealing a completion or limit. Check every attempt after cleanup. */
+export async function canAbandonTurn(root: string, turn: LogicalTurn, lineage: readonly Fence[]) {
+  if (!(await hostClean(root))) return false;
+  for (const { runId, attemptId } of lineage) {
+    const found = await open(root, nameOf(turn, runId, attemptId));
+    if (found?.record.result) return false;
+  }
+  return true;
+}
+
 /** The run that a stored journal is of, or `undefined` when there is none under this name. */
 export const runOf = async (root: string, journalId: string) => (await open(root, journalId))?.record.runId;
 export function journal(root: string, execution: TurnExecution) {

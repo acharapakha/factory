@@ -119,19 +119,25 @@ async function checkServers(urls: ServerUrls, token: string, signal: AbortSignal
  * The tokens of one turn. The program tells them after each answer of the model and again as a sum at the end. After a
  * stop the sum can know more than the answers did. Without it nobody knows what the last answer used, so there is no
  * total: a spending limit would take a part for the whole. After a failure a sum of zero counts only if the provider
- * refused before the model began an answer.
+ * refused before the model took any step.
  */
 function meter() {
   const NAMES = ["inputTokens", "outputTokens", "cachedTokens"] as const;
   /** By answer: a report that comes again replaces the one before. */
   const answers = new Map<string, Usage>();
+  let begun = false;
+  let retries = 0;
   let result: Result | undefined;
   return {
     read(frame: Frame): void {
+      if (["text", "tool", "unnamed", "shortened"].includes(frame.kind)) begun = true;
+      // One such line comes with a refusal. With more of them nobody knows how the earlier tries ended.
+      if (frame.kind === "retry" && ++retries > 1) begun = true;
       if (frame.kind === "text") answers.set(frame.id, { ...answers.get(frame.id), ...frame.usage });
       else if (frame.kind === "completed" || frame.kind === "failed") result = frame;
     },
-    total(): Usage | undefined {
+    /** `readable`: every line was understood. Another one could stand for work. */
+    total(readable: boolean): Usage | undefined {
       if (result === undefined) return undefined;
       const { usage: sum } = result;
       const known = NAMES.flatMap((name) => {
@@ -141,7 +147,7 @@ function meter() {
         return [[name, Math.max(told, count)] as const];
       });
       const refused = result.kind === "failed" && ["quota", "rate", "login"].includes(result.cause);
-      const proven = result.kind === "completed" || (refused && answers.size === 0);
+      const proven = result.kind === "completed" || (refused && readable && !begun);
       return proven || known.some(([, count]) => count > 0) ? Object.fromEntries(known) : undefined;
     },
   };
@@ -229,6 +235,8 @@ class Output {
         return [];
       case "tool":
         return this.#tool(frame);
+      case "shortened":
+        return [];
       case "unnamed":
         this.#expectFinished();
         this.#answered = false;
@@ -370,7 +378,7 @@ async function* readTurn(plan: SessionPlan, reading: Reading, program: Program):
     } catch (error) {
       fail(error);
     }
-  const usage = tokens.total();
+  const usage = tokens.total(problem === undefined);
   if (usage && output.opened) yield { type: "usage", ...usage, quality: "exact" };
   if (problem !== undefined) throw problem;
   return end ?? failure("transient", "output_ended_early");

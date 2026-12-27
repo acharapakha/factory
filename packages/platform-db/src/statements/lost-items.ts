@@ -1,4 +1,11 @@
-import { type RunId, validateId, validateRunId } from "@acharapakha/factory-contracts";
+import {
+  type RunId,
+  validateFence,
+  validateId,
+  validateLogicalTurn,
+  validateRunId,
+} from "@acharapakha/factory-contracts";
+import { counter } from "./core.ts";
 import { declare } from "./declare.ts";
 import { MAY_HAVE_APPLIED } from "./effects.ts";
 import { OPEN_WORK } from "./releases.ts";
@@ -26,6 +33,8 @@ export const otherWork = declare<[string], boolean>(
   () => true,
 );
 
+const ended = "f.run_state->>'tag' in ('completed','failed','superseded','cancelled')";
+
 // Runtime selection links a run to its item even before its first assembly.
 export const itemRuns = declare<
   [string, readonly string[]],
@@ -38,7 +47,7 @@ export const itemRuns = declare<
     join public.stage_runtime_pins p on p.stage_runtime_ref=a.result->>'stageRuntimeRef'
     where a.workflow_id='run/'||f.run_id and a.operation='releases.resolveRuntime.v1'
     order by a.effect_seq desc limit 1)) as item_id,
-    coalesce(f.run_state->>'tag','') not in ('completed','failed','superseded','cancelled') as unfinished
+    not coalesce(${ended},false) as unfinished
   from public.run_fences f left join public.runs r using(project_id,run_id)
  ), wanted as (
   select run_id,unfinished,item_id<>$1 as other_item,
@@ -73,9 +82,58 @@ export const sentOperation = declare<[string], string>(
   },
 );
 
-// A terminated child may have left its last logical turn reserved. The caller holds its fence.
+function reservation(row: Readonly<Record<string, unknown>>) {
+  const { run_id: runId, lineage } = row;
+  const turn = {
+    projectId: row.project_id,
+    assignmentId: row.assignment_id,
+    logicalTurnSeq: counter(row.logical_turn_seq),
+  };
+  if (
+    !validateRunId(runId) ||
+    !validateLogicalTurn(turn) ||
+    !Array.isArray(lineage) ||
+    !lineage.length ||
+    !lineage.every(validateFence) ||
+    lineage.some((f) => f.runId !== runId)
+  )
+    throw new Error("Invalid reserved turn");
+  return { runId, turn, lineage, sealed: row.sealed === true };
+}
+
+const pending = "t.reserved and t.checkpoint is null";
+const fields =
+  "t.project_id,t.run_id,t.assignment_id,t.logical_turn_seq,t.lineage,t.sealed_digest is not null as sealed";
+export const reserved = declare<[readonly RunId[]], ReturnType<typeof reservation>>(
+  "callback",
+  `select ${fields} from public.turns t where ${pending} and t.run_id=any($1::varchar[])`,
+  reservation,
+);
+
+export const leftoverLimit = 16;
+export const leftovers = declare<[string], ReturnType<typeof reservation>>(
+  "callback",
+  `select ${fields} from public.turns t join public.run_fences f using(project_id,run_id)
+   join public.runs r using(project_id,run_id)
+   where t.run_id collate "C" > $1 and ${pending} and ${ended} and not exists (
+     select from public.stage_turns s where s.active and
+       (s.project_id,s.item_id,s.traversal_id)=(r.project_id,r.item_id,r.traversal_id))
+   order by t.run_id collate "C" limit ${leftoverLimit}`,
+  reservation,
+);
+
+// The caller stops this run under its fence in the same transaction.
 export const abandonReserved = declare<[string], void>(
   "callback",
   "update public.turns set reserved=false,abandon_reason='stop_or_cancel' where run_id=$1 and reserved",
+  () => {},
+);
+
+// The caller holds the run fence. A checkpoint, seal or adoption since inspection wins.
+export const abandonLeftover = declare<[string, string, number, string], void>(
+  "callback",
+  `update public.turns t set reserved=false,abandon_reason='stop_or_cancel'
+   where t.run_id=$1 and t.assignment_id=$2 and t.logical_turn_seq=$3 and t.lineage=$4 and t.sealed_digest is null and ${pending}
+     and exists(select from public.run_fences f where f.run_id=t.run_id and f.project_id=t.project_id and ${ended})`,
   () => {},
 );
