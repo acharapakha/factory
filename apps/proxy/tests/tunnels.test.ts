@@ -532,6 +532,16 @@ test("a new project file opens its host within a second, and removing it closes 
   assert.equal((await ask()).status, 200);
 });
 
+// Why: the runner writes a run's grant and starts its container at once. Its first request can come before the next poll.
+test("a run whose grant was just written is let through at once, and an unknown one still isn't", async (t) => {
+  const { ask, write } = await setup(t);
+  for (const name of ["one", "two", "three"]) {
+    write([run([host], { tokenSha256: sha256(name) })], projectFile);
+    assert.equal((await ask(undefined, `${name}:`)).status, 200);
+  }
+  assert.equal((await ask(undefined, "never:")).status, 407);
+});
+
 // Why: the folder is a trust boundary; symbolic links and non-project filenames must never open a host.
 test("symbolic links and names that aren't a project's file are refused", async (t) => {
   const away = mkdtempSync(join(tmpdir(), "proxy-away-"));

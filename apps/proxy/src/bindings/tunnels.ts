@@ -4,6 +4,7 @@ import { createServer, STATUS_CODES } from "node:http";
 import { connect, type Socket } from "node:net";
 import { join } from "node:path";
 import type { Duplex } from "node:stream";
+import { setTimeout as delay } from "node:timers/promises";
 import { isPublic } from "./addresses.ts";
 import { greetingReader } from "./greeting.ts";
 import { findRun, isHostName, type Run, readSettings, tokenDigest } from "./settings.ts";
@@ -282,7 +283,7 @@ export async function startProxy(options: ProxyOptions) {
     });
   });
   server.on("clientError", (_error, socket) => socket.destroy());
-  server.on("connect", (request, _duplex, head) => {
+  server.on("connect", async (request, _duplex, head) => {
     const client = request.socket;
     client.setTimeout(0);
     const { localAddress } = client;
@@ -290,7 +291,16 @@ export async function startProxy(options: ProxyOptions) {
     const host = isHostName(name) ? name : null;
     const digest = tokenDigest(request.headers["proxy-authorization"]);
     if (!digest || localAddress === undefined) return refuse(client, host, "no_run");
-    const run = findRun(runs, digest, localAddress);
+    let run = findRun(runs, digest, localAddress);
+    if (!run) {
+      // A run may ask before its grant was read. Hold it for one poll, so a caller can't make the proxy read files.
+      const broken = () => client.destroy();
+      client.on("error", broken);
+      await delay(pollMs);
+      client.off("error", broken);
+      if (client.destroyed) return;
+      run = findRun(runs, digest, localAddress);
+    }
     if (!run) return refuse(client, host, "no_run");
     if (host === null || port !== "443" || !run.hosts.has(host)) return refuse(client, host, "host_not_listed");
     void open(client, head, { file: run.file, digest, localAddress, host });
@@ -306,6 +316,7 @@ export async function startProxy(options: ProxyOptions) {
     address: () => server.address(),
     async stop() {
       clearInterval(poll);
+      runs = []; // A caller that is still held gets no tunnel.
       server.close();
       server.closeAllConnections();
       await Promise.all([...tunnels].map((tunnel) => tunnel.close("stopped")));
