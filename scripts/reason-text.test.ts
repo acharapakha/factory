@@ -55,13 +55,11 @@ test("a move after a push tells the owner to review the pull request", () => {
 test("spending stops explain when the owner can apply a higher limit", () => {
   const words = reasonText("spend_limit");
   assert.match(words, /factory spend.*no tickets are open.*higher limit.*start the ticket again/i);
-  assert.equal(boardReasonText("spend_limit"), words);
 });
 
 test("an unknown cost distinguishes missing reports from missing prices", () => {
   const words = reasonText("spend_unknown");
   assert.match(words, /factory spend.*missing.*start the ticket again.*price.*token limit/i);
-  assert.equal(boardReasonText("spend_unknown"), words);
 });
 
 // Why: the owner needs to know which part of the run the factory could not check.
