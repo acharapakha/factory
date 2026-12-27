@@ -22,7 +22,7 @@ public final class FactoryDesk {
   /// How many pages show it.
   @ObservationIgnored private var pages: [Subject: Int] = [:]
   /// The factory knows only the last question about a request, so the next one waits for the one before.
-  @ObservationIgnored private var questions: [ApprovalID: Task<Void, Never>] = [:]
+  @ObservationIgnored private(set) var questions: [ApprovalID: (id: UUID, task: Task<Void, Never>)] = [:]
   /// Only asked what holds up a start. It sends nothing.
   @ObservationIgnored private let looking: CommandController
 
@@ -166,8 +166,7 @@ public final class FactoryDesk {
       what: what, subject: subject, facts: facts, readiness: isApproval ? .asking : .ready(needsCode: false))
     confirmation = mine
     guard isApproval, case .approval(let id) = subject, case .request(let digest, _) = facts else { return }
-    questions[id] = Task { [before = questions[id]] in
-      await before?.value
+    enqueue(id) { [self] in
       // Whoever has gone back meanwhile gets no question.
       guard confirmation?.id == mine.id else { return }
       let readiness: Confirmation.Readiness
@@ -177,8 +176,21 @@ public final class FactoryDesk {
       if confirmation?.id == mine.id { confirmation?.readiness = readiness }
     }
   }
+  private func enqueue(_ id: ApprovalID, _ work: @escaping @MainActor () async -> Void) {
+    let key = UUID()
+    questions[id] = (key, Task { [before = questions[id]?.task] in
+      await before?.value
+      await work()
+      if questions[id]?.id == key { questions[id] = nil }
+    })
+  }
   /// The owner says no, or goes to another decision or page.
-  public func goBack() { (confirmation, note) = (nil, nil) }
+  public func goBack() {
+    if confirmation?.what == .command(.approve), case .approval(let id) = confirmation?.subject {
+      enqueue(id) { [source] in await source.discardQuestion(for: id) }
+    }
+    (confirmation, note) = (nil, nil)
+  }
 
   /// Whether what is being confirmed is still as it was shown, and still offered. A view calls `checkConfirmation` when it
   /// changes.
@@ -186,7 +198,7 @@ public final class FactoryDesk {
   /// Closes a confirmation that no longer fits, and says why.
   public func checkConfirmation() {
     guard !isConfirmationValid, let old = confirmation else { return }
-    confirmation = nil
+    goBack()
     note =
       old.what == .giveUp
       ? "The confirmation was closed, because there is news about what you sent. Nothing was forgotten."

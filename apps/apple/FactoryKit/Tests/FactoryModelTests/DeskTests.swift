@@ -12,6 +12,8 @@ private actor Held: FactorySource {
   nonisolated let inner = StandInSource(.everyday, pace: 0.01)
   private(set) var sent: [FactoryCommand] = []
   private(set) var questions = 0
+  private(set) var prepared: ApprovalID?
+  func discardQuestion(for id: ApprovalID) async { if prepared == id { prepared = nil } }
   private var held: Set<Call> = []
   private var waiting: [Call: [CheckedContinuation<Void, Never>]] = [:]
   private var questionProblem: SourceProblem?
@@ -65,6 +67,7 @@ private actor Held: FactorySource {
     questions += 1
     await pass(.question)
     if let questionProblem { throw questionProblem }
+    prepared = approval
     return .yes
   }
   func send(_ command: FactoryCommand) async throws(AnswerLost) -> CommandAnswer {
@@ -146,7 +149,6 @@ private let item = FactoryDesk.Subject.item("item-35")
   await desk.approval(Fixtures.critical)?.card.refresh()
   desk.confirm(.command(.approve), about: subject)
   let second = try #require(desk.confirmation?.id)
-  for _ in 0..<100 { await Task.yield() }
   #expect(await source.questions == 1)
   await source.letOne(.question)
   try await until { await source.isWaiting(.question) }
@@ -157,8 +159,10 @@ private let item = FactoryDesk.Subject.item("item-35")
   // A rejection is chosen while the second one is open.
   desk.confirm(.command(.reject), about: subject)
   let rejection = try #require(desk.confirmation)
+  await source.failQuestion(.offline)
   await source.letOne(.question)
-  for _ in 0..<100 { await Task.yield() }
+  await desk.questions[Fixtures.critical]?.task.value
+  #expect(desk.questions.isEmpty)
   #expect(desk.confirmation == rejection)
   #expect(await !desk.carryOut(second, "No"))
   #expect(await !desk.carryOut(rejection.id, "  "))
@@ -173,6 +177,9 @@ private let item = FactoryDesk.Subject.item("item-35")
   desk.confirm(.command(.approve), about: subject)
   try await until { desk.confirmation?.readiness == .ready(needsCode: false) }
   desk.goBack()
+  await desk.questions[Fixtures.critical]?.task.value
+  #expect(desk.questions.isEmpty)
+  #expect(await source.prepared == nil)
   await source.failQuestion(.offline)
   desk.confirm(.command(.approve), about: subject)
   try await until { desk.confirmation?.readiness == .failed(.offline) }

@@ -53,7 +53,7 @@ public struct FactoryGate<Screens: View>: View {
       .background(theme.background)
       .factoryTheme(theme)
     } else if let command = session.stuck {
-      StuckNote(session: session, command: command)
+      StuckNote(session: session, command: command, signIn: session.signInID)
         .padding(FactorySpacing.sm)
         .background(theme.background)
         .factoryTheme(theme)
@@ -76,7 +76,7 @@ public struct FactoryGate<Screens: View>: View {
     case .unsettled(let command, let why):
       Notice(title: "A request from before has no answer", message: "\(command.action.text). \(why.text)") {
         Button("Ask again") { Task { await session.ask() } }
-        GoOnButton(title: "Stop asking and go on", session: session)
+        GoOnButton(title: "Stop asking and go on", session: session, id: command.id, signIn: session.signInID)
         SignOutButton()
       }
     case .unclear(let unreadable, let ofOthers):
@@ -88,7 +88,7 @@ public struct FactoryGate<Screens: View>: View {
           "They may have been carried out. Look at the present state before you decide anew. They stay noted on this device.",
         ].compactMap(\.self).joined(separator: " ")
       ) {
-        GoOnButton(title: "Go on", session: session)
+        GoOnButton(title: "Go on", session: session, id: nil, signIn: session.signInID)
         SignOutButton()
       }
     }
@@ -118,6 +118,7 @@ private struct Notice<Actions: View>: View {
 private struct StuckNote: View {
   let session: FactorySession
   let command: FactoryCommand
+  let signIn: UUID
   @State private var failed = false
 
   var body: some View {
@@ -129,9 +130,9 @@ private struct StuckNote: View {
     ) {
       VStack(alignment: .leading, spacing: FactorySpacing.sm) {
         Button("I have checked, let me send it again") {
-          Task { failed = await !session.answerStuck(sendAgain: true) }
+          Task { failed = await !session.answerStuck(command.id, signIn: signIn, sendAgain: true) }
         }
-        Button("Not now") { Task { _ = await session.answerStuck(sendAgain: false) } }
+        Button("Not now") { Task { _ = await session.answerStuck(command.id, signIn: signIn, sendAgain: false) } }
       }
       .buttonStyle(.bordered).controlSize(.large)
     }
@@ -142,10 +143,12 @@ private struct StuckNote: View {
 private struct GoOnButton: View {
   let title: String
   let session: FactorySession
+  let id: FactoryCommand.ID?
+  let signIn: UUID
   @State private var failed = false
 
   var body: some View {
-    Button(title) { Task { failed = await !session.giveUp() } }
+    Button(title) { Task { failed = await !session.giveUp(id, signIn: signIn) } }
       .notRemoved($failed)
   }
 }

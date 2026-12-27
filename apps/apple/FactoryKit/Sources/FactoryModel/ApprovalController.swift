@@ -68,8 +68,8 @@ public final class ApprovalController {
   public var title: String { listed?.title ?? card.state.value?.title ?? "Request \(id)" }
   /// What was done from here, as long as no card was asked for later. It says more than the older card that is shown.
   private var newer: FactoryCommand.Kind? {
-    guard let done = command.done, done.action.digest == digest else { return nil }
-    return card.state.readAt.map { $0 >= done.at } ?? false ? nil : done.action.kind
+    guard let done = command.done, done.digest == digest else { return nil }
+    return card.state.readAt.map { $0 >= done.at } ?? false ? nil : done.kind
   }
   /// How it was closed, by the newest that is known. Nil while it waits.
   public var end: ApprovalEnd? {
