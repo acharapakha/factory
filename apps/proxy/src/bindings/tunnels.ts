@@ -139,6 +139,8 @@ export async function startProxy(options: ProxyOptions) {
   const { settingsFile, log, resolve = publicDns, dial = dialTls, openingMs = 15_000 } = options;
   const folder = isFolder(settingsFile);
   const tunnels = new Set<Tunnel>();
+  /** Connections whose login the last snapshot doesn't have. The next one decides about them. */
+  const undecided = new Set<() => void>();
   let previous: Snapshot | null = null;
   let runs: readonly Run[] = [];
 
@@ -176,6 +178,11 @@ export async function startProxy(options: ProxyOptions) {
     };
     // Logged only when every one of them is closed, so the line proves it.
     void Promise.all(removed.map((tunnel) => tunnel.close("host_removed"))).then(() => log(entry));
+  }
+
+  function decide() {
+    for (const connection of undecided) connection();
+    undecided.clear();
   }
 
   function refuse(client: Duplex, host: string | null, answer: Refusal) {
@@ -290,10 +297,18 @@ export async function startProxy(options: ProxyOptions) {
     const host = isHostName(name) ? name : null;
     const digest = tokenDigest(request.headers["proxy-authorization"]);
     if (!digest || localAddress === undefined) return refuse(client, host, "no_run");
-    const run = findRun(runs, digest, localAddress);
-    if (!run) return refuse(client, host, "no_run");
-    if (host === null || port !== "443" || !run.hosts.has(host)) return refuse(client, host, "host_not_listed");
-    void open(client, head, { file: run.file, digest, localAddress, host });
+    const answer = () => {
+      if (client.destroyed) return log({ host, sent: 0, received: 0, answer: "broken" });
+      const run = findRun(runs, digest, localAddress);
+      if (!run) return refuse(client, host, "no_run");
+      if (host === null || port !== "443" || !run.hosts.has(host)) return refuse(client, host, "host_not_listed");
+      void open(client, head, { file: run.file, digest, localAddress, host });
+    };
+    if (findRun(runs, digest, localAddress)) return answer();
+    // A run may connect right after its settings were written, so an unknown login waits for the next poll.
+    // It doesn't cause a read of its own: any client could then make the proxy scan the folder.
+    client.on("error", () => client.destroy());
+    undecided.add(answer);
   });
 
   const listening = Promise.withResolvers<void>();
@@ -301,11 +316,15 @@ export async function startProxy(options: ProxyOptions) {
   server.listen(options.port, options.host, listening.resolve);
   await listening.promise;
   refresh();
-  const poll = setInterval(refresh, pollMs);
+  const poll = setInterval(() => {
+    refresh();
+    decide();
+  }, pollMs);
   return {
     address: () => server.address(),
     async stop() {
       clearInterval(poll);
+      decide();
       server.close();
       server.closeAllConnections();
       await Promise.all([...tunnels].map((tunnel) => tunnel.close("stopped")));

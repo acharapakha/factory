@@ -431,10 +431,12 @@ test("idle connections count against the run before CONNECT", { timeout: 30_000 
   for (const socket of idle) socket.destroy();
   // The proxy learns of each close on its own time. The test's own limit ends the wait.
   for (;;) {
-    const { status, socket } = await ask();
-    if (status === 200) break;
-    assert.equal(status, 503);
-    socket.destroy();
+    // A refusal closes without reading the request, so its answer can be lost to a reset.
+    const asked = await ask().catch(({ code }) => assert.match(code, /^(ECONNRESET|EPIPE)$/));
+    if (!asked) continue;
+    if (asked.status === 200) break;
+    assert.equal(asked.status, 503);
+    asked.socket.destroy();
   }
 });
 
@@ -683,15 +685,31 @@ test("unchanged settings are read once across polls and unknown connections", as
     beforeStart: `
     import fs from "node:fs";
     import { syncBuiltinESMExports } from "node:module";
-    const observe = (method) => {
+    let polling = true;
+    const observe = (method, always) => {
       const call = fs[method];
-      fs[method] = (...args) => { process.send({entry:{answer:method}}); return call(...args); };
+      fs[method] = (...args) => {
+        if (always || !polling) process.send({entry:{answer:method}});
+        return call(...args);
+      };
       syncBuiltinESMExports();
     };
-    observe("readSync");
-    observe("readFileSync");
-    globalThis.setInterval = (poll) => { poll(); observe("openSync"); };`,
+    observe("readSync", true);
+    observe("readFileSync", true);
+    observe("openSync", false);
+    const every = globalThis.setInterval;
+    globalThis.setInterval = (poll, ms) => {
+      polling = false;
+      return every(() => { polling = true; poll(); polling = false; }, ms);
+    };`,
   });
   assert.equal((await ask(undefined, "unknown:")).status, 407);
   assert.deepEqual(await answers(2), ["readSync", "no_run"]);
+});
+
+// Why: a run's container may connect before the next poll has read its settings, and tools don't ask twice.
+test("a run that connects right after its settings were written is let in", async (t) => {
+  const { ask, write } = await setup(t, { runs: [] });
+  write([run([host])]);
+  assert.equal((await ask()).status, 200);
 });
