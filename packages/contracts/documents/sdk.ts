@@ -27,6 +27,7 @@ import type {
   LeaseRenewInput,
   PauseWork,
   ProjectLifecycleCommand,
+  RequestProjectInput,
   ResourceRegisterInput,
   ResourceRetireInput,
   ResumeWork,
@@ -97,8 +98,11 @@ import {
 import {
   validateCapabilities,
   validateCreateProjectRequest,
+  validateInstanceProjects,
   validateProjectCapabilities,
   validateProjectLifecycleCommand,
+  validateRequestProjectInput,
+  validateRequestProjectResult,
 } from "../generated/validators/projects.js";
 import { validateSubmitApprovalDecision } from "../generated/validators/security.js";
 import {
@@ -1710,6 +1714,25 @@ export function createClient(options: ClientOptions) {
         body,
         { schemaId: "urn:factory:commands:MachineCommandReceipt:1" },
       );
+    },
+    async requestProject(body: RequestProjectInput, call?: CallOptions) {
+      if (!validateRequestProjectInput(body)) throw new TypeError("Invalid request");
+
+      return request(
+        "/v1/instance/project-requests",
+        "POST",
+        202,
+        validateRequestProjectResult,
+        call,
+        (result) => result.requestId === body.requestId,
+        body,
+        { schemaId: "urn:factory:projects:RequestProjectResult:1" },
+      );
+    },
+    async listInstanceProjects(call?: CallOptions) {
+      return request("/v1/instance/projects", "GET", 200, validateInstanceProjects, call, undefined, undefined, {
+        schemaId: "urn:factory:projects:InstanceProjects:1",
+      });
     },
     async issueInstanceSettingsChallenge(
       body: MachineCommand<IssueInstanceSettingsChallenge, "urn:factory:settings:IssueInstanceSettingsChallenge:1">,

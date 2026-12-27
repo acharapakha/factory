@@ -110,6 +110,216 @@
             "application/json": { "schema": { "$ref": "#/components/schemas/MachineCommandOfCreateProjectRequest_v1" } }
           }
         }
+      },
+      "get": {
+        "operationId": "ListInstanceProjects",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/InstanceProjects_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE, login_unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["human_owner", "chat"],
+        "x-factory-scope": "instance",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "login_unavailable"
+        ],
+        "x-factory-lifecycle": "draft"
+      }
+    },
+    "/v1/instance/project-requests": {
+      "post": {
+        "operationId": "RequestProject",
+        "parameters": [],
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RequestProjectResult_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "quarantined",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "IDEMPOTENCY_CONFLICT",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE, login_unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["human_owner", "chat"],
+        "x-factory-scope": "instance",
+        "x-factory-idempotency": "C",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "IDEMPOTENCY_CONFLICT",
+          "quarantined",
+          "login_unavailable"
+        ],
+        "x-factory-lifecycle": "draft",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RequestProjectInput_v1" } } }
+        }
       }
     },
     "/v1/instance/settings/challenges": {
@@ -1293,11 +1503,174 @@
           "initialSettingsRef": { "$ref": "#/components/schemas/Id_v1" }
         }
       },
+      "InstanceProjectState_v1": {
+        "title": "InstanceProjectState",
+        "$comment": "lifecycle: draft.",
+        "description": "Current state of a project or a request to add it.",
+        "type": "string",
+        "enum": ["checking", "setting_up", "starting", "ready", "down", "paused", "refused", "archived"]
+      },
+      "InstanceProjects_v1": {
+        "title": "InstanceProjects",
+        "$comment": "lifecycle: draft.",
+        "description": "Projects and requests to add projects on this instance.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["acceptsProjects", "projects"],
+        "properties": {
+          "acceptsProjects": { "type": "boolean" },
+          "closedBecause": {
+            "description": "The reason additions are closed when acceptsProjects is false.",
+            "type": "string",
+            "enum": ["maintenance", "restart_needed", "launcher_gone"]
+          },
+          "projects": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["name", "state"],
+              "properties": {
+                "name": { "$ref": "#/components/schemas/ProjectName_v1" },
+                "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+                "requestId": {
+                  "description": "The client-generated request ID, visible only to the caller who submitted it.",
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "state": { "$ref": "#/components/schemas/InstanceProjectState_v1" },
+                "since": { "$ref": "#/components/schemas/Instant_v1" },
+                "found": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "repository",
+                    "account",
+                    "baseBranch",
+                    "team",
+                    "profile",
+                    "model",
+                    "workType",
+                    "allowedHosts",
+                    "skippedPaths"
+                  ],
+                  "properties": {
+                    "repository": { "type": "string", "minLength": 3, "maxLength": 140 },
+                    "account": { "type": "string", "minLength": 1, "maxLength": 39 },
+                    "baseBranch": { "type": "string", "minLength": 1, "maxLength": 255 },
+                    "team": { "$ref": "#/components/schemas/ProjectTeamMatch_v1" },
+                    "profile": { "$ref": "#/components/schemas/Id_v1" },
+                    "model": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "workType": { "type": "string", "enum": ["ticket_without_validation", "ticket_with_review"] },
+                    "allowedHosts": {
+                      "type": "array",
+                      "items": { "type": "string", "minLength": 1, "maxLength": 253 }
+                    },
+                    "skippedPaths": {
+                      "description": "Protective path patterns from the source project that were omitted.",
+                      "type": "array",
+                      "items": { "type": "string", "minLength": 1 }
+                    }
+                  }
+                },
+                "problem": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["step", "code"],
+                  "properties": {
+                    "step": {
+                      "description": "Checking, or the setup step that failed.",
+                      "type": "string",
+                      "pattern": "^[a-z][a-z0-9_]{0,63}$"
+                    },
+                    "code": { "$ref": "#/components/schemas/ProjectRequestProblemCode_v1" },
+                    "subject": { "$ref": "#/components/schemas/ProjectName_v1" },
+                    "matches": { "type": "array", "items": { "$ref": "#/components/schemas/ProjectTeamMatch_v1" } }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
       "ProjectName_v1": {
         "title": "ProjectName",
         "description": "The tenant-stored name of a project.",
         "type": "string",
         "pattern": "^[a-z][a-z0-9-]{0,63}$"
+      },
+      "ProjectRequestProblemCode_v1": {
+        "title": "ProjectRequestProblemCode",
+        "$comment": "lifecycle: draft.",
+        "description": "A reason a project request was refused.",
+        "type": "string",
+        "enum": [
+          "repository_not_found",
+          "repository_empty",
+          "no_push_access",
+          "github_login",
+          "linear_login",
+          "team_not_found",
+          "team_ambiguous",
+          "team_in_use",
+          "repository_in_use",
+          "name_in_use",
+          "too_many_projects",
+          "passthrough_on",
+          "project_files_invalid",
+          "factory_outdated",
+          "setup_failed"
+        ]
+      },
+      "ProjectTeamMatch_v1": {
+        "title": "ProjectTeamMatch",
+        "$comment": "lifecycle: draft.",
+        "description": "A Linear team identified by its key and name.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["key", "name"],
+        "properties": {
+          "key": { "type": "string", "minLength": 1, "maxLength": 100 },
+          "name": { "type": "string", "minLength": 1, "maxLength": 100 }
+        }
+      },
+      "RequestProjectInput_v1": {
+        "title": "RequestProjectInput",
+        "$comment": "lifecycle: draft.",
+        "description": "Request a project from a GitHub repository and a Linear team. Reusing the client-generated requestId with the same content returns the same request. Reusing it with different content gives IDEMPOTENCY_CONFLICT.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["requestId", "repository", "linearTeam"],
+        "properties": {
+          "requestId": { "type": "string", "format": "uuid" },
+          "repository": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 159,
+            "pattern": "^(?:https://github\\.com/)?[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?/(?!\\.{1,2}$)[A-Za-z0-9._-]{1,100}$"
+          },
+          "linearTeam": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100,
+            "pattern": "^[^\\p{C}\\p{Z}](?:[^\\p{C}\\p{Zl}\\p{Zp}]*[^\\p{C}\\p{Z}])?$"
+          },
+          "name": { "$ref": "#/components/schemas/ProjectName_v1" }
+        }
+      },
+      "RequestProjectResult_v1": {
+        "title": "RequestProjectResult",
+        "$comment": "lifecycle: draft.",
+        "description": "The status of the accepted request, also visible on the instance project list.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["requestId", "name", "state", "since"],
+        "properties": {
+          "requestId": { "type": "string", "format": "uuid" },
+          "name": { "$ref": "#/components/schemas/ProjectName_v1" },
+          "state": { "$ref": "#/components/schemas/InstanceProjectState_v1" },
+          "since": { "$ref": "#/components/schemas/Instant_v1" }
+        }
       },
       "InstanceSettingsChallenge_v1": {
         "title": "InstanceSettingsChallenge",

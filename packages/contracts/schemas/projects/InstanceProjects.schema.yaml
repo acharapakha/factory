@@ -1,0 +1,64 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:projects:InstanceProjects:1
+title: InstanceProjects
+$comment: "lifecycle: draft."
+description: Projects and requests to add projects on this instance.
+type: object
+additionalProperties: false
+required: [acceptsProjects, projects]
+properties:
+  acceptsProjects: { type: boolean }
+  closedBecause:
+    description: The reason additions are closed when acceptsProjects is false.
+    type: string
+    enum: [maintenance, restart_needed, launcher_gone]
+  projects:
+    type: array
+    items:
+      type: object
+      additionalProperties: false
+      required: [name, state]
+      properties:
+        name: { $ref: "urn:factory:projects:ProjectName:1" }
+        projectId: { $ref: "urn:factory:common:ProjectId:1" }
+        requestId:
+          description: The client-generated request ID, visible only to the caller who submitted it.
+          type: string
+          format: uuid
+        state: { $ref: "urn:factory:projects:InstanceProjectState:1" }
+        since: { $ref: "urn:factory:common:Instant:1" }
+        found:
+          type: object
+          additionalProperties: false
+          required: [repository, account, baseBranch, team, profile, model, workType, allowedHosts, skippedPaths]
+          properties:
+            repository: { type: string, minLength: 3, maxLength: 140 }
+            account: { type: string, minLength: 1, maxLength: 39 }
+            baseBranch: { type: string, minLength: 1, maxLength: 255 }
+            team: { $ref: "urn:factory:projects:ProjectTeamMatch:1" }
+            profile: { $ref: "urn:factory:common:Id:1" }
+            model: { type: string, minLength: 1, maxLength: 128 }
+            workType:
+              type: string
+              enum: [ticket_without_validation, ticket_with_review]
+            allowedHosts:
+              type: array
+              items: { type: string, minLength: 1, maxLength: 253 }
+            skippedPaths:
+              description: Protective path patterns from the source project that were omitted.
+              type: array
+              items: { type: string, minLength: 1 }
+        problem:
+          type: object
+          additionalProperties: false
+          required: [step, code]
+          properties:
+            step:
+              description: Checking, or the setup step that failed.
+              type: string
+              pattern: "^[a-z][a-z0-9_]{0,63}$"
+            code: { $ref: "urn:factory:projects:ProjectRequestProblemCode:1" }
+            subject: { $ref: "urn:factory:projects:ProjectName:1" }
+            matches:
+              type: array
+              items: { $ref: "urn:factory:projects:ProjectTeamMatch:1" }

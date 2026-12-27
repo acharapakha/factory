@@ -262,6 +262,7 @@ test("catalogued routes are callable, with scoped paths, queries and one depreca
     "issueInstanceSettingsChallenge",
     "issueSettingsChallenge",
     "listHumanSteps",
+    "listInstanceProjects",
     "listLeases",
     "listWork",
     "pauseWork",
@@ -270,6 +271,7 @@ test("catalogued routes are callable, with scoped paths, queries and one depreca
     "releaseLease",
     "renewLease",
     "requestInteractiveAttach",
+    "requestProject",
     "resumeWork",
     "retireResource",
     "sendBackApproval",
@@ -706,6 +708,81 @@ test("the SDK submits project creation through the instance command route", asyn
   assert.deepEqual(await client.createProject(body), receipt);
   await assert.rejects(client.createProject({ ...body, payload: { ...body.payload, requestId: "other" } }), TypeError);
   assert.equal(fetch.mock.callCount(), 1);
+});
+
+test("the SDK validates and sends a plain project request and binds the accepted request ID", async (t) => {
+  const body = {
+    requestId: "2f7b755a-3ca4-4a46-92c7-8fd5d76ff6fc",
+    repository: "acme/docs",
+    linearTeam: "Docs – Équipe",
+  };
+  const result = { requestId: body.requestId, name: "docs", state: "checking", since: "2026-12-27T14:02:11.000Z" };
+  const requestUrl = `${baseUrl}/v1/instance/project-requests`;
+  const urlBody = {
+    ...body,
+    repository: `https://github.com/${"a".repeat(39)}/${"b".repeat(100)}`,
+    linearTeam: "É".repeat(100),
+    name: "docs",
+  };
+  const accepted = () => Response.json(result, { status: 202 });
+  const mismatched = Response.json({ ...result, requestId: "ccf66655-c353-4da7-a18d-c721c56e86ed" }, { status: 202 });
+  const requests = replies(t, accepted(), accepted(), mismatched);
+  const client = sdk.createClient(options);
+  for (const input of [
+    { ...body, requestId: "not-a-uuid" },
+    { ...body, repository: "http://github.com/acme/docs" },
+    { ...body, repository: "https://github.com.example/acme/docs" },
+    { ...body, repository: "https://github.com/acme/docs?branch=main" },
+    { ...body, repository: "acme/.." },
+    { ...body, repository: "acme/docs\n" },
+    { ...body, repository: `${"a".repeat(40)}/docs` },
+    { ...body, repository: `acme/${"b".repeat(101)}` },
+    { ...body, linearTeam: "" },
+    { ...body, linearTeam: " Docs " },
+    { ...body, linearTeam: "Docs\tTeam" },
+    { ...body, linearTeam: "Docs\u0085Team" },
+    { ...body, linearTeam: "Docs\u2028Team" },
+    { ...body, linearTeam: "a".repeat(101) },
+    { ...body, name: "Docs" },
+    { ...body, commandId: body.requestId },
+  ]) {
+    await assert.rejects(client.requestProject(input), /Invalid request/);
+  }
+  assert.equal(requests.length, 0);
+  assert.deepEqual(await client.requestProject(body), result);
+  assert.deepEqual(await client.requestProject(urlBody), result);
+  await assert.rejects(client.requestProject(body), /Invalid response target/);
+  for (const [i, request] of requests.entries()) {
+    assert.equal(request.url, requestUrl);
+    assert.equal(request.method, "POST");
+    assert.equal(request.headers.get("authorization"), "Bearer example");
+    assert.deepEqual(await request.json(), i === 1 ? urlBody : body);
+  }
+});
+
+test("the SDK lists ready projects and requests with closed states and reason codes", async (t) => {
+  const refused = {
+    name: "docs",
+    requestId: "2f7b755a-3ca4-4a46-92c7-8fd5d76ff6fc",
+    state: "refused",
+    problem: { step: "checking", code: "team_ambiguous", matches: [{ key: "DOC", name: "Docs" }] },
+  };
+  const view = fixture("projects/InstanceProjects/projects-and-requests");
+  const requests = replies(
+    t,
+    Response.json(view),
+    Response.json({ ...view, projects: [{ ...refused, state: "unknown" }] }),
+    Response.json({ ...view, projects: [{ ...refused, problem: { ...refused.problem, code: "unknown" } }] }),
+  );
+  const client = sdk.createClient(options);
+  assert.deepEqual(await client.listInstanceProjects(), view);
+  await assert.rejects(client.listInstanceProjects(), /Invalid API response/);
+  await assert.rejects(client.listInstanceProjects(), /Invalid API response/);
+  for (const request of requests) {
+    assert.equal(request.url, `${baseUrl}/v1/instance/projects`);
+    assert.equal(request.method, "GET");
+    assert.equal(request.body, null);
+  }
 });
 
 // Why: the SDK must send the credential once, with bounded bytes and authorization confined to headers.

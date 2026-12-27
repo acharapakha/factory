@@ -3259,7 +3259,12 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
     );
   }
   visit(value, "");
-  const ids = projectIds(value).filter(([path]) => !instanceCitations.has(path));
+  // An instance inventory names each project on its own row.
+  const instanceProjects =
+    context.projectId === undefined && context.schemaId === "urn:factory:projects:InstanceProjects:1";
+  const ids = projectIds(value).filter(
+    ([path]) => !instanceCitations.has(path) && !(instanceProjects && /^\/projects\/\d+$/.test(path)),
+  );
   const [first] = ids;
   const project = context.projectId ?? first?.[1];
   const source = context.projectId !== undefined ? "the context" : `${first?.[0] || "the root"}`;
