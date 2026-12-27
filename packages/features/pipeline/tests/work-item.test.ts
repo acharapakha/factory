@@ -414,8 +414,34 @@ describe("WorkItemWorkflow", () => {
       });
     });
 
+    // Why: letting the run go on withdraws the choice to end it from the same view.
+    test("a cancel decided before a run went on is refused", async () => {
+      await lab.item({ stagePlans: { build: stage(task("t1", "held")) } }, {}, async (item) => {
+        const { runs } = await item.until("running", running(1));
+        const [runId] = Object.keys(runs) as RunStart["runId"][];
+        assert.ok(runId);
+        await item.command({ variant: "stop", runId });
+        const expectedRevision = String((await item.state()).revision);
+        await item.command({ variant: "resume", runId, expectedRevision });
+        await assert.rejects(
+          item.command({ variant: "cancel", expectedRevision }),
+          (error: unknown) =>
+            error instanceof Error &&
+            error.cause instanceof ApplicationFailure &&
+            error.cause.type === "stale_revision",
+        );
+        const now = await item.state();
+        assert.equal(now.item.tag, "running");
+        assert.equal(
+          (await item.command({ variant: "cancel", expectedRevision: String(now.revision) })).variant,
+          "applied",
+        );
+        assert.equal((await item.result()).item.tag, "cancelled");
+      });
+    });
+
     // Why: whoever sees the run stopping may answer with a resume at once. With the revision from before, it is refused.
-    test("a stop stores its new revision before the run hears of it", async () => {
+    test("a stop and a resume each store their new revision before the run hears of them", async () => {
       const sent: string[][] = [];
       let seen: Item | undefined;
       let revision = 0;
@@ -432,7 +458,9 @@ describe("WorkItemWorkflow", () => {
         await item.command({ variant: "stop", runId });
         assert.equal(sent.length, 1);
         assert.ok(!sent[0]?.includes("session.runCommand.v1"));
-        assert.ok((await item.sent()).some(({ name }) => name === "session.runCommand.v1"));
+        await item.command({ variant: "resume", runId });
+        assert.equal(sent[1]?.filter((name) => name === "session.runCommand.v1").length, 1);
+        assert.equal((await item.sent()).filter(({ name }) => name === "session.runCommand.v1").length, 2);
         await item.finishRun("t1");
         assert.equal((await item.result()).item.tag, "closed");
       });
