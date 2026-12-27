@@ -259,6 +259,33 @@ test("only the owner can drain and reopen admission, and a replay cannot close i
   assert.deepEqual(await owner.getAdmission(), { ...policy, draining: false, revision: 3 });
 });
 
+// Why: this command lets the factory start tickets without the owner, so nobody else may give it.
+test("only the owner switches automatic starts on, sets how many may be open and switches them off", async (t) => {
+  const { projectId, owner, member, unverified, client } = await setup(t, { scan: true });
+  const set = (who: typeof owner, id: string, mode: "manual" | "auto", maxOpen: number) => {
+    assert.ok(validateCommandId(id));
+    return who.setAdmission({
+      commandId: id,
+      schemaId: "urn:factory:intake:SetAdmission:1",
+      payload: { mode, maxOpen },
+    });
+  };
+  for (const other of [member, unverified, client("chat")])
+    await assert.rejects(set(other, "on", "auto", 3), problem("access_denied"));
+  // This login is withdrawn while its request is under way.
+  await assert.rejects(set(client("leaving"), "on", "auto", 3), problem("unauthenticated"));
+  const policy = { projectId, draining: false, activeItemIds: [] };
+  assert.deepEqual(await owner.getAdmission(), { ...policy, mode: "manual", maxOpen: 1, revision: 0 });
+
+  const receipt = await set(owner, "on", "auto", 3);
+  assert.equal(receipt.disposition, "applied");
+  assert.deepEqual(await member.getAdmission(), { ...policy, mode: "auto", maxOpen: 3, revision: 1 });
+  await set(owner, "off", "manual", 3);
+  // A repeat gives the first receipt and doesn't switch it on again.
+  assert.deepEqual(await set(owner, "on", "auto", 3), receipt);
+  assert.deepEqual(await owner.getAdmission(), { ...policy, mode: "manual", maxOpen: 3, revision: 2 });
+});
+
 async function waitingStep(t: TestContext) {
   const project = await setup(t, { scan: true });
   const { start, projectId, context, asOwner, actor, baseUrl } = project;
@@ -624,6 +651,7 @@ test("without the list, a chat's command on work, talk, steps or starts still fi
     DrainAdmission: [itemId, { ...command("drain", { draining: true }), expectedRevision: undefined }],
     HumanReport: [stepId, report("report", "2", "done")],
     ResumeWork: [itemId, command("resume", { target })],
+    SetAdmission: [itemId, { ...command("set", { mode: "auto", maxOpen: 2 }), expectedRevision: undefined }],
     StopWork: [itemId, command("stop", { runId })],
     SubmitDirection: [research.itemId, { ...direct, payload: { ...direct.payload, choice: "decline" } }],
     SubmitSteer: [itemId, command("steer", steer)],
@@ -661,6 +689,7 @@ test("without the list, a chat's command on work, talk, steps or starts still fi
     ["DrainAdmission", "applied"],
     ["HumanReport", "applied"],
     ["ResumeWork", "accepted"],
+    ["SetAdmission", "applied"],
     ["StopWork", "accepted"],
     ["SubmitDirection", "applied"],
     ["SubmitSteer", "applied"],

@@ -164,6 +164,7 @@ export type { IngressResult } from "./types/intake/IngressResult.ts";
 export type { IntakeRecord } from "./types/intake/IntakeRecord.ts";
 export type { IntakeRef } from "./types/intake/IntakeRef.ts";
 export type { LinkedIntakeRequest } from "./types/intake/LinkedIntakeRequest.ts";
+export type { SetAdmission } from "./types/intake/SetAdmission.ts";
 export type { SourceEvent } from "./types/intake/SourceEvent.ts";
 export type { SourceObject } from "./types/intake/SourceObject.ts";
 export type { SubmitIntake } from "./types/intake/SubmitIntake.ts";
@@ -451,6 +452,7 @@ export type { AutomaticReturnRequest } from "./types/ship/AutomaticReturnRequest
 export type { BaseJoin } from "./types/ship/BaseJoin.ts";
 export type { BaseJoinRequest } from "./types/ship/BaseJoinRequest.ts";
 export type { ChangeSummary } from "./types/ship/ChangeSummary.ts";
+export type { CheckEnd } from "./types/ship/CheckEnd.ts";
 export type { CriticalMark } from "./types/ship/CriticalMark.ts";
 export type { GateAssessment } from "./types/ship/GateAssessment.ts";
 export type { GateAssessmentInput } from "./types/ship/GateAssessmentInput.ts";
@@ -732,6 +734,7 @@ export {
   validateIntakeRecord,
   validateIntakeRef,
   validateLinkedIntakeRequest,
+  validateSetAdmission,
   validateSourceEvent,
   validateSourceObject,
   validateSubmitIntake,
@@ -1055,6 +1058,7 @@ export {
   validateBaseJoin,
   validateBaseJoinRequest,
   validateChangeSummary,
+  validateCheckEnd,
   validateCriticalMark,
   validateGateAssessment,
   validateGateAssessmentInput,

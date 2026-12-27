@@ -409,6 +409,9 @@ jobs:
           - { test: factory-up }
           - { test: factory-up-tickets }
           - { test: runner-session }
+          - { test: first-ticket-helpers, part: replay }
+          - { test: first-ticket-helpers, part: restart }
+          - { test: first-ticket-helpers, part: limits }
           - { test: first-ticket, worker-dies: after the push }
           - { test: first-ticket, worker-dies: before the push }
           - { test: first-ticket, worker-dies: before the opening }
@@ -421,6 +424,7 @@ jobs:
     env:
       FIRST_TICKET_LOG: 1
       FIRST_TICKET_WORKER_DIES: ${{ matrix.worker-dies }}
+      FIRST_TICKET_HELPERS: ${{ matrix.part }}
       PROJECTS_PART: ${{ matrix.part }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

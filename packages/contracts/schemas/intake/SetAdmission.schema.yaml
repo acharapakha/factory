@@ -1,0 +1,12 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:intake:SetAdmission:1
+title: SetAdmission
+description: >-
+  Choose whether ready tickets start by themselves, and how many may be open at once. A lower limit leaves existing
+  work alone. A drain stays as it was.
+type: object
+additionalProperties: false
+required: [mode, maxOpen]
+properties:
+  mode: { type: string, enum: [manual, auto] }
+  maxOpen: { type: integer, minimum: 1, maximum: 2147483647 }

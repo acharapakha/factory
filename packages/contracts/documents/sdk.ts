@@ -33,6 +33,7 @@ import type {
   ResourceRetireInput,
   ResumeWork,
   SendBackApproval,
+  SetAdmission,
   SettingsExplainRequest,
   SpendRollup,
   StepReportPageInput,
@@ -91,6 +92,7 @@ import {
 import {
   validateAdmission,
   validateDrainAdmission,
+  validateSetAdmission,
   validateSubmitIntake,
   validateTicketQueue,
   validateTicketQueueInput,
@@ -260,6 +262,36 @@ export function createClient(options: ClientOptions) {
           result.commandId === body.commandId &&
           result.originalSchemaId === body.schemaId &&
           result.operationName === "DrainAdmission" &&
+          (result.resultingRef === undefined || result.resultingRef.schemaId === "urn:factory:intake:Admission:1"),
+        body,
+        { schemaId: "urn:factory:commands:CommandReceipt:1" },
+      );
+    },
+    async setAdmission(
+      body: Omit<Command<SetAdmission, "urn:factory:intake:SetAdmission:1">, "expectedRevision">,
+      call?: CallOptions,
+    ) {
+      if (
+        !body ||
+        Object.keys(body).some((key) => !["commandId", "schemaId", "supersedesCommandId", "payload"].includes(key)) ||
+        body.schemaId !== "urn:factory:intake:SetAdmission:1" ||
+        !validateSetAdmission(body.payload) ||
+        !validateCommandId(body.commandId) ||
+        (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
+        checkRules(body).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        `/v1/projects/${segment(projectId)}/admission/policy`,
+        "POST",
+        202,
+        validateCommandReceipt,
+        call,
+        (result) =>
+          result.commandId === body.commandId &&
+          result.originalSchemaId === body.schemaId &&
+          result.operationName === "SetAdmission" &&
           (result.resultingRef === undefined || result.resultingRef.schemaId === "urn:factory:intake:Admission:1"),
         body,
         { schemaId: "urn:factory:commands:CommandReceipt:1" },

@@ -5,6 +5,7 @@ import type { HostQuestions } from "@acharapakha/factory-features/session/api";
 import { isOwner, type openRepositories, type ProjectContext } from "@acharapakha/factory-platform-db";
 import { admissionBindings } from "./admission.ts";
 import { approvalBindings } from "./approvals.ts";
+import { autoStarts } from "./auto-start.ts";
 import type { VisibleProjects } from "./capabilities.ts";
 import { chatReach } from "./chat-login.ts";
 import { commandBindings } from "./commands.ts";
@@ -105,6 +106,7 @@ export async function openItems(
       throw error;
     });
   const source = async (context: ProjectContext) => (archived.has(context.projectId) ? undefined : tickets(context));
+  const auto = autoStarts(env, db, source, { served: () => served?.() ?? [], ready, passed });
   // Only approvals and a program's own receipts go through this.
   const approving = programReach(db, owner, passthrough, ready);
   const files = data === undefined ? undefined : fsArtifactStore({ root: join(data, "artifacts") });
@@ -164,6 +166,7 @@ export async function openItems(
     visibleProjects,
     archived,
     delivery,
+    auto,
     stopReads: tickets.stopReads,
     async close() {
       await tickets.dispose();

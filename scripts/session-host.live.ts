@@ -8,9 +8,12 @@ import { dockerRuntime } from "../packages/connectors/container-docker/src/index
 import { daemon, removeLabelled, socketPath } from "../packages/connectors/container-docker/tests/docker.ts";
 import { claudeRuntime } from "../packages/connectors/runtime-claude/src/index.ts";
 import { workspaceClone } from "../packages/connectors/workspace-clone/src/index.ts";
-import { validateDigest } from "../packages/contracts/src/index.ts";
+import { digest } from "../packages/contracts/src/digest.ts";
+import { type ChangeSummary, validateDigest } from "../packages/contracts/src/index.ts";
 import { execution, fixtureHost, scope } from "../packages/features/session/tests/host-fixture.ts";
 import type { ContainerRuntime } from "../packages/ports/src/container-runtime/index.ts";
+
+const NAMED = "node --test tests/new.test.cjs";
 
 // The connector's fake answers the check. For the real turn, call the sandbox before replaying its recording.
 function fake(root: string, tools: readonly string[]) {
@@ -37,7 +40,7 @@ if(args.includes("--version")||process.env.CLAUDE_CONFIG_DIR||args.includes("--n
  const config=JSON.parse(readFileSync(args[args.indexOf("--mcp-config")+1],"utf8"));
  const {factory,sandbox}=config.mcpServers;
  if(sandbox.headers.Authorization!==factory.headers.Authorization)process.exit(2);
- const command="echo checked > checked.txt && git add checked.txt && git commit -qm checked";
+ const command="mkdir tests && echo 1 > value && echo 'if (!require(\\"fs\\").existsSync(\\"value\\")) throw 1' > tests/new.test.cjs && git add . && git commit -qm checked && echo left > value2";
  const response=await fetch(sandbox.url,{method:"POST",headers:{...sandbox.headers,"content-type":"application/json"},
  body:JSON.stringify({jsonrpc:"2.0",id:1,method:"tools/call",params:{name:"run",arguments:{command}}})});
  if((await response.json()).result?.isError!==false)process.exit(3);
@@ -70,6 +73,13 @@ for (const [name, live, restart] of [
       return runtime;
     };
     let mirror: string | undefined;
+    let checks: ChangeSummary["checks"];
+    // The ticket as the intake quotes it.
+    const content = {
+      objective: `Implement the ticket.\n${JSON.stringify({ description: { text: `- [ ] \`${NAMED}\` and \`pnpm --version\` pass.` } })}`,
+      messages: [],
+    };
+    f.options.readTurn = async (input) => ({ execution: input, content });
     let renew: (() => ContainerRuntime) | undefined;
     if (live) {
       const dataRoot = join(f.root, "data");
@@ -113,7 +123,8 @@ for (const [name, live, restart] of [
       git("init", "--template=", "--initial-branch=main");
       git("commit", "-qm", "initial", "--allow-empty");
       f.launch.workspace = { repository: "sample", baseRevision: git("rev-parse", "HEAD") };
-      f.options.stage = async (_id, _summary, _diff, path) => {
+      f.options.stage = async (_id, summary, _diff, path) => {
+        checks = summary.checks;
         mirror = path;
       };
     }
@@ -193,7 +204,7 @@ for (const [name, live, restart] of [
         assert.deepEqual(f.errors, []);
         return;
       }
-      const result = await a.run(execution);
+      const result = await a.run({ ...execution, turnContentDigest: digest(content) });
       assert.equal(result.variant, "completed");
       if (live) {
         assert.ok(mirror && result.wipCommit);
@@ -201,6 +212,12 @@ for (const [name, live, restart] of [
           execFileSync("git", ["cat-file", "-t", result.wipCommit], { cwd: mirror, encoding: "utf8" }).trim(),
           "commit",
         );
+        // The host ran the ticket's commands in this container, after the agent had ended.
+        const passed = { variant: "exited", exitCode: 0 };
+        assert.deepEqual(checks, [
+          { command: NAMED, end: passed, oldCode: { variant: "exited", exitCode: 1 } },
+          { command: "pnpm --version", end: passed },
+        ]);
       }
     } finally {
       // The first worker of the restart is gone. This only closes its tool server, and finds nothing else.

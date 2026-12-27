@@ -292,7 +292,9 @@ export async function insertChangeSummary(
   if ((await tx.query(sql.sameSummary, ...fields))[0]) return hash;
   if (!pass) conflict();
   const [stored] = await tx.query(sql.summary, itemId, summary.headRevision);
-  if (!stored || !isDeepStrictEqual(stored, { ...summary, labels: stored.labels })) conflict();
+  // A later run can hand in the same commit, and the same commands can then end differently. The first ones stay.
+  const same = stored && { ...summary, labels: stored.labels, checks: stored.checks };
+  if (!stored || !isDeepStrictEqual({ ...stored, checks: stored.checks }, same)) conflict();
   await raiseSummaryLabels(tx, itemId, pass.traversalId, stored, pass.joinLabels(stored.labels, summary.labels));
   return hash;
 }
