@@ -195,18 +195,29 @@ export async function publishedTexts(
       if (!ids.every((id) => GIT_OBJECT_ID.test(id))) throw new Error("Unknown commit");
       // `log` would convert a message from the encoding that its commit declares. This gives it as it is pushed.
       const stored = await whole(["cat-file", "--batch"], ids.map((id) => `${id}\n`).join(""));
-      // The first parent of a join was already published. Comparing with it would show main's work.
+      const log = (options: string[], commits: string[]) => [
+        "log",
+        "--format=",
+        ...options,
+        ...PLAIN,
+        "--diff-merges=first-parent",
+        ...commits,
+      ];
+      // Comparing a join with its first parent would show main's work. So its earlier commits are read one by one, which
+      // also finds what a later one removed, and the join as the whole change against main.
       const compare = (options: string[]) =>
         joinedPush
-          ? ["diff", ...options, ...PLAIN, baseSha, headSha, "--"]
-          : ["log", "--format=", ...options, ...PLAIN, "--diff-merges=first-parent", ...range];
-      const names = await whole(compare(["-z", "--name-only"]));
+          ? [
+              log(options, ["--reverse", "--topo-order", `${baseSha}..${headSha}^1`, "--"]),
+              ["diff", ...options, ...PLAIN, baseSha, headSha, "--"],
+            ]
+          : [log(options, range)];
+      const names = await Promise.all(compare(["-z", "--name-only"]).map((args) => whole(args)));
       const lines = addedLines();
-      const patch = compare(["--patch", "--text", "--unified=0", "--no-prefix"]);
-      await run(patch, lines.read);
+      for (const patch of compare(["--patch", "--text", "--unified=0", "--no-prefix"])) await run(patch, lines.read);
       return ok({
         commits: commitsOf(stored, ids),
-        names: [...new Set(names.toString("latin1").split("\0").filter(Boolean).map(utf8))],
+        names: [...new Set(Buffer.concat(names).toString("latin1").split("\0").filter(Boolean).map(utf8))],
         added: lines.end(),
       });
     });

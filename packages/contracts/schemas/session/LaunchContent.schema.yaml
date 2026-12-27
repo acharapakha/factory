@@ -36,7 +36,7 @@ properties:
           headRevision: { type: string, pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$" }
           journalId: { type: string, pattern: "^journal-[0-9a-f]{64}$" }
   research:
-    description: Read only the intake revision, with no network or factory tools. The host supplies the identity.
+    description: Read only the intake revision, with no network and at most the checkpoint tool. The host supplies the identity.
     type: object
     additionalProperties: false
     required: [kind, itemId, traversalId]

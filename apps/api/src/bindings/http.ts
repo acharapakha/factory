@@ -339,8 +339,11 @@ export async function startHttp(
               ? await route.handler(principal, input.value, params, security.stepUp)
               : await route.handler(principal, input.value, params);
     if (result === undefined) return problem(request, response, "access_denied");
-    const talk = route.operationId === "GetWriterTalk" || route.operationId === "GetWriterConversation";
-    if (talk && !(await cleanResult(result))) return problem(request, response, "POLICY_STORE_UNAVAILABLE");
+    const privateText =
+      route.operationId === "GetWriterTalk" ||
+      route.operationId === "GetWriterConversation" ||
+      route.operationId === "GetWorkPath";
+    if (privateText && !(await cleanResult(result))) return problem(request, response, "POLICY_STORE_UNAVAILABLE");
     // Tracker text can hold a pasted credential. The owner can read it there, but a chat passes on what it reads.
     let answer = result;
     if (route.operationId === "GetTicket" && isChat(principal)) {
@@ -349,7 +352,8 @@ export async function startHttp(
         answer = { ...(result as TicketText), answer: { variant: "refusal", reason: scanned } } satisfies TicketText;
       else if (scanned !== "clean") throw new OperationProblem("POLICY_STORE_UNAVAILABLE");
     }
-    if (talk || researchRead || route.operationId === "GetTicket") response.setHeader("cache-control", "no-store");
+    if (privateText || researchRead || route.operationId === "GetTicket")
+      response.setHeader("cache-control", "no-store");
     // The contract asks for this header, so that no browser shows evidence as a page.
     sendJson(response, route.status, answer, route.operationId === "GetEntryEvidence");
   }

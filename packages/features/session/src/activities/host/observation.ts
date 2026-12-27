@@ -3,7 +3,7 @@ import { WORKSPACE_TOOL_NAMES } from "./workspace-tools/index.ts";
 
 const names = new Map<string, string>();
 for (const name of WORKSPACE_TOOL_NAMES) names.set(`mcp__sandbox__${name}`, name);
-for (const name of ["evidence_read", "get_work_context", "pipeline_read", "record_evidence"])
+for (const name of ["checkpoint", "evidence_read", "get_work_context", "pipeline_read", "record_evidence"])
   names.set(`mcp__factory__${name}`, name);
 
 interface Row {

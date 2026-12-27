@@ -464,6 +464,8 @@ export type { ShipPlan } from "./types/ship/ShipPlan.ts";
 export type { AssessmentOutcome } from "./types/tools/AssessmentOutcome.ts";
 export type { CheckInInput } from "./types/tools/CheckInInput.ts";
 export type { CheckInReport } from "./types/tools/CheckInReport.ts";
+export type { CheckpointInput } from "./types/tools/CheckpointInput.ts";
+export type { CheckpointResult } from "./types/tools/CheckpointResult.ts";
 export type { DelegateInput } from "./types/tools/DelegateInput.ts";
 export type { DeliveryPage } from "./types/tools/DeliveryPage.ts";
 export type { EvidenceReadInput } from "./types/tools/EvidenceReadInput.ts";
@@ -545,6 +547,7 @@ export type { TaskStatus } from "./types/work/TaskStatus.ts";
 export type { WorkDefinition } from "./types/work/WorkDefinition.ts";
 export type { WorkList } from "./types/work/WorkList.ts";
 export type { WorkListInput } from "./types/work/WorkListInput.ts";
+export type { WorkPath } from "./types/work/WorkPath.ts";
 export type { WorkProgress } from "./types/work/WorkProgress.ts";
 export type { WorkReason } from "./types/work/WorkReason.ts";
 export type { WorkResult } from "./types/work/WorkResult.ts";
@@ -1072,6 +1075,8 @@ export {
   validateAssessmentOutcome,
   validateCheckInInput,
   validateCheckInReport,
+  validateCheckpointInput,
+  validateCheckpointResult,
   validateDelegateInput,
   validateDeliveryPage,
   validateEvidenceReadInput,
@@ -1157,6 +1162,7 @@ export {
   validateWorkDefinition,
   validateWorkList,
   validateWorkListInput,
+  validateWorkPath,
   validateWorkProgress,
   validateWorkReason,
   validateWorkResult,

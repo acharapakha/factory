@@ -79,6 +79,7 @@ test("send and ask rules recognize nested inputs", () => {
 test("the catalogue publishes the run tools and the existing lease and resource tools", () => {
   const runTools = [
     "check_in",
+    "checkpoint",
     "delegate",
     "evidence_read",
     "get_work_context",
@@ -122,6 +123,7 @@ test("run tools advertise admission, reference and operation failures in order",
   const write = [...refs, "IDEMPOTENCY_CONFLICT"];
   const tools = new Map(catalogue.tools.map((tool) => [tool.name, tool]));
   for (const [name, failures] of [
+    ["checkpoint", read],
     ["delegate", [...read, "IDEMPOTENCY_CONFLICT"]],
     ["pipeline_send", [...write, "unroutable"]],
     ["pipeline_ask", [...write, "unroutable"]],

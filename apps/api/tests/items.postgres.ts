@@ -784,6 +784,74 @@ test("a ticket is started as long as its item can do something, whatever the tra
   await expect("unstarted");
 });
 
+// The active route forgets the first visits after a return. Their stage names and times must survive.
+test("the owner sees every pass of an item that never reported a checkpoint", async (t) => {
+  const { start, owner, member, unverified, client, projectId, context, actor, asOwner } = await setup(t, {
+    scan: true,
+  });
+  const itemId = (await start("one")).resultingRef?.id;
+  assert.ok(validateItemId(itemId));
+  assert.deepEqual(await owner.getWorkPath(itemId), { projectId, itemId, passes: [] });
+  await assert.rejects(owner.getWorkPath("item-unknown"), problem("access_denied"));
+  const names = ["implement", "review", "implement"];
+  for (const [index, stageId] of names.entries()) {
+    const eventId = `move-${index}`;
+    const traversalId = `visit-${index}`;
+    const causation = { variant: "root", correlationId: "corr" } as const;
+    await recordItemTransition(
+      context,
+      {
+        projectId,
+        itemId,
+        workflowId: `wi/${itemId}`,
+        effectSeq: index + 1,
+        causation,
+        fromState: index ? "running" : "received",
+        toState: "running",
+        enteredStage: { stageId, traversalId, turnKind: "agent" },
+      },
+      { enter: { stageId, traversalId }, turnKind: "agent" },
+      {
+        eventId,
+        contexts: [{ kind: "item", id: itemId }],
+        labels: clean,
+        servingBuild: "test",
+        causation,
+        provenance: {
+          provenanceId: eventId,
+          sourceKind: "factory_control",
+          producer: actor,
+          parentRefs: [],
+          observedAt: now,
+          labels: clean,
+        },
+      },
+    );
+  }
+  for (const caller of [member, unverified, client("chat")])
+    await assert.rejects(caller.getWorkPath(itemId), problem("access_denied"));
+  const path = await owner.getWorkPath(itemId);
+  const times = await asOwner(
+    "select queued_at,released_at from public.stage_turns where item_id=$1 order by sequence",
+    [itemId],
+  );
+  assert.equal(times.length, names.length);
+  assert.deepEqual(
+    path.passes,
+    times.map(({ queued_at, released_at }, index) => {
+      assert.ok(queued_at instanceof Date);
+      assert.ok(index === 2 ? released_at === null : released_at instanceof Date);
+      return {
+        stageId: names[index],
+        traversalId: `visit-${index}`,
+        startedAt: queued_at.toISOString(),
+        endedAt: released_at instanceof Date ? released_at.toISOString() : null,
+        checkpoints: [],
+      };
+    }),
+  );
+});
+
 // Why: the exact end and the wait for CI are what the owner acts on, and a cancel must reach the workflow as asked.
 test("status and reason follow the stored item, and stop, resume and cancel are handed to its workflow", async (t) => {
   const { start, owner, context, projectId, actor, asOwner } = await setup(t);
@@ -1513,6 +1581,81 @@ test("the list pages through every started item, newest first, and only for its 
   // The last one decodes to a good item ID all the same.
   for (const wrong of [encoded("item-none"), encoded("\0"), `${cursor}A`])
     await assert.rejects(owner.listWork({ cursor: wrong }), problem("invalid_request"));
+});
+
+// Why: clients tell by this number whether a delivered change was sent back. A lost return would make it look flawless.
+test("the list counts every stage that a delivered item entered, returns included", async (t) => {
+  const { start, owner, member, context, projectId, actor } = await setup(t, { defaultWorkType: "ticket_with_review" });
+  const causation = { variant: "root", correlationId: "corr" } as const;
+  const straight = ["implement", "review", "ship"];
+  const routes = {
+    "EX-1": straight,
+    "EX-2": ["implement", "review", ...straight],
+    "EX-5": [...straight, ...straight],
+  };
+  for (const [ticket, stages] of Object.entries(routes)) {
+    const itemId = (await start(`start-${ticket}`, ticket)).resultingRef?.id;
+    assert.ok(validateItemId(itemId));
+    const moves: Pick<TransitionRecordRequest, "fromState" | "toState" | "enteredStage" | "stageEvidence">[] = [
+      { fromState: "received", toState: "running" },
+      ...stages.map((stageId, index) => ({
+        fromState: "running" as const,
+        toState: "running" as const,
+        enteredStage: { stageId, traversalId: `${itemId}-${index}` },
+      })),
+      {
+        fromState: "running",
+        toState: "delivered",
+        stageEvidence: {
+          projectId,
+          itemId,
+          traversalId: `${itemId}-${stages.length - 1}`,
+          stageId: "ship",
+          assessmentRef: "assessment",
+          acceptedRevisionRef: "accepted",
+          outputs: [],
+          checkpoints: [],
+        },
+      },
+      { fromState: "delivered", toState: "closed" },
+    ];
+    for (const [index, move] of moves.entries()) {
+      const eventId = `${itemId}-move-${index}`;
+      await recordItemTransition(
+        context,
+        { projectId, itemId, workflowId: `wi/${itemId}`, effectSeq: index + 1, causation, ...move },
+        {},
+        {
+          eventId,
+          contexts: [{ kind: "item", id: itemId }],
+          labels: clean,
+          servingBuild: "test",
+          causation,
+          provenance: {
+            provenanceId: eventId,
+            sourceKind: "test",
+            producer: actor,
+            parentRefs: [],
+            observedAt: now,
+            labels: clean,
+          },
+        },
+      );
+    }
+  }
+  for (const who of [owner, member])
+    assert.deepEqual(
+      (await who.listWork()).items.map(({ ticket, status }) => [
+        ticket.key,
+        status.status,
+        status.workTypeId,
+        status.stage?.stageId,
+        status.stage?.traversalSeq,
+      ]),
+      Object.entries(routes)
+        .map(([key, stages]) => [key, "closed", "ticket_with_review", "ship", stages.length])
+        .toReversed(),
+    );
 });
 
 // Why: nothing goes on after a stop until a person acts. Without a word of that, the item looks as if it were at work.

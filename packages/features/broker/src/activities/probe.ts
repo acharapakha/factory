@@ -19,6 +19,7 @@ import {
   BASE_MOVED,
   type CodeHostProbeObservation,
   type CodeHostProbeOutcome,
+  unreadForNow,
 } from "@acharapakha/factory-ports/code-host";
 import { ApplicationFailure } from "@temporalio/activity";
 import { invalidate, pushStands, settleInvocation } from "./authority.ts";
@@ -323,7 +324,7 @@ export function reconcile(deps: BrokerDependencies, input: StepReconciliation) {
   });
 }
 
-/** After a verified push, the pull request whose update was never claimed, so it still has the text from before the push. */
+/** After a verified push, the pull request whose update never left, so it still has the text from before the push. */
 function untouchedPr({ steps: [push, pull], source, plan, attempts, observations }: BrokerOperation) {
   const receiptOf = (of: typeof push) => plan.steps.find((s) => s.stepKey === of?.facts.stepId)?.receipt;
   const state = receiptOf(pull);
@@ -333,7 +334,11 @@ function untouchedPr({ steps: [push, pull], source, plan, attempts, observations
     (state?.tag !== "proposed" && state?.tag !== "denied") ||
     state.applied !== "not_applied" ||
     state.attempts !== 0 ||
-    attempts.some((a) => a.request.stepId === pull.facts.stepId && (a.receipt || a.check?.result === "allowed")) ||
+    attempts.some(
+      (a) =>
+        a.request.stepId === pull.facts.stepId &&
+        (a.receipt || (a.answer?.receiptState !== "denied" && a.answer?.receiptState !== "proposed")),
+    ) ||
     observations.some((o) => o.stepId === pull.facts.stepId)
   )
     return undefined;
@@ -388,12 +393,12 @@ async function checkDelivery(
   )
     return "needs_owner";
 
-  // Only an allowed final check claims the invocation. A call proved never to have left
-  // is taken out of the receipt count, so zero alone cannot prove there was no claim.
+  // Only an allowed final check claims the invocation. A call that never left is taken out of the receipt count, so there
+  // can be more claims than counted calls. Each one must have ended before it could change anything.
   const attempts = op.attempts.filter((a) => a.request.stepId === stepId);
   const claims = attempts.filter((a) => a.check?.result === "allowed");
   if (
-    claims.length !== state.attempts ||
+    claims.length < state.attempts ||
     attempts.some((a) => a.receipt || (a.answer?.receiptState !== "denied" && a.answer?.receiptState !== "proposed")) ||
     claims.some((a) => a.authorization?.tag !== "allowed")
   )
@@ -403,25 +408,27 @@ async function checkDelivery(
   const read = await deps.host
     .liveFacts({ repo, branch, baseBranch, headSha: headRevision, prNumber, effectClass: "merge", skipWorkflows: true })
     .catch(() => null);
-  if (!read?.ok) return "pending";
+  // Another sweep helps only against what can be gone by then.
+  if (!read?.ok) return !read || unreadForNow(read, []) ? "pending" : "needs_owner";
   const { checkedAtMs, ref_state: ref, pr_state: found } = read.value;
   if (ref.status === "known" && (ref.state !== "present" || ref.sha !== headRevision)) return "needs_owner";
-  if (found.status === "unknown") return "pending";
-  if (found.status !== "known") return "needs_owner";
-  const pr = found.pr;
+  if (found.status === "not_applicable") return "needs_owner";
+  const pr = found.status === "known" ? found.pr : null;
   if (
-    pr.prNumber !== prNumber ||
-    pr.merged !== false ||
-    (joining && (pr.state !== "open" || pr.draft !== false)) ||
-    (pr.state !== "open" && pr.state !== "closed") ||
-    pr.headRef !== branch ||
-    pr.headSha !== headRevision ||
-    pr.baseRef !== baseBranch ||
-    pr.representationDigest !== text
+    pr &&
+    (pr.prNumber !== prNumber ||
+      pr.merged !== false ||
+      (joining && (pr.state !== "open" || pr.draft !== false)) ||
+      (pr.state !== "open" && pr.state !== "closed") ||
+      pr.headRef !== branch ||
+      pr.headSha !== headRevision ||
+      pr.baseRef !== baseBranch ||
+      pr.representationDigest !== text)
   )
     return "needs_owner";
-
-  if (ref.status !== "known" || ref.state !== "present") return "pending";
+  if (ref.status === "unknown" && !unreadForNow(read, ["ref_state"])) return "needs_owner";
+  if (found.status === "unknown" && !unreadForNow(read, ["pr_state"])) return "needs_owner";
+  if (ref.status !== "known" || !pr) return "pending";
 
   const grant = await tx.lockApproval(approvalId);
   const entry = grant?.state.scope.steps.find((s) => s.stepId === stepId && s.operationKey === op.plan.operationKey);
@@ -512,9 +519,16 @@ function abandon(op: BrokerOperation, decisionRef: string) {
   op.plan = end.value.state;
 }
 
-/** Only for ended items. Never send or retry a write. The operator binding verifies the owner. */
-export function recoverShipment(deps: Probes & { context: ProjectContext }, operationId: string) {
-  return recoveryStore(deps.context).transaction(operationId, (tx) => recover(deps, tx));
+/**
+ * Only for ended items. Never send or retry a write. The operator binding verifies the owner. The project's own store
+ * refuses an item that is still at work, and whoever passes another one has to do the same.
+ */
+export function recoverShipment(
+  deps: Probes & ({ context: ProjectContext } | { endedItems: BrokerDependencies["store"] }),
+  operationId: string,
+) {
+  const store = "endedItems" in deps ? deps.endedItems : recoveryStore(deps.context);
+  return store.transaction(operationId, (tx) => recover(deps, tx));
 }
 
 export async function recover(deps: Probes, tx: BrokerTransaction): Promise<"pending" | "needs_owner" | "settled"> {

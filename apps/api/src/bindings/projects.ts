@@ -14,13 +14,13 @@ import {
   machineDefaults,
   type Packs,
   ProgramFailure,
-  parseProjectFile,
+  parseProjectFileWithLaunch,
   type ReleaseChange,
   repositoryPath,
-  SERVED_TOOLS,
   type SetupHost,
   SetupRefused,
   SetupStepFailed,
+  servedTools,
   setUpProject,
   usedProviders,
 } from "@acharapakha/factory-features/projects/api";
@@ -150,9 +150,14 @@ const programOf = (provider: string) =>
   provider === "codex" || provider === "agy" ? PROGRAMS[provider] : PROGRAMS.claude;
 
 /** Construction checks the arguments offline. Only the returned reader asks the program for its pins. */
-function programReader(program: string, profile: { provider: string; model: string; effort: string }, line?: number) {
+function programReader(
+  program: string,
+  profile: { provider: string; model: string; effort: string },
+  helpers: boolean,
+  line?: number,
+) {
   const tools = [
-    ...SERVED_TOOLS.map((name) => `mcp__factory__${name}`),
+    ...servedTools(helpers).map((name) => `mcp__factory__${name}`),
     ...WORKSPACE_TOOL_NAMES.map((name) => `mcp__sandbox__${name}`),
   ];
   const runToken = () => Promise.reject(new Error("No session starts during setup"));
@@ -204,7 +209,7 @@ async function askTracker(tracker: OpenTracker, connectorInstanceId: string, all
 type Defaults = ReturnType<typeof machineDefaults>;
 /** Everything that the file alone can show to be wrong. */
 function readProject(text: string, defaults: Defaults, { roles, workTypes }: Packs, env?: Env) {
-  const parsed = parseProjectFile(text, {
+  const parsed = parseProjectFileWithLaunch(text, {
     ...defaults,
     pack: { ...defaults.pack, roles, workTypes },
   });
@@ -214,7 +219,9 @@ function readProject(text: string, defaults: Defaults, { roles, workTypes }: Pac
     const { code, line } = parsed.error;
     throw new SetupProblem(`Project file, line ${line}: ${fileProblems[code] ?? code}`);
   }
-  const { repos, connectors } = parsed.value.configuration;
+  const { project, launch } = parsed.value;
+  const { helpers } = launch;
+  const { repos, connectors } = project.configuration;
   for (const repo of repos) github(repo);
   const tracker = connectors.find(({ port }) => port === "work-source");
   if (tracker && !namesLinear(tracker.connectorInstanceId))
@@ -222,7 +229,6 @@ function readProject(text: string, defaults: Defaults, { roles, workTypes }: Pac
       "The work-source connector needs connectorInstanceId linear:agent:<organization ID>:<organization name>, " +
         "with the name as it stands in Linear's addresses.",
     );
-  const project = parsed.value;
   const required = new Set<string>();
   const readers = Object.entries(project.storedProfiles).map(([id, profile]) => {
     required.add(profile.provider);
@@ -231,7 +237,7 @@ function readProject(text: string, defaults: Defaults, { roles, workTypes }: Pac
     if (!program) throw new SetupProblem(`Set ${name} for profile ${id}, or remove the profile if unused.`);
     if (profile.provider !== "claude" && !isAbsolute(program))
       throw new SetupProblem(`${name} must be an absolute path`);
-    const read = programReader(program, profile, project.profileLines[id]);
+    const read = programReader(program, profile, helpers, project.profileLines[id]);
     return { id, read };
   });
   const pins = async () => {
@@ -239,7 +245,7 @@ function readProject(text: string, defaults: Defaults, { roles, workTypes }: Pac
     for (const { id, read } of readers) entries.push([id, await read()] as const);
     return Object.fromEntries(entries);
   };
-  return { project, tracker: tracker?.connectorInstanceId, pins, required: [...required] };
+  return { project, helpers, tracker: tracker?.connectorInstanceId, pins, required: [...required] };
 }
 
 /** The outside world of the command. A test replaces the parts it can't reach. */
@@ -267,7 +273,13 @@ async function setUp(file: string, env: Env, { namespace, copy, mergeRule, track
   const { catalogue, presets, shippedPacks, ...packs } = await loadPacks();
   const machine = { image, dataRoot: folder };
   const pack = { common: packs.common, presets };
-  const { project, tracker: linear, pins, required } = readProject(text, machineDefaults(machine, pack), packs, env);
+  const {
+    project,
+    helpers,
+    tracker: linear,
+    pins,
+    required,
+  } = readProject(text, machineDefaults(machine, pack), packs, env);
   // Only projects choosing another program need different defaults. These values identify stored snapshots.
   const used = usedProviders(project.bindings, project.profiles);
   const defaults = machineDefaults({ ...machine, used }, pack);
@@ -317,7 +329,7 @@ async function setUp(file: string, env: Env, { namespace, copy, mergeRule, track
       }),
       now: () => new Date().toISOString(),
     };
-    const input = { project, owner, instanceId, machineId, defaults, packs, catalogue };
+    const input = { project, helpers, owner, instanceId, machineId, defaults, packs, catalogue };
     const kept = await setUpProject(input, host);
     const lacking = await Promise.all(
       project.configuration.repos.map((repo) =>
@@ -332,8 +344,7 @@ async function setUp(file: string, env: Env, { namespace, copy, mergeRule, track
 }
 
 const fileProblems: Record<string, string> = {
-  delegation_unavailable:
-    "Remove project.delegation. This version cannot finish a writer's turn and run its helpers yet.",
+  invalid_helpers: "Write helpers: true or helpers: false.",
   expected_positive_usd: "Set the spending limit to an amount in USD greater than zero.",
   expected_positive_fraction: "Set each spending warning to a number greater than zero.",
   project_secrets:

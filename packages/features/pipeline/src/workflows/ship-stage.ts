@@ -334,6 +334,7 @@ async function join(
     move(run, "join_failed");
     return run.stop("join_failed");
   }
+  if (pushed && asked.answer.variant === "joined") await run.operationClosed();
   // The owner can have stopped the item meanwhile. Whatever the join gave waits until they let it go on.
   await run.running();
   const { answer } = asked;
@@ -521,7 +522,7 @@ async function dispatchAll(
         plan.steps.every((s) => s.stepKey === stepId || s.receipt.tag === "verified") &&
         patched("join-after-push")
       )
-        return join(run, scope, baseMoved(approvalId), { operationId, approvalId });
+        return join(run, scope, baseMoved(approvalId, true), { operationId, approvalId });
       // A push that was tried can still land, also after a probe proved it absent, and a join would then go over it.
       return plan.tag === "planned" ? "base_moved" : leave(run, "target_moved", baseMoved(approvalId, earlierPush));
     }

@@ -49,6 +49,9 @@ export async function execute(
   const { receipt, content, tools, resources, output } = p;
   const { runtime, sessions, profile, providerAccountRef } = p.check;
   const readsOnly = content.review || content.research;
+  const factoryTools = p.factoryTools.filter((name) =>
+    name === "checkpoint" ? !content.review && content.delegation?.variant !== "helper" : !readsOnly,
+  );
   const writes = resources.plan.workspace === "isolated_clone";
   const runDir = join(host.root, "turns", randomUUID());
   const spec: SessionSpec<Values> = {
@@ -63,12 +66,14 @@ export async function execute(
     workspaceToolsUrl: tools.url,
     profile,
     // The program must report the exact tools of this session, even when its probe checked more.
-    tools: [
-      ...(readsOnly ? [] : p.factoryTools.map((name) => `mcp__factory__${name}`)),
-      ...tools.names.map(sandboxTool),
-    ],
+    tools: [...factoryTools.map((name) => `mcp__factory__${name}`), ...tools.names.map(sandboxTool)],
     prompt: [
       content.rules,
+      ...(factoryTools.includes("checkpoint")
+        ? [
+            "Before each larger step call checkpoint with what you do now and what you expect next, in plain words. Skip single commands. Continue working if the tool is unavailable.",
+          ]
+        : []),
       "Use /workspace for work. Ignore the host folder.",
       ...(writes
         ? [

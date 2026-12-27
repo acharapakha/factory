@@ -147,10 +147,12 @@ test("what can't be read whole is an error", async (t) => {
   assert.equal((await publishedTexts({ ...asked, mirrorPath: join(root, "none") })).ok, false);
 });
 
-test("a joined push lists the pushed commit and excludes main's files and lines", async (t) => {
+test("a joined push shows what its earlier commits published and excludes main's files and lines", async (t) => {
   const { root, git, commit } = repository(t);
   const start = commit("start", {});
-  const pushed = commit("work", { ours: "change\n" });
+  const first = commit("first", { ours: "change\n", removed: "secret\n" });
+  git("rm", "-q", "removed");
+  const pushed = commit("work", {});
   git("checkout", "-qb", "target", start);
   const baseSha = commit("others", { theirs: "main only\n" });
   const tree = git("merge-tree", "--write-tree", pushed, baseSha);
@@ -159,8 +161,11 @@ test("a joined push lists the pushed commit and excludes main's files and lines"
   assert.ok(read.ok);
   assert.deepEqual(
     read.value.commits.map(({ id }) => id),
-    [pushed, headSha],
+    [first, pushed, headSha],
   );
-  assert.deepEqual(read.value.names, ["ours"]);
-  assert.deepEqual(read.value.added, [{ path: "ours", text: "change" }]);
+  assert.deepEqual(read.value.names, ["ours", "removed"]);
+  assert.deepEqual(read.value.added, [
+    { path: "ours", text: "change\nchange" },
+    { path: "removed", text: "secret" },
+  ]);
 });

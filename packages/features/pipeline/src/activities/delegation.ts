@@ -1,11 +1,10 @@
+import type { DelegationNext, DelegationProgress, Labels, WorkTypePackEntry } from "@acharapakha/factory-contracts";
 import {
-  type DelegationNext,
-  type DelegationProgress,
-  type Labels,
-  validateDelegationSettings,
-  type WorkTypePackEntry,
-} from "@acharapakha/factory-contracts";
-import { type DelegationEvent, type DelegationState, delegationTransition } from "@acharapakha/factory-domain/work";
+  type DelegationEvent,
+  type DelegationState,
+  delegationDefaults,
+  delegationTransition,
+} from "@acharapakha/factory-domain/work";
 import {
   type ProjectContext,
   type Reads,
@@ -84,6 +83,7 @@ export async function advanceDelegation(
   workTypes: readonly WorkTypePackEntry[],
   joinLabels: (left: Labels, right: Labels) => Labels,
   progress: DelegationProgress,
+  helpersOn = false,
 ): Promise<DelegationNext> {
   const { itemId, traversalId, writerRunId: runId, assignmentId, round, helpers, part } = progress;
   const { writer, request, journalId, workType } = await readTogether(context, async (read) => {
@@ -146,7 +146,6 @@ export async function advanceDelegation(
   const exact = { provider, profileId };
   let decision = request.decision;
   if (!decision) {
-    const settings = "project.delegation" in values ? values["project.delegation"] : undefined;
     const { spend, writers } = await readTogether(context, async (read) => {
       const attempts = await read.itemSpendAttempts(itemId);
       const known = attempts.some((a) => a.runId === runId) && attempts.every((a) => a.counts);
@@ -170,7 +169,7 @@ export async function advanceDelegation(
         plan,
         head,
         facts: {
-          ...(validateDelegationSettings(settings) && { settings }),
+          settings: { ...delegationDefaults, enabled: helpersOn },
           stageId: "implement",
           workType,
           role: "writer",

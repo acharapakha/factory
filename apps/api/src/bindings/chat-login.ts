@@ -23,6 +23,7 @@ const ALLOWED: ReadonlySet<string> = new Set([
   "GetSpend",
   "GetTicket",
   "GetTicketQueue",
+  // GetWorkPath carries private agent text and stays with the verified owner.
   "GetWorkProgress",
   "GetWorkReason",
   "GetWorkReview",

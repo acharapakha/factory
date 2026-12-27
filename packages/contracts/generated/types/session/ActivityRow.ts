@@ -6,7 +6,7 @@ export interface ActivityRow {
   elapsedMs: number;
   phase: "turn" | "tool";
   /**
-   * A short name from the tools enabled for this turn. Known names are read_file, write_file, edit_file, search, run, evidence_read, get_work_context, pipeline_read and record_evidence. Always null on turn rows.
+   * A short name from the tools enabled for this turn. Known names are read_file, write_file, edit_file, search, run, checkpoint, evidence_read, get_work_context, pipeline_read and record_evidence. Always null on turn rows.
    */
   tool: string | null;
   status: "working" | "finished" | "denied" | "error" | "limit" | "interrupted";

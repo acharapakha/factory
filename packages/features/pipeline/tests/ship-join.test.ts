@@ -256,6 +256,41 @@ describe("a target branch that moved", () => {
     });
   });
 
+  // Why: the old operation goes on under its runtime, but the join closes it. The next one must not start under that.
+  test("a runtime that is revoked before a pushed change is joined is selected again for the next push", async () => {
+    const working = Promise.withResolvers<void>();
+    const { host, fakes } = restless(0, "broker", async () => {
+      await working.promise;
+      host.base = 2;
+      return { variant: "joined", headRevision: revisionOf("op-key-1.2"), baseRevision: "2".repeat(40) };
+    });
+    const dispatch = fakes["effect.dispatch.v1"];
+    assert.ok(dispatch);
+    const moved: Fakes = {
+      ...fakes,
+      ...ANOTHER_RUNTIME,
+      "effect.dispatch.v1": async (request) => {
+        const { operationId, stepId } = request;
+        if (stepId !== "merge" || host.base > 1) return dispatch(request);
+        return { operationId, stepId, receiptState: "denied", recoveryRef: "base_moved", observationRefs: [] };
+      },
+    };
+    await lab.item(given, moved, async (item) => {
+      await approve(item, "appr-1");
+      await item.until("joining", (s) => s.shipPhase === "joining");
+      const selected = item.inputs("releases.resolveRuntime.v1").length;
+      await item.signal("pipeline.runtimeRevoked.v1", revocation);
+      await item.sleep("2 seconds");
+      assert.equal(item.inputs("releases.resolveRuntime.v1").length, selected);
+      working.resolve();
+      await approve(item, "appr-1-next");
+      assert.equal((await item.result()).item.tag, "closed");
+      assert.equal(item.inputs("releases.resolveRuntime.v1").length, selected + 1);
+      assert.equal(item.inputs("gate.joinBase.v1").length, 1);
+      assert.equal(host.sent.length, 5);
+    });
+  });
+
   test("a runtime that is revoked while a denied merge is looked into changes nothing", async () => {
     const looking = Promise.withResolvers<void>();
     const { host, fakes } = codeHost(["green"]);

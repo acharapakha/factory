@@ -18,6 +18,19 @@ function researcher(t: TestContext, last: string) {
   return f;
 }
 
+// A researcher may report progress but still cannot read or write evidence.
+test("a researcher gets only checkpoint and can finish without calling it", async (t) => {
+  const f = researcher(t, JSON.stringify(body));
+  const read = f.options.readLaunch;
+  f.options.factoryTools = ["checkpoint", "record_evidence"];
+  f.options.readLaunch = async (receipt) => ({ ...(await read(receipt)), factoryTools: f.options.factoryTools });
+  const host = await f.open();
+  await host.ready();
+  assert.equal((await host.run(execution)).variant, "completed");
+  assert.deepEqual(f.specs[0]?.tools, ["mcp__factory__checkpoint", "mcp__sandbox__read_file", "mcp__sandbox__search"]);
+  await host.end();
+});
+
 // Why: an altered pointer in a recovered journal could substitute another valid brief.
 test("host recovery rejects a changed result digest", async (t) => {
   const f = researcher(t, JSON.stringify(body));

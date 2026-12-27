@@ -451,7 +451,9 @@ export function shipping({
         // This version has no validator and no declared scope. The gate names what is missing to the owner.
         validation: { status: "missing" },
         declaredScope: null,
-        mayReturn: change !== null && workType !== undefined && leadsBack(workType, change.item, traversalId),
+        // The commit of a join after a push can't be the start of another round.
+        mayReturn:
+          change !== null && !change.pushed && workType !== undefined && leadsBack(workType, change.item, traversalId),
         amendments: [],
         justifications: [],
         actor: service,
