@@ -247,6 +247,7 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
         const response = structuredClone(input);
         const { approvalId, expectedDigest, decision } = response;
         if (
+          repo.chatOf !== undefined ||
           repo.actor.onBehalfOf === undefined ||
           repo.actor.via === undefined ||
           !C.validateApprovalResponse(response) ||

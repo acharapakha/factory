@@ -17,9 +17,11 @@ import { basename, dirname, join } from "node:path";
 import {
   type Digest,
   formats,
+  type InstanceProjects,
   type ProjectId,
+  type ProjectRequestProblemCode,
+  validateContract,
   validateDigest,
-  validateGitBranchName,
   validateId,
   validateInstant,
   validateProjectId,
@@ -38,32 +40,16 @@ export type ProjectRequestFound = {
   team: Team;
   profile: string;
   model: string;
+  effort: string;
   workType: string;
   allowedHosts: readonly [];
   skippedPaths: readonly string[];
 };
 
 const states = ["checking", "setting_up", "starting", "ready", "down", "refused"] as const;
-const problemCodes = [
-  "repository_not_found",
-  "repository_empty",
-  "no_push_access",
-  "github_login",
-  "linear_login",
-  "team_not_found",
-  "team_ambiguous",
-  "team_in_use",
-  "repository_in_use",
-  "name_in_use",
-  "too_many_projects",
-  "passthrough_on",
-  "project_files_invalid",
-  "factory_outdated",
-  "setup_failed",
-] as const;
 export type ProjectRequestProblem = {
-  step: string;
-  code: (typeof problemCodes)[number];
+  step: NonNullable<InstanceProjects["projects"][number]["problem"]>["step"];
+  code: ProjectRequestProblemCode;
   subject?: string;
   matches?: readonly Team[];
 };
@@ -167,52 +153,22 @@ function isRequest(value: unknown): value is ProjectRequest {
   );
 }
 
-function isTeam(value: unknown): value is Team {
-  return (
-    fields(value, ["key", "name"]) &&
-    typeof value.key === "string" &&
-    /^[A-Za-z0-9_-]{1,64}$/.test(value.key) &&
-    teamName(value.name)
-  );
+/** Whether the contract lets a client see this. One bad row would make it refuse the whole list. */
+function listed(row: Readonly<Record<string, unknown>>): boolean {
+  const request = { name: "name", repository: "owner/repository", linearTeam: "team" };
+  return validateContract("urn:factory:projects:InstanceProjects:1", {
+    acceptsProjects: true,
+    projects: [{ ...request, ...row }],
+  }).ok;
 }
 
 export function isProjectRequestFound(value: unknown): value is ProjectRequestFound {
-  return (
-    fields(value, [
-      "repository",
-      "account",
-      "baseBranch",
-      "team",
-      "profile",
-      "model",
-      "workType",
-      "allowedHosts",
-      "skippedPaths",
-    ]) &&
-    repositoryName(value.repository) !== undefined &&
-    typeof value.account === "string" &&
-    /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/.test(value.account) &&
-    validateGitBranchName(value.baseBranch) &&
-    isTeam(value.team) &&
-    validateId(value.profile) &&
-    validateId(value.model) &&
-    validateId(value.workType) &&
-    Array.isArray(value.allowedHosts) &&
-    value.allowedHosts.length === 0 &&
-    Array.isArray(value.skippedPaths) &&
-    value.skippedPaths.every(printable)
-  );
+  return value !== undefined && listed({ state: "checking", found: value });
 }
 
+/** Whether this may be the reason of a refusal. */
 export function isProjectRequestProblem(value: unknown): value is ProjectRequestProblem {
-  return (
-    fields(value, ["step", "code"], ["subject", "matches"]) &&
-    typeof value.step === "string" &&
-    /^[a-z][a-z0-9_]{0,63}$/.test(value.step) &&
-    problemCodes.some((code) => code === value.code) &&
-    (!("subject" in value) || validateId(value.subject)) &&
-    (!("matches" in value) || (Array.isArray(value.matches) && value.matches.every(isTeam)))
-  );
+  return value !== undefined && listed({ state: "refused", problem: value });
 }
 
 function isState(value: unknown): value is ProjectRequestState {
@@ -220,12 +176,9 @@ function isState(value: unknown): value is ProjectRequestState {
     fields(value, ["state", "projectId", "since"], ["draftDigest", "found", "problem"]) &&
     states.some((state) => state === value.state) &&
     uuid(value.projectId) &&
-    validateInstant(value.since) &&
     (!("draftDigest" in value) || validateDigest(value.draftDigest)) &&
     (value.state === "checking" || value.state === "refused" || "draftDigest" in value) &&
-    (!("found" in value) || isProjectRequestFound(value.found)) &&
-    (!("problem" in value) || isProjectRequestProblem(value.problem)) &&
-    (value.state !== "refused" || "problem" in value)
+    listed(Object.fromEntries(Object.entries(value).filter(([field]) => field !== "draftDigest")))
   );
 }
 

@@ -68,9 +68,9 @@ export const recordHumanStep = recordActivityWith(
 /** Match the actual grant stored at creation, including for closed steps. */
 export async function ownerStep(ctx: ProjectContext, filter: { stepId?: string; itemId?: string; cursor?: string }) {
   const repo = repository(ctx);
-  const assignee = repo.actor;
-  const key = principalKey(assignee);
-  if (!repo.owner || assignee.kind !== "human" || !key) return undefined;
+  const assignee = repo.owner ? repo.actor : repo.chatOf;
+  const key = assignee && principalKey(assignee);
+  if (assignee?.kind !== "human" || !key) return undefined;
   const result = await repo.snapshot(async (tx) => {
     const [row] = await tx.query(sql.forOwner, key, filter.stepId ?? null, filter.itemId ?? null);
     if (!row) return;

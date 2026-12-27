@@ -7,7 +7,14 @@ import {
 import { readResearchResult } from "@acharapakha/factory-contracts/digest";
 import { type ProjectContext, readTogether, replayCommand, submitDirection } from "@acharapakha/factory-platform-db";
 import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
-import { commandRequest, openForOwner, type Repositories, readCommand, storeCommand } from "./commands.ts";
+import {
+  commandRequest,
+  openForOwner,
+  openForOwnerOrChat,
+  type Repositories,
+  readCommand,
+  storeCommand,
+} from "./commands.ts";
 import { type Binding, type Handler, OperationProblem } from "./http.ts";
 
 export function resultBindings(
@@ -18,7 +25,7 @@ export function resultBindings(
   const get =
     (mode: "legacy" | "research"): Handler =>
     async (caller, _input, { projectId, id }, _stepUp, _check, cleanResult) => {
-      const context = await openForOwner(db, caller, projectId);
+      const context = await openForOwnerOrChat(db, caller, projectId);
       if (!context || !validateItemId(id)) return undefined;
       return read(context, id, cleanResult, mode);
     };

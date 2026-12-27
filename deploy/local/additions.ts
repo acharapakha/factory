@@ -101,7 +101,8 @@ function readDraft(file: string): Digest {
   }
 }
 
-const setupFailed = (step: string): ProjectRequestProblem => ({ code: "setup_failed", step });
+// The draft or its place was refused. No setup step is to blame.
+const checkFailed: ProjectRequestProblem = { code: "setup_failed", step: "checking" };
 const repository = (name: string) =>
   name
     .replace(/^https:\/\/github\.com\//, "")
@@ -183,7 +184,7 @@ export function additions({
     if (!text) {
       // Bad child output must not replace a readable journal or reach setup.
       if (entry.state?.state === "checking") {
-        state = { projectId: state.projectId, since: time(), state: "refused", problem: setupFailed("checking") };
+        state = { projectId: state.projectId, since: time(), state: "refused", problem: checkFailed };
       } else {
         // A later failure reason may push a previously valid discovery over the size limit.
         const { found: _found, ...rest } = state;
@@ -231,7 +232,7 @@ export function additions({
       }
     }
     reportOnce(`Project discovery failed for ${file}.`);
-    return { problem: setupFailed("checking") };
+    return { problem: checkFailed };
   }
 
   async function advance(entry: Entry, state: ProjectRequestState) {
@@ -246,10 +247,6 @@ export function additions({
       const { problem: _previous, ...rest } = state;
       save(entry, { ...rest, state: next, since: time(), ...(problem && { problem }) });
     };
-    const defer = (step: string, until: number) => {
-      retryAt.set(paths.request, until);
-      if (state.problem?.step !== step) save(entry, { ...state, problem: setupFailed(step) });
-    };
     const parkIfStopped = (result: unknown): result is "stopped" => {
       if (result !== "stopped") return false;
       retryAt.set(paths.request, Infinity);
@@ -258,7 +255,7 @@ export function additions({
 
     const runSetup = async (prepared: Prepared) => {
       if (draftDigest(prepared.draft) !== prepared.draftDigest) {
-        finish("refused", setupFailed("setting_up"));
+        finish("refused", checkFailed);
         return false;
       }
       // The exit says nothing about whether activation committed.
@@ -270,13 +267,13 @@ export function additions({
       if (parkIfStopped(result) || signal.aborted || !result) return;
       if ("problem" in result) return finish("refused", result.problem);
       const digest = draftDigest(paths.draft);
-      if (!digest) return finish("refused", setupFailed("checking"));
+      if (!digest) return finish("refused", checkFailed);
       const prepared = { ...work, draftDigest: digest };
       const problem = await effects.checkSet(prepared, signal);
       if (signal.aborted) return;
       state = { ...state, found: result.found };
       if (problem) return finish("refused", problem);
-      if (draftDigest(paths.draft) !== digest) return finish("refused", setupFailed("checking"));
+      if (draftDigest(paths.draft) !== digest) return finish("refused", checkFailed);
       state = {
         projectId: work.projectId,
         state: "setting_up",
@@ -297,7 +294,8 @@ export function additions({
         } catch {
           if (!signal.aborted) {
             reportOnce(`Cannot read project inventory for ${paths.request}. Will try again.`);
-            defer("inventory", now() + retryDelay);
+            retryAt.set(paths.request, now() + retryDelay);
+            if (!state.problem) save(entry, { ...state, problem: { code: "database_unavailable", step: "checking" } });
           }
           return;
         }
@@ -310,10 +308,18 @@ export function additions({
         if (placed === "conflict" || (!active && placed === "matched")) {
           reportOnce(`Cannot use project file ${work.destination} for draft ${work.draft}.`);
           const inactive = placed === "matched" && (row?.lifecycle === "suspended" || row?.lifecycle === "archived");
-          return finish(active || inactive ? "down" : "refused", { step: "setting_up", code: "name_in_use" });
+          return finish(active || inactive ? "down" : "refused", {
+            step: "checking",
+            code: "name_in_use",
+            subject: request.name,
+          });
         }
         if (active) {
-          if (placed === "absent") return finish("down", setupFailed("setting_up"));
+          if (placed === "absent") {
+            // Setup is complete, so there is no failed step to show. Only the file is missing.
+            reportOnce(`Cannot write project file ${work.destination}: its draft ${work.draft} is lost or changed.`);
+            return finish("down");
+          }
           if (placed === "created") local.set(paths.request, "placed");
           await effects.record(prepared);
           if (local.has(paths.request)) await effects.publish(prepared, "starting");
@@ -327,13 +333,24 @@ export function additions({
           save(entry, state);
           break;
         }
-        if (!row) return finish("refused", setupFailed("checking"));
+        if (!row) return finish("refused", checkFailed);
         if (row.lifecycle === "provisioning_failed") {
-          const problem = setupFailed(row.step ?? "setting_up");
-          return finish("refused", isProjectRequestProblem(problem) ? problem : setupFailed("setting_up"));
+          const problem = { code: "setup_failed", step: row.step };
+          if (isProjectRequestProblem(problem)) return finish("refused", problem);
+          reportOnce(`Setup of ${paths.request} failed at an unknown step: ${row.step}.`);
+          return finish("refused", checkFailed);
         }
-        if (row.lifecycle !== "provisioning") return finish("refused", setupFailed("setting_up"));
-        if (retried.has(paths.request)) return defer("setting_up", Infinity);
+        if (row.lifecycle !== "provisioning") return finish("refused", checkFailed);
+        if (state.problem) {
+          // The database answered again.
+          const { problem: _answered, ...rest } = state;
+          state = save(entry, rest);
+        }
+        if (retried.has(paths.request)) {
+          // No problem to show: the request is fine, and the closed queue says that a restart is needed.
+          retryAt.set(paths.request, Infinity);
+          return;
+        }
         retried.add(paths.request);
         if (!(await runSetup(prepared))) return;
       }
@@ -354,7 +371,8 @@ export function additions({
     if (!current.open && current.because === "maintenance") return;
     const list = entries().filter(({ state, paths }) => {
       if (state?.state !== "refused" || now() - Date.parse(state.since) < refusedRetention) return true;
-      for (const file of [paths.draft, paths.found, paths.request, paths.state]) {
+      const { request, state: journal, ...outputs } = paths;
+      for (const file of [...Object.values(outputs), request, journal]) {
         try {
           rmSync(file, { force: true });
         } catch {
