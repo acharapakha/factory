@@ -8,7 +8,7 @@ external:
   - name: "@temporalio/activity"
     verdict: direct
     reason: The remaining attempts to read a check log
-  - { name: "@temporalio/testing", verdict: direct, dev: true, reason: Activity retries in the check log tests }
+  - { name: "@temporalio/testing", verdict: direct, dev: true, reason: Activity retries and heartbeats in the tests }
 entries: ["./activities"]
 tables:
   owns: [ship_records]

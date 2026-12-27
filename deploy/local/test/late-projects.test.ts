@@ -130,10 +130,12 @@ const conditions = `
   import { syncBuiltinESMExports } from "node:module";
   const { setTimeout } = globalThis;
   globalThis.setTimeout = (run, ms, ...args) => setTimeout(run, ms === 30_000 ? 500 : ms, ...args);
-  const { renameSync } = fs;
-  fs.renameSync = (from, to) => {
-    if (fs.existsSync("disk-full") && String(to).includes("/proxy/")) throw new Error("No space left");
-    renameSync(from, to);
+  const { writeFileSync } = fs;
+  // The name of a new file still fits on a full disk. Its text doesn't.
+  fs.writeFileSync = (file, text, ...args) => {
+    const full = fs.existsSync("disk-full") && !fs.existsSync(file);
+    writeFileSync(file, full ? "" : text, ...args);
+    if (full) throw new Error("No space left");
   };
   syncBuiltinESMExports();`;
 
@@ -188,7 +190,7 @@ fi`;
     const slow = `while test -f slow-record && ls "$HOME"/.factory/projects/*.yaml >/dev/null 2>&1; do
   : > recording; sleep 0.05
 done`;
-    const more = name === "git" ? `${crash}\n${slow}` : crash;
+    const more = `${crash}\n${slow.replaceAll("slow-record", `slow-${name}`)}`;
     put(`bin/${name}`, readFileSync(join(root, `bin/${name}`), "utf8").replace("|| exit 1\n", `|| exit 1\n${more}\n`));
   }
 
@@ -506,25 +508,27 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
   });
 
   // Why: the next start and a backup go ahead as soon as the lock is free. Nothing may still be written then.
-  test("a stop waits until the new project is recorded", async (t) => {
-    const { at, root, put, readiness, launch, ask, remove } = await factory(t);
-    put("slow-record", "");
-    const up = await launch();
-    await ask();
-    await until(() => existsSync(join(root, "recording")), up.text);
-    const stopped = up.stop();
-    await until(() => !readiness().ready.length, up.text);
-    await pause(500);
-    assert.doesNotMatch(up.text(), /Stopping|The factory is stopped/);
-    remove("slow-record");
-    await stopped;
-    assert.match(readFileSync(join(at.home, "installation.json"), "utf8"), /projects\/docs\.yaml/);
-  });
+  // The launcher still does everything else, however long a program takes to answer.
+  for (const program of ["git", "docker"])
+    test(`a stop closes the factory at once and waits until the new project is recorded, with a slow ${program}`, async (t) => {
+      const { at, root, put, readiness, launch, ask, remove } = await factory(t);
+      put(`slow-${program}`, "");
+      const up = await launch();
+      await ask();
+      await until(() => existsSync(join(root, "recording")), up.text);
+      const stopped = up.stop();
+      await until(() => !readiness().ready.length, up.text);
+      await pause(500);
+      assert.doesNotMatch(up.text(), /Stopping|The factory is stopped/);
+      remove(`slow-${program}`);
+      await stopped;
+      assert.match(readFileSync(join(at.home, "installation.json"), "utf8"), /projects\/docs\.yaml/);
+    });
 
   // Why: a new project is the least proven one. Its end may cost its own readiness and its grants, nothing else.
   for (const full of [false, true])
     test(`the end of a later runner withdraws its project and its grants${full ? " on a full disk" : ""}, and the factory goes on`, async (t) => {
-      const { put, lines, readiness, launch, ask, root } = await factory(t);
+      const { at, put, lines, readiness, launch, ask, root, remove } = await factory(t);
       const up = await launch();
       const { projectId } = await (await ask()).to("ready", up.text);
       if (full) put("disk-full", "");
@@ -537,7 +541,12 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
       else assert.deepEqual(JSON.parse(readFileSync(grants, "utf8")), { version: 1, runs: [] });
       await pause(300);
       assert.equal(up.ended(), false, up.text());
+      assert.deepEqual(
+        readdirSync(at.home, { recursive: true }).filter((name) => String(name).endsWith(".new")),
+        [],
+      );
       running(lines("started").slice(0, 2));
+      if (full) remove("disk-full");
       await up.stop();
     });
 
@@ -551,6 +560,23 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
     await pause(300);
     assert.equal(up.ended(), false, up.text());
     assert.deepEqual(readiness().ready, [projectId]);
+    await up.stop();
+  });
+
+  // Why: one request at a time. One that never ends would keep every later one waiting.
+  test("a projects folder that turns into a file ends the request, and the next one gets its turn", async (t) => {
+    const { at, put, lines, launch, ask, remove } = await factory(t);
+    put("slow-setup", "");
+    const up = await launch();
+    const request = await ask();
+    await until(() => lines("setups").length === 1, up.text);
+    const folder = join(at.home, "projects");
+    writeFileSync(folder, "", { mode: 0o600 });
+    remove("slow-setup");
+    assert.equal((await request.to("refused", up.text)).problem?.code, "project_files_invalid");
+    const next = await ask("other");
+    assert.equal((await next.to("refused", up.text)).problem?.code, "project_files_invalid");
+    assert.equal(readFileSync(folder, "utf8"), "");
     await up.stop();
   });
 
@@ -637,6 +663,10 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
       const { problem } = await (await ask()).to("refused", up.text);
       assert.deepEqual([problem?.code, problem?.step], [code, "checking"]);
     }
+    // Only the owner knows whether somebody still finishes it.
+    putJson("rows", [...first, { projectId: other, lifecycle: "provisioning" }]);
+    await (await ask()).to("refused", up.text);
+    assert.ok(up.text().includes(`run: node deploy/local/factory.ts project abandon ${other}`), up.text());
     putJson("rows", [
       ...first,
       { projectId: other, lifecycle: "provisioning_failed", unused: true, claims: claims(2) },
@@ -746,12 +776,13 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
   for (const during of ["setup", "record"])
     test(`a checkout that changes during ${during} starts no program of the new project`, async (t) => {
       const { root, put, lines, readiness, launch, ask, remove } = await factory(t);
-      put(`slow-${during}`, "");
+      const slow = during === "record" ? "slow-git" : "slow-setup";
+      put(slow, "");
       const up = await launch();
       const request = await ask();
       await until(() => existsSync(join(root, during === "setup" ? "setup-pid" : "recording")), up.text);
       put("head", "b".repeat(40));
-      remove(`slow-${during}`);
+      remove(slow);
       if (during === "record") await request.to("down", up.text);
       else await until(() => JSON.stringify(readiness().additions).includes("restart_needed"), up.text);
       assert.equal(lines("started").length, 2);
