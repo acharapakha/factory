@@ -12,6 +12,20 @@ esac
 shift
 [[ ${COMPOSE_PROJECT_NAME-unset} != "" ]] || fail "empty COMPOSE_PROJECT_NAME"
 command -v docker >/dev/null || fail "the docker program is not installed"
+if [[ $cmd == up ]]; then
+  node -e '
+    const fs = require("node:fs");
+    const root = require("node:os").homedir() + "/.factory/";
+    const exists = path => fs.lstatSync(path, {throwIfNoEntry:false}) !== undefined;
+    const path = exists(root + "maintenance") ? root + "maintenance/register.json" : root + "incident.json";
+    try {
+      if (exists(root + "maintenance") || exists(path)) {
+        const {incident, cases = []} = JSON.parse(fs.readFileSync(path, "utf8"));
+        if (!fs.lstatSync(path).isFile() || incident !== "clear" || cases.some(c => !c.clearedAt)) process.exit(1);
+      }
+    } catch { process.exit(1); }
+  ' || fail "check the incident register"
+fi
 unreadable="Docker Compose can't read the stack's settings. Its message is above."
 # An overlay's name can hide an empty project name from an env file.
 if [[ -f .env || -n ${COMPOSE_ENV_FILES:-} ]]; then docker compose -f compose.yaml config -q || fail "$unreadable"; fi

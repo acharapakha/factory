@@ -4,8 +4,10 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, unwatchFile, watchFile, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { setTimeout as pause } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
+import { checkRegister, type Register } from "../../apps/api/src/bindings/incident-case.ts";
 import {
   fileProblem,
   folderProblem,
@@ -69,9 +71,57 @@ function read<T>(path: string): T {
   throw new Refused(`Missing or unreadable private record: ${path}`);
 }
 
-export function selected(at: Places, env: NodeJS.ProcessEnv, cwd = import.meta.dirname) {
+// An emergency stop must be able to publish while the supervisor owns start.lock.
+export function lockRegister(at: Places) {
+  const lock = new DatabaseSync(join(at.home, "incident.lock"), { timeout: 5000 });
+  try {
+    lock.exec("BEGIN EXCLUSIVE");
+    return lock;
+  } catch (error) {
+    lock.close();
+    throw error;
+  }
+}
+
+export function registerPath(at: Places) {
   const root = directory(at);
-  if (!present(root)) return { at, env };
+  if (!present(root)) return join(at.home, "incident.json");
+  if (folderProblem(root)) throw new Refused("Cannot read the incident register.");
+  return join(root, "register.json");
+}
+
+export function incidentClear(at: Places) {
+  try {
+    const path = registerPath(at);
+    if (!present(directory(at)) && !present(path)) return true;
+    const register = read<Register>(path);
+    checkRegister(register);
+    return register.incident === "clear";
+  } catch {
+    return false;
+  }
+}
+
+export function watchIncident(at: Places, stop: () => void) {
+  const path = registerPath(at);
+  const check = () => {
+    if (!incidentClear(at)) stop();
+  };
+  watchFile(path, { interval: 250, persistent: false }, check);
+  check();
+  return () => unwatchFile(path, check);
+}
+
+export function selected(at: Places, env: NodeJS.ProcessEnv, cwd = import.meta.dirname) {
+  return selection(at, env, cwd, "clear");
+}
+
+function selection(at: Places, env: NodeJS.ProcessEnv, cwd: string, required: "clear" | "open") {
+  const root = directory(at);
+  if (!present(root)) {
+    if (incidentClear(at) !== (required === "clear")) throw new Refused("Check the incident register.");
+    return { at, env };
+  }
   const problem = folderProblem(at.home) ?? folderProblem(root);
   if (problem) throw new Refused(problem);
   if (present(join(root, "switch.json"))) throw new Refused("An installation switch is unfinished.");
@@ -96,7 +146,8 @@ export function selected(at: Places, env: NodeJS.ProcessEnv, cwd = import.meta.d
   if (
     register?.installation !== pair.installation ||
     register.generation !== pair.generation ||
-    register.incident !== "clear"
+    register.incident !== required ||
+    (required === "clear" && !incidentClear(at))
   )
     throw new Refused("The incident register does not clear this installation.");
   const data = join(at.home, pair.data);
@@ -150,6 +201,8 @@ async function adopt(at: Places, env: NodeJS.ProcessEnv) {
   const created = saved.volumes.find((v) => v.name === volume)?.created;
   if (!created) throw new Refused("The database is missing.");
   const root = directory(at);
+  using _register = lockRegister(at);
+  if (!incidentClear(at)) throw new Refused("Check the incident register.");
   mkdirSync(root, { mode: 0o700 });
   const identity = { installation: randomUUID(), generation: 0 };
   writePrivate(join(root, "register.json"), JSON.stringify({ ...identity, incident: "clear" }));
@@ -242,11 +295,12 @@ async function runLocked(
     interrupted = true;
     if (!timer && group("SIGTERM")) timer = setTimeout(() => group("SIGKILL"), 5000);
   };
+  const unwatch = watchIncident(at, stop);
   for (const signal of signals) process.on(signal, stop);
   try {
     await prepare();
     const [file, ...args] = command;
-    if (interrupted || !file) throw new Refused("Maintenance interrupted.");
+    if (interrupted || !file || !incidentClear(at)) throw new Refused("Maintenance interrupted.");
     const child = spawn(file, args, {
       env: { ...env, FACTORY_DATA_ROOT: at.data, FACTORY_POSTGRES_VOLUME: volume },
       stdio: "inherit",
@@ -257,8 +311,9 @@ async function runLocked(
     // The foreground command can exit while a helper is still writing.
     if (group(0)) stop();
     while (group(0)) await pause(50);
-    if (interrupted || code !== 0) throw new Refused("Maintenance command failed.");
+    if (interrupted || code !== 0 || !incidentClear(at)) throw new Refused("Maintenance command failed.");
   } finally {
+    unwatch();
     clearTimeout(timer);
     for (const signal of signals) process.off(signal, stop);
   }
@@ -316,7 +371,10 @@ async function inspectOffline(
   if (state === "up") docker(env, "compose", "down");
   try {
     // No bootstrap, namespace, migration, API or worker during the final inspection.
-    for (const phase of inspectionPhases) docker(env, ...resumeCommand(phase).slice(1));
+    for (const phase of inspectionPhases) {
+      if (!incidentClear(at)) throw new Refused("Check the incident register.");
+      docker(env, ...resumeCommand(phase).slice(1));
+    }
     verifiedStorage(at, config, env, "inspection");
     await inspect();
   } finally {
@@ -324,6 +382,30 @@ async function inspectOffline(
   }
   const after = verifiedStorage(at, config, env, "down");
   await verify?.(after);
+}
+
+// The supervisor leaves a stack that was already running alone. Stop that stack too.
+// Only the owner check may run Postgres during an incident, against the last setup.
+export async function incidentStack(
+  home: Places,
+  settings: NodeJS.ProcessEnv,
+  confirm?: (stack: ReturnType<typeof readStack>) => void,
+) {
+  const { at, env, config: managed } = selection(home, settings, "deploy/local", "open");
+  const config = managed ?? docker(env, "compose", "config", "--format", "json");
+  if (!managed && read<{ compose: string }>(join(at.home, "installation.json")).compose !== JSON.parse(config).name)
+    throw new Refused("Cannot identify the stack.");
+  docker(env, "compose", "down");
+  await stopped(at, env);
+  if (!confirm) return;
+  verifiedStorage(at, config, env, "down");
+  try {
+    docker(env, ...resumeCommand(["postgres"]).slice(1));
+    verifiedStorage(at, config, env, "postgres");
+    confirm(readStack(config));
+  } finally {
+    docker(env, "compose", "down");
+  }
 }
 
 async function main() {

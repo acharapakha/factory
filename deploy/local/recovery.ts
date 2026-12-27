@@ -53,10 +53,11 @@ function checkContainers(
   containers: Container[],
   postgres: string,
   mountedBy: string,
-  inspection: boolean,
+  state: "running" | "inspection" | "postgres",
 ) {
   const services = new Map(containers.map((c) => [c.Config.Labels["com.docker.compose.service"], c]));
-  const lasting = inspection ? inspectionPhases.flat() : phases.flat();
+  const lasting =
+    state === "postgres" ? ["postgres"] : state === "inspection" ? inspectionPhases.flat() : phases.flat();
   for (const name of lasting) {
     const spec = config.services[name];
     const c = services.get(name);
@@ -93,7 +94,7 @@ function checkContainers(
 function volumes(
   config: Compose,
   env: NodeJS.ProcessEnv,
-  state: "save" | "running" | "down" | "inspection",
+  state: "save" | "running" | "down" | "inspection" | "postgres",
   cwd = directory,
 ) {
   function docker(...args: string[]) {
@@ -118,16 +119,10 @@ function volumes(
   );
   // A different Compose project can have the volume mounted even when our own stack is down.
   const mountedBy = docker("ps", "-q", "--no-trunc", "--filter", `volume=${postgres}`);
-  if (state === "running" || state === "inspection") {
+  if (state === "running" || state === "inspection" || state === "postgres") {
     const ids = docker("compose", "ps", "-q").split(/\s+/).filter(Boolean);
     if (!ids.length) throw new Error("The local stack is down.");
-    checkContainers(
-      config,
-      JSON.parse(docker("inspect", "--type", "container", ...ids)),
-      postgres,
-      mountedBy,
-      state === "inspection",
-    );
+    checkContainers(config, JSON.parse(docker("inspect", "--type", "container", ...ids)), postgres, mountedBy, state);
   } else {
     const id = state === "save" ? docker("compose", "ps", "-q", "postgres") : "";
     if (mountedBy !== id) throw new Error("Another container may be using the database volume.");
@@ -427,7 +422,7 @@ export function verifiedStorage(
   at: Places,
   config: string,
   env: NodeJS.ProcessEnv,
-  state: "running" | "down" | "inspection" | "report",
+  state: "running" | "down" | "inspection" | "postgres" | "report",
 ) {
   const saved = readRecord(join(at.home, "installation.json"));
   const resolved: Compose = JSON.parse(config);

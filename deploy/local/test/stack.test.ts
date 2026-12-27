@@ -70,7 +70,7 @@ esac
 `,
     { mode: 0o755 },
   );
-  const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${dir}:${process.env.PATH}`, FIXTURE: dir };
+  const env: NodeJS.ProcessEnv = { ...process.env, HOME: dir, PATH: `${dir}:${process.env.PATH}`, FIXTURE: dir };
   delete env.COMPOSE_PROJECT_NAME;
   delete env.COMPOSE_FILE;
   delete env.COMPOSE_ENV_FILES;
@@ -301,4 +301,13 @@ test("an undo command that never ends is killed, and the others still run", { ti
   const started = pids();
   assert.equal(started.length, 2);
   for (const pid of started) assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+});
+
+test("a direct stack start also respects an open incident", (t) => {
+  const { env, run, put, has } = stack(t);
+  assert.equal(run("down").status, 0);
+  mkdirSync(join(env.HOME ?? "", ".factory/maintenance"), { recursive: true });
+  put(".factory/maintenance/register.json", JSON.stringify({ incident: "open" }));
+  assert.match(run("up").stderr, /incident register/);
+  assert.ok(!has("running"));
 });

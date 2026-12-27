@@ -46,9 +46,10 @@ function recoveryHome(t: TestContext) {
   };
   const put = (name: string, text: string) => writeFileSync(file(name), text, { mode: 0o700 });
   const putJson = (name: string, value: unknown) => put(name, JSON.stringify(value));
-  for (const name of ["factory.ts", "recovery.ts", "supervisor.ts", "maintenance.ts", "update.ts"])
+  for (const name of ["factory.ts", "recovery.ts", "supervisor.ts", "maintenance.ts", "update.ts", "incident.ts"])
     copyFileSync(join(import.meta.dirname, "..", name), file(`deploy/local/${name}`));
   for (const path of [
+    "apps/api/src/bindings/incident-case.ts",
     "packages/features",
     "packages/contracts",
     "packages/domain",
@@ -210,7 +211,7 @@ esac
   const snapshot = (changes: object) => ({ state: "complete", projects: [{ ...project, ...changes }] });
   putJson("inventory", snapshot({}));
   putJson("temporal", {});
-  async function start(verb: string, onReady?: () => void, ...args: string[]) {
+  async function start(verb: string, onReady?: () => undefined | "incident", ...args: string[]) {
     put("calls", "");
     const child = spawn(process.execPath, [...command(verb), ...args], {
       cwd: root,
@@ -224,10 +225,11 @@ esac
     child.stdout.on("data", (chunk) => {
       text += chunk;
       if (String(chunk).includes("The factory runs")) {
+        let incident = false;
         try {
-          onReady?.();
+          incident = onReady?.() === "incident";
         } finally {
-          child.kill("SIGINT");
+          if (!incident) child.kill("SIGINT");
         }
       }
     });
@@ -954,4 +956,100 @@ test("owner stop still tears down the factory if cancellation fails", async (t) 
   assert.match(result.stdout, /Undoing local stack.*The factory is stopped/s);
   chmodSync(path(""), 0o700);
   assert.match(run("resume", "--maintenance").stderr, /did not stop cleanly/);
+});
+
+// A broken database must not stand between detection and shutdown. Send no signal to the launcher.
+test("an offline incident stops the running group and blocks every restart and copy", async (t) => {
+  const { local, run, start, path, put, root, requestResume } = await managedHome(t);
+  const detected = randomUUID();
+  let stopped: ReturnType<typeof local> | undefined;
+  const { text } = await start("up", () => {
+    requestResume();
+    put("calls", "");
+    put("apps/migrate/src/main.ts", "process.exit(1)");
+    put("apps/api/src/main.ts", "process.exit(1)");
+    stopped = local("incident", "stop", PROJECT, detected, "empty");
+    return "incident";
+  });
+  assert.equal(stopped?.status, 0, stopped?.stderr);
+  assert.match(text, /Stopping worker.*Stopping API.*factory is stopped/s);
+  assert.equal(existsSync(path("resume")), false);
+  assert.doesNotMatch(readFileSync(join(root, "calls"), "utf8"), /compose up|inventory|migrate|login/);
+  const record = JSON.parse(readFileSync(path("register.json"), "utf8"));
+  assert.equal(record.cases[0].detectionId, detected);
+  for (const result of [
+    run("up"),
+    run("up", "--after-update"),
+    run("resume"),
+    run("resume", "--maintenance"),
+    local("maintenance", "backup", "true"),
+    local("update", "stopped", "true"),
+  ]) {
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /incident register/);
+  }
+});
+
+test("even without maintenance or Docker the incident persists and rejects free text", (t) => {
+  const { local, put, at, run } = recoveryHome(t);
+  put("bin/docker", "#!/bin/sh\nexit 1\n");
+  const path = join(at.home, "incident.json");
+  const bad = local("incident", "stop", PROJECT, randomUUID(), "unstructured");
+  assert.equal(bad.status, 1);
+  assert.doesNotMatch(bad.stdout + bad.stderr, /unstructured/);
+  assert.equal(existsSync(path), false);
+  const stopped = local("incident", "stop", PROJECT, randomUUID(), randomUUID());
+  assert.equal(stopped.status, 1, "cannot attest shutdown");
+  assert.match(stopped.stdout, /Starts are blocked/);
+  assert.equal(statSync(path).mode & 0o777, 0o600);
+  assert.match(run("up").stderr, /incident register/);
+});
+
+// Stand in for the terminal, leaving the real start lock, register, selection and storage checks in place.
+test("only a successful owner answer clears its detection and removal leaves the stop in place", async (t) => {
+  const { local, path, start, put, putJson, containers, env, root } = await managedHome(t);
+  await start("up");
+  const one = randomUUID();
+  const two = randomUUID();
+  const entry = randomUUID();
+  const incident = (...args: string[]) => local("incident", ...args);
+  const record = () => JSON.parse(readFileSync(path("register.json"), "utf8"));
+  assert.equal(incident("stop", PROJECT, one, "empty").status, 0);
+  Object.assign(env, { FACTORY_TOKEN: "synthetic" });
+  putJson(
+    "containers",
+    containers.filter((c) => c.Id === "db"),
+  );
+  put("calls", "");
+  assert.equal(incident("false-positive", randomUUID()).status, 1);
+  assert.equal(readFileSync(join(root, "calls"), "utf8"), "");
+  put("apps/api/src/main.ts", "process.exit(1)");
+  assert.equal(incident("false-positive", one).status, 1);
+  assert.equal(record().cases[0].clearedAt, undefined);
+  put(
+    "apps/api/src/main.ts",
+    `
+    if (process.argv[2] !== "incident" || process.env.FACTORY_APPROVAL_CODE !== "false" ||
+        !process.env.FACTORY_INCIDENT_SCOPE || !process.env.FACTORY_INCIDENT_REGISTER ||
+        !process.env.FACTORY_TOKEN) process.exit(1);
+  `,
+  );
+  assert.equal(incident("false-positive", one).status, 0);
+  assert.equal(record().incident, "clear");
+  assert.equal(incident("stop", PROJECT, one, "empty").status, 0);
+  assert.equal(incident("stop", PROJECT, two, entry).status, 0);
+  assert.equal(incident("false-positive", one).status, 0);
+  assert.equal(record().incident, "open");
+  const reference = randomUUID();
+  assert.equal(incident("rotation", two, new Date().toISOString(), reference).status, 0);
+  assert.ok(!JSON.stringify(record()).includes(reference));
+  assert.equal(incident("confirm", two, "empty").status, 1);
+  assert.equal(incident("confirm", two, entry).status, 0);
+  assert.equal(incident("stop", PROJECT, two, entry).status, 0);
+  assert.equal(incident("false-positive", two).status, 1);
+  assert.equal(record().incident, "open");
+  const calls = readFileSync(join(root, "calls"), "utf8");
+  assert.match(calls, /compose up .*--no-deps .*--pull never .* postgres\n/);
+  assert.ok(calls.lastIndexOf("compose down") > calls.lastIndexOf("compose up"));
+  assert.doesNotMatch(calls, /compose up .*temporal|migrate|login/);
 });
