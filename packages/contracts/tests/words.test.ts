@@ -28,7 +28,7 @@ test("each known state and refusal of a project has a sentence of its own, also 
   const requests = [
     { name: "docs", repository: "acme/docs", linearTeam: "DOC" },
     { name: "docs", changeOf: "a2fd46a4-4d4a-4a46-92c7-8fd5d76ff6fc" },
-  ] as Parameters<typeof projectText>[0][];
+  ] as unknown as Parameters<typeof projectText>[0][];
   for (const row of requests) {
     const refusal = (code: string) => projectText({ ...row, state: "refused", problem: { step: "checking", code } });
     const said = states["x-extensible-enum"].map((state) => projectText({ ...row, state }));
