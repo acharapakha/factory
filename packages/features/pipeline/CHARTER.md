@@ -6,7 +6,7 @@ owner: core
 imports: []
 machines: [ship_stage]
 tables:
-  owns: [item_links, items_projection, edge_counter_projection, stage_outputs]
+  owns: [item_links, items_projection, edge_counter_projection, stage_outputs, work_intervals]
 external:
   - name: "@temporalio/activity"
     verdict: direct
@@ -110,6 +110,9 @@ workflow:
 `machines/ship_stage.machine.json` is the ship stage's machine. A workflow may not import the table generated from it, so `decisions.ts` holds the same table and a test compares the two for every state and event.
 
 ## Interface
+
+The pipeline owns `work_intervals`, which holds workflow timing by item and traversal. The intervals are observations
+with fixed kinds and carry no turn content or decision evidence.
 
 - `./workflows` exports `WorkItemWorkflow`, its input, result and query types, and `decisions` for tests.
 - `./activities` exports `pipelineActivities({ context, producer, servingBuild, isAccepted?, writes? })` for one project's control worker.

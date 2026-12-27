@@ -4723,6 +4723,129 @@ function completion(c: TurnCommit) {
   } satisfies Parameters<typeof session.commitTurn>[2];
 }
 
+test("turn timing uses the full stored lineage and keeps conflicts incomplete", async (t) => {
+  const { ctx, owner, base, reserve, bump } = await setupRun(t, "timed-turn");
+  const logicalTurn = await reserve("first");
+  const sample = {
+    logicalTurn,
+    fence: base.fence,
+    startMs: 100,
+    endMs: 125,
+    toolMs: 10,
+    callCount: 2,
+    incomplete: false,
+    privateText: "A private turn canary",
+  };
+  const record = (input = sample) => session.recordTurnTiming(ctx, input);
+  const stored = async () =>
+    (await owner.query("select * from public.turn_timing where run_id=$1", [base.fence.runId])).rows;
+  const next = await bump("next");
+  await assert.rejects(record({ ...sample, fence: next }), /attempt_superseded/);
+  await assert.rejects(
+    record({ ...sample, fence: { ...base.fence, attemptId: next.attemptId } }),
+    /attempt_superseded/,
+  );
+  await assert.rejects(
+    record({ ...sample, logicalTurn: aLogicalTurn({ ...logicalTurn, assignmentId: "other" }) }),
+    /attempt_superseded/,
+  );
+  await assert.rejects(record({ ...sample, logicalTurn: { ...logicalTurn, projectId: p2 } }), /invalid_request/);
+  assert.deepEqual(await stored(), []);
+  await Promise.all([record(), record()]);
+  const [first, ...duplicates] = await stored();
+  assert.ok(first);
+  assert.deepEqual(duplicates, []);
+  assert.deepEqual(
+    [first.start_ms, first.end_ms, first.tool_ms, first.call_count, first.incomplete],
+    ["100", "125", "10", "2", false],
+  );
+  assert.ok(!JSON.stringify(first).includes(sample.privateText));
+  await record({ ...sample, toolMs: 11 });
+  await record();
+  assert.deepEqual(await stored(), [{ ...first, incomplete: true }]);
+});
+
+test("work intervals are project scoped and key ship polls without their outcome", async (t) => {
+  const { ctx, owner, request } = await setupRun(t, "timed-work");
+  const { projectId, itemId, traversalId } = request;
+  const sample = {
+    projectId,
+    itemId,
+    traversalId,
+    startMs: 100,
+    endMs: 120,
+    operationKey: "operation",
+    approvalId: "approval",
+    stepId: "merge",
+    poll: 0,
+    kind: "ci_pending",
+    privateText: "A private workflow canary",
+  } as const;
+  await assert.rejects(session.recordWorkInterval(ctx, { ...sample, projectId: p2 }), /invalid_request/);
+  await session.recordWorkInterval(ctx, sample);
+  await session.recordWorkInterval(ctx, sample);
+  const read = "select * from public.work_intervals where item_id=$1 order by traversal_id,poll";
+  const stored = async () => (await owner.query(read, [itemId])).rows;
+  assert.deepEqual(
+    (await stored()).map(({ incomplete }) => incomplete),
+    [false],
+  );
+  await session.recordWorkInterval(ctx, { ...sample, kind: "host_unavailable" });
+  await session.recordWorkInterval(ctx, sample);
+  await session.recordWorkInterval(ctx, { ...sample, poll: 1 });
+  await session.recordWorkInterval(ctx, { ...sample, traversalId: "new-pass", endMs: 99 });
+  const rows = await stored();
+  assert.deepEqual(
+    rows.map(({ traversal_id, poll, kind, start_ms, end_ms, incomplete }) => [
+      traversal_id,
+      poll,
+      kind,
+      start_ms,
+      end_ms,
+      incomplete,
+    ]),
+    [
+      ["new-pass", "0", "ci_pending", "100", "99", true],
+      [traversalId, "0", "ci_pending", "100", "120", true],
+      [traversalId, "1", "ci_pending", "100", "120", false],
+    ],
+  );
+  assert.ok(!JSON.stringify(rows).includes(sample.privateText));
+  const app = await login("factory_app");
+  t.after(() => app.end());
+  for (const [scope, count] of [
+    [p1, 3],
+    [p2, 0],
+  ] as const) {
+    await app.query(`set app.project_id='${scope}'`);
+    assert.equal((await app.query(read, [itemId])).rowCount, count);
+  }
+
+  const { runId, attemptId } = aFence({ runId: "before-timed-assembly", attemptId: "before-timed-assembly" });
+  const fence = await session.fenceAttempt(
+    ctx,
+    { projectId, runId, attemptId, variant: "new_attempt", requestId: "time-before-assembly" },
+    runRules,
+  );
+  const slot = {
+    projectId,
+    itemId,
+    traversalId,
+    kind: "slot",
+    fence,
+    requestId: "slot-request",
+    startMs: 200,
+    endMs: 221,
+  } as const;
+  assert.equal(await session.readRunItem(ctx, runId), undefined);
+  await session.recordWorkInterval(ctx, slot);
+  await session.recordWorkInterval(ctx, { ...slot, requestId: "another-slot-request" });
+  assert.equal(
+    (await owner.query("select from public.work_intervals where run_id=$1 and kind='slot'", [runId])).rowCount,
+    2,
+  );
+});
+
 // The first fence grants no launch authority. Every immutable selector and the active traversal must agree.
 test("assemblies pin run identity, launch content and per-head change summaries", async (t) => {
   const { ctx, owner, request, data, receipt, bump, base, reserve } = await setupRun(t, "assembly");
@@ -5148,6 +5271,18 @@ test("a sealed checkpoint survives attempt replacement without a second launch",
     /invalid_request: completion journal/,
   );
   assert.deepEqual(await session.reserveTurn(ctx, take, runRules, journal), turn);
+  await assert.rejects(
+    session.recordTurnTiming(ctx, {
+      logicalTurn: turn,
+      fence: second,
+      startMs: 100,
+      endMs: 120,
+      toolMs: 0,
+      callCount: 0,
+      incomplete: false,
+    }),
+    /attempt_superseded/,
+  );
   assert.equal((await session.readBinding(ctx, { logicalTurn: turn, fence: second }))?.batch.variant, "objective_only");
   await assert.rejects(
     session.stageMessage(ctx, { logicalTurn: turn, fence: second }, proposedMessage("late"), channelRules),
