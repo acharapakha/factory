@@ -13,6 +13,7 @@ import {
   HostProblem,
   type Program as InstalledProgram,
   isFields,
+  privateFolder,
   programEnvironment,
   programReader as readerOf,
   removeFolder,
@@ -119,17 +120,23 @@ export function programReader(
   });
 }
 
-/**
- * Refuses a user whose own rules file would reach the model: no setting keeps it out of the instructions, so it must
- * not be there. Only its name is looked for.
- */
+const userHome = () => join(process.env.HOME ?? homedir(), ".codex");
+
+/** No setting keeps these files out of the model's instructions. Check only names. */
 export async function checkUserRules(): Promise<void> {
-  const home = process.env.HOME ?? homedir();
+  const home = userHome();
   for (const name of ["AGENTS.md", "AGENTS.override.md"]) {
-    const missing = await lstat(join(home, ".codex", name)).then(
+    const missing = await lstat(join(home, name)).then(
       () => false,
       (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT",
     );
     if (!missing) throw new HostProblem("fatal", "user_rules_present");
   }
+}
+
+/** A quota read starts no thread. Only the program needs to open files in its home. */
+export async function quotaHome(): Promise<string> {
+  return privateFolder(userHome()).catch(() => {
+    throw new HostProblem("fatal", "limits_need_user_settings");
+  });
 }

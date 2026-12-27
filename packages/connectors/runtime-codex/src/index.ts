@@ -22,14 +22,16 @@ import {
   type ServerUrls,
   sameProgram,
 } from "@acharapakha/factory-platform/host-program";
+import { outcomeOf, sameNames } from "@acharapakha/factory-platform/host-program/check";
 import {
   RuntimeFault,
   type RuntimeValues,
   type SessionProfile,
   type WorkerRuntime,
 } from "@acharapakha/factory-ports/worker-runtime";
-import { outcomeOf, runCheck, sameNames } from "./check.ts";
-import { checkUserRules, confirmProgram, type Program, programReader } from "./program.ts";
+import { runCheck } from "./check.ts";
+import { checkUserRules, confirmProgram, type Program, programReader, quotaHome } from "./program.ts";
+import { readQuota } from "./quota.ts";
 import { openSession } from "./session.ts";
 import { ADAPTER_VERSION, EFFORTS } from "./settings.ts";
 
@@ -79,8 +81,8 @@ export type CodexPins = Pick<
 export interface CodexRuntime extends WorkerRuntime<CodexValues> {
   /** Reads the installed program afresh. */
   pins(signal?: AbortSignal): Promise<CodexPins>;
-  /** Always refuses: this version tells the limits only from a start that loads the user's own settings. */
-  pollQuota(account: Id): Promise<never>;
+  /** Reads the checked program's plan. The host supplies the opaque reference for its login. */
+  pollQuota(account: Id): Promise<QuotaObservation>;
 }
 
 interface Pass {
@@ -141,7 +143,7 @@ export function codexRuntime(options: CodexRuntimeOptions): CodexRuntime {
         throw new HostProblem("fatal", "check_request_mismatch");
       await checkUserRules();
       const findings = await runCheck({ program, profile, tools, folder: checkFolder, signal });
-      const outcome = outcomeOf(findings, tools);
+      const outcome = outcomeOf(findings.evidence, tools);
       // An update during the check: what ran at its start is then not what is installed now.
       if (outcome === "isolated") {
         await confirmProgram(program, signal);
@@ -222,8 +224,15 @@ export function codexRuntime(options: CodexRuntimeOptions): CodexRuntime {
     resume: async () => {
       throw new RuntimeFault("fatal", "resume_unsupported");
     },
-    pollQuota: async () => {
-      throw new RuntimeFault("fatal", "limits_need_user_settings");
-    },
+    pollQuota: (account) =>
+      faults.outward(() =>
+        readQuota(account, askTimeoutMs, async (signal) => {
+          const checked = await checkedProgram(signal);
+          await confirmProgram(checked.program, signal);
+          const home = await quotaHome();
+          if (pass !== checked) throw new HostProblem("fatal", "check_missing");
+          return { path: checked.program.path, home };
+        }),
+      ),
   };
 }

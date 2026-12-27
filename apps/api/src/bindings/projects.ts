@@ -212,6 +212,8 @@ function readProject(text: string, defaults: Defaults, { roles, workTypes }: Pac
     const name = profile.provider === "codex" ? "FACTORY_CODEX_PROGRAM" : "FACTORY_CLAUDE_PROGRAM";
     const program = env ? env[name]?.trim() : "/nonexistent";
     if (!program) throw new SetupProblem(`Set ${name} for profile ${id}, or remove the profile if unused.`);
+    if (profile.provider === "codex" && !isAbsolute(program))
+      throw new SetupProblem(`${name} must be an absolute path`);
     const read = programReader(program, profile, project.profileLines[id]);
     return { id, read };
   });
@@ -278,9 +280,15 @@ async function setUp(file: string, env: Env, { namespace, copy, mergeRule, track
     closing.push(directory.close);
     const repositories = openSetupRepositories({ ...service, max: 1, ready });
     closing.push(repositories.close);
+    const notes: string[] = [];
     const host: SetupHost = {
       directory,
       repositories,
+      skippedProfile(id, provider) {
+        notes.push(
+          `Skipped profile ${id} because ${provider} could not confirm its settings. Run ${provider} --version and check the model and effort.`,
+        );
+      },
       ensureNamespace: (projectId) => namespace(setting(env, "TEMPORAL_ADDRESS", "127.0.0.1:7233"), projectId),
       async ensureFolders(projectId) {
         for (const path of [join(folder, "artifacts"), join(folder, "sources", projectId)])
@@ -319,7 +327,8 @@ async function setUp(file: string, env: Env, { namespace, copy, mergeRule, track
         mergeRule(github(repo), repo.baseRef).catch(() => mergeRules.unreadable),
       ),
     );
-    return { projectId: project.projectId, kept, image, notes: [...new Set(lacking)].flatMap(listed) };
+    notes.push(...[...new Set(lacking)].flatMap(listed));
+    return { projectId: project.projectId, kept, image, notes };
   } finally {
     for (const close of closing.reverse()) await close().catch(() => {});
   }

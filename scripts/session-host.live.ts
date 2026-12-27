@@ -63,9 +63,11 @@ for (const [name, live, restart] of [
     // First of the hooks, so that a folder that can't be deleted doesn't keep it from running.
     if (live) t.after(() => removeLabelled(`factory.instance=${instanceId}`));
     const f = fixtureHost(t);
+    let runtime: ReturnType<typeof claudeRuntime> | undefined;
     f.options.createRuntime = (options) => {
       t.after(() => rmSync(options.checkFolder, { recursive: true, force: true }));
-      return claudeRuntime({ ...options, program: fake(f.root, options.tools) });
+      runtime = claudeRuntime({ ...options, program: fake(f.root, options.tools) });
+      return runtime;
     };
     let mirror: string | undefined;
     let renew: (() => ContainerRuntime) | undefined;
@@ -120,6 +122,8 @@ for (const [name, live, restart] of [
       assert.ok(inventory.ok && !inventory.value.containers.length && !inventory.value.networks.length);
     }
     const a = await f.open();
+    assert.ok(runtime);
+    Object.assign(f.pins, await runtime.pins());
     if (restart === "before") {
       // The engine made the container, and the worker was killed before it heard of it.
       const { createSandbox } = f.options.containers;

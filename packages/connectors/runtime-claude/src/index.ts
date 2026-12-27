@@ -25,6 +25,7 @@ import {
   type ServerUrls,
   sameProgram,
 } from "@acharapakha/factory-platform/host-program";
+import { outcomeOf, sameNames } from "@acharapakha/factory-platform/host-program/check";
 import {
   RuntimeFault,
   type RuntimeValues,
@@ -33,9 +34,9 @@ import {
   type SessionSpec,
   type WorkerRuntime,
 } from "@acharapakha/factory-ports/worker-runtime";
-import { outcomeOf, runCheck } from "./check.ts";
+import { runCheck } from "./check.ts";
 import { confirmProgram, type Program, programReader } from "./program.ts";
-import { openSession, sameNames } from "./session.ts";
+import { openSession } from "./session.ts";
 import { ADAPTER_VERSION, fixSettings, isSessionId, type NativeSession } from "./settings.ts";
 
 const faults = faultsOf(RuntimeFault);

@@ -3,6 +3,8 @@ import {
   type ProblemCode,
   type ProjectId,
   type RuntimeManifest,
+  type TicketText,
+  validateDigest,
   validateId,
   validateSubmitIntake,
   type WorkTypePackEntry,
@@ -79,13 +81,32 @@ function checkStart(
 export function intakeBindings({ db, servingBuild, source, passed }: Options): readonly Binding[] {
   return [
     [
+      "GetTicket",
+      async (caller, _input, { projectId, id: key = "" }): Promise<TicketText | undefined> => {
+        const context = await openForOwner(db, caller, projectId);
+        if (!context) return undefined;
+        const target = { projectId: context.projectId, key };
+        const refuse = (reason: string): TicketText => ({ ...target, answer: { variant: "refusal", reason } });
+        const setup = await source(context);
+        if (!setup) return refuse("project_not_set_up");
+        const ticket = await readTicket(setup.reader, setup.project, key);
+        if (!ticket.ok) return refuse(ticket.error);
+        // The project may no longer allow this team by the time the tracker answers.
+        if ((await source(context))?.reader !== setup.reader) return refuse("project_changed");
+        const { text, objective, revision } = ticket.value;
+        return { ...target, answer: { variant: "ticket", ...text, labels: objective.labels, revision } };
+      },
+    ],
+    [
       "SubmitIntake",
       async (caller, input, { projectId }, _stepUp, check) => {
         const context = await openForOwner(db, caller, projectId);
         if (!context) return undefined;
         await check?.();
         const command = readCommand(input);
-        const { payload } = command;
+        const { payload, expectedRevision } = command;
+        if (expectedRevision !== undefined && !validateDigest(expectedRevision))
+          throw new OperationProblem("invalid_request");
         if (!validateSubmitIntake(payload)) throw new Error("Invalid command");
         const { ticketRef, workType } = payload;
         const request = commandRequest("SubmitIntake", ticketRef, command, { ...payload }, servingBuild);
@@ -134,6 +155,8 @@ export function intakeBindings({ db, servingBuild, source, passed }: Options): r
           if (NO_ANSWER.includes(ticket.error)) throw new OperationProblem("POLICY_STORE_UNAVAILABLE");
           return decline(ticket.error);
         }
+        if (expectedRevision !== undefined && expectedRevision !== ticket.value.revision)
+          return decline("ticket_changed", "stale_revision");
         const { connectorInstanceId, id, identifier, objective, title } = ticket.value;
         const selectedType = chosen.value.definition.typeId;
         return storeCommand(

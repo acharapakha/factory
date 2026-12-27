@@ -132,6 +132,15 @@ const forDocker = (env: NodeJS.ProcessEnv): Env =>
 /** The stack takes its settings from the caller's variables, as `pnpm stack:up` does. */
 const forStack = (env: NodeJS.ProcessEnv): Env => pick(env, Object.keys(env));
 
+export function databaseEnv({ secrets }: Places, stack: Stack) {
+  return {
+    PGHOST: LOOPBACK,
+    PGPORT: String(stack.postgresPort),
+    PGDATABASE: stack.database,
+    FACTORY_SECRETS_ROOT: secrets,
+  };
+}
+
 /**
  * Everything the factory consists of, in the order in which it starts. `token` is a login of the owner. Only the setup
  * of the project gets it. `boardToken` is another one, for the board alone.
@@ -147,22 +156,20 @@ export function plan(
     boardToken,
   }: { readonly stackRuns: boolean; readonly token: string; readonly boardToken: string },
 ): Program[] {
-  const { secrets, logins, proxy, runner, data } = at;
+  const { logins, proxy, runner, data } = at;
   const cwd = REPOSITORY;
   const plain = pick(env, PLAIN);
   const node = process.execPath;
-  const database = {
-    PGHOST: LOOPBACK,
-    PGPORT: String(stack.postgresPort),
-    PGDATABASE: stack.database,
-    FACTORY_SECRETS_ROOT: secrets,
-  };
+  const database = databaseEnv(at, stack);
   const script = join(REPOSITORY, "deploy/local/stack.sh");
   const mount = (from: string, to: string) => ["--mount", `type=bind,src=${from},dst=${to},readonly`];
   const { projectId, profileId, model, effort, extraProfiles, approvalCode, criticalPaths, passthrough } =
     machine.project;
   const needsCodex = Object.values(extraProfiles).some(({ provider }) => provider === "codex");
-  const codex = needsCodex ? codexProgram(env) : env.FACTORY_CODEX_PROGRAM;
+  // If Codex has gone from PATH, let setup check beside Claude and keep an open ticket's pins.
+  const codex = needsCodex
+    ? env.FACTORY_CODEX_PROGRAM?.trim() || installed(env, "codex") || join(dirname(machine.claudeProgram), "codex")
+    : env.FACTORY_CODEX_PROGRAM;
   const codexEnv = codex ? { FACTORY_CODEX_PROGRAM: codex } : {};
   const mode = {
     FACTORY_APPROVAL_CODE: String(approvalCode),
@@ -333,8 +340,8 @@ export function plan(
       ready: /^Runner ready /,
       // While a ticket is open and Claude can't be used, the owner can still see, decide and cancel.
       maySitOut: true,
-      // Each profile can spend three minutes on its check, besides reading the program and cleaning up.
-      withinMs: 300_000 * (1 + Object.keys(extraProfiles).length),
+      // It first checks the Claude program, which can take three minutes.
+      withinMs: 300_000,
     },
   ];
 }
@@ -501,6 +508,9 @@ function keepPassword(path: string, password: string): void {
     writePrivate(path, password);
     return;
   }
+  checkPassword(path, password);
+}
+function checkPassword(path: string, password: string): void {
   if (lstatSync(path).isFile() && readFileSync(path, "utf8") === password) return;
   throw new Error(
     `${path} differs from the local stack's own setting. Set the stack's password back, or remove that file`,
@@ -658,12 +668,6 @@ const installed = (env: NodeJS.ProcessEnv, name: string) =>
     .map((folder) => join(folder, name))
     .find((path) => isAbsolute(path) && existsSync(path));
 
-/** An explicit path stays the same even if the program went away. Setup can keep its pins for an open ticket. */
-function codexProgram(env: NodeJS.ProcessEnv) {
-  const path = env.FACTORY_CODEX_PROGRAM?.trim() || installed(env, "codex");
-  return path && isAbsolute(path) ? path : undefined;
-}
-
 type Found = { readonly machine: Machine } | { readonly missing: string[] };
 
 /** What this machine has for the project, and in words that say what to do, everything that is missing. */
@@ -671,8 +675,6 @@ async function lookAtMachine(at: Places, env: NodeJS.ProcessEnv, docker: boolean
   const missing = OWNER_STEPS.flatMap(({ file, how }) => (existsSync(file(at)) ? [] : [how(at)]));
   const project = existsSync(projectFile(at)) ? readProject(at) : [];
   const providers = Array.isArray(project) ? [] : Object.values(project.extraProfiles).map(({ provider }) => provider);
-  if (providers.includes("codex") && !codexProgram(env))
-    missing.push("Install codex in PATH or set FACTORY_CODEX_PROGRAM to its absolute path.");
   const account = existsSync(accountFile(at)) ? accountProblem(at, ["claude", ...providers]) : undefined;
   if (account !== undefined) missing.push(account);
   if (Array.isArray(project)) missing.push(...project);
@@ -714,7 +716,12 @@ async function lookAtMachine(at: Places, env: NodeJS.ProcessEnv, docker: boolean
 }
 
 /** Everything that stands in the way of a start, whatever the project. */
-async function problems(at: Places, env: NodeJS.ProcessEnv, docker: boolean): Promise<string[]> {
+async function problems(
+  at: Places,
+  env: NodeJS.ProcessEnv,
+  docker: boolean,
+  mode: "start" | "update",
+): Promise<string[]> {
   const found: string[] = [];
   for (const name of ["FACTORY_CLAUDE_PROGRAM", "FACTORY_TEST_STAND_INS"])
     if (env[name] !== undefined)
@@ -728,6 +735,8 @@ async function problems(at: Places, env: NodeJS.ProcessEnv, docker: boolean): Pr
   if (existsSync(lock))
     found.push(`Another login command runs, or one was stopped half-way. If none runs, run: rmdir '${lock}'`);
   const own = addresses(env);
+  // The installed build still owns its ports, processes and proxy during the update check.
+  if (mode === "update") return found;
   const old = await leftOver(at);
   if (old.length > 0) {
     // The first of them stops the others in order, if it still runs.
@@ -784,6 +793,35 @@ export async function startLogins({ logins }: Places, env: NodeJS.ProcessEnv, sa
   return { token, boardToken };
 }
 
+/** Check the machine and the project before preparing files or issuing logins. */
+export async function prerequisites(
+  at: Places,
+  env: NodeJS.ProcessEnv,
+  mode: "start" | "update",
+  homeProblem = folderProblem(at.home),
+) {
+  const docker = (await ask("docker", ["info", "--format", "{{.ServerVersion}}"], forDocker(env))) !== undefined;
+  const found = await lookAtMachine(at, env, docker);
+  const missing = [
+    ...listed(homeProblem),
+    ...(await problems(at, env, docker, mode)),
+    ...("missing" in found ? found.missing : []),
+  ];
+  if (missing.length > 0 || !("machine" in found))
+    throw new Error(`The factory can't start yet:\n${missing.map((m) => `  - ${m}`).join("\n")}`);
+  const config = await compose(env, "config", "--format", "json");
+  if (config === undefined) throw new Error("The local stack's settings are not valid. Run: pnpm stack:up");
+  const state = stackState(config, await compose(env, "ps", "--format", "json"));
+  if (mode === "update" && state !== "up") throw new Error("The running stack must be healthy to check an update.");
+  if (state === "unclear")
+    throw new Error("The local stack runs only in part, or Docker doesn't say. Run: pnpm stack:up or pnpm stack:down");
+  const stack = readStack(config);
+  if (mode === "update")
+    for (const [role, password] of Object.entries(stack.passwords))
+      checkPassword(join(at.secrets, "postgres", role), password);
+  return { stack, state, machine: found.machine };
+}
+
 /** Starts everything and stops it on a signal. A rehearsal changes how a program reaches the outside world. */
 export async function up(
   at: Places,
@@ -795,21 +833,7 @@ export async function up(
   // Without a private home there is nothing to hold, and this start ends before it changes anything.
   const homeProblem = folderProblem(at.home);
   using _held = homeProblem === undefined ? onlyStart(at) : undefined;
-  const docker = (await ask("docker", ["info", "--format", "{{.ServerVersion}}"], forDocker(env))) !== undefined;
-  const found = await lookAtMachine(at, env, docker);
-  const missing = [
-    ...listed(homeProblem),
-    ...(await problems(at, env, docker)),
-    ...("missing" in found ? found.missing : []),
-  ];
-  if (missing.length > 0 || !("machine" in found))
-    throw new Error(`The factory can't start yet:\n${missing.map((m) => `  - ${m}`).join("\n")}`);
-  const config = await compose(env, "config", "--format", "json");
-  if (config === undefined) throw new Error("The local stack's settings are not valid. Run: pnpm stack:up");
-  const state = stackState(config, await compose(env, "ps", "--format", "json"));
-  if (state === "unclear")
-    throw new Error("The local stack runs only in part, or Docker doesn't say. Run: pnpm stack:up or pnpm stack:down");
-  const stack = readStack(config);
+  const { stack, state, machine } = await prerequisites(at, env, "start", homeProblem);
   prepare(at, stack);
   const { token, boardToken } = await startLogins(at, env, say);
 
@@ -823,7 +847,7 @@ export async function up(
   await save([]);
   try {
     await supervise({
-      programs: plan(at, stack, found.machine, env, { stackRuns: state === "up", token, boardToken }).map(rehearse),
+      programs: plan(at, stack, machine, env, { stackRuns: state === "up", token, boardToken }).map(rehearse),
       signal: stop.signal,
       report: say,
       running: save,

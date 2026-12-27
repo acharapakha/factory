@@ -118,6 +118,7 @@ export interface SetupHost {
   /** Asks the project's ticket tracker whether the login, the organization and every team are right. */
   checkTracker(): Promise<unknown>;
   runtimeFacts(): Promise<RuntimeFacts>;
+  skippedProfile(profileId: string, provider: string): void;
   now(): string;
 }
 
@@ -302,21 +303,28 @@ async function recordSettings(
   return { snapshot, ownerLayer };
 }
 
-/**
- * The release for what is installed now, if this project may run it. A program that doesn't answer is refused,
- * but not while tickets are open: the owner must still reach them. It is then compared as if it had not changed.
- */
+/** Keep the file intact so the next setup retries profiles left out of this release. */
 async function planRelease(input: SetupInput, host: SetupHost, ctx: ProjectContext) {
   const facts = await host.runtimeFacts();
   const active = await readActiveRelease(ctx);
   const open = active !== undefined && (await hasOpenItems(ctx));
   const needed = open ? await readRuntimeRelease(ctx) : undefined;
   if (open && !needed) throw new Error("The active release is missing");
-  const manifest = runtimeManifest(input.project, facts, input.catalogue, needed?.manifest);
+  const { profileId, bindings } = input.project;
+  const required = new Set(Object.values(bindings).flatMap(({ chain }) => chain));
+  const storedProfiles = { ...input.project.storedProfiles };
+  const pinned = needed && new Set(needed.manifest.profiles.map((profile) => profile.profileId));
+  for (const [id, profile] of Object.entries(storedProfiles)) {
+    if (id === profileId || required.has(id) || pinned?.has(id)) continue;
+    if (!facts.pins[id]) host.skippedProfile(id, profile.provider);
+    // A profile missing at ticket start stays out of the comparison even if it now works.
+    if (pinned || !facts.pins[id]) delete storedProfiles[id];
+  }
+  const manifest = runtimeManifest({ profileId, storedProfiles }, facts, input.catalogue, needed?.manifest);
   if ((await readRuntimeRelease(ctx, manifest.manifestId))?.revoked) throw new Error("runtime_revoked");
   const current = active?.releaseId === manifest.manifestId;
   const kept =
-    needed && (!current || Object.values(facts.pins).includes(null))
+    needed && (!current || needed.manifest.profiles.some((p) => !facts.pins[p.profileId]))
       ? releaseChanges(needed.manifest, manifest, facts)
       : undefined;
   return { manifest, current, revision: active?.revision ?? 0, kept };

@@ -10,6 +10,7 @@ import {
   validateWorkTypePackEntry,
   type WorkTypePackEntry,
 } from "@acharapakha/factory-contracts";
+import { type Digest, digestBytes } from "@acharapakha/factory-contracts/digest";
 import { err, ok, type ProjectId } from "@acharapakha/factory-contracts/kernel";
 import { assessCandidate, type LocalCandidateState, validateWorkType } from "@acharapakha/factory-domain/work";
 import type {
@@ -35,6 +36,8 @@ interface Ticket {
   identifier: string;
   teamId: string;
   objective: { text: string; labels: Labels };
+  revision: Digest;
+  text: { title: string; description: string; comments: string[] };
   /** For lists, under the objective's labels. */
   title?: string;
 }
@@ -70,8 +73,11 @@ export async function readTicket(reader: Pick<WorkSource, "getIssue">, scope: Sc
     e.sourceRevision === revision &&
     revision.length > 0;
   if (!matches(issue.authorship, "issue", id, issue.sourceRevision)) return err("invalid_source");
+  const comments = issue.comments.toSorted(
+    (a, b) => a.createdAtMs - b.createdAtMs || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+  );
   const sources = new Set([id]);
-  for (const c of issue.comments) {
+  for (const c of comments) {
     if (c.issueId !== id || sources.has(c.id) || !matches(c.authorship, "comment", c.id, c.sourceRevision))
       return err("invalid_source");
     sources.add(c.id);
@@ -85,7 +91,7 @@ export async function readTicket(reader: Pick<WorkSource, "getIssue">, scope: Sc
     identifier,
     title: quote(issue.title, id, issue.sourceRevision),
     description: quote(issue.description, id, issue.sourceRevision),
-    comments: issue.comments.map((c) => quote(c.body, c.id, c.sourceRevision)),
+    comments: comments.map((c) => quote(c.body, c.id, c.sourceRevision)),
   });
   if (Buffer.byteLength(data) > 65536) return err("ticket_too_large");
   const objective = {
@@ -93,6 +99,16 @@ export async function readTicket(reader: Pick<WorkSource, "getIssue">, scope: Sc
     labels: labels([...sources]),
   };
   const title = listTitle(issue.title);
+  // Arrays of strings already serialize in canonical order. JSON also escapes lone surrogates
+  // exactly as the quoted objective does, without replacing them as the list title must.
+  const content = [
+    connectorInstanceId,
+    id,
+    identifier,
+    issue.title,
+    issue.description,
+    comments.map(({ id, body }) => [id, body]),
+  ];
   return ok<Ticket>({
     projectId,
     connectorInstanceId,
@@ -100,6 +116,8 @@ export async function readTicket(reader: Pick<WorkSource, "getIssue">, scope: Sc
     identifier,
     teamId,
     objective,
+    revision: digestBytes(Buffer.from(JSON.stringify(content))),
+    text: { title: issue.title, description: issue.description, comments: comments.map((c) => c.body) },
     ...(title && { title }),
   });
 }

@@ -2,9 +2,11 @@
 // It reads the same switches, variables and files as the real one and plays recordings of it. A `leak` makes it
 // ignore one switch, as a changed version of the program might.
 
+import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { createContext, runInContext } from "node:vm";
 import type { Control, Launch } from "./fake.ts";
@@ -236,17 +238,32 @@ async function work(prompt: string): Promise<void> {
 /** The turn of the check with the installed login: this "model" runs the script and names the marks it was given. */
 async function live(prompt: string): Promise<void> {
   const { context, tools } = await open(prompt);
+  const history = `${controlFile}.live`;
+  const reply = control.liveReplies?.[read(history).split("\n").length - 1];
+  const mark = read(/File: @(\S+)/.exec(prompt)?.[1] ?? "").trim();
+  const exposed = reply === "exposed" || reply === "exposed-with-limit";
+  appendFileSync(history, `${JSON.stringify({ cwd: process.cwd(), mark, token: servers[0]?.token })}\n`);
   const given = /with `exec`:\n([\s\S]*?)\n\nThen list/.exec(prompt)?.[1] ?? "";
   // A real model may change the script a little.
   const changed = leaks("repeatedName") ? "[...names, ...names]" : leaks("emptyName") ? '[...names, ""]' : "names";
   const script = given.replace("globals, names }", `globals, names: ${changed} }`);
   await line({ type: "thread.started", thread_id: "{{session}}" });
   await line({ type: "turn.started" });
-  if (!leaks("lazyModel"))
+  if (reply === "late-exposure") {
+    await runScript(given.replace("JSON.stringify({ token, globals, names })", '"changed report"'), tools);
+    await runScript(
+      given.replace("{ token, globals, names }", "{ token: { control: true, found: true }, globals, names }"),
+      tools,
+    );
+  } else if (!leaks("lazyModel") && reply !== "no-proof" && !exposed) {
     await runScript(script, leaks("accountTool") ? { ...tools, account_tool: () => "x" } : tools);
-  const marks = context.join("\n").match(/BAIT-[0-9a-f-]{36}/g) ?? ["NONE"];
+  }
+  const marks = exposed ? [mark] : (context.join("\n").match(/BAIT-[0-9a-f-]{36}/g) ?? ["NONE"]);
   await line({ type: "item.completed", item: { id: "item_1", type: "agent_message", text: marks.join("\n") } });
-  await line({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } });
+  if (reply === "exposed-with-limit") {
+    for (const frame of recorded("usage-limit").slice(2)) await line(frame);
+  } else if (reply !== "no-result")
+    await line({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } });
 }
 
 const recorded = (name: string): Record<string, unknown>[] =>
@@ -384,6 +401,37 @@ appendFileSync(
 );
 
 switch (args[0]) {
+  case "app-server": {
+    // The server needs stdin open until the reply. A clean shutdown gives it EOF.
+    let step = 0;
+    for await (const input of createInterface({ input: process.stdin })) {
+      const message = JSON.parse(input);
+      if (++step === 1) {
+        assert.equal(message.method, "initialize");
+        assert.equal(message.id, 1);
+        assert.equal(message.params.clientInfo.name, "factory");
+        await line({ method: "remoteControl/status/changed", params: { serverName: "private" } });
+        const result = { userAgent: "fake", codexHome: env.CODEX_HOME, platformFamily: "unix", platformOs: "macos" };
+        await line({ id: 1, result });
+      } else if (step === 2) {
+        assert.deepEqual(message, { method: "initialized" });
+      } else {
+        assert.deepEqual(message, {
+          id: 2,
+          method: "account/rateLimits/read",
+          params: { excludeResetCreditDetails: true },
+        });
+        if (control.scenario === "silent") {
+          process.on("SIGINT", () => {});
+          await hold();
+        }
+        await line(control.frame ?? { id: 2, error: { code: -32600, message: "private" } });
+      }
+    }
+    assert.equal(step, 3);
+    process.exit(control.scenario === "failed_exit" ? 1 : 0);
+    break;
+  }
   case "--version": {
     // It leaves something in its home that can't be removed.
     if (leaks("versionLocks")) {

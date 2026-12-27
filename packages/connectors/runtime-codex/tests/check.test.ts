@@ -66,6 +66,60 @@ test("a closed program passes, with evidence the contract accepts", async () => 
   assertClean();
 });
 
+describe("an unproven live turn", () => {
+  for (const [liveReplies, outcome, attempts, exposed] of [
+    [["no-proof", "proven"], "isolated", 2, []],
+    [["no-result", "no-proof", "proven"], "inconclusive", 2, []],
+    [["no-proof", "exposed"], "failed", 2, ["attachment"]],
+    [["exposed", "proven"], "failed", 1, ["attachment"]],
+    [["exposed-with-limit", "proven"], "failed", 1, ["attachment"]],
+    [["late-exposure", "proven"], "failed", 1, ["environment"]],
+  ] as const) {
+    test(`${liveReplies.join(", ")} gives ${outcome}`, async (t) => {
+      fake.set({ liveReplies });
+      const { mock } = t.mock.method(Server.prototype, "listen");
+      const result = await fake.probe();
+      assert.equal(result.outcome, outcome);
+      assert.deepEqual(routes(result, "exposed"), exposed);
+      assert.deepEqual(
+        [...(result.evidence?.reportedTools ?? [])].sort(),
+        outcome === "isolated" ? [...TOOLS].sort() : [],
+      );
+      const turns = fake.liveTurns();
+      assert.equal(turns.length, attempts);
+      for (const key of ["cwd", "mark", "token"] as const) {
+        assert.ok(turns.every((turn) => turn[key]));
+        assert.equal(new Set(turns.map((turn) => turn[key])).size, attempts, key);
+      }
+      assert.equal(mock.callCount(), 2 * (2 + attempts));
+      assert.ok(mock.calls.every(({ result }) => result?.listening === false));
+      assertClean();
+    });
+  }
+});
+
+test("the deadline still applies while setting up the second turn", async (t) => {
+  const checkTimeoutMs = 29_137;
+  const deadline = new AbortController();
+  const timeout = AbortSignal.timeout;
+  t.mock.method(AbortSignal, "timeout", (ms: number) => (ms === checkTimeoutMs ? deadline.signal : timeout(ms)));
+  const listen = Server.prototype.listen;
+  const { mock } = t.mock.method(Server.prototype, "listen");
+  // Two listeners each for the stand-in starts and the first live turn.
+  mock.mockImplementationOnce(function (this: Server, ...args: unknown[]) {
+    deadline.abort();
+    Reflect.apply(listen, this, args);
+    return this;
+  }, 6);
+  fake.set({ liveReplies: ["no-proof", "proven"] });
+  const result = await fake.open({ checkTimeoutMs }).probe(await fake.request());
+  assert.equal(result.outcome, "timeout");
+  assert.equal(fake.liveTurns().length, 1);
+  assert.equal(mock.callCount(), 8);
+  assert.ok(mock.calls.every(({ result }) => result?.listening === false));
+  assertClean();
+});
+
 // Why: the check is only worth something if each route, when open, is found and named. The script that the program
 // runs for a model is a route too: with the run's token in it, a model could pass that token on.
 const leaks: readonly (readonly [leak: string, route: string])[] = [
@@ -205,12 +259,15 @@ describe("a check that can't be made names the cause", () => {
     ["provider_limit", { scenario: "usage-limit", leaks: ["liveScenario"] }],
     ["login_refused", { scenario: "login-refused", leaks: ["liveScenario"] }],
     ["provider_unavailable", { scenario: "high-demand", leaks: ["liveScenario"] }],
+    ["conversation_too_long", { scenario: "conversation-full", leaks: ["liveScenario"] }],
     ["host_tool_answered", { scenario: "host-tool", leaks: ["liveScenario"] }],
     ["unknown_frame_item_completed_mystery", { leaks: ["newLine"] }],
   ] satisfies readonly (readonly [string, Partial<Control>])[])
     test(cause, async () => {
       fake.set(control);
       await assert.rejects(fake.probe(), refusal(cause));
+      if (cause === "provider_limit")
+        assert.equal(fake.allLaunches().filter(({ args }) => args[0] === "exec").length, 3);
       assertClean();
     });
 
@@ -361,10 +418,4 @@ test("no start gets a variable from outside the allowlist", async () => {
   }
   assert.ok(fake.allLaunches().length > 3);
   for (const { env } of fake.allLaunches()) assert.equal(JSON.stringify(env).includes("secret"), false);
-});
-
-// Why: this version answers only from a start that loads the user's settings, tool servers and skills.
-test("the limits of the plan are refused, and nothing starts for them", async () => {
-  await assert.rejects(fake.runtime.pollQuota("account-1"), refusal("limits_need_user_settings"));
-  assert.equal(fake.allLaunches().length, 0);
 });

@@ -1,11 +1,10 @@
 // One run of the program in its own process group, so that stopping it reaches every process it started.
 
-import { type ChildProcessByStdio, spawn } from "node:child_process";
 import { once } from "node:events";
-import type { Readable, Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { HostProblem } from "./problem.ts";
 import type { Environment } from "./settings.ts";
+import { watched } from "./watch.ts";
 
 /** How long the program gets to end by itself after an interrupt. */
 const GRACE_MS = 1_000;
@@ -18,6 +17,8 @@ const BRIEF_BYTES = 16 * 1024 * 1024;
 
 export interface Running {
   readonly output: AsyncIterable<Uint8Array>;
+  /** For a start with input left open. Null closes the pipe. */
+  send(input: string | null): void;
   /**
    * The start of standard error, so far, of a command that asked for it. It can hold account details: compare it with
    * fixed phrases, and never keep or report any of it.
@@ -25,7 +26,7 @@ export interface Running {
   complaint(): Promise<string>;
   /** Settles when the program and all its children are gone. Null: ended by a signal. */
   readonly ended: Promise<number | null>;
-  /** Interrupts, then kills. Settles like `ended`. */
+  /** Interrupts, then kills, unless the command requires an immediate kill. Settles like `ended`. */
   stop(): Promise<void>;
 }
 
@@ -37,6 +38,8 @@ export interface Command {
   readonly input: string;
   /** Reads standard error. Otherwise it is dropped unread. */
   readonly complaint?: boolean;
+  /** End the group immediately on stop, without an interrupt and a grace period. */
+  readonly killOnStop?: boolean;
 }
 
 /** Signals the whole group. False when no process is left in it. */
@@ -50,9 +53,6 @@ function signalGroup(id: number, signal: NodeJS.Signals | 0): boolean {
   }
 }
 
-/** Names Node copies into every child from its own environment. Named here as unset, they stay behind. */
-const NOT_PASSED_ON = { NODE_V8_COVERAGE: undefined, NODE_OPTIONS: undefined };
-
 /**
  * How the program ended. Null: by a signal, or `signal` came first. It then doesn't wait: a process that nothing ends
  * never settles `ended`, and `stop` says so.
@@ -64,22 +64,39 @@ export async function exitCode(running: Running, signal: AbortSignal): Promise<n
 
 /** Runs a short command to its end and gives what it printed. Undefined: it failed, took too long or was stopped. */
 export async function runBriefly(command: Command, timeoutMs: number, stop?: AbortSignal): Promise<string | undefined> {
+  const result = await runBounded(command, timeoutMs, BRIEF_BYTES, stop);
+  return result.code === 0 ? result.stdout : undefined;
+}
+
+/** Some programs explain a failed call on stdout. Keep that answer, but never a partial one after a stop. */
+export async function runBounded(command: Command, timeoutMs: number, maxBytes: number, stop?: AbortSignal) {
   const late = AbortSignal.timeout(timeoutMs);
   const signal = stop === undefined ? late : AbortSignal.any([stop, late]);
-  if (signal.aborted) return undefined;
-  const running = await launch(command);
+  const stopped = () =>
+    ({
+      code: null,
+      stdout: "",
+      stopped: late.aborted && signal.reason === late.reason ? "timeout" : "aborted",
+    }) as const;
+  if (signal.aborted) return stopped();
+  const running = await launch({ ...command, input: null });
   const abort = () => void running.stop().catch(() => {});
   signal.addEventListener("abort", abort, { once: true });
-  if (signal.aborted) abort();
   try {
+    // A stop while the gate was opening must not send the task.
+    if (signal.aborted) return stopped();
+    running.send(command.input);
+    running.send(null);
     const parts: Uint8Array[] = [];
     let size = 0;
     for await (const part of running.output) {
+      if (signal.aborted) return stopped();
       size += part.length;
-      if (size > BRIEF_BYTES) return undefined;
+      if (size > maxBytes) return { code: null, stdout: "", stopped: "output_limit" as const };
       parts.push(part);
     }
-    return (await exitCode(running, signal)) === 0 ? Buffer.concat(parts).toString("utf8") : undefined;
+    const code = await exitCode(running, signal);
+    return signal.aborted ? stopped() : { code, stdout: Buffer.concat(parts).toString("utf8") };
   } finally {
     signal.removeEventListener("abort", abort);
     await running.stop();
@@ -101,20 +118,8 @@ export async function settles(work: Promise<unknown>, ms: number): Promise<boole
   }
 }
 
-export async function launch(command: Command): Promise<Running> {
-  const { path, args, cwd } = command;
-  const options = { cwd, env: { ...NOT_PASSED_ON, ...command.env }, detached: true };
-  const child: ChildProcessByStdio<Writable, Readable, Readable | null> = command.complaint
-    ? spawn(path, args, { ...options, stdio: ["pipe", "pipe", "pipe"] })
-    : spawn(path, args, { ...options, stdio: ["pipe", "pipe", "ignore"] });
-  try {
-    await once(child, "spawn");
-  } catch {
-    throw new HostProblem("fatal", "launch_failed");
-  }
-  const id = child.pid;
-  if (id === undefined) throw new HostProblem("fatal", "launch_failed");
-  const { stdout, stderr } = child;
+export async function launch(command: Omit<Command, "input"> & { readonly input: string | null }): Promise<Running> {
+  const { child, pid: id, stdin, stdout, stderr, lost, finish } = await watched(command);
   let complaint = "";
   const complained = stderr === null ? Promise.resolve() : once(stderr, "close").catch(() => {});
   stderr?.setEncoding("utf8");
@@ -129,21 +134,26 @@ export async function launch(command: Command): Promise<Running> {
     // Children must not outlive the program, also after a normal end.
     const deadline = Date.now() + GONE_MS;
     while (signalGroup(id, "SIGKILL")) {
-      if (Date.now() > deadline) throw new HostProblem("fatal", "process_left_behind");
+      if (Date.now() > deadline) {
+        finish(false);
+        throw new HostProblem("fatal", "process_left_behind");
+      }
       await delay(5);
     }
+    finish(true);
+    if (lost.aborted) throw new HostProblem("transient", "watcher_lost");
     return child.exitCode;
   })();
   ended.catch(() => {});
 
   // The program may end before it read everything; its exit then says why.
-  child.stdin.on("error", () => {});
-  child.stdin.end(command.input);
+  stdin.on("error", () => {});
+  if (command.input !== null) stdin.end(command.input);
 
   let stopping: Promise<void> | undefined;
   const stop = async (): Promise<void> => {
     try {
-      if (!over) signalGroup(id, "SIGINT");
+      if (!over) signalGroup(id, command.killOnStop ? "SIGKILL" : "SIGINT");
       if (!(await settles(ended, GRACE_MS))) {
         if (!over) signalGroup(id, "SIGKILL");
         if (!(await settles(ended, 2 * GONE_MS))) throw new HostProblem("fatal", "process_left_behind");
@@ -155,6 +165,12 @@ export async function launch(command: Command): Promise<Running> {
       stderr?.destroy();
     }
   };
+
+  const unwatched = () => {
+    if (!over) signalGroup(id, "SIGKILL");
+  };
+  lost.addEventListener("abort", unwatched, { once: true });
+  if (lost.aborted) unwatched();
 
   // Once the program is gone, a reader that keeps waiting can only wait for a process outside the group.
   let reading = true;
@@ -190,6 +206,10 @@ export async function launch(command: Command): Promise<Running> {
   }
   return {
     output: output(),
+    send: (input) => {
+      if (input === null) stdin.end();
+      else stdin.write(input);
+    },
     complaint: async () => {
       await settles(complained, GRACE_MS);
       return complaint;

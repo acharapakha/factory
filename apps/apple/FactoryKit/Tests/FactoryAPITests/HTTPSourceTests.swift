@@ -103,6 +103,26 @@ private func problem(_ ask: () async throws -> Void) async -> SourceProblem? {
   try check(Wire.ApprovalMark.self, "human-desk/ApprovalMark")
 }
 
+@Test func missingWorkflowNamesOnlyTheRevisionShown() async throws {
+  var world = try World()
+  let list = try Example.data(Example.value("work/WorkList/two-items"))
+  let text = String(decoding: list, as: UTF8.self).replacing(
+    #""pullRequest":"#, with: #""waitsFor":{"kind":"workflow_missing"},"pullRequest":"#, maxReplacements: 1)
+  world.others["\(project)/work"] = .init(body: Data(text.utf8))
+  let (_, source) = try await world.serve()
+  let board = try await source.board()
+  let item = try #require(board.item("item-2"))
+  let fresh = item.status(in: .fresh(board, readAt: .now))
+  #expect(fresh.recoveryCommand ==
+    #"node apps/cli/src/main.ts --project proj-1 cancel item-2 "End item-2 even though its workflows may still run and publish" --revision 1"#)
+  #expect(item.status(in: .stale(board, readAt: .now, problem: nil)).recoveryCommand == nil)
+  var unsafe = item.record
+  unsafe.revision = "1; exit"
+  let invalid = Board(
+    project: board.project, asOf: .now, records: [unsafe], hasOlder: false, approvals: [], knowsAllApprovals: true)
+  #expect(invalid.item(item.id)?.status.recoveryCommand == nil)
+}
+
 @Test func theBoardIsReadWithTheLogin() async throws {
   let (server, source) = try await World().serve()
   let board = try await source.board()

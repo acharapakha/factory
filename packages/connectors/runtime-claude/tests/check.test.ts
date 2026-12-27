@@ -73,6 +73,29 @@ test("a closed program passes, with evidence the contract accepts, and may then 
   assertClean();
 });
 
+describe("an unproven live turn", () => {
+  for (const [liveOpen, liveClosed, outcome, exposed] of [
+    [["no-proof", "proven"], ["proven"], "isolated", []],
+    [["no-proof", "no-proof"], [], "inconclusive", []],
+    [["exposed"], [], "failed", ["projectRules"]],
+    [["proven"], ["no-proof", "proven"], "isolated", []],
+    [["proven"], ["no-proof", "no-proof"], "inconclusive", []],
+    [["proven"], ["no-proof", "exposed"], "failed", ["attachment"]],
+    [["proven"], ["exposed"], "failed", ["attachment"]],
+  ] as const) {
+    test(`open ${liveOpen.join(", ")} and closed ${liveClosed.join(", ")} gives ${outcome}`, async () => {
+      fake.set({ liveOpen, liveClosed });
+      const result = await fake.probe();
+      assert.equal(result.outcome, outcome);
+      assert.deepEqual(routes(result, "exposed"), exposed);
+      const live = fake.allLaunches().filter(({ args }) => args.includes("--no-session-persistence"));
+      assert.equal(live.length, liveOpen.length + liveClosed.length);
+      assert.equal(live.filter(({ env }) => env.CLAUDE_CODE_DISABLE_ATTACHMENTS !== "1").length, liveOpen.length);
+      assertClean();
+    });
+  }
+});
+
 // Why: the check is only worth something if each route, when open, is found and named.
 const leaks: readonly (readonly [leak: string, route: string])[] = [
   ["Read", "fileRead"],
@@ -225,6 +248,8 @@ describe("a check that ends in a turn with the installed login names the cause",
     test(cause, async () => {
       fake.set({ ...control, leaks: ["liveScenario"] });
       await assert.rejects(fake.probe(), refusal(cause));
+      if (cause === "provider_limit")
+        assert.equal(fake.allLaunches().filter(({ args }) => args.includes("--no-session-persistence")).length, 1);
       assertClean();
     });
 });
