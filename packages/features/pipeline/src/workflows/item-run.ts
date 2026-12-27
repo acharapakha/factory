@@ -71,6 +71,9 @@ export class RuntimeRevoked extends Error {
 const RANKS = ["first", "step", "result"] as const;
 type Rank = (typeof RANKS)[number];
 
+type Part = NonNullable<DelegationProgress["part"]>;
+type ActiveHelper = Pick<Part, "index" | "runId"> & { stop?: "time_up" | "cancelled" | "failed" };
+
 const MAX_REPLACEMENTS = 10;
 
 /** Why a run or an item is being stopped: the owner's command, or the workflow itself. */
@@ -392,16 +395,10 @@ export class ItemRun {
 
   // Runs
 
-  // Replacements inherit the decided part and exact profile by run ID. A new round can reuse the assignment.
-  readonly delegated = new Map<RunId, Required<Pick<RunStart, "delegation" | "provider" | "profileId">>>();
-
   /** Only a single-writer stage uses the last child's identity. */
   lastRunId?: RunId;
-  helper?: NonNullable<DelegationProgress["part"]>;
-
-  helperTimedOut() {
-    if (this.helper?.outcome === "failed") this.helper.outcome = "time_up";
-  }
+  #helper: ActiveHelper | undefined;
+  part?: Part;
 
   /** Ends every task that has not ended, and through it its run, leases and human step. Each is tried; then failures throw. */
   async cancelTasks(causeRef: Id): Promise<void> {
@@ -457,10 +454,9 @@ export class ItemRun {
   }
 
   /** Follows a started child to its end; whatever that is, the run is closed once. */
-  follow(runId: RunId, result: Promise<unknown>, byRole: boolean): void {
+  follow(runId: RunId, result: Promise<unknown>, byRole: boolean, selector?: RunStart["delegation"]): void {
     this.lastRunId = runId;
-    const selector = this.delegated.get(runId)?.delegation;
-    if (selector?.variant === "helper") this.helper = { index: selector.partIndex, runId, outcome: "failed" };
+    if (selector?.variant === "helper") this.#helper = { index: selector.partIndex, runId };
     this.#closed.push(
       result.catch((error: unknown) => {
         // Noted at once: an item whose workflow fails runs no job any more, and still has to say it.
@@ -519,15 +515,21 @@ export class ItemRun {
     ] as const)
       if (endedBy(error, reason)) return this.#endsWith(reason);
     if (endedBy(error, "journal_unread")) return this.#endsWith("journal_unread");
-    if (this.helper?.runId === runId) {
+    if (this.#helper?.runId === runId) {
       for (const reason of SPEND) if (endedBy(error, reason)) return this.#endsWith(reason);
       if (!saysSafe(returned, error, true) || (returned && returned.runId !== runId))
         return this.#endsWith("run_end_unproven");
-      if (this.helper.outcome === "failed") {
-        if (returned?.variant === "completed") this.helper.outcome = "done";
-        else if (returned?.variant === "cancelled") this.helper.outcome = "cancelled";
-        else if (endedBy(error, "out_of_scope")) this.helper.outcome = "out_of_scope";
-      }
+      const { index, stop } = this.#helper;
+      this.#helper = undefined;
+      const outcome =
+        returned?.variant === "completed"
+          ? "done"
+          : endedBy(error, "out_of_scope")
+            ? "out_of_scope"
+            : returned?.variant === "cancelled" && stop
+              ? stop
+              : "failed";
+      this.part = { index, runId, outcome };
       if (own?.tag === "running") await this.task(assignmentId, runEnded(returned));
       else if (own) await this.task(assignmentId, { type: "task_cancelled" }, { causeRef: "unfinishable" });
       return;
@@ -595,6 +597,10 @@ export class ItemRun {
   async commandRun(runId: RunId, kind: RunCommandSignal["kind"], cause: Cause): Promise<void> {
     const { projectId, runs } = this.state;
     if (runs[runId] === undefined) return;
+    if (kind === "cancel" && this.#helper?.runId === runId) {
+      if ("commandKey" in cause) this.#helper.stop ??= "cancelled";
+      else this.#helper.stop ??= cause.causeRef === "helper_time_over" ? "time_up" : "failed";
+    }
     const command: RunCommandSignal = { projectId, kind, ...cause };
     await this.#signal(() => signalExternal("session.runCommand.v1", `run/${runId}`, command));
   }
@@ -627,7 +633,7 @@ export class ItemRun {
   async refuseSuccessor(runId: RunId, assignmentId: AssignmentId): Promise<void> {
     const { runs } = this.state;
     if (runs[runId] !== assignmentId) return;
-    if (this.helper?.runId === runId) return this.commandRun(runId, "cancel", { causeRef: "unfinishable" });
+    if (this.#helper?.runId === runId) return this.commandRun(runId, "cancel", { causeRef: "unfinishable" });
     if (this.#mayFail()) this.givenUp ??= "unfinishable";
     else this.#endsWith("run_needs_another_provider");
   }
@@ -849,7 +855,6 @@ export class ItemRun {
     const reason = "reasonRef" in command ? command.reasonRef : undefined;
     const cause: Cause = { commandKey: command.commandKey, ...(reason === undefined ? {} : { reason }) };
     if ("runId" in command && command.runId !== undefined) {
-      if (command.variant === "cancel" && this.helper?.runId === command.runId) this.helper.outcome = "cancelled";
       this.#notStopped(command.runId);
       const waiting = !state.runs[command.runId];
       if (command.variant === "stop") {

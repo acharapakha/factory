@@ -22,6 +22,7 @@ import {
 import { digest } from "@acharapakha/factory-contracts/digest";
 import type { AssignmentId, CommandId, ItemId, ProjectId } from "@acharapakha/factory-contracts/kernel";
 import type { ActivityName } from "@acharapakha/factory-contracts/temporal";
+import { delegationDefaults } from "@acharapakha/factory-domain/work";
 import { forReplay } from "@acharapakha/factory-testkit/replay";
 import { temporalLog } from "@acharapakha/factory-testkit/temporal-log";
 import { TestWorkflowEnvironment } from "@temporalio/testing";
@@ -216,6 +217,19 @@ export const SETTINGS: SettingsSnapshotResult = JSON.parse(
   ),
 ).value;
 
+export function withHelpers(value: SettingsSnapshotResult) {
+  return {
+    ...value,
+    values: {
+      ...value.values,
+      "project.delegation": {
+        ...delegationDefaults,
+        enabled: true,
+      },
+    },
+  };
+}
+
 const COMPONENT = {
   version: "1.0.0",
   digest: DIGEST,
@@ -400,6 +414,10 @@ export class Lab {
     return new Lab(await TestWorkflowEnvironment.createTimeSkipping(), code);
   }
 
+  async replay(history: Parameters<typeof Worker.runReplayHistory>[1]) {
+    await Worker.runReplayHistory({ workflowBundle: this.#replayed, sinks }, history);
+  }
+
   async replayChild(workflowId: string) {
     const history = await this.env.client.workflow.getHandle(workflowId).fetchHistory();
     await Worker.runReplayHistory({ workflowBundle: this.#replayed, sinks }, history, workflowId);
@@ -407,7 +425,7 @@ export class Lab {
 
   /** Runs one item through `script`, then checks its histories. The worker's own errors fail the test. */
   async item(
-    given: Partial<WorkItemStart> & Pick<WorkItemStart, "stagePlans">,
+    { helpers, ...given }: Partial<WorkItemStart> & Pick<WorkItemStart, "stagePlans"> & { helpers?: () => boolean },
     fakes: Fakes,
     script: (item: Item) => Promise<void>,
   ): Promise<void> {
@@ -428,12 +446,20 @@ export class Lab {
         return (fake as (input: never) => Promise<unknown>)(input);
       },
     ]);
+    const activities = contractChecked(Object.fromEntries(all) as Fakes);
+    // The pending setting is absent from the live schema. Add it only to the checked test response.
+    const snapshot = activities["settings.snapshot.v1"];
+    if (helpers && snapshot)
+      activities["settings.snapshot.v1"] = async (input) => {
+        const value = (await snapshot(input)) as SettingsSnapshotResult;
+        return helpers() ? withHelpers(value) : value;
+      };
     const worker = await Worker.create({
       connection: this.env.nativeConnection,
       taskQueue: itemId,
       workflowBundle: this.#bundle,
       sinks,
-      activities: contractChecked(Object.fromEntries(all) as Fakes),
+      activities,
     });
     const start: WorkItemStart = {
       kind: "start",

@@ -22,7 +22,7 @@ import { continuation, remarks } from "../statements/remarks.ts";
 import { itemAttemptUsage, itemTurns, itemUsage, runReport, runResult } from "../statements/runs.ts";
 import { lastSnapshot, snapshotByRef } from "../statements/settings.ts";
 import * as ship from "../statements/ship.ts";
-import { spendAttempts, spendStarts } from "../statements/spend.ts";
+import { itemSpendAttempts, spendAttempts, spendStarts } from "../statements/spend.ts";
 import type { Tx } from "../transaction.ts";
 import { page, repository } from "./activity.ts";
 import { delegation } from "./delegations.ts";
@@ -147,6 +147,7 @@ export function reads(tx: Tx, projectId: string) {
     async projectSpendRows() {
       return { projectId, starts: await tx.query(spendStarts), attempts: await tx.query(spendAttempts) };
     },
+    itemSpendAttempts: (itemId: string) => tx.query(itemSpendAttempts, known(itemId)),
     itemAttemptUsage: (itemId: string) => tx.query(itemAttemptUsage, known(itemId)),
     /** The bodies stored under a record ID. */
     shipRecord: async (kind: ship.ShipRecordKind, id: string) => (await tx.query(ship.read, kind, id))[0] ?? null,

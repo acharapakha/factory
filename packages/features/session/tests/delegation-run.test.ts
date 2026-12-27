@@ -97,7 +97,7 @@ for (const causeRef of ["helper_time_over", "unfinishable"]) {
   });
 }
 
-for (const role of ["writer", "helper"])
+for (const role of ["writer", "helper", "recovered writer"])
   test(`a completed ${role} cannot hand off while its slot is still held`, async () => {
     const f = fixture();
     const parentRunId = "writer";
@@ -111,10 +111,30 @@ for (const role of ["writer", "helper"])
         stagedRequestIds: [{ logicalTurn: input.logicalTurn, publicationSlot: 1 }],
       });
     }
+    if (role === "recovered writer") {
+      const command = (kind: "stop" | "resume") =>
+        lab.handle(f).signal("session.runCommand.v1", {
+          kind,
+          projectId: f.start.projectId,
+          commandKey: crypto.randomUUID(),
+        });
+      f.hooks.committing = async () => {
+        await command("stop");
+        throw ApplicationFailure.nonRetryable("lost reply", "attempt_superseded");
+      };
+      f.hooks.transition = async ({ toState }) => {
+        if (toState === "stopped") await command("resume");
+      };
+      f.fakes["session.abandonTurn.v1"] = async ({ logicalTurn }) => ({
+        variant: "already_committed",
+        logicalTurn,
+        checkpointId: "checkpoint",
+      });
+    }
     const release = f.fakes["scheduling.release.v1"];
     assert.ok(release);
     f.fakes["scheduling.release.v1"] = async (input) => {
-      if (input.reason !== "ended") return release(input);
+      if (input.reason === "wait") return release(input);
       return { variant: "stale_generation", currentGeneration: 2 };
     };
     await assert.rejects(lab.run(f), endedWith("run_end_unproven", /./));

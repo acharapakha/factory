@@ -396,6 +396,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   const restarting = () => (restartHost ? { restartHost, ...(start.role && chosen && { profile: chosen }) } : {});
   async function read(committed: wire.CommittedTurn) {
     requireValid(settings && committed.turnOutcome);
+    publishedPlan = turn?.stagedPlan === true && committed.turnOutcome === "result" && !committed.restart;
     if (committed.restart) {
       requireValid(session && committed.turnOutcome === "continue" && !committed.resultRef);
       restartHost = session.hostId;
@@ -901,6 +902,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     try {
       prepared = await io.prepareCommit({ logicalTurn, fence, batchId: turn.batchId, journalRef, journalDigest });
       if (interrupted() && !patched("finished-turn-first")) return;
+      // Remember the plan before sending the commit. The answer can come through abandon instead.
+      turn.stagedPlan = prepared.stagedRequestIds.length > 0;
       stored = await io.commitTurn(prepared);
     } catch (error) {
       const cause = failure(error);
@@ -935,8 +938,6 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     await move({ type: "turn_committed", outcome }, { causeRef: stored.checkpointId });
     const storedTurn = committed ?? (await io.readTurn(key));
     requireValid(storedTurn.turnOutcome === outcome);
-    // Only a delegation may be staged at commit. A continuation discards it.
-    publishedPlan = outcome === "result" && prepared.stagedRequestIds.length > 0;
     await read(storedTurn);
     turn = undefined;
     unfinished = false;

@@ -114,8 +114,7 @@ export async function advanceDelegation(
   });
   if (!request) {
     if (part) return invalid();
-    if (round > 0) {
-      if (!writer.headRevision || !journalId) return invalid();
+    if (round > 0 && writer.headRevision && journalId) {
       await recordStageFinal(
         context,
         { itemId, traversalId, runId, headRevision: writer.headRevision, journalId },
@@ -126,13 +125,11 @@ export async function advanceDelegation(
   }
   if (!request.completed || !workType || progress.alone) return invalid();
   const { provider } = writer;
-  const { identity, plan, head } = request;
+  const { identity, plan, head, profileId } = request;
+  if (!profileId) throw ApplicationFailure.nonRetryable("Missing writer assembly profile", "invalid_request");
   const count = plan.parts.length;
   if (part) {
-    // The workflow keeps the exact profile the admission selected, even for a writer chosen by role.
-    const { profileId } = progress;
-    if (!profileId || request.decision?.reason !== "accepted" || request.decision.provider !== provider)
-      return invalid();
+    if (request.decision?.reason !== "accepted" || request.decision.provider !== provider) return invalid();
     const index = await finishPart(context, request, progress, part);
     return index === count
       ? { variant: "closing", provider, profileId }
@@ -145,14 +142,13 @@ export async function advanceDelegation(
   const { values } = snapshot;
   const bindings = values["project.bindings.{role}"];
   const profiles = values["user.model_profiles.{id}"];
-  const profileId = progress.profileId ?? bindings.lead?.chain.find((id) => profiles[id]?.provider === provider);
-  if (!profileId || profiles[profileId]?.provider !== provider) return invalid();
+  if (profiles[profileId]?.provider !== provider) return invalid();
   const exact = { provider, profileId };
   let decision = request.decision;
   if (!decision) {
     const settings = "project.delegation" in values ? values["project.delegation"] : undefined;
     const { spend, writers } = await readTogether(context, async (read) => {
-      const attempts = await read.itemAttemptUsage(itemId);
+      const attempts = await read.itemSpendAttempts(itemId);
       const known = attempts.some((a) => a.runId === runId) && attempts.every((a) => a.counts);
       // The route forgets both old implementations and old reviews. Only passes of this writer count.
       const passes = new Set([traversalId, ...attempts.filter((a) => a.stageId === null).map((a) => a.traversalId)]);

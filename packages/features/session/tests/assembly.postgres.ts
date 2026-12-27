@@ -337,6 +337,7 @@ test("a second attempt is told where its earlier change is, and to keep the owne
   const receipt = assembled(await assemble(await attempt("session")));
   const content = verifyLaunchContent(receipt, files.get(receipt.launchContentDigest));
   assert.deepEqual(content?.workspace, { ...workspace, start });
+  assert.match(content.rules, /The workspace already holds your earlier change to this ticket/);
   assert.match(content.rules, new RegExp(`git diff ${workspace.baseRevision} HEAD`));
   assert.match(content.rules, /Don't quote it or speak of it in a commit message/);
 });

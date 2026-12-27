@@ -191,7 +191,10 @@ for (const exhausted of [false, true]) {
       const controlWorker = await worker(CONTROL_QUEUE, control);
       const hostWorker = await worker(hostQueue(hostId), host);
       const parts: DelegationProgress["part"][] = [];
-      const given = { stagePlans: { implement: { ...stage(task("writer")), timeLimitMs: 3600000 } } };
+      const given = {
+        helpers: () => true,
+        stagePlans: { implement: { ...stage(task("writer")), timeLimitMs: 3600000 } },
+      };
       const count = exhausted ? 1 : 3;
       const pipeline: Fakes = {
         "pipeline.advanceDelegation.v1": async ({ round, part }) => {

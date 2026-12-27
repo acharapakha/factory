@@ -14,10 +14,10 @@ import type { AssignmentId, RunId } from "@acharapakha/factory-contracts/kernel"
 import { reconcileBackoffMs } from "@acharapakha/factory-domain/effects";
 import type { StageState, ValidWorkType } from "@acharapakha/factory-domain/work";
 import { ApplicationFailure, CancellationScope, ParentClosePolicy, patched, sleep, uuid4 } from "@temporalio/workflow";
-import { type GateExit, type NextStage, nextStage, ships, startable, taskMove } from "./decisions.ts";
+import { type GateExit, isOver, type NextStage, nextStage, ships, startable, taskMove } from "./decisions.ts";
 import { startChild } from "./generated/calls.ts";
 import { failureOf, orNull, RUNTIME_REVOKED } from "./io.ts";
-import { type ItemRun, newCommandId, RuntimeRevoked } from "./item-run.ts";
+import { ItemEnded, type ItemRun, newCommandId, RuntimeRevoked } from "./item-run.ts";
 import { reported } from "./reasons.ts";
 import { recordedNo, ship } from "./ship-stage.ts";
 import type { StagePlan, TaskPlan } from "./types.ts";
@@ -71,7 +71,11 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
         await takeTurn(run, claim);
         claim = null;
         if (plan.timeLimitMs !== undefined) limit.until = Date.now() + plan.timeLimitMs;
-        else if (stageId === "implement" && helpersEnabled) limit.until = Date.now() + IMPLEMENT_LIMIT_MS;
+      }
+      // Keep the marker for timed writers even when helpers are off. A replacement can enable helpers after the grant.
+      if (stageId === "implement" && plan.tasks.length === 1 && (limit.until !== undefined || helpersEnabled)) {
+        limit.delegation = patched("ordered-helpers") && helpersEnabled ? "writing" : "off";
+        if (limit.delegation === "writing") limit.until ??= Date.now() + IMPLEMENT_LIMIT_MS;
       }
       for (const { tag, assignmentId } of run.taskStates()) {
         // Even a finished review belongs to the revoked runtime.
@@ -82,12 +86,14 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
     } catch (error) {
       state.awaitedEvidence = null;
       if (!(error instanceof RuntimeRevoked)) throw error;
-      // A replacement runtime cannot safely adopt a partially executed plan.
-      if (limit.split) {
-        await run.joinRuns();
-        await endUnfinishable(run);
-        await run.running();
-        return run.stop("runtime_revoked");
+      // A paused writer may already have published a plan before the first handover.
+      if (
+        limit.delegation === "split" ||
+        (limit.delegation === "writing" && run.taskStates().some((task) => task.tag === "done"))
+      ) {
+        await run.settle(() => isOver(state.item) || (state.item.tag === "running" && !run.openRuns().length));
+        if (isOver(state.item)) throw new ItemEnded();
+        return run.stop(state.unfinishable ?? "runtime_revoked");
       }
       trigger = error.trigger;
     }
@@ -268,8 +274,8 @@ async function selectRuntime(
 /** The grant starts the clock. A revocation doesn't move it. */
 interface Limit {
   until?: number;
-  split?: true;
-  /** The stage was given up, and has begun to tell its runs. */
+  delegation?: "off" | "writing" | "split";
+  /** The current runs have already been told to end. */
   told?: true;
 }
 
@@ -324,13 +330,7 @@ async function runTasks(run: ItemRun, plan: StagePlan, runtime: StageRuntime, li
       case "done":
         await run.joinRuns();
         await endUnfinishable(run);
-        if (
-          state.nextStageId === "implement" &&
-          limit.until !== undefined &&
-          plan.tasks.length === 1 &&
-          plan.tasks[0] &&
-          patched("ordered-helpers")
-        ) {
+        if (limit.delegation === "writing" && limit.until !== undefined && plan.tasks[0]) {
           if (!(await delegated(run, plan.tasks[0], runtime, limit, limit.until))) return false;
         }
         await run.stage({ type: "all_tasks_done" });
@@ -368,37 +368,40 @@ async function delegated(
   let writerRunId: RunId = run.lastRunId;
   let round = 0;
   let alone = false;
-  let profileId = writer.profileId;
   for (;;) {
-    const next: DelegationNext = await run.during(
-      run.call.advanceDelegation({
-        projectId,
-        itemId,
-        traversalId,
-        assignmentId,
-        writerRunId,
-        round,
-        alone,
-        helpers: state.helpers ?? 0,
-        remainingMs: Math.max(0, until - Date.now()),
-        ...(profileId && { profileId }),
-        ...(run.helper && { part: run.helper }),
-      }),
-    );
-    const afterWriter = !run.helper;
-    delete run.helper;
-    if (next.variant === "done") return true;
-    limit.split = true;
+    const part = run.part;
+    delete run.part;
+    const advance = run.call.advanceDelegation({
+      projectId,
+      itemId,
+      traversalId,
+      assignmentId,
+      writerRunId,
+      round,
+      alone,
+      helpers: state.helpers ?? 0,
+      remainingMs: Math.max(0, until - Date.now()),
+      ...(part && { part }),
+    });
+    // The first decision tells us whether a replacement would inherit a revoked plan.
+    const next: DelegationNext = await (round === 0 ? run.outlast(advance) : run.during(advance));
+    if (next.variant === "done") {
+      if (round === 0) limit.delegation = "off";
+      await run.waitUntil(() => true);
+      return true;
+    }
+    limit.delegation = "split";
     if (alone || (next.variant === "helper" && next.index >= next.count))
       throw ApplicationFailure.nonRetryable("Unexpected delegation step", "invalid_transition");
-    if (afterWriter) {
+    if (!part) {
       round++;
       if (next.variant === "helper") state.helpers = (state.helpers ?? 0) + next.count;
     }
     await run.waitUntil(() => state.item.tag === "running", until - Date.now());
     if (Date.now() >= until) return fail(run, "stage_time_over", assignmentId);
 
-    profileId = next.profileId;
+    delete limit.told;
+    const { profileId } = next;
     const taskId = next.variant === "helper" ? (`helper-${writerRunId}-${next.index}` as AssignmentId) : assignmentId;
     state.tasks[taskId] = { tag: "pending", assignmentId: taskId };
     const delegation: RunStart["delegation"] =
@@ -417,18 +420,22 @@ async function delegated(
       alarm
         .run(async () => {
           await sleep(Math.max(1, deadline + LATE_MS - Date.now()));
-          if (run.helper?.runId !== runId || !state.runs[runId]) return;
-          run.helperTimedOut();
+          if (!state.runs[runId]) return;
           await run.commandRun(runId, "cancel", { causeRef: "helper_time_over" });
         })
         .catch(() => {});
     try {
-      await run.waitUntil(() => !state.runs[runId] || run.givenUp !== null, deadline - Date.now());
+      await run.waitUntil(
+        () => !state.runs[runId] || run.givenUp !== null || state.unfinishable !== null,
+        deadline - Date.now(),
+      );
     } finally {
       alarm.cancel();
     }
+    await endUnfinishable(run);
     if (state.runs[runId]) {
-      run.helperTimedOut();
+      // Even an earlier helper timeout may still be draining when the stage alarm fires.
+      limit.told = true;
       await run.commandRun(runId, "cancel", {
         causeRef: run.givenUp ?? (helper ? "helper_time_over" : "stage_time_over"),
       });
@@ -493,7 +500,7 @@ async function startTask(
     await run.task(taskId, { type: "run_started", runId: task.runId });
     return;
   }
-  const revoked = state.revokedRuns[taskId];
+  const revoked = delegation ? undefined : state.revokedRuns[taskId];
   const previous = task.runId ?? revoked;
   const predecessor =
     previous === undefined
@@ -501,11 +508,6 @@ async function startTask(
       : { runId: previous, reason: previous === revoked ? "revoke" : failover ? "failover" : "resume" };
   const runId = `run_${uuid4()}` as RunId;
   state.effectSeq += 1;
-  const binding =
-    delegation && plan.role === undefined
-      ? { delegation, provider: plan.provider, profileId: plan.profileId }
-      : previous && run.delegated.get(previous);
-  if (binding) run.delegated.set(runId, binding);
   const child = await startChild("session.RunWorkflow.v1", {
     workflowId: `run/${runId}`,
     parentClosePolicy: ParentClosePolicy.REQUEST_CANCEL,
@@ -516,7 +518,10 @@ async function startTask(
         traversalId,
         assignmentId: taskId,
         runId,
-        ...(binding || { provider: plan.provider, profileId: plan.profileId, role: plan.role }),
+        provider: plan.provider,
+        profileId: plan.profileId,
+        role: plan.role,
+        delegation,
         roleMode,
         purpose: "standard",
         stageRuntime: runtime,
@@ -530,6 +535,6 @@ async function startTask(
     await settleSetup(runId);
   } finally {
     // Only now: a run that ended meanwhile must not finish its task before the wait it needs has begun.
-    run.follow(runId, child.result(), !binding && plan.role !== undefined);
+    run.follow(runId, child.result(), plan.role !== undefined, delegation);
   }
 }

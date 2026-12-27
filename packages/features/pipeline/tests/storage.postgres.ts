@@ -613,7 +613,6 @@ test("only the chosen result passes a split implementation and only with a revie
     round: 1,
     helpers: 4,
     remainingMs: 1200,
-    profileId: planner.assembly.profileId,
   };
   const failure = () =>
     project.advance({
@@ -621,8 +620,14 @@ test("only the chosen result passes a split implementation and only with a revie
       writerRunId: planner.runId,
       part: { index: 0, runId: aFence().runId, outcome: "failed" },
     });
+  await asOwner("update public.session_assemblies set assembly=assembly-'profileId' where run_id=$1", [planner.runId]);
+  await assert.rejects(failure(), /Missing writer assembly profile/);
+  await asOwner("update public.session_assemblies set assembly=$2 where run_id=$1", [
+    planner.runId,
+    JSON.stringify(planner.assembly),
+  ]);
   const next = await failure();
-  assert.partialDeepStrictEqual(next, { variant: "helper", index: 2, count: 4 });
+  assert.partialDeepStrictEqual(next, { variant: "helper", index: 2, count: 4, profileId: planner.assembly.profileId });
   assert.deepEqual(await failure(), next);
   const committed = await helper(2, "tests");
   const head = { headRevision: "d".repeat(40), journalId: await complete(committed, "d".repeat(40)) };
@@ -649,6 +654,11 @@ test("only the chosen result passes a split implementation and only with a revie
     { outcome: "done", head, reportRef: digestBytes(Buffer.from(committed.runId)) },
     { outcome: "done", reportRef: digestBytes(Buffer.from(report.runId)) },
   ]);
+  const unchanged = await startRun(project, "unchanged", { ...scope, assignment: "planner" });
+  await complete(unchanged);
+  await visit(entry.definition.typeId);
+  assert.deepEqual(await project.advance({ ...progress, writerRunId: unchanged.runId }), { variant: "done" });
+  assert.partialDeepStrictEqual(await ask("unchanged"), { variant: "finding", reasonRef: "no_change_summary" });
   const closing = await startRun(project, "closing", { ...scope, assignment: "planner" });
   const headRevision = "c".repeat(40);
   const journalId = await complete(closing, headRevision);
