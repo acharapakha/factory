@@ -186,6 +186,7 @@ test(
     const now = programs(home);
     for (const [name, pid] of before) assert.equal(now.get(name), pid, `${name} was started again`);
     const again = await tool.call("project_add", { repository: "octo/docs", team: "Documents", name: "other" });
+    assert.equal(again.isError, true, JSON.stringify(again.json));
     assert.match(again.json.message, /already belongs to the project docs\./);
 
     const terminal = home.terminal(home.owner, "owner-terminal");
