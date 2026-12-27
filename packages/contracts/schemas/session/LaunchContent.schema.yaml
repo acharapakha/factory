@@ -26,6 +26,15 @@ properties:
         properties:
           headRevision: { type: string, pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$" }
           journalId: { type: string, pattern: "^journal-[0-9a-f]{64}$" }
+  research:
+    description: Read only the intake revision, with no network or factory tools. The host supplies the identity.
+    type: object
+    additionalProperties: false
+    required: [kind, itemId, traversalId]
+    properties:
+      kind: { const: brief }
+      itemId: { $ref: "urn:factory:common:ItemId:1" }
+      traversalId: { $ref: "urn:factory:common:Id:1" }
   review:
     description: >-
       The finished change that this run reviews. journalId names the host's sealed copy of it, which is cloned instead
