@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync, rmSync } from "node:fs";
+import { appendFileSync, existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { linearAgentSettings } from "../apps/api/src/bindings/project-source.ts";
 import { projectCommand, setupMessage } from "../apps/api/src/bindings/projects.ts";
@@ -25,7 +25,12 @@ const first = { owner: "octo", name: "widget", defaultBranch: "main" };
 type Repo = Pick<typeof first, "owner" | "name">;
 /** The first repository lies in the folder itself, each other one in a folder with its name. */
 const folderOf = ({ name }: Repo) => (name === first.name ? outside : join(outside, name));
-const isThere = (repo: Repo) => existsSync(join(folderOf(repo), "repository.git"));
+/** The repository as GitHub spells it. GitHub ignores case, and so must this on every file system. */
+const found = ({ owner, name }: Repo): Repo | undefined =>
+  [first.name, ...readdirSync(outside)]
+    .map((each) => ({ owner: first.owner, name: each }))
+    .filter((each) => existsSync(join(folderOf(each), "repository.git")))
+    .find((each) => `${each.owner}/${each.name}`.toLowerCase() === `${owner}/${name}`.toLowerCase());
 // One pending reading, since each further one makes the pipeline wait a minute. Its own tests cover that wait.
 const hostOf = (repo: Repo) => diskCodeHost({ folder: folderOf(repo), repo: { ...first, ...repo }, pendingReads: 1 });
 /** What the program gh prints and how it ends, for an account that can write to the repositories in the folder. */
@@ -35,10 +40,11 @@ const gh: NonNullable<Parameters<typeof findGitHubRepository>[1]> = async ({ arg
   if (args[1] === "user") return JSON.stringify({ login: first.owner });
   assert.equal(args[1], "graphql");
   const field = (key: string) => args.find((arg) => arg.startsWith(`${key}=`))?.slice(key.length + 1) ?? "";
-  const repo = { owner: field("owner"), name: field("name") };
-  launcherDies(`in the lookup of ${repo.name}`);
+  const asked = { owner: field("owner"), name: field("name") };
+  launcherDies(`in the lookup of ${asked.name}`);
   const viewer = { login: first.owner };
-  if (!isThere(repo)) {
+  const repo = found(asked);
+  if (!repo) {
     const errors = [{ type: "NOT_FOUND", path: ["repository"] }];
     // gh ends with an error then, and its caller gets the parts of the answer.
     throw { status: "200", scopes: "repo", body: JSON.stringify({ data: { viewer, repository: null }, errors }) };
