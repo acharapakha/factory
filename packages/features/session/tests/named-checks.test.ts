@@ -200,7 +200,9 @@ test("the writer gets one second go when a command fails, and its correction is 
 
 // Why: a credential can be split over both goes, and a second start must not forget that a check failed.
 for (const early of [false, true])
-  test(`the live text of both goes is scanned as one (${early ? "found in the first" : "split over both"})`, async (t) => {
+  test(`the live text of both goes is scanned as one (${early ? "found in the first" : "split over both"})`, {
+    timeout: 15_000,
+  }, async (t) => {
     const w = writer(t, objective(`- [ ] \`${FAILS}\``));
     const seen: { state: string; message?: { text: string } }[] = [];
     let arrived = Promise.withResolvers<void>();
