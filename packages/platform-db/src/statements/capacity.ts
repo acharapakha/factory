@@ -114,13 +114,25 @@ export const available = declare<[string, string | null], ReturnType<typeof pool
   pool,
 );
 
+const ownEnd = "coalesce(f.run_state->>'tag' in ('completed','failed','superseded','cancelled'),false)";
+
 /**
- * A run may store its end before the host is clean. A terminal item with outstanding work keeps
- * the slot even then. Before assembly, the runtime selection links the run to its item.
+ * A run may store its end before the host is clean. An item with outstanding work keeps the slot from other items even
+ * then. Its own next run may take it: the item goes on only after the earlier run proved its cleanup, but giving the
+ * slot back can still have failed. Before assembly, the runtime selection links the run to its item.
  */
-const ended = (slot: "r" | "c") => `(
+const ended = (slot: "r" | "c", asking?: string) => `(
   coalesce((select case
       when i.route->-1->>'traversalId'<>s.traversal_id then true
+      ${
+        asking
+          ? `when i.item_id=(select p.item_id from public.activity_results n
+        join public.stage_runtime_pins p on p.stage_runtime_ref=n.result->>'stageRuntimeRef'
+        where n.workflow_id='run/'||${asking} and n.operation='releases.resolveRuntime.v1'
+          and p.project_id=${slot}.project_id
+        order by n.effect_seq desc limit 1) then null`
+          : ""
+      }
       when i.item_id in (${retained()}) then false
       when i.status in ('delivered','failed','closed','cancelled') then true end
     from public.activity_results a
@@ -128,7 +140,7 @@ const ended = (slot: "r" | "c") => `(
     join public.items_projection i on (i.project_id,i.item_id)=(s.project_id,s.item_id)
     where a.workflow_id='run/'||${slot}.run_id and a.operation='releases.resolveRuntime.v1'
       and s.project_id=${slot}.project_id
-    order by a.effect_seq desc limit 1), f.run_state->>'tag' in ('completed','failed','superseded','cancelled'),false))`;
+    order by a.effect_seq desc limit 1), ${ownEnd}))`;
 
 // Before the first assembly only the resolution links the run to its stage. Later grants must
 // also match the assignment and profile already used by this attempt.
@@ -155,12 +167,12 @@ export const admissionRuntime = declare<[string, string, string], string>(
 
 /** Who holds the slots of a profile or, for a trial, the whole account. */
 export const holders = declare<
-  [string, string | null, string | null, string | null],
+  [string, string | null, string | null, string | null, string],
   { requestId: string; runId: RunId; ended: boolean }
 >(
   "callback",
   `select r.request_id,r.run_id,
-          ${ended("r")} as ended
+          ${ended("r", "$5::text")} as ended
    from public.capacity_reservations r join public.capacity_pools p using(project_id,pool_id)
    left join public.run_fences f using(project_id,run_id)
    where r.released_at is null and (
@@ -206,7 +218,7 @@ export const agentSeconds = declare<[string], number>(
   "callback",
   `select coalesce(sum(greatest(0,extract(epoch from
      case when c.released_at is not null and c.release_reason is distinct from 'run_ended' then c.released_at
-          when c.released_at is not null or ${ended("c")}
+          when c.released_at is not null or ${ownEnd} or ${ended("c")}
           then public.last_recorded_at('run',c.run_id)
           else statement_timestamp() end - c.granted_at))),0)::bigint as seconds
    from public.capacity_reservations c join public.runs r using(project_id,run_id)

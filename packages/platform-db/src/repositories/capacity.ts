@@ -146,6 +146,7 @@ export async function admitCapacitySlot(
         host,
         trialAccount?.provider ?? null,
         trialAccount?.providerAccountRef ?? null,
+        runId,
       );
       for (const holder of holders)
         if (holder.ended) await tx.query(sql.release, holder.requestId, grantedAt, "run_ended");

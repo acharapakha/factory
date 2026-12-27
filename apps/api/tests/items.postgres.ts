@@ -917,6 +917,50 @@ for (const over of ["ends", "goes on to another stage"] as const)
     assert.equal((await next()).variant, "granted");
   });
 
+// Why: giving the slot back can fail after a clean end. The item goes on in the same stage, and would wait for itself.
+test("the next run of an item takes the slot that its ended run could not give back, and no other item does", async (t) => {
+  const { open, slotOf, context, projectId, asOwner } = await slotProject(t);
+  const one = await open("one", "EX-1");
+  const admit = await one.ask(1);
+  const pool = { poolId: "pool", hostId: "host", profileId: "profile", provider: "local" };
+  await recordCapacityPool(context, { ...pool, providerAccountRef: "account", totalSlots: 1, updatedAt: now });
+  await one.become("running");
+  await asOwner("update public.items_projection set route=$3 where project_id=$1 and item_id=$2", [
+    projectId,
+    one.itemId,
+    JSON.stringify([{ stageId: "build", traversalId: "stage" }]),
+  ]);
+  await asOwner("insert into public.stage_turns values ($1,$2,'stage','agent',1,false,true,now(),'claim',now(),null)", [
+    projectId,
+    one.itemId,
+  ]);
+  assert.equal((await admit()).variant, "granted");
+  const again = await slotOf("again", 1);
+  const stageRuntimeRef = "stage-one";
+  await recordStageRuntime(
+    context,
+    {
+      projectId,
+      itemId: one.itemId,
+      traversalId: "stage",
+      itemManifestRef: "manifest-one",
+      workflowId: `run/${again.runId}`,
+      effectSeq: 1,
+      trigger: { variant: "provision_session", assignmentId: again.assignmentId, sessionId: again.attemptId },
+    },
+    { stageRuntimeRef, settingsSnapshotRef: "settings", pinnedAt: now },
+  );
+  const { admit: other } = await slotOf("other", 1);
+  const taken = { variant: "unavailable", reason: "no_slot", heldBy: ["run-one"] };
+  assert.deepEqual(await again.admit(), taken);
+  await asOwner(
+    `update public.run_fences set run_state='{"tag":"completed","runId":"run-one"}' where project_id=$1 and run_id='run-one'`,
+    [projectId],
+  );
+  assert.deepEqual(await other(), taken);
+  assert.equal((await again.admit()).variant, "granted");
+});
+
 const briefOf = (projectId: string, summary = "A question") => ({
   kind: "brief",
   projectId,
