@@ -11,6 +11,7 @@ import {
   validateObservationDisposition,
 } from "@acharapakha/factory-contracts";
 import { digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
+import { MAX_REPORTED_QUOTA_WAIT_MS } from "@acharapakha/factory-contracts/temporal";
 import {
   type ProjectContext,
   type QuotaAccount,
@@ -22,6 +23,12 @@ import { ApplicationFailure } from "@temporalio/activity";
 
 const FRESH_MS = 120_000;
 const FIRST_RETRY_MS = 30_000;
+const EARLY_RESET_MS = 120_000;
+
+function usableReset(observedAt: Instant, resetsAt?: Instant): Instant | undefined {
+  if (resetsAt && resetsAt > observedAt && Date.parse(resetsAt) - Date.parse(observedAt) <= MAX_REPORTED_QUOTA_WAIT_MS)
+    return resetsAt;
+}
 
 function invalid(message: string): never {
   throw ApplicationFailure.nonRetryable(message, "invalid_request");
@@ -48,16 +55,23 @@ function state(query: QuotaQuery, account: QuotaAccount | undefined, now: Instan
     if (!oldest || observedAt < oldest.observedAt) oldest = reading;
     const age = Date.parse(now) - Date.parse(observedAt);
     const exhausted = window.limitReached || window.remaining === 0;
-    const unknownReset = exhausted && (!window.resetsAt || window.resetsAt <= observedAt);
-    const expired = unknownReset ? age >= FIRST_RETRY_MS : window.resetsAt && window.resetsAt <= now;
+    const reset = usableReset(observedAt, window.resetsAt);
+    const expired = exhausted && !reset ? age >= FIRST_RETRY_MS : window.resetsAt && window.resetsAt <= now;
     if (expired || age < 0 || age > FRESH_MS || (unavailableAt && unavailableAt >= observedAt)) fresh = false;
     if (expired) continue;
     if (exhausted) limited = true;
-    windows.push(window);
+    const { resetsAt, ...balance } = window;
+    windows.push(resetsAt && !reset ? balance : window);
   }
   // An old positive reading cannot outlive a refusal, even after the delay or a successful trial.
   for (const retry of [limit, outage]) {
-    if (retry && oldest && retry.observedAt >= oldest.observedAt) fresh = false;
+    if (!retry || !oldest) continue;
+    if (
+      retry.earlyTrial ||
+      retry.observedAt >= oldest.observedAt ||
+      (retry.retryAt && oldest.observedAt < retry.retryAt)
+    )
+      fresh = false;
   }
   const offline = outage?.retryAt && outage.retryAt > now;
   return {
@@ -92,11 +106,37 @@ function retryAfter(turn: QuotaTurn, prior: QuotaRetry | null): QuotaRetry | und
     if (!prior?.retryAt || observedAt < prior.retryAt) return;
     return { observedAt, retryAt: null, consecutiveFailures: 0 };
   }
+  const reset = usableReset(observedAt, resetsAt);
+  if (prior?.retryAt && observedAt < prior.retryAt) {
+    if (!reset || reset <= prior.retryAt) return;
+    // A delayed reset may extend the wait without moving the refusal time backwards.
+    const extension = { observedAt, retryAt: reset, consecutiveFailures: prior.consecutiveFailures };
+    if (observedAt < prior.observedAt) extension.observedAt = prior.observedAt;
+    return extension;
+  }
   const consecutiveFailures = (prior?.consecutiveFailures ?? 0) + 1;
   const delay = Math.min(900_000, FIRST_RETRY_MS * 2 ** (consecutiveFailures - 1));
-  let retryAt = resetsAt && resetsAt > observedAt ? resetsAt : new Date(Date.parse(observedAt) + delay).toISOString();
-  if (prior?.retryAt && prior.retryAt > retryAt) retryAt = prior.retryAt;
+  const retryAt = reset ?? new Date(Date.parse(observedAt) + delay).toISOString();
   return { observedAt, retryAt, consecutiveFailures };
+}
+
+// All known windows must come from this same provider reading. A partial poll cannot release a wait.
+function earlyReset(account: QuotaAccount, observedAt: Instant, evidenceRef: string): boolean {
+  const { limit, unavailableAt, readings } = account;
+  return (
+    !!limit &&
+    Date.parse(observedAt) - Date.parse(limit.observedAt) >= EARLY_RESET_MS &&
+    (!unavailableAt || unavailableAt < observedAt) &&
+    readings.every(
+      (r) =>
+        r.observedAt === observedAt &&
+        r.evidenceRef === evidenceRef &&
+        r.measurementQuality !== "estimated" &&
+        !r.window.limitReached &&
+        (r.window.remaining ?? 0) > 0 &&
+        (!r.window.resetsAt || r.window.resetsAt > observedAt),
+    )
+  );
 }
 
 async function record(context: ProjectContext, value: QuotaTurn | QuotaObservation): Promise<ObservationDisposition> {
@@ -112,7 +152,7 @@ async function record(context: ProjectContext, value: QuotaTurn | QuotaObservati
     : { workflowId: `quota/${digest(input)}`, effectSeq: 0, operation: "usage.observe.v1", input };
   const saved = await stored(
     recordQuotaActivity(context, request, async ({ area }) => {
-      if (!turn) return { result: await area.observe(value) };
+      if (!turn) return { result: await area.observe(value, earlyReset) };
       const { account, outcome } = value;
       const causes = outcome === "success" ? (["limit", "outage"] as const) : [outcome];
       let before: number | undefined;
