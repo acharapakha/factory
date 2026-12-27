@@ -28,6 +28,7 @@ const control: ActivityOptions = {
   retry: { initialInterval: "1s", maximumInterval: "1m", nonRetryableErrorTypes: finalErrors },
 };
 const write: ActivityOptions = { ...control, startToCloseTimeout: "30s" };
+const summary: ActivityOptions = { ...write, scheduleToCloseTimeout: "1m" };
 const HOST_SCHEDULE_TO_START = "60s";
 function host(id: string): ActivityOptions {
   return {
@@ -75,7 +76,7 @@ export function declaredCalls(count: () => void) {
   }
   return {
     assess: activity("checkIn.assess.v1", (i) => callActivity("checkIn.assess.v1", control, i)),
-    recordSummary: activity("context.recordSummary.v1", (i) => callActivity("context.recordSummary.v1", control, i)),
+    recordSummary: activity("context.recordSummary.v1", (i) => callActivity("context.recordSummary.v1", summary, i)),
     bindBatch: activity("messaging.bindBatch.v1", (i) => callActivity("messaging.bindBatch.v1", control, i)),
     present: activity("messaging.present.v1", (i) => callActivity("messaging.present.v1", control, i)),
     redirect: activity("messaging.redirect.v1", (i) => callActivity("messaging.redirect.v1", control, i)),
