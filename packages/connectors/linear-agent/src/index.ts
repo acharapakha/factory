@@ -157,9 +157,13 @@ export async function findLinearTeam(
         entities: [{ type: "Team", id: query }],
         selectByType: { Team: TEAM_SEARCH_FIELDS },
       });
-      const team = decodeFoundTeams(answer).find(({ key }) => key.toLowerCase() === wanted);
-      if (team && !candidates.has(team.id) && !add(team)) return failed;
-      byKey = team !== undefined;
+      const [team, ...others] = decodeFoundTeams(answer);
+      if (team) {
+        const seen = candidates.get(team.id);
+        const same = seen ? seen.key === team.key && seen.name === team.name : add(team);
+        if (others.length > 0 || team.key.toLowerCase() !== wanted || !same) return failed;
+        byKey = true;
+      }
     }
     const teams = [...candidates.values()];
     const isMatch = ({ key, name }: (typeof teams)[number]) =>
