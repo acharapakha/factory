@@ -209,7 +209,7 @@ test("conflicts between installed files are not attributed to an unrelated draft
   }
 });
 
-test("find confines the answer to the owner's request and leaves a readable refusal", async (t) => {
+test("find answers what a chat asked for and leaves a readable refusal", async (t) => {
   const { home, write } = installation(t);
   t.mock.property(process, "env", { FACTORY_LOGIN_ROOT: home });
   const { logins } = await import("../../../apps/api/src/bindings/logins.ts");
@@ -217,9 +217,12 @@ test("find confines the answer to the owner's request and leaves a readable refu
   const env = { FACTORY_TOKEN: (await logins.create("desk"))() };
   const owner = await logins.owner();
   assert.ok(owner);
+  // The launcher works with the owner's login, and the request names the chat that made it.
+  const chat = await logins.clientAuth((await logins.create("chat", undefined, undefined, true))()).authenticate();
+  assert.ok(chat.ok);
   const request = {
     instanceId: owner.instanceId,
-    principalScopeId: "owner",
+    principalScopeId: chat.value.principalScopeId,
     requestId: crypto.randomUUID(),
     repository: "octo/docs",
     linearTeam: "Docs",
@@ -262,8 +265,8 @@ test("find confines the answer to the owner's request and leaves a readable refu
       assert.equal(readFileSync(target, "utf8"), file(1));
     }
   });
-  await t.test("another caller's request is refused", async () => {
-    const other = { ...request, principalScopeId: "other" };
+  await t.test("another factory's request is refused", async () => {
+    const other = { ...request, instanceId: "other" };
     await store(home, other);
     const paths = requestPaths(home, requestKey(other));
     await assert.rejects(find(paths.request, first), /Invalid project request/);

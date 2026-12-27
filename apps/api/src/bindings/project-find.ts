@@ -73,8 +73,8 @@ export async function findProject(
     throw new SetupProblem(`Use ${findUsage}`);
   const owner = await ownerLogin(env);
   const request = readRequest(file);
-  if (!request || request.instanceId !== owner.actor.instanceId || request.principalScopeId !== owner.principalScopeId)
-    throw new SetupProblem("Invalid project request.");
+  // Any login that may ask can be named in it: the API checked that. Only the owner can have it carried out.
+  if (!request || request.instanceId !== owner.actor.instanceId) throw new SetupProblem("Invalid project request.");
   const { draft, found } = requestPaths(dirname(file), requestKey(request));
   const source = await realpath(first).catch(() => undefined);
   if ([draft, found].some((path) => path === resolve(first) || path === source))
