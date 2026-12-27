@@ -51,62 +51,41 @@ test("discover expands the test shard count and defaults to one test job", (t) =
   assert.match(invalid.stderr, /ci\.testShards must be an integer/);
 });
 
-// Why: apps/web reads the shared board fixture under apps/apple, so changing only that fixture must run web tests.
-test("discover selects apps/web when only the shared board fixture changes", (t) => {
-  const root = mkdtempSync(join(tmpdir(), "discover-fixture-"));
-  const output = join(tmpdir(), `discover-out-${process.pid}`);
+// Why: a pull request must test each package that it changes, and every package when a file outside of them all changed.
+test("discover selects what a pull request changes", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "discover-change-"));
+  const output = `${root}.output`;
   t.after(() => {
-    rmSync(root, { recursive: true, force: true });
-    rmSync(output, { force: true });
+    for (const path of [root, output]) rmSync(path, { recursive: true, force: true });
   });
-  writeFileSync(join(root, "package.json"), JSON.stringify({ name: "root", private: true }));
-  writeFileSync(join(root, "pnpm-workspace.yaml"), "packages:\n  - apps/*\n  - packages/*\n");
-
-  for (const [dir, name] of [
-    ["apps/web", "@acharapakha/factory-web"],
-    ["packages/other", "@acharapakha/factory-other"],
-  ] as const) {
-    mkdirSync(join(root, dir), { recursive: true });
-    writeFileSync(join(root, dir, "package.json"), JSON.stringify({ name, private: true, scripts: { test: "true" } }));
-  }
-  const fixture = join(root, "apps/apple/FactoryKit/Tests/FactoryBoardTests/Fixtures/board-cases.json");
-  const appleDoc = join(root, "apps/apple/README.md");
-  mkdirSync(join(root, "apps/apple/FactoryKit/Tests/FactoryBoardTests/Fixtures"), { recursive: true });
-  writeFileSync(fixture, '{"cases":[]}\n');
-  writeFileSync(appleDoc, "initial\n");
-
   const git = (...args: string[]) => {
-    const res = spawnSync("git", args, { cwd: root, encoding: "utf8" });
-    assert.equal(res.status, 0, res.stderr);
+    const result = spawnSync("git", ["-c", "user.name=CI", "-c", "user.email=ci@example.com", ...args], { cwd: root });
+    assert.equal(result.status, 0, String(result.stderr));
   };
-  git("init");
-  git("config", "user.email", "ci@example.com");
-  git("config", "user.name", "CI");
+  const change = (path: string, text: string) => {
+    mkdirSync(join(root, path, ".."), { recursive: true });
+    writeFileSync(join(root, path), text);
+  };
+  change("package.json", JSON.stringify({ name: "root", private: true }));
+  change("pnpm-workspace.yaml", "packages: [packages/*]\n");
+  for (const name of ["one", "other"]) change(`packages/${name}/package.json`, JSON.stringify({ name }));
+  git("init", "-q");
   git("add", ".");
-  git("commit", "-m", "init");
-
-  const selectedSinceHead1 = (): string[] => {
+  git("commit", "-qm", "first");
+  const selected = (path: string) => {
+    change(path, "changed\n");
+    git("add", ".");
+    git("commit", "-qm", path);
     writeFileSync(output, "");
-    const res = spawnSync("bash", ["-c", run.replace(/^ {8}/gm, "")], {
-      cwd: root,
-      encoding: "utf8",
-      env: { ...process.env, GITHUB_OUTPUT: output, SINCE: "HEAD~1" },
-    });
-    assert.equal(res.status, 0, res.stderr);
-    const line = readFileSync(output, "utf8").match(/^packages=(.*)$/m)?.[1];
-    assert.ok(line);
-    return (JSON.parse(line) as { dir: string }[]).map((p) => p.dir);
+    const env = { ...process.env, GITHUB_OUTPUT: output, SINCE: "HEAD~1" };
+    const result = spawnSync("bash", ["-c", run.replace(/^ {8}/gm, "")], { cwd: root, encoding: "utf8", env });
+    assert.equal(result.status, 0, result.stderr);
+    const packages = readFileSync(output, "utf8").match(/^packages=(.*)$/m)?.[1] ?? "";
+    return (JSON.parse(packages) as { name: string }[]).map(({ name }) => name);
   };
-
-  writeFileSync(appleDoc, "updated\n");
-  git("add", ".");
-  git("commit", "-m", "apple doc only");
-  assert.deepEqual(selectedSinceHead1(), []);
-
-  writeFileSync(fixture, '{"cases":[1]}\n');
-  git("add", ".");
-  git("commit", "-m", "shared board cases only");
-  assert.deepEqual(selectedSinceHead1(), ["apps/web"]);
+  assert.deepEqual(selected("docs/page.md"), []);
+  assert.deepEqual(selected("packages/one/cases.json"), ["one"]);
+  assert.deepEqual(selected("scripts/tool.ts"), ["one", "other"]);
 });
 
 test("a viewer-only change selects the CLI terminal tests", (t) => {
