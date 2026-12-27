@@ -5,7 +5,9 @@
 import { type RegisteredSchemaId, SCHEMA_VALIDATORS } from "../documents/schema-validators.ts";
 import type { StagedRequest } from "../generated/types/messaging/StagedRequest.ts";
 import type { InstanceProjectState } from "../generated/types/projects/InstanceProjectState.ts";
+import type { InstanceProjects } from "../generated/types/projects/InstanceProjects.ts";
 import type { ProjectRequestProblemCode } from "../generated/types/projects/ProjectRequestProblemCode.ts";
+import type { RequestProjectResult } from "../generated/types/projects/RequestProjectResult.ts";
 import type { UsageEntry } from "../generated/types/usage/UsageEntry.ts";
 import { validateAttachViewResponse } from "../generated/validators/attach.js";
 import { buildAttachCommand } from "./attach.ts";
@@ -3203,7 +3205,7 @@ const PROJECT_STATES: ReadonlySet<unknown> = new Set<InstanceProjectState>([
   "refused",
   "archived",
 ]);
-const PROJECT_PROBLEMS: ReadonlySet<unknown> = new Set<ProjectRequestProblemCode>([
+export const PROJECT_PROBLEMS: ReadonlySet<unknown> = new Set<ProjectRequestProblemCode>([
   "repository_not_found",
   "repository_empty",
   "no_push_access",
@@ -3224,6 +3226,70 @@ const PROJECT_PROBLEMS: ReadonlySet<unknown> = new Set<ProjectRequestProblemCode
   "project_stopped",
   "custom_profiles",
 ]);
+
+/** Every field of an answer that may grow, down to its values. A field that the schema gains is missing here until it is added. */
+type Fields<T> = T extends string | number | boolean
+  ? true
+  : T extends readonly (infer Item)[]
+    ? Fields<Item>
+    : { readonly [Key in keyof T]-?: Fields<NonNullable<T[Key]>> };
+type FieldTree = true | { readonly [key: string]: FieldTree };
+const team = { key: true, name: true } as const;
+const GROWING_ANSWERS = {
+  [INSTANCE_PROJECTS_SCHEMA]: {
+    acceptsProjects: true,
+    closedBecause: true,
+    projects: {
+      name: true,
+      projectId: true,
+      revision: true,
+      requestId: true,
+      changeOf: true,
+      repository: true,
+      linearTeam: true,
+      state: true,
+      since: true,
+      found: {
+        repository: true,
+        account: true,
+        baseBranch: true,
+        team,
+        profile: true,
+        model: true,
+        effort: true,
+        workType: true,
+        allowedHosts: true,
+        skippedPaths: true,
+      },
+      problem: { step: true, code: true, subject: true, ticket: true, matches: team },
+    },
+  } satisfies Fields<InstanceProjects>,
+  "urn:factory:projects:RequestProjectResult:1": {
+    requestId: true,
+    name: true,
+    state: true,
+    since: true,
+  } satisfies Fields<RequestProjectResult>,
+} as const;
+
+/** The value without what this version doesn't know. No rule can say what a newer field means. */
+function knownFields(value: unknown, fields: FieldTree): unknown {
+  if (fields === true) return value;
+  if (Array.isArray(value)) return value.map((item) => knownFields(item, fields));
+  if (!isRecord(value)) return value;
+  return Object.fromEntries(
+    Object.entries(fields).flatMap(([key, inner]) =>
+      Object.hasOwn(value, key) ? [[key, knownFields(value[key], inner)]] : [],
+    ),
+  );
+}
+
+function growingAnswer(value: unknown, schemaId: string | undefined): FieldTree {
+  const isList = () =>
+    isRecord(value) && typeof value.acceptsProjects === "boolean" && SCHEMA_VALIDATORS[INSTANCE_PROJECTS_SCHEMA](value);
+  const id = schemaId ?? (isList() ? INSTANCE_PROJECTS_SCHEMA : "");
+  return Object.entries(GROWING_ANSWERS).find(([growing]) => growing === id)?.[1] ?? true;
+}
 
 function instanceProjectRules(
   node: Readonly<Record<string, unknown>>,
@@ -3322,7 +3388,8 @@ function instanceProjectRules(
  * their owner's shape, and any list whose entries are all references; and a project ID by its `projectId` field: one value never spans
  * two projects, wherever in it (ancestor, sibling, array) the project IDs sit.
  */
-export function checkRules(value: unknown, context: RuleContext = {}): RuleViolation[] {
+export function checkRules(given: unknown, context: RuleContext = {}): RuleViolation[] {
+  const value = knownFields(given, growingAnswer(given, context.schemaId));
   const out: RuleViolation[] = [];
   const instanceCitations = new Set<string>();
   const instanceProjectRows = context.projectId === undefined ? new Set<string>() : undefined;

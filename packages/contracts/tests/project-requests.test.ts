@@ -117,6 +117,14 @@ test("only refused, down and setting-up rows can carry their applicable problem"
     assert.ok(!accepts(state, "repository_not_found"), state);
 });
 
+// Why: work without a ticket has only an ID of the factory's own, which nobody can look up in the tracker.
+test("a ticket in the way is named by its key only", () => {
+  const accepts = (ticket: string) =>
+    list([{ ...request, state: "refused", problem: { step: "checking", code: "ticket_open", ticket } }]);
+  assert.ok(accepts("DOC-12"));
+  assert.ok(!accepts(projectId));
+});
+
 test("addressable projects require UUIDs and the list cannot repeat either ID", () => {
   for (const state of ["setting_up", "starting", "ready", "down", "paused", "archived"]) {
     assert.ok(!list([{ ...request, state }]), state);

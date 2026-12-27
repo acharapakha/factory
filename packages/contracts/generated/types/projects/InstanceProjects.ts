@@ -71,7 +71,10 @@ export interface InstanceProjects {
         | (string & {});
       code: ProjectRequestProblemCode;
       subject?: ProjectName;
-      ticket?: Id;
+      /**
+       * The tracker's key of the open ticket, such as DOC-12. Never its title.
+       */
+      ticket?: string;
       matches?: ProjectTeamMatch[];
     };
   }[];

@@ -1625,7 +1625,11 @@ const schema45 = {
               },
               code: { $ref: "urn:factory:projects:ProjectRequestProblemCode:1" },
               subject: { $ref: "urn:factory:projects:ProjectName:1" },
-              ticket: { $ref: "urn:factory:common:Id:1" },
+              ticket: {
+                description: "The tracker's key of the open ticket, such as DOC-12. Never its title.",
+                type: "string",
+                pattern: "^[A-Z][A-Z0-9]{0,15}-[1-9][0-9]{0,9}$",
+              },
               matches: { type: "array", items: { $ref: "urn:factory:projects:ProjectTeamMatch:1" } },
             },
           },
@@ -1705,6 +1709,7 @@ const pattern23 = new RegExp(
   "u",
 );
 const pattern30 = new RegExp("^(?!\\s{1,1024}$)[^\\p{Cc}\\p{Cs}\\p{Zl}\\p{Zp}]{1,1024}$", "u");
+const pattern32 = new RegExp("^[A-Z][A-Z0-9]{0,15}-[1-9][0-9]{0,9}$", "u");
 const formats0 = req2.uuid;
 const formats2 = req2["date-time"];
 const schema56 = {
@@ -3055,13 +3060,13 @@ function validate24(
                 if (data26.ticket !== undefined) {
                   let data30 = data26.ticket;
                   if (typeof data30 === "string") {
-                    if (!pattern5.test(data30)) {
+                    if (!pattern32.test(data30)) {
                       const err67 = {
                         instancePath: instancePath + "/projects/" + i0 + "/problem/ticket",
-                        schemaPath: "urn:factory:common:Id:1/pattern",
+                        schemaPath: "#/properties/projects/items/properties/problem/properties/ticket/pattern",
                         keyword: "pattern",
-                        params: { pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
-                        message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
+                        params: { pattern: "^[A-Z][A-Z0-9]{0,15}-[1-9][0-9]{0,9}$" },
+                        message: 'must match pattern "' + "^[A-Z][A-Z0-9]{0,15}-[1-9][0-9]{0,9}$" + '"',
                       };
                       if (vErrors === null) {
                         vErrors = [err67];
@@ -3073,7 +3078,7 @@ function validate24(
                   } else {
                     const err68 = {
                       instancePath: instancePath + "/projects/" + i0 + "/problem/ticket",
-                      schemaPath: "urn:factory:common:Id:1/type",
+                      schemaPath: "#/properties/projects/items/properties/problem/properties/ticket/type",
                       keyword: "type",
                       params: { type: "string" },
                       message: "must be string",
@@ -3242,7 +3247,7 @@ function validate28(
 }
 validate28.evaluated = { dynamicProps: false, dynamicItems: false };
 export const validateProjectCapabilities = validate29;
-const schema66 = {
+const schema65 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:projects:ProjectCapabilities:1",
   title: "ProjectCapabilities",
@@ -3294,7 +3299,7 @@ const schema66 = {
     },
   },
 };
-const schema70 = {
+const schema69 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:projects:ProjectOperationId:1",
   title: "ProjectOperationId",
@@ -4512,7 +4517,7 @@ function validate29(
                   instancePath: instancePath + "/channels/" + i7 + "/delivery",
                   schemaPath: "#/properties/channels/items/properties/delivery/enum",
                   keyword: "enum",
-                  params: { allowedValues: schema66.properties.channels.items.properties.delivery.enum },
+                  params: { allowedValues: schema65.properties.channels.items.properties.delivery.enum },
                   message: "must be equal to one of the allowed values",
                 };
                 if (vErrors === null) {
@@ -4575,7 +4580,7 @@ function validate29(
 }
 validate29.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
 export const validateProjectCreated = validate30;
-const schema73 = {
+const schema72 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:projects:ProjectCreated:1",
   title: "ProjectCreated",
@@ -4754,7 +4759,7 @@ function validate30(
 }
 validate30.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
 export const validateProjectLifecycleCommand = validate31;
-const schema76 = {
+const schema75 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:projects:ProjectLifecycleCommand:1",
   title: "ProjectLifecycleCommand",
@@ -5518,7 +5523,7 @@ function validate36(
 }
 validate36.evaluated = { dynamicProps: false, dynamicItems: false };
 export const validateRequestProjectInput = validate37;
-const schema84 = {
+const schema83 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:projects:RequestProjectInput:1",
   title: "RequestProjectInput",
@@ -5821,7 +5826,7 @@ function validate37(
 }
 validate37.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
 export const validateRequestProjectResult = validate38;
-const schema88 = {
+const schema87 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:projects:RequestProjectResult:1",
   title: "RequestProjectResult",

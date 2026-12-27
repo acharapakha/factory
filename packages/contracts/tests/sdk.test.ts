@@ -1027,13 +1027,17 @@ test("the SDK reads the list and the answer to a request of a newer factory", as
     },
   ]);
   answers.push({ ...view, closedBecause: "added", projects: [{ ...added, found: grown }] });
+  // A new field may name projects too. No rule about the fields known today is meant for it.
+  const others = [projectId, "51c046a4-4d4a-4a46-92c7-8fd5d76ff6fc"].map((id) => ({ projectId: id }));
+  const newer = others.map((latest, i) => ({ name: `docs-${i}`, ...latest, state: "ready", latest }));
+  answers.push({ ...view, projects: newer });
   const expected: unknown[] = JSON.parse(JSON.stringify(answers));
   replies(t, ...answers.map((answer) => Response.json(answer)));
   const client = sdk.createClient(options);
   for (const answer of expected) assert.deepEqual(await client.listInstanceProjects(), answer);
 
   const body = fixture("projects/RequestProjectInput/docs");
-  const result = { ...fixture("projects/RequestProjectResult/checking"), state: "added", added: 1 };
+  const result = { ...fixture("projects/RequestProjectResult/checking"), state: "added", added: others };
   replies(t, Response.json(result, { status: 202 }));
   assert.deepEqual(await client.requestProject(body as Parameters<typeof client.requestProject>[0]), result);
 });
