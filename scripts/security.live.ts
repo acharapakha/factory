@@ -46,6 +46,26 @@ const binaryPath = process.env.SECURITY_SCANNER_BIN;
 assert.ok(binaryPath && binaryPath.length > 0, "SECURITY_SCANNER_BIN must be set to the pinned gitleaks binary");
 const scan = (cwd: string, base: string, head: string) => scanDiff({ cwd, base, head, binaryPath });
 
+const cli = (cwd: string, base: string, env: NodeJS.ProcessEnv) =>
+  spawnSync(
+    process.execPath,
+    [join(import.meta.dirname, "security.ts"), "scan-diff", "--base", base, "--scanner", binaryPath],
+    {
+      cwd,
+      env: { PATH: process.env.PATH, ...env },
+      encoding: "utf8",
+    },
+  );
+
+test("neither the job nor the scanner reads global or system Git configuration", (t) => {
+  const { root, commit } = makeRepo(t);
+  const base = commit({});
+  commit({ file: "clean" });
+  const config = join(root, "broken");
+  fs.writeFileSync(config, "[");
+  assert.equal(cli(root, base, { GIT_CONFIG_GLOBAL: config, GIT_CONFIG_SYSTEM: config }).status, 0);
+});
+
 // Why: the metadata can be intact when only the patch command reports a problem on stderr.
 test("the CLI fails without echoing a diagnostic from an otherwise successful patch command", (t) => {
   const { root, commit } = makeRepo(t);
@@ -59,12 +79,7 @@ PATH="\${PATH#*:}" exec git "$@"
 `,
     { mode: 0o755 },
   );
-  const args = [join(import.meta.dirname, "security.ts"), "scan-diff", "--base", base, "--scanner", binaryPath];
-  const result = spawnSync(process.execPath, args, {
-    cwd: root,
-    env: { ...GIT_ENV, PATH: `${root}:${GIT_ENV.PATH}` },
-    encoding: "utf8",
-  });
+  const result = cli(root, base, { PATH: `${root}:${GIT_ENV.PATH}` });
   assert.equal(result.status, 1);
   assert.equal(result.stdout, "");
   assert.equal(result.stderr, "security: failed (git_failed)\n");
@@ -133,11 +148,11 @@ test("real pinned gitleaks binary enforces diff, message, merge, rename, and -di
     const head = commit(own, "merge main");
     assert.equal(scan(root, base, head).code, code);
     if ("new.txt" in own) {
-      // Git can exit successfully with the entire resolution missing from both lists and the patch.
+      // Neither the net commit nor the remerge should need write access to the repository.
       const objects = join(root, ".git/objects");
       fs.chmodSync(objects, 0o555);
       try {
-        assert.deepEqual(scan(root, base, head), { ok: false, commits: 2, code: "git_failed" });
+        assert.deepEqual(scan(root, base, head), { ok: false, commits: 2, code: "diff_scan_failed", exitCode: 1 });
       } finally {
         fs.chmodSync(objects, 0o755);
       }
@@ -189,4 +204,134 @@ test("two-parent merges scan the resolution and unrelated roots", (t) => {
     const head = commit(strategy === "resolve" ? { "own.txt": TEST_SECRET } : {});
     assert.equal(scan(root, base, head).code, strategy === "ours" ? "clean" : "diff_scan_failed", strategy);
   }
+});
+
+// Why: signatures at the start or at fixed offsets must not suppress the rest of the scan.
+for (const [signature, offset] of [
+  ["%PDF-1.7", 0],
+  ["%!PS-Adobe-3.0", 0],
+  ["DICM", 128],
+  ["ustar", 257],
+  ["CD001", 32769],
+] as const) {
+  test(`patch with ${signature} at byte ${offset} still scans later files`, (t) => {
+    const { root, commit } = makeRepo(t);
+    const base = commit({});
+    const head = commit({ "00.txt": "x".repeat(offset) + signature, "src/file.ts": TEST_SECRET });
+    assert.equal(scan(root, base, head).code, "diff_scan_failed");
+  });
+}
+
+test("a signature does not suppress additions in the same hunk", (t) => {
+  const { root, commit } = makeRepo(t);
+  const headFiles = { "file.txt": `%PDF-1.7\n${TEST_SECRET}` };
+  assert.equal(scan(root, commit({}), commit(headFiles)).code, "diff_scan_failed");
+});
+
+test("a signature in a later commit cannot hide an earlier addition", (t) => {
+  const { root, commit } = makeRepo(t);
+  const base = commit({});
+  commit({ "file.txt": TEST_SECRET });
+  const head = commit({ "file.txt": null, "00.txt": "%PDF-1.4\n" });
+  assert.equal(scan(root, base, head).code, "diff_scan_failed");
+});
+
+test("messages with a file signature still reach the scanner", (t) => {
+  const { root, commit } = makeRepo(t);
+  assert.equal(scan(root, commit({}), commit({}, `%PDF-1.7\n${TEST_SECRET}`)).code, "message_scan_failed");
+});
+
+for (const header of ["%PDF-1.7", "\x7fELF", "PK\x03\x04"]) {
+  test(`omitted blobs with signature ${JSON.stringify(header)} still reach the scanner`, (t) => {
+    const { root, commit } = makeRepo(t);
+    const base = commit({ ".gitattributes": "*.bin -diff\n" });
+    assert.equal(
+      scan(root, base, commit({ "file.bin": `${header}\n${TEST_SECRET}` })).code,
+      "omitted_file_scan_failed",
+    );
+  });
+}
+
+// Why: remerging may show only deleted conflict markers, or no change at all.
+for (const [conflict, main] of [
+  ["content", "one\nthree\n"],
+  ["delete", null],
+  ["binary", "main\0"],
+] as const) {
+  test(`restoring a secret from one side of a ${conflict} conflict fails`, (t) => {
+    const { root, commit, git } = makeRepo(t);
+    const original = `one\n${TEST_SECRET}\nthree\n`;
+    const side = `side\n${TEST_SECRET}\nthree\n`;
+    commit({ file: original });
+    git("checkout", "-b", "side");
+    commit({ file: side });
+    git("checkout", "main");
+    const base = commit({ file: main });
+    git("checkout", "side");
+    assert.throws(() => git("merge", "main"));
+    const head = commit({ file: side });
+    assert.equal(scan(root, base, head).code, conflict === "binary" ? "omitted_file_scan_failed" : "diff_scan_failed");
+  });
+}
+
+// Why: repository settings must not change the bytes, paths or modes seen by either Git invocation.
+for (const [key, value] of [
+  ["diff.clean.textconv", "echo clean"],
+  ["diff.ignoreSubmodules", "all"],
+  ["i18n.logOutputEncoding", "utf-16le"],
+  ["diff.relative", "true"],
+] as const) {
+  test(`scanning ignores ${key}`, (t) => {
+    const { root, commit, git } = makeRepo(t);
+    const base = commit({ ".gitattributes": "*.txt diff=clean\n", "sub/file": "ok" });
+    git("config", key, value);
+    if (key === "diff.ignoreSubmodules") {
+      git("update-index", "--add", "--cacheinfo", `160000,${base},link`);
+      git("commit", "-m", "link");
+      assert.equal(scan(root, base, "HEAD").code, "unscanned_change");
+    } else if (key === "i18n.logOutputEncoding") {
+      assert.equal(scan(root, base, commit({}, TEST_SECRET)).code, "message_scan_failed");
+    } else {
+      assert.equal(scan(join(root, "sub"), base, commit({ "file.txt": TEST_SECRET })).code, "diff_scan_failed");
+    }
+  });
+}
+
+// Why: the pinned rules include both required paths and exceptions.
+for (const [path, body] of [
+  ["config.yaml", `kind: Secret\ndata:\n  name: ${Buffer.from("sample value").toString("base64")}\n`],
+  ["nuget.config", `<add key="ClearTextPassword" value="${"abcd".repeat(4)}" />`],
+  ["store.p12", "fixture"],
+  ["store.pfx", "fixture"],
+  ["config.php", `'secret_key' => 'sk_${"a".repeat(29)}'`],
+  ["config.tf", `password = "${"abcde".repeat(2)}"`],
+  ["package-lock.json", TEST_SECRET],
+  ["icon.svg", TEST_SECRET],
+  ["jquery-3.7.1.min.js", TEST_SECRET],
+] as const) {
+  test(`applies scanner path rules to ${path}`, (t) => {
+    const { root, commit } = makeRepo(t);
+    const result = scan(root, commit({}), commit({ [path]: body }));
+    assert.equal(result.code, body === TEST_SECRET ? "clean" : "diff_scan_failed");
+  });
+}
+
+// Why: a key and an unrelated value in separate files or hunks must not form one match.
+const digest = `"${"0123456789abcdef".repeat(4)}"`;
+for (const [key, value] of [
+  ["const heroku =", '"f47ac10b-58cc-4372-a567-0e02b2c3d479"'],
+  ["export const token =", digest],
+] as const) {
+  test(`does not join ${key} to a different file`, (t) => {
+    const { root, commit } = makeRepo(t);
+    assert.equal(scan(root, commit({}), commit({ "a.ts": key, "b.ts": value })).code, "clean");
+  });
+}
+
+test("does not join separate hunks of the same file", (t) => {
+  const { root, commit } = makeRepo(t);
+  const middle = "unchanged\n".repeat(16);
+  const base = commit({ "doc.ts": middle });
+  const head = commit({ "doc.ts": `export const apiKey =\n${middle}${digest}\n` });
+  assert.equal(scan(root, base, head).code, "clean");
 });

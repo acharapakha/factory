@@ -142,21 +142,27 @@ test("scanDiff scans merged branches without --first-parent, disables renames, a
   };
 
   assert.deepEqual(runWith(), { ok: true, commits: 3, code: "clean" });
-  assert.equal(calls.length, 3);
-  assert.equal(calls[0]?.args[0], "stdin");
-  assert.notEqual(calls[0]?.cwd, root);
-  assert.deepEqual(String(calls[0]?.input).trim().split("\n").sort(), ["++ ephemeral", "hello"]);
-  assert.ok(calls[0]?.args.includes("--redact=100") && calls[0]?.args.includes("--ignore-gitleaks-allow"));
-  assert.match(calls[0]?.config ?? "", /anthropic-oauth-token/);
-  assert.notEqual(calls[1]?.cwd, root);
-  assert.match(String(calls[1]?.input ?? ""), /branch commit 1/);
-  assert.notEqual(calls[2]?.cwd, root);
-  assert.equal(Buffer.isBuffer(calls[2]?.input) ? calls[2].input.toString("utf8") : "", "lockfileVersion: 9\n");
+  assert.deepEqual(
+    calls.map(({ args }) => args[0]),
+    ["git", "git", "stdin", "stdin"],
+  );
+  for (const { args, cwd, config } of calls) {
+    assert.notEqual(cwd, root);
+    assert.ok(args.includes("--redact=100") && args.includes("--ignore-gitleaks-allow"));
+    assert.match(config ?? "", /anthropic-oauth-token/);
+  }
+  for (const { args } of calls.slice(0, 2)) {
+    const log = args.find((arg) => arg.startsWith("--log-opts=")) ?? "";
+    assert.ok(log.includes(`${base}..${head}`) && log.includes("--no-renames") && !log.includes("--first-parent"));
+  }
+  assert.match(String(calls[2]?.input), /branch commit 1/);
+  assert.equal(String(calls[3]?.input).trimStart(), "lockfileVersion: 9\n");
 
   for (const [mode, code] of [
     [1, "diff_scan_failed"],
-    [2, "message_scan_failed"],
-    [3, "omitted_file_scan_failed"],
+    [2, "diff_scan_failed"],
+    [3, "message_scan_failed"],
+    [4, "omitted_file_scan_failed"],
     ["spawn", "diff_scan_failed"],
   ] as const) {
     assert.equal(runWith(mode).code, code);

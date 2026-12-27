@@ -7,10 +7,13 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { GITLEAKS, gitleaksTarget } from "../packages/platform/scan/src/pin.ts";
 import { RULES_TOML } from "../packages/platform/scan/src/rules.ts";
 
+// Gitleaks 8.30.1 checks the first read (sources/file.go, defaultBufferSize) for binary
+// signatures while the line count is zero. Keep that read entirely neutral, even on a short pipe read.
+const STDIN_PREFIX = Buffer.alloc(100_000, 0x0a);
 const SAFE_REV = /^(?!-)[^\s\0]+$/;
 const ZERO_SHA = /^0+$/;
 const EMPTY_BLOB = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
@@ -134,34 +137,52 @@ export function scanDiff(options: {
   readonly verifyBinary?: boolean;
 }): ScanResult {
   const { base, head, binaryPath } = options;
-  const repo = resolve(options.cwd);
+  let repo = options.cwd;
   if (!SAFE_REV.test(base) || !SAFE_REV.test(head) || ZERO_SHA.test(base) || ZERO_SHA.test(head)) {
     return fail("invalid_revision");
   }
   const binaryError = options.verifyBinary === false ? undefined : verifyScannerBinary(binaryPath);
   if (binaryError !== undefined) return fail(binaryError);
 
-  const gitBuf = (args: readonly string[]): Buffer => {
-    const result = spawnSync("git", args, { cwd: repo, maxBuffer: 64 * 1024 * 1024 });
+  // Gitleaks starts Git itself. Both invocations must see the same settings and objects.
+  const env: NodeJS.ProcessEnv = {
+    PATH: process.env.PATH ?? "/usr/bin:/bin",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: "core.fsmonitor",
+    GIT_CONFIG_VALUE_0: "false",
+    GIT_NO_REPLACE_OBJECTS: "1",
+    GITLEAKS_CONFIG_TOML: RULES_TOML,
+  };
+  const gitBuf = (args: readonly string[], discard = false): Buffer => {
+    const result = spawnSync("git", args, {
+      cwd: repo,
+      env,
+      maxBuffer: 64 * 1024 * 1024,
+      stdio: ["ignore", discard ? "ignore" : "pipe", "pipe"],
+    });
     // A failed remerge can omit the patch, write a diagnostic and still exit zero.
     if (result.error || result.status !== 0 || result.stderr.length > 0) throw new Error("git_failed");
-    return result.stdout;
+    return result.stdout ?? Buffer.alloc(0);
   };
   const git = (args: readonly string[]): string => gitBuf(args).toString("utf8");
 
   let commits = 0;
   try {
     if (git(["rev-parse", "--is-shallow-repository"]).trim() === "true") return fail("shallow_repository");
-    let range: string;
+    repo = git(["rev-parse", "--show-toplevel"]).slice(0, -1);
+    let baseSha: string;
+    let headSha: string;
     try {
-      const baseSha = git(["rev-parse", "--verify", `${base}^{commit}`]).trim();
-      const headSha = git(["rev-parse", "--verify", `${head}^{commit}`]).trim();
+      baseSha = git(["rev-parse", "--verify", `${base}^{commit}`]).trim();
+      headSha = git(["rev-parse", "--verify", `${head}^{commit}`]).trim();
       git(["merge-base", "--is-ancestor", baseSha, headSha]);
-      range = `${baseSha}..${headSha}`;
     } catch {
       return fail("unreadable_range");
     }
 
+    const range = `${baseSha}..${headSha}`;
     commits = Number.parseInt(git(["rev-list", "--count", range]).trim(), 10);
     if (!Number.isSafeInteger(commits) || commits <= 0) return fail("empty_range");
 
@@ -180,7 +201,14 @@ export function scanDiff(options: {
     fs.chmodSync(workDir, 0o700);
     try {
       const run = options.run ?? defaultRun;
-      const env: NodeJS.ProcessEnv = { PATH: process.env.PATH ?? "/usr/bin:/bin", GITLEAKS_CONFIG_TOML: RULES_TOML };
+      // A conflict resolved by keeping one side can restore lines without adding them in
+      // the remerge patch. Give the head tree a single parent (base) for the net diff.
+      // All writes, including remerge scratch objects, stay outside the repository.
+      const objects = git(["rev-parse", "--path-format=absolute", "--git-path", "objects"]).slice(0, -1);
+      env.GIT_ALTERNATE_OBJECT_DIRECTORIES = JSON.stringify(objects);
+      env.GIT_OBJECT_DIRECTORY = workDir;
+      const identity = ["-c", "user.name=Scanner", "-c", "user.email=scanner@example.invalid"];
+      const net = git([...identity, "commit-tree", `${headSha}^{tree}`, "-p", baseSha, "-m", "Net changes"]).trim();
       const common = [
         "--redact=100",
         "--no-banner",
@@ -193,39 +221,49 @@ export function scanDiff(options: {
       const bad = (r: ExecResult): boolean => r.spawnError !== undefined || r.status !== 0;
 
       const omitted = new Set<string>();
+      // Include the single-parent net commit in the first group only.
       for (const mode of [
-        ["--max-parents=2", "--remerge-diff"],
-        ["--min-parents=3", "--diff-merges=separate"],
+        ["--max-parents=2", "--remerge-diff", range, net],
+        ["--min-parents=3", "--diff-merges=separate", range],
       ]) {
-        const log = ["log", ...mode, "--root", "--no-renames", "--no-color", "--format="];
+        const opts = [
+          "--root",
+          "--no-renames",
+          "--no-color",
+          "--no-textconv",
+          "--no-ext-diff",
+          "--ignore-submodules=none",
+          "--no-relative",
+          "--encoding=UTF-8",
+          "--no-show-signature",
+          "--no-notes",
+          "--no-decorate",
+          "--default-prefix",
+          ...mode,
+          "--",
+        ];
         const inspected = inspectChanges(
-          git([...log, "--raw", "--no-abbrev", "-z", range]),
-          git([...log, "--numstat", "-z", range]),
+          git(["log", "--format=", "--raw", "--no-abbrev", "-z", ...opts]),
+          git(["log", "--format=", "--numstat", "-z", ...opts]),
         );
         if (typeof inspected === "string") return fail(inspected, commits);
         for (const sha of inspected) omitted.add(sha);
 
-        // Keep Git under our stderr check. A distinct marker separates additions from +++ file headers.
-        const patch = git([...log, "-p", "-U0", "--output-indicator-new=>", range]);
-        const input = patch
-          .split("\n")
-          .filter((line) => line.startsWith(">"))
-          .map((line) => line.slice(1))
-          .join("\n");
-        if (input.length === 0) continue;
-        const diffRun = run(binaryPath, ["stdin", ...common], { cwd: workDir, env, input });
+        // Preflight the exact patch command from Gitleaks' sources/git.go, including stderr.
+        const patch = ["--format=medium", ...opts];
+        gitBuf(["log", "-p", "-U0", ...patch], true);
+        const args = ["git", ...common, `--log-opts=${patch.join(" ")}`, repo];
+        const diffRun = run(binaryPath, args, { cwd: workDir, env });
         if (bad(diffRun)) return fail("diff_scan_failed", commits, diffRun.status);
       }
 
-      const messages = git(["log", "--format=%B", range]);
-      if (messages.trim().length > 0) {
-        const msgRun = run(binaryPath, ["stdin", ...common], { cwd: workDir, env, input: messages });
-        if (bad(msgRun)) return fail("message_scan_failed", commits, msgRun.status);
-      }
+      const stdin = (bytes: Buffer) =>
+        run(binaryPath, ["stdin", ...common], { cwd: workDir, env, input: Buffer.concat([STDIN_PREFIX, bytes]) });
+      const messages = gitBuf(["log", "--encoding=UTF-8", "--no-show-signature", "--format=%B", range]);
+      const msgRun = stdin(messages);
+      if (bad(msgRun)) return fail("message_scan_failed", commits, msgRun.status);
       for (const sha of omitted) {
-        const blob = gitBuf(["cat-file", "blob", sha]);
-        if (blob.byteLength === 0) continue;
-        const blobRun = run(binaryPath, ["stdin", ...common], { cwd: workDir, env, input: blob });
+        const blobRun = stdin(gitBuf(["cat-file", "blob", sha]));
         if (bad(blobRun)) return fail("omitted_file_scan_failed", commits, blobRun.status);
       }
       return { ok: true, commits, code: "clean" };
