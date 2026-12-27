@@ -424,6 +424,69 @@ test("compat reads baseline from git so regenerating published/ cannot hide a br
   });
 });
 
+// Why: old validators reject extra fields even when the new fixtures never use them.
+test("compat rejects new fields in published closed objects independently of oasdiff and fixtures", () => {
+  withMiniRepo(
+    ({ dir, stub }) => {
+      const item = join(dir, "schemas", "demo", "Item.schema.yaml");
+      const original = readFileSync(item, "utf8");
+      const variant = (tag: string) => `        - type: object
+          additionalProperties: false
+          required: [variant]
+          properties:
+            variant: { const: ${tag} }
+            ${tag}: { type: string }
+`;
+      const details = `  details:
+    type: array
+    items:
+      type: object
+      discriminator: { propertyName: variant }
+      oneOf:
+`;
+      const text = variant("text");
+      const link = variant("link");
+      writeFileSync(item, original + details + text + link);
+      const baseline = run(["baseline", "--root", dir]);
+      assert.equal(baseline.code, 0, baseline.err);
+      commitAll(dir, "publish item details");
+
+      const check = () => compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", stub]);
+      writeFileSync(item, original + details + link + text);
+      const activity = join(dir, "temporal", "activities", "demo.getItem.v1.yaml");
+      writeFileSync(activity, readFileSync(activity, "utf8").replace("version: 1.0.0", "version: 1.1.0"));
+      const document = join(dir, "documents", "openapi.public.v1.json");
+      const http: { components: { schemas: Record<"Req" | "Res", { properties: Record<string, unknown> }> } } =
+        JSON.parse(readFileSync(document, "utf8"));
+      http.components.schemas.Req.properties.extra = { type: "string" };
+      writeFileSync(document, JSON.stringify(http));
+      assert.deepEqual(check().findings, []);
+
+      writeFileSync(
+        item,
+        `${original}  extra: { type: string }\n${details}${link}${text}            summary: { type: string }\n`,
+      );
+      http.components.schemas.Res.properties.extra = { type: "string" };
+      writeFileSync(document, JSON.stringify(http));
+      const r = check();
+      assert.equal(r.code, 1, JSON.stringify(r.findings));
+      assert.deepEqual(
+        r.findings.filter((f) => f.rule === "closed-object-field-added").map(({ file, what }) => [file, what]),
+        [
+          ["published/http/v1/openapi.public.v1.json", "Res adds /properties/extra"],
+          ["schemas/demo/Item.schema.yaml", "urn:factory:demo:Item:1 adds /properties/extra"],
+          [
+            "schemas/demo/Item.schema.yaml",
+            "urn:factory:demo:Item:1 adds /properties/details/items/oneOf/1/properties/summary",
+          ],
+        ],
+      );
+      assert.ok(!r.findings.some((f) => f.rule.startsWith("directional-")), JSON.stringify(r.findings));
+    },
+    { commitBaseline: false },
+  );
+});
+
 // Why: deleting a baseline HTTP doc or family manifest in the working tree must fail both baseline
 // immutability and the actual comparison against the git base.
 test("compat rejects deleted working-tree baselines and tampered base digests", () => {

@@ -31,7 +31,7 @@ import type { Finding } from "./checks.ts";
 import { closure, EVENTS_FILE } from "./events.ts";
 import type { ValidFixture } from "./fixtures.ts";
 import { validatorAjv } from "./generate.ts";
-import { type Authored, isObject, type Json, type JsonObject } from "./schemas.ts";
+import { type Authored, isObject, type Json, type JsonObject, subschemas } from "./schemas.ts";
 import { outputsOf } from "./temporal.ts";
 
 const SEVERITY = join(import.meta.dirname, "oasdiff-severity-levels.txt");
@@ -48,6 +48,7 @@ const FIX: Readonly<Record<string, string>> = {
   breaking: "Revert the breaking change or publish a new major version",
   "oasdiff-error": "Ensure both OpenAPI 3.1 documents are valid",
   "schema-removed": "Restore the published schema",
+  "closed-object-field-added": "Keep the published shape and introduce a new schema for the additional field",
   "digest-rule-changed": "Revert the x-factory-digest or x-factory-set change or publish a new major",
   "directional-old-to-new": "Revert the breaking schema change or publish a new major",
   "directional-new-to-old": "Revert the breaking schema change or publish a new major",
@@ -176,6 +177,56 @@ const digestRuleChanged = (a: Json | undefined, b: Json | undefined, pos: Pos = 
     Object.keys(a).some((k) => Object.hasOwn(b, k) && digestRuleChanged(a[k], b[k], nextPos(pos, k)))
   );
 };
+
+// Match tagged variants by their wire tag so rearranging oneOf does not change which fields are compared.
+function childKey(path: string, schema: JsonObject): string {
+  const variant = path.startsWith("/oneOf/") && isObject(schema.properties) ? schema.properties.variant : undefined;
+  return isObject(variant) && typeof variant.const === "string" ? `/oneOf/variant=${variant.const}` : path;
+}
+
+function* addedFields(before: JsonObject, after: JsonObject, path = ""): Iterable<string> {
+  if (before.additionalProperties === false && before.patternProperties === undefined && isObject(after.properties)) {
+    const known = isObject(before.properties) ? before.properties : {};
+    for (const name of Object.keys(after.properties)) {
+      if (!Object.hasOwn(known, name)) yield `${path}/properties/${name}`;
+    }
+  }
+  const previous = new Map(subschemas(before, "").map(([key, schema]) => [childKey(key, schema), schema]));
+  for (const [key, schema] of subschemas(after, "")) {
+    const old = previous.get(childKey(key, schema));
+    if (old !== undefined) yield* addedFields(old, schema, path + key);
+  }
+}
+
+// Published HTTP responses can refer to schemas that still carry a draft comment in the source.
+function responseComponents(doc: OpenApiDocument): ReadonlySet<string> {
+  const prefix = "#/components/schemas/";
+  const names = new Set<string>();
+  const values = (value: Json | undefined) => (isObject(value) ? Object.values(value) : []);
+  const visit = (schema: Json | undefined): void => {
+    if (!isObject(schema)) return;
+    if (typeof schema.$ref === "string" && schema.$ref.startsWith(prefix)) {
+      const name = schema.$ref.slice(prefix.length);
+      if (!names.has(name)) {
+        names.add(name);
+        visit(doc.components.schemas[name]);
+      }
+    }
+    for (const [, child] of subschemas(schema, "")) visit(child);
+  };
+  for (const path of Object.values(doc.paths)) {
+    for (const operation of values(path)) {
+      if (!isObject(operation) || operation["x-factory-lifecycle"] === "draft") continue;
+      for (const response of values(operation.responses)) {
+        const json =
+          isObject(response) && isObject(response.content) ? response.content["application/json"] : undefined;
+        if (isObject(json)) visit(json.schema);
+      }
+    }
+  }
+  return names;
+}
+
 const isStepAllowed = (from: string, to: string): boolean =>
   from === to ||
   ((CONTRACT_LIFECYCLE_STATES as readonly string[]).includes(from) &&
@@ -267,9 +318,18 @@ export function compatCheck(
     for (const [rel, before] of base.documents) {
       const b = join(tmp, "base.json");
       const r = join(tmp, "current.json");
+      const after = current.get(rel);
       writeFileSync(b, JSON.stringify(before));
-      writeFileSync(r, JSON.stringify(current.get(rel)));
+      writeFileSync(r, JSON.stringify(after));
       out.push(...runOasdiff(bin, b, r, `${PUB}/${rel}`));
+      if (rel === COMPAT_REL || after === undefined) continue;
+      for (const name of responseComponents(before)) {
+        const old = before.components.schemas[name];
+        const next = after.components.schemas[name];
+        if (!isObject(old) || !isObject(next)) continue;
+        for (const path of addedFields(old, next))
+          push("closed-object-field-added", `${PUB}/${rel}`, `${name} adds ${path}`);
+      }
     }
   } finally {
     rmSync(tmp, { recursive: true, force: true });
@@ -282,9 +342,15 @@ export function compatCheck(
     if (cur === undefined) {
       breaking.add(id);
       push("schema-removed", id, `removed ${id}`);
-    } else if (digestRuleChanged(oldS, cur.schema)) {
+      continue;
+    }
+    if (digestRuleChanged(oldS, cur.schema)) {
       breaking.add(id);
       push("digest-rule-changed", cur.file, `${id} changed digest annotation`);
+    }
+    for (const path of addedFields(oldS, cur.schema)) {
+      breaking.add(id);
+      push("closed-object-field-added", cur.file, `${id} adds ${path}`);
     }
   }
   const runFixtures = (
