@@ -6,9 +6,11 @@ import {
   validateDigest,
   validateId,
   validateProjectConfiguration,
+  validateProjectId,
   validateSettingsPatchForUser,
   validateSettingsSnapshotResult,
 } from "@acharapakha/factory-contracts";
+import type { ProjectId } from "@acharapakha/factory-contracts/kernel";
 import { grantKind, instanceProject, lifecycle, live, projectKind } from "../directory.ts";
 import { declare } from "./declare.ts";
 
@@ -88,20 +90,32 @@ function stored(row: Readonly<Record<string, unknown>>): StoredSetup {
 }
 export const readSetup = declare<[], StoredSetup>("callback", read, stored);
 
-// Everything below changes who may open a project. Only the operator's entry runs it.
+// Both inventories start with the whole directory, even when setup never finished.
+export const projectEntries = declare<[], ProjectId>(
+  "private",
+  `select id,kind,lifecycle,version from public.projects where kind<>${projectKind.instance} order by id`,
+  ({ id }) => {
+    if (!validateProjectId(id)) throw new Error("Invalid project");
+    return id;
+  },
+);
+
+// Only the operator's entry runs the following statements.
 export const lockDirectory = declare<[], void>(
   "private",
   "select pg_advisory_xact_lock(hashtextextended('project-directory', 1))",
   () => {},
 );
 const names = Object.keys(lifecycle) as (keyof typeof lifecycle)[];
-export const projectRow = declare<[string], { standard: boolean; tag: keyof typeof lifecycle }>(
+export const projectRow = declare<[string], { standard: boolean; tag: keyof typeof lifecycle; version: number }>(
   "private",
-  "select kind,lifecycle from public.projects where id=$1 for update",
+  "select kind,lifecycle,version from public.projects where id=$1 for update",
   (row) => {
     const tag = names.find((name) => lifecycle[name] === row.lifecycle);
-    if (!tag) throw new Error("Invalid project");
-    return { standard: row.kind === projectKind.standard, tag };
+    const { version } = row;
+    if (!tag || typeof version !== "number" || !Number.isSafeInteger(version) || version < 1)
+      throw new Error("Invalid project");
+    return { standard: row.kind === projectKind.standard, tag, version };
   },
 );
 export const insertProject = declare<[string], void>(
@@ -129,7 +143,7 @@ export const liveGrant = declare<[string, string, number], boolean>(
   "private",
   `select 1 from public.project_grants g join public.principals p on p.id=g.principal_id
    where g.principal_id=decode($1,'hex') and g.target_project_id=$2 and g.grant_kind=$3
-     and g.state=${live} and p.state=${live}`,
+     and g.state=${live} and p.state=${live} for share`,
   () => true,
 );
 /** Whether an existing principal or grant would keep this member out. Setup never changes such a row. */

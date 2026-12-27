@@ -1,16 +1,9 @@
-import {
-  type ItemState,
-  validateId,
-  validateItemState,
-  validateOperationState,
-  validateProjectId,
-} from "@acharapakha/factory-contracts";
+import { type ItemState, validateId, validateItemState, validateOperationState } from "@acharapakha/factory-contracts";
 import type { Client } from "pg";
-import { projectKind } from "./directory.ts";
 import { verify } from "./runner.ts";
 import type { Steps } from "./schema.ts";
 import { counter } from "./statements/core.ts";
-import { projectRow } from "./statements/projects.ts";
+import { projectEntries, projectRow } from "./statements/projects.ts";
 import { problems } from "./statements/relay.ts";
 import { OPEN_WORK } from "./statements/releases.ts";
 
@@ -117,13 +110,8 @@ export async function inventory(steps: Steps, config: Parameters<typeof verify>[
   const unread: { projectId: string; reason: "read_failed" | "invalid_row" }[] = [];
   let entries: { projectId: string; row: Record<string, unknown> }[] | undefined;
   const outcome = await verify(steps, config, async (client) => {
-    const directory = await client.query("select id,kind,lifecycle from public.projects where kind<>$1 order by id", [
-      projectKind.instance,
-    ]);
-    entries = directory.rows.map((row) => {
-      if (!validateProjectId(row.id)) throw new Error("Invalid project");
-      return { projectId: row.id, row };
-    });
+    const directory = await client.query(projectEntries.text);
+    entries = directory.rows.map((row) => ({ projectId: projectEntries.decode(row), row }));
     for (const { projectId, row } of entries) {
       await client.query("savepoint project");
       let reason: "read_failed" | "invalid_row" = "read_failed";

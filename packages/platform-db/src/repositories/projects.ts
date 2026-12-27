@@ -1,7 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
 import {
   type ActorRef,
+  type ClientPrincipal,
   type SettingsSnapshotResult,
+  validateClientPrincipal,
   validateDigest,
   validateProjectId,
   validateSettingsSnapshotResult,
@@ -92,7 +94,14 @@ export interface ResolvedSettings {
   readonly snapshot: SettingsSnapshotResult;
   readonly ownerLayer: sql.OwnerLayer;
 }
-export type ProjectDirectory = Omit<ReturnType<typeof openDirectory>, "close">;
+export type ProjectDirectory = Pick<ReturnType<typeof openDirectory>, "exclusively" | "claim" | "move">;
+
+interface InventoryProject {
+  readonly projectId: ProjectId;
+  readonly lifecycle: ProjectTag;
+  readonly version: number;
+  readonly openWork: boolean;
+}
 
 /** The parts of a setup that finished tickets still point to, and the run slot that belongs to the profile. */
 function fixedPart(before: sql.ProjectSetup, after: sql.ProjectSetup): string | undefined {
@@ -128,8 +137,8 @@ export function openDirectory(options: Options) {
       if (!(await run(sql.liveGrant, key, project, kind))[0]) throw new ProvisionError("identity_closed");
   }
 
-  /** Every write runs before the callback, because a callback can't run these statements. */
-  async function write<T>(projectId: string, change: (run: Tx["query"]) => Promise<T>): Promise<T> {
+  /** Directory operations run before the callback, because a callback can't run these statements. */
+  async function locked<T>(projectId: string, change: (run: Tx["query"]) => Promise<T>): Promise<T> {
     let refusal: unknown;
     try {
       return await transact(
@@ -151,6 +160,36 @@ export function openDirectory(options: Options) {
 
   return {
     close,
+
+    /**
+     * Close admission before checking idle. Each scope waits for starts already holding its row,
+     * then checks work in a separate statement so it sees their commits. Evaluations count for
+     * idle, but only standard projects can be set up. Never return a partial inventory.
+     */
+    async inventory(client: ClientPrincipal) {
+      if (!validateClientPrincipal(client) || !client.verifiedOwnerChannel) throw new ProvisionError("invalid");
+      const ownerKey = principalKey(client.actor);
+      if (!ownerKey) throw new ProvisionError("invalid");
+
+      // A new installation has no owner grant until the first claim.
+      const ids = () => locked("", (run) => run(sql.projectEntries));
+      const before = await ids();
+      const projects: InventoryProject[] = [];
+      let idle = true;
+      for (const projectId of before) {
+        const { standard, tag, version, openWork } = await locked(projectId, async (run) => {
+          const [row] = await run(sql.projectRow, projectId);
+          if (!row) throw new ProvisionError("not_available");
+          await verify(run, projectId, ownerKey, []);
+          return { ...row, openWork: (await run(hasOpenItem)).length > 0 };
+        });
+        if (standard) projects.push({ projectId, lifecycle: tag, version, openWork });
+        if (openWork) idle = false;
+      }
+      // A setup may have added a scope between transactions.
+      if (!isDeepStrictEqual(before, await ids())) throw new ProvisionError("busy");
+      return { projects, idle };
+    },
 
     /**
      * Runs a whole setup while no other one runs. Two at once would fail each other's steps. The work calls `held`
@@ -182,7 +221,7 @@ export function openDirectory(options: Options) {
       const { ownerKey, members } = identities(claim);
       if (!sql.validSetup(setup) || !validateDigest(digest)) throw new ProvisionError("invalid");
       rejectNul(setup);
-      return write(projectId, async (run) => {
+      return locked(projectId, async (run) => {
         if ((await run(sql.foreignOwner, ownerKey, projectId))[0]) throw new ProvisionError("not_owner");
         const [row] = await run(sql.projectRow, projectId);
         const [stored] = await run(sql.storedSetup);
@@ -233,7 +272,7 @@ export function openDirectory(options: Options) {
           !sql.validOwnerLayer(settings.ownerLayer))
       )
         throw new ProvisionError("invalid");
-      return write(projectId, async (run) => {
+      return locked(projectId, async (run) => {
         const [row] = await run(sql.projectRow, projectId);
         const [stored] = await run(sql.storedSetup);
         if (!row || !stored) throw new ProvisionError("not_available");

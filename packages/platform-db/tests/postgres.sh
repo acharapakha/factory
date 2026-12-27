@@ -62,6 +62,7 @@ node --test --test-reporter=tap apps/worker/tests/ship-storage/postgres.ts
 "${compose[@]}" exec -T postgres createdb -U "$POSTGRES_USER" "$POSTGRES_DB"
 "${compose[@]}" run --rm --no-deps -T postgres-bootstrap
 node apps/migrate/src/main.ts
+node --test packages/platform-db/tests/inventory.postgres.ts
 node --test apps/api/tests/projects.postgres.ts
 node --test apps/api/tests/started-service.live.ts
 # It needs the open ticket of the proofs above, and changes the schema at its end.
