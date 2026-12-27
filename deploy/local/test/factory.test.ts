@@ -509,26 +509,58 @@ test("a new PID record includes the project still stopping", async (t) => {
   );
 });
 
-// The readiness line may have arrived before exit, while recording the PID took longer than both.
-test("a program that exited during PID recording cannot make its project ready", async (t) => {
+// The readiness line arrives before exit, but output is still draining when the PID record finishes.
+function exitsWhileRecording() {
   const exited = Promise.withResolvers<void>();
-  const { result } = await serving(
+  const worker = step(
+    "worker-b",
+    `
+    require("node:child_process").spawn("sleep", ["0.3"], { detached: true, stdio: "inherit" }).unref();
+    console.log("ready"); process.exitCode = 4;`,
+  );
+  const running: Supervision["running"] = (all) =>
+    all.some(({ name }) => name === worker.name) ? bounded(exited.promise, "worker exit") : undefined;
+  return { worker: { ...worker, ready: /^ready$/, onExit: exited.resolve }, running };
+}
+
+test("a worker that exited during PID recording cannot make the factory ready", async (t) => {
+  const { worker, running } = exitsWhileRecording();
+  const { result } = await run(t, () => [worker], { running });
+  assert.equal(result, "worker-b ended with exit code 4");
+});
+
+test("a worker that exited during PID recording cannot start its runner or make its project ready", async (t) => {
+  const { worker, running } = exitsWhileRecording();
+  const { result, reported } = await serving(
     t,
-    async (projects) => {
-      // Keep the output open briefly so the supervisor is still draining it when the exit is observed.
-      const runner = step(
-        "runner-b",
-        `
-        require("node:child_process").spawn("sleep", ["0.3"], { detached: true, stdio: "inherit" }).unref();
-        console.log("ready"); process.exitCode = 4;`,
-      );
-      const answer = await projects.start("b", [{ ...runner, ready: /^ready$/, onExit: exited.resolve }]);
-      assert.deepEqual(answer, { is: "failed", reason: "runner-b ended with exit code 4" });
+    async (projects, { log }) => {
+      const answer = await projects.start("b", [worker, lasting("runner-b", log)]);
+      assert.deepEqual(answer, { is: "failed", reason: "worker-b ended with exit code 4" });
     },
     {
-      running: (all) =>
-        all.some(({ name }) => name === "runner-b") ? bounded(exited.promise, "runner exit") : undefined,
+      running,
       onProjectFailure: () => assert.fail("the project never served"),
+    },
+  );
+  assert.equal(result, "stopped");
+  assert.ok(!reported.includes("Starting runner-b"));
+});
+
+test("ending a starting project from its own running callback is refused", async (t) => {
+  let projects: Projects;
+  const { result } = await serving(
+    t,
+    async (current, { log }) => {
+      projects = current;
+      assert.deepEqual(await current.start("b", pair(log, "b")), both("b"));
+      assert.equal(await current.end("b"), true);
+    },
+    {
+      running: async (all) => {
+        if (all.at(-1)?.name !== "worker-b") return;
+        await Promise.resolve();
+        await assert.rejects(bounded(projects.end("b"), "end during recording"), /running callback/);
+      },
     },
   );
   assert.equal(result, "stopped");
@@ -583,6 +615,56 @@ test("ending a ready project during shutdown waits for its programs", async (t) 
     assert.equal(await projects.end("b"), false);
     assert.equal(onExit.mock.callCount(), 1);
   });
+});
+
+test("the stopping hook can wait for a ready project to end", async (t) => {
+  let projects: Projects;
+  const onExit = t.mock.fn();
+  const { result } = await serving(
+    t,
+    async (current, { log }) => {
+      projects = current;
+      await current.start("b", [{ ...lasting("worker-b", log), onExit }]);
+    },
+    {
+      onStopping: async () => {
+        assert.equal(await bounded(projects.end("b"), "end during shutdown"), false);
+        assert.equal(onExit.mock.callCount(), 1);
+      },
+    },
+  );
+  assert.equal(result, "stopped");
+});
+
+test("a restart waits for the partner being stopped by the project failure callback", async (t) => {
+  let projects: Projects;
+  let worker = 0;
+  const onExit = t.mock.fn();
+  const { result } = await serving(
+    t,
+    async (current, { log, said }) => {
+      projects = current;
+      const runner = { ...slow("runner-b", log), onExit };
+      assert.deepEqual(await current.start("b", [lasting("worker-b", log), runner]), both("b"));
+      assert.ok(worker > 0);
+      process.kill(worker, "SIGKILL");
+      await said("Stopping project b");
+      assert.equal((await current.start("b", [lasting("replacement", log)])).is, "ready");
+    },
+    {
+      running: (all) => {
+        worker = all.find(({ name }) => name === "worker-b")?.pid ?? worker;
+      },
+      report: (line) => {
+        if (line === "Starting replacement") assert.equal(onExit.mock.callCount(), 1);
+      },
+      onProjectFailure: (id) => {
+        void projects.end(id);
+        return true;
+      },
+    },
+  );
+  assert.equal(result, "stopped");
 });
 
 // Why: with one project at the start its programs have no project. One added later must still fail alone, and a repair

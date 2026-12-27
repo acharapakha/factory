@@ -1,5 +1,6 @@
 // Starts programs in stages, keeps them running and stops them in the opposite order.
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { type ChildProcess, spawn } from "node:child_process";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
@@ -88,8 +89,8 @@ export interface Supervision {
   readonly signal: AbortSignal;
   readonly report: (line: string) => void;
   /**
-   * Called with everything that runs, as soon as a program is started. Record the programs only. Do not await
-   * `projects.end` here, since it waits for the start that is waiting for this callback.
+   * Called with everything that runs, as soon as a program is started. The next step waits for its answer.
+   * Calling `projects.end` here for the project being started rejects because it would wait for this callback.
    */
   readonly running?: (programs: readonly { readonly name: string; readonly pid: number }[]) => void | Promise<void>;
   /** Recheck a cancellable start before each program and before declaring readiness. */
@@ -157,6 +158,7 @@ export async function supervise(options: Supervision): Promise<void> {
   /** Settles when a lasting program ends by itself, or when everything was asked to stop. */
   const over = Promise.withResolvers<Stopped>();
   let stopping: Stopped | undefined;
+  let tearingDown = false;
   const finish = (why: Stopped) => {
     stopping ??= why;
     over.resolve(why);
@@ -233,9 +235,17 @@ export async function supervise(options: Supervision): Promise<void> {
   };
 
   let saved = Promise.resolve();
+  const recording = new AsyncLocalStorage<{ pending: boolean }>();
   /** Tells what runs, with the one that was just started. One after the other, so that the last list is the newest. */
   const record = (): Promise<void> => {
-    const told = saved.then(() => options.running?.([...inventory.values()]));
+    const told = saved.then(async () => {
+      const current = { pending: true };
+      try {
+        await recording.run(current, () => options.running?.([...inventory.values()]));
+      } finally {
+        current.pending = false;
+      }
+    });
     saved = told.catch(() => {});
     return told;
   };
@@ -266,6 +276,8 @@ export async function supervise(options: Supervision): Promise<void> {
     if (adding?.project !== project) {
       try {
         if (!options.onProjectFailure?.(project)) return finish(error);
+        // The callback may have ended this project and even requested a restart.
+        if (stopping || !active.has(started)) return;
       } catch (cause) {
         return finish(cause instanceof Error ? cause : error);
       }
@@ -294,6 +306,11 @@ export async function supervise(options: Supervision): Promise<void> {
     limit.clear();
     if (project && withdrawn.has(project)) return stopping;
     if (typeof first === "object" && !(first instanceof Error)) {
+      if (!inventory.has(started.child)) {
+        const how = await started.ended;
+        fail(started, new Error(`${name} ${how}`));
+        return stopping;
+      }
       (lines ?? ready).push({ name, line: first.line });
       void started.ended.then((how) => {
         // One that was taken off the list was ended on purpose, and its project may be starting again by now.
@@ -415,12 +432,18 @@ export async function supervise(options: Supervision): Promise<void> {
     end: async (project) => {
       if (!project) throw new Error("A project name is required.");
       const starts = adding?.project === project ? adding.settled : undefined;
+      if (starts && recording.getStore()?.pending)
+        throw new Error(`Cannot end project ${project} from the running callback while it starts.`);
       const its = members(project);
       const ends = !stopping && !withdrawn.has(project) && (starts !== undefined || its.length > 0);
       const gone = ends ? withdraw(project, "The project was ended.") : withdrawn.get(project)?.gone;
       if (ends) report(`Stopping project ${project}`);
       if (gone) await gone;
-      else if (stopping) await Promise.all(its.map(({ ended }) => ended));
+      else if (stopping && !starts && its.length) {
+        // The stopping hook may itself be waiting for us. Once shutdown owns the programs, only wait.
+        if (tearingDown) await Promise.all(its.map(({ ended }) => ended));
+        else await withdraw(project, "The factory stopped.");
+      }
       if (starts) await starts;
       return ends;
     },
@@ -465,7 +488,8 @@ export async function supervise(options: Supervision): Promise<void> {
   };
 
   const shutdown = async (): Promise<void> => {
-    await Promise.all(background);
+    while (background.length) await Promise.all(background.splice(0));
+    tearingDown = true;
     for (const each of [...active].reverse()) {
       report(`Stopping ${each.program.name}`);
       await end(each);
