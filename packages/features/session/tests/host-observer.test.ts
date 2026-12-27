@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { once } from "node:events";
 import { type TestContext, test } from "node:test";
 import { Worker } from "node:worker_threads";
 import type { TurnObservation } from "../src/activities/host/index.ts";
@@ -169,7 +168,8 @@ for (const mode of ["crash", undefined] as const)
     const f = watching(t, mode);
     const { observer } = f.options;
     assert.ok(observer);
-    const gone = once(observer, "exit").catch(() => {});
+    // events.once would listen for the error, too, and hide that the host does not.
+    const gone = new Promise((resolve) => observer.once("exit", resolve));
     if (!mode) await observer.terminate();
     f.state.turn = async function* () {
       yield f.start;
