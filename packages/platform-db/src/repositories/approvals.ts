@@ -9,8 +9,8 @@ import * as effects from "../statements/effects.ts";
 import { type SentBack, save } from "../statements/ship.ts";
 import { clock } from "../statements/step-up.ts";
 import { principalKey, type Tx } from "../transaction.ts";
-import { priorAnswer, recordActivityWith, repository } from "./activity.ts";
-import { labelCursor } from "./evidence.ts";
+import { priorAnswer, recordActivityWith, rejectNul, repository } from "./activity.ts";
+import { appendEntries, labelCursor } from "./evidence.ts";
 import { enqueueIntent } from "./outbox.ts";
 import { type Reads, reads } from "./reads.ts";
 import { type CommandRequest, disposeWithin } from "./receipts.ts";
@@ -72,8 +72,10 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
     // Two approvals locked in either order could deadlock, so an activity locks one besides those it opened itself.
     const opened = new Set<string>();
     let held: string | undefined;
+    let labelsHeld = false;
     async function lockApproval(id: string) {
       if (!opened.has(id)) {
+        if (labelsHeld && held !== id) refuse("lock_order", "approval after labels");
         if (held !== undefined && held !== id) refuse("lock_order", "a second approval");
         held = id;
       }
@@ -83,8 +85,12 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
     }
     // Item transitions (including cancel) hold the project labels before the item. Take them in that order
     // inside the area, after locking the approval. The caller still finishes its area work before publishing.
+    function lockLabels() {
+      labelsHeld = true;
+      return labelCursor(tx);
+    }
     async function lockItem(itemId: string) {
-      const cursor = await labelCursor(tx);
+      const cursor = await lockLabels();
       const [ended] = await tx.query(sql.itemEndedAlone, itemId);
       return { cursor, ended };
     }
@@ -250,7 +256,7 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
         const read = reads(tx, project);
         const now = await read.approval(approvalId);
         if (!now) refuse("unknown_approval");
-        await labelCursor(tx);
+        await lockLabels();
         if ((await tx.query(sql.itemEnded, now.waiter.itemId))[0])
           refuse("stale_revision", "the item is over or stopping");
         const nothingCritical = await mayApprove(read, now);
@@ -289,8 +295,7 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
           refuse("approval_conflict", "already sent back");
         await saveApproval(tx, project, result.value.state, repo.actor, response, true);
       },
-      /** The broker serializes on the operation before locking its approval. Keep the same order here.
-       * The caller checks the broker's private proof on this transaction and returns this batch unchanged. */
+      /** The broker serializes on the operation before locking its approval. Keep the same order here. */
       async automaticReturn(
         request: C.StageRequest & { approvalId: string; operationId: string; dispatchAttemptId: string },
         recordId: string,
@@ -300,6 +305,7 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
       ) {
         const { itemId, approvalId, operationId, stageId, traversalId } = request;
         const changed = { result: "ci_evidence_changed" };
+        if (held !== undefined || labelsHeld) refuse("lock_order", "operation after approval or labels");
         await tx.query(effects.serialize, project, operationId);
         const state = await lockApproval(approvalId);
         if (state.tag !== "approved" || state.scope.kind !== "gate") return changed;
@@ -309,8 +315,6 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
         const item = await read.item(itemId);
         const current = item?.route.at(-1);
         if (current?.stageId !== stageId || current.traversalId !== traversalId) return changed;
-        const number = (await read.returns(itemId)).length + 1;
-        if (number > limit) return { result: "exhausted" };
         const approval = await read.approval(approvalId);
         const effect = await read.effect(operationId);
         if (
@@ -333,13 +337,16 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
           return changed;
         const proof = await verify(read, effect.body);
         if (!proof) return changed;
+        const number = (await read.returns(itemId)).length + 1;
+        if (number > limit) return { result: "exhausted" };
+        const [now] = await tx.query(clock);
+        if (!now || !item?.ciWaitUntil || now >= Date.parse(item.ciWaitUntil)) return { result: "ci_wait_exhausted" };
+        rejectNul(finding);
         const artifact = await itemText(
           tx,
           { ...finding, itemId, artifactId: recordId, kind: "stage_finding" },
           cursor,
         );
-        const [now] = await tx.query(clock);
-        if (!now || !item?.ciWaitUntil || now >= Date.parse(item.ciWaitUntil)) return { result: "ci_wait_exhausted" };
         const closed = policy.approval(state, { type: "digest_changed" });
         if (!closed.ok) refuse(closed.error.rejected);
         const record = {
@@ -353,7 +360,8 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
         if (!(await tx.query(save, project, "automatic_return", recordId, itemId, JSON.stringify(record)))[0])
           refuse("IDEMPOTENCY_CONFLICT");
         await saveApproval(tx, project, closed.value.state);
-        return { result: number, artifacts: [artifact] };
+        await appendEntries(tx, project, repo.actor, [], [artifact]);
+        return { result: number };
       },
       /** Takes an approval back. The broker locks the same row before it sends a step, so one of the two comes first. */
       async withdraw(approvalId: string, expectedDigest: C.Digest) {
