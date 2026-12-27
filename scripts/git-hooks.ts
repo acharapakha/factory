@@ -3,8 +3,8 @@
 // beside whatever core.hooksPath runs. Worktrees share that config, so the configured command
 // does nothing in one whose branch has no such script.
 
-import { execFileSync, spawnSync } from "node:child_process";
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname } from "node:path";
 
 const git = (...args: readonly string[]): string =>
@@ -15,11 +15,27 @@ const names = (...args: readonly string[]): string[] =>
     .filter(Boolean);
 const isFile = (path: string): boolean => lstatSync(path, { throwIfNoEntry: false })?.isFile() ?? false;
 
+/** Says so when a tool isn't installed here: a new worktree is not held up, and CI still checks. */
+function installed(hook: string, name: string): boolean {
+  const found = existsSync(`node_modules/.bin/${name}`);
+  if (!found) console.error(`${hook}: not checked: run pnpm install.`);
+  return found;
+}
+
 /** Runs a tool of the installed dependencies; false when it failed or isn't installed. */
-function tool(name: string, args: readonly string[], env = process.env): boolean {
-  const { status, error } = spawnSync(`node_modules/.bin/${name}`, args, { stdio: "inherit", env });
+function tool(name: string, args: readonly string[]): boolean {
+  const { status, error } = spawnSync(`node_modules/.bin/${name}`, args, { stdio: "inherit" });
   if (error) console.error(`${name} did not start (${error.message}): run pnpm install.`);
   return status === 0;
+}
+
+/** The same beside other tools: resolves to false when it failed. */
+function alongside(name: string, args: readonly string[], env: NodeJS.ProcessEnv): Promise<boolean> {
+  return new Promise((resolve) => {
+    spawn(`node_modules/.bin/${name}`, args, { stdio: "inherit", env })
+      .on("error", (error) => console.error(`${name} did not start (${error.message}): run pnpm install.`))
+      .on("close", (status) => resolve(status === 0));
+  });
 }
 
 function install(): void {
@@ -45,7 +61,7 @@ function install(): void {
 
 function preCommit(): boolean {
   const staged = names("--cached", "--diff-filter=ACMR").filter(isFile);
-  if (staged.length === 0) return true;
+  if (staged.length === 0 || !installed("pre-commit", "biome")) return true;
   // `git commit <paths>` commits from a temporary index: a correction staged there would leave
   // the real index behind, so nothing is written then.
   // biome-ignore lint/suspicious/noUndeclaredEnvVars: set by Git for a hook, which is no Turborepo task.
@@ -55,28 +71,39 @@ function preCommit(): boolean {
   const check = ["check", "--no-errors-on-unmatched", "--files-ignore-unknown=true"];
   const whole = staged.filter((file) => !unstaged.has(file));
   const partial = staged.filter((file) => unstaged.has(file));
-  let passed = true;
-  if (whole.length > 0) {
-    passed = tool("biome", [...check, "--write", ...whole]);
-    const corrected = names("--", ...whole);
-    if (corrected.length > 0) git("add", "--", ...corrected);
-  }
+  const before = whole.map((file) => [file, readFileSync(file)] as const);
+  let passed = whole.length === 0 || tool("biome", [...check, "--write", ...whole]);
   if (partial.length > 0) passed = tool("biome", [...check, ...partial]) && passed;
+  // Only what Biome itself rewrote is staged, and only for a commit that goes on: an editor may save meanwhile.
+  const corrected = before.filter(([file, text]) => isFile(file) && !text.equals(readFileSync(file)));
+  if (passed && corrected.length > 0) git("add", "--", ...corrected.map(([file]) => file));
   // A partly staged file is read as it is on disk, so a report there can stem from an unstaged line.
   if (!passed) console.error("pre-commit: correct what Biome reports above (pnpm run format), git add, commit again.");
   return passed;
 }
 
-function prePush(): boolean {
+async function prePush(): Promise<boolean> {
   // One line per ref: local ref, local object, remote ref, remote object. A deletion has a zero object.
-  const pushed = readFileSync(0, "utf8")
+  // Tags alone don't check: the checkout need not be what they point to.
+  const branch = readFileSync(0, "utf8")
     .split("\n")
-    .some((line) => line !== "" && !/^0+$/.test(line.split(" ")[1] ?? ""));
-  if (!pushed) return true;
+    .some((line) => {
+      const [, object = "", ref = ""] = line.split(" ");
+      return ref.startsWith("refs/heads/") && !/^0+$/.test(object);
+    });
+  if (!branch || !installed("pre-push", "turbo")) return true;
   // Git's own variables would point the tools' git calls at the hook's repository.
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
-  const passed = tool("turbo", ["run", "typecheck", "--output-logs=errors-only"], env);
-  if (!passed) console.error("pre-push: correct the type errors above (pnpm run typecheck), commit, push again.");
+  // The packages, then the two folders of scripts that belong to none. Those keep what they checked.
+  const folder = (path: string) =>
+    alongside("tsc", ["-p", path, "--incremental", "--tsBuildInfoFile", `.turbo/${basename(path)}.tsbuildinfo`], env);
+  const results = await Promise.all([
+    alongside("turbo", ["run", "typecheck", "--output-logs=errors-only"], env),
+    folder("scripts"),
+    folder("deploy/local"),
+  ]);
+  const passed = results.every(Boolean);
+  if (!passed) console.error("pre-push: correct the type errors above, commit, push again.");
   return passed;
 }
 
@@ -91,7 +118,7 @@ if (mode === "install") {
 } else if (mode === "pre-commit") {
   process.exitCode = preCommit() ? 0 : 1;
 } else if (mode === "pre-push") {
-  process.exitCode = prePush() ? 0 : 1;
+  process.exitCode = (await prePush()) ? 0 : 1;
 } else {
   console.error("Usage: node scripts/git-hooks.ts install | pre-commit | pre-push");
   process.exitCode = 2;

@@ -94,17 +94,26 @@ test("a checkout without the script commits as before", () => {
   assert.equal(commit.status, 0, commit.out);
 });
 
-// Why: the push is the last point before CI where a type error costs seconds, not minutes.
-test("a type error stops a push, and deleting a branch is not checked", () => {
+/** A repository whose type check passes until a.ts is broken. */
+function typed() {
   const { packageManager } = JSON.parse(readFileSync(join(REPO, "package.json"), "utf8"));
-  const { git, write } = repository({
+  return repository({
     "package.json": JSON.stringify({ name: "fixture", private: true, packageManager }),
     "pnpm-workspace.yaml": "packages: [p]\nverifyDepsBeforeRun: false\n",
     "turbo.json": JSON.stringify({ tasks: { typecheck: {} } }),
     "p/package.json": JSON.stringify({ name: "p", scripts: { typecheck: "tsc -p ." } }),
     "p/tsconfig.json": JSON.stringify({ compilerOptions: { noEmit: true, types: [] }, files: ["a.ts"] }),
     "p/a.ts": "export const a: number = 1;\n",
+    "scripts/ok.ts": "export {};\n",
+    "scripts/tsconfig.json": JSON.stringify({ compilerOptions: { noEmit: true, types: [] }, files: ["ok.ts"] }),
+    "deploy/local/ok.ts": "export {};\n",
+    "deploy/local/tsconfig.json": JSON.stringify({ compilerOptions: { noEmit: true, types: [] }, files: ["ok.ts"] }),
   });
+}
+
+// Why: the push is the last point before CI where a type error costs seconds, not minutes.
+test("a type error stops a push, and deleting a branch is not checked", () => {
+  const { git, write } = typed();
   const remote = join(base, "remote.git");
   git("init", "--quiet", "--bare", remote);
   const first = git("push", remote, "main", "main:other");
@@ -116,4 +125,31 @@ test("a type error stops a push, and deleting a branch is not checked", () => {
   assert.match(broken.out, /pre-push: correct the type errors/);
   const deletion = git("push", remote, ":other");
   assert.equal(deletion.status, 0, deletion.out);
+});
+
+// Why: a tag may point anywhere, so the checkout's own errors are no reason to hold it back.
+test("a push of tags alone is not checked", () => {
+  const { git, write } = typed();
+  write("p/a.ts", 'export const a: number = "one";\n');
+  git("tag", "v1");
+  const remote = mkdtempSync(join(base, "remote-"));
+  git("init", "--quiet", "--bare", remote);
+  const tag = git("push", remote, "v1");
+  assert.equal(tag.status, 0, tag.out);
+});
+
+// Why: a new worktree has no dependencies yet, and failing there would stop its first commit.
+test("without installed dependencies, commit and push go through and say so", () => {
+  const { dir, git, write } = repository({ "biome.json": "{}\n" });
+  rmSync(join(dir, "node_modules"));
+  write("a.ts", "export const a   =   1\n");
+  git("add", ".");
+  const commit = git("commit", "-m", "add");
+  assert.equal(commit.status, 0, commit.out);
+  assert.match(commit.out, /pre-commit: not checked: run pnpm install/);
+  const remote = mkdtempSync(join(base, "remote-"));
+  git("init", "--quiet", "--bare", remote);
+  const push = git("push", remote, "main");
+  assert.equal(push.status, 0, push.out);
+  assert.match(push.out, /pre-push: not checked: run pnpm install/);
 });
