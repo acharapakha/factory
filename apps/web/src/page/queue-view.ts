@@ -7,6 +7,7 @@ export {
   evaluateQueue,
   FAILURES,
   failureText,
+  inProgressText,
   isAnswerOld,
   type QueueCard,
   type QueueState,

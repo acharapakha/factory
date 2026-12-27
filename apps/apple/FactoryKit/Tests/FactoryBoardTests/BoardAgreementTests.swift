@@ -3,11 +3,10 @@ import FactoryModel
 import Foundation
 import Testing
 
-private struct SharedCasesFile: Decodable { let cases: [SharedCase] }
-private struct SharedFailure: Decodable { let at, reason: String }
-private struct SharedBacklog: Decodable { let count: Int; let complete: Bool }
-private struct SharedBoardItem: Decodable { let key, status: String }
-private struct SharedDep: Decodable { let key, state: String }
+@testable import FactoryAPI
+
+private struct SharedCasesFile: Decodable { let cases, malformed: [SharedCase] }
+private struct SharedBoardItem: Decodable { let key, status: String; let title: String? }
 private struct ExpectedBlocker: Decodable { let key: String; let shown: Bool; let state: BoardBlockerState; let says: String }
 private struct ExpectedReady: Decodable { let key: String; let state: BoardQueueState; let url: String?; let done: Int; let holdsUp: [String] }
 private struct ExpectedWaiting: Decodable {
@@ -18,15 +17,22 @@ private struct ExpectedQueue: Decodable {
   let current, complete: Bool; let backlogText: String?; let inProgress: Int
   let ready: [ExpectedReady]; let waiting: [ExpectedWaiting]
 }
-private struct SharedTicket: Decodable {
-  let key, title, url, state, priority, createdAt: String
-  let ready: Bool; let dependsOn: [SharedDep]
-}
 private struct SharedCase: Decodable {
-  let name, source, now, answerAt: String; let boardFresh, complete: Bool
-  let queueFailed: Bool?; let backlog: SharedBacklog?
-  let queueFailure: SharedFailure?; let boardItems: [SharedBoardItem]
-  let tickets: [SharedTicket]; let expected: ExpectedQueue
+  let name, source: String
+  let now, answerAt: Date
+  let boardFresh, complete: Bool
+  let queueFailed: Bool?
+  let backlog: Wire.TicketList.Backlog?
+  let queueFailure: Wire.TicketQueue.Failure?
+  let boardItems: [SharedBoardItem]
+  let tickets: [Wire.TicketList.Ticket]
+  let expected: ExpectedQueue
+
+  var wire: Wire.TicketQueue {
+    let list = Wire.TicketList(tickets: tickets, complete: complete, backlog: backlog ?? .init(count: 0, complete: true))
+    return .init(projectId: "proj-1", source: source, asking: false, refreshFrom: nil,
+                 answer: .init(at: answerAt, list: list), failure: queueFailure)
+  }
 }
 
 /// Why: the production Swift projection and the web board must run on identical wire-shaped inputs
@@ -54,31 +60,18 @@ struct BoardAgreementTests {
 
   @Test func productionProjectionAgreesWithSharedCases() throws {
     let url = try #require(Bundle.module.url(forResource: "board-cases", withExtension: "json", subdirectory: "Fixtures"))
-    let file = try JSONDecoder().decode(SharedCasesFile.self, from: Data(contentsOf: url))
-    #expect(file.cases.count >= 12)
-    let iso = ISO8601DateFormatter()
+    let file = try Transport.decoder.decode(SharedCasesFile.self, from: Data(contentsOf: url))
+    #expect(file.cases.count >= 11 && !file.malformed.isEmpty)
 
-    for shared in file.cases {
-      let (now, answerAt) = (try #require(iso.date(from: shared.now)), try #require(iso.date(from: shared.answerAt)))
+    for shared in file.cases + file.malformed {
+      let (now, answerAt) = (shared.now, shared.answerAt)
       let records = shared.boardItems.enumerated().map { idx, item in
-        ItemRecord(id: ItemID("item-\(idx)"), ticket: TicketKey(item.key), title: nil, startedAt: answerAt,
+        ItemRecord(id: ItemID("item-\(idx)"), ticket: TicketKey(item.key), title: item.title, startedAt: answerAt,
                    facts: ItemFacts(state: Open(item.status), lastChange: answerAt))
       }
       let b = Self.board(at: now, records: records)
       let boardState: ScreenState<Board> = shared.boardFresh ? .fresh(b, readAt: now) : .stale(b, readAt: now.addingTimeInterval(-120), problem: nil)
-      let tickets: [TicketQueue.Ticket] = try shared.tickets.map { raw in
-        TicketQueue.Ticket(
-          key: TicketKey(raw.key), title: raw.title, url: URL(string: raw.url), isStarted: raw.state == "started",
-          priority: Open(raw.priority), createdAt: try #require(iso.date(from: raw.createdAt)), isReady: raw.ready,
-          dependsOn: raw.dependsOn.map { .init(key: TicketKey($0.key), state: Open($0.state)) }
-        )
-      }
-      let failure = try shared.queueFailure.map { TicketQueue.Failure(at: try #require(iso.date(from: $0.at)), reason: $0.reason) }
-      let bl = shared.backlog ?? SharedBacklog(count: 0, complete: true)
-      let q = TicketQueue(
-        answer: .init(at: answerAt, tickets: tickets, isComplete: shared.complete, backlogCount: bl.count, isBacklogComplete: bl.complete),
-        failure: failure, isAsking: false, canRefreshFrom: nil, source: shared.source
-      )
+      let q = try TicketQueue(shared.wire)
       let queueState: ScreenState<TicketQueue> = shared.queueFailed == true ? .stale(q, readAt: answerAt, problem: .offline) : .fresh(q, readAt: now)
       let projection = BoardProjection.make(board: boardState, queue: queueState, now: now)
 
@@ -86,12 +79,22 @@ struct BoardAgreementTests {
       #expect(projection.isComplete == shared.expected.complete, "\(shared.name): complete")
       #expect(projection.backlogText == (shared.expected.backlogText ?? "none"), "\(shared.name): backlogText")
       #expect(projection.inProgressCount == shared.expected.inProgress, "\(shared.name): inProgress")
+      for ticket in shared.tickets where ticket.state == .known(.started) {
+        let card = try #require(projection.cardsByID[TicketKey(ticket.key)])
+        if let record = records.first(where: { $0.ticket.rawValue == ticket.key && $0.title == ticket.title }) {
+          guard case .work(let id, _, _) = card.kind else { Issue.record("Missing work for \(ticket.key)"); continue }
+          #expect(id == record.id)
+        } else {
+          #expect(card.kind == .trackerInProgress)
+        }
+        #expect(card.url?.absoluteString == ticket.url && card.title == ticket.title)
+      }
       for record in records where record.facts.state == .known(.running) {
         let work = try #require(projection.cardsByID.values.first {
           if case .work(let id, _, _) = $0.kind { return id == record.id }
           return false
         })
-        if tickets.contains(where: { $0.key == record.ticket && !$0.isStarted }) {
+        if shared.tickets.contains(where: { $0.key == record.ticket.rawValue && $0.state == .known(.unstarted) }) {
           #expect(work.id != record.ticket && work.url == nil && work.holdsUp.isEmpty)
         }
       }
@@ -105,9 +108,7 @@ struct BoardAgreementTests {
         #expect(actual.url?.absoluteString == exp.url && actual.doneDependencies == exp.done && actual.holdsUp.map(\.rawValue) == exp.holdsUp)
       }
 
-      let orderByKey = Dictionary(uniqueKeysWithValues: shared.tickets.enumerated().map { (TicketKey($1.key), $0) })
-      let shownWaiting = (projection.columns[BoardColumn.waiting.rawValue] + projection.columns[BoardColumn.later.rawValue])
-        .sorted { (orderByKey[$0.id] ?? 0) < (orderByKey[$1.id] ?? 0) }
+      let shownWaiting = projection.columns[BoardColumn.waiting.rawValue] + projection.columns[BoardColumn.later.rawValue]
       #expect(projection.waitingCount == shared.expected.waiting.count && shownWaiting.count == shared.expected.waiting.count)
       for (actual, exp) in zip(shownWaiting, shared.expected.waiting) {
         #expect(actual.id.rawValue == exp.key && actual.kind == .queue(exp.state) && actual.stateWord == exp.state.word)
@@ -147,6 +148,7 @@ struct BoardAgreementTests {
     #expect(noTrackerProj.phase == .noTracker)
 
     let unansweredProj = BoardProjection.make(board: .fresh(b, readAt: now), queue: .fresh(Self.queue(at: nil, source: "linear"), readAt: now), now: now)
+    #expect(unansweredProj.inProgressText == "unknown" && unansweredProj.countText(for: .inProgress) == "unknown")
     #expect(unansweredProj.phase == .content && unansweredProj.notices.contains { $0.id == "answer-missing" && $0.message.contains("Linear") })
   }
 
@@ -182,12 +184,67 @@ struct BoardAgreementTests {
     #expect(BoardWalker.step(.ahead, from: "TK-1", in: scene, trail: [])?.target == "TK-2")
   }
 
+  /// A started replacement must not lend its link or dependency lines to the original work.
+  @Test(arguments: ["Original", nil] as [String?])
+  func startedReplacementKeepsItsOwnIdentity(_ title: String?) throws {
+    let now = Self.refNow
+    let rec = ItemRecord(id: "item-1", ticket: "OLD-1", title: title, startedAt: now, facts: ItemFacts(state: .known(.running)))
+    let link = URL(string: "https://linear.app/example/issue/OLD-1")
+    let q = Self.queue(tickets: [
+      .init(key: "NEW-1", title: "Original", url: nil, isStarted: true, priority: .known(.high), createdAt: now,
+            isReady: true, dependsOn: []),
+      .init(key: "OLD-1", title: "Replacement", url: link, isStarted: true, priority: .known(.high), createdAt: now,
+            isReady: false, dependsOn: [.init(key: "NEW-1", state: .known(.open))]),
+    ])
+    let p = BoardProjection.make(board: .fresh(Self.board(records: [rec]), readAt: now), queue: .fresh(q, readAt: now), now: now)
+    let work = try #require(p.cardsByID.values.first { if case .work = $0.kind { true } else { false } })
+    #expect(work.url == nil && work.blockers.isEmpty && work.holdsUp.isEmpty)
+    #expect(p.cardsByID["OLD-1"]?.kind == .trackerInProgress && p.cardsByID["OLD-1"]?.url == link)
+    #expect(p.edges == [BoardEdge(from: "NEW-1", to: "OLD-1", isTrouble: false)])
+  }
+
+  /// Every request has its own destination, including two for one item.
+  @Test func matchedApprovalsKeepTheirUrgencyAndDestinations() {
+    let now = Self.refNow
+    let rec = ItemRecord(id: "item-1", ticket: "TK-1", title: "Work", startedAt: now, facts: ItemFacts(state: .known(.running)))
+    let first = ApprovalSummary(id: "appr-1", item: rec.id, title: "Publish", askedAt: now, critical: .critical([]), digest: "d", isDecidable: true)
+    let last = ApprovalSummary(id: "appr-2", item: rec.id, title: "Read", askedAt: now - 60, critical: .notCritical, digest: "e", isDecidable: true)
+    let b = Self.board(records: [rec], approvals: [last, first])
+    let p = BoardProjection.make(board: .fresh(b, readAt: now), queue: .fresh(Self.queue(), readAt: now), now: now)
+    let cards = p.columns[BoardColumn.needsYou.rawValue]
+    #expect(cards.prefix(2).map(\.kind) == [.approval(first), .approval(last)])
+    #expect(cards.prefix(2).map(\.title) == ["Publish", "Read"])
+    #expect(p.cardsByID["appr-1"]?.accessibilityDescription.contains("Critical") == true)
+    #expect(p.cardsByID["appr-2"]?.accessibilityDescription.contains("Not critical") == true)
+  }
+
+  /// A started ticket may still need a person, whether or not its factory work is on this page.
+  @Test(arguments: [TicketQueue.Ticket.Dependency.State.cancelled, .unknown])
+  func startedIssuesAreNamed(_ state: TicketQueue.Ticket.Dependency.State) {
+    let now = Self.refNow
+    let rec = ItemRecord(id: "item-1", ticket: "TK-1", title: "One", startedAt: now, facts: ItemFacts(state: .known(.running)))
+    let q = Self.queue(tickets: [
+      .init(key: "TK-1", title: "One", url: nil, isStarted: true, priority: .known(.high), createdAt: now,
+            isReady: false, dependsOn: [.init(key: "TK-2", state: .known(.open))]),
+      .init(key: "TK-2", title: "Two", url: nil, isStarted: true, priority: .known(.high), createdAt: now,
+            isReady: false, dependsOn: [.init(key: "TK-1", state: .known(.open))]),
+      .init(key: "TK-3", title: "Three", url: nil, isStarted: true, priority: .known(.high), createdAt: now,
+            isReady: false, dependsOn: [.init(key: "TK-4", state: .known(state))]),
+    ])
+    let p = BoardProjection.make(board: .fresh(Self.board(records: [rec]), readAt: now), queue: .fresh(q, readAt: now), now: now)
+    #expect(p.phase == .content && p.readyCount == 0 && p.inProgressCount == 3)
+    #expect(p.cardsByID.count == 3 && p.cardsByID.values.allSatisfy { $0.stateWord == "Somebody should look" })
+  }
+
   /// Why: advancing the clock past 60s on unchanged .fresh states must degrade readiness, item promises, and notices.
   @Test func clockAdvancesPastFreshnessDeadlineProducesStaleNoticesAndHistoricalReadiness() {
     let t0 = Self.refNow
     let rec = ItemRecord(id: "item-1", ticket: "TK-1", title: "Running", startedAt: t0,
                          facts: ItemFacts(state: .known(.running), lastChange: t0, stage: "implement", tasks: [.init(state: "running", phase: .known(.inTurn))]))
     let q = Self.queue(at: t0, tickets: [.init(key: "TK-2", title: "Ready at t0", url: nil, isStarted: false, priority: .known(.high), createdAt: t0, isReady: true, dependsOn: [])])
+    let later = t0.addingTimeInterval(61)
+    let held = BoardProjection.make(board: .fresh(Self.board(at: later), readAt: later), queue: .fresh(q, readAt: t0), now: later)
+    #expect(!held.isCurrent && held.wasReadyCount == 1 && held.notices.map(\.id) == ["queue-stale"])
     let expired = BoardProjection.make(board: .fresh(Self.board(at: t0, records: [rec]), readAt: t0), queue: .fresh(q, readAt: t0), now: t0.addingTimeInterval(61))
     #expect(!expired.isCurrent && expired.readyCount == 0 && expired.wasReadyCount == 1)
     #expect(expired.notices.contains { $0.id == "board-stale" } && expired.notices.contains { $0.id == "queue-stale" })
@@ -203,6 +260,7 @@ struct BoardAgreementTests {
     #expect(BoardProjection.make(board: .loading, queue: .loading, now: now).phase == .loading)
     if case .failed = BoardProjection.make(board: .failed(.offline), queue: .failed(.offline), now: now).phase {} else { Issue.record("Expected failed") }
     let incomplete = BoardProjection.make(board: .fresh(b, readAt: now), queue: .fresh(Self.queue(complete: false), readAt: now), now: now)
+    #expect(incomplete.inProgressText == "0+" && incomplete.countText(for: .inProgress) == "0+")
     #expect(incomplete.phase == .content && incomplete.notices.contains { $0.id == "answer-incomplete" })
     let partial = BoardProjection.make(board: .fresh(Self.board(approvals: nil, knowsAll: false), readAt: now), queue: .fresh(q, readAt: now), now: now)
     #expect(partial.phase == .content && partial.notices.contains { $0.id == "approvals-incomplete" })

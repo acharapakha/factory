@@ -29,6 +29,8 @@ public enum QueueRefresh: Sendable {
 /// All that a screen knows of the factory. The screens are the same for the made-up source and for the real one.
 /// Every call can take seconds, runs off the main actor and does no work that a view would have to repeat.
 public protocol FactorySource: Sendable {
+  /// One per source, shared across windows of the same project.
+  var boardReads: BoardReads { get }
   func board() async throws(SourceProblem) -> Board
   func approval(_ id: ApprovalID) async throws(SourceProblem) -> ApprovalCard
   func detail(of item: ItemID) async throws(SourceProblem) -> ItemDetail

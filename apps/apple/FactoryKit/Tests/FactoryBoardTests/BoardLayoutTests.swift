@@ -128,8 +128,8 @@ struct BoardLayoutTests {
     #expect(model.selection == nil && model.scene == nil && model.projection.isEmpty)
   }
 
-  /// Why: enlarged text up to .xxxLarge scales picture card height, accessibility sizes switch to list, and initial list selection reveals & focuses.
-  @Test func largeTextCardScalingListCutoffAndInitialFocus() {
+  /// Why: enlarged text up to .xxxLarge scales picture cards, and accessibility sizes switch to the list.
+  @Test func largeTextCardScalingAndListCutoff() {
     let base = BoardGeometry.forWidth(1280, scale: DynamicTypeSize.large.factoryScaleFactor)
     let xxxLarge = BoardGeometry.forWidth(1280, scale: DynamicTypeSize.xxxLarge.factoryScaleFactor)
     #expect(xxxLarge.cardHeight > base.cardHeight && xxxLarge.rowGap > base.rowGap)
@@ -137,11 +137,6 @@ struct BoardLayoutTests {
     #expect(MacBoardView.shouldUseList(voiceOverEnabled: false, dynamicTypeSize: .accessibility1, availableWidth: 1280))
     #expect(MacBoardView.shouldUseList(voiceOverEnabled: true, dynamicTypeSize: .large, availableWidth: 1280))
     #expect(MacBoardView.shouldUseList(voiceOverEnabled: false, dynamicTypeSize: .large, availableWidth: 900))
-
-    let proj = BoardProjection.make(board: .fresh(Self.emptyBoard(), readAt: Self.referenceNow),
-                                    queue: .fresh(Self.makeQueue([Self.makeTicket("TK-1")]), readAt: Self.referenceNow), now: Self.referenceNow)
-    #expect(BoardListView.initialFocusTarget(selection: "TK-1", projection: proj) == "TK-1")
-    #expect(BoardListView.initialFocusTarget(selection: "MISSING", projection: proj) == nil)
   }
 
   /// Why: dependency lines must stay inside gutters/gaps and never merge unrelated dependencies onto one segment.

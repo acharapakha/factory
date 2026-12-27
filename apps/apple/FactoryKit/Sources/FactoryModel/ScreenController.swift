@@ -1,10 +1,32 @@
 import Foundation
 import Observation
 
+/// Losing access on either read invalidates both, including questions still in flight.
+@MainActor @Observable public final class BoardReads {
+  // A new answer from the other endpoint cannot lift a refusal.
+  fileprivate var refused: [ObjectIdentifier: SourceProblem] = [:]
+  fileprivate var problem: SourceProblem? {
+    refused.values.contains(.signedOut) ? .signedOut : refused.values.first
+  }
+  fileprivate let boards = NSHashTable<ScreenController<Board>>.weakObjects()
+  fileprivate let queues = NSHashTable<ScreenController<TicketQueue>>.weakObjects()
+  public nonisolated init() {}
+
+  fileprivate func refuse(_ read: ObjectIdentifier, _ problem: SourceProblem) {
+    refused[read] = problem
+    for board in boards.allObjects { board.invalidate() }
+    for queue in queues.allObjects { queue.invalidate() }
+  }
+}
+
 /// Keeps one screen up to date. A view starts it with `.task { await controller.run() }` and shows `state`.
 @MainActor @Observable
 public final class ScreenController<Value: Sendable> {
-  public private(set) var state = ScreenState<Value>.loading
+  private var answer = ScreenState<Value>.loading
+  public var state: ScreenState<Value> {
+    if let problem = boardReads?.problem { return .failed(problem) }
+    return answer
+  }
   public private(set) var isAsking = false
 
   @ObservationIgnored private let read: @Sendable () async throws(SourceProblem) -> Value
@@ -19,6 +41,15 @@ public final class ScreenController<Value: Sendable> {
     self.changes = changes
     self.now = now
     self.read = read
+  }
+
+  @ObservationIgnored private var boardReads: BoardReads?
+
+  fileprivate func invalidate() {
+    question?.cancel()
+    question = nil
+    isAsking = false
+    answer = .loading
   }
 
   /// Asks now and at each sign of the source, until the view is gone.
@@ -38,18 +69,25 @@ public final class ScreenController<Value: Sendable> {
   /// Asks now. Whoever asks while a question is open waits for the same answer.
   public func refresh() async {
     if let question { return await question.value }
-    state.apply(.retry)
+    answer.apply(.retry)
     isAsking = true
     let asked = Task { [read, now] in
       // The time of the question, so that the value is never older than it seems.
       let at = now()
       do throws(SourceProblem) {
         let value = try await read()
-        state.apply(.answered(value, at: at))
+        guard !Task.isCancelled else { return }
+        answer.apply(.answered(value, at: at))
+        boardReads?.refused.removeValue(forKey: ObjectIdentifier(Value.self))
         // An answer can take so long that it is old when it comes.
         look()
       } catch {
-        state.apply(.problem(error))
+        guard !Task.isCancelled else { return }
+        if let boardReads, error == .signedOut || error == .gone {
+          boardReads.refuse(ObjectIdentifier(Value.self), error)
+          return
+        }
+        answer.apply(.problem(error))
       }
       isAsking = false
       question = nil
@@ -59,17 +97,23 @@ public final class ScreenController<Value: Sendable> {
   }
 
   /// Marks an answer that has become old. `run` does this by itself.
-  public func look() { state.apply(.clock(now())) }
+  public func look() { answer.apply(.clock(now())) }
 }
 
 extension ScreenController where Value == Board {
   public static func board(_ source: any FactorySource) -> ScreenController {
-    ScreenController(changes: source.changes) { () throws(SourceProblem) in try await source.board() }
+    let screen = ScreenController(changes: source.changes) { () throws(SourceProblem) in try await source.board() }
+    screen.boardReads = source.boardReads
+    source.boardReads.boards.add(screen)
+    return screen
   }
 }
 extension ScreenController where Value == TicketQueue {
   public static func queue(_ source: any FactorySource) -> ScreenController {
-    ScreenController(changes: source.changes) { () throws(SourceProblem) in try await source.queue(.whenOld) }
+    let screen = ScreenController(changes: source.changes) { () throws(SourceProblem) in try await source.queue(.whenOld) }
+    screen.boardReads = source.boardReads
+    source.boardReads.queues.add(screen)
+    return screen
   }
 }
 extension ScreenController where Value == ItemDetail {

@@ -9,6 +9,7 @@ import {
   type Blocker,
   evaluateQueue,
   failureText,
+  inProgressText,
   isAnswerOld,
   openWork,
   type QueueCard,
@@ -170,22 +171,32 @@ interface ListProps {
   readonly now: number;
 }
 function Lists({ view, board, tracker, now }: ListProps) {
-  const { ready, waiting, complete, current, countSuffix: more } = view;
-  const shown = new Set([...ready, ...waiting].map(({ key }) => key));
+  const { ready, waiting, startedIssues, complete, current, countSuffix: more } = view;
+  const shown = new Set([...ready, ...waiting, ...startedIssues].map(({ key }) => key));
   const open = openWork(board, now);
   const none = complete ? "" : " There can be more than were read.";
-  if (shown.size === 0)
+  if (view.empty)
     return (
       <p className="quiet">
-        {`No ticket ${current ? "is" : "was"} left to do in ${tracker}${current ? "" : " then"}.${none}`}
+        {`No ticket ${current ? "is" : "was"} left to do in ${tracker}${current ? "" : " then"}.`}
       </p>
     );
+  if (shown.size === 0) return null;
   return (
     <>
       {!current ? (
         <p className="problem">Whether one of these can be started now is unknown, so no command is shown.</p>
       ) : (
         open !== undefined && <p>{open}</p>
+      )}
+      {startedIssues.length > 0 && (
+        <Fold title="Started tickets that need attention" count={`${startedIssues.length}${more}`}>
+          <ul className="waitList">
+            {startedIssues.map((card) => (
+              <WaitingCard key={card.key} card={card} tracker={tracker} now={now} />
+            ))}
+          </ul>
+        </Fold>
       )}
       <Fold title={current ? "Ready to pick up" : "Were ready then"} count={`${ready.length}${more}`}>
         {ready.length === 0 ? (
@@ -206,20 +217,22 @@ function Lists({ view, board, tracker, now }: ListProps) {
           </ul>
         )}
       </Fold>
-      <Fold
-        title={current ? "Waiting for other tickets" : "Waited for other tickets then"}
-        count={`${waiting.length}${more}`}
-      >
-        {waiting.length === 0 ? (
-          <p className="quiet">{`${current ? "No ticket waits for another one." : "No ticket waited for another one then."}${none}`}</p>
-        ) : (
-          <ul className="waitList">
-            {waiting.map((card) => (
-              <WaitingCard key={card.key} card={card} tracker={tracker} now={now} />
-            ))}
-          </ul>
-        )}
-      </Fold>
+      {(waiting.length > 0 || !startedIssues.length) && (
+        <Fold
+          title={current ? "Waiting for other tickets" : "Waited for other tickets then"}
+          count={`${waiting.length}${more}`}
+        >
+          {waiting.length === 0 ? (
+            <p className="quiet">{`${current ? "No ticket waits for another one." : "No ticket waited for another one then."}${none}`}</p>
+          ) : (
+            <ul className="waitList">
+              {waiting.map((card) => (
+                <WaitingCard key={card.key} card={card} tracker={tracker} now={now} />
+              ))}
+            </ul>
+          )}
+        </Fold>
+      )}
     </>
   );
 }
@@ -258,7 +271,7 @@ interface Props {
 /** The tickets of the project's tracker. A person starts each of them, so nothing here says which one is started next. */
 export function Queue({
   board,
-  queue: { queue: last, failed, refreshing, refreshFrom },
+  queue: { queue: last, readAt, failed, refreshing, refreshFrom },
   onRefresh,
   fresh,
   now,
@@ -274,7 +287,7 @@ export function Queue({
         <h2>Tickets to do</h2>
         <p className={failed ? "problem" : "quiet"}>
           {failed
-            ? `${unread} Which tickets are ready is unknown.`
+            ? `${unread} Which tickets are ready is unknown. In progress: unknown.`
             : queue
               ? "This project has no ticket tracker that the factory can read."
               : "Asking the factory for the tickets…"}
@@ -285,7 +298,8 @@ export function Queue({
   const tracker = trackerName(source);
   const early = refreshFrom !== undefined && Date.parse(refreshFrom) > now;
   const old = isAnswerOld(answer?.at, now);
-  const view = evaluateQueue(queue, { boardFresh: fresh, failed, now });
+  const view = evaluateQueue(queue, { boardFresh: fresh, readAt, failed, now });
+  const progress = inProgressText(view);
   const more = view?.complete === false ? " or more" : "";
   return (
     <section className="queue" {...place}>
@@ -322,6 +336,7 @@ export function Queue({
               : ""}
         </span>
       </div>
+      {!answer && <p className="quiet">In progress: {progress}.</p>}
       {answer && view && (
         <>
           {!view.complete && (
@@ -332,7 +347,7 @@ export function Queue({
           <p>By priority, then the oldest first. The factory starts none of them by itself: you start each one.</p>
           <Lists view={view} board={board} tracker={tracker} now={now} />
           <p className="quiet">
-            {`Already in progress, in ${tracker} or in this factory: ${view.inProgress || "none"}. Not marked as to do (backlog and triage): ${view.backlogText}.`}
+            {`Already in progress, in ${tracker} or in this factory: ${progress}. Not marked as to do (backlog and triage): ${view.backlogText}.`}
           </p>
         </>
       )}

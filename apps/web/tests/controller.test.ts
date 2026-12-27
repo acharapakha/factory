@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { setImmediate as flush } from "node:timers/promises";
 import { build } from "vite";
 import { createBoardController, type ReadResult, scenarioSource } from "../src/page/client.ts";
+import { evaluateQueue, inProgressText, queueOf } from "../src/page/view.ts";
 import {
   BASE_NOW,
   DIGEST_A,
@@ -408,4 +409,71 @@ test("production page bundle omits scenarioSource", async () => {
   );
   const js = chunks.map((chunk) => chunk.code).join("\n");
   assert.equal(js.includes("signInCode"), false);
+});
+
+// The board may return first when the page wakes up. The tracker timestamp is still young.
+test("a fresh board cannot renew the queue after two minutes out of sight", async (t) => {
+  const clock = fakeClock();
+  const held = Promise.withResolvers<ReadResult<"queue">>();
+  const queue = sampleQueue();
+  const source = scenarioSource({
+    initial: { board: sampleBoard(), queue },
+    intercept: async ({ kind }) => (kind === "queue" && clock.now() > BASE_NOW ? held.promise : undefined),
+  });
+  const controller = createBoardController(source, clock);
+  t.after(() => controller.stop());
+  function page() {
+    const { connection, queue, now } = controller.getSnapshot();
+    assert.equal(connection.state, "shown");
+    assert.ok(Date.parse(connection.board.asOf) > now - 60_000);
+    assert.ok(queue.queue);
+    return evaluateQueue(queue.queue, { boardFresh: true, readAt: queue.readAt, failed: queue.failed, now });
+  }
+  controller.start();
+  await flush();
+  assert.equal(page()?.ready[0]?.state, "ready");
+  controller.setVisible(false);
+  clock.jump(120_000);
+  const at = new Date(clock.now()).toISOString();
+  source.update({ board: sampleBoard({ asOf: at }) }, false);
+  controller.setVisible(true);
+  await flush();
+  assert.equal(page()?.ready[0]?.state, "was_ready");
+  assert.equal(page()?.current, false);
+  held.resolve({ ok: true, value: queue, at });
+  await flush();
+  assert.equal(page()?.ready[0]?.state, "ready");
+});
+
+test("started tickets with unresolved dependencies need attention and cannot be started again", () => {
+  const { answer } = sampleQueue();
+  assert.ok(answer);
+  for (const state of ["open", "cancelled", "unknown"] as const) {
+    const tickets = answer.list.tickets.map((ticket, i) => ({
+      ...ticket,
+      state: "started" as const,
+      ready: false,
+      dependsOn: [{ key: state === "open" ? (i ? "EX-31" : "EX-33") : "EX-41", state }],
+    }));
+    const view = queueOf({ ...answer.list, tickets }, "linear", true);
+    assert.deepEqual(
+      view.startedIssues.map(({ key, state }) => [key, state]),
+      [
+        ["EX-31", "look"],
+        ["EX-33", "look"],
+      ],
+    );
+    assert.equal(view.ready.length, 0);
+    assert.equal(view.empty, false);
+    assert.equal(view.inProgress, 2);
+    if (state === "open") assert.deepEqual(view.startedIssues[0]?.circle, ["EX-31", "EX-33"]);
+    else assert.equal(view.startedIssues[0]?.blockers[0]?.state, "look");
+  }
+});
+
+test("an incomplete or missing queue cannot give an exact zero in progress", () => {
+  const { answer } = sampleQueue();
+  assert.ok(answer);
+  assert.equal(inProgressText(undefined), "unknown");
+  assert.equal(inProgressText(queueOf({ ...answer.list, complete: false }, "linear", true)), "0 or more");
 });

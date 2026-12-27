@@ -24,6 +24,8 @@ export type Used =
 export interface QueueState {
   /** The last one that arrived. */
   readonly queue?: TicketQueue;
+  /** When the factory was asked, independently of the tracker timestamp. */
+  readonly readAt?: number;
   /** From when on the tracker can be asked again, after a question that came too early. */
   readonly refreshFrom?: string | undefined;
   /** The board's own server, or the factory behind it, gave no answer to the last question. */
@@ -262,11 +264,13 @@ export function createBoardController(source: FactorySource, clock: Clock = real
       queueTimer = undefined;
     }
     cancelQueue?.();
+    const readAt = clock.now();
     cancelQueue = read({ kind: "queue", askNow }, (result) => {
       cancelQueue = undefined;
       queueState = result.ok
         ? {
             queue: result.value,
+            readAt,
             refreshFrom: askNow ? result.value.refreshFrom : queueState.refreshFrom,
             failed: false,
             refreshing: false,

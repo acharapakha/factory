@@ -81,7 +81,9 @@ extension Usage {
 }
 
 extension TicketQueue {
-  init(_ wire: Wire.TicketQueue) {
+  init(_ wire: Wire.TicketQueue) throws(SourceProblem) {
+    guard wire.answer?.list.tickets.allSatisfy({ $0.state == .known(.unstarted) || $0.state == .known(.started) }) != false
+    else { throw .noAnswer }
     let answer = wire.answer.map { answer in
       Answer(
         at: answer.at,

@@ -14,11 +14,6 @@ public struct BoardListView: View {
     self.projection = projection; self._selection = selection
   }
 
-  public nonisolated static func initialFocusTarget(selection: TicketKey?, projection: BoardProjection) -> TicketKey? {
-    guard projection.phase == .content, !projection.isEmpty, let selection, projection.cardsByID[selection] != nil else { return nil }
-    return selection
-  }
-
   public var body: some View {
     Group {
       switch projection.phase {
@@ -55,8 +50,7 @@ public struct BoardListView: View {
               Section {
                 ForEach(cards) { card in rowView(for: card).id(card.id).plainRow() }
               } header: {
-                let suffix = !projection.isComplete && column.rawValue >= BoardColumn.ready.rawValue ? "+" : ""
-                Text("\(column.title(isCurrent: projection.isCurrent)) (\(cards.count)\(suffix))")
+                Text("\(column.title(isCurrent: projection.isCurrent)) (\(projection.countText(for: column)))")
                   .factoryFont(.captionStrong).foregroundStyle(theme.textSecondary)
               }
             }
@@ -66,7 +60,7 @@ public struct BoardListView: View {
       .listStyle(.plain)
       .scrollContentBackground(.hidden)
       .onChange(of: selection, initial: true) { _, _ in
-        if let target = Self.initialFocusTarget(selection: selection, projection: projection) {
+        if let target = selection, projection.cardsByID[target] != nil {
           accessibleSelection = target
           proxy.scrollTo(target, anchor: .center)
         }
@@ -153,7 +147,7 @@ struct BoardSummaryStrip: View {
       if projection.isCurrent { FactoryStateChip("Ready: \(projection.readyCount)\(more)", tone: .success) }
       else if projection.wasReadyCount > 0 { FactoryStateChip("Were ready: \(projection.wasReadyCount)\(more)", tone: .neutral) }
       FactoryStateChip("Waiting: \(projection.waitingCount)\(more)", tone: .info)
-      FactoryStateChip("In progress: \(projection.inProgressCount)", tone: .active)
+      FactoryStateChip("In progress: \(projection.inProgressText)", tone: .active)
       if projection.backlogCount > 0 || !projection.isBacklogComplete {
         FactoryStateChip("Backlog: \(projection.backlogCount)\(projection.isBacklogComplete ? "" : "+")", tone: .neutral)
       }

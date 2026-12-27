@@ -65,12 +65,10 @@ public struct MacBoardView: View {
       }
       HStack(spacing: geometry.gutterWidth) {
         ForEach(BoardColumn.allCases, id: \.self) { column in
-          let count = projection.columns[column.rawValue].count
-          let suffix = !projection.isComplete && column.rawValue >= BoardColumn.ready.rawValue ? "+" : ""
           HStack {
             Text(column.title(isCurrent: projection.isCurrent)).factoryFont(.captionStrong).foregroundStyle(theme.textStrong)
             Spacer(minLength: 4)
-            Text("\(count)\(suffix)").factoryFont(.codeSmall).foregroundStyle(theme.textSecondary)
+            Text(projection.countText(for: column)).factoryFont(.codeSmall).foregroundStyle(theme.textSecondary)
           }
           .frame(width: geometry.columnWidth, alignment: .leading)
         }

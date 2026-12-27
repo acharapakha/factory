@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { createClient } from "@acharapakha/factory-contracts/sdk";
 import { type Blocker, evaluateQueue, type QueueState } from "../src/page/view.ts";
 
 type QueueInput = Parameters<typeof evaluateQueue>[0];
@@ -47,15 +48,23 @@ const FIXTURE_PATH = join(
   "../../apple/FactoryKit/Tests/FactoryBoardTests/Fixtures/board-cases.json",
 );
 
-const parsed = JSON.parse(readFileSync(FIXTURE_PATH, "utf8")) as { readonly cases: readonly BoardCase[] };
+const parsed = JSON.parse(readFileSync(FIXTURE_PATH, "utf8")) as {
+  readonly cases: readonly BoardCase[];
+  readonly malformed: readonly BoardCase[];
+};
 
 // Why: the native Apple board and the web board must run their real production evaluators on identical
 // wire-shaped inputs and agree on displayed readiness, active work, blockers, circles, stale/failed states, and URLs.
-test("web production queue display agrees with shared board-cases.json", () => {
-  assert.ok(parsed.cases.length >= 12);
+test("web production queue display agrees with shared board-cases.json", async (t) => {
+  const client = createClient({ baseUrl: "https://factory.example", token: "example", projectId: "proj-1" });
+  let response: QueueInput;
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ projectId: "proj-1", asking: false, ...response }, { headers: { "Cache-Control": "no-store" } }),
+  );
+  assert.ok(parsed.cases.length >= 11 && parsed.malformed.length > 0);
 
-  for (const c of parsed.cases) {
-    const queue: QueueInput = {
+  for (const c of [...parsed.cases, ...parsed.malformed]) {
+    response = {
       source: c.source,
       ...(c.queueFailure !== null && { failure: c.queueFailure }),
       answer: {
@@ -67,8 +76,20 @@ test("web production queue display agrees with shared board-cases.json", () => {
         },
       },
     };
-    const view = evaluateQueue(queue, {
+    const valid = parsed.cases.includes(c);
+    if (valid) {
+      for (const ticket of c.tickets) {
+        assert.equal(
+          ticket.ready,
+          ticket.dependsOn.every(({ state }) => state === "closed"),
+          c.name,
+        );
+        assert.equal(new URL(ticket.url).origin, "https://linear.app", c.name);
+      }
+    }
+    const view = evaluateQueue(valid ? await client.getTicketQueue({ refresh: "when_old" }) : response, {
       boardFresh: c.boardFresh,
+      readAt: Date.parse(c.now),
       failed: c.queueFailed ?? false,
       now: Date.parse(c.now),
     });

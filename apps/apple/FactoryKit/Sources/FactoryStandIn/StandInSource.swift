@@ -6,6 +6,7 @@ import Foundation
 /// A factory that exists only in this process, for building and testing screens. It keeps what is decided, so a screen
 /// can be walked from its start to its end.
 public actor StandInSource: FactorySource {
+  public nonisolated let boardReads = BoardReads()
   private let scenario: Scenario
   private let now: @Sendable () -> Date
   /// How many seconds a second of a scenario takes. Tests make it short.

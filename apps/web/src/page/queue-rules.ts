@@ -29,12 +29,19 @@ export interface QueueCard extends Pick<Ticket, "key" | "title" | "priority" | "
 export interface QueueView {
   readonly current: boolean;
   readonly complete: boolean;
+  readonly empty: boolean;
   readonly countSuffix: "" | "+";
   readonly backlogText: string;
   readonly ready: readonly QueueCard[];
   readonly waiting: readonly QueueCard[];
   /** The others of the list: somebody works on them, or this factory does. */
   readonly inProgress: number;
+  readonly startedIssues: readonly QueueCard[];
+}
+
+export function inProgressText(view: QueueView | undefined): string {
+  if (!view) return "unknown";
+  return view.complete ? String(view.inProgress || "none") : `${view.inProgress} or more`;
 }
 
 /** The factory asks the tracker again after ten minutes. An answer that is older than this was not renewed. */
@@ -93,44 +100,49 @@ function allBefore(start: string, known: ReadonlyMap<string, Ticket>): ReadonlyS
 export function queueOf({ tickets, complete, backlog }: List, source: string, current: boolean): QueueView {
   const known = new Map(tickets.map((ticket) => [ticket.key, ticket]));
   const before = new Map(tickets.map(({ key }) => [key, allBefore(key, known)]));
-  const cards = tickets
-    .filter(({ state }) => state === "unstarted")
-    .map(({ key, title, priority, createdAt, url, ready, dependsOn }): QueueCard => {
-      const blockers = dependsOn
-        .filter(({ state }) => state !== "closed")
-        .map((each) => blockerOf(each, known, current));
-      const link = linkOf(source, url);
-      const circle = before.get(key)?.has(key)
-        ? tickets
-            .map((other) => other.key)
-            .filter((other) => before.get(key)?.has(other) && before.get(other)?.has(key))
-        : [];
-      const isReady = ready && blockers.length === 0;
-      const look =
-        ready !== (blockers.length === 0) || circle.length > 0 || blockers.some(({ state }) => state === "look");
-      return {
-        key,
-        title,
-        priority,
-        createdAt,
-        ...(link !== undefined && { url: link }),
-        state: isReady ? (current ? "ready" : "was_ready") : look ? "look" : "waiting",
-        blockers,
-        circle,
-        done: dependsOn.length - blockers.length,
-        holdsUp: tickets
-          .filter((other) => other.dependsOn.some((each) => each.key === key && each.state === "open"))
-          .map((other) => other.key),
-      };
-    });
+  const cards: QueueCard[] = [];
+  const startedIssues: QueueCard[] = [];
+  let inProgress = 0;
+  for (const { key, title, priority, createdAt, url, ready, dependsOn, state } of tickets) {
+    const blockers = dependsOn.filter(({ state }) => state !== "closed").map((each) => blockerOf(each, known, current));
+    const link = linkOf(source, url);
+    const circle = before.get(key)?.has(key)
+      ? tickets.map((other) => other.key).filter((other) => before.get(key)?.has(other) && before.get(other)?.has(key))
+      : [];
+    const isReady = ready && blockers.length === 0;
+    const look =
+      ready !== (blockers.length === 0) || circle.length > 0 || blockers.some(({ state }) => state === "look");
+    if (state === "started") {
+      inProgress++;
+      if (!look) continue;
+    } else if (state !== "unstarted") continue;
+    const card: QueueCard = {
+      key,
+      title,
+      priority,
+      createdAt,
+      ...(link !== undefined && { url: link }),
+      state: isReady ? (current ? "ready" : "was_ready") : look ? "look" : "waiting",
+      blockers,
+      circle,
+      done: dependsOn.length - blockers.length,
+      holdsUp: tickets
+        .filter((other) => other.dependsOn.some((each) => each.key === key && each.state === "open"))
+        .map((other) => other.key),
+    };
+    if (state === "started") startedIssues.push(card);
+    else cards.push(card);
+  }
   return {
     current,
     complete,
+    empty: complete && tickets.length === 0,
     countSuffix: complete ? "" : "+",
     backlogText: backlog.complete ? String(backlog.count || "none") : `${backlog.count} or more`,
     ready: cards.filter(({ state }) => state === "ready" || state === "was_ready"),
     waiting: cards.filter(({ state }) => state !== "ready" && state !== "was_ready"),
-    inProgress: tickets.length - cards.length,
+    inProgress,
+    startedIssues,
   };
 }
 
@@ -139,16 +151,19 @@ export function evaluateQueue(
   queue: Pick<TicketQueue, "source" | "answer" | "failure">,
   {
     boardFresh,
+    readAt,
     failed,
     now,
   }: {
     readonly boardFresh: boolean;
+    readonly readAt: number | undefined;
     readonly failed: boolean;
     readonly now: number;
   },
 ): QueueView | undefined {
   if (queue.source === undefined || queue.answer === undefined) return undefined;
-  const current = boardFresh && !failed && queue.failure === undefined && !isAnswerOld(queue.answer.at, now);
+  const fresh = readAt !== undefined && now - readAt < 60_000;
+  const current = boardFresh && fresh && !failed && queue.failure === undefined && !isAnswerOld(queue.answer.at, now);
   return queueOf(queue.answer.list, queue.source, current);
 }
 

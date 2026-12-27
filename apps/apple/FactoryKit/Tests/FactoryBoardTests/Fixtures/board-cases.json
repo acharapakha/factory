@@ -3,8 +3,8 @@
     {
       "name": "priority-and-age-order",
       "source": "linear",
-      "now": "2026-01-04T12:00:00Z",
-      "answerAt": "2026-01-04T11:56:00Z",
+      "now": "2026-01-04T12:00:00.000Z",
+      "answerAt": "2026-01-04T11:56:00.000Z",
       "boardFresh": true,
       "queueFailure": null,
       "complete": true,
@@ -16,7 +16,7 @@
           "url": "https://linear.app/example/issue/TK-4",
           "state": "unstarted",
           "priority": "urgent",
-          "createdAt": "2026-01-01T10:00:00Z",
+          "createdAt": "2026-01-01T10:00:00.000Z",
           "ready": true,
           "dependsOn": []
         },
@@ -26,7 +26,7 @@
           "url": "https://linear.app/example/issue/TK-3",
           "state": "unstarted",
           "priority": "urgent",
-          "createdAt": "2026-01-02T10:00:00Z",
+          "createdAt": "2026-01-02T10:00:00.000Z",
           "ready": true,
           "dependsOn": []
         },
@@ -36,7 +36,7 @@
           "url": "https://linear.app/example/issue/TK-6",
           "state": "unstarted",
           "priority": "high",
-          "createdAt": "2026-01-03T12:00:00Z",
+          "createdAt": "2026-01-03T12:00:00.000Z",
           "ready": true,
           "dependsOn": []
         },
@@ -46,7 +46,7 @@
           "url": "https://linear.app/example/issue/TK-5",
           "state": "unstarted",
           "priority": "medium",
-          "createdAt": "2026-01-01T07:00:00Z",
+          "createdAt": "2026-01-01T07:00:00.000Z",
           "ready": true,
           "dependsOn": []
         },
@@ -56,7 +56,7 @@
           "url": "https://linear.app/example/issue/TK-2",
           "state": "unstarted",
           "priority": "low",
-          "createdAt": "2026-01-01T09:00:00Z",
+          "createdAt": "2026-01-01T09:00:00.000Z",
           "ready": true,
           "dependsOn": []
         },
@@ -66,7 +66,7 @@
           "url": "https://linear.app/example/issue/TK-1",
           "state": "unstarted",
           "priority": "none",
-          "createdAt": "2026-01-01T08:00:00Z",
+          "createdAt": "2026-01-01T08:00:00.000Z",
           "ready": true,
           "dependsOn": []
         }
@@ -89,12 +89,12 @@
     {
       "name": "ready-blocked-working-and-done",
       "source": "linear",
-      "now": "2026-01-04T12:00:00Z",
-      "answerAt": "2026-01-04T11:55:00Z",
+      "now": "2026-01-04T12:00:00.000Z",
+      "answerAt": "2026-01-04T11:55:00.000Z",
       "boardFresh": true,
       "queueFailure": null,
       "complete": true,
-      "boardItems": [{ "key": "TK-14", "status": "running" }],
+      "boardItems": [{ "key": "TK-14", "title": "Render report table", "status": "running" }],
       "tickets": [
         {
           "key": "TK-10",
@@ -102,17 +102,17 @@
           "url": "https://linear.app:443/example/issue/TK-10",
           "state": "unstarted",
           "priority": "urgent",
-          "createdAt": "2026-01-01T08:00:00Z",
+          "createdAt": "2026-01-01T08:00:00.000Z",
           "ready": true,
           "dependsOn": []
         },
         {
           "key": "TK-11",
           "title": "Clean up old logs",
-          "url": "https://linear.app.evil.example/issue/TK-11",
+          "url": "https://linear.app/example/issue/TK-11",
           "state": "unstarted",
           "priority": "high",
-          "createdAt": "2026-01-01T08:30:00Z",
+          "createdAt": "2026-01-01T08:30:00.000Z",
           "ready": true,
           "dependsOn": [{ "key": "TK-1", "state": "closed" }, { "key": "TK-2", "state": "closed" }]
         },
@@ -122,7 +122,7 @@
           "url": "https://linear.app/example/issue/TK-12",
           "state": "unstarted",
           "priority": "high",
-          "createdAt": "2026-01-01T09:00:00Z",
+          "createdAt": "2026-01-01T09:00:00.000Z",
           "ready": false,
           "dependsOn": [
             { "key": "TK-10", "state": "open" },
@@ -137,7 +137,7 @@
           "url": "https://linear.app/example/issue/TK-13",
           "state": "started",
           "priority": "medium",
-          "createdAt": "2026-01-01T09:15:00Z",
+          "createdAt": "2026-01-01T09:15:00.000Z",
           "ready": true,
           "dependsOn": []
         },
@@ -147,7 +147,7 @@
           "url": "https://linear.app/example/issue/TK-14",
           "state": "started",
           "priority": "medium",
-          "createdAt": "2026-01-01T09:20:00Z",
+          "createdAt": "2026-01-01T09:20:00.000Z",
           "ready": true,
           "dependsOn": []
         },
@@ -157,7 +157,7 @@
           "url": "https://linear.app/example/issue/TK-16",
           "state": "unstarted",
           "priority": "low",
-          "createdAt": "2026-01-01T10:00:00Z",
+          "createdAt": "2026-01-01T10:00:00.000Z",
           "ready": false,
           "dependsOn": [{ "key": "TK-12", "state": "open" }, { "key": "TK-99", "state": "open" }]
         }
@@ -174,7 +174,13 @@
             "done": 0,
             "holdsUp": ["TK-12"]
           },
-          { "key": "TK-11", "state": "ready", "url": null, "done": 2, "holdsUp": [] }
+          {
+            "key": "TK-11",
+            "state": "ready",
+            "url": "https://linear.app/example/issue/TK-11",
+            "done": 2,
+            "holdsUp": []
+          }
         ],
         "waiting": [
           {
@@ -208,12 +214,12 @@
     {
       "name": "renamed-work-and-reused-key",
       "source": "linear",
-      "now": "2026-01-04T12:00:00Z",
-      "answerAt": "2026-01-04T11:55:00Z",
+      "now": "2026-01-04T12:00:00.000Z",
+      "answerAt": "2026-01-04T11:55:00.000Z",
       "boardFresh": true,
       "queueFailure": null,
       "complete": true,
-      "boardItems": [{ "key": "OLD-1", "status": "running" }],
+      "boardItems": [{ "key": "OLD-1", "title": "Renamed during a run", "status": "running" }],
       "tickets": [
         {
           "key": "NEW-1",
@@ -221,7 +227,7 @@
           "url": "https://linear.app/example/issue/NEW-1",
           "state": "started",
           "priority": "high",
-          "createdAt": "2026-01-01T08:00:00Z",
+          "createdAt": "2026-01-01T08:00:00.000Z",
           "ready": true,
           "dependsOn": []
         },
@@ -231,7 +237,7 @@
           "url": "https://linear.app/example/issue/OLD-1",
           "state": "unstarted",
           "priority": "medium",
-          "createdAt": "2026-01-02T08:00:00Z",
+          "createdAt": "2026-01-02T08:00:00.000Z",
           "ready": true,
           "dependsOn": []
         },
@@ -241,7 +247,7 @@
           "url": "https://linear.app/example/issue/TK-17",
           "state": "unstarted",
           "priority": "low",
-          "createdAt": "2026-01-03T08:00:00Z",
+          "createdAt": "2026-01-03T08:00:00.000Z",
           "ready": false,
           "dependsOn": [{ "key": "NEW-1", "state": "open" }, { "key": "OLD-1", "state": "open" }]
         }
@@ -278,8 +284,8 @@
     {
       "name": "unknown-and-cancelled-never-ready",
       "source": "linear",
-      "now": "2026-01-04T12:00:00Z",
-      "answerAt": "2026-01-04T11:55:00Z",
+      "now": "2026-01-04T12:00:00.000Z",
+      "answerAt": "2026-01-04T11:55:00.000Z",
       "boardFresh": true,
       "queueFailure": null,
       "complete": true,
@@ -291,7 +297,7 @@
           "url": "https://linear.app/example/issue/TK-20",
           "state": "unstarted",
           "priority": "urgent",
-          "createdAt": "2026-01-01T08:00:00Z",
+          "createdAt": "2026-01-01T08:00:00.000Z",
           "ready": false,
           "dependsOn": [{ "key": "TK-81", "state": "unknown" }]
         },
@@ -301,7 +307,7 @@
           "url": "https://linear.app/example/issue/TK-21",
           "state": "unstarted",
           "priority": "high",
-          "createdAt": "2026-01-01T08:05:00Z",
+          "createdAt": "2026-01-01T08:05:00.000Z",
           "ready": false,
           "dependsOn": [{ "key": "TK-82", "state": "cancelled" }, { "key": "TK-83", "state": "closed" }]
         },
@@ -311,7 +317,7 @@
           "url": "https://linear.app/example/issue/TK-22",
           "state": "unstarted",
           "priority": "medium",
-          "createdAt": "2026-01-01T08:10:00Z",
+          "createdAt": "2026-01-01T08:10:00.000Z",
           "ready": false,
           "dependsOn": [{ "key": "TK-84", "state": "open" }]
         }
@@ -364,8 +370,8 @@
     {
       "name": "dependency-circles",
       "source": "linear",
-      "now": "2026-01-04T12:00:00Z",
-      "answerAt": "2026-01-04T11:55:00Z",
+      "now": "2026-01-04T12:00:00.000Z",
+      "answerAt": "2026-01-04T11:55:00.000Z",
       "boardFresh": true,
       "queueFailure": null,
       "complete": true,
@@ -377,7 +383,7 @@
           "url": "https://linear.app/example/issue/TK-30",
           "state": "unstarted",
           "priority": "high",
-          "createdAt": "2026-01-01T08:00:00Z",
+          "createdAt": "2026-01-01T08:00:00.000Z",
           "ready": false,
           "dependsOn": [{ "key": "TK-31", "state": "open" }]
         },
@@ -387,7 +393,7 @@
           "url": "https://linear.app/example/issue/TK-31",
           "state": "unstarted",
           "priority": "high",
-          "createdAt": "2026-01-01T08:05:00Z",
+          "createdAt": "2026-01-01T08:05:00.000Z",
           "ready": false,
           "dependsOn": [{ "key": "TK-32", "state": "open" }]
         },
@@ -397,7 +403,7 @@
           "url": "https://linear.app/example/issue/TK-32",
           "state": "unstarted",
           "priority": "high",
-          "createdAt": "2026-01-01T08:10:00Z",
+          "createdAt": "2026-01-01T08:10:00.000Z",
           "ready": false,
           "dependsOn": [{ "key": "TK-30", "state": "open" }]
         },
@@ -407,7 +413,7 @@
           "url": "https://linear.app/example/issue/TK-33",
           "state": "unstarted",
           "priority": "medium",
-          "createdAt": "2026-01-01T08:15:00Z",
+          "createdAt": "2026-01-01T08:15:00.000Z",
           "ready": false,
           "dependsOn": [{ "key": "TK-33", "state": "open" }]
         },
@@ -417,7 +423,7 @@
           "url": "https://linear.app/example/issue/TK-34",
           "state": "unstarted",
           "priority": "low",
-          "createdAt": "2026-01-01T08:20:00Z",
+          "createdAt": "2026-01-01T08:20:00.000Z",
           "ready": false,
           "dependsOn": [{ "key": "TK-30", "state": "open" }]
         }
@@ -479,8 +485,8 @@
     {
       "name": "stale-reading-was-ready",
       "source": "linear",
-      "now": "2026-01-04T12:00:00Z",
-      "answerAt": "2026-01-04T11:45:00Z",
+      "now": "2026-01-04T12:00:00.000Z",
+      "answerAt": "2026-01-04T11:45:00.000Z",
       "boardFresh": true,
       "queueFailure": null,
       "complete": true,
@@ -492,7 +498,7 @@
           "url": "https://linear.app/example/issue/TK-40",
           "state": "unstarted",
           "priority": "high",
-          "createdAt": "2026-01-01T08:00:00Z",
+          "createdAt": "2026-01-01T08:00:00.000Z",
           "ready": true,
           "dependsOn": []
         },
@@ -502,7 +508,7 @@
           "url": "https://linear.app/example/issue/TK-41",
           "state": "unstarted",
           "priority": "medium",
-          "createdAt": "2026-01-01T09:00:00Z",
+          "createdAt": "2026-01-01T09:00:00.000Z",
           "ready": false,
           "dependsOn": [{ "key": "TK-40", "state": "open" }]
         }
@@ -536,15 +542,15 @@
     {
       "name": "previous-failed-and-cancelled-work",
       "source": "linear",
-      "now": "2026-01-04T12:00:00Z",
-      "answerAt": "2026-01-04T11:55:00Z",
+      "now": "2026-01-04T12:00:00.000Z",
+      "answerAt": "2026-01-04T11:55:00.000Z",
       "boardFresh": true,
       "queueFailure": null,
       "complete": true,
       "boardItems": [
         { "key": "TK-50", "status": "failed" },
         { "key": "TK-51", "status": "cancelled" },
-        { "key": "TK-52", "status": "stopping" }
+        { "key": "TK-52", "title": "Still stopping in factory", "status": "stopping" }
       ],
       "tickets": [
         {
@@ -553,7 +559,7 @@
           "url": "https://linear.app/example/issue/TK-50",
           "state": "unstarted",
           "priority": "high",
-          "createdAt": "2026-01-01T08:00:00Z",
+          "createdAt": "2026-01-01T08:00:00.000Z",
           "ready": true,
           "dependsOn": []
         },
@@ -563,7 +569,7 @@
           "url": "https://linear.app/example/issue/TK-51",
           "state": "unstarted",
           "priority": "medium",
-          "createdAt": "2026-01-01T09:00:00Z",
+          "createdAt": "2026-01-01T09:00:00.000Z",
           "ready": true,
           "dependsOn": []
         },
@@ -573,7 +579,7 @@
           "url": "https://linear.app/example/issue/TK-52",
           "state": "started",
           "priority": "low",
-          "createdAt": "2026-01-01T10:00:00Z",
+          "createdAt": "2026-01-01T10:00:00.000Z",
           "ready": true,
           "dependsOn": []
         }
@@ -604,8 +610,8 @@
     {
       "name": "conflicting-completion",
       "source": "linear",
-      "now": "2026-01-04T12:00:00Z",
-      "answerAt": "2026-01-04T11:55:00Z",
+      "now": "2026-01-04T12:00:00.000Z",
+      "answerAt": "2026-01-04T11:55:00.000Z",
       "boardFresh": true,
       "queueFailure": null,
       "complete": true,
@@ -617,7 +623,7 @@
           "url": "https://linear.app/example/issue/TK-60",
           "state": "unstarted",
           "priority": "high",
-          "createdAt": "2026-01-01T08:00:00Z",
+          "createdAt": "2026-01-01T08:00:00.000Z",
           "ready": false,
           "dependsOn": [{ "key": "TK-61", "state": "open" }]
         },
@@ -627,7 +633,7 @@
           "url": "https://linear.app/example/issue/TK-62",
           "state": "unstarted",
           "priority": "medium",
-          "createdAt": "2026-01-01T09:00:00Z",
+          "createdAt": "2026-01-01T09:00:00.000Z",
           "ready": false,
           "dependsOn": [{ "key": "TK-63", "state": "cancelled" }]
         }
@@ -669,10 +675,10 @@
     {
       "name": "incomplete-list-and-failed-refresh",
       "source": "linear",
-      "now": "2026-01-04T12:00:00Z",
-      "answerAt": "2026-01-04T11:55:00Z",
+      "now": "2026-01-04T12:00:00.000Z",
+      "answerAt": "2026-01-04T11:55:00.000Z",
       "boardFresh": true,
-      "queueFailure": { "at": "2026-01-04T11:58:00Z", "reason": "timeout" },
+      "queueFailure": { "at": "2026-01-04T11:58:00.000Z", "reason": "timeout" },
       "complete": false,
       "boardItems": [],
       "tickets": [
@@ -682,7 +688,7 @@
           "url": "https://linear.app/example/issue/TK-70",
           "state": "unstarted",
           "priority": "urgent",
-          "createdAt": "2026-01-01T08:00:00Z",
+          "createdAt": "2026-01-01T08:00:00.000Z",
           "ready": true,
           "dependsOn": []
         }
@@ -706,8 +712,8 @@
     {
       "name": "stale-board-degrades-readiness",
       "source": "linear",
-      "now": "2026-01-04T12:00:00Z",
-      "answerAt": "2026-01-04T11:58:00Z",
+      "now": "2026-01-04T12:00:00.000Z",
+      "answerAt": "2026-01-04T11:58:00.000Z",
       "boardFresh": false,
       "queueFailure": null,
       "complete": true,
@@ -720,7 +726,7 @@
           "url": "https://linear.app/example/issue/TK-80",
           "state": "unstarted",
           "priority": "urgent",
-          "createdAt": "2026-01-01T08:00:00Z",
+          "createdAt": "2026-01-01T08:00:00.000Z",
           "ready": true,
           "dependsOn": []
         },
@@ -730,7 +736,7 @@
           "url": "https://linear.app/example/issue/TK-81",
           "state": "unstarted",
           "priority": "high",
-          "createdAt": "2026-01-01T09:00:00Z",
+          "createdAt": "2026-01-01T09:00:00.000Z",
           "ready": false,
           "dependsOn": [{ "key": "TK-80", "state": "open" }]
         }
@@ -765,8 +771,8 @@
     {
       "name": "failed-queue-read-retains-historical-answer",
       "source": "linear",
-      "now": "2026-01-04T12:00:00Z",
-      "answerAt": "2026-01-04T11:58:00Z",
+      "now": "2026-01-04T12:00:00.000Z",
+      "answerAt": "2026-01-04T11:58:00.000Z",
       "boardFresh": true,
       "queueFailed": true,
       "queueFailure": null,
@@ -780,7 +786,7 @@
           "url": "https://linear.app/example/issue/TK-85",
           "state": "unstarted",
           "priority": "high",
-          "createdAt": "2026-01-01T08:00:00Z",
+          "createdAt": "2026-01-01T08:00:00.000Z",
           "ready": true,
           "dependsOn": []
         }
@@ -801,12 +807,14 @@
         ],
         "waiting": []
       }
-    },
+    }
+  ],
+  "malformed": [
     {
       "name": "contradictory-readiness-never-ready",
       "source": "linear",
-      "now": "2026-01-04T12:00:00Z",
-      "answerAt": "2026-01-04T11:58:00Z",
+      "now": "2026-01-04T12:00:00.000Z",
+      "answerAt": "2026-01-04T11:58:00.000Z",
       "boardFresh": true,
       "queueFailure": null,
       "complete": true,
@@ -815,10 +823,10 @@
         {
           "key": "TK-90",
           "title": "Claims ready despite open blocker",
-          "url": "https://linear.app/example/issue/TK-90",
+          "url": "https://linear.app.evil.example/issue/TK-90",
           "state": "unstarted",
           "priority": "urgent",
-          "createdAt": "2026-01-01T08:00:00Z",
+          "createdAt": "2026-01-01T08:00:00.000Z",
           "ready": true,
           "dependsOn": [{ "key": "TK-95", "state": "open" }]
         },
@@ -828,7 +836,7 @@
           "url": "https://linear.app/example/issue/TK-91",
           "state": "unstarted",
           "priority": "high",
-          "createdAt": "2026-01-01T08:30:00Z",
+          "createdAt": "2026-01-01T08:30:00.000Z",
           "ready": false,
           "dependsOn": [{ "key": "TK-96", "state": "closed" }]
         },
@@ -838,7 +846,7 @@
           "url": "https://linear.app/example/issue/TK-92",
           "state": "unstarted",
           "priority": "medium",
-          "createdAt": "2026-01-01T09:00:00Z",
+          "createdAt": "2026-01-01T09:00:00.000Z",
           "ready": false,
           "dependsOn": [{ "key": "TK-90", "state": "open" }]
         }
@@ -853,7 +861,7 @@
           {
             "key": "TK-90",
             "state": "look",
-            "url": "https://linear.app/example/issue/TK-90",
+            "url": null,
             "done": 0,
             "circle": [],
             "holdsUp": ["TK-92"],

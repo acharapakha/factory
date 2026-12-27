@@ -401,3 +401,67 @@ func theRepositorysOwnServerIsUnderstood() async throws {
   #expect(try await source.detail(of: #require(board.items.first).id).usage != nil)
   #expect(try await source.queue(.whenOld).answer != nil)
 }
+
+/// A retry must not reveal the other read, even if its old answer arrives during the retry.
+@MainActor @Test(arguments: ["work", "tickets", "inbox"])
+func refusalInvalidatesBothScreens(_ refused: String) async throws {
+  let answers = try World().answers()
+  let tickets = try Example.data(Example.value("intake/TicketQueue/old-answer"))
+  let phase = Mutex(0)
+  let lateAnswer = DispatchSemaphore(value: 0), retryAnswer = DispatchSemaphore(value: 0)
+  let (waiting, arrived) = AsyncStream.makeStream(of: Void.self)
+  let server = try await LocalServer { path in
+    let step = phase.withLock { $0 }
+    let denies = path == "\(project)/\(refused)"
+    if step == 1 && denies {
+      let code = refused == "work" ? "unauthenticated" : "access_denied"
+      return .init(status: 403, type: "application/problem+json", body: Data("{\"code\":\"\(code)\"}".utf8))
+    }
+    if (step == 1 && path.hasSuffix(refused == "tickets" ? "/work" : "/tickets")) || (step == 2 && denies) {
+      arrived.yield()
+      _ = (step == 1 ? lateAnswer : retryAnswer).wait(timeout: .now() + 5)
+    }
+    return path.hasSuffix("/tickets") ? .init(body: tickets) : answers[path].map { .init(body: $0) }
+  }
+  defer { server.stop() }
+  let source = try connect(server)
+  let board = ScreenController.board(source), queue = ScreenController.queue(source)
+  await board.refresh()
+  await queue.refresh()
+  #expect(board.state.isFresh && queue.state.isFresh)
+  func ask(_ refusedRead: Bool) async {
+    if (refused == "tickets") == refusedRead { await queue.refresh() } else { await board.refresh() }
+  }
+  var pending = waiting.makeAsyncIterator()
+  phase.withLock { $0 = 1 }
+  let late = Task { await ask(false) }
+  _ = await pending.next()
+  await ask(true)
+  let why: SourceProblem = refused == "work" ? .signedOut : .gone
+  #expect(board.state == .failed(why) && queue.state == .failed(why))
+  phase.withLock { $0 = 2 }
+  let retry = Task { await ask(true) }
+  _ = await pending.next()
+  lateAnswer.signal()
+  await late.value
+  #expect(board.state == .failed(why) && queue.state == .failed(why))
+  await ask(false)
+  #expect(board.state == .failed(why) && queue.state == .failed(why))
+  retryAnswer.signal()
+  await retry.value
+  #expect(board.state.isFresh && queue.state.isFresh)
+}
+
+/// A server with a new ticket state must never offer a start for it.
+@Test func unknownTicketStateIsRejected() async throws {
+  let body = Data("""
+    {"projectId":"proj-1","source":"linear","asking":false,"answer":{"at":"2026-01-02T03:04:05.000Z",
+     "list":{"complete":true,"backlog":{"count":0,"complete":true},"tickets":[{"key":"EX-2","title":"Read",
+     "url":"https://linear.app/example/issue/EX-2","state":"future","priority":"high",
+     "createdAt":"2026-01-02T03:04:05.000Z","ready":true,"dependsOn":[]}]}}}
+    """.utf8)
+  let server = try await LocalServer { _ in .init(body: body) }
+  defer { server.stop() }
+  let source = try connect(server)
+  #expect(await problem { _ = try await source.queue(.whenOld) } == .noAnswer)
+}

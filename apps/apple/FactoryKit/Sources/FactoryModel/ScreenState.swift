@@ -24,6 +24,8 @@ public enum ScreenState<Value: Sendable>: Sendable {
     // Whoever is signed out, or asks for something that is gone, sees nothing of it any more.
     case (_, .problem(.signedOut)): self = .failed(.signedOut)
     case (_, .problem(.gone)): self = .failed(.gone)
+    // A retry or an outage proves nothing about access. Only an answer can restore it.
+    case (.failed(.signedOut), _), (.failed(.gone), _): break
     case (.fresh(let value, let readAt), .problem(let problem)), (.stale(let value, let readAt, _), .problem(let problem)):
       self = .stale(value, readAt: readAt, problem: problem)
     case (.loading, .problem(let problem)), (.failed, .problem(let problem)): self = .failed(problem)
