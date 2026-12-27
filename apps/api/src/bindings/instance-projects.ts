@@ -23,6 +23,7 @@ import {
   isChange,
   nameOf,
   type ProjectRequest,
+  type ProjectRequestFound,
   type ProjectRequestProblem,
   type ProjectRequestState,
   privateFolder,
@@ -131,17 +132,34 @@ function lastChanges(entries: readonly Entry<ChangeRequest>[]) {
 
 /** A refusal names another project, or a ticket, only to a login that can open the project. The name asked for is the caller's own word. */
 function problemOf(
-  { matches, subject, subjectId, ticket, ...problem }: ProjectRequestProblem,
+  { step, code, matches, subject, subjectId, ticket }: ProjectRequestProblem,
   name: string,
   visible: readonly ProjectId[],
   changed?: ProjectId,
 ): NonNullable<Row["problem"]> {
-  const named = problem.code === "name_in_use" ? name : subjectId && visible.includes(subjectId) ? subject : undefined;
+  const named = code === "name_in_use" ? name : subjectId && visible.includes(subjectId) ? subject : undefined;
   return {
-    ...problem,
+    step,
+    code,
     ...(named !== undefined && { subject: named }),
     ...(ticket && changed && visible.includes(changed) && { ticket }),
-    ...(matches && { matches: [...matches] }),
+    ...(matches && { matches: matches.map(({ key, name }) => ({ key, name })) }),
+  };
+}
+
+function foundOf(found: ProjectRequestFound): NonNullable<Row["found"]> {
+  const { repository, account, baseBranch, team, profile, model, effort, workType, skippedPaths } = found;
+  return {
+    repository,
+    account,
+    baseBranch,
+    team: { key: team.key, name: team.name },
+    profile,
+    model,
+    effort,
+    workType,
+    allowedHosts: [],
+    skippedPaths: [...skippedPaths],
   };
 }
 
@@ -400,7 +418,7 @@ export function instanceProjects({
       state: current,
       ...(state?.state === current && { since: state.since }),
       // It holds the first project's protections, profile and account. A chat needs none of that to go on.
-      ...(found && !isChat(caller) && { found: { ...found, allowedHosts: [], skippedPaths: [...found.skippedPaths] } }),
+      ...(found && !isChat(caller) && { found: foundOf(found) }),
       ...(problem && state?.state === current && { problem: problemOf(problem, request.name, visible) }),
     };
   }

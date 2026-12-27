@@ -1585,7 +1585,6 @@ operations:
     outputSchemaId: urn:factory:commands:MachineCommandReceipt:1
 
   - operationId: RequestProject
-    draft: true
     plainJson: true
     method: POST
     path: /v1/instance/project-requests
@@ -1609,7 +1608,6 @@ operations:
     outputSchemaId: urn:factory:projects:RequestProjectResult:1
 
   - operationId: ListInstanceProjects
-    draft: true
     method: GET
     path: /v1/instance/projects
     actors: [human_owner, chat]

@@ -19,8 +19,8 @@ import {
   type ClientPrincipal,
   type Digest,
   formats,
-  type InstanceProjects,
   OWNER_CHANNELS,
+  PROJECT_PROBLEMS,
   type ProjectId,
   type ProjectRequestProblemCode,
   validateCommandId,
@@ -65,8 +65,21 @@ export type ProjectRequestFound = {
 };
 
 const states = ["checking", "setting_up", "starting", "ready", "down", "refused"] as const;
+const steps = [
+  "checking",
+  "temporal_route",
+  "nats_account",
+  "storage_root",
+  "knowledge_index",
+  "repository_copy",
+  "ticket_tracker",
+  "settings",
+  "runtime_release",
+  "capacity",
+  "access",
+] as const;
 export type ProjectRequestProblem = {
-  step: NonNullable<InstanceProjects["projects"][number]["problem"]>["step"];
+  step: (typeof steps)[number];
   code: ProjectRequestProblemCode;
   subject?: string;
   /** The project that `subject` names. Never sent: the API names it only to a login that can open this project. */
@@ -200,19 +213,32 @@ function isRequest(value: unknown): value is ProjectRequest {
   );
 }
 
-/** An ID that is none stays, so that the contract refuses the problem. */
-function withoutId(problem: unknown): unknown {
-  if (typeof problem !== "object" || problem === null || !("subjectId" in problem)) return problem;
-  const { subjectId, ...rest } = problem;
-  return uuid(subjectId) ? rest : problem;
+const isTeam = (value: unknown) => fields(value, ["key", "name"]);
+
+/** The contract lets clients pass over what is new. The launcher's own records have nothing that isn't named here. */
+function isClosedFound(value: unknown): boolean {
+  const own = ["repository", "account", "baseBranch", "team", "profile", "model", "effort", "workType"];
+  return fields(value, [...own, "allowedHosts", "skippedPaths"]) && isTeam(value.team);
+}
+function isClosedProblem(value: unknown): value is Record<string, unknown> {
+  return (
+    fields(value, ["step", "code"], ["subject", "subjectId", "ticket", "matches"]) &&
+    steps.some((step) => step === value.step) &&
+    PROJECT_PROBLEMS.has(value.code) &&
+    (!("subjectId" in value) || uuid(value.subjectId)) &&
+    (!("matches" in value) || (Array.isArray(value.matches) && value.matches.every(isTeam)))
+  );
 }
 
 /** Whether the contract lets a client see this. One bad row would make it refuse the whole list. */
-function listed({ problem, ...row }: Readonly<Record<string, unknown>>): boolean {
+function listed({ found, problem, ...row }: Readonly<Record<string, unknown>>): boolean {
+  if ((found !== undefined && !isClosedFound(found)) || (problem !== undefined && !isClosedProblem(problem)))
+    return false;
+  const { subjectId: _, ...shown } = problem ?? {};
   const request = { name: "name", repository: "owner/repository", linearTeam: "team" };
   return validateContract("urn:factory:projects:InstanceProjects:1", {
     acceptsProjects: true,
-    projects: [{ ...request, ...row, ...(problem !== undefined && { problem: withoutId(problem) }) }],
+    projects: [{ ...request, ...row, ...(found !== undefined && { found }), ...(problem && { problem: shown }) }],
   }).ok;
 }
 
