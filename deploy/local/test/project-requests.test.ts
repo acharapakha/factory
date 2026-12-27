@@ -105,6 +105,27 @@ test("the launcher can read a published request before the writer cleans up", as
   assert.deepEqual(observed, request);
 });
 
+// Why: the launcher replaces the state at every step, and the API reads it at any time.
+test("a state that is replaced while it is read is still the whole earlier one", (t) => {
+  const folder = directory(t);
+  const { state: file } = requestPaths(folder, requestKey(request));
+  const state = { state: "checking", projectId, since: request.since };
+  record(file, state);
+  record(join(folder, "next"), { ...state, since: "2026-01-03T03:04:05.000Z" });
+  const open = fs.openSync;
+  t.mock.method(fs, "openSync", (...args: Parameters<typeof open>) => {
+    const fd = open(...args);
+    fs.renameSync(join(folder, "next"), file);
+    return fd;
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  assert.deepEqual(readState(file), state);
+});
+
 test("a reader or retry finishes an interrupted publication and leaves competing writers alone", async (t) => {
   const folder = directory(t);
   const key = requestKey(request);
