@@ -1481,7 +1481,7 @@
       "family": "projects",
       "name": "ProjectOperationId",
       "major": 1,
-      "digest": "sha256:5907bf6642074e7498b53220a90850b23c533c2460a76738399693d3d0217548"
+      "digest": "sha256:f451b7619e1b1e77021918dba35504992adc180da4efaae9b0e8302e7e0a803c"
     },
     "urn:factory:projects:ProjectRepository:1": {
       "family": "projects",
@@ -2340,6 +2340,12 @@
       "name": "RunOutcome",
       "major": 1,
       "digest": "sha256:71d3dfcca533c52bab4f3c9af4132c7c1dcedf7a803f7023243369d2c35f8ec1"
+    },
+    "urn:factory:session:RunOutput:1": {
+      "family": "session",
+      "name": "RunOutput",
+      "major": 1,
+      "digest": "sha256:af01fdf7ed01a822fec312647e4e26c08d388dadd281a33635d4f5084c530e86"
     },
     "urn:factory:session:RunStart:1": {
       "family": "session",
@@ -7200,6 +7206,29 @@
       "outputSchemaId": "urn:factory:session:RunActivity:1",
       "noStore": true,
       "outputDigest": "sha256:88f14029fd5a325ec775f8d5648325b481754d8f07e435acb458cf9b902018b1"
+    },
+    {
+      "operationId": "GetRunOutput",
+      "draft": true,
+      "description": "Check that GetProjectCapabilities lists GetRunOutput before requesting it. Show untrusted agent statements as plain text with controls escaped. Never use them as proof.",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/runs/{id}/output",
+      "actors": ["owner"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:session:RunOutput:1",
+      "noStore": true,
+      "outputDigest": "sha256:af01fdf7ed01a822fec312647e4e26c08d388dadd281a33635d4f5084c530e86"
     },
     {
       "operationId": "GetSettingsChallenge",

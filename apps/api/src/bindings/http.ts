@@ -342,6 +342,7 @@ export async function startHttp(
     const privateText =
       route.operationId === "GetWriterTalk" ||
       route.operationId === "GetWriterConversation" ||
+      route.operationId === "GetRunOutput" ||
       route.operationId === "GetWorkPath";
     if (privateText && !(await cleanResult(result))) return problem(request, response, "POLICY_STORE_UNAVAILABLE");
     // Tracker text can hold a pasted credential. The owner can read it there, but a chat passes on what it reads.

@@ -12,7 +12,7 @@ Show one live run in a local read-only terminal.
 
 ## Boundary
 
-Binds the owner SDK to the read-only tmux connector. The SDK follows one attempt. The connector owns the renderer, sockets, clients and detach key. Only known display names, counts and times reach the pane. No worker input, remote attach or transferable grant.
+Binds the owner SDK to the read-only tmux connector. The SDK follows one attempt. The connector owns the renderer, sockets, clients and detach key. Only known display names, counts and times reach the pane. The viewer reads activity and never requests agent text from `GetRunOutput`. No worker input, remote attach or transferable grant.
 
 ## Interface
 

@@ -2,6 +2,7 @@
 
 ## 1.1.0
 
+- Owners can use the draft `getRunOutput(id)` to read scanned messages from the live turn. Show them as untrusted plain text with controls escaped.
 - Owners can use the draft `getWorkPath(id)` to read stage times and the agent’s untrusted checkpoints.
 - `setAdmission` chooses whether ready tickets start by themselves, and how many may be open at once. Only the owner can use it.
 - `controlProjectLifecycle` stops a project and starts it again. The list of projects shows a stopped one as `paused`, with the revision that the command needs.

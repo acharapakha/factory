@@ -2,6 +2,7 @@ import {
   activityBuffer,
   type HostQuestions,
   hostStore,
+  outputBuffer,
   serveHostQuestions,
 } from "@acharapakha/factory-features/session/api";
 import { openRepositories } from "@acharapakha/factory-platform-db";
@@ -13,7 +14,7 @@ import { runnerKey } from "./scan.ts";
 export function runnerSettings(env: NodeJS.ProcessEnv) {
   const port = optionalPort(env, "FACTORY_RUNNER_PORT");
   if (port === undefined) return undefined;
-  return { port, activity: activityBuffer() };
+  return { port, activity: activityBuffer(), output: outputBuffer() };
 }
 
 /**
@@ -29,7 +30,7 @@ export async function startRunnerAnswers(
 ) {
   if (!settings) return undefined;
   if (!served) throw new StartError("FACTORY_PROJECTS must name at least one project");
-  const { port, activity } = settings;
+  const { port, activity, output } = settings;
   const projectIds = new Set([...configured, ...served()]);
   const key = await runnerKey(env);
   const principal = gateway(env);
@@ -47,7 +48,7 @@ export async function startRunnerAnswers(
       new Map<string, HostQuestions>(
         served().map((projectId) => [
           projectId,
-          hostStore({ db, principal, projectId, checked, activity, observations }),
+          hostStore({ db, principal, projectId, checked, activity, output, observations }),
         ]),
       );
     const server = await serveHostQuestions(stores, key, port);

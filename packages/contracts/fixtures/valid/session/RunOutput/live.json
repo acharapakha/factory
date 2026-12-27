@@ -1,0 +1,11 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "runId": "run-1",
+    "turn": 1,
+    "asOf": "2026-01-02T03:04:44.000Z",
+    "state": "text",
+    "omitted": false,
+    "messages": [{ "sequence": 1, "at": "2026-01-02T03:04:05.000Z", "text": "I will check the tests.", "cut": false }]
+  }
+}

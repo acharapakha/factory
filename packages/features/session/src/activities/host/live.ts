@@ -1,6 +1,6 @@
 import { type TurnExecution, validateProjectId } from "@acharapakha/factory-contracts";
 import { answers, HOST_KEY, HOST_PATH, type HostQuestions, hostProjectPath, readJson } from "../../questions.ts";
-import { isActivity, isTiming } from "../../samples.ts";
+import { isActivity, isOutput, isTiming } from "../../samples.ts";
 import { Refusal } from "./private.ts";
 
 /**
@@ -25,7 +25,11 @@ export function liveAnswers(options: {
     let status: number;
     let body: unknown;
     try {
-      if ((name === "activity" && !isActivity(question)) || (name === "timing" && !isTiming(question)))
+      if (
+        (name === "output" && !isOutput(question)) ||
+        (name === "activity" && !isActivity(question)) ||
+        (name === "timing" && !isTiming(question))
+      )
         throw new Error("invalid_sample");
       const timeout = AbortSignal.timeout(timeoutMs);
       const reply = await fetch(`${base}${name}`, {
@@ -56,6 +60,7 @@ export function liveAnswers(options: {
     ended: (question) => call("ended", question, answers.ended),
     open: (question) => call("open", question, answers.open),
     checked: (question) => call("checked", question, answers.accepted),
+    output: (question) => call("output", question, answers.accepted),
     activity: (question) => call("activity", question, answers.accepted),
     timing: (question) => call("timing", question, answers.accepted),
     used: (question) => call("used", question, answers.accepted),

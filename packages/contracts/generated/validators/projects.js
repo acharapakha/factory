@@ -3341,6 +3341,7 @@ const schema69 = {
     "GetResearchResult",
     "GetResult",
     "GetRunActivity",
+    "GetRunOutput",
     "GetSettingsChallenge",
     "GetSpend",
     "GetTicket",

@@ -109,7 +109,7 @@ import {
   validateRequestProjectResult,
 } from "../generated/validators/projects.js";
 import { validateSubmitApprovalDecision } from "../generated/validators/security.js";
-import { validateRunActivity } from "../generated/validators/session.js";
+import { validateRunActivity, validateRunOutput } from "../generated/validators/session.js";
 import {
   validateEnrollmentControl,
   validateInstanceSettingsChallenge,
@@ -1134,6 +1134,18 @@ export function createClient(options: ClientOptions) {
         (result) => result.runId === id,
         undefined,
         { schemaId: "urn:factory:session:RunActivity:1", noStore: true },
+      );
+    },
+    async getRunOutput(id: string, call?: CallOptions) {
+      return request(
+        `/v1/projects/${segment(projectId)}/runs/${segment(id)}/output`,
+        "GET",
+        200,
+        validateRunOutput,
+        call,
+        (result) => result.runId === id,
+        undefined,
+        { schemaId: "urn:factory:session:RunOutput:1", noStore: true },
       );
     },
     async getAttachInstructions(id: string, call?: CallOptions) {
