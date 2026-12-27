@@ -317,7 +317,9 @@ test("a review is assembled for the finished change, without a tool, and not at 
     value: [],
   });
   assert.doesNotMatch(content.rules, /Commit the finished change|get_work_context/);
-  assert.ok(content.rules.includes(`git diff ${review.baseRevision} ${head}`));
+  const pins = `${review.baseRevision} ${head}`;
+  for (const command of [`git diff ${pins}`, `git diff --stat ${pins}`, `git diff ${pins} -- PATH`])
+    assert.ok(content.rules.split("\n").includes(command), command);
   // The example in the rules is itself a valid answer, or an agent that follows it would never give one.
   const example = content.rules.split("\n").find((line) => line.startsWith("{"));
   assert.ok(verifyReviewAnswer(content, JSON.parse(example ?? "")));

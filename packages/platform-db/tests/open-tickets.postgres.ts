@@ -12,11 +12,6 @@ test("a new step of the schema waits until no ticket is open", async (t) => {
   const operator = new Client({ ...at, user, password: password(user) });
   await operator.connect();
   t.after(() => operator.end());
-  const later = migrationPlan([{ tables: {}, sql: ["select 1"] }]);
-  assert.deepEqual(await later.run(login), { openTicketsNeed: "build-1" });
-  // Nothing changed, so the build that runs now goes on.
-  assert.equal(await migrationPlan().run(login), "ready");
-
   const { rows } = await operator.query("select id::text from public.projects");
   const inEach = async (...statements: string[]) => {
     for (const { id } of rows) {
@@ -26,11 +21,23 @@ test("a new step of the schema waits until no ticket is open", async (t) => {
       await operator.query("commit");
     }
   };
+  // The proofs above also leave tickets on other builds. The check names any of them, so keep those of one build.
+  const onBuild = `exists(select from public.active_release a join public.runtime_releases r on r.release_id=a.release_id
+    where r.manifest->'components' @> '[{"kind":"workflow_build","version":"build-1"}]')`;
+  await inEach(
+    `update public.items_projection set status='closed' where not ${onBuild}`,
+    `update public.intakes set record='{"disposition":"dismissed"}' where not ${onBuild}`,
+  );
+  const later = migrationPlan([{ tables: {}, sql: ["select 1"] }]);
+  assert.deepEqual(await later.run(login), { openTicketsNeed: "build-1" });
+  // Nothing changed, so the build that runs now goes on.
+  assert.equal(await migrationPlan().run(login), "ready");
+
   // A ticket that was started a moment ago has no item yet, and its workflow already belongs to that build.
   await inEach(
     "update public.items_projection set status='closed'",
     `insert into public.intakes select project_id,'fresh','linear','ticket',1,'fresh','task',
-      '{"disposition":"observed"}','{}',null,null,clock_timestamp() from public.active_release`,
+      '{"disposition":"observed"}','{}',null,null,clock_timestamp() from public.active_release where ${onBuild}`,
   );
   assert.deepEqual(await later.run(login), { openTicketsNeed: "build-1" });
   await inEach(`update public.intakes set record='{"disposition":"dismissed"}'`);

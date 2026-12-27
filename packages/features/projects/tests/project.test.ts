@@ -76,6 +76,8 @@ for (const [name, text, line] of [
   // The database keeps projects by this exact form only.
   ["short project ID", file.replace(/projectId: .*/, "projectId: example"), 1],
   ["uppercase project ID", file.replace(/projectId: .*/, (line) => `projectId: ${line.slice(11).toUpperCase()}`), 1],
+  ["profile ID", file.replace("profileId: default", "profileId: Default"), 3],
+  ["effort", file.replace("effort: high", "effort: HIGH"), 5],
   ["provider", file.replace("claude", "codex"), 2],
   ["unknown", `${file}\nsecret: hidden`, 19],
   ["approval code in words", `${file}\napprovalCode: "false"`, 19],
@@ -162,4 +164,74 @@ test("locate individual threshold changes", () => {
       { key, member: "triage", gate: "t3", line: 21 },
     ],
   );
+});
+
+const reviewFile = file.replace("workType: change", "workType: ticket_with_review");
+
+function parseProject(text: string, inputs = defaults) {
+  const result = parseProjectFile(text, inputs);
+  assert(result.ok, JSON.stringify(result.ok ? null : result.error));
+  return result.value;
+}
+
+// Why: old files must keep their primary profile and derive a review profile only when needed.
+test("normalize legacy single-profile and review project files", () => {
+  const single = parseProject(file.replace("workType: change", "workType: ticket_without_validation"));
+  assert.deepEqual(single.profiles, {
+    default: { provider: "claude", model: "claude-test-1", effort: "high", modelClass: "coding" },
+  });
+  assert.deepEqual(single.bindings, { lead: { chain: ["default"] } });
+  const review = parseProject(reviewFile);
+  assert.deepEqual(review.profiles, {
+    ...single.profiles,
+    "default-review": { ...single.profiles.default, modelClass: "review" },
+  });
+  assert.deepEqual(review.bindings, { ...single.bindings, validator: { chain: ["default-review"] } });
+  for (const project of [single, review]) {
+    assert.deepEqual(project.values["user.model_profiles.{id}"], project.profiles);
+    assert.deepEqual(project.values["project.bindings.{role}"], project.bindings);
+  }
+});
+
+// Why: the primary ID is fixed after the first ticket. A review must still start with that ID.
+test("derive a stable review profile for a primary ID too long for the suffix and reject collisions", () => {
+  const id = "a".repeat(58);
+  const text = reviewFile.replace("profileId: default", `profileId: ${id}`);
+  const project = parseProject(text);
+  const reviewer = project.bindings.validator?.chain[0];
+  assert(reviewer && reviewer.length <= 64 && reviewer !== id);
+  assert.equal(project.profileId, id);
+  assert.deepEqual(parseProject(text).bindings, project.bindings);
+  assert.deepEqual(
+    parseProjectFile(
+      `${text}\nprofiles:\n  ${reviewer}: { provider: claude, model: test, effort: high, modelClass: review }`,
+      defaults,
+    ),
+    { ok: false, error: { code: "reserved_review_profile", line: 20 } },
+  );
+});
+
+// Why: even a distinction on an empty chain belongs to the stored patch and its digest.
+test("empty chains keep the original settings and use the same review defaults", () => {
+  const bindings = { validator: { chain: [], distinct_provider_from: "lead" } };
+  const legacy = parseProject(`${reviewFile}\n  "project.bindings.{role}": ${JSON.stringify(bindings)}`);
+  const review = parseProject(reviewFile);
+  assert.deepEqual(legacy.bindings, review.bindings);
+  assert.deepEqual(legacy.settings, { ...review.settings, "project.bindings.{role}": bindings });
+  assert.deepEqual(legacy.ownerProof, review.ownerProof);
+});
+
+// Why: projects share the owner's layer and setup patches it by ID.
+test("keep another project's profile when resolving the file", () => {
+  const other = { provider: "claude", model: "other", effort: "low", modelClass: "coding" } as const;
+  const user = { revision: 3, values: { "user.model_profiles.{id}": { other } } };
+  const project = parseProject(reviewFile, { ...defaults, layers: { user } });
+  assert.deepEqual(project.values["user.model_profiles.{id}"], { other, ...project.profiles });
+});
+
+// Why: resolving the file must not reset an existing owner's settings to their first revision.
+test("use the existing owner layer revision when resolving the primary profile", () => {
+  const user = { revision: 3, values: {} };
+  const project = parseProject(reviewFile, { ...defaults, layers: { user } });
+  assert.equal(project.profileRevision, user.revision);
 });

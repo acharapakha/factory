@@ -2,7 +2,13 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { after, before, type TestContext, test } from "node:test";
 import { setTimeout } from "node:timers/promises";
-import type { ProfileChoiceRequest, RunCommandSignal, RunOutcome, TurnExecution } from "@acharapakha/factory-contracts";
+import type {
+  JournalRequest,
+  ProfileChoiceRequest,
+  RunCommandSignal,
+  RunOutcome,
+  TurnExecution,
+} from "@acharapakha/factory-contracts";
 import { Context } from "@temporalio/activity";
 import { Worker } from "@temporalio/worker";
 import { ApplicationFailure, CancelledFailure } from "@temporalio/workflow";
@@ -1559,14 +1565,197 @@ test("records a summary after failed teardown", async () => {
   );
 });
 
-// Why: an inaccessible journal cannot authorize native resume or fresh execution.
-test("fails over when the journal host disappears", async () => {
+// Why: the host can go away more than once. Asking again costs no recovery, and a seal still counts at the limit.
+for (const sealed of [true, false])
+  test(`the host returns after two outages with ${sealed ? "a seal at the recovery limit" : "an unfinished turn"}`, async () => {
+    const f = fixture();
+    loseTurn(f, sealed);
+    f.snapshot.values["run.max_recoveries"] = sealed ? 0 : 1;
+    const read = f.fakes["session.readJournal.v1"];
+    assert.ok(read);
+    const requests: JournalRequest[] = [];
+    f.fakes["session.readJournal.v1"] = async (input) => {
+      requests.push(input);
+      if (requests.length === 1) throw ApplicationFailure.nonRetryable("offline", "journal_unavailable");
+      if (requests.length === 2) throw ApplicationFailure.nonRetryable("offline", "host_unreachable");
+      return read(input);
+    };
+    const { result, histories } = await lab.run(f);
+    assert.equal(result.variant, "completed");
+    const [first, again, last] = requests;
+    assert.ok(first && requests.length === 3);
+    assert.deepEqual(again, first);
+    assert.deepEqual(last, first);
+    assert.equal(first.originalAttemptId, f.executions[0]?.fence.attemptId);
+    assert.equal(first.fence.generation, 2);
+    assert.equal(f.executions.length, sealed ? 1 : 2);
+    assert.equal(f.executions[1]?.possiblySeen, sealed ? undefined : true);
+    assert.equal(f.commits.length, 1);
+    assert.deepEqual(f.commits[0]?.fence, first.fence);
+    assert.equal(f.commits[0]?.logicalTurn.logicalTurnSeq, sealed ? 1 : 2);
+    const reads = histories[0]?.events
+      ?.flatMap((e) => e.activityTaskScheduledEventAttributes ?? [])
+      .filter((a) => a.activityType?.name === "session.readJournal.v1");
+    assert.equal(reads?.length, 3);
+    for (const call of reads) {
+      assert.equal(call.retryPolicy?.maximumAttempts, 5);
+      assert.ok(Number(call.scheduleToCloseTimeout?.seconds) > 0 && Number(call.scheduleToCloseTimeout?.seconds) <= 60);
+    }
+  });
+
+// Why: a transient error that the host didn't classify used to get five attempts.
+test("an unknown journal error can recover on the fifth attempt", async () => {
+  const f = fixture();
+  loseTurn(f, true);
+  const read = f.fakes["session.readJournal.v1"];
+  assert.ok(read);
+  let attempts = 0;
+  f.fakes["session.readJournal.v1"] = async (input) => {
+    if (++attempts < 5) throw new Error("socket hang up");
+    return read(input);
+  };
+  assert.equal((await lab.run(f)).result.variant, "completed");
+  assert.equal(attempts, 5);
+  assert.equal(f.executions.length, 1);
+  assert.equal(f.commits.length, 1);
+});
+
+// Why: an inaccessible journal cannot authorize native resume, fresh execution or a successor.
+test("exhausts recovery after five minutes when the journal host disappears", async () => {
   const f = fixture("unreachable");
   loseTurn(f);
+  const fences = fencesOf(f);
   f.hooks.transition = async (i) => {
     if (i.toState === "recovering") lab.stopHost();
   };
-  assert.deepEqual(await unproven(f), { variant: "superseded", cause: "failover_decided", runId: f.start.runId });
+  await assert.rejects(lab.run(f), endedWith("journal_unread", /last turn/, true));
+  assert.equal(states(f).at(-1), "failed");
+  assert.equal(f.releases.at(-1)?.reason, "ended");
+  const { startTime, closeTime } = await lab.handle(f).describe();
+  assert.ok(closeTime);
+  const elapsed = closeTime.getTime() - startTime.getTime();
+  assert.ok(elapsed >= 300_000 && elapsed < 315_000, String(elapsed));
+  assert.deepEqual(fences, ["new_attempt", "new_attempt", "stop"]);
+  assert.equal(f.executions.length, 1);
+  assert.equal(f.commits.length, 0);
+  await assertNoSummary(f);
+});
+
+// Why: giving up the turn can reveal a stored checkpoint even if the host never answers.
+test("a stored result wins when the journal wait expires", async () => {
+  const f = fixture();
+  loseTurn(f);
+  winner(f);
+  f.fakes["session.readTurn.v1"] = async (input) => ({
+    ...input,
+    turnOutcome: "result",
+    resultRef: "stored",
+    askIds: [],
+    failureObservations: [],
+    checkIns: [],
+  });
+  f.fakes["session.readJournal.v1"] = async () => {
+    throw ApplicationFailure.nonRetryable("offline", "journal_unavailable");
+  };
+  const { result } = await lab.run(f);
+  assert.deepEqual(result, { variant: "completed", runId: f.start.runId, resultRef: "stored" });
+  assert.equal(f.executions.length, 1);
+  assert.equal(f.commits.length, 0);
+});
+
+// Why: a stop can interrupt the read or its retry timer. A resume must never repeat work that was already sealed.
+for (const when of ["during a journal read", "between journal reads"])
+  test(`a stop ${when} keeps a sealed result on resume`, async () => {
+    const f = fixture();
+    loseTurn(f, true);
+    const read = f.fakes["session.readJournal.v1"];
+    assert.ok(read);
+    const retry = Promise.withResolvers<void>();
+    let reads = 0;
+    f.fakes["session.readJournal.v1"] = async (input) => {
+      if (++reads === 1) {
+        if (when === "during a journal read") {
+          await command(f, "stop");
+          await Promise.race([retry.promise, setTimeout(3000, undefined, { ref: false })]);
+        }
+        throw ApplicationFailure.nonRetryable("offline", "journal_unavailable");
+      }
+      retry.resolve();
+      return read(input);
+    };
+    f.hooks.transition = async (i) => {
+      if (i.toState === "stopped") await command(f, "resume");
+    };
+    const { result, histories } = await lab.run(f, async () => {
+      if (when !== "between journal reads") return;
+      // Time skipping is locked until this callback returns. Stop only once the retry timer is in history.
+      for (let i = 0; i < 200; i++) {
+        const { events } = await lab.handle(f).fetchHistory();
+        if (events?.some((e) => Number(e.timerStartedEventAttributes?.startToFireTimeout?.seconds) === 5))
+          return command(f, "stop");
+        await setTimeout(10);
+      }
+      assert.fail("No journal retry timer");
+    });
+    assert.equal(result.variant, "completed");
+    assert.ok(states(f).includes("stopped"));
+    const events = histories[0]?.events ?? [];
+    const finalRead = events.findLast(
+      (e) => e.activityTaskScheduledEventAttributes?.activityType?.name === "session.readJournal.v1",
+    );
+    const task = finalRead?.activityTaskScheduledEventAttributes?.workflowTaskCompletedEventId;
+    assert.ok(
+      task &&
+        events.some(
+          (e) =>
+            e.timerStartedEventAttributes?.workflowTaskCompletedEventId?.equals(task) &&
+            e.timerStartedEventAttributes.startToFireTimeout?.seconds?.equals(120),
+        ),
+    );
+    assert.equal(reads, 2);
+    assert.equal(f.executions.length, 1);
+    assert.equal(f.abandonments.length, 0);
+    assert.deepEqual(
+      f.commits.map((c) => c.logicalTurn.logicalTurnSeq),
+      [1],
+    );
+  });
+
+// Why: the stage deadline comes as a cancel. The run must leave the read and still check the turn before fencing it.
+test("a stage cancel interrupts a pending journal retry without claiming a safe end", async () => {
+  const f = fixture();
+  loseTurn(f);
+  const cancelled = Promise.withResolvers<void>();
+  f.hooks.transition = async (i) => {
+    if (i.toState === "cancelled") cancelled.resolve();
+  };
+  let reads = 0;
+  let interrupted = false;
+  f.fakes["session.readJournal.v1"] = async () => {
+    if (++reads === 2) {
+      await giveUp(f);
+      interrupted = await Promise.race([cancelled.promise.then(() => true), setTimeout(3000, false, { ref: false })]);
+    }
+    throw ApplicationFailure.nonRetryable("offline", "journal_unavailable");
+  };
+  assert.deepEqual(await unproven(f), { variant: "cancelled", runId: f.start.runId });
+  assert.ok(interrupted);
+  assert.equal(reads, 3);
+  assert.equal(f.abandonments[0]?.event, "stop_or_cancel");
+  assert.equal(f.executions.length, 1);
+});
+
+// Why: a different binding cannot become this turn's by waiting for the host.
+test("a permanent journal refusal ends recovery at once", async () => {
+  const f = fixture();
+  loseTurn(f);
+  let reads = 0;
+  f.fakes["session.readJournal.v1"] = async () => {
+    reads++;
+    throw ApplicationFailure.nonRetryable("changed", "journal_scope");
+  };
+  await assert.rejects(lab.run(f), endedWith("journal_scope", /changed/));
+  assert.equal(reads, 1);
   assert.equal(f.executions.length, 1);
 });
 
@@ -2315,12 +2504,22 @@ for (const kind of ["activity_failure", "end_overdue"] as const)
     assert.equal(summaries, 0);
   });
 
-// Why: runs already executing or closing when the worker updates have no summary-isolation patch marker and must replay.
-test("replays a recorded history from before summary isolation, both mid-run and during close", async () => {
-  const events = readFileSync(new URL("./recordings/run-before-isolated-summary.jsonl", import.meta.url), "utf8")
+function recording(name: string) {
+  return readFileSync(new URL(`./recordings/${name}.jsonl`, import.meta.url), "utf8")
     .trim()
     .split("\n")
     .map((line): Record<string, unknown> => JSON.parse(line));
+}
+
+// Why: before the bounded wait, a timeout went straight to failover. That decision must still replay.
+test("replays a journal timeout recorded before bounded recovery", async () => {
+  const events = recording("run-before-bounded-recovery");
+  await Worker.runReplayHistory({ workflowBundle: lab.bundle }, { events }, "run/unreachable");
+});
+
+// Why: runs already executing or closing when the worker updates have no summary-isolation patch marker and must replay.
+test("replays a recorded history from before summary isolation, both mid-run and during close", async () => {
+  const events = recording("run-before-isolated-summary");
   const openAt = (activityName: string) => {
     const scheduled = events.findLastIndex((e) =>
       JSON.stringify(e.activityTaskScheduledEventAttributes ?? null).includes(`"${activityName}"`),

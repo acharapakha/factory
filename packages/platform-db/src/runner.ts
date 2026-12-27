@@ -101,15 +101,29 @@ export function inspect(steps: Steps, rows: readonly Row[]) {
   return rows.length === steps.length ? "ready" : "expand";
 }
 
-async function checkInstalled(client: Client, steps: Steps, role: Role, database: string) {
+async function checkInstalled(
+  client: Client,
+  steps: Steps,
+  role: Role,
+  database: string,
+  read?: (client: Client) => Promise<void>,
+) {
   // Take the lock before the transaction so the snapshot includes any migration we waited for.
   await client.query("select pg_advisory_lock_shared(761478833)");
   await client.query("begin isolation level repeatable read read only");
   await checkRoles(client, role, database);
-  await checkCatalog(client, steps);
-  if (inspect(steps, (await client.query(history)).rows) !== "ready") throw new Error("Incompatible history");
+  // Only inventory needs to explain a different version before checking its catalog.
+  if (!read) await checkCatalog(client, steps);
+  const action = inspect(steps, (await client.query(history)).rows);
+  if (read && (action === "expand" || action === "RECOVERY_PLAN_REQUIRED")) return action;
+  if (action !== "ready") throw new Error("Incompatible history");
+  if (read) {
+    await checkCatalog(client, steps);
+    await read(client);
+  }
   await client.query("commit");
   await client.query("select pg_advisory_unlock_shared(761478833)");
+  return "ready" as const;
 }
 
 export function gate(steps: Steps, role: Service) {
@@ -222,7 +236,7 @@ function notConnected(error: unknown) {
   return "stopped";
 }
 
-export async function verify(steps: Steps, config: Credentials) {
+export async function verify(steps: Steps, config: Credentials, read?: (client: Client) => Promise<void>) {
   const role = "factory_migrator";
   try {
     const client = createClient(config, role, await config.password(role));
@@ -233,11 +247,10 @@ export async function verify(steps: Steps, config: Credentials) {
       } catch (error) {
         return notConnected(error);
       }
-      await checkInstalled(client, steps, role, config.database);
+      return await checkInstalled(client, steps, role, config.database, read);
     } finally {
       await client.end();
     }
-    return "ready";
   } catch {
     return "stopped";
   }

@@ -42,6 +42,7 @@ function facts(known: Case): Facts {
     work: {
       ...ids,
       status: known.status,
+      revision: "1",
       ...(known.lastChange && { lastTransitionAt: known.lastChange }),
       ...(known.stage && { stage: { stageId: known.stage, traversalSeq: 1, state: "running" } }),
       tasks: known.tasks
@@ -98,7 +99,10 @@ function said(known: Case): Said {
     const [now = "", next = "", ...more] = workText(facts(known)).split("\n");
     if (!next.startsWith("Next: ")) throw new Error(`The terminal's second line is not what comes next: ${next}`);
     const offers = ["resume", "cancel"].filter((verb) =>
-      more.some((line) => line.startsWith("  ") && line.endsWith(` ${verb} item`)),
+      more.some(
+        (line) =>
+          line.startsWith("  ") && line.endsWith(verb === "cancel" ? " cancel item --revision 1" : " resume item"),
+      ),
     );
     return { now, next: next.slice("Next: ".length), offers };
   } finally {

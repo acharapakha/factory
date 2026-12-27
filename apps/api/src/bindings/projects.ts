@@ -26,8 +26,10 @@ import { ensureProjectNamespace } from "@acharapakha/factory-platform/temporal";
 import { ProvisionError, readiness } from "@acharapakha/factory-platform-db";
 import { openDirectory, openSetupRepositories } from "@acharapakha/factory-platform-db/provision";
 import { Connection } from "@temporalio/client";
+import { StartError } from "./database.ts";
 import { clientAuth, logins, operatorError } from "./logins.ts";
 import { linearTracker, namesLinear, type OpenTracker } from "./project-source.ts";
+import { accountEmails } from "./scan.ts";
 
 const MAX_FILE = 64 * 1024;
 
@@ -193,11 +195,11 @@ async function askTracker(tracker: OpenTracker, connectorInstanceId: string, all
 
 type Defaults = ReturnType<typeof machineDefaults>;
 /** Everything that the file alone can show to be wrong. */
-function readProject(text: string, defaults: Defaults) {
+function readProject(text: string, defaults: Defaults, program = "/nonexistent") {
   const parsed = parseProjectFile(text, defaults);
   if (!parsed.ok) {
     const { code, line } = parsed.error;
-    throw new SetupProblem(`Project file, line ${line}: ${code === "project_secrets" ? projectSecrets : code}`);
+    throw new SetupProblem(`Project file, line ${line}: ${fileProblems[code] ?? code}`);
   }
   const { repos, connectors } = parsed.value.configuration;
   for (const repo of repos) github(repo);
@@ -207,7 +209,9 @@ function readProject(text: string, defaults: Defaults) {
       "The work-source connector needs connectorInstanceId linear:agent:<organization ID>:<organization name>, " +
         "with the name as it stands in Linear's addresses.",
     );
-  return { project: parsed.value, tracker: tracker?.connectorInstanceId };
+  // Constructing the reader checks the runtime arguments. Only calling it touches the program.
+  const claude = claudeReader(program, parsed.value.model);
+  return { project: parsed.value, tracker: tracker?.connectorInstanceId, claude };
 }
 
 /** The outside world of the command. A test replaces the parts it can't reach. */
@@ -235,9 +239,9 @@ async function setUp(file: string, env: Env, { namespace, copy, mergeRule, track
     throw new SetupProblem("FACTORY_WORKFLOW_BUILD must be a version of letters, digits, dots, plus, hyphens.");
   const { catalogue, presets, shippedPacks, ...packs } = await loadPacks();
   const defaults = machineDefaults({ image, dataRoot: folder }, { common: packs.common, presets });
-  const { project, tracker: linear } = readProject(text, defaults);
+  const { project, tracker: linear, claude } = readProject(text, defaults, program);
   const { model } = project;
-  const claude = claudeReader(program, model);
+  const addresses = await accountEmails(accountFile, [project.provider]);
 
   const secrets = fileSecretStore({ root: setting(env, "FACTORY_SECRETS_ROOT") });
   const database = async (role: "factory_app" | "factory_migrator") => {
@@ -278,10 +282,10 @@ async function setUp(file: string, env: Env, { namespace, copy, mergeRule, track
           await rm(path, { recursive: true });
           await get();
         });
-        if (await showsText(path, repo.baseRef, accountFile))
+        if (await showsText(path, repo.baseRef, addresses))
           throw new SetupProblem(
-            "The address of your Claude account appears in this repository, in a commit or a file. An agent that " +
-              "reads it ends its ticket. Use another Claude account or another repository for now.",
+            "A provider account address appears in this repository, in a commit or a file. An agent that " +
+              "reads it ends its ticket. Use another account or another repository for now.",
           );
       },
       async checkTracker() {
@@ -308,8 +312,13 @@ async function setUp(file: string, env: Env, { namespace, copy, mergeRule, track
   }
 }
 
-const projectSecrets =
-  "configuration.connectors names a secret-store. The agent's container can't get project secrets yet, so remove it.";
+const fileProblems: Record<string, string> = {
+  project_secrets:
+    "configuration.connectors names a secret-store. The agent's container can't get project secrets yet, so remove it.",
+  unsupported_profiles:
+    "Setup can't store additional profiles or explicit role bindings yet. Remove them from the file.",
+  reserved_review_profile: "This name is taken by the generated review profile. Remove the additional profile.",
+};
 const refusals: Record<SetupRefused["code"], string> = {
   owner_proof: "This setting loosens a protection and needs the owner's proof. Setup doesn't support that yet.",
   unknown_work_type: "No shipped pack has this workType.",
@@ -395,7 +404,8 @@ function keptMessage(kept: readonly ReleaseChange[], image: string): string {
 }
 
 export function setupMessage(error: unknown): string {
-  if (error instanceof SetupProblem || error instanceof DamagedPacks) return error.message;
+  if (error instanceof SetupProblem || error instanceof StartError || error instanceof DamagedPacks)
+    return error.message;
   if (error instanceof LoginError) return operatorError(error);
   if (error instanceof SetupRefused) {
     const { code, line, workTypes } = error;

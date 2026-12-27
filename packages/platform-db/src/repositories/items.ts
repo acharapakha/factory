@@ -245,6 +245,7 @@ const OUTLINE_REASONS = new Set([
   "head_moved",
   "host_unreadable",
   "inputs_unbound",
+  "journal_unread",
   "local_fix",
   "max_transitions",
   "merge_forbidden",

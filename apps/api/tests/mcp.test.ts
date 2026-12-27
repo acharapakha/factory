@@ -89,6 +89,34 @@ test("startup names unusable scan settings without printing their values", (t) =
   assert.match(String(start(env)[2]), /runner\/key.*at least 8 bytes/);
 });
 
+// Why: one short address in a longer file would cause every tool call to fail its exact scan.
+test("the tool server checks each provider address before opening the database", (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "factory-accounts-")));
+  t.after(() => rmSync(root, { recursive: true }));
+  for (const name of ["runner", "postgres"]) mkdirSync(join(root, name), { mode: 0o700 });
+  writeFileSync(join(root, "postgres/factory_app"), "password", { mode: 0o600 });
+  const file = join(root, "runner/account");
+  writeFileSync(file, "claude: one@example.invalid\ncodex: two@example.invalid\n", { mode: 0o600 });
+  writeFileSync(join(root, "runner/key"), "synthetic-runner-key", { mode: 0o600 });
+  const env = {
+    FACTORY_SECRETS_ROOT: root,
+    FACTORY_ACCOUNT_FILE: file,
+    FACTORY_INSTANCE_ID: "local",
+    FACTORY_MCP_PORT: "0",
+    PGPORT: "1",
+    FACTORY_SCANNER: execFileSync(process.execPath, ["../../packages/platform/scan/scripts/fetch-gitleaks.ts"], {
+      cwd: new URL("../", import.meta.url),
+      encoding: "utf8",
+    }).trim(),
+  };
+  assert.match(String(start(env)[2]), /The database .*not ready/);
+  writeFileSync(file, "claude: one@example.invalid\ncodex: a@b.co");
+  const [status, out, said] = start(env);
+  assert.deepEqual([status, out], [1, ""]);
+  assert.match(String(said), /FACTORY_ACCOUNT_FILE .*at least 8 bytes/);
+  assert.doesNotMatch(String(said), /@/);
+});
+
 // Why: without its database the service would refuse the owner's every command, and nobody would know why.
 test("the service stops when the database it was given can't be used", (t) => {
   assert.deepEqual(start({ PGHOST: "127.0.0.1", FACTORY_SECRETS_ROOT: "/missing" }), [

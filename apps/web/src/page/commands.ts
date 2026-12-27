@@ -14,11 +14,16 @@ export function approveCommand(projectId: string, approvalId: string, digest: st
 /** The command, or undefined when an ID is not one: it can come from the page's address or from an answer. */
 export function commandFor(
   projectId: string,
-  ...[verb, id]:
+  ...[verb, id, revision]:
     | ["list", id?: undefined]
-    | ["status" | "approve" | "reject" | "diff" | "cancel" | "resume" | "start", id: string]
+    | ["cancel", id: string, revision: string | undefined]
+    | ["status" | "approve" | "reject" | "diff" | "resume" | "start", id: string]
 ): string | undefined {
   if (!isId(projectId) || (id !== undefined && !isId(id))) return undefined;
   const words = ["node apps/cli/src/main.ts --project", projectId, verb, ...(id === undefined ? [] : [id])];
+  if (verb === "cancel") {
+    if (revision === undefined || !isId(revision)) return undefined;
+    words.push("--revision", revision);
+  }
   return words.join(" ");
 }

@@ -341,8 +341,8 @@ test("the transition fact preserves its scoped request and projection change", a
       stored = (JSON.parse(String(args[0])) as { body: unknown }).body;
       return [{ outcome: "inserted" }];
     }
-    if (sql.includes("aggregate_revisions")) return [{ revision: "1" }];
-    if (sql.includes("feed_heads")) return [{ position: "1" }];
+    if (sql.includes("aggregate_revisions")) return [{ revision: "2" }];
+    if (sql.includes("feed_heads")) return [{ position: "2" }];
     if (sql.includes("activity_results")) return [{}];
     if (sql.includes("items_projection") || sql.includes("fact_feed")) return [];
     if (sql.includes("public.intakes") || sql.includes("item_manifests")) return [];
@@ -394,6 +394,10 @@ test("the transition fact preserves its scoped request and projection change", a
     data: { schemaId: "urn:factory:pipeline:TransitionRecordRequest:1", value: request },
     evidence: [],
   });
+  // The outline keeps the fixed reason even though the last turn has no readable result.
+  const failed = { ...request, effectSeq: 2, toState: "failed", reasonRef: "journal_unread" } as const;
+  await recordItemTransition(ctx, failed, { expectedRevision: 0 }, { ...fact, eventId: "failed" });
+  assert.partialDeepStrictEqual(stored, { factType: "item.outline", statement: "Failed. Reason: journal_unread." });
 });
 
 const wake = {

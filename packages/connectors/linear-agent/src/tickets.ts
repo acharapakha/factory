@@ -40,6 +40,12 @@ export const IDENTIFIER = /^[A-Z][A-Z0-9]{0,9}-[1-9]\d{0,8}$/;
 /** Whole tickets per list call: a result over the agent's own limit is not returned at all. */
 const PAGE_SIZE = 10;
 const MAX_PAGES = 20;
+const RELATION_TYPES: ReadonlyMap<string, WorkSourceRelationType> = new Map([
+  ["blocks", "blocks"],
+  ["blockedBy", "blocks"],
+  ["related", "related"],
+  ["duplicate", "duplicate"],
+]);
 
 export function id(value: string, field: string): string {
   if (!ID.test(value)) throw invalid(field, "is not a Linear ID");
@@ -138,13 +144,7 @@ export function ticketReader(agent: LinearAgent, { instanceId, organization, all
   function toRelation(issueId: string, raw: RawIssue["relations"][number]): WorkSourceRelation {
     const forward = raw.direction === "outbound";
     if (!forward && raw.direction !== "inbound") throw malformed("unknown relation direction");
-    const types: Readonly<Record<string, WorkSourceRelationType>> = {
-      blocks: "blocks",
-      blockedBy: "blocks",
-      related: "related",
-      duplicate: "duplicate",
-    };
-    const type = types[raw.relationType] ?? "unknown";
+    const type = RELATION_TYPES.get(raw.relationType) ?? "unknown";
     if (type === "blocks" && forward !== (raw.relationType === "blocks")) throw malformed("unclear relation direction");
     const [from, to] = forward ? [issueId, raw.issue.id] : [raw.issue.id, issueId];
     // Linear's agent tools return no relation ID. The pair and the type name the edge.

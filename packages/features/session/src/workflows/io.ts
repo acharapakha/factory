@@ -100,8 +100,14 @@ export function declaredCalls(count: () => void) {
     prepareCommit: activity("session.prepareCommit.v1", (i) => callActivity("session.prepareCommit.v1", write, i)),
     provision: (hostId: string) =>
       activity("session.provision.v1", (i) => callActivity("session.provision.v1", host(hostId), i)),
-    readJournal: (hostId: string) =>
-      activity("session.readJournal.v1", (i) => callActivity("session.readJournal.v1", host(hostId), i)),
+    readJournal: (hostId: string, remainingMs?: number) => {
+      const options = host(hostId);
+      if (remainingMs !== undefined) {
+        options.scheduleToCloseTimeout = Math.min(60_000, remainingMs);
+        options.cancellationType = ActivityCancellationType.TRY_CANCEL;
+      }
+      return activity("session.readJournal.v1", (i) => callActivity("session.readJournal.v1", options, i));
+    },
     readTurn: activity("session.readTurn.v1", (i) => callActivity("session.readTurn.v1", control, i)),
     recordAssembly: activity("session.recordAssembly.v1", (i) => callActivity("session.recordAssembly.v1", write, i)),
     recordTransition: activity("session.recordTransition.v1", (i) =>

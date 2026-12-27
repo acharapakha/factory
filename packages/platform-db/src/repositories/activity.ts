@@ -219,9 +219,12 @@ function areaFirst(tx: Tx) {
   return { area, mark };
 }
 
+/** Finish a row already locked by the area once the batch has its final feed positions. */
+export type AfterPositions = (finish: (tx: Tx) => Promise<void>) => void;
+
 // Only repository modules bind operations. The package entry exports the resulting functions.
 export function recordActivityWith<Area extends object>(
-  bind: (tx: Tx, projectId: string) => Area,
+  bind: (tx: Tx, projectId: string, afterPositions: AfterPositions) => Area,
   lockOrder: "any" | "area_first" = "any",
 ) {
   return async function recordActivity(
@@ -252,11 +255,17 @@ export function recordActivityWith<Area extends object>(
         if (stored.operation !== operation || stored.digest !== hash) conflict();
         return stored.result;
       }
+      let finish: ((tx: Tx) => Promise<void>) | undefined;
+      const afterPositions: AfterPositions = (save) => {
+        if (lockOrder === "area_first" || finish) throw new StorageRefusal("lock_order", "late area write");
+        finish = save;
+      };
       const output = await tx.duringWrite((scoped) => {
         const ops = operations(scoped, project);
-        if (lockOrder === "any") return write(Object.freeze({ ...ops, area: Object.freeze(bind(scoped, project)) }));
+        if (lockOrder === "any")
+          return write(Object.freeze({ ...ops, area: Object.freeze(bind(scoped, project, afterPositions)) }));
         const order = areaFirst(scoped);
-        const area = Object.freeze(bind(order.area, project));
+        const area = Object.freeze(bind(order.area, project, afterPositions));
         const labelCursor = order.mark(ops.labelCursor);
         return write(
           Object.freeze({ ...ops, labelCursor, raiseContextLabels: order.mark(ops.raiseContextLabels), area }),
@@ -280,6 +289,7 @@ export function recordActivityWith<Area extends object>(
       );
       if (!saved) throw new Error("Activity result not saved");
       await assignPositions(tx, project, events);
+      if (finish) await tx.duringWrite(finish);
       return JSON.parse(result) as JsonValue;
     });
   };
