@@ -461,7 +461,7 @@ test("runner answers follow publication and still require the gateway grant", as
       return true;
     });
     const host = id => liveAnswers({ projectId: id, key: "k".repeat(43), url: server.url });
-    const ask = id => host(id).checked({ projectId: id, passed: [] });
+    const ask = id => host(id).checked({ projectId: id, runnerStart: 1, sequence: 1, passed: [] });
     try {
       await assert.rejects(ask(projectId));
       publish([projectId]);
@@ -486,7 +486,7 @@ test("runner answers follow publication and still require the gateway grant", as
       const refused = await fetch(server.url + "/host/v1/projects/" + unknown + "/checked", {
         method: "POST",
         headers: { authorization: "Bearer " + "k".repeat(43) },
-        body: JSON.stringify({ projectId: unknown, passed: [] }),
+        body: JSON.stringify({ projectId: unknown, runnerStart: 1, sequence: 1, passed: [] }),
       });
       assert.equal(refused.status, 409);
       assert.deepEqual(await refused.json(), { code: "scope_mismatch" });
