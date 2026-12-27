@@ -25,12 +25,16 @@ properties:
           description: The client-generated request ID, visible only to the caller who submitted it.
           type: string
           format: uuid
+        # These are the submitted values, even when discovery returns another spelling.
+        repository: { $ref: "urn:factory:projects:ProjectRepository:1" }
+        linearTeam: { $ref: "urn:factory:projects:ProjectTeamName:1" }
         state: { $ref: "urn:factory:projects:InstanceProjectState:1" }
         since: { $ref: "urn:factory:common:Instant:1" }
         found:
           type: object
           additionalProperties: false
-          required: [repository, account, baseBranch, team, profile, model, workType, allowedHosts, skippedPaths]
+          required:
+            [repository, account, baseBranch, team, profile, model, effort, workType, allowedHosts, skippedPaths]
           properties:
             repository: { $ref: "urn:factory:projects:ProjectRepository:1" }
             account: { type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$" }
@@ -38,23 +42,37 @@ properties:
             team: { $ref: "urn:factory:projects:ProjectTeamMatch:1" }
             profile: { $ref: "urn:factory:common:Id:1" }
             model: { $ref: "urn:factory:common:Id:1" }
+            effort: { $ref: "urn:factory:common:Id:1" }
             workType: { $ref: "urn:factory:common:Id:1" }
             allowedHosts: { type: array, maxItems: 0, items: { type: string } }
             skippedPaths:
               description: Protective path patterns from the source project that were omitted.
               type: array
-              items: { type: string, pattern: '^(?!\s*$)[^\p{Cc}\p{Cs}\p{Zl}\p{Zp}]+$' }
+              items: { type: string, maxLength: 1024, pattern: '^(?!\s{1,1024}$)[^\p{Cc}\p{Cs}\p{Zl}\p{Zp}]{1,1024}$' }
         problem:
           type: object
           additionalProperties: false
           required: [step, code]
           properties:
             step:
-              description: Checking, or the setup step that failed.
+              description: Checking, or the setup step where the problem occurred.
               type: string
-              pattern: "^[a-z][a-z0-9_]{0,63}$"
+              enum:
+                [
+                  checking,
+                  temporal_route,
+                  nats_account,
+                  storage_root,
+                  knowledge_index,
+                  repository_copy,
+                  ticket_tracker,
+                  settings,
+                  runtime_release,
+                  capacity,
+                  access,
+                ]
             code: { $ref: "urn:factory:projects:ProjectRequestProblemCode:1" }
-            subject: { $ref: "urn:factory:common:Id:1" }
+            subject: { $ref: "urn:factory:projects:ProjectName:1" }
             matches:
               type: array
               items: { $ref: "urn:factory:projects:ProjectTeamMatch:1" }

@@ -6,6 +6,7 @@ import type { ProjectName } from "../projects/ProjectName.ts";
 import type { ProjectRepository } from "../projects/ProjectRepository.ts";
 import type { ProjectRequestProblemCode } from "../projects/ProjectRequestProblemCode.ts";
 import type { ProjectTeamMatch } from "../projects/ProjectTeamMatch.ts";
+import type { ProjectTeamName } from "../projects/ProjectTeamName.ts";
 import type { GitBranchName } from "../tools/GitBranchName.ts";
 
 /**
@@ -24,6 +25,8 @@ export interface InstanceProjects {
      * The client-generated request ID, visible only to the caller who submitted it.
      */
     requestId?: string;
+    repository?: ProjectRepository;
+    linearTeam?: ProjectTeamName;
     state: InstanceProjectState;
     since?: Instant;
     found?: {
@@ -33,6 +36,7 @@ export interface InstanceProjects {
       team: ProjectTeamMatch;
       profile: Id;
       model: Id;
+      effort: Id;
       workType: Id;
       /**
        * @maxItems 0
@@ -45,11 +49,22 @@ export interface InstanceProjects {
     };
     problem?: {
       /**
-       * Checking, or the setup step that failed.
+       * Checking, or the setup step where the problem occurred.
        */
-      step: string;
+      step:
+        | "checking"
+        | "temporal_route"
+        | "nats_account"
+        | "storage_root"
+        | "knowledge_index"
+        | "repository_copy"
+        | "ticket_tracker"
+        | "settings"
+        | "runtime_release"
+        | "capacity"
+        | "access";
       code: ProjectRequestProblemCode;
-      subject?: Id;
+      subject?: ProjectName;
       matches?: ProjectTeamMatch[];
     };
   }[];

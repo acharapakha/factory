@@ -94,6 +94,21 @@ export function envelope(o: Operation) {
   return o.scope === "instance" && !o.reservedTenant ? "MachineCommand" : "Command";
 }
 
+export function jsonRequestId(input: JsonObject | undefined, output: JsonObject | undefined) {
+  const hasRequestId = (schema: JsonObject | undefined) => {
+    const field = isObject(schema?.properties) ? schema.properties.requestId : undefined;
+    return (
+      schema?.type === "object" &&
+      Array.isArray(schema.required) &&
+      schema.required.includes("requestId") &&
+      isObject(field) &&
+      field.type === "string" &&
+      field.format === "uuid"
+    );
+  };
+  return hasRequestId(input) && hasRequestId(output) ? "requestId" : undefined;
+}
+
 function methodName({ operationId }: Operation) {
   return operationId.charAt(0).toLowerCase() + operationId.slice(1);
 }
@@ -179,9 +194,13 @@ export function renderSdk(rows: readonly Operation[], schemas: readonly Authored
     if (o.inputSchemaId && o.plainJson) {
       const input = guard(o.inputSchemaId);
       use("../generated/index.ts", `type ${input}`);
+      use("../src/rules.ts", "checkRules");
       params.push(`body:${input}`);
-      checks.push(`!validate${input}(body)`);
-      if (o.operationId === "RequestProject") bindings.push("result.requestId === body.requestId");
+      checks.push(
+        `!validate${input}(body) || checkRules(body, { schemaId: ${JSON.stringify(o.inputSchemaId)} }).length`,
+      );
+      const field = jsonRequestId(inputSchema, byId.get(o.outputSchemaId)?.schema);
+      if (field) bindings.push(`result.${field} === body.${field}`);
     } else if (o.inputSchemaId && hasBody) {
       const template = envelope(o);
       const input = guard(o.inputSchemaId);

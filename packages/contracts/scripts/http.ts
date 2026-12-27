@@ -14,7 +14,7 @@ import { bundle, expand, lintedSchemas } from "./generate.ts";
 import { contentFreeMachine } from "./machine.ts";
 import { isTemplate } from "./profile.ts";
 import { type Authored, isJson, isObject, type Json, type JsonObject, parseId } from "./schemas.ts";
-import { envelope, pathParameterNames, queryOf, readFields, renderSdk, targetField } from "./sdk.ts";
+import { envelope, jsonRequestId, pathParameterNames, queryOf, readFields, renderSdk, targetField } from "./sdk.ts";
 
 const FILE = "http/operations.yaml";
 const PROJECT = "/v1/projects/{projectId}";
@@ -169,6 +169,7 @@ function lint(rows: Operation[], schemas: readonly Authored[], report: (line: st
         method !== "POST" ||
         scope !== "instance" ||
         !input ||
+        !jsonRequestId(authored.get(input), authored.get(output)) ||
         o.idempotency !== "C" ||
         o.status !== 202 ||
         output === receipt(scope) ||
@@ -182,7 +183,7 @@ function lint(rows: Operation[], schemas: readonly Authored[], report: (line: st
         fail(
           "plain-json",
           "has an invalid plain JSON declaration",
-          "Use an instance POST returning its result with 202",
+          "Use an instance POST returning its result with 202 and require a UUID requestId in both schemas",
         );
     } else if (method === "GET") {
       if (o.status !== 200 || o.idempotency !== "R" || resultSchemaId || o.requiresRevision)
@@ -398,8 +399,8 @@ function envelopeId(o: Operation) {
 }
 
 function inputMetadata(o: Operation, byId: ReadonlyMap<string, JsonObject>) {
-  if (o.plainJson) return null;
   const { inputSchemaId: schemaId } = o;
+  if (schemaId && o.plainJson) return { kind: "json", schemaId };
   const schema = schemaId && byId.get(schemaId);
   const properties = schema && isObject(schema.properties) ? schema.properties : {};
   if (schemaId && o.method !== "GET") {
@@ -489,7 +490,6 @@ function build(root: string, report: (line: string) => void = () => {}) {
       path: o.path,
       scope: o.scope,
       status: o.status,
-      ...(o.plainJson ? { jsonBodySchemaId: o.inputSchemaId } : {}),
       input: inputMetadata(o, byId),
     }))
     .sort((a, b) => (a.operationId < b.operationId ? -1 : 1));

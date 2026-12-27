@@ -6,4 +6,4 @@ description: A Linear team name or search key without surrounding whitespace, co
 type: string
 minLength: 1
 maxLength: 100
-pattern: '^[^\s\p{Cc}\p{Cs}](?:[^\p{Cc}\p{Cs}\p{Zl}\p{Zp}]*[^\s\p{Cc}\p{Cs}])?$'
+pattern: '^[^\s\p{Cc}\p{Cs}](?:[^\p{Cc}\p{Cs}\p{Zl}\p{Zp}]{0,98}[^\s\p{Cc}\p{Cs}])?$'

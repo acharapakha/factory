@@ -1538,6 +1538,8 @@
                   "type": "string",
                   "format": "uuid"
                 },
+                "repository": { "$ref": "#/components/schemas/ProjectRepository_v1" },
+                "linearTeam": { "$ref": "#/components/schemas/ProjectTeamName_v1" },
                 "state": { "$ref": "#/components/schemas/InstanceProjectState_v1" },
                 "since": { "$ref": "#/components/schemas/Instant_v1" },
                 "found": {
@@ -1550,6 +1552,7 @@
                     "team",
                     "profile",
                     "model",
+                    "effort",
                     "workType",
                     "allowedHosts",
                     "skippedPaths"
@@ -1561,12 +1564,17 @@
                     "team": { "$ref": "#/components/schemas/ProjectTeamMatch_v1" },
                     "profile": { "$ref": "#/components/schemas/Id_v1" },
                     "model": { "$ref": "#/components/schemas/Id_v1" },
+                    "effort": { "$ref": "#/components/schemas/Id_v1" },
                     "workType": { "$ref": "#/components/schemas/Id_v1" },
                     "allowedHosts": { "type": "array", "maxItems": 0, "items": { "type": "string" } },
                     "skippedPaths": {
                       "description": "Protective path patterns from the source project that were omitted.",
                       "type": "array",
-                      "items": { "type": "string", "pattern": "^(?!\\s*$)[^\\p{Cc}\\p{Cs}\\p{Zl}\\p{Zp}]+$" }
+                      "items": {
+                        "type": "string",
+                        "maxLength": 1024,
+                        "pattern": "^(?!\\s{1,1024}$)[^\\p{Cc}\\p{Cs}\\p{Zl}\\p{Zp}]{1,1024}$"
+                      }
                     }
                   }
                 },
@@ -1576,12 +1584,24 @@
                   "required": ["step", "code"],
                   "properties": {
                     "step": {
-                      "description": "Checking, or the setup step that failed.",
+                      "description": "Checking, or the setup step where the problem occurred.",
                       "type": "string",
-                      "pattern": "^[a-z][a-z0-9_]{0,63}$"
+                      "enum": [
+                        "checking",
+                        "temporal_route",
+                        "nats_account",
+                        "storage_root",
+                        "knowledge_index",
+                        "repository_copy",
+                        "ticket_tracker",
+                        "settings",
+                        "runtime_release",
+                        "capacity",
+                        "access"
+                      ]
                     },
                     "code": { "$ref": "#/components/schemas/ProjectRequestProblemCode_v1" },
-                    "subject": { "$ref": "#/components/schemas/Id_v1" },
+                    "subject": { "$ref": "#/components/schemas/ProjectName_v1" },
                     "matches": { "type": "array", "items": { "$ref": "#/components/schemas/ProjectTeamMatch_v1" } }
                   }
                 }
@@ -1601,12 +1621,13 @@
         "$comment": "lifecycle: draft.",
         "description": "A GitHub owner and repository, optionally prefixed by https://github.com/ and followed by a .git suffix and a trailing slash. The repository name alone is 1 to 100 characters.",
         "type": "string",
-        "pattern": "^(?:https://github\\.com/)?[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}/(?!\\.{0,2}(?:\\.[gG][iI][tT])?/?$)(?!.*(?:\\.[gG][iI][tT]){2}/?$)[A-Za-z0-9._-]{1,100}(?:\\.[gG][iI][tT])?/?$"
+        "maxLength": 164,
+        "pattern": "^(?:https://github\\.com/)?[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}/(?!\\.{0,2}(?:\\.[gG][iI][tT])?/?$)(?!.{0,100}(?:\\.[gG][iI][tT]){2}/?$)[A-Za-z0-9._-]{1,100}(?:\\.[gG][iI][tT])?/?$"
       },
       "ProjectRequestProblemCode_v1": {
         "title": "ProjectRequestProblemCode",
         "$comment": "lifecycle: draft.",
-        "description": "A reason a project request was refused.",
+        "description": "A problem while checking or setting up a project request.",
         "type": "string",
         "enum": [
           "repository_not_found",
@@ -1623,7 +1644,8 @@
           "passthrough_on",
           "project_files_invalid",
           "factory_outdated",
-          "setup_failed"
+          "setup_failed",
+          "database_unavailable"
         ]
       },
       "ProjectTeamMatch_v1": {
@@ -1645,7 +1667,7 @@
         "type": "string",
         "minLength": 1,
         "maxLength": 100,
-        "pattern": "^[^\\s\\p{Cc}\\p{Cs}](?:[^\\p{Cc}\\p{Cs}\\p{Zl}\\p{Zp}]*[^\\s\\p{Cc}\\p{Cs}])?$"
+        "pattern": "^[^\\s\\p{Cc}\\p{Cs}](?:[^\\p{Cc}\\p{Cs}\\p{Zl}\\p{Zp}]{0,98}[^\\s\\p{Cc}\\p{Cs}])?$"
       },
       "RequestProjectInput_v1": {
         "title": "RequestProjectInput",
