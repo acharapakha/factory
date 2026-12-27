@@ -192,7 +192,9 @@ async function setup(
     const auth = login === null ? "" : `Proxy-Authorization: Basic ${Buffer.from(login).toString("base64")}\r\n`;
     socket.write(`CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n${auth}\r\n`);
     t.after(() => socket.destroy());
-    const [reply] = await once(socket, "data");
+    const waiting = new AbortController();
+    socket.once("close", () => waiting.abort());
+    const [reply] = await once(socket, "data", { signal: waiting.signal });
     return { socket, status: Number(/^HTTP\/1\.1 (\d+)/.exec(String(reply))?.[1]) };
   }
   /** A tunnel that is open and has carried the greeting both ways. */
@@ -431,10 +433,14 @@ test("idle connections count against the run before CONNECT", { timeout: 30_000 
   for (const socket of idle) socket.destroy();
   // The proxy learns of each close on its own time. The test's own limit ends the wait.
   for (;;) {
-    const { status, socket } = await ask();
-    if (status === 200) break;
-    assert.equal(status, 503);
-    socket.destroy();
+    // A refusal can close before its reply reaches us, with or without a socket error.
+    const asked = await ask().catch(({ code }: NodeJS.ErrnoException) =>
+      assert.match(code ?? "", /^(ECONNRESET|EPIPE|ABORT_ERR)$/),
+    );
+    if (!asked) continue;
+    if (asked.status === 200) break;
+    assert.equal(asked.status, 503);
+    asked.socket.destroy();
   }
 });
 
@@ -705,9 +711,90 @@ test("unchanged settings are read once across polls and unknown connections", as
   assert.deepEqual(await answers(2), ["readSync", "no_run"]);
 });
 
-// Why: a run's container may connect before the next poll has read its settings, and tools don't ask twice.
-test("a run that connects right after its settings were written is let in", async (t) => {
-  const { ask, write } = await setup(t, { runs: [] });
+// Hold the poll and the refusal timers separately. Report each CONNECT after the proxy has handled it.
+const holdPoll = `
+  import { Server } from "node:http";
+  import { mock } from "node:test";
+  mock.timers.enable({ apis: ["setTimeout"] });
+  let now = 0, requests = 0, first;
+  performance.now = () => now;
+  const listen = Server.prototype.listen;
+  Server.prototype.listen = function (...args) {
+    this.on("connect", (_, socket) => {
+      first ??= socket;
+      process.send({ entry: { request: ++requests, written: socket.bytesWritten } });
+    });
+    return listen.apply(this, args);
+  };
+  globalThis.setInterval = (poll) => process.on("message", (action) => {
+    if (action === "close") return first.destroy();
+    if (action.poll !== undefined) {
+      now += action.poll;
+      return poll();
+    }
+    now += action;
+    mock.timers.tick(action);
+    process.send({ entry: { now } });
+  });
+`;
+
+// A run's container may connect before the next poll has read its settings, and tools don't ask twice.
+test("a run that connects right after its settings were written waits for one poll", async (t) => {
+  const { ask, child, line, resolved, write } = await setup(t, { runs: [], beforeStart: holdPoll });
   write([run([host])]);
+  const reply = ask();
+  assert.equal((await line({ request: 1 })).written, 0);
+  assert.deepEqual(resolved(), []);
+  child.send({ poll: 0 });
+  assert.equal((await reply).status, 200);
+});
+
+test("a full login queue refuses overflow, leaves room for known runs and frees a slot on close", async (t) => {
+  const { ask, child, line, write } = await setup(t, { beforeStart: holdPoll });
+  const unknown = () => ask(undefined, "added:");
+  const first = unknown();
+  await line({ request: 1 });
+  const limit = 32;
+  const waiting = Array.from({ length: limit - 1 }, unknown);
+  await line({ request: limit });
+  const overflow = unknown();
+  await line({ answer: "no_run" });
+  assert.equal((await overflow).status, 407);
   assert.equal((await ask()).status, 200);
+
+  child.send("close");
+  await assert.rejects(first, { code: "ABORT_ERR" });
+  await line({ answer: "broken" });
+  write([run([host], { tokenSha256: sha256("added") })], projectFile);
+  waiting.push(unknown());
+  await line({ request: limit + 3 }); // Overflow, known run, replacement.
+  child.send({ poll: 0 });
+  for (const reply of waiting) assert.equal((await reply).status, 200);
+});
+
+test("each unknown login times out after 500 ms even without a poll", async (t) => {
+  const { ask, child, line, write } = await setup(t, { runs: [], beforeStart: holdPoll });
+  const first = ask();
+  await line({ request: 1 });
+  child.send(1);
+  await line({ now: 1 });
+  const second = ask();
+  await line({ request: 2 });
+  child.send(499);
+  await line({ answer: "no_run" });
+  assert.equal((await first).status, 407);
+  write([run([host])]);
+  child.send({ poll: 0 });
+  assert.equal((await second).status, 200);
+});
+
+// A slow synchronous scan can finish before the refusal timer gets to run.
+test("a poll that finishes at the login deadline cannot admit the run", async (t) => {
+  const { ask, child, line, resolved, write } = await setup(t, { runs: [], beforeStart: holdPoll });
+  const reply = ask();
+  await line({ request: 1 });
+  write([run([host])]);
+  child.send({ poll: 500 });
+  assert.equal((await reply).status, 407);
+  assert.deepEqual(resolved(), []);
 });

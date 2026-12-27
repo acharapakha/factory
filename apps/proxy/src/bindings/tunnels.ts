@@ -52,6 +52,7 @@ interface Tunnel {
 
 const maxPerRun = 256;
 const maxConnections = 2048;
+const maxWaiting = 32;
 const maxSettingsBytes = 1024 * 1024;
 const maxFiles = 64;
 const idleMs = 300_000;
@@ -182,7 +183,6 @@ export async function startProxy(options: ProxyOptions) {
 
   function decide() {
     for (const connection of undecided) connection();
-    undecided.clear();
   }
 
   function refuse(client: Duplex, host: string | null, answer: Refusal) {
@@ -297,18 +297,30 @@ export async function startProxy(options: ProxyOptions) {
     const host = isHostName(name) ? name : null;
     const digest = tokenDigest(request.headers["proxy-authorization"]);
     if (!digest || localAddress === undefined) return refuse(client, host, "no_run");
-    const answer = () => {
-      if (client.destroyed) return log({ host, sent: 0, received: 0, answer: "broken" });
-      const run = findRun(runs, digest, localAddress);
+    const answer = (run: Run | undefined) => {
       if (!run) return refuse(client, host, "no_run");
       if (host === null || port !== "443" || !run.hosts.has(host)) return refuse(client, host, "host_not_listed");
       void open(client, head, { file: run.file, digest, localAddress, host });
     };
-    if (findRun(runs, digest, localAddress)) return answer();
-    // A run may connect right after its settings were written, so an unknown login waits for the next poll.
-    // It doesn't cause a read of its own: any client could then make the proxy scan the folder.
+    const run = findRun(runs, digest, localAddress);
+    if (run || undecided.size >= maxWaiting) return answer(run);
+
+    // A new run may connect just before the poll reads its file. Never scan on a client's behalf.
+    const deadline = performance.now() + pollMs;
+    const check = () => finish(findRun(runs, digest, localAddress));
+    const cancel = () => finish(undefined);
+    const finish = (found: Run | undefined) => {
+      undecided.delete(check);
+      clearTimeout(timer);
+      client.off("close", cancel);
+      if (client.destroyed) return log({ host, sent: 0, received: 0, answer: "broken" });
+      // A synchronous scan can finish after the deadline but before the timer fires.
+      answer(performance.now() < deadline ? found : undefined);
+    };
+    const timer = setTimeout(cancel, pollMs);
     client.on("error", () => client.destroy());
-    undecided.add(answer);
+    client.once("close", cancel);
+    undecided.add(check);
   });
 
   const listening = Promise.withResolvers<void>();
