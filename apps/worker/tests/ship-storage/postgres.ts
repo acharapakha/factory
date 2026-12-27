@@ -2,33 +2,44 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { before, type TestContext, test } from "node:test";
+import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
 import {
   type ActorRef,
   type ClientPrincipal,
   type GateAssessmentInput,
   validateApprovalEvidenceBundle,
   validateApprovalResponse,
+  validateAssignmentId,
   validateCommandId,
+  validateCriticalMark,
   validateDigest,
   validateId,
   validateItemId,
   validateProjectId,
   validateStageRequest,
 } from "@acharapakha/factory-contracts";
-import { digest } from "@acharapakha/factory-contracts/digest";
+import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
 import type { Instant } from "@acharapakha/factory-contracts/kernel";
 import {
   type BrokerDependencies,
   type BrokerStore,
   brokerActivities,
   brokerStore,
+  readFailedMerge,
   readShipment,
 } from "@acharapakha/factory-features/broker/activities";
-import { approvalActivities, closeItemApprovals } from "@acharapakha/factory-features/human-desk/activities";
+import {
+  type AutomaticFinding,
+  approvalActivities,
+  closeItemApprovals,
+  readAutomaticReturn,
+  recordAutomaticReturn,
+} from "@acharapakha/factory-features/human-desk/activities";
+import { approvalApi } from "@acharapakha/factory-features/human-desk/api";
 import { pipelineActivities } from "@acharapakha/factory-features/pipeline/activities";
 import {
   acceptedLookup,
@@ -90,13 +101,21 @@ interface Tip {
  * A code host with one branch and one pull request. Opening the pull request works, but its answer gets lost.
  * With `lateMerge` so does the answer to the merge, which makes that commit.
  */
-function fakeHost(branch: string, tip: Tip, lateMerge?: string) {
+function fakeHost(branch: string, tip: Tip, lateMerge?: string, pushed?: string) {
   const mergeCommitSha = lateMerge ?? merged;
   const sent: string[] = [];
-  let ref: string | null = null;
-  let pr: Parameters<BrokerDependencies["host"]["openPr"]>[0] | null = null;
+  let ref: string | null = pushed ?? null;
+  type Text = Pick<
+    Parameters<BrokerDependencies["host"]["openPr"]>[0],
+    "title" | "body" | "expectedRepresentationDigest"
+  >;
+  let pr: Text | null = pushed
+    ? { title: "Original", body: "", expectedRepresentationDigest: digest("original") }
+    : null;
   let landed: ReturnType<typeof digest> | null = null;
   let isMerged = false;
+  const checks = { failed: false, at };
+  const pull = { head: pushed };
   const absent = (probe: "ref_equals_sha" | "pr_exists_matching" | "pr_merged_at_sha") =>
     ({
       ok: true,
@@ -125,7 +144,7 @@ function fakeHost(branch: string, tip: Tip, lateMerge?: string) {
     liveFacts: async ({ prNumber }) => ({
       ok: true,
       value: {
-        checkedAtMs: at,
+        checkedAtMs: checks.at,
         repo_visibility: { status: "known", visibility: "private", ownerType: "Organization", defaultBranch: "main" },
         audience: { status: "known", members: [], teams: [], appInstallations: [] },
         integrations: { status: "known", webhooks: [], appInstallations: [] },
@@ -144,8 +163,18 @@ function fakeHost(branch: string, tip: Tip, lateMerge?: string) {
           status: "known",
           checks: {
             headSha: tip.head,
-            overall: ref ? "green" : "none",
-            entries: ref ? [{ name: "test", kind: "check_run", status: "completed", conclusion: "success" }] : [],
+            overall: checks.failed ? "failed" : ref ? "green" : "none",
+            entries: ref
+              ? [
+                  {
+                    name: "test",
+                    kind: "check_run",
+                    status: "completed",
+                    ...(checks.failed && { appId: 1, checkRunId: 5, suiteId: 6 }),
+                    conclusion: checks.failed ? "failure" : "success",
+                  },
+                ]
+              : [],
           },
         },
         pr_state:
@@ -158,7 +187,7 @@ function fakeHost(branch: string, tip: Tip, lateMerge?: string) {
                   merged: isMerged,
                   draft: false,
                   headRef: branch,
-                  headSha: tip.head,
+                  headSha: pull.head ?? ref ?? tip.head,
                   baseRef: "main",
                   baseSha: tip.base,
                   title: pr.title,
@@ -185,7 +214,13 @@ function fakeHost(branch: string, tip: Tip, lateMerge?: string) {
       pr = input;
       throw new Error("connection reset");
     },
-    updatePr: async () => assert.fail("no pull request was open"),
+    updatePr: async (input) => {
+      if (input.prNumber === 7 && input.expectedPreviousRepresentationDigest === pr?.expectedRepresentationDigest) {
+        sent.push("update");
+        pr = input;
+      }
+      throw new Error("connection reset");
+    },
     mergePr: async ({ expectedPrRepresentationDigest: representationDigest }) => {
       sent.push("merge");
       isMerged = true;
@@ -222,7 +257,7 @@ function fakeHost(branch: string, tip: Tip, lateMerge?: string) {
             result: {
               variant: "present_matching",
               targetId: "org/repo#7",
-              evidence: { probe: "pr_exists_matching", ...evidence() },
+              evidence: { probe: pushed ? "pr_matches_digest" : "pr_exists_matching", ...evidence() },
             },
           },
     probeMerge: async () =>
@@ -251,7 +286,7 @@ function fakeHost(branch: string, tip: Tip, lateMerge?: string) {
   const landPush = () => {
     ref = tip.head;
   };
-  return { host, sent, land, landPush };
+  return { host, sent, land, landPush, checks, pull };
 }
 
 function shipSource(branch: string, tip: Tip): ShipSource {
@@ -295,7 +330,40 @@ async function asOperator(text: string, values: readonly unknown[]) {
 /** More items like the seeded ones, copied before a test changes these. */
 before(async () => {
   for (const table of ["items_projection", "change_summaries"])
-    for (const itemId of ["joined", "joined-late", "joined-back", "crossed", "sent-back", "rejected"])
+    for (const itemId of [
+      "red",
+      "returned",
+      "twice",
+      "joined",
+      "joined-late",
+      "joined-back",
+      "crossed",
+      "sent-back",
+      "rejected",
+      "ci-duplicate",
+      "ci-wrong",
+      "ci-joined",
+      "ci-other-head",
+      "ci-changed",
+      "ci-withheld",
+      "ci-replay",
+      "ci-full",
+      "ci-finding",
+      "ci-open",
+      "ci-existing",
+      "ci-closed",
+      "ci-cancel",
+      "ci-first",
+      "ci-owner",
+      "ci-last",
+      "ci-old-owner",
+      "ci-old-last",
+      "ci-late",
+      "ci-moved",
+      "ci-reserved",
+      "ci-proof",
+      "ci-private",
+    ])
       await asOperator(
         `insert into public.${table} select (jsonb_populate_record(t, jsonb_build_object('item_id', $1::text))).* from public.${table} t where item_id='shipped'`,
         [itemId],
@@ -312,6 +380,7 @@ type Asked = Pick<Extract<Verdict, { variant: "owner_required" }>, "approvalScop
 /** What the gate and the broker are told of a change, and its commits. Without one the commits say it all. */
 interface Lookup {
   readonly tip: Tip;
+  readonly pushed?: string;
   look(): { source: ShipSource; input: Awaited<ReturnType<Parameters<typeof brokerStore>[1]["resolve"]>> };
 }
 
@@ -319,7 +388,7 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
   const branch = `factory/${itemId}`;
   const tip: Tip = lookup ? { ...lookup.tip } : { head, base };
   /** What a join of the change makes, and how often one was made. */
-  const joins = { made: 0, outcome: (): JoinOutcome | Promise<JoinOutcome> => ({ variant: "unmoved" }) };
+  const joins = { made: 0, refusal: "", outcome: (): JoinOutcome | Promise<JoinOutcome> => ({ variant: "unmoved" }) };
   const password = process.env.FACTORY_APP_PASSWORD;
   assert.ok(password);
   const ready = { open: true };
@@ -345,18 +414,22 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
     { scope: { projectId: service.projectId }, applyPoint: "next_session" },
     resolveTestSettings,
   );
-  const { host, sent, land, landPush } = fakeHost(branch, tip, lateMerge);
+  const { host, sent, land, landPush, checks, pull } = fakeHost(branch, tip, lateMerge, lookup?.pushed);
   // Runs after a commit of the broker, where a crash or another writer can come in between.
   // `body` stands in for an operation record that no longer decodes.
   // `waited` moves the clock of the broker on.
   const after: { commit?: () => Promise<unknown>; body?: object; waited: number } = { waited: 0 };
+  const comparison = { available: true };
   const gateStore = shipStore(service, {
     source: async () => lookup?.look().source ?? shipSource(branch, tip),
-    join: async () => async () => {
-      joins.made += 1;
-      return joins.outcome();
+    join: async () => {
+      if (joins.refusal) return { variant: "refused", reason: joins.refusal };
+      return async () => {
+        joins.made += 1;
+        return joins.outcome();
+      };
     },
-    async facts(_input, source, read) {
+    async facts(_input, source, read, firstFailedHead) {
       const settings = await read.settingsSnapshot(machineId);
       assert.ok(settings);
       const diffDigest = `sha256:${createHash("sha256").update("diff").digest("hex")}`;
@@ -377,11 +450,16 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
         validation: { status: "missing" },
         declaredScope: { globs: ["src/**"], contractTests: [], evidenceRefs: [] },
         steers: { status: "present", steers: [] },
-        mayReturn: false,
+        mayReturn: itemId.startsWith("ci-"),
         amendments: [],
         justifications: [],
         actor: control,
-        critical: { files: [{ path: "src/a.ts", change: "changed" }], paths: [], ownSources: ["text"] },
+        critical: {
+          files: [{ path: "src/a.ts", change: "changed" }],
+          paths: [],
+          ownSources: ["text"],
+          ...(firstFailedHead && comparison.available && { afterRed: { headRevision: firstFailedHead, paths: [] } }),
+        },
         evidence: [{ variant: "diff", digest: diffDigest, ref }],
       };
     },
@@ -533,7 +611,7 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
       gate,
       gateStore,
     },
-    ...{ joins, tip },
+    ...{ host, joins, tip, checks, pull, comparison },
     ...{ mergeStepId, operation, operationId, probe, proposal, ready, request, sent, service, verdict },
   };
 }
@@ -630,7 +708,11 @@ test("an approved change ships through the broker and the gate on PostgreSQL", a
 });
 
 /** The owner cancels. The item is stopping from here on, and its approvals are closed. */
-async function cancel({ desk, service, approvalId }: Awaited<ReturnType<typeof factory>>, item: string) {
+async function cancel(
+  { desk, service, approvalId }: Awaited<ReturnType<typeof factory>>,
+  item: string,
+  cause = "item_cancelled",
+) {
   const itemId: string = item;
   assert.ok(validateItemId(itemId));
   let commandKey: string | undefined;
@@ -672,7 +754,7 @@ async function cancel({ desk, service, approvalId }: Awaited<ReturnType<typeof f
     commandKey,
   });
   const { state } = (await readApproval(service, approvalId)) ?? {};
-  assert.ok(state?.tag === "voided" && state.cause === "item_cancelled");
+  assert.ok(state?.tag === "voided" && state.cause === cause);
 }
 
 async function shipToMerge(f: Awaited<ReturnType<typeof factory>>) {
@@ -694,6 +776,51 @@ async function settle(f: Awaited<ReturnType<typeof factory>>, stepId: string) {
   });
   assert.equal(settled.receiptState, "verified");
 }
+
+// Storage releases the use against the original allowed check, even though a later read ends the operation.
+test("a late failed check and the released merge use are stored together", async (t) => {
+  const f = await factory(t, "red");
+  await shipToMerge(f);
+  const { liveFacts } = f.host;
+  let red = true;
+  f.host.liveFacts = async (target) => {
+    const read = await liveFacts(target);
+    if (!read.ok || !red) return read;
+    const checks = {
+      headSha: head,
+      overall: "failed",
+      entries: [{ name: "test", kind: "check_run", status: "completed", conclusion: "failure", checkRunId: 42 }],
+    } as const;
+    return {
+      ok: true,
+      value: { ...read.value, checkedAtMs: at + f.after.waited, checks_on_head: { status: "known", checks } },
+    };
+  };
+  assert.equal((await f.dispatch("merge")).receiptState, "proposed");
+  red = false;
+  f.after.waited = 31 * 60_000;
+  f.host.mergePr = async () => {
+    red = true;
+    return {
+      ok: false,
+      error: { kind: "precondition_failed", reason: "host_refused_merge", expected: "green", actual: "failed" },
+    };
+  };
+  const denied = await f.dispatch("merge");
+  assert.equal(denied.receiptState, "denied");
+  assert.ok(denied.authStateRef);
+  const key = {
+    ...f.request,
+    operationId: f.operationId,
+    approvalId: f.approvalId,
+    dispatchAttemptId: denied.authStateRef,
+  };
+  await f.brokerStore.transaction(f.operationId, async (tx) => {
+    const grant = await tx.lockApproval(f.approvalId);
+    assert.deepEqual(grant?.rows.map((row) => row.state).sort(), ["consumed", "consumed", "released"]);
+    assert.equal(readFailedMerge(tx.operation, key)?.checks.entries[0]?.checkRunId, 42);
+  });
+});
 
 // Why: the workflow stores the end of its wait with the item, and only the broker can hold a late ask to it.
 test("a merge is not sent after the end that is stored with its item", async (t) => {
@@ -793,6 +920,29 @@ test("once the owner sent a change back, every later version of the ticket waits
     subjectId: "corrected",
   }));
   assert.equal(await asked(), true);
+});
+
+// The second failure must not hide edits made after the first. No comparison is different from an empty one.
+test("the gate requires a comparison with the first failed head across two automatic returns", async (t) => {
+  const f = await factory(t, "twice");
+  const first = "4".repeat(40);
+  for (const [index, headRevision] of [first, "5".repeat(40)].entries()) {
+    const approvalId = `attempt-${index}`;
+    await keepShipRecord(f.service, "automatic_return", approvalId, async () => ({
+      subjectId: f.request.itemId,
+      body: { ...f.request, approvalId, number: index + 1, baseRevision: base, headRevision },
+    }));
+  }
+  const result = await f.assess();
+  assert.equal(result.variant, "owner_required");
+  const stored = await readTogether(f.service, (read) => read.shipRecord("assessment", result.assessmentRef));
+  const body = stored?.body;
+  assert.ok(typeof body === "object" && body && "mark" in body && validateCriticalMark(body.mark));
+  const [hit] = body.mark.hits;
+  assert.equal(hit?.rule, "changed_after_red_check");
+  assert.ok(hit.reason.includes(first));
+  f.comparison.available = false;
+  assert.equal((await f.assess()).variant, "failed");
 });
 
 // The owner withdraws after the use was reserved and before the call. Nothing may leave, and the reason stays readable.
@@ -1041,7 +1191,7 @@ const LOOKUP = `
         repository: "repo", baseRevision: finished.base, record: { sourceObject: { sourceObjectId: "id" } },
         ticket: { identifier: "EX-1", objective: { labels: { uSources: [] } } },
       }),
-      traversalRuns: async () => [{ runId: "run", phase: "completed", headRevision: finished.head }],
+      traversalRuns: async () => [{ runId: "run", assignmentId: "writer", phase: "completed", headRevision: finished.head }],
       runResult: async () => "finished",
     };
     return { source: await resolver.source(at, read), input: await resolver.resolve({ scope: at }, read) };
@@ -1082,20 +1232,18 @@ function repositories(t: TestContext) {
   git("switch", "-q", "change");
   git("merge", "-q", "--no-edit", "main");
   const joined = git("rev-parse", "HEAD");
+  git("switch", "-qc", "correction", finished);
+  const corrected = commit("correction");
   const mirror = "joined.copy";
   for (const copy of [join("host", "finished.git"), join("joined", mirror)]) {
     const path = join(root, projectId, copy);
     mkdirSync(join(path, ".."), { recursive: true });
     cpSync(join(work, ".git"), path, { recursive: true });
   }
-  return { root, mirror, finished: { head: finished, base: began }, joined: { head: joined, base: moved } };
+  return { root, mirror, corrected, finished: { head: finished, base: began }, joined: { head: joined, base: moved } };
 }
 
-// Why: a worker that stopped looking for the stored join would plan the agent's own commit again, and an approval that the
-// owner gave for it would send it. The host here still takes that commit, so only the lookup can stop it.
-test("after a join only the joined commit ships, and an approval of the commit before it sends nothing", async (t) => {
-  const itemId = "joined-late";
-  const { root, mirror, finished, joined } = repositories(t);
+async function lookup(itemId: string, root: string, finished: Tip): Promise<Lookup> {
   await summaryOn(itemId, finished);
   await asOperator("update public.items_projection set route=$2 where item_id=$1", [
     itemId,
@@ -1105,7 +1253,7 @@ test("after a join only the joined commit ships, and an approval of the commit b
     ]),
   ]);
   const given = { port: Number(process.env.POSTGRES_PORT), projectId, itemId, service: control };
-  const f = await factory(t, itemId, undefined, {
+  return {
     tip: finished,
     look: () =>
       JSON.parse(
@@ -1119,7 +1267,69 @@ test("after a join only the joined commit ships, and an approval of the commit b
           encoding: "utf8",
         }),
       ),
+  };
+}
+
+// The push survives an intervening owner return. A lost update must settle against that same numbered pull request.
+test("a fresh approval updates the returned pull request under its proved lease and text", async (t) => {
+  const itemId = "returned";
+  const { root, finished, corrected } = repositories(t);
+  const proof = {
+    projectId,
+    itemId,
+    traversalId: "red",
+    assignmentId: "writer",
+    number: 1,
+    approvalId: "first",
+    repo: { owner: repo.owner, name: repo.name },
+    branch: "factory/returned",
+    baseBranch: "main",
+    baseRevision: finished.base,
+    headRevision: finished.head,
+    prNumber: 7,
+    representationDigest: digest("original"),
+  };
+  await asOperator(
+    `insert into public.ship_records values ($1,'automatic_return',$2,$3,$4), ($1,'sent_back','owner-return',$3,$5)`,
+    [
+      projectId,
+      digest(["automatic_return", itemId, "red"]),
+      itemId,
+      proof,
+      { approvalId: "second", number: 2, citationRef: "note" },
+    ],
+  );
+  const change = await lookup(itemId, root, { head: corrected, base: finished.base });
+  const f = await factory(t, itemId, undefined, { ...change, pushed: finished.head });
+  const [push, pr] = f.verdict.approvalScope.steps;
+  assert.equal(push?.targetRef.revision, finished.head);
+  assert.equal(pr?.action, "update_pr");
+  assert.equal(pr.targetRef.object, "org/repo#7");
+  assert.equal(pr.artifactRevision, corrected);
+  // The worker can refuse before Git starts. The refusal must leave no join record for a later pass.
+  f.joins.refusal = "base_moved_after_push";
+  assert.deepEqual(await f.gate["gate.joinBase.v1"]({ ...f.request, requestId: "after-push", number: 1 }), {
+    variant: "refused",
+    reason: f.joins.refusal,
   });
+  assert.deepEqual(await readTogether(f.service, (read) => read.shipRecords("joined", itemId)), []);
+  await f.approve();
+  await f.dispatch("push");
+  await f.probe("push", "observed");
+  assert.partialDeepStrictEqual(await f.dispatch("pr"), { receiptState: "proposed", recoveryRef: "host_unreadable" });
+  assert.deepEqual(f.sent, ["push"]);
+  f.pull.head = corrected;
+  await f.dispatch("pr");
+  await settle(f, "pr");
+  assert.deepEqual(f.sent, ["push", "update"]);
+});
+
+// Why: a worker that stopped looking for the stored join would plan the agent's own commit again, and an approval that the
+// owner gave for it would send it. The host here still takes that commit, so only the lookup can stop it.
+test("after a join only the joined commit ships, and an approval of the commit before it sends nothing", async (t) => {
+  const itemId = "joined-late";
+  const { root, mirror, finished, joined } = repositories(t);
+  const f = await factory(t, itemId, undefined, await lookup(itemId, root, finished));
   await f.approve();
 
   const summary = await readTogether(f.service, (read) => read.changeSummary(itemId, finished.head));
@@ -1354,3 +1564,478 @@ for (const kind of ["sent-back", "rejected"] as const)
     assert.equal((await next.ask()).state, "pending");
     assert.match(JSON.stringify(next.mark), /"rule":"taken_back"/);
   });
+
+/** Fail the approved head and let the broker's rerun window pass. Only the private proof reader is a stand-in. */
+async function failedMerge(t: TestContext, itemId: string) {
+  const f = await factory(t, itemId);
+  await shipToMerge(f);
+  f.checks.failed = true;
+  assert.equal((await f.dispatch("merge")).receiptState, "proposed");
+  await asOperator("update public.items_projection set ci_wait_until=now()+interval '1 hour' where item_id=$1", [
+    itemId,
+  ]);
+  f.checks.at += 31 * MINUTE;
+  assert.equal((await f.dispatch("merge")).receiptState, "denied");
+  assert.equal((await f.operation()).state, "superseded_by_route");
+  const { service, approvalId, operationId } = f;
+  const request = { ...f.request, approvalId, operationId, dispatchAttemptId: `try-${itemId}-4` };
+  const failed = { appId: 1, workflowId: 2, runId: 3, attempt: 1, jobId: 4, checkRunId: 5, suiteId: 6 };
+  const assignmentId = `writer-${itemId}`;
+  assert.ok(validateAssignmentId(assignmentId));
+  const provenanceId = `check-${itemId}`;
+  const finding: AutomaticFinding = {
+    assignmentId,
+    failed,
+    passed: { ...failed, runId: 7, jobId: 8, checkRunId: 9, suiteId: 10 },
+    stepNumber: 2,
+    classification: "single_failure",
+    digest: digest("failure"),
+    size: 9,
+    provenance: {
+      provenanceId,
+      sourceKind: "check",
+      sourceObjectId: assignmentId,
+      producer: control,
+      parentRefs: [],
+      observedAt: checkedAt,
+      labels: { untrusted: true, sensitive: true, uSources: [provenanceId], sSources: [provenanceId] },
+    },
+  };
+  const proof = {
+    repo: { owner: repo.owner, name: repo.name },
+    branch: `factory/${itemId}`,
+    baseBranch: "main",
+    baseRevision: base,
+    headRevision: head,
+    prNumber: 7,
+    representationDigest: digest("pr"),
+  };
+  const mergeUse = async (state: "reserved" | "released") => {
+    const merge = f.verdict.approvalScope.steps.find((step) => step.action === "merge");
+    assert.ok(merge);
+    await asOperator("insert into public.step_invocations values($1,$2,$3,$4,'merge',$5,$6)", [
+      projectId,
+      approvalId,
+      merge.stepScopeDigest,
+      operationId,
+      state,
+      request.dispatchAttemptId,
+    ]);
+  };
+  const write = () =>
+    recordAutomaticReturn(service, request, finding, async (_, body) =>
+      readShipment(body).mergeDenied ? proof : null,
+    );
+  const history = () => readTogether(service, (read) => read.returns(itemId));
+  const approval = () => readApproval(service, approvalId);
+  return { f, request, finding, proof, mergeUse, write, history, approval };
+}
+
+/** Invoke the registered worker in its own process. A second delivery can finish during the first log read. */
+const RETURN_CI = `
+  import assert from "node:assert/strict";
+  import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
+  import { openRepositories, keepShipRecord } from "@acharapakha/factory-platform-db";
+  import { controlActivities } from "./src/bindings/activities.ts";
+  const { port, request, service, root, failed, passed, extract, mode, head, base } = JSON.parse(process.env.GIVEN);
+  const { projectId, itemId } = request;
+  const db = openRepositories({
+    host: "127.0.0.1", port, database: "factory", max: 1, ready: { open: true },
+    password: { revealText: () => process.env.FACTORY_APP_PASSWORD },
+  });
+  const scope = await db.resolveScope(service, projectId);
+  assert.ok(scope.ok);
+  const context = scope.value;
+  const join = () => keepShipRecord(context, "joined", itemId, async () => ({
+    subjectId: itemId,
+    body: {
+      request: { traversalId: request.traversalId, number: 1 }, result: { variant: "joined" },
+      joined: { from: "before", previousBase: "previous", baseRevision: base, headRevision: head, mirror: "joined" },
+    },
+  }));
+  let reads = 0;
+  let second;
+  const host = {
+    async readCheckEvidence({ repo, headSha, baseSha, checks }, observe) {
+      reads++;
+      assert.deepEqual([repo.owner, repo.name, headSha, baseSha], ["org", "repo", head, base]);
+      assert.equal(checks.entries[0].checkRunId, failed.checkRunId);
+      if (mode === "changed") await join();
+      if (reads === 1 && (mode === "duplicate" || mode === "withheld")) second = await run(request);
+      if (mode === "withheld" && !second) return { kind: "unavailable", reason: "log_withheld" };
+      const job = { ...failed, name: "test", conclusion: "failure" };
+      observe([job, { ...job, attempt: 1, jobId: 11, checkRunId: 12 }], [{ ...passed, name: "test", conclusion: "success" }]);
+      return { kind: "available", publicVisibility: true, failed, passed, extract, stepNumber: 2 };
+    },
+  };
+  const activities = controlActivities({
+    context, brokerContext: context, projectId, service, files: fsArtifactStore({ root }), host, dataRoot: root,
+    packs: { workTypes: [], roles: [], shippedPacks: [] },
+    repository: { repoId: "repo", baseRef: "main", connectorInstanceId: "host", place: { repo: { owner: "org", name: "repo" } } },
+  });
+  const { run } = activities.find(({ name }) => name === "gate.returnCi.v1");
+  if (mode === "joined") await join();
+  const answer = await run(request);
+  if (second) assert.deepEqual(answer, second);
+  assert.deepEqual(await run(request), answer);
+  console.log(JSON.stringify({ answer, reads }));
+  await db.close();
+`;
+
+async function returnCheck(t: TestContext, mode: string) {
+  const itemId = `ci-${mode}`;
+  const { f, request, finding, history, approval } = await failedMerge(t, itemId);
+  const { assignmentId, passed } = finding;
+  const failed = { ...finding.failed, attempt: 2 };
+  const route = [
+    { stageId: "build", traversalId: "work" },
+    { stageId: "ship", traversalId: "pass" },
+  ];
+  await asOperator("update public.items_projection set route=$2 where item_id=$1", [itemId, JSON.stringify(route)]);
+  const record = {
+    intakeId: itemId,
+    bindingRef: "binding",
+    disposition: "admitted",
+    admittedItemId: itemId,
+    sourceObject: { projectId, connectorInstanceId: "source", sourceObjectId: itemId },
+    sourceEvent: {
+      connectorInstanceId: "source",
+      sourceEventId: itemId,
+      sourceRevision: "one",
+      observedAt: checkedAt,
+      provenanceRef: "text",
+    },
+    contentRef: {
+      projectId,
+      kind: "source_content",
+      id: itemId,
+      schemaId: "urn:factory:common:Text:1",
+      labels,
+      provenanceRef: "text",
+    },
+  };
+  await asOperator("insert into public.intakes values ($1,$2,'source',$2,1,$2,'task',$3,$4,'repo',$5,now())", [
+    projectId,
+    itemId,
+    record,
+    { identifier: itemId, objective: { text: "work", labels } },
+    base,
+  ]);
+  await asOperator("insert into public.attempts values ($1,$2,1,$2)", [projectId, itemId]);
+  await asOperator(`insert into public.run_fences values ($1,$2,1,$2,$2,'finished',true,'{"tag":"completed"}',1)`, [
+    projectId,
+    itemId,
+  ]);
+  const written = mode === "other-head" ? "f".repeat(40) : head;
+  if (written !== head) await summaryOn(itemId, { head: written, base });
+  await asOperator("insert into public.runs values ($1,$2,$2,'work',$3,'agent',$4)", [
+    projectId,
+    itemId,
+    assignmentId,
+    written,
+  ]);
+  await asOperator("insert into public.turns values ($1,$2,1,$3,1,$3,'{}',false,null,$3,null,$4,null)", [
+    projectId,
+    assignmentId,
+    itemId,
+    { outcome: { turnOutcome: "result", resultRef: "journal" } },
+  ]);
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "check-log-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const extract = JSON.stringify({ job: "test", log: "private step output" });
+  if (mode === "wrong") request.dispatchAttemptId = `try-${itemId}-3`;
+  const output = execFileSync(process.execPath, ["--input-type=module", "--eval", RETURN_CI], {
+    cwd: new URL("../../", import.meta.url),
+    env: {
+      PATH: process.env.PATH,
+      FACTORY_APP_PASSWORD: process.env.FACTORY_APP_PASSWORD,
+      GIVEN: JSON.stringify({
+        port: Number(process.env.POSTGRES_PORT),
+        request,
+        service: control,
+        root,
+        failed,
+        passed,
+        extract,
+        mode,
+        head,
+        base,
+      }),
+    },
+    encoding: "utf8",
+  });
+  const result: { answer: unknown; reads: number } = JSON.parse(output);
+  return { f, request, failed, passed, history, approval, root, extract, ...result };
+}
+
+test("duplicate CI deliveries return one labelled finding to the completed writer", async (t) => {
+  const { f, request, failed, passed, history, approval, root, extract, answer, reads } = await returnCheck(
+    t,
+    "duplicate",
+  );
+  const ref = digest(["automatic_return", request.itemId, request.traversalId]);
+  assert.deepEqual(answer, { variant: "returned", ref, number: 1 });
+  assert.equal(reads, 2);
+  assert.equal((await history()).length, 1);
+  assert.partialDeepStrictEqual((await approval())?.state, { tag: "voided", cause: "digest_changed" });
+  const hash = digestBytes(Buffer.from(extract));
+  const stored = await readTogether(f.service, (read) => read.shipRecord("automatic_return", ref));
+  assert.deepEqual(stored?.body, {
+    ...request,
+    assignmentId: "writer-ci-duplicate",
+    number: 1,
+    artifactId: ref,
+    digest: hash,
+    classification: "repeated_failure",
+    failed,
+    passed,
+    stepNumber: 2,
+    branch: "factory/ci-duplicate",
+    repo: { owner: "org", name: "repo" },
+    baseBranch: "main",
+    headRevision: head,
+    baseRevision: base,
+    prNumber: 7,
+    representationDigest: digest({
+      kind: "pr",
+      head: "factory/ci-duplicate",
+      base: "main",
+      title: "Title",
+      body: "Body",
+    }),
+  });
+  const file = await fsArtifactStore({ root }).get(projectId, hash);
+  assert.ok(file.ok);
+  assert.equal(Buffer.from(file.value).toString(), extract);
+  const [node] = await asOperator("select labels,provenance_id from public.content_nodes where id=$1", [ref]);
+  assert.deepEqual(node?.labels, {
+    untrusted: true,
+    sensitive: true,
+    uSources: [node?.provenance_id],
+    sSources: [node?.provenance_id],
+  });
+});
+
+for (const [mode, reason, calls] of [
+  ["wrong", "ci_evidence_changed", 0],
+  ["joined", "ci_joined_head_unsupported", 0],
+  ["other-head", "ci_joined_head_unsupported", 0],
+  ["changed", "ci_joined_head_unsupported", 1],
+  ["withheld", "ci_log_withheld", 2],
+] as const) {
+  test(`CI return stays refused on replay for ${mode} evidence`, async (t) => {
+    const { answer, reads, history, approval } = await returnCheck(t, mode);
+    assert.deepEqual(answer, { variant: "ineligible", reason });
+    assert.equal(reads, calls);
+    assert.deepEqual(await history(), []);
+    assert.equal((await approval())?.state.tag, "approved");
+  });
+}
+
+test("an invalid proof still rules out a return when the allowance is spent", async (t) => {
+  const { f, request, finding } = await failedMerge(t, "ci-full");
+  for (const number of [1, 2]) {
+    const approvalId = `earlier-${number}`;
+    await keepShipRecord(f.service, "sent_back", approvalId, async () => ({
+      subjectId: request.itemId,
+      body: { approvalId, citationRef: "note", number },
+    }));
+  }
+  const changed = { variant: "ineligible", reason: "ci_evidence_changed" };
+  assert.deepEqual(await recordAutomaticReturn(f.service, request, finding, async () => null), changed);
+  assert.deepEqual(await readAutomaticReturn(f.service, request), changed);
+});
+
+test("an automatic return stores the finding even when the caller keeps only the result", async (t) => {
+  const { f, request, finding, proof } = await failedMerge(t, "ci-finding");
+  const ref = digest(["automatic_return", request.itemId, request.traversalId]);
+  const number = await f.atDesk(async ({ area }) => {
+    const { result } = await area.automaticReturn(request, ref, 2, finding, async () => proof);
+    return { result };
+  });
+  assert.equal(number, 1);
+  assert.deepEqual(await asOperator("select media_kind from public.artifacts where id=$1", [ref]), [
+    { media_kind: "stage_finding" },
+  ]);
+});
+
+test("opening an approval prevents locking an existing approval after the item", async (t) => {
+  const existing = await factory(t, "ci-existing");
+  await existing.approve();
+  const f = await factory(t, "ci-open");
+  await assert.rejects(
+    f.atDesk(async ({ area }) => {
+      const waiter = { kind: "item", itemId: f.request.itemId } as const;
+      await area.open({ scope: f.verdict.approvalScope, waiter, bindingDigest: digest("binding") });
+      return { result: await area.close(existing.approvalId, "revoked") };
+    }),
+    { code: "lock_order" },
+  );
+});
+
+test("closing an approval prevents locking the operation afterwards", async (t) => {
+  const { f, request, finding, proof } = await failedMerge(t, "ci-closed");
+  await assert.rejects(
+    f.atDesk(async ({ area }) => {
+      await area.close(request.approvalId, "digest_changed");
+      return area.automaticReturn(request, "late", 2, finding, async () => proof);
+    }),
+    { code: "lock_order" },
+  );
+});
+
+// The artifact is appended after the approval and record. A bad append must leave the entire request retryable.
+test("an automatic return rolls back with its finding and replays once after a lost reply", async (t) => {
+  const { f, request, finding, proof, mergeUse, write, history, approval } = await failedMerge(t, "ci-replay");
+  await mergeUse("released");
+  const { service } = f;
+  const { itemId, traversalId } = request;
+  const ref = digest(["automatic_return", itemId, traversalId]);
+  const prior = () => readAutomaticReturn(service, request);
+  await assert.rejects(
+    recordAutomaticReturn(service, request, { ...finding, size: -1 }, async () => proof),
+    /Invalid artifact/,
+  );
+  assert.equal(await prior(), null);
+  assert.deepEqual(await history(), []);
+  assert.equal((await approval())?.state.tag, "approved");
+  const result = { variant: "returned", ref, number: 1 };
+  assert.deepEqual(await Promise.all([write(), write()]), [result, result]);
+  assert.deepEqual(await prior(), result);
+  await assert.rejects(readAutomaticReturn(service, { ...request, dispatchAttemptId: "another" }), {
+    code: "IDEMPOTENCY_CONFLICT",
+  });
+  assert.deepEqual(await history(), [
+    { kind: "automatic_return", recordId: ref, approvalId: request.approvalId, number: 1 },
+  ]);
+  assert.partialDeepStrictEqual((await approval())?.state, { tag: "voided", cause: "digest_changed" });
+  const { provenance, size, ...evidence } = finding;
+  const record = await readTogether(service, (read) => read.shipRecord("automatic_return", ref));
+  assert.deepEqual(record?.body, { ...request, ...proof, ...evidence, number: 1, artifactId: ref });
+  assert.deepEqual(
+    await asOperator(
+      "select a.media_kind,n.labels,p.record from public.artifacts a join public.content_nodes n using(project_id,kind,id,version) join public.provenance_records p using(project_id,provenance_id) where a.id=$1",
+      [ref],
+    ),
+    [{ media_kind: "stage_finding", labels: provenance.labels, record: provenance }],
+  );
+  const uses = await f.brokerStore.transaction(
+    f.operationId,
+    async (tx) => (await tx.lockApproval(f.approvalId))?.rows,
+  );
+  assert.deepEqual(uses?.map((row) => row.state).sort(), [...spent(2), "released"]);
+});
+
+// Queue both writers before releasing the project labels. An item lock taken first would deadlock with a move.
+async function raceReturns(itemId: string, first: () => Promise<unknown>, second: () => Promise<unknown>) {
+  const operator = await operatorClient();
+  const answers = [];
+  try {
+    await operator.query("begin");
+    await operator.query(`set local app.project_id='${projectId}'`);
+    await operator.query("select from public.label_heads where project_id=$1 for update", [projectId]);
+    for (const call of [first, second]) {
+      answers.push(Promise.allSettled([call()]));
+      const deadline = Date.now() + 5000;
+      const waiting = "select count(distinct pid)::int as n from pg_locks where not granted";
+      while ((await operator.query(waiting)).rows[0]?.n !== answers.length)
+        assert.ok(Date.now() < deadline, "the writers did not queue");
+    }
+    await operator.query("select from public.items_projection where item_id=$1 for update nowait", [itemId]);
+  } finally {
+    await operator.query("commit");
+    await operator.end();
+  }
+  for (const answer of (await Promise.all(answers)).flat()) if (answer.status === "rejected") throw answer.reason;
+}
+
+for (const automaticFirst of [true, false]) {
+  test(`a cancel ${automaticFirst ? "after" : "before"} an automatic return leaves the winner's void cause`, async (t) => {
+    const item = automaticFirst ? "ci-first" : "ci-cancel";
+    const { f, write, history } = await failedMerge(t, item);
+    const stop = () => cancel(f, item, automaticFirst ? "digest_changed" : "item_cancelled");
+    await raceReturns(item, automaticFirst ? write : stop, automaticFirst ? stop : write);
+    assert.equal((await history()).length, automaticFirst ? 1 : 0);
+    assert.equal((await write()).variant, automaticFirst ? "returned" : "ineligible");
+    assert.equal((await readTogether(f.service, (read) => read.item(item)))?.status, "stopping");
+  });
+
+  // Normally the desk replaces the old pending approval. Even with both present the last return is spent once.
+  test(`the ${automaticFirst ? "automatic" : "owner"} return takes the last place when it locks first`, async (t) => {
+    const item = automaticFirst ? "ci-last" : "ci-owner";
+    const pending = await factory(t, automaticFirst ? "ci-old-last" : "ci-old-owner");
+    const older = await asking(pending)({ head, base });
+    await older.ask();
+    const { f, write, history, approval } = await failedMerge(t, item);
+    await asOperator("update public.approvals set item_id=$1 where approval_id=$2", [item, older.id]);
+    await keepShipRecord(f.service, "sent_back", `before-${item}`, async () => ({
+      subjectId: item,
+      body: { approvalId: `before-${item}`, citationRef: "note", number: 1 },
+    }));
+    const api = approvalApi({
+      resolve: async () => ({ ok: true, value: f.desk }),
+      owner: owner.actor,
+      passthrough: false,
+      approvalCode: false,
+      stepUp: async () => null,
+      servingBuild: "test",
+    });
+    const expectedDigest = (await readApproval(f.service, older.id))?.state.scope.scopeDigest;
+    const commandId = `return-${item}`;
+    assert.ok(expectedDigest && validateCommandId(commandId));
+    const send = async () => {
+      const result = await api.sendBack({ principal: owner, projectId: f.service.projectId }, older.id, {
+        commandId,
+        schemaId: "urn:factory:human-desk:SendBackApproval:1",
+        payload: { expectedDigest, note: "Fix this" },
+      });
+      assert.equal(result.ok, !automaticFirst);
+      if (!result.ok) assert.equal(result.error, "invalid_request");
+    };
+    await raceReturns(item, automaticFirst ? write : send, automaticFirst ? send : write);
+    assert.equal((await write()).variant, automaticFirst ? "returned" : "exhausted");
+    assert.equal((await approval())?.state.tag, automaticFirst ? "voided" : "approved");
+    assert.deepEqual(
+      (await history()).map(({ kind, number }) => [kind, number]),
+      [
+        ["sent_back", 1],
+        [automaticFirst ? "automatic_return" : "sent_back", 2],
+      ],
+    );
+  });
+}
+
+test("a denied merge still needs current proof, protected evidence, a free merge use and time to return", async (t) => {
+  for (const item of ["ci-late", "ci-moved", "ci-reserved", "ci-proof", "ci-private"]) {
+    const { f, request, finding, mergeUse, write, history, approval } = await failedMerge(t, item);
+    if (item === "ci-late") {
+      await asOperator("update public.items_projection set ci_wait_until=now() where item_id=$1", [item]);
+      // An expired request must still get its answer when no more evidence fits.
+      await asOperator(
+        `with source as (insert into public.provenance_records values ($1,'earlier',$3) returning *)
+         insert into public.content_nodes
+         select project_id,'artifact','earlier-'||n,1,sha256('text'),record->'labels',provenance_id,last_id,'item',$2,'[]'
+         from source join public.label_heads using(project_id), generate_series(1,5000) n`,
+        [projectId, item, { ...finding.provenance, provenanceId: "earlier" }],
+      );
+    }
+    if (item === "ci-private") {
+      finding.provenance.labels.sensitive = false;
+      finding.provenance.labels.sSources = [];
+    }
+    if (item === "ci-moved")
+      await asOperator("update public.items_projection set route=$2 where item_id=$1", [
+        item,
+        JSON.stringify([{ stageId: "ship", traversalId: "later" }]),
+      ]);
+    if (item === "ci-reserved") await mergeUse("reserved");
+    const result =
+      item === "ci-proof" ? await recordAutomaticReturn(f.service, request, finding, async () => null) : await write();
+    assert.deepEqual(result, {
+      variant: "ineligible",
+      reason: item === "ci-late" ? "ci_wait_exhausted" : "ci_evidence_changed",
+    });
+    assert.equal((await approval())?.state.tag, "approved");
+    assert.deepEqual(await history(), []);
+  }
+});

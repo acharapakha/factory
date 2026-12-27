@@ -56,6 +56,7 @@ export async function prepare(
   const content = verifyLaunchContent(receipt, binding.content);
   requireHost(content, "launch_content_mismatch");
   const { model, effort, sandboxImageDigest, skills, workspace, review, research } = content;
+  requireHost(!workspace?.continueFrom || (content.writer && !review), "launch_content_mismatch");
   requireHost(workspace || !review, "launch_content_mismatch");
   requireHost(model === check.profile.model && effort === check.profile.effort, "profile_mismatch");
   const { passed } = check;

@@ -14,6 +14,7 @@ import { resultVerb } from "./result.ts";
 import type { Review } from "./review-text.ts";
 import { returnsOf, sendBackVerb } from "./send-back.ts";
 import { type Progress, type Reason, type Usage, workText } from "./status-text.ts";
+import { steerVerb, talkVerb } from "./talk.ts";
 import { withdrawVerb } from "./withdraw.ts";
 
 type Commands = ReturnType<typeof createCommands>;
@@ -262,7 +263,8 @@ function stopVerb(commands: Commands): Verb {
 function resumeVerb(commands: Commands): Verb {
   return {
     name: "resume",
-    summary: "Let the stopped run of <item> go on, or the named one: resume <item> [<run>].",
+    summary:
+      "Use resume <item> to let a paused item or its stopped run go on. Use resume <item> <run> for a particular run.",
     options: commandOption,
     async run({ args, options, project }) {
       const [id, named] = args;
@@ -270,13 +272,16 @@ function resumeVerb(commands: Commands): Verb {
       if (args.length < 1 || args.length > 2 || !id || !ID.test(id) || typeof commandId !== "string")
         return { status: "usage", message: `use ${PROGRAM} resume <item> [<run>] [--command-id <id>]` };
       return commands.read(project, ["GetWorkStatus", "ResumeWork", "GetCommand"], async (scope, request) => {
-        const { tasks, revision } = await scope.client.getWorkStatus(id, request);
-        const runs = tasks.variant === "known" ? tasks.items.flatMap(({ run }) => run ?? []) : [];
-        // A run that is still being stopped takes the command right after that.
+        const { status, tasks, revision } = await scope.client.getWorkStatus(id, request);
+        const item = status === "paused" && named === undefined;
+        const runs = !item && tasks.variant === "known" ? tasks.items.flatMap(({ run }) => run ?? []) : [];
+        // A stop can hold up the replacement of a superseded run. Its ID still names that wait.
         const [run, ...others] = runs.filter(
-          ({ runId, phase }) => ["stopping", "stopped"].includes(phase) && runId === (named ?? runId),
+          ({ runId, phase }) =>
+            (named === undefined || runId === named) &&
+            (phase === "stopping" || phase === "stopped" || (status === "paused" && phase === "superseded")),
         );
-        if (!run) return { status: "refused", code: "no_stopped_run" };
+        if (!item && !run) return { status: "refused", code: "no_stopped_run" };
         if (others.length)
           return { status: "usage", message: "several runs are stopped; name one of those in status --json" };
         if (revision === undefined) return { status: "refused", code: "request_failed" };
@@ -284,7 +289,7 @@ function resumeVerb(commands: Commands): Verb {
           commandId,
           project: scope.project,
           operation: "ResumeWork",
-          input: { id, expectedRevision: revision, runId: run.runId },
+          input: { id, expectedRevision: revision, ...(run && { runId: run.runId }) },
           send: (client, command, { id, expectedRevision, runId }, call) =>
             client.resumeWork(
               id,
@@ -292,7 +297,7 @@ function resumeVerb(commands: Commands): Verb {
                 commandId: command,
                 schemaId: "urn:factory:work:ResumeWork:1",
                 expectedRevision,
-                payload: { target: { variant: "run", runId } },
+                payload: { target: runId === undefined ? { variant: "item" } : { variant: "run", runId } },
               },
               call,
             ),
@@ -445,6 +450,8 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
         return readStatus(commands, project, id);
       },
     },
+    talkVerb(commands),
+    steerVerb(commands),
     stopVerb(commands),
     resumeVerb(commands),
     cancelVerb(commands),

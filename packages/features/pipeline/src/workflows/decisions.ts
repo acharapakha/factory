@@ -127,6 +127,7 @@ export function commandRefusal(
     readonly item: ItemState;
     readonly revision: number | null;
     readonly runs: Readonly<Record<RunId, AssignmentId>>;
+    readonly tasks?: Readonly<Record<AssignmentId, TaskState>>;
     readonly runsStopped: boolean;
     readonly stoppedRuns: readonly RunId[];
   },
@@ -139,9 +140,10 @@ export function commandRefusal(
   }
   const { tag } = now.item;
   const notNow = refuse(`item is ${tag}; cannot ${command.variant}`);
-  // A command for one run leaves the item as it is.
   if ("runId" in command && command.runId !== undefined) {
-    if (!Object.hasOwn(now.runs, command.runId)) return refuse(`the item has no open run ${command.runId}`);
+    // A stop or cancel can cross the end of the run. Until the replacement starts, its predecessor names the wait.
+    const waiting = Object.values(now.tasks ?? {}).some((t) => t.tag === "waiting_quota" && t.runId === command.runId);
+    if (!waiting && !Object.hasOwn(now.runs, command.runId)) return refuse(`the item has no open run ${command.runId}`);
     // The run would leave the command out without a word.
     const goesOn = !now.runsStopped && !now.stoppedRuns.includes(command.runId);
     if (command.variant !== "resume") return null;
@@ -194,16 +196,23 @@ export function sameCommand(a: OwnerCommand, b: OwnerCommand): boolean {
 export function taskMove(
   plans: readonly TaskPlan[],
   tasks: Readonly<Record<AssignmentId, TaskState>>,
+  stopped: readonly RunId[],
 ): "failed" | "done" | "start" | "wait" {
   if (plans.some(({ taskId }) => tasks[taskId]?.tag === "failed")) return "failed";
   if (plans.every(({ taskId }) => tasks[taskId]?.tag === "done")) return "done";
-  return startable(plans, tasks).length > 0 ? "start" : "wait";
+  return startable(plans, tasks, stopped).length > 0 ? "start" : "wait";
 }
 
-/** The tasks to move now: pending ones whose dependencies are done, and ready ones. */
-export function startable(plans: readonly TaskPlan[], tasks: Readonly<Record<AssignmentId, TaskState>>): TaskPlan[] {
+/** The tasks to move now: pending ones whose dependencies are done, ready ones and failovers the owner allows. */
+export function startable(
+  plans: readonly TaskPlan[],
+  tasks: Readonly<Record<AssignmentId, TaskState>>,
+  stopped: readonly RunId[],
+): TaskPlan[] {
   return plans.filter(({ taskId, dependsOn = [] }) => {
-    const tag = tasks[taskId]?.tag;
+    const task = tasks[taskId];
+    if (task?.tag === "waiting_quota") return !stopped.includes(task.runId);
+    const tag = task?.tag;
     return tag === "ready" || (tag === "pending" && dependsOn.every((id) => tasks[id]?.tag === "done"));
   });
 }
@@ -315,6 +324,7 @@ const SHIP_STEPS = {
   },
   awaiting_ci: { wait_ended: "dispatching", runtime_revoked: "planning" },
   reassessing: {
+    sent_back: "finding",
     ci_failed: "finding",
     target_moved: "finding",
     denial_stands: "escalated",

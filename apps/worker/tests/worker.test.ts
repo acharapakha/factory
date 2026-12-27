@@ -51,14 +51,25 @@ describe("apps/worker process startup", () => {
     assert.match(out.stderr, /Set FACTORY_HOST_ID/);
   });
 
+  const own = {
+    ...{ FACTORY_PROJECTS: P1, FACTORY_WORKFLOW_BUILD: "build", FACTORY_INSTANCE_ID: "local" },
+    ...{ FACTORY_HOST_ID: "host", FACTORY_DATA_ROOT: "/nowhere", FACTORY_SANDBOX_IMAGE: "image" },
+    FACTORY_SCANNER: "/nowhere/scanner",
+    FACTORY_ACCOUNT_FILE: "/nowhere/account",
+  };
+
+  // The reader must know where to find the addresses excluded from a failed check.
+  test("requires an absolute account file before opening the database", () => {
+    for (const FACTORY_ACCOUNT_FILE of ["", "relative"]) {
+      const out = runWorker({ ...own, FACTORY_ACCOUNT_FILE });
+      assert.equal(out.status, 1);
+      assert.match(out.stderr, /FACTORY_ACCOUNT_FILE/);
+    }
+  });
+
   // Why: the worker counts what a program approved. It must not do so for another project's switch or beside a code,
   // whatever the API was told.
   test("refuses to let programs approve for another project, or where a code is needed", () => {
-    const own = {
-      ...{ FACTORY_PROJECTS: P1, FACTORY_WORKFLOW_BUILD: "build", FACTORY_INSTANCE_ID: "local" },
-      ...{ FACTORY_HOST_ID: "host", FACTORY_DATA_ROOT: "/nowhere", FACTORY_SANDBOX_IMAGE: "image" },
-      FACTORY_SCANNER: "/nowhere/scanner",
-    };
     const other = "22222222-aaaa-4222-8222-222222222222";
     for (const [settings, reason] of [
       [{ FACTORY_PASSTHROUGH: "true", FACTORY_APPROVAL_CODE: "false" }, /FACTORY_PASSTHROUGH must be false or/],

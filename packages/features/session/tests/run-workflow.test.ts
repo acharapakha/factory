@@ -65,6 +65,28 @@ test("runs on the granted host and returns the committed result", async () => {
   }
   assert.equal(f.executions[0]?.turnContentDigest, turnContentDigest);
   assert.equal(f.commits[0]?.journalRef, "journal");
+
+  // An older worker scheduled the transition directly after commit, without a patch marker.
+  const events = histories[0]?.events;
+  assert.ok(events);
+  const index = events.findIndex(
+    (e) => e.activityTaskScheduledEventAttributes?.activityType?.name === "session.readTurn.v1",
+  );
+  const read = events[index];
+  assert.ok(read?.activityTaskScheduledEventAttributes);
+  const before = events.slice(0, index).findLastIndex((e) => e.workflowTaskCompletedEventAttributes) + 1;
+  const first = events[before];
+  assert.ok(first?.eventId);
+  const legacy = events.slice(0, before);
+  legacy.push({
+    ...read,
+    eventId: first.eventId,
+    activityTaskScheduledEventAttributes: {
+      ...read.activityTaskScheduledEventAttributes,
+      activityType: { name: "session.recordTransition.v1" },
+    },
+  });
+  await Worker.runReplayHistory({ workflowBundle: lab.bundle }, { events: legacy }, `run/${f.start.runId}`);
 });
 
 function readyProfile(profileId: string = selected.profileId, providerAccountRef = "account", pollQuota = true) {
@@ -543,7 +565,9 @@ test("continues only between turns with bounded history growth", async (t) => {
     e.activityTaskScheduledEventAttributes?.activityType?.name === "session.reserveTurn.v1" ? [index] : [],
   );
   assert.equal(starts.length, 50);
-  for (const [index, n] of starts.entries()) assert.ok((starts[index + 1] ?? events.length) - n < 100);
+  // One activity costs six events. Fifty turns must stay far below the 10,240 at which Temporal warns.
+  for (const [index, n] of starts.entries()) assert.ok((starts[index + 1] ?? events.length) - n <= 104);
+  assert.ok(events.length < 5_200);
   assert.ok(f.transitions.every((t, i) => t.effectSeq > (f.transitions[i - 1]?.effectSeq ?? -1)));
   assert.equal(states(f).filter((s) => s === "provisioning").length, 1);
 });
@@ -1642,6 +1666,149 @@ function fencesOf(f: Fixture) {
 }
 const giveUp = (f: Fixture) =>
   lab.handle(f).signal("session.runCommand.v1", { kind: "cancel", projectId, causeRef: "stage_time_over" });
+
+// A stop can arrive after the write was sent. Let it fence while the same activity is still retrying.
+test("a stop overtakes a live quota write without losing its retry", async () => {
+  const f = fixture();
+  const fences = fencesOf(f);
+  const seen: string[][] = [];
+  f.fakes["usage.recordQuotaTurn.v1"] = async (turn) => {
+    seen.push([...fences]);
+    if (f.reports.push(turn) === 1) {
+      await command(f, "stop");
+      throw ApplicationFailure.create({ message: "no answer", nextRetryDelay: "30s" });
+    }
+    return { variant: "duplicate", currentRevision: 1 };
+  };
+  f.hooks.transition = async ({ toState }) => {
+    if (toState === "stopped") await giveUp(f);
+  };
+  assert.equal((await lab.run(f)).result.variant, "cancelled");
+  assert.deepEqual(seen, [["new_attempt"], ["new_attempt", "stop"]]);
+  assert.deepEqual(f.reports[0], f.reports[1]);
+});
+
+// The last read needs the live attempt. Its quota writes can take longer than the time left for the fence.
+test("a slow quota write for an unread stopped turn cannot exhaust the closing fence", async () => {
+  const f = fixture();
+  pollable(f);
+  const fences = fencesOf(f);
+  endTurnByStop(f, () => command(f, "stop"), "provider_unavailable");
+  f.hooks.transition = async ({ toState }) => {
+    if (toState === "stopped") await command(f, "resume");
+  };
+  const read = f.fakes["session.readJournal.v1"];
+  assert.ok(read);
+  let reads = 0;
+  f.fakes["session.readJournal.v1"] = async (input) => {
+    const journal = await read(input);
+    if (++reads === 1) {
+      const { projectId, runId, logicalTurn } = input;
+      return { variant: "missing", projectId, runId, logicalTurn };
+    }
+    if (reads === 2) {
+      // A cancellation before teardown means that even a completed run must prove its fence.
+      await giveUp(f);
+      throw ApplicationFailure.create({ message: "slow journal", nextRetryDelay: "105s" });
+    }
+    return journal;
+  };
+  const delayed = () => ApplicationFailure.create({ message: "answer lost", nextRetryDelay: "45s" });
+  const attempts: string[][] = [];
+  f.fakes["usage.recordQuotaTurn.v1"] = async (turn) => {
+    if (turn.outcome === "outage") {
+      attempts.push([...fences]);
+      if (f.reports.push(turn) === 1) throw delayed();
+    }
+    return { variant: "accepted", revision: 1 };
+  };
+  let observations = 0;
+  f.fakes["usage.observe.v1"] = async () => {
+    if (++observations === 1) throw delayed();
+    return { variant: "accepted", revision: 2 };
+  };
+  const { result, histories } = await lab.run({ ...f, replayEachTask: true });
+  assert.equal(result.variant, "completed");
+  const closed = ["new_attempt", "stop", "new_attempt", "stop"];
+  assert.deepEqual(attempts, [closed, closed]);
+  assert.equal(observations, 2);
+  assert.deepEqual(f.reports[0]?.fence, f.executions[0]?.fence);
+  assert.deepEqual(f.reports[0], f.reports[1]);
+  assert.equal(
+    histories[0]?.events?.filter(
+      (e) => e.activityTaskScheduledEventAttributes?.activityType?.name === "usage.recordQuotaTurn.v1",
+    ).length,
+    2, // The resumed turn succeeded. The stopped turn had one outage, even after replay and redelivery.
+  );
+});
+
+for (const [kind, write] of [
+  ["stop", "usage.recordQuotaTurn.v1"],
+  ["cancel", "usage.observe.v1"],
+] as const)
+  test(`a ${kind} fences before a permanent quota refusal from ${write}`, async () => {
+    const f = fixture();
+    pollable(f);
+    const fences = fencesOf(f);
+    endTurnByStop(f, () => command(f, kind), "provider_unavailable");
+    f.hooks.transition = async ({ toState }) => {
+      if (toState === "stopped") await giveUp(f);
+    };
+    const seen: string[][] = [];
+    f.fakes[write] = async () => {
+      seen.push([...fences]);
+      throw ApplicationFailure.nonRetryable("refused", "invalid_request");
+    };
+    assert.equal((await lab.run(f)).result.variant, "cancelled");
+    assert.deepEqual(seen, [["new_attempt", "stop"]]);
+    assert.equal(f.abandonments[0]?.event, "stop_or_cancel");
+    assert.equal(states(f).includes("stopped"), kind === "stop");
+  });
+
+for (const outcome of ["limit", "success"] as const)
+  test(`a terminal abandonment records ${outcome} after the closing fence`, async () => {
+    const f = fixture();
+    if (outcome === "success") winner(f);
+    const fences = fencesOf(f);
+    f.fakes["session.runTurn.v1"] = async () => {
+      throw ApplicationFailure.nonRetryable("lost", "turn_lost", {
+        kind: "protocol_mismatch",
+        errorClass: "adapter_incompatible",
+        submissionPhase: "unknown",
+        reason: "unknown_frame",
+      });
+    };
+    f.fakes["session.readJournal.v1"] = async ({ projectId, runId, logicalTurn, fence }) => {
+      const { journalRef: journalId, journalDigest: digest } = completion({ logicalTurn, fence });
+      const quotaObservation = {
+        variant: "unavailable",
+        provider: selected.provider,
+        providerAccountRef: "account",
+        observedAt: at,
+      } as const;
+      const turn = { projectId, runId, logicalTurn, fence, batchId: "batch", journalId, digest };
+      if (outcome === "success")
+        return { variant: "found", ...turn, phase: "completed", result: completion(turn, "continue") };
+      const result = { variant: "limit_hit", kind: "quota", logicalTurn, fence, quotaObservation } as const;
+      return { variant: "found", ...turn, phase: "limit_hit", result };
+    };
+    let readings = 0;
+    f.fakes["usage.observe.v1"] = async () => {
+      if (++readings === 1) throw ApplicationFailure.create({ message: "no connection", nextRetryDelay: "1 hour" });
+      return { variant: "accepted", revision: 1 };
+    };
+    const seen: string[][] = [];
+    f.fakes["usage.recordQuotaTurn.v1"] = async (turn) => {
+      seen.push([...fences]);
+      return { variant: "accepted", revision: f.reports.push(turn) };
+    };
+    await assert.rejects(lab.run(f), endedWith("unknown_frame", /not known/));
+    assert.deepEqual(seen, [["new_attempt", "stop"]]);
+    assert.equal(f.reports[0]?.outcome, outcome);
+    assert.equal(readings, outcome === "limit" ? 1 : 0);
+    const { startTime, closeTime } = await lab.handle(f).describe();
+    assert.ok(closeTime && closeTime.getTime() - startTime.getTime() < 2 * 60_000);
+  });
 
 // Why: work may go on without a cancelled run. A value that its agent met would then be passed over in silence, so the
 // run returns its outcome only after it read a journal that names none, and stored its fence.
@@ -3065,6 +3232,58 @@ test("replays a recorded history from before summary isolation, both mid-run and
     await Worker.runReplayHistory({ workflowBundle: lab.bundle }, { events: slice }, "run/recorded");
 });
 
+// A normal end closes the host. A remark that won at checkpoint needs a new attempt on the same host.
+test("a late remark restarts the writer and only the second result finishes the run", async () => {
+  const f = fixture();
+  const provision = f.fakes["session.provision.v1"];
+  assert.ok(provision);
+  const sessions = new Set<string>();
+  f.fakes["session.provision.v1"] = async (receipt) => {
+    sessions.add(receipt.sessionId);
+    return provision(receipt);
+  };
+  f.fakes["session.readTurn.v1"] = async (i) => ({
+    ...i,
+    askIds: [],
+    checkIns: [],
+    failureObservations: [],
+    ...(i.logicalTurn.logicalTurnSeq === 1
+      ? { turnOutcome: "continue" as const, restart: true }
+      : { turnOutcome: "result" as const, resultRef: "second" }),
+  });
+  const { result } = await lab.run(f);
+  assert.deepEqual(result, { variant: "completed", runId: f.start.runId, resultRef: "second" });
+  assert.equal(sessions.size, 2);
+  assert.notEqual(f.commits[0]?.fence.attemptId, f.commits[1]?.fence.attemptId);
+});
+
+// The restart leaves no session behind. With one turn per history, only what is carried over names the account.
+test("a role keeps its account and host when a remark restarts it at the end of a history", async () => {
+  const f = fixture();
+  const run = roleRun(f);
+  f.snapshot.values["run.turns_per_history"] = 1;
+  const asked: ProfileChoiceRequest[] = [];
+  f.fakes["scheduling.chooseProfile.v1"] = async (request) => {
+    asked.push(request);
+    return { ...selected, skipped: [] };
+  };
+  f.fakes["session.readTurn.v1"] = async (i) => ({
+    ...i,
+    askIds: [],
+    checkIns: [],
+    failureObservations: [],
+    ...(i.logicalTurn.logicalTurnSeq === 1
+      ? { turnOutcome: "continue" as const, restart: true }
+      : { turnOutcome: "result" as const, resultRef: "second" }),
+  });
+  const { result, histories } = await lab.run(run);
+  assert.deepEqual(result, { variant: "completed", runId: f.start.runId, resultRef: "second" });
+  assert.ok(histories.length > 1);
+  assert.deepEqual(
+    asked.map((i) => i.profileId),
+    [undefined, selected.profileId],
+  );
+});
 // These runs had already waited for settings or polled a blocked account before the worker changed.
 for (const name of ["refused", "quota"])
   test(`replays the earlier profile wait for ${name}`, async () => {

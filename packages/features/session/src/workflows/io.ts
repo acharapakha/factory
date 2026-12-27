@@ -28,7 +28,7 @@ const control: ActivityOptions = {
   retry: { initialInterval: "1s", maximumInterval: "1m", nonRetryableErrorTypes: finalErrors },
 };
 const write: ActivityOptions = { ...control, startToCloseTimeout: "30s" };
-const summary: ActivityOptions = { ...write, scheduleToCloseTimeout: "1m" };
+const boundedWrite: ActivityOptions = { ...write, scheduleToCloseTimeout: "1m" };
 const HOST_SCHEDULE_TO_START = "60s";
 function host(id: string): ActivityOptions {
   return {
@@ -76,7 +76,9 @@ export function declaredCalls(count: () => void) {
   }
   return {
     assess: activity("checkIn.assess.v1", (i) => callActivity("checkIn.assess.v1", control, i)),
-    recordSummary: activity("context.recordSummary.v1", (i) => callActivity("context.recordSummary.v1", summary, i)),
+    recordSummary: activity("context.recordSummary.v1", (i) =>
+      callActivity("context.recordSummary.v1", boundedWrite, i),
+    ),
     bindBatch: activity("messaging.bindBatch.v1", (i) => callActivity("messaging.bindBatch.v1", control, i)),
     present: activity("messaging.present.v1", (i) => callActivity("messaging.present.v1", control, i)),
     redirect: activity("messaging.redirect.v1", (i) => callActivity("messaging.redirect.v1", control, i)),
@@ -138,8 +140,10 @@ export function declaredCalls(count: () => void) {
     teardown: (hostId: string) =>
       activity("session.teardown.v1", (i) => callActivity("session.teardown.v1", host(hostId), i)),
     snapshot: activity("settings.snapshot.v1", (i) => callActivity("settings.snapshot.v1", control, i)),
-    observe: activity("usage.observe.v1", (i) => callActivity("usage.observe.v1", control, i)),
-    recordQuotaTurn: activity("usage.recordQuotaTurn.v1", (i) => callActivity("usage.recordQuotaTurn.v1", write, i)),
+    observe: activity("usage.observe.v1", (i) => callActivity("usage.observe.v1", boundedWrite, i)),
+    recordQuotaTurn: activity("usage.recordQuotaTurn.v1", (i) =>
+      callActivity("usage.recordQuotaTurn.v1", boundedWrite, i),
+    ),
     quotaState: activity("usage.quotaState.v1", (i) => callActivity("usage.quotaState.v1", control, i)),
   };
 }

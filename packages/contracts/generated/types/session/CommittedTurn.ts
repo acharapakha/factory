@@ -15,4 +15,8 @@ export interface CommittedTurn {
   checkIns: CheckInOccurrence[];
   failureObservations: FailureObservations;
   resultRef?: Id;
+  /**
+   * The host finished but another turn needs a fresh session.
+   */
+  restart?: boolean;
 }

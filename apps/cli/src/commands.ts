@@ -87,7 +87,10 @@ function unknownOutcome({ project, commandId, start }: Intent): Outcome {
   return { status: "unknown", commandId, retry };
 }
 
-function receiptOutcome(receipt: Awaited<ReturnType<Client["awaitDisposition"]>>, intent: Intent): Outcome {
+export function receiptOutcome(
+  receipt: Awaited<ReturnType<Client["awaitDisposition"]>>,
+  intent: Omit<Intent, "digest">,
+): Outcome {
   if (!("projectId" in receipt) || receipt.operationName !== intent.operation || receipt.projectId !== intent.project) {
     return { status: "refused", code: "receipt_mismatch", commandId: intent.commandId };
   }

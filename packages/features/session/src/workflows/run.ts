@@ -63,6 +63,9 @@ interface Continued {
   pending: Pending | LegacyPending;
   settings: wire.SettingsSnapshotResult;
   session?: Session;
+  restartHost?: string;
+  /** The account chosen for a role, when a restart leaves no session to name it. */
+  profile?: Selected;
   wait?: ProfileWait;
   fenceState?: runs.RunFenceState;
   quotaRetries?: number;
@@ -171,13 +174,13 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   const count = () => ++effectSeq;
   const pending = initial(start, carried?.pending);
   const io = declaredCalls(count);
-  const quota = quotaActivities(io, projectId);
   const boundaryIO = boundary(start, pending, io, count);
   let settings = carried?.settings;
   let session = carried?.session;
   let cleanupFailed = false;
+  let restartHost = carried?.restartHost;
   // A stop tears down the session. A resume must still ask for its exact profile.
-  let chosen = session?.profile;
+  let chosen = session?.profile ?? carried?.profile;
   let pollable = session?.pollable ?? false;
   // A turn can be reported by the host, read back from its journal and settled by a stored checkpoint.
   let reportedTurn: number | undefined;
@@ -224,6 +227,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   CancellationScope.current().cancelRequested.catch(() => enqueue({ projectId, kind: "cancel", causeRef: runId }));
   const interrupted = () =>
     pending.commands.some((c) => !("successorRunId" in c) && (!("kind" in c) || c.kind !== "resume"));
+  const quota = quotaActivities(io, projectId, interrupted);
   const wake = () => pending.commands.length > 0 || pending.dirty;
   async function snapshot(applyPoint: "next_session" | "next_turn") {
     pending.dirty = false;
@@ -319,10 +323,17 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     if (!session || !patched(PROVE_CLEANUP)) return teardown();
     await clearSession(false);
   }
-  async function read(key: wire.ReadTurnRequest, expected?: wire.CommittedTurn["turnOutcome"]) {
-    const committed = await io.readTurn(key);
+  /** A restart keeps its host, and a role keeps its account, also in the next history. */
+  const restarting = () => (restartHost ? { restartHost, ...(start.role && chosen && { profile: chosen }) } : {});
+  async function read(committed: wire.CommittedTurn) {
     requireValid(settings && committed.turnOutcome);
-    if (expected !== undefined) requireValid(committed.turnOutcome === expected);
+    if (committed.restart) {
+      requireValid(session && committed.turnOutcome === "continue" && !committed.resultRef);
+      restartHost = session.hostId;
+      await beforeReplacement();
+      await release("wait");
+      if (!fenced) await attempt();
+    }
     approvalPending = committed.turnOutcome === "approval_requested";
     commits++;
     recoveries = 0;
@@ -330,7 +341,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     if (!pending.collection && turn?.objectiveRef === pending.advice[0]) pending.advice.shift();
     pending.asks.push(...committed.askIds);
     resultRef = committed.resultRef;
-    await boundaryIO.close(key.logicalTurn);
+    await boundaryIO.close(committed.logicalTurn);
     await boundaryIO.observe(settings, false, committed);
     return committed;
   }
@@ -341,11 +352,14 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     const disposition = await io.abandonTurn({ logicalTurn, fence, event });
     let committed: wire.CommittedTurn | undefined;
     if (disposition.variant === "already_committed") {
-      committed = await read({ logicalTurn, checkpointId: disposition.checkpointId });
+      const stored = await io.readTurn({ logicalTurn, checkpointId: disposition.checkpointId });
+      // Before the read: it ends the session when the writer has to restart for a remark.
       if (patched(ACCOUNT_QUOTA) && reportedTurn !== logicalTurn.logicalTurnSeq) {
         requireValid(session);
-        await report(session.hostId, { logicalTurn, fence }, "success");
+        const closing = state.tag === "failed" || state.tag === "superseded";
+        await report(session.hostId, { logicalTurn, fence }, "success", undefined, closing);
       }
+      committed = await read(stored);
     } else {
       requireValid(
         disposition.event === event &&
@@ -382,6 +396,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     if (fenceState && (event.type === "stop_authorized" || event.type === "run_cancelled"))
       await bump({ type: "fence_stop" });
     if (fenceState && event.type === "successor_started") await bump({ type: "successor_created" });
+    if (fenced && quota.pending()) await quota.afterFence();
     // A run that is stopped or ends gives its slot back on its own, where that has a limit and stops nothing else.
     const leaves =
       state.tag === "stopped" ||
@@ -455,7 +470,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     if (resolution.variant !== "resolved") return { resolution };
     let binding: { role: string; workerStatus: wire.WorkerStatus } | { provider: string; profileId: string };
     const exact = start.role === undefined ? start : chosen;
-    const hostId = session?.hostId ?? settings?.effectiveScope.machineId;
+    const hostId = session?.hostId ?? restartHost ?? settings?.effectiveScope.machineId;
     let status: wire.WorkerStatus | undefined;
     if (!exact || (patched(ACCOUNT_QUOTA) && hostId)) {
       requireValid(id(hostId));
@@ -629,6 +644,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     }
     if (result.variant !== "ready") return result.variant;
     if (interrupted()) return;
+    restartHost = undefined;
     session.native = result.nativeResume === true;
     await io.bindRunToken({
       projectId,
@@ -695,7 +711,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
           return blocked();
         }
         wait = undefined;
-        requireValid(!replacing || previous?.hostId === hostId);
+        requireValid(!restartHost || restartHost === hostId);
+        requireValid(!replacing || (previous?.hostId ?? restartHost) === hostId);
         if (state.tag === "requested") await move({ type: "slots_granted" });
         if (interrupted()) return;
         const result = await provision(current, choice, resolution, hostId, sessionId, kept);
@@ -734,29 +751,35 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     { logicalTurn, fence }: Pick<wire.TurnExecution, "logicalTurn" | "fence">,
     outcome: wire.QuotaTurn["outcome"],
     resetsAt?: string,
+    defer = false,
   ) {
     requireValid(chosen);
     if (logicalTurn.logicalTurnSeq === turn?.state.turn.logicalTurnSeq) reportedTurn = logicalTurn.logicalTurnSeq;
-    await quota.record(hostId, pollable, {
-      account: accountOf(chosen),
-      logicalTurn,
-      fence,
-      outcome,
-      ...(resetsAt && { resetsAt }),
-    });
+    await quota.record(
+      hostId,
+      pollable,
+      {
+        account: accountOf(chosen),
+        logicalTurn,
+        fence,
+        outcome,
+        ...(resetsAt && { resetsAt }),
+      },
+      defer,
+    );
   }
 
-  async function observed(hostId: string, result: wire.TurnExecutionResult) {
+  async function observed(hostId: string, result: wire.TurnExecutionResult, defer = false) {
     requireValid(chosen);
-    if (result.quotaObservation) await quota.observe(chosen, result.quotaObservation);
-    if (result.variant === "limit_hit") await report(hostId, result, "limit", result.resetsAt);
+    if (result.quotaObservation) await quota.observe(chosen, result.quotaObservation, defer);
+    if (result.variant === "limit_hit") await report(hostId, result, "limit", result.resetsAt, defer);
   }
 
-  async function journalQuota(lost: UnreadTurn, journal: wire.JournalRef | undefined) {
+  async function journalQuota(lost: UnreadTurn, journal: wire.JournalRef | undefined, defer = false) {
     if (journal?.variant !== "found" || !patched(ACCOUNT_QUOTA)) return;
-    if (journal.result) await observed(lost.hostId, journal.result);
+    if (journal.result) await observed(lost.hostId, journal.result, defer);
     else if (!lost.outageReported && journal.loss?.reason === "provider_unavailable")
-      await report(lost.hostId, journal, "outage");
+      await report(lost.hostId, journal, "outage", undefined, defer);
   }
 
   /** The turn is finished work. A waiting command comes after its commit, or a later turn would do it again. */
@@ -793,10 +816,18 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       requireValid(session);
       await report(session.hostId, result, "success");
     }
-    const outcome = result.turnOutcome;
+    const key = { logicalTurn, checkpointId: stored.checkpointId };
+    // Older histories recorded the transition before reading the checkpoint.
+    const committed = patched("read-turn-before-transition") ? await io.readTurn(key) : undefined;
+    const outcome = committed?.turnOutcome ?? result.turnOutcome;
+    requireValid(
+      committed?.restart ? result.turnOutcome === "result" && outcome === "continue" : outcome === result.turnOutcome,
+    );
     turn.step({ type: "turn_committed", outcome });
     await move({ type: "turn_committed", outcome }, { causeRef: stored.checkpointId });
-    await read({ logicalTurn, checkpointId: stored.checkpointId }, outcome);
+    const storedTurn = committed ?? (await io.readTurn(key));
+    requireValid(storedTurn.turnOutcome === outcome);
+    await read(storedTurn);
     turn = undefined;
     unfinished = false;
   }
@@ -904,7 +935,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         const { logicalTurn, attemptId: originalAttemptId, hostId } = turn;
         const journal = await lastJournal(hostId, { ...base, logicalTurn, originalAttemptId, fence });
         judge(turn, journal);
-        await journalQuota(turn, journal);
+        // An abandonment can reach here before close starts. Only the fence releases these writes.
+        await journalQuota(turn, journal, true);
       }),
     );
   }
@@ -1178,7 +1210,15 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         suspensions &&
         (suspensions >= settings.values["run.turns_per_history"] || workflowInfo().continueAsNewSuggested)
       )
-        return continueAsNew(start, { wait, settings, pending, effectSeq, fenceState, unread } satisfies Continued);
+        return continueAsNew(start, {
+          ...restarting(),
+          wait,
+          settings,
+          pending,
+          effectSeq,
+          fenceState,
+          unread,
+        } satisfies Continued);
     }
     if ("retryAt" in polling) {
       const left = wait
@@ -1241,8 +1281,10 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   }
 
   async function admission() {
-    requireValid(session && fenceState?.tag === "live");
-    if (!runs.isCurrent(session.fence, fenceState.fence) && !(await setup({ current: fenceState.fence }))) return;
+    requireValid(fenceState?.tag === "live");
+    if ((!session || !runs.isCurrent(session.fence, fenceState.fence)) && !(await setup({ current: fenceState.fence })))
+      return;
+    requireValid(session);
     const { fence, profile } = session;
     const hostId = slot?.reservationIds ? session.hostId : await admit(fence, profile);
     if (interrupted()) return;
@@ -1367,10 +1409,11 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
             await move({ type: "task_result_submitted" }, { causeRef: resultRef });
             break;
           }
-          requireValid(settings && session && fenceState);
+          requireValid(settings && (session || restartHost) && fenceState);
           if (commits >= settings.values["run.turns_per_history"]) {
             return continueAsNew(start, {
-              session,
+              ...(session && { session }),
+              ...restarting(),
               settings,
               pending,
               effectSeq,
@@ -1425,6 +1468,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
    */
   async function close(outcome?: wire.RunOutcome) {
     if (!fenced) await within(FENCE_MS, () => bump({ type: "fence_stop" }));
+    if (fenced) await quota.afterFence();
+    else if (quota.pending()) log.warn("Quota could not be stored because the attempt was not fenced", { runId });
     let safe = fenced && !handed && !unknown && !unread.length && told?.type !== PROTECTED_VALUE;
     // Nobody saw a turn to its end that was stopped. One that was lost was recovered, and the result is what followed.
     const whole = !handed && !unknown && !unread.some(({ stopped }) => stopped);

@@ -46,6 +46,8 @@ import {
   validateAttemptRequest,
   validateAuthorityContext,
   validateAuthState,
+  validateAutomaticReturn,
+  validateAutomaticReturnRequest,
   validateBaseJoin,
   validateBaseJoinRequest,
   validateBatchRequest,
@@ -510,6 +512,7 @@ import {
   validateWorkSummary,
   validateWorkTypeBudget,
   validateWorkTypePackEntry,
+  validateWriterTalk,
 } from "../generated/index.ts";
 
 export type SchemaValidator = ((value: unknown) => boolean) & { readonly errors?: readonly ErrorObject[] | null };
@@ -667,6 +670,7 @@ export const SCHEMA_VALIDATORS = {
   "urn:factory:human-desk:VerifiedHumanOutcome:1": validateVerifiedHumanOutcome,
   "urn:factory:human-desk:WithdrawApproval:1": validateWithdrawApproval,
   "urn:factory:human-desk:WithdrawWaiterResult:1": validateWithdrawWaiterResult,
+  "urn:factory:human-desk:WriterTalk:1": validateWriterTalk,
   "urn:factory:intake:AdmissionAssessment:1": validateAdmissionAssessment,
   "urn:factory:intake:AdmissionResult:1": validateAdmissionResult,
   "urn:factory:intake:IngressResult:1": validateIngressResult,
@@ -934,6 +938,8 @@ export const SCHEMA_VALIDATORS = {
   "urn:factory:settings:UpdateProjectSettings:1": validateUpdateProjectSettings,
   "urn:factory:settings:UpdateUserSettings:1": validateUpdateUserSettings,
   "urn:factory:settings:VerifySettingsChallenge:1": validateVerifySettingsChallenge,
+  "urn:factory:ship:AutomaticReturn:1": validateAutomaticReturn,
+  "urn:factory:ship:AutomaticReturnRequest:1": validateAutomaticReturnRequest,
   "urn:factory:ship:BaseJoin:1": validateBaseJoin,
   "urn:factory:ship:BaseJoinRequest:1": validateBaseJoinRequest,
   "urn:factory:ship:ChangeSummary:1": validateChangeSummary,
@@ -1275,6 +1281,7 @@ export const DECLARED_FIELD_NAMES: ReadonlySet<string> = new Set([
   "content",
   "contentRef",
   "contents",
+  "continueFrom",
   "contractMajors",
   "contractRefs",
   "contractVersions",
@@ -2008,6 +2015,7 @@ export const DECLARED_FIELD_NAMES: ReadonlySet<string> = new Set([
   "resourceRef",
   "resourceRefs",
   "responseRef",
+  "restart",
   "result",
   "resultDigest",
   "resultRef",
@@ -2325,4 +2333,5 @@ export const DECLARED_FIELD_NAMES: ReadonlySet<string> = new Set([
   "workingDirectory",
   "workspace",
   "writeAccess",
+  "writer",
 ]);

@@ -109,6 +109,7 @@ const RETURNED = `
       ticket: { identifier: "EX-1", objective: { labels: { uSources: [] } } },
     }),
     earlierPass: async () => "work",
+    returns: async () => [],
     traversalRuns: async () => [run],
     changeSummary: async () => ({ baseRevision: "old", labels: {} }),
     runResult: async () => "journal",
@@ -140,3 +141,57 @@ test("a returned change goes on from the agent's own commit, and its next pass b
     stderr,
   );
 });
+
+// Only the writer resumes after a push. A joined head has no writer journal, and a new join would replace the push.
+test("an automatic return resumes only the writer's own commit and rules out another join", () => {
+  execFileSync(process.execPath, ["--input-type=module", "--eval", AUTOMATIC], {
+    cwd: new URL("../", import.meta.url),
+  });
+});
+
+const AUTOMATIC = `
+  import assert from "node:assert/strict";
+  import { digest } from "@acharapakha/factory-contracts/digest";
+  import { shipping, writesIn } from "./src/bindings/shipping.ts";
+  const roles = [
+    { roleId: "writer", writeAccess: "task_branch" },
+    { roleId: "reader", writeAccess: "none" },
+    { roleId: "reporter", writeAccess: "artifacts_only" },
+  ];
+  const stageBindings = roles.map(({ roleId }) => ({ stageId: roleId, primaryRole: roleId }));
+  const repo = { owner: "org", name: "repo" };
+  const resolver = shipping({
+    projectId: "project", dataRoot: "/none", writes: writesIn([{ definition: { typeId: "work" }, stageBindings }], roles),
+    repository: { repoId: "repo", baseRef: "main", place: { repo } },
+  });
+  const route = roles.map(({ roleId }) => ({ itemId: "item", stageId: roleId, assignmentId: roleId, traversalId: roleId }));
+  const [writer, ...readers] = route;
+  const history = [{ kind: "automatic_return", approvalId: "yes", number: 1, recordId: "red" }];
+  const own = { baseRevision: "a".repeat(40), headRevision: "b".repeat(40) };
+  const read = (change = own, pushed = change) => ({
+    item: async () => ({ workType: "work", route }),
+    intake: async () => ({
+      repository: "repo", baseRevision: change.baseRevision, record: { sourceObject: { sourceObjectId: "id" } },
+      ticket: { identifier: "example", objective: { labels: { uSources: [] } } },
+    }),
+    earlierPass: async () => "previous",
+    traversalRuns: async () => [{ runId: "run", phase: "completed", assignmentId: "writer", headRevision: change.headRevision }],
+    changeSummary: async () => change,
+    runResult: async () => "journal",
+    returns: async () => history,
+    shipRecord: async () => ({ body: {
+      projectId: "project", itemId: "item", assignmentId: "writer", approvalId: "yes", number: 1,
+      repo, branch: "factory/item", baseBranch: "main", prNumber: 7, representationDigest: digest("previous"), ...pushed,
+    } }),
+  });
+  assert.deepEqual(await resolver.earlier(writer, read()), { headRevision: own.headRevision, journalId: "journal" });
+  for (const reader of readers) assert.equal(await resolver.earlier(reader, read()), undefined);
+  const joined = { baseRevision: "c".repeat(40), headRevision: "d".repeat(40) };
+  await assert.rejects(resolver.earlier(writer, read(own, joined)), /writer's own commit and base/);
+  // Even matching run records cannot turn an ordinary identifier into a commit.
+  for (const field of ["baseRevision", "headRevision"])
+    await assert.rejects(resolver.earlier(writer, read({ ...own, [field]: "not-a-commit" })), /returned pull request/);
+  history.push({ kind: "sent_back", number: 2, recordId: "owner" });
+  const refusal = await resolver.join({ itemId: "item", traversalId: "ship" }, read());
+  assert.deepEqual(refusal, { variant: "refused", reason: "base_moved_after_push" });
+`;

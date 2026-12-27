@@ -9,6 +9,7 @@ import { bodiesOfItems, read as effect } from "../statements/effects.ts";
 import { startedItems } from "../statements/intakes.ts";
 import * as items from "../statements/items.ts";
 import { missingWorkflows } from "../statements/lost-items.ts";
+import { continuation, remarks } from "../statements/remarks.ts";
 import { itemAttemptUsage, itemTurns, itemUsage, runResult } from "../statements/runs.ts";
 import { lastSnapshot, snapshotByRef } from "../statements/settings.ts";
 import * as ship from "../statements/ship.ts";
@@ -51,6 +52,10 @@ export function reads(tx: Tx, projectId: string) {
       (await tx.query(items.earlierPass, known(itemId), known(assignmentId), known(traversalId)))[0] ?? null,
     /** The journal of the turn that gave the run's result. */
     runResult: async (runId: string) => (await tx.query(runResult, known(runId)))[0] ?? null,
+    continuation: async (runId: string) => (await tx.query(continuation, known(runId)))[0] ?? null,
+    async pendingRemarks(itemId: string) {
+      return (await tx.query(remarks, known(itemId))).filter((r) => r.state === "pending").map((r) => r.id);
+    },
     stageOutputs: (itemId: string) => tx.query(items.outputs, known(itemId)),
     settingsLayer: async (source: Source) => (await latest(tx, projectId, source)) ?? null,
     /** The settings last resolved for the project on this machine. */
@@ -99,7 +104,10 @@ export function reads(tx: Tx, projectId: string) {
     shipRecord: async (kind: ship.ShipRecordKind, id: string) => (await tx.query(ship.read, kind, id))[0] ?? null,
     /** The bodies stored for a subject: plans by operation key, assessments by approval ID, acceptances by revision. */
     shipRecords: (kind: ship.ShipRecordKind, subject: string) => tx.query(ship.bySubject, kind, subject),
-    /** Each time that the item's finished change went back to its agent, the oldest first. */
+    /** Owner and automatic returns of the item's change, the oldest first. */
+    returns: async (itemId: string) =>
+      (await tx.query(ship.returns, known(itemId))).map(({ body: _body, ...summary }) => summary),
+    /** Owner returns and the citations of their words, the oldest first. */
     sentBack: (itemId: string) => tx.query(ship.sentBack, known(itemId)),
     /** The keys of the tracker's tickets whose item can still do something. */
     ticketsAtWork: (connectorInstanceId: string) => ticketsAtWork(tx, known(connectorInstanceId)),

@@ -110,7 +110,10 @@ async function outsideOf(read: Reads, itemIds: readonly ItemId[]): Promise<(item
 
 function reasonOf({ projectId }: ProjectContext, itemId: ItemId, work: Work, { change }: Outside): WorkReason {
   const endReason = work.item?.endReason ?? neverBegan(work);
-  const ciWaitUntil = endOf(work.item?.ciWaitUntil ?? null, change?.wait);
+  // Once the rerun window closes the worker still has the item's own time to return the change.
+  const wait = change?.wait;
+  const rerun = wait?.until && Date.parse(wait.until) > Date.now() ? wait : undefined;
+  const ciWaitUntil = endOf(work.item?.ciWaitUntil ?? null, rerun);
   return {
     projectId,
     itemId,

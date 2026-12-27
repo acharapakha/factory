@@ -68,6 +68,8 @@ export class RuntimeRevoked extends Error {
 const RANKS = ["first", "step", "result"] as const;
 type Rank = (typeof RANKS)[number];
 
+const MAX_REPLACEMENTS = 10;
+
 /** Why a run or an item is being stopped: the owner's command, or the workflow itself. */
 type Cause = { readonly commandKey: string; readonly reason?: Id } | { readonly causeRef: Id };
 
@@ -98,6 +100,8 @@ export class ItemRun {
   givenUp: "stage_time_over" | "unfinishable" | null = null;
   /** How often the item was stopped or left a stop. Compared only within one run of the workflow. */
   pauses = 0;
+  /** A command naming a predecessor can lift this pause, but never a separate pause of the item. */
+  #pausedForReplacement = false;
   /** The setup requests the desk has not answered yet. */
   #setupRequests = 0;
 
@@ -301,6 +305,10 @@ export class ItemRun {
     if (!moved.ok) return false;
     const after = moved.value.state;
     tasks[assignmentId] = after;
+    if (before.tag === "waiting_quota") {
+      this.#notStopped(before.runId);
+      if (after.tag === "ready") this.state.replacements += 1;
+    }
     // The run is told first, so an outage of the leases cannot keep it working.
     try {
       await this.#perform(moved.value.effects, cause);
@@ -376,7 +384,9 @@ export class ItemRun {
   /** Ends every task that has not ended, and through it its run, leases and human step. Each is tried; then failures throw. */
   async cancelTasks(causeRef: Id): Promise<void> {
     const failed: string[] = [];
-    for (const { assignmentId } of this.taskStates()) {
+    for (const { assignmentId, tag } of this.taskStates()) {
+      // The old child and its leases are already gone. Selecting a new runtime must not lift an owner's stop.
+      if (tag === "waiting_quota" && this.#revoked) continue;
       try {
         await this.task(assignmentId, { type: "task_cancelled" }, { causeRef });
       } catch (error) {
@@ -425,7 +435,7 @@ export class ItemRun {
   }
 
   /** Follows a started child to its end; whatever that is, the run is closed once. */
-  follow(runId: RunId, result: Promise<unknown>): void {
+  follow(runId: RunId, result: Promise<unknown>, byRole: boolean): void {
     this.#closed.push(
       result.catch((error: unknown) => {
         // Noted at once: an item whose workflow fails runs no job any more, and still has to say it.
@@ -433,8 +443,8 @@ export class ItemRun {
       }),
     );
     result.then(
-      (outcome) => this.post("result", () => this.#closeRun(runId, outcome as RunOutcome)),
-      (error) => this.post("result", () => this.#closeRun(runId, null, error)),
+      (outcome) => this.post("result", () => this.#closeRun(runId, byRole, outcome as RunOutcome)),
+      (error) => this.post("result", () => this.#closeRun(runId, byRole, null, error)),
     );
   }
 
@@ -443,20 +453,41 @@ export class ItemRun {
     await Promise.all(this.#closed);
   }
 
-  async #closeRun(runId: RunId, returned: RunOutcome | null, error?: unknown): Promise<void> {
+  async #closeRun(runId: RunId, byRole: boolean, returned: RunOutcome | null, error?: unknown): Promise<void> {
     const outcome = returned ?? unprovenOutcome(error);
     const { runs, tasks } = this.state;
     const assignmentId = runs[runId];
+    if (!assignmentId) return;
     delete runs[runId];
-    this.#notStopped(runId);
-    const task = assignmentId && tasks[assignmentId];
+    const task = tasks[assignmentId];
     const own = task && "runId" in task && task.runId === runId ? task : undefined;
+    if (byRole && returned && returned.runId !== runId) return this.#endsWith("run_end_unproven");
+    if (byRole && outcome?.variant === "superseded") {
+      // Only a normal return proves teardown. Error details can describe the same decision without that proof.
+      if (!returned || outcome.cause !== "failover_decided" || outcome.successorRunId !== undefined)
+        return this.#endsWith("run_end_unproven");
+      if (own?.tag === "running") {
+        const cancelled = Object.values(this.state.commands).some(
+          ({ command, answer }) =>
+            command.variant === "cancel" && command.runId === runId && answer?.variant === "applied",
+        );
+        if (cancelled) this.givenUp ??= "unfinishable";
+        // Several children can close before the next start. Each waiting task reserves one replacement.
+        const waiting = this.taskStates().filter((t) => t.tag === "waiting_quota").length;
+        if (cancelled || this.state.replacements + waiting < MAX_REPLACEMENTS || !patched("limit-replacements")) {
+          await this.task(assignmentId, { type: "binding_exhausted" });
+          if (this.state.stoppedRuns.includes(runId)) await this.#holdReplacement();
+          return;
+        }
+      }
+    }
+    this.#notStopped(runId);
     // The owner has to find out how the value got there, so the item says it. `follow` has noted it.
     if (endedBy(error, SHOWN)) return;
     if (endedBy(error, "brief_withheld")) return this.#endsWith("brief_withheld");
     if (endedBy(error, "journal_unread")) return this.#endsWith("journal_unread");
     if (own && !this.#mayFail()) {
-      // The item has one profile for a task, so a successor would meet the provider the run just had to leave.
+      // The run cannot switch, or the item has used its last replacement.
       if (outcome?.variant === "superseded") {
         this.#endsWith("run_needs_another_provider");
         return;
@@ -483,7 +514,7 @@ export class ItemRun {
       this.state.unfinishable ??= "run_end_unproven";
       return;
     }
-    // Its task waits for something, and a new run would meet the provider that this one just had to leave.
+    // A wait for something else is not a request for failover.
     if (own && own.tag !== "running" && outcome?.variant === "superseded") this.givenUp ??= "unfinishable";
     // A run that ended while its task waits is succeeded when the wait ends.
     if (own?.tag === "running") await this.task(own.assignmentId, runEnded(outcome));
@@ -676,6 +707,18 @@ export class ItemRun {
 
   // Owner commands
 
+  async #holdReplacement(cause?: Cause): Promise<boolean> {
+    if (this.state.item.tag !== "running" || !patched("pause-held-replacement")) return false;
+    await this.item({ type: "human_pause" }, cause);
+    this.#pausedForReplacement = true;
+    return true;
+  }
+
+  #holdsReplacement(): boolean {
+    const { runs, stoppedRuns } = this.state;
+    return stoppedRuns.some((id) => !runs[id]);
+  }
+
   #notStopped(runId: RunId): void {
     this.state.stoppedRuns = this.state.stoppedRuns.filter((stopped) => stopped !== runId);
   }
@@ -710,7 +753,17 @@ export class ItemRun {
     const cause: Cause = { commandKey: command.commandKey, ...(reason === undefined ? {} : { reason }) };
     if ("runId" in command && command.runId !== undefined) {
       this.#notStopped(command.runId);
-      if (command.variant === "stop") state.stoppedRuns = [...state.stoppedRuns, command.runId];
+      const waiting = !state.runs[command.runId];
+      if (command.variant === "stop") {
+        state.stoppedRuns = [...state.stoppedRuns, command.runId];
+        if (waiting && (await this.#holdReplacement(cause))) return;
+      } else if (waiting) {
+        if (command.variant === "cancel") this.givenUp ??= "unfinishable";
+        if (this.#pausedForReplacement && (command.variant === "cancel" || !this.#holdsReplacement())) {
+          this.#pausedForReplacement = false;
+          return this.item({ type: "human_resume" }, cause);
+        }
+      }
       // Store before signalling. An earlier resume must not undo a stop, nor an earlier cancel a resume.
       if (command.variant === "resume" || (command.variant === "stop" && patched("stop-raises-revision")))
         await this.#record(state.item, { commandKey: command.commandKey });
@@ -726,6 +779,9 @@ export class ItemRun {
       case "resume":
         if (state.runsStopped) for (const [runId] of this.openRuns()) await this.commandRun(runId, "resume", cause);
         state.runsStopped = false;
+        this.#pausedForReplacement = false;
+        if (this.#holdsReplacement() && patched("pause-held-replacement"))
+          state.stoppedRuns = state.stoppedRuns.filter((id) => state.runs[id] !== undefined);
         return this.item({ type: "human_resume" }, cause);
       case "cancel": {
         const openTasks = this.taskStates().map((task) => task.assignmentId);

@@ -299,7 +299,7 @@ export class Lab {
   }
   stopHost!: () => void;
   async run(
-    f: { start: wire.RunStart; fakes: Partial<AllActivities>; legacyChoice?: boolean },
+    f: { start: wire.RunStart; fakes: Partial<AllActivities>; legacyChoice?: boolean; replayEachTask?: boolean },
     act?: () => Promise<void>,
     pollHost?: string,
   ) {
@@ -319,6 +319,7 @@ export class Lab {
       activities: fakes("control"),
       taskQueue: CONTROL_QUEUE,
       workflowBundle: this.bundle,
+      ...(f.replayEachTask && { maxCachedWorkflows: 0 }),
     });
     const host = await Worker.create({ ...options, activities: fakes("host"), taskQueue: hostQueue("host") });
     const workflowId = `run/${f.start.runId}`;
