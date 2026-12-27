@@ -8,7 +8,7 @@ import {
   selectReadyTicket,
   withQueueWork,
 } from "../packages/features/intake/src/api/index.ts";
-import { entry, project } from "../packages/features/intake/tests/project.ts";
+import { ticketEntry as entry, ticketProject as project } from "../packages/features/intake/tests/project.ts";
 
 test("the board, terminal and automatic choice agree on order, circles and renamed local work", async () => {
   const identity = (n: number) => ({ key: `EX-${n}`, sourceId: `issue-${n}` });
@@ -30,6 +30,7 @@ test("the board, terminal and automatic choice agree on order, circles and renam
           { n: 1, priority: 1, dependsOn: [{ ...identity(2), state: "open" as const }] },
         ].map(({ n, ...ticket }) => ({
           ...identity(n),
+          sourceRevision: "rev",
           ...ticket,
           category: "unstarted",
           createdAtMs: 1,

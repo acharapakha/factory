@@ -1,11 +1,12 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { err, ok, type Result } from "@acharapakha/factory-contracts/kernel";
+import { objectId } from "../git.ts";
 import { definitions, type ToolOptions, workspaceTools } from "./tools.ts";
 
 export { emptyRunFolders } from "./empty.ts";
 
-/** The names a CLI must report for this server, and no others. */
+/** The full list for the isolation check. A review uses a subset. */
 export const WORKSPACE_TOOL_NAMES: readonly string[] = definitions.map(({ name }) => name);
 
 export interface WorkspaceToolsOptions extends ToolOptions {
@@ -14,6 +15,8 @@ export interface WorkspaceToolsOptions extends ToolOptions {
 }
 
 export interface WorkspaceToolsServer {
+  /** The names the CLI must report for this run. */
+  readonly names: readonly string[];
   /** Loopback only. */
   readonly url: string;
   /**
@@ -73,9 +76,14 @@ function parse(body: Buffer): Request | undefined {
  */
 export async function serveWorkspaceTools(
   options: WorkspaceToolsOptions,
-): Promise<Result<WorkspaceToolsServer, { readonly kind: "weak_token" | "listen_failed" }>> {
+): Promise<Result<WorkspaceToolsServer, { readonly kind: "weak_token" | "invalid_review" | "listen_failed" }>> {
   const { token, ...rest } = options;
   if (!/^[A-Za-z0-9_-]{43,512}$/.test(token)) return err({ kind: "weak_token" });
+  if (rest.review) {
+    const { baseRevision, headRevision } = rest.review;
+    if (!objectId(baseRevision, headRevision.length) || !objectId(headRevision, baseRevision.length))
+      return err({ kind: "invalid_review" });
+  }
   const expected = hash(`Bearer ${token}`);
   const tools = workspaceTools(rest);
   const running = new Map<Id, AbortController>();
@@ -149,7 +157,7 @@ export async function serveWorkspaceTools(
       case "ping":
         return reply({});
       case "tools/list":
-        return reply({ tools: definitions });
+        return reply({ tools: tools.definitions });
       case "tools/call":
         return callTool(id, params, response);
       default:
@@ -181,6 +189,7 @@ export async function serveWorkspaceTools(
   host = `127.0.0.1:${port}`;
 
   return ok({
+    names: tools.definitions.map(({ name }) => name),
     url: `http://${host}/mcp`,
     endCalls,
     async close() {

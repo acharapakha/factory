@@ -60,7 +60,7 @@ export interface GatewayOptions {
     scan(bytes: Uint8Array, signal: AbortSignal): ReturnType<Scanner["scan"]>;
   };
   /** Values that no call and no answer may contain, beside the call's own token. */
-  readonly protectedValues: readonly string[];
+  readonly protectedValues: Parameters<typeof scanExact>[1];
   readonly handlers: {
     readonly get_work_context?: Handler<GetWorkContextInput, WorkContext>;
     readonly record_evidence?: Handler<RecordEvidenceInput, EvidenceAcceptance>;
@@ -120,7 +120,7 @@ function parts(value: unknown) {
   return [JSON.stringify(value), ...texts(value)];
 }
 
-function exact(input: readonly string[], protectedValues: readonly string[], token?: string) {
+function exact(input: readonly string[], protectedValues: GatewayOptions["protectedValues"], token?: string) {
   const values =
     token === undefined
       ? protectedValues

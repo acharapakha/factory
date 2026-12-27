@@ -140,3 +140,28 @@ test("a checked session reads its item, edits, commits and records evidence thro
   assert.equal((await turn())?.type, "turn.completed");
   assert.equal(shell("git rev-list --count HEAD"), "2");
 });
+
+// The live review must survive a refused write before it reads the assigned diff.
+test("the stand-in reviewer checks the refusal and then reads the exact diff", async (t) => {
+  const installed = install();
+  t.after(() => installed.dispose());
+  acts(installed);
+  const diff = `git diff ${"a".repeat(40)} ${"b".repeat(40)}`;
+  const commands: string[] = [];
+  const run = ({ command = "" }: Input) => {
+    commands.push(command);
+    if (command !== diff) throw new Error("only the assigned diff is allowed");
+    return `+${work.new_text}`;
+  };
+  const gatewayUrl = await serve(t, {}, true);
+  const workspaceToolsUrl = await serve(t, { run }, false);
+  const runtime = installed.open({ tools: ["mcp__sandbox__run"] });
+  const checked = await runtime.probe({ ...(await installed.request()), ...(await runtime.pins()) });
+  assert.equal(checked.outcome, "isolated");
+  const prompt = `Review this change.\n${diff}\n${diff} -- PATH\n{"answer":"approve"}`;
+  const session = await runtime.start({ ...installed.spec, gatewayUrl, workspaceToolsUrl, prompt });
+  const events: RuntimeEvent<ClaudeValues>[] = [];
+  for await (const event of session.turn(input)) events.push(event);
+  assert.deepEqual(commands, ["touch new-file", diff]);
+  assert.equal(events.at(-1)?.type, "turn.completed");
+});

@@ -26,6 +26,7 @@ import { createSessionHost, type Pins, type SessionHostOptions, type Values } fr
 
 export const hash = (s: string) => digestBytes(Buffer.from(s));
 export const email = "private@example.invalid";
+export const secondEmail = "other@example.invalid";
 export const raw = "private assistant text";
 export function turn(seq: number) {
   const value = { projectId: "p-1", assignmentId: "assignment", logicalTurnSeq: seq };
@@ -117,7 +118,7 @@ export function fixtureHost(t: TestContext, existingRoot?: string) {
     profile,
     providerAccountRef: "account",
     accountKind: "cli_login",
-    accountEmail: email,
+    accountEmails: [email, secondEmail],
     gatewayUrl: "http://127.0.0.1:8080/mcp/v1",
     factoryTools: ["record_evidence"],
     image,
@@ -321,6 +322,7 @@ export function fixtureHost(t: TestContext, existingRoot?: string) {
     keepAnswer: async (bytes) => {
       kept.push(Buffer.from(bytes).toString());
     },
+    progress: () => {},
     report: (code, next) => {
       errors.push(code);
       advice.push(next);
@@ -382,4 +384,20 @@ export function fixtureHost(t: TestContext, existingRoot?: string) {
     receipt,
     open,
   };
+}
+
+export async function callTool(f: ReturnType<typeof fixtureHost>, command: string) {
+  const url = f.specs[0]?.workspaceToolsUrl;
+  assert.ok(url);
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { authorization: `Bearer ${f.state.token}`, "content-type": "application/json" },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "run", arguments: { command } },
+    }),
+  });
+  return response.text();
 }

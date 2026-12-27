@@ -194,6 +194,7 @@ export const QUEUE_FIELDS = {
   statusType: true,
   priority: true,
   createdAt: true,
+  updatedAt: true,
   relations: {
     limit: LIMIT,
     select: { relationType: true, direction: true, issue: { select: { identifier: true, statusType: true } } },
@@ -207,6 +208,7 @@ const QUEUE_TICKET = {
   statusType: text,
   priority: PRIORITY,
   createdAt: time,
+  updatedAt: time,
   relations: whole(
     object({
       relationType: text,

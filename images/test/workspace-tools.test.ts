@@ -11,6 +11,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -109,6 +110,7 @@ function engine(t: TestContext) {
     runId: string,
     options: {
       readonly scan?: WorkspaceToolsOptions["scan"];
+      readonly review?: WorkspaceToolsOptions["review"];
       readonly access?: SandboxCreateSpec["workspace"];
       readonly skills?: (folder: string) => readonly SkillMount[];
     } = {},
@@ -116,7 +118,9 @@ function engine(t: TestContext) {
     const ids = { projectId: "p", runId, assignmentId: "a" };
     const scope = { kind: "sandbox", ...ids } as const;
     const access = options.access ?? "isolated_clone";
-    const repository = access === "none" ? {} : { repository: { path: source, baseRevision: revision } };
+    const { review } = options;
+    const baseRevision = review?.headRevision ?? revision;
+    const repository = access === "none" ? {} : { repository: { path: source, baseRevision } };
     const folders = value(await workspace.prepare({ scope: ids, ...repository }));
     const skills = options.skills?.(folders.skills);
     const network = value(
@@ -145,7 +149,9 @@ function engine(t: TestContext) {
     value(await runtime.start(id, scope));
     const token = randomBytes(32).toString("base64url");
     const scan = options.scan ?? (async () => undefined);
-    const server = value(await serveWorkspaceTools({ runtime, containerId: id, scope, token, scan }));
+    const server = value(
+      await serveWorkspaceTools({ runtime, containerId: id, scope, token, scan, ...(review && { review }) }),
+    );
     ends.push(() => server.close());
 
     /** A program beside the tools, to look at the container or to interfere. */
@@ -160,8 +166,71 @@ function engine(t: TestContext) {
     const alive = async () => value(await runtime.inspect(id, scope)).state === "running";
     return { ...client(server.url, token), server, token, folders, scope, id, sandbox, inside, processes, alive };
   }
-  return { runtime, workspace, source, start };
+  return { runtime, workspace, source, start, git };
 }
+
+// A reviewer can't recover removed lines from the checkout when the middle of the diff is missing.
+test("a reviewer can read a large change in full one literal path at a time", async (t) => {
+  const { source, start, git } = engine(t);
+  const paths = ["*.txt", "--stat", `a long ${"name".repeat(20)}.txt`];
+  function commit(text: string) {
+    for (const path of paths) writeFileSync(join(source, path), text);
+    git("add", ".");
+    git("-c", "user.name=a", "-c", "user.email=a@example.invalid", "commit", "--quiet", "-m", "change");
+    return git("rev-parse", "HEAD");
+  }
+  const baseRevision = commit("removed line\n".repeat(1500));
+  const headRevision = commit("new\n");
+  const run = await start("review", { access: "read_only_clone", review: { baseRevision, headRevision } });
+  const pins = `${baseRevision} ${headRevision}`;
+  const diff = `git diff ${pins}`;
+  const whole = await run.call("run", { command: diff });
+  assert.match(whole.text.split("\n")[0] ?? "", /CUT:.*file by file/);
+  const stat = await run.output("run", { command: `git diff --stat ${pins}` });
+  let change = "";
+  for (const path of paths) {
+    assert.ok(stat.includes(path), stat);
+    change += await run.output("run", { command: `${diff} -- ${path}` });
+  }
+  assert.equal(change, `${git("diff", baseRevision, headRevision)}\n`);
+});
+
+// A change can mark its own source as binary. Reviewers still need both sides of the diff.
+test("a reviewer sees changes despite attributes, binary bytes and unusual paths", async (t) => {
+  const { source, start, git } = engine(t);
+  const commit = () => {
+    git("-c", "user.name=a", "-c", "user.email=a@example.invalid", "commit", "--quiet", "-m", "change");
+    return git("rev-parse", "HEAD");
+  };
+  writeFileSync(join(source, "café.ts"), "before\n");
+  git("add", ".");
+  const baseRevision = commit();
+  writeFileSync(join(source, ".gitattributes"), "*.ts -diff\n");
+  writeFileSync(join(source, "café.ts"), "after\n");
+  writeFileSync(join(source, "nul.txt"), "left\0right\n");
+  writeFileSync(join(source, "bytes.bin"), Buffer.from([0, 255, 0]));
+  symlinkSync("a.txt", join(source, "link"));
+  git("add", ".");
+  git("update-index", "--chmod=+x", "a.txt");
+  const headRevision = commit();
+  const run = await start("review", { access: "read_only_clone", review: { baseRevision, headRevision } });
+  const pins = `${baseRevision} ${headRevision}`;
+  const diff = `git diff ${pins}`;
+  const file = (path: string) => run.output("run", { command: `${diff} -- ${path}` });
+  const whole = await run.output("run", { command: diff });
+  assert.match(whole, /-before\n\+after/);
+  assert.match(whole, /\+left\0right/);
+  assert.match(await file("café.ts"), /-before\n\+after/);
+  assert.match(await file(".gitattributes"), /\+\*\.ts -diff/);
+  assert.match(await file("nul.txt"), /\+left\0right/);
+  assert.match(await file("bytes.bin"), /\+\0\uFFFD\0/);
+  assert.match(await file("a.txt"), /old mode 100644\nnew mode 100755/);
+  assert.match(await file("link"), /new file mode 120000[\s\S]*\+a\.txt/);
+  assert.match(await run.output("run", { command: `git diff --stat ${pins}` }), /café\.ts/);
+  assert.match(whole, /a\/café\.ts/);
+  await run.refused("run", { command: `${diff} -- cafe.ts` }, /no changed file.*ask_owner.*unsure/);
+  await run.refused("run", { command: `${diff} -- ../outside` }, /Exit code 128/);
+});
 
 test("an agent works on its files through the tools and gets clear errors", async (t) => {
   const { output, call, refused } = await engine(t).start("r");
