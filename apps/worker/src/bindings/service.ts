@@ -162,7 +162,9 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
       process.stdout.write(`Worker ready for ${projectId}\n`);
       const root = join(dataRoot, projectId, "host");
       const canAbandon = canAbandonTurn.bind(null, root);
+      const progress = { reported: new Set<string>() };
       const relay = runRelay({
+        turnReports: { ...progress, report },
         canAbandon,
         context,
         client,
@@ -184,13 +186,12 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
         repositories: [{ ...place.repo, defaultBranch: baseRef }],
       };
       const sweep = async () => {
-        const progress = { reported: new Set<string>() };
         while (!signal.aborted) {
           await recoverStageTurns(context, {
             progress,
             signal,
             report,
-            inspect: (target) => sink.inspect(target, { signal, deadline: Date.now() + 30_000 }),
+            inspect: (target, deadline) => sink.inspect(target, { signal, deadline }),
             clean: () => hostClean(root),
             canAbandon,
             async probe(id) {

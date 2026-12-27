@@ -14,12 +14,13 @@ import {
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { acceptMissingReason } from "@acharapakha/factory-contracts/words";
 import type { ProjectContext } from "../bindings.ts";
+import { StorageError } from "../errors.ts";
 import * as approvals from "../statements/approvals.ts";
 import { ofItem } from "../statements/human-steps.ts";
 import { activeTurns, pendingShipment, releaseStageTurn, item as storedItem } from "../statements/items.ts";
 import * as sql from "../statements/lost-items.ts";
 import * as runs from "../statements/runs.ts";
-import type { Tx } from "../transaction.ts";
+import { TransactionError, type Tx } from "../transaction.ts";
 import { publishEntries, repository } from "./activity.ts";
 import { saveApproval } from "./approvals.ts";
 import { labelCursor } from "./evidence.ts";
@@ -46,6 +47,23 @@ type Inspect = (target: WorkflowTarget) => Promise<WorkflowPresence>;
 
 type Reservation = ReturnType<typeof sql.reserved.decode>;
 export type CanAbandon = (turn: LogicalTurn, lineage: readonly Fence[]) => Promise<boolean>;
+
+export interface TurnReports {
+  reported: Set<string>;
+  report(line: string): void;
+}
+
+interface TurnCheck {
+  signal: AbortSignal;
+  canAbandon: CanAbandon | undefined;
+  reports: TurnReports | undefined;
+}
+
+function reportOnce(reports: TurnReports, line: string) {
+  if (reports.reported.has(line)) return;
+  reports.reported.add(line);
+  reports.report(line);
+}
 
 interface LostItem {
   readonly itemId: string;
@@ -79,7 +97,7 @@ export async function confirmLost(
   itemId: string,
   acceptMissing: boolean,
   inspect: Inspect,
-  canAbandon?: CanAbandon,
+  check: TurnCheck,
 ): Promise<LostItem | "uncertain" | "not_lost" | typeof WORKFLOW_MISSING> {
   const { run } = repository(ctx);
   const item = await run(async (tx) => {
@@ -89,13 +107,30 @@ export async function confirmLost(
     return (await tx.query(activeTurns)).find((turn) => turn.itemId === itemId);
   });
   if (!item) return "not_lost";
-  const result = await confirmClosed(ctx, { itemId, ...item }, acceptMissing, inspect, canAbandon);
+  const result = await confirmClosed(ctx, { itemId, ...item }, acceptMissing, inspect, check);
   return over(item) && !acceptMissing && typeof result === "object" ? "not_lost" : result;
 }
 
-async function canRecover(candidate: Reservation, check: CanAbandon, blocked?: (runId: RunId) => void) {
-  if (!candidate.sealed && (await check(candidate.turn, candidate.lineage))) return true;
-  blocked?.(candidate.runId);
+function rethrowInterruption(error: unknown, signal: AbortSignal) {
+  signal.throwIfAborted();
+  if (error instanceof StorageError || (error instanceof Error && error.name === "AbortError")) throw error;
+}
+
+async function canRecover(candidate: Reservation, { canAbandon, signal, reports }: TurnCheck) {
+  if (!canAbandon) return false;
+  if (!candidate.sealed) {
+    try {
+      if (await canAbandon(candidate.turn, candidate.lineage)) return true;
+    } catch (error) {
+      // An unreadable journal blocks this reservation alone.
+      rethrowInterruption(error, signal);
+    }
+  }
+  if (reports)
+    reportOnce(
+      reports,
+      `Run ${candidate.runId} ended with a reserved turn. Check host cleanup and look for a sealed or unreadable journal. Will retry.`,
+    );
   return false;
 }
 
@@ -104,8 +139,7 @@ async function confirmClosed(
   item: Pick<LostItem, "itemId" | "status" | "revision">,
   acceptMissing: boolean,
   inspect: Inspect,
-  canAbandon?: CanAbandon,
-  blocked?: (runId: RunId) => void,
+  check: TurnCheck,
 ): Promise<LostItem | "uncertain" | typeof WORKFLOW_MISSING> {
   const { run } = repository(ctx);
   const { itemId } = item;
@@ -141,9 +175,9 @@ async function confirmClosed(
   }
   // Only a run we stop ourselves can give back its turn without proof of closure and a host check.
   const abandon: Reservation[] = [];
-  if (canAbandon && alreadyEnded.length) {
+  if (check.canAbandon && alreadyEnded.length) {
     for (const candidate of await run((tx) => tx.query(sql.reserved, alreadyEnded)))
-      if (await canRecover(candidate, canAbandon, blocked)) abandon.push(candidate);
+      if (await canRecover(candidate, check)) abandon.push(candidate);
   }
   return { ...item, unproven, isolated, runs: unfinishedOf(known), abandon, inspected: known.map((r) => r.runId) };
 }
@@ -207,7 +241,7 @@ async function stopRuns(tx: Tx, { unfinished, fences, abandon }: Held) {
 export async function recoverStageTurns(
   ctx: ProjectContext,
   options: {
-    inspect: Inspect;
+    inspect(target: WorkflowTarget, deadline: number): Promise<WorkflowPresence>;
     canAbandon?: CanAbandon;
     /** Keep across sweeps of one project so a blocked page cannot hide later runs. */
     progress?: { afterRunId?: string; reported: Set<string> };
@@ -219,20 +253,16 @@ export async function recoverStageTurns(
 ) {
   const { run } = repository(ctx);
   const { progress = { reported: new Set<string>() } } = options;
-  function reportOnce(line: string) {
-    if (progress.reported.has(line)) return;
-    progress.reported.add(line);
-    options.report(line);
-  }
-  const blocked = (runId: RunId) =>
-    reportOnce(`Run ${runId} ended with a reserved turn. Check host cleanup and sealed journals. Will retry.`);
+  const reports = { reported: progress.reported, report: options.report };
+  const check = { canAbandon: options.canAbandon, signal: options.signal, reports };
+  const inspect: Inspect = (target) => options.inspect(target, Date.now() + 30_000);
   for (const turn of await run((tx) => tx.query(activeTurns))) {
     if (options.signal.aborted) break;
     const { itemId, traversalId } = turn;
     try {
       const accepted =
         turn.endReason?.split(":")[0] === WORKFLOW_END_UNPROVEN || turn.acceptedReason === acceptMissingReason(itemId);
-      const confirmed = await confirmClosed(ctx, turn, accepted, options.inspect, options.canAbandon, blocked);
+      const confirmed = await confirmClosed(ctx, turn, accepted, inspect, check);
       if (confirmed === "uncertain") continue;
       if (confirmed === WORKFLOW_MISSING) {
         options.report(`Cannot confirm workflow closure for ${itemId}`);
@@ -263,31 +293,56 @@ export async function recoverStageTurns(
         if (!held || held.unfinished.length || held.approvals.length) return;
         if (!(await tx.query(pendingShipment, itemId)).length) await tx.query(releaseStageTurn, itemId, traversalId);
       });
-    } catch {
-      if (!options.signal.aborted) options.report(`Stage turn inspection failed for ${itemId}. Will retry.`);
+    } catch (error) {
+      if (!(error instanceof TransactionError && error.code === "conflict")) rethrowInterruption(error, options.signal);
+      options.report(`Stage turn inspection failed for ${itemId}. Will retry.`);
     }
   }
   // A later stage can have released the claim before the run gave back its logical turn.
   if (!options.canAbandon || options.signal.aborted) return;
+  const deadline = Date.now() + 30_000;
+  const expired = () => options.signal.aborted || Date.now() >= deadline;
   const page = await run((tx) => tx.query(sql.leftovers, progress.afterRunId ?? ""));
   const full = page.length === sql.leftoverLimit;
   if (full)
-    reportOnce(`Reached the limit of ${sql.leftoverLimit} reserved turns. Continuing by run ID on the next sweep.`);
+    reportOnce(
+      reports,
+      `Reached the limit of ${sql.leftoverLimit} reserved turns. Continuing by run ID on the next sweep.`,
+    );
   for (const candidate of page) {
-    if (options.signal.aborted) return;
+    if (expired()) return;
     const { runId } = candidate;
+    // A single slow history must not keep the next sweep from reaching later runs.
+    progress.afterRunId = runId;
+    let found: WorkflowPresence;
     try {
-      const { state } = await options.inspect({ kind: "run", runId });
-      if (state !== "closed" || !(await canRecover(candidate, options.canAbandon, blocked))) continue;
-      if (options.signal.aborted) return;
+      found = await options.inspect({ kind: "run", runId }, deadline);
+    } catch (error) {
+      rethrowInterruption(error, options.signal);
+      options.report(`Turn inspection failed for ${runId}. Will retry.`);
+      return;
+    }
+    if (found.state === "open") continue;
+    if (found.state !== "closed") {
+      reportOnce(
+        reports,
+        `Run ${runId} has a reserved turn. Workflow history is ${found.state}. Check the Temporal server and namespace. Ending the item cannot release this turn without proof of closure.`,
+      );
+      continue;
+    }
+    if (expired()) return;
+    if (!(await canRecover(candidate, check))) continue;
+    if (expired()) return;
+    try {
       await run(async (tx) => {
         if ((await tx.query(runs.holdFence, runId))[0]) await abandonTurn(tx, candidate);
       });
-    } catch {
-      if (!options.signal.aborted) options.report(`Turn inspection failed for ${runId}. Will retry.`);
+    } catch (error) {
+      if (!(error instanceof TransactionError && error.code === "conflict")) throw error;
+      options.report(`Turn inspection failed for ${runId}. Will retry.`);
     }
   }
-  progress.afterRunId = full ? (page.at(-1)?.runId ?? "") : "";
+  if (!full) progress.afterRunId = "";
 }
 
 const clear: Labels = { sensitive: false, untrusted: false, sSources: [], uSources: [] };

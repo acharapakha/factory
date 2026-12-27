@@ -18,6 +18,7 @@ import {
   recordSnapshot,
   recoverStageTurns,
   relayOnce,
+  TransactionError,
 } from "../src/index.ts";
 
 const projectId = "10000000-0000-4000-8000-000000000001";
@@ -729,8 +730,9 @@ function lostItem(t: TestContext) {
     /** The row that another transaction holds. */
     locked: undefined as "run" | "item" | undefined,
     attempt: true,
-    reserved: false,
-    canAbandon: async () => true,
+    reserved: [] as (typeof reservation)[],
+    active: false,
+    canAbandon: (async () => true) as NonNullable<RelayTargets["canAbandon"]>,
     approvals: [] as string[],
     payload: {
       variant: "cancel",
@@ -740,7 +742,10 @@ function lostItem(t: TestContext) {
       reasonRef: "owner_cancelled",
     } as Record<string, unknown>,
   };
-  /** Every write by transaction. A transaction that writes nothing leaves an empty list. */
+  const reports: string[] = [];
+  const progress = { reported: new Set<string>() };
+  const report = (line: string) => reports.push(line);
+  /** Fence locks and writes by transaction. */
   const transactions: string[][] = [];
   const saved: {
     item?: readonly unknown[];
@@ -781,6 +786,7 @@ function lostItem(t: TestContext) {
       }
       if (sql.includes("for update nowait")) {
         if (state.locked === "run") throw busy();
+        wrote(`lock ${params[0]}`);
         return [
           {
             run_id: params[0],
@@ -793,8 +799,23 @@ function lostItem(t: TestContext) {
           },
         ];
       }
-      if (sql.includes("from public.turns t") && state.reserved) return [reservation];
-      if (sql.includes("update public.turns") && state.reserved) wrote("abandon");
+      if (sql.includes("as needs_host"))
+        return state.active
+          ? [{ item_id: "item-1", traversal_id: "trv-1", status: state.status, revision: "3", needs_host: true }]
+          : [];
+      if (sql.includes("update public.stage_turns set active=false")) {
+        state.active = false;
+        wrote("release");
+      }
+      if (sql.includes("from public.turns t")) {
+        const ids = params[0];
+        if (Array.isArray(ids)) return state.reserved.filter((r) => ids.includes(r.run_id));
+        return state.active ? [] : state.reserved.filter((r) => r.run_id > String(ids));
+      }
+      if (sql.includes("update public.turns")) {
+        wrote(`abandon ${params[0]}`);
+        state.reserved = state.reserved.filter((r) => r.run_id !== params[0]);
+      }
       if (sql.includes("advance_fence")) {
         saved.fence = params;
         return [{ generation: "3" }];
@@ -894,6 +915,7 @@ function lostItem(t: TestContext) {
       ...targets,
       dispatch: async () => answer,
       canAbandon: state.canAbandon,
+      turnReports: { ...progress, report },
       async inspect(target) {
         const found =
           presence[target.kind === "run" ? target.runId : target.kind === "human_step" ? target.stepId : target.itemId];
@@ -901,7 +923,17 @@ function lostItem(t: TestContext) {
         return found;
       },
     });
-  return { state, saved, facts, transactions, relay };
+  const sweep = async (inspect: Parameters<typeof recoverStageTurns>[1]["inspect"]) =>
+    recoverStageTurns(await ctx, {
+      signal: new AbortController().signal,
+      inspect,
+      progress,
+      canAbandon: state.canAbandon,
+      clean: async () => true,
+      report,
+      probe: async () => assert.fail(),
+    });
+  return { state, saved, facts, transactions, relay, sweep, reports };
 }
 const closed = (...runs: string[]) => ({ state: "closed", runs }) as const;
 
@@ -919,7 +951,7 @@ test("a cancel ends an item whose workflow is closed, together with its receipt"
   assert.deepEqual(saved.fence, ["run-1", 2, null, "stop", false]);
   assert.deepEqual(
     transactions.filter((writes) => writes.includes("item")).map((writes) => writes.toSorted()),
-    [["delivery", "fact", "fact", "item", "receipt", "run"]],
+    [["abandon run-1", "delivery", "fact", "fact", "item", "lock run-1", "receipt", "run"]],
   );
   const [transition, outline] = facts;
   assert.ok(transition && outline);
@@ -935,24 +967,26 @@ test("a cancel ends an item whose workflow is closed, together with its receipt"
 test("accepting missing run history gives back the turn of the run being cancelled", async (t) => {
   const { state, saved, transactions, relay } = lostItem(t);
   state.runs = [{ run_id: "run-1" }];
-  state.reserved = true;
+  state.reserved = [reservation];
   state.reason = "End item-1 even though its workflows may still run and publish";
   state.payload.expectedRevision = "3";
   const result = await relay({ "item-1": closed(), "run-1": { state: "missing" } }, "target_not_found");
   assert.equal(result?.state, "delivered");
   assert.deepEqual(saved.ended, ["run-1", "cancelled"]);
-  assert.ok(transactions.find((writes) => writes.includes("receipt"))?.includes("abandon"));
+  assert.ok(transactions.find((writes) => writes.includes("receipt"))?.includes("abandon run-1"));
 });
 
 // A host journal must never block the stop or leave a reservation behind.
 test("cancelling an unfinished run gives back its turn without asking the host", async (t) => {
   const { state, transactions, relay } = lostItem(t);
   state.runs = [{ run_id: "run-1" }];
-  state.reserved = true;
-  state.canAbandon = async () => assert.fail("checked the host for an unfinished run");
+  state.reserved = [reservation];
+  const check = t.mock.fn(async () => false);
+  state.canAbandon = check;
   const result = await relay({ "item-1": closed(), "run-1": closed() }, "target_not_found");
   assert.equal(result?.state, "delivered");
-  assert.ok(transactions.find((writes) => writes.includes("run"))?.includes("abandon"));
+  assert.equal(check.mock.callCount(), 0);
+  assert.ok(transactions.find((writes) => writes.includes("run"))?.includes("abandon run-1"));
 });
 
 // A missing history accepted by the owner still says nothing about the run's last turn.
@@ -960,66 +994,131 @@ test("a lost item's cancel gives back only a confirmed child's turn without canc
   for (const known of [true, false]) {
     const { state, saved, transactions, relay, facts } = lostItem(t);
     state.runs = [{ run_id: "run-1", unfinished: false }];
-    state.reserved = true;
+    state.reserved = [reservation];
     state.reason = "End item-1 even though its workflows may still run and publish";
     state.payload.expectedRevision = "3";
     const run = known ? closed() : { state: "missing" as const };
     assert.equal((await relay({ "item-1": closed(), "run-1": run }, "target_not_found"))?.state, "delivered");
     assert.deepEqual(saved.ended, []);
     assert.deepEqual(JSON.parse(facts[0]?.body.statement ?? "{}").cancelledRuns, []);
-    assert.equal(transactions.find((writes) => writes.includes("receipt"))?.includes("abandon"), known);
+    const end = transactions.find((writes) => writes.includes("receipt"));
+    assert.deepEqual(
+      end?.filter((s) => s.endsWith("run-1")),
+      known ? ["lock run-1", "abandon run-1"] : [],
+    );
+    assert.deepEqual(state.reserved, known ? [] : [reservation]);
+  }
+});
+
+const second = {
+  ...reservation,
+  run_id: "run-2",
+  assignment_id: "assignment-2",
+  lineage: [aFence({ runId: "run-2" })],
+};
+
+// One unreadable journal keeps only its own reservation. The sweep can encounter it again after release.
+for (const path of ["relay", "sweep"])
+  test(`an unreadable journal lets the ${path} finish the item and inspect the next run`, async (t) => {
+    const { state, saved, transactions, relay, sweep, reports } = lostItem(t);
+    state.reserved = [reservation, second];
+    state.runs = state.reserved.map(({ run_id }) => ({ run_id, unfinished: false }));
+    state.canAbandon = async (turn) => {
+      if (turn.assignmentId === reservation.assignment_id) throw new Error("journal_invalid");
+      return true;
+    };
+    if (path === "relay") {
+      const result = await relay({ "item-1": closed(), "run-1": closed(), "run-2": closed() }, "target_not_found");
+      assert.equal(result?.state, "delivered");
+      assert.equal(saved.item?.[3], "failed");
+    } else {
+      state.status = "failed";
+      state.active = true;
+      await sweep(async () => closed());
+      assert.equal(state.active, false);
+      assert.ok(transactions.flat().indexOf("abandon run-2") < transactions.flat().indexOf("release"));
+    }
+    assert.deepEqual(state.reserved, [reservation]);
+    assert.deepEqual(
+      transactions.filter((tx) => tx.includes("abandon run-2")).map((tx) => tx.filter((s) => s.endsWith("run-2"))),
+      [["lock run-2", "abandon run-2"]],
+    );
+    assert.match(reports[0] ?? "", /run-1.*unreadable journal/);
+    await sweep(async () => closed());
+    assert.equal(reports.length, 1);
+  });
+
+// Only a host failure may be treated as a blocked reservation.
+test("recovery propagates cancellation and storage loss during a turn check", async (t) => {
+  for (const error of [new DOMException("cancelled", "AbortError"), new TransactionError("unavailable")]) {
+    const { state, sweep, reports } = lostItem(t);
+    state.reserved = [reservation];
+    state.canAbandon = async () => {
+      throw error;
+    };
+    await assert.rejects(
+      sweep(async () => closed()),
+      error,
+    );
+    assert.deepEqual(reports, []);
+    assert.deepEqual(state.reserved, [reservation]);
   }
 });
 
 // A stage can be released before its run gives back the turn. Only a closed workflow and a checked host suffice.
 test("a leftover turn waits for workflow closure and the host journal, then takes the run lock", async (t) => {
-  const events: string[] = [];
-  const ctx = await session(t, (sql) => {
-    if (sql.includes("from public.turns t")) return [reservation];
-    if (sql.includes("for update nowait")) {
-      events.push("lock");
-      return [
-        {
-          run_id: "run-1",
-          generation: "2",
-          prior_attempt_id: "attempt-1",
-          attempt_id: null,
-          reason: "stop",
-          terminal: false,
-        },
-      ];
-    }
-    if (sql.includes("update public.turns")) events.push("abandon");
-    return [];
-  });
-  const progress = { reported: new Set<string>() };
-  const reports: string[] = [];
-  const sweep = (inspect: Parameters<typeof recoverStageTurns>[1]["inspect"], safe = true) =>
-    recoverStageTurns(ctx, {
-      signal: new AbortController().signal,
-      inspect,
-      progress,
-      canAbandon: async (turn, lineage) =>
-        safe && turn.assignmentId === "assignment-1" && lineage[0]?.runId === "run-1",
-      clean: async () => true,
-      report: (line) => reports.push(line),
-      probe: async () => assert.fail(),
-    });
+  const { state, transactions, sweep, reports } = lostItem(t);
+  state.reserved = [reservation];
   await sweep(async () => ({ state: "open" }));
-  await sweep(async () => ({ state: "missing" }));
-  await sweep(async () => ({ state: "incomplete", runs: [] }));
+  for (const status of ["missing", "incomplete"] as const) {
+    for (let i = 0; i < 2; i++) await sweep(async () => ({ state: status, runs: [] }));
+    assert.equal(reports.length, 1);
+    assert.match(reports.pop() ?? "", new RegExp(`run-1.*${status}.*ending the item`, "i"));
+  }
   await sweep(async () => {
     throw new Error("offline");
   });
   reports.length = 0;
-  await sweep(async () => closed(), false);
-  await sweep(async () => closed(), false);
+  state.canAbandon = async () => false;
+  await sweep(async () => closed());
+  await sweep(async () => closed());
   assert.equal(reports.length, 1);
   assert.match(reports[0] ?? "", /run-1.*host cleanup.*sealed/);
-  assert.deepEqual(events, []);
+  assert.deepEqual(transactions.flat(), []);
+  state.canAbandon = async (turn, lineage) => turn.assignmentId === "assignment-1" && lineage[0]?.runId === "run-1";
   await sweep(async (target) => (target.kind === "run" && target.runId === "run-1" ? closed() : { state: "open" }));
-  assert.deepEqual(events, ["lock", "abandon"]);
+  assert.deepEqual(
+    transactions.filter((tx) => tx.length),
+    [["lock run-1", "abandon run-1"]],
+  );
 });
+
+// A slow or unreachable server must not delay the next stage sweep for a whole page.
+for (const stop of ["deadline", "offline"])
+  test(`the leftover pass stops at the first ${stop} and resumes at the next run`, async (t) => {
+    const { state, sweep } = lostItem(t);
+    state.reserved = [reservation, second, { ...second, run_id: "run-3", lineage: [aFence({ runId: "run-3" })] }];
+    let now = 1000;
+    t.mock.method(Date, "now", () => now);
+    const seen: string[] = [];
+    const deadlines: number[] = [];
+    await sweep(async (target, deadline) => {
+      if (target.kind !== "run") assert.fail();
+      seen.push(target.runId);
+      deadlines.push(deadline);
+      if (stop === "offline" && target.runId === "run-2") throw new Error("offline");
+      now += 15_000;
+      return { state: "open" };
+    });
+    assert.deepEqual(seen, ["run-1", "run-2"]);
+    assert.deepEqual(deadlines, [31_000, 31_000]);
+    await sweep(async (target) => {
+      if (target.kind !== "run") assert.fail();
+      seen.push(target.runId);
+      return { state: "open" };
+    });
+    assert.deepEqual(seen, ["run-1", "run-2", "run-3"]);
+  });
 
 // A full page of blocked runs must not hide another run indefinitely.
 test("a full sweep reports its limit, continues after the last run and wraps around", async (t) => {

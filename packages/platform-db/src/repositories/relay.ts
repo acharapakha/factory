@@ -20,6 +20,7 @@ import {
   confirmLost,
   endLost,
   holdLost,
+  type TurnReports,
   WORKFLOW_MISSING,
   type WorkflowPresence,
   type WorkflowTarget,
@@ -47,6 +48,8 @@ export interface RelayTargets {
   dispatch(intent: sql.Dispatch, limit: DeliveryLimit): Promise<RelayAnswer>;
   /** Without a host check, leave reservations of previously ended runs alone. */
   canAbandon?: CanAbandon;
+  /** Share with the stage sweep so a blocked reservation is reported only once. */
+  turnReports?: TurnReports;
   /** Reject when the server cannot be asked. */
   inspect(target: WorkflowTarget, limit: DeliveryLimit): Promise<WorkflowPresence>;
 }
@@ -110,13 +113,11 @@ async function deliver(
       preconditions !== null &&
       "reason" in preconditions &&
       preconditions.reason === acceptMissingReason(itemId);
-    const item = await confirmLost(
-      ctx,
-      itemId,
-      acceptMissing,
-      (workflow) => targets.inspect(workflow, limit),
-      targets.canAbandon,
-    );
+    const item = await confirmLost(ctx, itemId, acceptMissing, (workflow) => targets.inspect(workflow, limit), {
+      canAbandon: targets.canAbandon,
+      signal: limit.signal,
+      reports: targets.turnReports,
+    });
     if (typeof item === "object") {
       // Its workflow would have refused it for the same reason.
       return expectedRevision === undefined || expectedRevision === String(item.revision)

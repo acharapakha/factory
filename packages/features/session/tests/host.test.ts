@@ -657,6 +657,20 @@ test("recovery waits for the host and keeps a completion from an earlier attempt
   assert.equal(await canAbandonTurn(f.root, turn(2), [execution.fence]), true);
 });
 
+// A corrupt journal cannot prove that the turn has no sealed result.
+test("recovery rejects a corrupt journal from an earlier attempt", async (t) => {
+  const f = fixtureHost(t);
+  const a = await f.open();
+  await a.ready();
+  await a.run(execution);
+  const found = await a.read();
+  assert.ok(found.variant === "found");
+  writeFileSync(join(f.root, `${found.journalId}.json`), "{");
+  await assert.rejects(canAbandonTurn(f.root, execution.logicalTurn, [execution.fence, lookup.fence]), {
+    message: "journal_invalid",
+  });
+});
+
 test("journal reads check the seal, ignore partial files and refuse a different attempt", async (t) => {
   const f = fixtureHost(t);
   const a = await f.open();
