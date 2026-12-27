@@ -1228,8 +1228,8 @@ test("a stop overtakes a tracker read, refuses a ticket that started first, and 
     `update public.outbox set state=2,attempt_count=1 where target_ref=${item};
      insert into public.items_projection values ('${projectId}',${item},'ticket_without_validation','closed',0,'{"variant":"stable"}','manifest','[]',1,'origin')`,
   );
-  const [{ item_id: itemId }] = await inside(projectId, "select item_id from public.items_projection");
-  assert.equal(control("suspend", "idle", itemId).receipt.disposition, "applied");
+  const [closed] = await inside(projectId, "select item_id from public.items_projection");
+  assert.equal(control("suspend", "idle", String(closed?.item_id)).receipt.disposition, "applied");
   const waiting = () => inside(projectId, "select contract from public.outbox where state=1 and kind=1");
   assert.deepEqual(await waiting(), [{ contract: "urn:factory:pipeline:OwnerCommand:1" }]);
   assert.partialDeepStrictEqual(control("resume", "deliver"), { state: "ready", receipt: { disposition: "applied" } });
