@@ -106,7 +106,8 @@ function endedCard(status: "failed" | "cancelled" | "closed", endReason?: string
     reason: { endReason },
   };
   const board = { items: [row], approvals: [] } as unknown as Parameters<typeof viewOf>[0];
-  return viewOf(board, NOW).ended[0];
+  const view = viewOf(board, NOW);
+  return view.ended[0] ?? view.look[0];
 }
 
 // Why: a cancel can leave a merged or half shipped change behind, and the owner has to learn that from the board.
@@ -125,6 +126,30 @@ test("a cancelled card says why, as far as a reason is stored", () => {
     const told = endedCard("cancelled", reason);
     assert.deepEqual([told?.state, told?.says], ["cancelled", says]);
   }
+});
+
+test("only today's failures stand with tickets that need the owner, until local midnight", () => {
+  const board = sampleBoard({ approvals: [] });
+  const [row, start] = board.items;
+  assert.ok(row && start);
+  const at = new Date(2030, 0, 1, 23, 59, 59);
+  const status = { ...row.status, status: "failed" as const, lastTransitionAt: at.toISOString() };
+  // A start can fail before the first transition is recorded.
+  const { lastTransitionAt, ...intake } = start.status;
+  const failedStart = { ...start, startedAt: at.toISOString(), status: { ...intake, status: "failed" as const } };
+  const failed = { ...board, items: [{ ...row, status }, failedStart] };
+  const today = viewOf(failed, at.getTime());
+  assert.deepEqual(
+    today.look.map((card) => card.itemId),
+    [status.itemId, intake.itemId],
+  );
+  assert.equal(today.ended.length, 0);
+  const tomorrow = viewOf(failed, at.getTime() + 1000);
+  assert.equal(tomorrow.look.length, 0);
+  assert.deepEqual(
+    tomorrow.ended.map((card) => card.at),
+    [at.toISOString(), at.toISOString()],
+  );
 });
 
 test("a failed card says why, or that the reason is unknown", () => {

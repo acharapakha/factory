@@ -105,6 +105,10 @@ export function scenarioSource(options: ScenarioOptions): ScenarioSource {
       if (hint !== false) emit(hint);
     },
     emit,
+    async endSession() {
+      signedIn = false;
+      return true;
+    },
     signOut(nextCode?: string) {
       signedIn = false;
       pendingCode = nextCode;

@@ -153,6 +153,8 @@ function stageWords(stageId: string): { readonly work: string; readonly next: st
 }
 
 /** The phases of a run in which nothing goes on until a person acts. */
+/** Nothing takes an answer yet, so nobody is sent to look for the place. */
+const NO_ANSWER = "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.";
 const NEEDS_SOMEBODY = ["awaiting_input", "awaiting_approval", "stopped"];
 
 /** What the agent of the present stage does. One that needs a person comes first, then one that is at work. */
@@ -178,9 +180,9 @@ function agentTold({ work: { tasks, itemId }, project }: Facts, stageId: string,
     case "recovering":
       return [`The agent working on ${work} was interrupted.`, `the factory tries to continue its work.${nobody}`];
     case "awaiting_input":
-      return ["The agent has a question.", "somebody has to answer it. Then the agent goes on."];
+      return ["The agent has a question.", NO_ANSWER, "End the item now"];
     case "awaiting_approval":
-      return ["The agent asks for permission.", "somebody has to give or refuse it. Then the agent goes on."];
+      return ["The agent asks for permission.", NO_ANSWER, "End the item now"];
     case "completed":
       return [`The agent has finished its work on ${work}.`, then];
     case "stopping":

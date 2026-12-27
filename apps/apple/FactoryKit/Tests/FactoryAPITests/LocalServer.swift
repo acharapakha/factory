@@ -9,10 +9,15 @@ final class LocalServer: Sendable {
     var type = "application/json"
     var location: String?
     var body: Data
+    /// The connection ends without a word.
+    static let none = Answer(status: 0, body: Data())
   }
   struct Question: Sendable {
     let target: String
     let head: String
+    var body = Data()
+    var path: String { String(target.split(separator: "?").first ?? "") }
+    var json: NSDictionary? { try? JSONSerialization.jsonObject(with: body) as? NSDictionary }
   }
   let address: URL
   private let listener: NWListener
@@ -21,7 +26,10 @@ final class LocalServer: Sendable {
 
   var questions: [Question] { asked.all.withLock { $0 } }
 
-  init(_ answer: @escaping @Sendable (String) -> Answer?) async throws {
+  convenience init(_ answer: @escaping @Sendable (String) -> Answer?) async throws {
+    try await self.init(whole: true) { answer($0.path) }
+  }
+  init(whole _: Bool, _ answer: @escaping @Sendable (Question) -> Answer?) async throws {
     let parameters = NWParameters.tcp
     parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
     let listener = try NWListener(using: parameters)
@@ -36,12 +44,10 @@ final class LocalServer: Sendable {
     }
     listener.newConnectionHandler = { [asked] connection in
       connection.start(queue: .global())
-      connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, _, _ in
-        let head = String(decoding: data ?? Data(), as: UTF8.self)
-        let target = head.split(separator: " ").dropFirst().first.map(String.init) ?? ""
-        asked.all.withLock { $0.append(Question(target: target, head: head)) }
-        let path = String(target.split(separator: "?").first ?? "")
-        let answer = answer(path) ?? Answer(status: 503, type: "text/plain", body: Data())
+      Self.receive(connection) { question in
+        asked.all.withLock { $0.append(question) }
+        let answer = answer(question) ?? Answer(status: 503, type: "text/plain", body: Data())
+        if answer.status == 0 { return connection.cancel() }
         let location = answer.location.map { "Location: \($0)\r\n" } ?? ""
         let start =
           "HTTP/1.1 \(answer.status) Answer\r\nContent-Type: \(answer.type)\r\n\(location)Content-Length: \(answer.body.count)\r\nConnection: close\r\n\r\n"
@@ -56,6 +62,25 @@ final class LocalServer: Sendable {
       break
     }
     address = URL(string: "http://127.0.0.1:\(found)")!
+  }
+  /// The head and the body can come in several parts.
+  private static func receive(
+    _ connection: NWConnection, _ before: Data = Data(), then: @escaping @Sendable (Question) -> Void
+  ) {
+    connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, isOver, _ in
+      let all = before + (data ?? Data())
+      if let end = all.firstRange(of: Data("\r\n\r\n".utf8)) {
+        let head = String(decoding: all[..<end.lowerBound], as: UTF8.self) + "\r\n"
+        let length = head.split(separator: "\r\n").first { $0.lowercased().hasPrefix("content-length:") }
+          .flatMap { Int($0.split(separator: " ").last ?? "") } ?? 0
+        let body = Data(all[end.upperBound...])
+        if body.count >= length {
+          let target = head.split(separator: " ").dropFirst().first.map(String.init) ?? ""
+          return then(Question(target: target, head: head, body: body))
+        }
+      }
+      if isOver || data == nil { connection.cancel() } else { receive(connection, all, then: then) }
+    }
   }
   deinit { listener.cancel() }
   func stop() { listener.cancel() }
