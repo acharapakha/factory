@@ -20,7 +20,7 @@ test("every reason an item can end with has words for the owner", () => {
 // Why: these come from the relay when no workflow is left, so the list above does not hold them.
 test("the end of an item without a workflow has words, and names the operation that was sent", () => {
   assert.notEqual(reasonText(WORKFLOW_GONE), WORKFLOW_GONE);
-  assert.notEqual(reasonText(WORKFLOW_MISSING), WORKFLOW_MISSING);
+  assert.match(reasonText(WORKFLOW_MISSING), /cancel again.*seven days.*last start attempt/);
   assert.match(reasonText(`${GONE_WHILE_SHIPPING}:operation-1`), /may be merged.*operation-1/);
 });
 

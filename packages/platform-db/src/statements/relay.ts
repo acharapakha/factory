@@ -15,6 +15,7 @@ interface Claim {
   attempt: number;
   age: number;
   ended: boolean;
+  neverSent: boolean;
   receiptKey: string | null;
   intent: ({ kind: "dispatch" } & Dispatch) | { kind: "wake"; topic: string; eventId: string };
 }
@@ -26,7 +27,7 @@ interface Claim {
 export const claim = declare<[string, number, number | null], Claim>(
   "callback",
   `with due as (
-    select project_id,id from public.outbox c
+    select project_id,id,delivery_outcome from public.outbox c
     where project_id=$1 and state=1 and ($3::smallint is null or kind=$3) and next_try<=statement_timestamp()
       and (claim_until is null or claim_until<=statement_timestamp())
       and (contract is distinct from 'urn:factory:pipeline:OwnerCommand:1' or not exists (
@@ -36,10 +37,10 @@ export const claim = declare<[string, number, number | null], Claim>(
       ))
     order by next_try,id limit 1 for update skip locked
   )
-  update public.outbox o set claim_id=gen_random_uuid(),
+  update public.outbox o set claim_id=gen_random_uuid(),delivery_outcome=null,
     claim_until=clock_timestamp()+$2*interval '1 millisecond',attempt_count=attempt_count+1
   from due where o.project_id=due.project_id and o.id=due.id
-  returning o.id,claim_id,attempt_count,extract(epoch from (statement_timestamp()-created_at))::float8 age,
+  returning o.id,claim_id,attempt_count,due.delivery_outcome,extract(epoch from (statement_timestamp()-created_at))::float8 age,
     kind,topic,event_id,target_ref,contract,payload,preconditions,dedupe_key,receipt_key,
     contract in ('urn:factory:pipeline:BoundIntakeSignal:1','urn:factory:session:RunStart:1') and exists (
       select from public.items_projection i where i.project_id=o.project_id
@@ -50,6 +51,7 @@ export const claim = declare<[string, number, number | null], Claim>(
     id,
     claim_id: nonce,
     attempt_count: attempt,
+    delivery_outcome: outcome,
     age,
     ended,
     kind,
@@ -69,7 +71,9 @@ export const claim = declare<[string, number, number | null], Claim>(
       typeof age === "number" &&
       (receiptKey === null || typeof receiptKey === "string")
     ) {
-      const base = { id, nonce, attempt, age, receiptKey, ended: ended === true };
+      const neverSent =
+        contract === "urn:factory:pipeline:BoundIntakeSignal:1" && (attempt === 1 || outcome === "never_sent");
+      const base = { id, nonce, attempt, age, receiptKey, ended: ended === true, neverSent };
       if (kind === 1 && typeof target === "string" && typeof contract === "string" && typeof dedupeKey === "string")
         return { ...base, intent: { kind: "dispatch", id, target, contract, payload, preconditions, dedupeKey } };
       if (kind === 2 && typeof topic === "string" && typeof eventId === "string")

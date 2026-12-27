@@ -19,6 +19,7 @@ import {
   hasOpenItems,
   type RelayTargets,
   readRunState,
+  recordAdmission,
   recordCapacityPool,
   recordItemManifest,
   recordItemTransition,
@@ -656,28 +657,38 @@ test("the progress of an item says that a stopped run waits to be let go on", as
   assert.equal(await kind("stopped"), undefined);
 });
 
+const accepting: RelayTargets = {
+  check: async () => "absent",
+  dispatch: async () => "delivered",
+  inspect: async () => ({ state: "open" }),
+  publishWake: async () => {},
+};
+
 /** One item whose workflow no longer answers, and the owner's cancels of it. */
-async function lostItem(t: TestContext, startReply: "delivered" | "uncertain" = "delivered") {
+async function lostItem(t: TestContext, startReply: "delivered" | "uncertain" | "target_rejected" = "delivered") {
   const project = await setup(t);
   const { start, owner, context, projectId, asOwner } = project;
-  const id = (await start("one")).resultingRef?.id;
-  assert.ok(validateItemId(id));
+  const ref = (await start("one")).resultingRef;
+  const id = ref?.id;
+  assert.ok(validateItemId(id) && ref?.provenanceRef);
   const relay = async (inspect: RelayTargets["inspect"]) => {
     await asOwner("update public.outbox set next_try=now() where project_id=$1 and state=1", [projectId]);
     return relayOnce(
       context,
       {
-        check: async () => "absent",
+        ...accepting,
         dispatch: async ({ contract }) => (contract.includes("OwnerCommand") ? "target_not_found" : startReply),
         inspect,
-        publishWake: async () => {},
       },
       undefined,
       "dispatch",
     );
   };
   const neverAsked: RelayTargets["inspect"] = async () => assert.fail("only a cancel asks");
-  assert.equal((await relay(neverAsked))?.state, startReply === "delivered" ? "delivered" : "pending");
+  assert.equal(
+    (await relay(neverAsked))?.state,
+    { delivered: "delivered", uncertain: "pending", target_rejected: "dead" }[startReply],
+  );
   const cancel = async (name: string) => {
     const { revision } = await owner.getWorkStatus(id);
     assert.ok(validateCommandId(name) && revision);
@@ -689,7 +700,97 @@ async function lostItem(t: TestContext, startReply: "delivered" | "uncertain" = 
     });
     assert.equal(disposition, "accepted");
   };
-  return { ...project, id, relay, cancel };
+  return { ...project, id, relay, cancel, intakeId: ref.provenanceRef };
+}
+
+// A server that never answers a read must never get a send, even after several attempts.
+test("an outage before the first send frees the ticket on expiry", async (t) => {
+  const { start, asOwner, context, owner } = await setup(t);
+  const id = (await start("one")).resultingRef?.id;
+  assert.ok(validateItemId(id));
+  let sends = 0;
+  const offline: RelayTargets = {
+    ...accepting,
+    check: async () => {
+      throw new Error("Offline");
+    },
+    dispatch: async () => {
+      sends++;
+      return "uncertain";
+    },
+  };
+  assert.equal((await relayOnce(context, offline))?.state, "pending");
+  await asOwner("update public.outbox set next_try=now() where target_ref=$1", [id]);
+  // The relay's own deadline can win the race with a read that doesn't answer.
+  const late = Promise.withResolvers<"absent">();
+  const stalled = await relayOnce(context, { ...offline, check: () => late.promise }, 1000);
+  assert.equal(stalled?.state, "pending");
+  late.resolve("absent");
+  assert.equal(await hasOpenItems(context), true);
+  await asOwner("update public.outbox set created_at=now()-interval '1 day',next_try=now() where target_ref=$1", [id]);
+  const expired = await relayOnce(context, offline);
+  assert.equal(sends, 0);
+  assert.deepEqual([expired?.state, expired?.code], ["dead", "retry_exhausted"]);
+  assert.equal((await owner.getWorkReason(id)).endReason, "start_not_delivered");
+  assert.equal(await hasOpenItems(context), false);
+  assert.equal((await start("again")).resultingRef?.kind, "item");
+});
+
+// A send may land just before the process dies. No later claimant may inherit the old proof.
+test("a lost claim after an outage leaves the start uncertain", async (t) => {
+  const { start, asOwner, context } = await setup(t);
+  const id = (await start("one")).resultingRef?.id;
+  assert.ok(validateItemId(id));
+  const first = await relayOnce(context, { ...accepting, check: async () => "uncertain" });
+  assert.equal(first?.outcome, "never_sent");
+  await asOwner("update public.outbox set next_try=now() where target_ref=$1", [id]);
+  const lost = await relayOnce(context, {
+    ...accepting,
+    async dispatch() {
+      await asOwner(
+        "update public.outbox set claim_until=now(),created_at=now()-interval '1 day' where target_ref=$1",
+        [id],
+      );
+      return "delivered";
+    },
+  });
+  assert.equal(lost?.state, "lost_claim");
+  assert.equal((await relayOnce(context, accepting))?.state, "dead");
+  assert.equal(await hasOpenItems(context), true);
+});
+
+test("expiry on the first claim frees the ticket without a send", async (t) => {
+  const { start, asOwner, context, owner } = await setup(t);
+  const id = (await start("one")).resultingRef?.id;
+  assert.ok(validateItemId(id));
+  await asOwner("update public.outbox set created_at=now()-interval '1 day' where target_ref=$1", [id]);
+  const expired = await relayOnce(context, accepting);
+  assert.deepEqual([expired?.attempt, expired?.code], [1, "retry_exhausted"]);
+  assert.equal((await owner.getWorkReason(id)).endReason, "start_not_delivered");
+  assert.equal(await hasOpenItems(context), false);
+});
+
+test("a refusal on retry cannot rule out an earlier send", async (t) => {
+  const { id, context, owner, asOwner } = await lostItem(t, "uncertain");
+  await asOwner("update public.outbox set next_try=now() where target_ref=$1", [id]);
+  const refused = await relayOnce(context, { ...accepting, dispatch: async () => "target_rejected" });
+  assert.deepEqual([refused?.attempt, refused?.outcome], [2, "target_rejected"]);
+  assert.equal((await owner.getWorkStatus(id)).status, "received");
+  assert.equal(await hasOpenItems(context), true);
+});
+
+for (const outcome of ["target_rejected", "dismissed"] as const) {
+  test(`cancel skips the search for an already ended start (${outcome})`, async (t) => {
+    const { id, intakeId, owner, context, cancel, relay } = await lostItem(
+      t,
+      outcome === "dismissed" ? "delivered" : outcome,
+    );
+    if (outcome === "dismissed")
+      await recordAdmission(context, intakeId, { variant: "dismissed", reason: "closed_ticket" });
+    assert.equal((await owner.getWorkStatus(id)).status, "failed");
+    await cancel("end");
+    assert.equal((await relay(async () => ({ state: "missing" })))?.outcome, "target_not_found");
+  });
 }
 
 // A start can reach Temporal and lose its reply before the item stores its first transition.
@@ -697,12 +798,10 @@ test("an unacknowledged start keeps the ticket until the owner can settle it", a
   const { id, relay, cancel, start, owner, context, asOwner } = await lostItem(t, "uncertain");
   await asOwner("update public.outbox set created_at=now()-interval '1 day',next_try=now() where target_ref=$1", [id]);
   const expired = await relayOnce(context, {
+    ...accepting,
     check: async () => {
       throw new Error("History unavailable");
     },
-    dispatch: async () => "delivered",
-    inspect: async () => ({ state: "open" }),
-    publishWake: async () => {},
   });
   assert.equal(expired?.outcome, "retry_exhausted");
   const again = (await start("again")).resultingRef;
