@@ -66,7 +66,11 @@ const STEP: ActivityOptions = { startToCloseTimeout: "1m", retry: { ...CONTROL.r
  * A lost answer to a dispatch can hide a merge that is done, so the same attempt is asked about for about two hours of
  * failures. The broker then says that it may have been sent, and a probe looks.
  */
-const DISPATCH: ActivityOptions = { ...STEP, retry: { ...CONTROL.retry, maximumAttempts: 125 } };
+const DISPATCH: ActivityOptions = {
+  ...STEP,
+  heartbeatTimeout: "30s",
+  retry: { ...CONTROL.retry, maximumAttempts: 125 },
+};
 /** A merge that is done must be recorded, so an outage is waited out, though not for ever. */
 const ACCEPTANCE: ActivityOptions = { ...CONTROL, scheduleToCloseTimeout: "1 day" };
 

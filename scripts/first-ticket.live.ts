@@ -109,7 +109,10 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
     output.push(stdout, stderr);
   };
   t.after(() => shell(local, [local.command[0], "reset"]));
+  // With their times these two lines divide what comes before the first program.
+  report("The home is ready");
   await shell(local, local.command);
+  report("The stack runs");
 
   const entry = inRepository("scripts/first-ticket-program.ts");
   const standIns: Record<string, readonly [string, ...string[]]> = {

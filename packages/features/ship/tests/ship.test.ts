@@ -1133,7 +1133,7 @@ test("a join that takes long shows every ten seconds that it is alive", async (t
     await end.promise;
     return { variant: "unmoved" };
   };
-  const activity = new MockActivityEnvironment({}, { logger: temporalLog });
+  const activity = new MockActivityEnvironment({ heartbeatTimeoutMs: 30_000 }, { logger: temporalLog });
   t.mock.timers.enable({ apis: ["setInterval"] });
   const answer = activity.run(() => store.run["gate.joinBase.v1"]({ ...stage, number: 1 }));
   await began.promise;

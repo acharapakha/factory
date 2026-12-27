@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { globSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { Worker } from "node:worker_threads";
 import { validateItemId } from "@acharapakha/factory-contracts";
@@ -192,3 +194,79 @@ for (const mode of ["crash", undefined] as const)
     assert.deepEqual(f.released, [raw]);
     assert.deepEqual(f.errors, []);
   });
+
+// A failed launch still ends its span before either credential is forgotten.
+test("a failed launch holds the run token, digest and proxy token until the span ends", async (t) => {
+  const f = fixtureHost(t);
+  f.options.proxy = { containerId: "proxy", settingsFile: `${f.root}/settings.json` };
+  f.options.repository = async () => ({ path: f.workspace, hosts: ["registry.npmjs.org"] });
+  f.launch.workspace = { repository: "repo", baseRevision: "1".repeat(40) };
+  const held = new Set<string>();
+  const ends: [boolean, string[]][] = [];
+  f.options.tracing = {
+    protect(...values) {
+      for (const value of values) held.add(value);
+      return () => {
+        for (const value of values) held.delete(value);
+      };
+    },
+    start: () => (failed) => ends.push([failed, [...held]]),
+  };
+  const create = f.options.createRuntime;
+  f.options.createRuntime = (options) => {
+    const runtime = create(options);
+    return {
+      ...runtime,
+      async start(spec) {
+        await runtime.start(spec);
+        throw new Error(raw);
+      },
+    };
+  };
+  const host = await f.open();
+  const ready = await host.ready();
+  await assert.rejects(host.run(execution), { type: "turn_lost" });
+  const proxy = new URL(f.sandboxes[0]?.env?.HTTPS_PROXY ?? "");
+  assert.deepEqual(ends, [[true, [proxy.username, f.state.token, ready.tokenHash.slice(7)]]]);
+  assert.equal(held.size, 0);
+});
+
+test("a failure while finishing the turn ends its trace once before releasing redactions", async (t) => {
+  const f = fixtureHost(t);
+  const calls: string[] = [];
+  f.options.facts = async () => {
+    calls.push("finish");
+    throw new Error(raw);
+  };
+  f.options.tracing = {
+    protect: () => () => calls.push("release"),
+    start: () => (failed) => calls.push(failed ? "failed" : "success"),
+  };
+  const host = await f.open();
+  await host.ready();
+  await assert.rejects(host.run(execution), { type: "turn_lost" });
+  assert.deepEqual(calls, ["finish", "failed", "release"]);
+});
+
+test("a throwing trace sees the sealed turn and cannot retry execution or interfere with cleanup", async (t) => {
+  const f = fixtureHost(t);
+  const calls: string[] = [];
+  function fail(step: string) {
+    calls.push(step);
+    throw new Error(raw);
+  }
+  f.options.tracing = {
+    protect: () => () => fail("release"),
+    start: () => (failed) => {
+      const [journal] = globSync(join(f.root, "journal-*.json"));
+      assert.ok(journal);
+      fail(failed ? "failed" : JSON.parse(readFileSync(journal, "utf8")).record.phase);
+    },
+  };
+  const host = await f.open();
+  await host.ready();
+  assert.equal((await host.run(execution)).variant, "completed");
+  assert.deepEqual(calls, ["completed", "release"]);
+  assert.equal(f.inputs.length, 1);
+  assert.ok(f.steps.includes("workspace"));
+});

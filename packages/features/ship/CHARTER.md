@@ -7,13 +7,13 @@ imports: []
 external:
   - name: "@temporalio/activity"
     verdict: direct
-    reason: Join heartbeats and the remaining attempts to read a check log
+    reason: The remaining attempts to read a check log
   - { name: "@temporalio/testing", verdict: direct, dev: true, reason: Activity retries and heartbeats in the tests }
 entries: ["./activities"]
 tables:
   owns: [ship_records]
 activities:
-  imports: [contracts, domain-decisions, domain-policy, platform-db, ports/code-host]
+  imports: [contracts, domain-decisions, domain-policy, platform-db, platform-temporal, ports/code-host]
   implements:
     - gate.assess.v1
     - gate.joinBase.v1
