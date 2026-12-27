@@ -69,19 +69,19 @@ async function api(
   const server = createServer(async (request, response) => {
     const answer = (body: object, status = 200) =>
       response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
-    const refuse = (code: string) =>
-      response.writeHead(503, { "content-type": "application/problem+json" }).end(
+    const refuse = (code: string, status = 503) =>
+      response.writeHead(status, { "content-type": "application/problem+json" }).end(
         JSON.stringify({
           type: `urn:factory:problem:${code}`,
           title: "Refused",
-          status: 503,
+          status,
           code,
-          retryable: true,
+          retryable: status === 503,
           correlationId: EARLIER,
         }),
       );
     // Setup closes the project within moments, and with it the receipt.
-    if (request.url?.startsWith(`/v1/projects/${projectId}/commands/`)) return refuse("access_denied");
+    if (request.url?.startsWith(`/v1/projects/${projectId}/commands/`)) return refuse("access_denied", 404);
     if (request.method === "GET" && request.url === down) return refuse("POLICY_STORE_UNAVAILABLE");
     if (request.url === "/versions") return answer(versions);
     if (request.url === "/v1/capabilities")
@@ -210,7 +210,7 @@ test("stop and start use the named project's revision and the owner command", as
 test("a change is followed to its end, and is never called done before", async (t) => {
   const listed = [{ projectId, state: "ready", revision: "4" }] as const;
   const change = ["project", "change", "docs", "--effort", "low", "--team", "Docs", "--team", "Web"];
-  const going = { projectId, state: "setting_up" } as const;
+  const going = { projectId, changeOf: projectId, state: "setting_up" } as const;
   const done = await api(t, [going, { projectId, state: "ready" }], { listed });
   const { status, stdout, stderr } = await done.run(...change);
   assert.equal(status, 0, stderr);
@@ -220,7 +220,7 @@ test("a change is followed to its end, and is never called done before", async (
   ]);
 
   const problem = { step: "checking", code: "ticket_open", ticket: "DOC-12" } as NonNullable<Row["problem"]>;
-  const refused = await (await api(t, [{ state: "refused", problem }], { listed })).run(...change);
+  const refused = await (await api(t, [{ changeOf: projectId, state: "refused", problem }], { listed })).run(...change);
   assert.equal(refused.status, 1);
   assert.match(refused.stderr, /ticket DOC-12 is still open/);
 

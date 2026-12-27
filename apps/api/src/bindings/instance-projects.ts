@@ -320,7 +320,10 @@ export function instanceProjects({
       const answered = await receipt();
       await checkLogin?.();
       if (answered) return answered;
-      const accept = () => storeCommand(disposeCommand(context, request, async () => undefined));
+      // The command's ID is taken before `keep` runs, so a command that is refused for its ID leaves no request. The
+      // receipt counts once the transaction ends, so never before the request is there.
+      const accept = (keep = async () => {}) =>
+        storeCommand(disposeCommand(context, request, async () => void (await keep())));
       const decline = (code: "invalid_request" | "stale_revision") =>
         storeCommand(declineCommand(context, request, { code, recovery: { variant: "none" } }));
       const identity = { instanceId, principalScopeId, requestId: commandId };
@@ -343,9 +346,11 @@ export function instanceProjects({
       const overtaken = waiting.some((entry) => change(entry) && entry.request.change.projectId === projectId);
       if (overtaken || status.revision !== expectedRevision) return decline("stale_revision");
       const name = publication.names[projectId] ?? `project-${projectId}`;
-      const { status: stored } = await store(folder, { ...wanted, name, since: new Date().toISOString() });
-      if (stored === "conflict") throw new OperationProblem("IDEMPOTENCY_CONFLICT");
-      return accept();
+      const since = new Date().toISOString();
+      return accept(async () => {
+        const { status: stored } = await store(folder, { ...wanted, name, since });
+        if (stored === "conflict") throw new OperationProblem("IDEMPOTENCY_CONFLICT");
+      });
     };
     const next = last.then(keep);
     last = next.catch(() => {});
@@ -362,9 +367,13 @@ export function instanceProjects({
   ): Row {
     const own = request.principalScopeId === caller.principalScopeId;
     const { problem } = state?.state === "refused" ? state : {};
+    // A change that has ended leaves only its ID: the state is the project's own again.
+    const going = !state || unfinished({ request, state }) || state.state === "refused";
     return {
       name: request.name,
       ...(own && { requestId: request.requestId }),
+      // A refusal is shown only to its own caller, who sent this ID, or to one who can open the project.
+      ...(going && { changeOf: request.change.projectId }),
       state: state?.state ?? "checking",
       ...(state && { since: state.since }),
       // Why the project goes back while it still does so isn't its answer yet.
@@ -424,9 +433,8 @@ export function instanceProjects({
       const last = changes.get(id);
       // Setup closes the project for a while, also to the one who asked for the change.
       if (!visible.includes(id) && !(now && now.request.principalScopeId === caller.principalScopeId)) return [];
-      // What is left of the addition doesn't say how the project is meanwhile.
-      const { problem: _problem, since: _since, ...asker } = added ?? {};
-      const request = last && shown(last) ? changeRow(caller, last, visible) : now ? asker : added;
+      // While somebody else changes the project, its state says nothing about the caller's own addition.
+      const request = last && shown(last) ? changeRow(caller, last, visible) : now ? { changeOf: id } : added;
       const runs = entry ? stateOf(entry, current) : current.ready.includes(id) ? "ready" : "down";
       const state = now ? (now.state?.state ?? "checking") : runs;
       return [{ ...request, name: current.names[id] ?? `project-${id}`, projectId: id, state }];
@@ -439,13 +447,19 @@ export function instanceProjects({
     if (db)
       for (const project of projects) {
         if (!project.projectId || !current.served.includes(project.projectId)) continue;
-        const context = await open(db, caller, project.projectId);
-        const status = context && (await readProjectStatus(context));
-        if (!status && changing(project.projectId)) continue;
+        const { projectId } = project;
+        // Setup of a change can close the project at any moment, also between these two.
+        const status = await open(db, caller, projectId)
+          .then((context) => context && readProjectStatus(context))
+          .catch((error: unknown) => {
+            if (!changing(projectId)) throw error;
+          });
+        if (!status && changing(projectId)) continue;
         if (!status) throw unavailable();
         project.revision = status.revision;
         if (status.suspended) {
           project.state = "paused";
+          delete project.changeOf;
           delete project.problem;
           delete project.since;
         }

@@ -1282,6 +1282,7 @@ export const DECLARED_FIELD_NAMES: ReadonlySet<string> = new Set([
   "chain",
   "challengeId",
   "change",
+  "changeOf",
   "changeSetLabels",
   "changedFamilies",
   "channel",

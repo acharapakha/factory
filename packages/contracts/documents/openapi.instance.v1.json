@@ -1527,6 +1527,7 @@
           "projects": {
             "type": "array",
             "items": {
+              "description": "A project, or a request. projectId names the project that the row stands for. changeOf names the project that a request wants to change. It is there exactly when the row's state is that of such a request, under way or refused. On the project's own row it equals projectId. A refused change is a row of its own, without projectId. A row with changeOf has neither repository nor linearTeam. A request to add a project has both.",
               "type": "object",
               "additionalProperties": false,
               "required": ["name", "state"],
@@ -1539,6 +1540,7 @@
                   "type": "string",
                   "format": "uuid"
                 },
+                "changeOf": { "$ref": "#/components/schemas/ProjectId_v1" },
                 "repository": { "$ref": "#/components/schemas/ProjectRepository_v1" },
                 "linearTeam": { "$ref": "#/components/schemas/ProjectTeamName_v1" },
                 "state": { "$ref": "#/components/schemas/InstanceProjectState_v1" },

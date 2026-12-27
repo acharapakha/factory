@@ -18,6 +18,9 @@ export interface InstanceProjects {
    * The reason additions are closed when acceptsProjects is false.
    */
   closedBecause?: "maintenance" | "restart_needed" | "launcher_gone";
+  /**
+   * Items: A project, or a request. projectId names the project that the row stands for. changeOf names the project that a request wants to change. It is there exactly when the row's state is that of such a request, under way or refused. On the project's own row it equals projectId. A refused change is a row of its own, without projectId. A row with changeOf has neither repository nor linearTeam. A request to add a project has both.
+   */
   projects: {
     name: ProjectName;
     projectId?: ProjectId;
@@ -26,6 +29,7 @@ export interface InstanceProjects {
      * The client-generated ID of the latest request, visible only to the caller who submitted it. For a change it is the ID of the command.
      */
     requestId?: string;
+    changeOf?: ProjectId;
     repository?: ProjectRepository;
     linearTeam?: ProjectTeamName;
     state: InstanceProjectState;

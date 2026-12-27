@@ -133,9 +133,19 @@ test("addressable projects require UUIDs and the list cannot repeat either ID", 
 });
 
 // A project's file knows its teams only by their IDs, so a request to change it can't name one.
-test("a request gives both its submitted repository and team, or neither for a change", () => {
+test("a request gives both its submitted repository and team, or only the project that it changes", () => {
   assert.ok(list([request]));
-  assert.ok(list([{ name: "docs", state: "checking", projectId }]));
+  const change = { name: "docs", state: "checking", projectId, changeOf: projectId };
+  const refused = { name: "docs", state: "refused", problem: { step: "checking", code: "ticket_open" } };
+  // A project can have refused changes beside the one that is under way.
+  assert.ok(list([change, { ...refused, changeOf: projectId }, { ...refused, changeOf: projectId }]));
+  assert.ok(!list([{ ...change, changeOf: undefined }]));
+  assert.ok(!list([refused]));
+  assert.ok(!list([{ ...change, ...requested }]));
+  assert.ok(!list([{ ...change, projectId: undefined }]));
+  for (const state of ["ready", "down", "paused", "archived"]) assert.ok(!list([{ ...change, state }]), state);
+  assert.ok(!list([{ ...change, changeOf: "51c046a4-4d4a-4a46-92c7-8fd5d76ff6fc" }]));
+  assert.ok(!list([{ ...refused, projectId, changeOf: projectId }]));
   assert.ok(list([{ ...row, requestId }]));
   assert.ok(!list([{ ...request, linearTeam: undefined }]));
   assert.ok(!list([{ ...request, repository: undefined }]));

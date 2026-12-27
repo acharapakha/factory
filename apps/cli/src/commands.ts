@@ -322,7 +322,15 @@ export function createCommands(
         if (result.status === "unknown")
           return { ...answer, state: "unknown", message: "It is not known whether the factory has the change." };
         if (result.status !== "pending") return result;
-        const { state, stopped, project: row } = await follow(client, requestId, { ...named, state: "checking" });
+        const {
+          state,
+          stopped,
+          project: row,
+        } = await follow(client, requestId, {
+          ...named,
+          changeOf: project,
+          state: "checking",
+        });
         if (stopped) return { status: "refused", ...stopped };
         if (state !== "ready")
           return { ...answer, state: "pending", project: row, message: `The factory has the change. ${row.now}` };

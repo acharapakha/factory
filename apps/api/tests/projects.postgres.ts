@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHmac, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import {
@@ -19,6 +19,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { after, before, type TestContext, test } from "node:test";
+import { promisify } from "node:util";
 import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
 import { deviceLogins } from "@acharapakha/factory-connectors/client-auth-file";
 import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
@@ -1269,10 +1270,10 @@ test("a change is taken in once, whatever was stored before the answer was lost"
   const { FACTORY_BOOT_ID: bootId } = env;
   const readiness = { bootId, served: [projectId], ready: [projectId], additions: { open: true } };
   writeFileSync(env.FACTORY_READINESS_FILE, JSON.stringify(readiness), { mode: 0o600 });
-  type Command = [commandId: string, revision: string, payload: object];
+  type Command = [commandId: string, revision: string, payload: object, projectId?: string];
   /** Sends the commands one after the other, or all at once. Each gives its receipt, or the code of the refusal. */
   const send = (...commands: Command[]) => sendAll(false, commands);
-  const sendAll = (together: boolean, commands: Command[]) => {
+  const sendAll = async (together: boolean, commands: Command[]) => {
     const code = `
       import { openItems } from "./src/bindings/items.ts";
       import { ownerLogin } from "./src/bindings/project-operator.ts";
@@ -1281,13 +1282,13 @@ test("a change is taken in once, whatever was stored before the answer was lost"
       const projectId = env.FACTORY_PROJECTS;
       const owner = await ownerLogin(env);
       const items = await openItems(env, () => { throw new Error("no tracker"); }, { approvalCode: true }, projectReadiness(env));
-      const call = (name, body) => new Map(items.bindings).get(name)(owner, body, { projectId });
+      const call = (name, body, id = projectId) => new Map(items.bindings).get(name)(owner, body, { projectId: id });
       try {
         const { together, commands } = JSON.parse(process.argv[1]);
         const answers = [];
-        for (const [commandId, expectedRevision, payload] of commands) {
+        for (const [commandId, expectedRevision, payload, id] of commands) {
           const sent = call("ChangeProject", { commandId, expectedRevision, payload,
-            schemaId: "urn:factory:projects:ChangeProjectCommand:1" }).catch((error) => error.code ?? String(error));
+            schemaId: "urn:factory:projects:ChangeProjectCommand:1" }, id).catch((error) => error.code ?? String(error));
           answers.push(together ? sent : await sent);
         }
         console.log(JSON.stringify({ answers: await Promise.all(answers), rows: (await call("ListInstanceProjects")).projects }));
@@ -1296,24 +1297,24 @@ test("a change is taken in once, whatever was stored before the answer was lost"
       }
     `;
     const input = JSON.stringify({ together, commands });
-    const output = execFileSync(process.execPath, ["--input-type=module", "--eval", code, input], {
+    const { stdout } = await promisify(execFile)(process.execPath, ["--input-type=module", "--eval", code, input], {
       cwd: new URL("../", import.meta.url),
       env,
       timeout: 30_000,
       encoding: "utf8",
     });
-    return JSON.parse(output);
+    return JSON.parse(stdout);
   };
   const requests = () => readdirSync(folder).filter((name) => name.endsWith(".request.json"));
   const [first, second, third] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
   const change = { linearTeams: ["Docs"], effort: "low" };
-  const { rows: before } = send();
+  const { rows: before } = await send();
   const revision: string = before[0].revision;
   const stale = { disposition: "declined", decline: { code: "stale_revision" } };
 
   // Whichever of the two is answered first, a refused one may leave nothing for the launcher.
   const both = crypto.randomUUID();
-  const { answers: raced } = sendAll(true, [
+  const { answers: raced } = await sendAll(true, [
     [both, "0", change],
     [both, revision, change],
   ]);
@@ -1322,7 +1323,36 @@ test("a change is taken in once, whatever was stored before the answer was lost"
   assert.equal(kept.length, raced[1].disposition === "accepted" ? 1 : 0);
   for (const file of kept) rmSync(join(folder, file));
 
-  const { answers, rows } = send(
+  // Another kind of command with this ID is being stored, and nobody can see it yet.
+  const taken = crypto.randomUUID();
+  const other = {
+    ...(raced[0].commandId ? raced[0] : raced[1]),
+    commandId: taken,
+    normalizedInputDigest: digest("other"),
+  };
+  const writer = await operatorClient();
+  try {
+    await writer.query("begin");
+    await writer.query(`set local app.project_id='${projectId}'`);
+    await writer.query(
+      `insert into public.command_receipts(project_id,principal_scope_id,command_id,command_key,input_digest,receipt)
+       values ($1,$2,$3,$4,decode($5,'hex'),$6)`,
+      [projectId, other.principalScopeId, taken, crypto.randomUUID(), other.normalizedInputDigest.slice(7), other],
+    );
+    const { rows: self } = await writer.query("select pg_backend_pid() as pid");
+    const late = send([taken, revision, change]);
+    for (let waiting = false; !waiting; await new Promise((resolve) => setTimeout(resolve, 20))) {
+      const sql = "select 1 from pg_stat_activity where $1 = any(pg_blocking_pids(pid))";
+      waiting = (await operator.query(sql, [self[0]?.pid])).rows.length > 0;
+    }
+    await writer.query("commit");
+    assert.deepEqual((await late).answers, ["IDEMPOTENCY_CONFLICT"]);
+    assert.deepEqual(requests(), []);
+  } finally {
+    await writer.end();
+  }
+
+  const { answers, rows } = await send(
     ["no-uuid", revision, change],
     [first, revision, {}],
     [first, revision, { effort: "low", passthrough: true }],
@@ -1340,7 +1370,9 @@ test("a change is taken in once, whatever was stored before the answer was lost"
   assert.equal(answers[6], "IDEMPOTENCY_CONFLICT");
   // The first one will leave other settings than this caller has seen.
   assert.partialDeepStrictEqual(answers[7], stale);
-  assert.partialDeepStrictEqual(rows, [{ projectId, requestId: first, state: "checking" }]);
+  assert.partialDeepStrictEqual(rows, [
+    { projectId, requestId: first, changeOf: projectId, state: "checking", revision },
+  ]);
   const [file, ...more] = requests();
   assert.ok(file && !more.length);
   const request = JSON.parse(readFileSync(join(folder, file), "utf8"));
@@ -1348,7 +1380,7 @@ test("a change is taken in once, whatever was stored before the answer was lost"
 
   // The launcher is done and has forgotten the request. A repeat of the command asks for nothing new.
   rmSync(join(folder, file));
-  assert.deepEqual(send([first, revision, change]).answers, [answers[4]]);
+  assert.deepEqual((await send([first, revision, change])).answers, [answers[4]]);
   assert.deepEqual(requests(), []);
 
   // The API ended between the request and its receipt, and the launcher has moved the project on since.
@@ -1357,12 +1389,13 @@ test("a change is taken in once, whatever was stored before the answer was lost"
   const path = join(folder, digest({ instanceId, principalScopeId, requestId: lost }).slice(7));
   writeFileSync(`${path}.request.json`, JSON.stringify({ ...request, requestId: lost }), { mode: 0o600 });
   await operator.query("update public.projects set version=version+1 where id=$1", [projectId]);
-  const [conflict, newer, receipt, again] = send(
+  const { answers: repeated } = await send(
     [lost, revision, { effort: "low" }],
     [lost, String(Number(revision) + 1), change],
     [lost, revision, change],
     [lost, revision, change],
-  ).answers;
+  );
+  const [conflict, newer, receipt, again] = repeated;
   assert.deepEqual([conflict, newer], ["IDEMPOTENCY_CONFLICT", "IDEMPOTENCY_CONFLICT"]);
   assert.partialDeepStrictEqual(receipt, { commandId: lost, disposition: "accepted" });
   assert.deepEqual(again, receipt);
@@ -1370,9 +1403,16 @@ test("a change is taken in once, whatever was stored before the answer was lost"
 
   // Setup closes the project meanwhile. That must not look like a project that is gone, and the list still shows it.
   await operator.query("update public.projects set lifecycle=1 where id=$1", [projectId]);
-  const closed = send([lost, revision, change]);
+  const closed = await send([lost, revision, change]);
   assert.deepEqual(closed.answers, ["POLICY_STORE_UNAVAILABLE"]);
   assert.partialDeepStrictEqual(closed.rows, [{ projectId, requestId: lost, state: "checking" }]);
+  // Without a change of its own under way, a login can't tell a closed project from one that doesn't exist.
+  for (const file of requests()) rmSync(join(folder, file));
+  const nowhere = await send(
+    [crypto.randomUUID(), revision, change],
+    [crypto.randomUUID(), revision, change, crypto.randomUUID()],
+  );
+  assert.deepEqual(nowhere.answers, [null, null]);
   await operator.query("update public.projects set lifecycle=2 where id=$1", [projectId]);
 });
 

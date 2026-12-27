@@ -7,7 +7,7 @@ const TEAMS = 10;
 
 /** What came of a request, or why it was refused, as one or two sentences that say who has to act. */
 function problemText(
-  { name, repository, linearTeam }: Row,
+  { name, repository, linearTeam, changeOf }: Row,
   { code, step, subject, ticket, matches = [] }: Problem,
 ): string {
   // A change names no team in its answer, because it can ask for several.
@@ -42,7 +42,7 @@ function problemText(
     case "passthrough_on":
       return "A project of this factory runs without approvals. Such a project can only be served alone.";
     case "project_files_invalid":
-      return repository === undefined
+      return changeOf !== undefined
         ? "The project's file was edited meanwhile, or a project file on the factory's computer is not valid. Nothing was changed. Start the factory again: it takes the edited file, or says what is wrong."
         : "A project file on the factory's computer is not valid. The next start of the factory says which one.";
     case "factory_outdated":
@@ -56,13 +56,13 @@ function problemText(
     case "custom_profiles":
       return "The project's roles use several models or another program, so one new model or effort doesn't fit. The owner has to edit its file.";
     case "setup_failed":
-      return `Setup failed at the step "${step}". The factory's log says why.${repository === undefined ? " The earlier settings stay." : ""}`;
+      return `Setup failed at the step "${step}". The factory's log says why.${changeOf !== undefined ? " The earlier settings stay." : ""}`;
   }
 }
 
 function projectText(row: Row, closedBecause?: InstanceProjects["closedBecause"]): string {
   if (row.problem) return problemText(row, row.problem);
-  const change = row.repository === undefined;
+  const change = row.changeOf !== undefined;
   switch (row.state) {
     case "checking":
       if (change) return "The factory checks the change. The project takes no new ticket meanwhile.";
