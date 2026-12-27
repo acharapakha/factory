@@ -25,6 +25,7 @@ export type ProjectOperationId =
   | "GetEffectiveSettings"
   | "GetEntryEvidence"
   | "GetHumanStep"
+  | "GetHumanStepDetails"
   | "GetInbox"
   | "GetInboxEntry"
   | "GetLeaseQueuePosition"

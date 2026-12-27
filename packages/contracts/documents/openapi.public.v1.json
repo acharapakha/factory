@@ -4497,6 +4497,12 @@
             "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
           },
           {
+            "name": "itemId",
+            "in": "query",
+            "required": false,
+            "schema": { "$ref": "#/components/schemas/HumanStepListInput_v1/properties/itemId" }
+          },
+          {
             "name": "state",
             "in": "query",
             "required": false,
@@ -4625,12 +4631,129 @@
             "required": true,
             "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
           },
-          { "name": "id", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } }
+          { "name": "id", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": { "$ref": "#/components/schemas/StepReportPageInput_v1/properties/cursor" }
+          }
         ],
         "responses": {
           "200": {
             "description": "OK",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/HumanStepView_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "project_required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE, login_unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["owner"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "project_required",
+          "login_unavailable"
+        ]
+      }
+    },
+    "/v1/projects/{projectId}/human-steps/{id}/details": {
+      "get": {
+        "operationId": "GetHumanStepDetails",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          { "name": "id", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/HumanStepDetails_v1" } } }
           },
           "400": {
             "description": "invalid_request, unsupported_version",
@@ -4769,6 +4892,19 @@
               }
             }
           },
+          "403": {
+            "description": "quarantined",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
           "404": {
             "description": "access_denied",
             "content": {
@@ -4848,6 +4984,7 @@
           "stale_revision",
           "POLICY_STORE_UNAVAILABLE",
           "project_required",
+          "quarantined",
           "login_unavailable"
         ],
         "requestBody": {
@@ -9381,15 +9518,39 @@
       "HumanReportRequest_v1": {
         "title": "HumanReportRequest",
         "$comment": "lifecycle: draft. The owning feature sets the final fields before it moves to published.",
-        "description": "The project and step come from the request path. The route checks the authenticated principal against the stored assignee even after closure. Under the step row lock shared with recordStep, the route commits the report and its publication intent together. Every report is posted exactly once. For an open step the route signals reportReceived and the workflow posts each report it judges. For a report arriving after close the route stores late_report evidence and enqueues the post in its own transaction without signalling the workflow. Repeating the scoped command returns the original receipt.",
+        "description": "The local desk accepts only commandId and outcome (rule human-report-outcome). The earlier text and output fields remain in the HTTP description for compatibility. Both are refused before storage. Only the assigned owner can report, even after closure. The command stores the report and, while open, a signal in the same transaction.",
         "type": "object",
         "additionalProperties": false,
-        "required": ["commandId", "outcome", "text"],
+        "required": ["commandId", "outcome"],
         "properties": {
           "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
           "outcome": { "type": "string", "enum": ["done", "failed", "unsure"] },
           "text": { "type": "string", "minLength": 1, "maxLength": 8192 },
           "output": { "type": "string", "minLength": 1, "maxLength": 65536 }
+        }
+      },
+      "HumanStepDetails_v1": {
+        "title": "HumanStepDetails",
+        "$comment": "lifecycle: draft.",
+        "description": "The assignee's view and its revision and latest notice, read together.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["view", "revision"],
+        "properties": {
+          "view": { "$ref": "#/components/schemas/HumanStepView_v1" },
+          "revision": { "$ref": "#/components/schemas/Id_v1" },
+          "latestNotice": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["notice", "sentAt"],
+            "properties": {
+              "notice": {
+                "type": "string",
+                "enum": ["instructions", "reminder", "diagnosis", "verification_delayed", "outcome"]
+              },
+              "sentAt": { "$ref": "#/components/schemas/Instant_v1" }
+            }
+          }
         }
       },
       "HumanStepList_v1": {
@@ -9416,6 +9577,7 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "itemId": { "$ref": "#/components/schemas/ItemId_v1" },
           "state": { "type": "string", "enum": ["open"] },
           "limit": { "type": "integer", "minimum": 1, "maximum": 100 },
           "cursor": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,512}$" }
@@ -9786,6 +9948,14 @@
           "expectedDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" },
           "note": { "type": "string", "minLength": 1, "maxLength": 16384, "pattern": "\\S" }
         }
+      },
+      "StepReportPageInput_v1": {
+        "title": "StepReportPageInput",
+        "$comment": "lifecycle: draft.",
+        "description": "Read the next page of older reports with the cursor from reports.nextCursor.",
+        "type": "object",
+        "additionalProperties": false,
+        "properties": { "cursor": { "type": "string", "pattern": "^[1-9][0-9]{0,15}$" } }
       },
       "StepReportRef_v1": {
         "title": "StepReportRef",
@@ -10295,6 +10465,7 @@
           "GetEffectiveSettings",
           "GetEntryEvidence",
           "GetHumanStep",
+          "GetHumanStepDetails",
           "GetInbox",
           "GetInboxEntry",
           "GetLeaseQueuePosition",

@@ -145,6 +145,7 @@ async function fixture(t: TestContext) {
     });
   return {
     posted,
+    run,
     paths,
     commands,
     stateDir,
@@ -169,6 +170,26 @@ async function fixture(t: TestContext) {
       run(["command", id, ...flags], "src/main.ts", bearer, apiUrl),
   };
 }
+
+test("a lost step report can repeat the exact command without reading a newer step", async (t) => {
+  const f = await fixture(t);
+  f.setOperations(["HumanReport", "GetCommand", "GetHumanStepDetails"]);
+  f.setMode("lost");
+  const args = ["steps", "report", "step-1", "done", "--revision", "2"];
+  const lost = await f.run(args, "src/main.ts");
+  assert.equal(lost.status, 3, lost.stderr);
+  const first = f.posted[0];
+  assert.ok(first);
+  const { commandId, expectedRevision }: { commandId: string; expectedRevision: string } = JSON.parse(first.body);
+  assert.equal(expectedRevision, "2");
+  const repeat = [...args, "--command-id", commandId];
+  assert.ok(lost.stdout.includes(`--project proj-1 ${repeat.join(" ")}`), lost.stdout);
+  await f.run(repeat, "src/main.ts");
+  assert.deepEqual(
+    f.posted.map((p) => p.body),
+    [first.body, first.body],
+  );
+});
 
 test("discovery selects one project, lists several, and checks the selected project's operations", async (t) => {
   const f = await fixture(t);

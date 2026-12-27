@@ -39,13 +39,9 @@ export function scoped(start: HumanStepStart, args: unknown[]): args is [Scoped]
 
 export function report(value: Scoped): value is Scoped & HumanReportRef {
   return (
-    Object.keys(value).length === 7 &&
+    Object.keys(value).length === 4 &&
     id(value.reportId) &&
-    id(value.intentRef) &&
-    id(value.messageId) &&
-    (value.outcome === "done" || value.outcome === "failed" || value.outcome === "unsure") &&
-    typeof value.commandKey === "string" &&
-    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value.commandKey)
+    (value.outcome === "done" || value.outcome === "failed" || value.outcome === "unsure")
   );
 }
 

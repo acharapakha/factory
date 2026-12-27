@@ -133,6 +133,13 @@ The machine definitions live in `machines/` and their generated tables live in `
 - `reconcileTrackerUpdates(context, decide)` scans the latest admitted tries with a recorded team and initial state. The intake rule selects the desired status from the item and its ship records. The scan persists each change once and returns the outstanding updates. It takes the project start lock.
 - `advanceTrackerUpdate(context, seen, decide, observe)` checks that the try, desired status, phase and claim count still match after the caller's read. Only a new claim returns the issue and state IDs. A send awaiting read-back prevents a new try of that issue (`tracker_write_unsettled`). A new try pauses unsent updates and reported conflicts until admission supersedes them. A dismissal or failed delivery lets the earlier try resume. Tracker updates do not count as open work.
 
+### Human steps
+
+- `recordHumanStep` gives the desk the same replay and ledger transaction for one item and its single waiter. A step pins the owner's grant key, target, instructions and schedule. Lock it before adding observations and notices, recording progress, withdrawing or closing.
+- `submitHumanReport` commits the assignee’s report, receipt and open-step signal together. The first judgment assigns a sequence. Closure marks pending reports late under the same lock.
+- `ownerStep` reads a step by its stored owner grant, optionally by item or step ID. The first transition that stops a start dismisses an observed intake. The terminal transaction also closes an orphaned admission waiter, including when the item workflow was lost.
+- `readHumanStep` checks the scope and reads the schedule and last check before a call to the code host. No transaction waits on that call.
+
 ### Approvals, invocations and step-up
 
 The statement allowlist also includes `approvals`, `effects`, `ship` and `step-up`. The desk owns approvals, challenges and receipts. The ship gate owns its records. The platform holds the private installation store and broker tables. The app supplies policy functions and trusted identity. No credentials enter an activity request or the ledger.

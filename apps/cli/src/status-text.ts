@@ -19,6 +19,7 @@ export interface OpenApproval {
   readonly returns?: Returns | undefined;
 }
 interface Facts {
+  readonly step?: string | undefined;
   readonly work: Work;
   readonly openQuestion?: boolean | null;
   readonly reason: Partial<Reason>;
@@ -260,6 +261,8 @@ function openTold(facts: Facts): Told {
   }
   switch (status) {
     case "received":
+      if (facts.step) return ["The ticket is waiting to start.", facts.step];
+      return beginning(facts, nobody);
     case "triaging":
     case "ready":
       return beginning(facts, nobody);

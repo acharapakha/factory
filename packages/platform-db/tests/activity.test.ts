@@ -345,7 +345,8 @@ test("the transition fact preserves its scoped request and projection change", a
     if (sql.includes("feed_heads")) return [{ position: "2" }];
     if (sql.includes("activity_results")) return [{}];
     if (sql.includes("items_projection") || sql.includes("fact_feed")) return [];
-    if (sql.includes("public.intakes") || sql.includes("item_manifests")) return [];
+    if (sql.includes("public.intakes") || sql.includes("item_manifests") || sql.includes("public.human_steps"))
+      return [];
     throw new Error("unexpected query");
   });
   const itemId = "one";
@@ -692,6 +693,7 @@ type Stored = { run_id: string; unfinished?: boolean };
 function lostItem(t: TestContext) {
   const state = {
     status: "running",
+    step: false,
     reason: undefined as string | undefined,
     runs: [] as Stored[],
     /** What the finishing transaction finds. */
@@ -746,6 +748,7 @@ function lostItem(t: TestContext) {
             preconditions: { reason: state.reason },
           },
         ];
+      if (sql.includes("from public.human_steps")) return state.step ? [{ step_id: "waiting" }] : [];
       if (sql.includes("for no key update")) {
         if (state.locked === "item") throw busy();
         return [{}];
@@ -863,7 +866,8 @@ function lostItem(t: TestContext) {
       ...targets,
       dispatch: async () => answer,
       async inspect(target) {
-        const found = presence[target.kind === "run" ? target.runId : target.itemId];
+        const found =
+          presence[target.kind === "run" ? target.runId : target.kind === "human_step" ? target.stepId : target.itemId];
         if (!found) throw new Error("offline");
         return found;
       },
@@ -972,6 +976,7 @@ test("an item stays open while its end or the end of one of its runs is not conf
   for (const [name, presence, change] of [
     ["the server can't be asked", {}, {}],
     ["the item works", { "item-1": open }, {}],
+    ["the admission child works", { "item-1": closed(), waiting: open }, { step: true }],
     ["a stored run works", { "item-1": closed(), "run-1": open }, { runs: [{ run_id: "run-1" }] }],
     ["a run that is in no table works", { "item-1": closed("run-1"), "run-1": open }, {}],
     [

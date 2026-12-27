@@ -85,6 +85,10 @@ tables:
   stage_outputs: { owner: pipeline, scope: tenant }
   stage_turns: { owner: pipeline, scope: tenant }
   citations: { owner: human-desk, scope: tenant }
+  human_steps: { owner: human-desk, scope: tenant }
+  step_observations: { owner: human-desk, scope: tenant }
+  step_reports: { owner: human-desk, scope: tenant }
+  step_notices: { owner: human-desk, scope: tenant }
   # Approvals and effects
   approvals: { owner: human-desk, scope: tenant }
   step_up_challenges: { owner: human-desk, scope: tenant }

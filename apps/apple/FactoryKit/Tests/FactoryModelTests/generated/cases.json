@@ -3230,6 +3230,18 @@
    "text": "The factory could not find a workflow or part of its history. The item stays open. Check the original server and namespace and restore missing data if possible. Its workflows may still run and publish changes. (workflow_missing)"
   },
   {
+   "code": "access_lost_again",
+   "text": "The repository became unreadable again. Check the GitHub login before starting again. (access_lost_again)"
+  },
+  {
+   "code": "access_step_refused",
+   "text": "The factory could not prepare the GitHub instructions. Check the project setup. (access_step_refused)"
+  },
+  {
+   "code": "access_step_cancelled",
+   "text": "The wait for GitHub read access was cancelled. (access_step_cancelled)"
+  },
+  {
    "code": "ticket_changed",
    "text": "The ticket has changed since you saw it. Nothing was started. (ticket_changed)"
   },

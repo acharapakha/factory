@@ -1,6 +1,7 @@
 import type { ErrorObject } from "ajv";
 import type { Admission } from "../types/intake/Admission.ts";
 import type { AdmissionAssessment } from "../types/intake/AdmissionAssessment.ts";
+import type { AdmissionDismissal } from "../types/intake/AdmissionDismissal.ts";
 import type { AdmissionResult } from "../types/intake/AdmissionResult.ts";
 import type { DrainAdmission } from "../types/intake/DrainAdmission.ts";
 import type { IngressResult } from "../types/intake/IngressResult.ts";
@@ -23,6 +24,7 @@ interface Validator<T> {
 
 export declare const validateAdmission: Validator<Admission>;
 export declare const validateAdmissionAssessment: Validator<AdmissionAssessment>;
+export declare const validateAdmissionDismissal: Validator<AdmissionDismissal>;
 export declare const validateAdmissionResult: Validator<AdmissionResult>;
 export declare const validateDrainAdmission: Validator<DrainAdmission>;
 export declare const validateIngressResult: Validator<IngressResult>;

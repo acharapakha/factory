@@ -1,6 +1,6 @@
 // Items over HTTP on PostgreSQL. Run by packages/platform-db/tests/postgres.sh.
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -9,16 +9,21 @@ import { createInterface } from "node:readline";
 import { type TestContext, test } from "node:test";
 import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { githubReadGuide } from "@acharapakha/factory-connectors/github";
 import {
   type ItemId,
   type Message,
+  registerActivities,
   type TransitionRecordRequest,
+  validateAssignmentId,
   validateCommandId,
   validateItemId,
   validateRunId,
 } from "@acharapakha/factory-contracts";
 import { canonicalJson, digest } from "@acharapakha/factory-contracts/digest";
 import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
+import { stepActivities } from "@acharapakha/factory-features/human-desk/activities";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import {
   admitCapacitySlot,
@@ -74,6 +79,7 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
     import { intakeBindings } from "./src/bindings/intake.ts";
     import { resultBindings } from "./src/bindings/result.ts";
     import { spendBindings } from "./src/bindings/spend.ts";
+    import { stepBindings } from "./src/bindings/steps.ts";
     import { talkBindings } from "./src/bindings/talk.ts";
     import { ticketBindings } from "./src/bindings/tickets.ts";
     import { workBindings } from "./src/bindings/work.ts";
@@ -109,6 +115,7 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
       ...talkBindings(db, "test"),
       ...spendBindings(db),
       ...resultBindings(db, { get: async (_, id) => ({ ok: true, value: Buffer.from(results[id] ?? results.original) }) }),
+      ...stepBindings(db, "test"),
       ...commandBindings(db),
       ...ticketBindings(db, async () => source),
     ]);
@@ -211,6 +218,136 @@ test("only the owner can drain and reopen admission, and a replay cannot close i
   await change(owner, "abort", false);
   assert.deepEqual(await change(owner, "close", true), receipt);
   assert.deepEqual(await owner.getAdmission(), { ...policy, draining: false, revision: 3 });
+});
+
+async function waitingStep(t: TestContext) {
+  const project = await setup(t, { scan: true });
+  const { start, projectId, context, asOwner, actor, baseUrl } = project;
+  let restored = false;
+  const itemId = (await start("first")).resultingRef?.id;
+  assert.ok(validateItemId(itemId));
+  const instance = "00000000-0000-4000-8000-000000000000";
+  const key = digest({ ...principal(`owner-${projectId}`).actor }).slice(7);
+  await asOwner("insert into public.projects values ($1,3,2,1) on conflict do nothing", [instance]);
+  await asOwner("insert into public.project_grants values (decode($1,'hex'),$2,1,1,1)", [key, instance]);
+  const guide = githubReadGuide(
+    { hostname: "github.com", account: "reader", repo: { owner: "example", name: "shop" } },
+    {
+      exec: async () => "test",
+      transport: async ({ url }) =>
+        url.endsWith("/user")
+          ? Response.json({ login: "reader" })
+          : restored
+            ? Response.json({ full_name: "example/shop", permissions: { pull: true } })
+            : new Response(null, { status: 404 }),
+    },
+  );
+  assert.ok(guide);
+  const desk = registerActivities(
+    stepActivities({
+      context,
+      service: actor,
+      build: "test",
+      scanner: { scan: async () => ({ ok: true, value: [] }) },
+      reader: { ...guide, repoId: "repo-1", setupDigest: digest(["setup"]), reminders: ["1h"] },
+    }),
+  );
+  const assignmentId = "waiting";
+  const commandId = "access";
+  assert.ok(validateAssignmentId(assignmentId) && validateCommandId(commandId));
+  const scope = { projectId, itemId, assignmentId };
+  const created = await desk["humanDesk.requestStep.v1"]({
+    commandId,
+    scope,
+    assignmentId,
+    origin: {
+      variant: "missing_credential",
+      bindingRef: "github_read",
+      effectClass: "repository_read",
+      reason: "binding_failing",
+    },
+  });
+  assert.ok("stepId" in created);
+  const { stepId } = created;
+  const observation = await desk["humanDesk.observeStep.v1"]({ scope, stepId, observationSeq: 1 });
+  await desk["humanDesk.notifyStep.v1"]({ scope, stepId, notice: "instructions", noticeSeq: 1, observation });
+  await desk["humanDesk.progressStep.v1"]({
+    scope,
+    stepId,
+    workflowId: `hs/${stepId}`,
+    effectSeq: 1,
+    state: "with_human",
+    nextCheckAt: now,
+  });
+  const cli = async (who: string, ...args: string[]) =>
+    (
+      await promisify(execFile)(
+        process.execPath,
+        [fileURLToPath(new URL("../../cli/src/main.ts", import.meta.url)), "--project", projectId, ...args],
+        {
+          env: {
+            FACTORY_API_URL: baseUrl,
+            FACTORY_TOKEN: `token-${who}`,
+            FACTORY_STATE_DIR: process.env.FACTORY_SECRETS_ROOT,
+          },
+          timeout: 10000,
+        },
+      )
+    ).stdout;
+  const report = (commandId: string, expectedRevision: string, outcome: "done" | "failed" | "unsure") => {
+    assert.ok(validateCommandId(commandId));
+    return {
+      commandId,
+      expectedRevision,
+      schemaId: "urn:factory:human-desk:HumanReportRequest:1",
+      payload: { commandId, outcome },
+    } as const;
+  };
+  return {
+    ...project,
+    cli,
+    desk,
+    stepId,
+    scope,
+    itemId,
+    report,
+    restore: () => {
+      restored = true;
+    },
+  };
+}
+
+// Only the assignee may read the stored guide. The terminal must give a way forward while no task exists.
+test("a private repository denial reaches the owner through steps and text status", async (t) => {
+  const { owner, member, projectId, asOwner, stepId, itemId, cli } = await waitingStep(t);
+  assert.deepEqual(await asOwner("select step_id from public.human_steps where setup ? 'ownerId'"), []);
+  const view = await owner.getHumanStepDetails(stepId);
+  assert.deepEqual(view.view, await owner.getHumanStep(stepId));
+  assert.deepEqual([view.revision, view.latestNotice?.notice, view.view.nextCheckAt], ["2", "instructions", now]);
+  assert.deepEqual(
+    (await owner.listHumanSteps({ itemId })).items.map((s) => s.stepId),
+    [stepId],
+  );
+  const other = "another";
+  assert.ok(validateItemId(other));
+  assert.deepEqual((await owner.listHumanSteps({ itemId: other })).items, []);
+  await assert.rejects(member.getHumanStepDetails(stepId), problem("access_denied"));
+  await assert.rejects(member.getHumanStep(stepId), problem("access_denied"));
+  await assert.rejects(member.listHumanSteps(), problem("access_denied"));
+  assert.match(await cli("member", "status", itemId), /The ticket is accepted\./);
+  assert.ok((await cli("owner", "steps", "list")).includes(`--project ${projectId} steps show ${stepId}`));
+  for (const text of [await cli("owner", "steps", "show", stepId), await cli("owner", "status", itemId)]) {
+    assert.match(text, /gh auth login --hostname github.com --web/);
+    assert.match(text, /missing or inaccessible/);
+    assert.match(text, /No reply is needed/);
+    assert.ok(text.includes(`--project ${projectId} cancel ${itemId}`));
+    assert.ok(text.includes(`--project ${projectId} steps report ${stepId} done --revision ${view.revision}`));
+    assert.doesNotMatch(text, /check that the factory's worker runs/);
+  }
+  assert.doesNotMatch(await cli("owner", "status", itemId, "--json"), /github|human_step|gh auth/i);
+  // An unreadable step still needs a warning.
+  await asOwner(`update public.human_steps set progress='{"nextCheckAt":"invalid"}' where step_id=$1`, [stepId]);
+  assert.match(await cli("owner", "status", itemId), /could not check for a step/);
 });
 
 // Unlike the queue, a preview spends a tracker read and reveals the full text.
@@ -1737,4 +1874,147 @@ test("a conversation with unsafe options or too much UTF-8 text is withheld as a
   assert.equal((await read()).entries.length, 1);
   await replace(exact, "Yes");
   await withheld();
+});
+
+// A pasted credential must not reach the receipt, the report history or a delivery.
+test("step reports reject extra text and protected IDs before writing", async (t) => {
+  const { owner, unverified, member, projectId, baseUrl, stepId, report, asOwner, cli } = await waitingStep(t);
+  const input = report("claim", "2", "done");
+  for (const client of [unverified, member])
+    await assert.rejects(client.humanReport(stepId, input), problem("access_denied"));
+  await assert.rejects(owner.humanReport(stepId, report("protected-command", "2", "failed")), problem("quarantined"));
+  const secret = "private-browser-code";
+  for (const field of ["text", "output", "note"]) {
+    const body = { ...input, payload: { ...input.payload, [field]: secret } };
+    await assert.rejects(owner.humanReport(stepId, body), TypeError);
+    const response = await fetch(`${baseUrl}/v1/projects/${projectId}/human-steps/${stepId}/reports`, {
+      method: "POST",
+      headers: { authorization: "Bearer token-owner", "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    assert.equal(response.status, 400);
+    assert.ok(!(await response.text()).includes(secret));
+  }
+  await assert.rejects(cli("owner", "steps", "report", stepId, "done", secret), {
+    code: 2,
+    stderr: /^(?![\s\S]*private-browser-code)/,
+  });
+  assert.deepEqual(await asOwner("select command_id from public.command_receipts where command_id<>'first'"), []);
+  assert.deepEqual((await owner.getHumanStep(stepId)).reports.items, []);
+  assert.deepEqual(await asOwner("select 1 from public.outbox where target_ref=$1", [stepId]), []);
+});
+
+// The two lock orders must both leave an unjudged report late. Only a guide check can close the step.
+test("step reports replay the first receipt and judgment and stay local after closure", async (t) => {
+  const { owner, projectId, stepId, scope, report, asOwner, desk, cli, restore, context } = await waitingStep(t);
+  const read = () => owner.getHumanStepDetails(stepId);
+  const send = (input: ReturnType<typeof report>) => owner.humanReport(stepId, input);
+  const first = report("first-report", "2", "done");
+  const [one, two] = await Promise.all([send(first), send(first)]);
+  assert.deepEqual(one, two);
+  assert.equal(one.disposition, "applied");
+  await assert.rejects(send(report("first-report", "2", "failed")), problem("IDEMPOTENCY_CONFLICT"));
+  await assert.rejects(send(report("stale", "2", "done")), problem("stale_revision"));
+  const pending = await read();
+  assert.equal(pending.view.state, "with_human");
+  assert.deepEqual(
+    pending.view.reports.items.map((r) => [r.reportId, r.text, r.disposition]),
+    [[one.resultingRef?.id, "done", "pending"]],
+  );
+  assert.deepEqual(
+    await asOwner(
+      `select o.payload,r.xmin=o.xmin and r.xmin=s.xmin as together
+      from public.step_reports s join public.outbox o on o.dedupe_key=s.report_id
+      join public.command_receipts r on r.command_key::text=s.report_id where s.step_id=$1`,
+      [stepId],
+    ),
+    [{ payload: { projectId, stepId, reportId: one.resultingRef?.id, outcome: "done" }, together: true }],
+  );
+  await assert.rejects(cli("owner", "steps", "report", stepId, "failed", "--revision", "2"), {
+    code: 1,
+    stderr: /stale_revision.*steps show/,
+  });
+  assert.match(await cli("owner", "steps", "report", stepId, "failed"), /Report recorded/);
+  const [second, original] = (await read()).view.reports.items;
+  assert.ok(original && second);
+  const relay = (targets: RelayTargets) => relayOnce(context, targets, undefined, "dispatch");
+  assert.equal((await relay(accepting))?.state, "delivered"); // Item start
+  assert.equal((await relay(accepting))?.state, "delivered"); // First report
+  // A missing workflow still needs attention while the report is pending.
+  const missing = await relay({ ...accepting, dispatch: async () => "target_not_found" });
+  assert.equal(missing?.state, "dead");
+  const judge = desk["humanDesk.recordReport.v1"];
+  const claim = { projectId, stepId, reportId: original.reportId };
+  const accepted = { reportSeq: 1, disposition: "accepted" };
+  assert.deepEqual(await judge({ ...claim, disposition: "accepted" }), accepted);
+  assert.deepEqual(await judge({ ...claim, disposition: "report_while_checking" }), accepted);
+  assert.deepEqual(await judge({ ...claim, reportId: second.reportId, disposition: "report_while_checking" }), {
+    reportSeq: 2,
+    disposition: "report_while_checking",
+  });
+  const before = await send(report("before", (await read()).revision, "unsure"));
+  const close = (evidenceRef: string, observedAt: string, lastSeq: number) =>
+    desk["humanDesk.recordStep.v1"]({
+      scope,
+      stepId,
+      workflowId: `hs/${stepId}`,
+      effectSeq: 2,
+      outcome: {
+        stepId,
+        variant: "done",
+        verificationEvidenceRef: { stepId, kind: "observation", result: "met", observedAt, evidenceRef },
+        observationHistory: { count: 2, lastSeq: 2 },
+        reportHistory: { count: lastSeq, lastSeq },
+      },
+    });
+  const refused = { code: "UNVERIFIED_CLOSING_EVIDENCE" };
+  await assert.rejects(close(original.reportId, now, 2), refused);
+  restore();
+  const proof = await desk["humanDesk.observeStep.v1"]({ scope, stepId, observationSeq: 2 });
+  assert.ok(proof.variant === "met");
+  await assert.rejects(close(proof.evidenceRef, proof.observedAt, 1), refused);
+  // The third signal races closure after the relay has claimed it.
+  const late = await relay({
+    ...accepting,
+    async dispatch(intent) {
+      assert.equal(intent.dedupeKey, before.resultingRef?.id);
+      await close(proof.evidenceRef, proof.observedAt, 2);
+      return "target_not_found";
+    },
+  });
+  assert.equal(late?.state, "delivered");
+  await asOwner(
+    `update public.intakes set record=record || '{"disposition":"dismissed","rejectionRef":"access_lost_again"}'`,
+  );
+  const finished = await relay({ ...accepting, dispatch: async () => "target_rejected" });
+  assert.equal(finished?.state, "delivered");
+  assert.deepEqual(await asOwner("select id from public.outbox where kind=1 and state<>2"), [{ id: missing.id }]);
+  assert.deepEqual(await send(first), one);
+  assert.deepEqual(await send(report("after", (await read()).revision, "done")).then((r) => r.disposition), "applied");
+  const closed = await read();
+  assert.equal(closed.view.state, "done");
+  assert.deepEqual(
+    closed.view.reports.items.map((r) => [r.text, r.disposition]),
+    [
+      ["done", "late_report"],
+      ["unsure", "late_report"],
+      ["failed", "report_while_checking"],
+      ["done", "accepted"],
+    ],
+  );
+  assert.equal(closed.view.reports.items[1]?.reportId, before.resultingRef?.id);
+  assert.equal((await asOwner("select 1 from public.outbox where target_ref=$1", [stepId])).length, 3);
+  assert.equal((await cli("owner", "steps", "show", stepId)).match(/late_report/g)?.length, 2);
+  // One full page of newer reports must leave all four earlier reports reachable.
+  await asOwner(
+    `insert into public.step_reports(project_id,step_id,report_id,revision,outcome,received_at,disposition)
+     select $1,$2,'older-page-'||n,n,'done',clock_timestamp(),'late_report' from generate_series(100,199) n`,
+    [projectId, stepId],
+  );
+  const { items, nextCursor } = (await read()).view.reports;
+  assert.equal(items.length, 100);
+  assert.ok(nextCursor);
+  assert.deepEqual((await owner.getHumanStep(stepId, { cursor: nextCursor })).reports, closed.view.reports);
+  await asOwner("update public.human_steps set owner_key=sha256('another'::bytea) where step_id=$1", [stepId]);
+  await assert.rejects(send(first), problem("access_denied"));
 });

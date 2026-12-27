@@ -55,6 +55,7 @@ const ACTIVITIES: Readonly<Record<ActivityName, ContractPlaces>> = {
   "humanDesk.notifyStep.v1": { ...stepOnly, ...SCOPE, step: ["stepId", "observation.stepId?"] },
   "humanDesk.observeStep.v1": { ...stepOnly, ...SCOPE, step: STEP },
   "humanDesk.openStep.v1": { ...stepOnly, ...SCOPE, step: STEP },
+  "humanDesk.progressStep.v1": { ...stepOnly, ...SCOPE, step: STEP, workflowId: "workflowId" },
   "humanDesk.recordReport.v1": { ...stepOnly, project: PROJECT, step: STEP },
   "humanDesk.recordStep.v1": {
     ...stepOnly,
@@ -65,6 +66,7 @@ const ACTIVITIES: Readonly<Record<ActivityName, ContractPlaces>> = {
   "humanDesk.requestStep.v1": { ...itemOnly, ...SCOPE },
   "humanDesk.withdrawWaiter.v1": { ...stepOnly, project: PROJECT, step: STEP },
   "intake.admitLinked.v1": { ...itemOnly, project: PROJECT },
+  "intake.dismissAdmission.v1": { ...itemOnly, project: PROJECT },
   "intake.prepareAdmission.v1": { ...itemOnly, project: PROJECT },
   "knowledge.recordAdr.v1": { ...itemOnly, project: [], item: ["itemId", "outcome.itemId"] },
   "lease.acquire.v1": { ...itemOnly, project: [] },

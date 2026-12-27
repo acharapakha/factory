@@ -92,6 +92,7 @@ export const RULES = [
   "assignment-consistent",
   "human-step-size",
   "human-step-view",
+  "human-report-outcome",
   ...DESK_RULES,
   "attach-display-command",
   ...SETTINGS_RULES,
@@ -3165,6 +3166,10 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
     }
     if (!isRecord(node)) return;
     const schemaId = path === "" ? context.schemaId : factSchemas.get(path);
+    const report = "urn:factory:human-desk:HumanReportRequest:1";
+    const claim = schemaId === report ? node : node.schemaId === report ? node.payload : undefined;
+    if (isRecord(claim) && ("text" in claim || "output" in claim))
+      out.push({ rule: "human-report-outcome", path, what: "Report only done, failed or unsure" });
     const factSchemaId = factData(node, path, out);
     if (factSchemaId !== undefined) factSchemas.set(`${path}/data/value`, factSchemaId);
     // Appended one by one: spreading a long list into push() overflows the call's argument limit.

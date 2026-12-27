@@ -2,7 +2,7 @@
   "value": {
     "commandId": "cmd-rep-1",
     "outcome": "done",
-    "text": ""
+    "text": " "
   },
-  "rejectedBy": "schema"
+  "rejectedBy": "human-report-outcome"
 }

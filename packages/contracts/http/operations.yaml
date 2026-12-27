@@ -841,7 +841,27 @@ operations:
         project_required,
       ]
     status: 200
+    inputSchemaId: urn:factory:human-desk:StepReportPageInput:1
     outputSchemaId: urn:factory:human-desk:HumanStepView:1
+
+  - operationId: GetHumanStepDetails
+    method: GET
+    path: /v1/projects/{projectId}/human-steps/{id}/details
+    actors: [owner]
+    scope: project
+    idempotency: R
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        POLICY_STORE_UNAVAILABLE,
+        project_required,
+      ]
+    status: 200
+    outputSchemaId: urn:factory:human-desk:HumanStepDetails:1
 
   - operationId: HumanReport
     method: POST
@@ -860,6 +880,7 @@ operations:
         stale_revision,
         POLICY_STORE_UNAVAILABLE,
         project_required,
+        quarantined,
       ]
     status: 202
     requiresRevision: true

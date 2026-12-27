@@ -16,6 +16,7 @@ import { parseRunnerProjects } from "./runner.ts";
 import { openChecks } from "./scan.ts";
 import { spendBindings } from "./spend.ts";
 import { readApprovalCode } from "./step-up.ts";
+import { stepBindings } from "./steps.ts";
 import { talkBindings } from "./talk.ts";
 import { ticketBindings } from "./tickets.ts";
 import { workBindings } from "./work.ts";
@@ -70,6 +71,7 @@ export async function openItems(
     ...workBindings(db, servingBuild),
     ...talkBindings(db, servingBuild),
     ...spendBindings(db),
+    ...stepBindings(db, servingBuild),
     ...commandBindings(approving),
     ...ticketBindings(db, source),
     // Before the first login there is nobody who could approve.

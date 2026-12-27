@@ -7,13 +7,6 @@ context:
 human-desk:
   implementer:
     - humanDesk.checkInQuestion.v1
-    - humanDesk.notifyStep.v1
-    - humanDesk.observeStep.v1
-    - humanDesk.openStep.v1
-    - humanDesk.recordReport.v1
-    - humanDesk.recordStep.v1
-    - humanDesk.requestStep.v1
-    - humanDesk.withdrawWaiter.v1
   caller:
     - effect.dispatch.v1
     - effect.propose.v1

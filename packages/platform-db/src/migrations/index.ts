@@ -8,6 +8,7 @@ import { citations } from "./citations.ts";
 import { commandChannels } from "./command-channels.ts";
 import { effects } from "./effects.ts";
 import { factTime } from "./fact-time.ts";
+import { humanSteps } from "./human-steps.ts";
 import { intakes } from "./intakes.ts";
 import { items } from "./items.ts";
 import { lastRecorded } from "./last-recorded.ts";
@@ -24,6 +25,7 @@ import { runs } from "./runs.ts";
 import { settings } from "./settings.ts";
 import { ship } from "./ship.ts";
 import { stageTurns } from "./stage-turns.ts";
+import { stepReports } from "./step-reports.ts";
 import { stepUp } from "./step-up.ts";
 import { talk } from "./talk.ts";
 import { trackerUpdates } from "./tracker-updates.ts";
@@ -59,4 +61,6 @@ export const migrations: readonly Expansion[] = [
   trackerUpdates,
   admission,
   talk,
+  humanSteps,
+  stepReports,
 ];

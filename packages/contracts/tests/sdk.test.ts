@@ -179,6 +179,7 @@ test("catalogued routes are callable, with scoped paths, queries and one depreca
     "getEffectiveSettings",
     "getEntryEvidence",
     "getHumanStep",
+    "getHumanStepDetails",
     "getInbox",
     "getInboxEntry",
     "getInstanceEffectiveSettings",

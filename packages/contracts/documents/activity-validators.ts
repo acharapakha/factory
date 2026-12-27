@@ -83,6 +83,10 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
     validateInput: (v) => contractErrors(["urn:factory:human-desk:OpenStepRequest:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:human-desk:OpenStepResult:1"], v),
   },
+  "humanDesk.progressStep.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:human-desk:StepProgress:1"], v),
+    validateOutput: (v) => contractResultErrors(["urn:factory:tools:HumanStepRef:1"], v),
+  },
   "humanDesk.recordReport.v1": {
     validateInput: (v) => contractErrors(["urn:factory:human-desk:RecordReportRequest:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:human-desk:RecordReportReceipt:1"], v),
@@ -103,6 +107,10 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
   "intake.admitLinked.v1": {
     validateInput: (v) => contractErrors(["urn:factory:intake:LinkedIntakeRequest:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:intake:AdmissionResult:1"], v),
+  },
+  "intake.dismissAdmission.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:intake:AdmissionDismissal:1"], v),
+    validateOutput: (v) => contractResultErrors(["urn:factory:intake:AdmissionAssessment:1"], v),
   },
   "intake.prepareAdmission.v1": {
     validateInput: (v) => contractErrors(["urn:factory:intake:IntakeRef:1"], v),

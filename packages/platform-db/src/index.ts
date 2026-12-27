@@ -40,6 +40,7 @@ export { bindBatch, commitTurn, readBinding, readCommit, stageMessage } from "./
 export { listCitations, recordCitation } from "./repositories/citations.ts";
 export { effectTransaction } from "./repositories/effects.ts";
 export type { Artifact, LedgerEntry } from "./repositories/evidence.ts";
+export { ownerStep, readHumanStep, recordHumanStep, submitHumanReport } from "./repositories/human-steps.ts";
 export {
   type AdmissionOutcome,
   type AdmissionPolicy,

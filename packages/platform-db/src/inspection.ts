@@ -25,16 +25,19 @@ async function readProject(client: Client, projectId: string) {
     where status in ('failed','closed','cancelled')
     union all select run_id, false from public.run_fences where run_state->>'tag' in ${sql.endedPhases}
     order by id`);
+  const steps = await client.query(
+    "select step_id,outcome is not null as ended from public.human_steps order by step_id",
+  );
   const runs = await client.query(`${sql.runs} order by f.run_id`);
   const deliveries = await client.query(`${sql.deliveries} order by id`);
   const turns = await client.query(`${sql.turns} order by assignment_id,logical_turn_seq`);
   const approvals = await client.query(`${sql.approvals} order by approval_id`);
   const effects = await client.query(`${sql.effects} order by operation_id`);
-  return { work, ended, runs, deliveries, turns, approvals, effects };
+  return { work, ended, steps, runs, deliveries, turns, approvals, effects };
 }
 
 function project(projectId: string, entry: Record<string, unknown>, data: Awaited<ReturnType<typeof readProject>>) {
-  const { work, ended, runs, deliveries, turns, approvals, effects } = data;
+  const { work, ended, steps, runs, deliveries, turns, approvals, effects } = data;
   const intakes: { intakeId: string; itemId: string }[] = [];
   const items: { itemId: string; status: ItemState; revision: number }[] = [];
   for (const row of work.rows) {
@@ -51,6 +54,8 @@ function project(projectId: string, entry: Record<string, unknown>, data: Awaite
     lifecycle: sql.projectRow.decode(entry).tag,
     intakes,
     items,
+    stepIds: steps.rows.filter((r) => !r.ended).map((r) => id(r.step_id)),
+    endedStepIds: steps.rows.filter((r) => r.ended).map((r) => id(r.step_id)),
     endedItemIds: ended.rows.filter((r) => r.item).map((r) => id(r.id)),
     endedRunIds: ended.rows.filter((r) => !r.item).map((r) => id(r.id)),
     runs: runs.rows.map((r) => ({

@@ -255,6 +255,7 @@ export const ANOTHER_RUNTIME: Fakes = { "releases.resolveRuntime.v1": async () =
 export function healthy(): Fakes {
   const stored = { state: "received", revision: 0 };
   return {
+    "intake.dismissAdmission.v1": async ({ reason }) => ({ variant: "dismissed", reasonRef: reason }),
     "intake.prepareAdmission.v1": async () => ({ variant: "admit" }),
     "checkIn.assess.v1": async () => "continue",
     "releases.resolveItemManifest.v1": async ({ projectId, itemId }) => ({

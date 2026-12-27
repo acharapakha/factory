@@ -17,7 +17,12 @@ import {
 } from "@acharapakha/factory-features/broker/activities";
 import { assessCheckInActivity } from "@acharapakha/factory-features/check-in/activities";
 import { recordSummaryActivity } from "@acharapakha/factory-features/context/activities";
-import { approvalActivities, closeItemApprovals } from "@acharapakha/factory-features/human-desk/activities";
+import {
+  approvalActivities,
+  closeItemApprovals,
+  type StepOptions,
+  stepActivities,
+} from "@acharapakha/factory-features/human-desk/activities";
 import { intakeActivities } from "@acharapakha/factory-features/intake/activities";
 import { messagingActivities } from "@acharapakha/factory-features/messaging/activities";
 import { pipelineActivities, readInterruption } from "@acharapakha/factory-features/pipeline/activities";
@@ -56,6 +61,7 @@ export interface ControlOptions extends Omit<ShippingOptions, "workTypes" | "wri
   readonly context: ProjectContext;
   /** The broker's own connections, so a slow code host can't use up those of everything else. */
   readonly brokerContext: ProjectContext;
+  readonly reader: StepOptions["reader"];
   readonly build: string;
   readonly packs: Packs;
   readonly defaults: Parameters<typeof takeSnapshot>[0]["defaults"];
@@ -105,16 +111,7 @@ function journalFiles({ dataRoot, projectId, files }: ControlOptions): JournalFi
 }
 
 /** Nothing in this version does these. A caller gets a final answer instead of waiting for ever. */
-const UNSUPPORTED = [
-  "humanDesk.notifyStep.v1",
-  "humanDesk.observeStep.v1",
-  "humanDesk.openStep.v1",
-  "humanDesk.recordReport.v1",
-  "humanDesk.recordStep.v1",
-  "humanDesk.requestStep.v1",
-  "humanDesk.withdrawWaiter.v1",
-  "releases.checkMigration.v1",
-] as const satisfies readonly ActivityName[];
+const UNSUPPORTED = ["releases.checkMigration.v1"] as const satisfies readonly ActivityName[];
 const unsupported = UNSUPPORTED.map((name) =>
   implementActivity(name, async () => {
     throw new ActivityContractError("invalid_request", name, ["not supported in this version"]);
@@ -149,6 +146,7 @@ export function controlActivities(options: ControlOptions): readonly Implemented
     recordSummaryActivity,
     releaseLeasesActivity,
     ...unsupported,
+    ...stepActivities(options),
     ...listed(settingsActivities(settings)),
     ...listed(promotionActivities({ context, workTypes: packs.packedWorkTypes, snapshot })),
     ...listed(
@@ -250,15 +248,16 @@ export const calledActivities: readonly ActivityName[] = [
   "humanDesk.notifyStep.v1",
   "humanDesk.observeStep.v1",
   "humanDesk.openStep.v1",
+  "humanDesk.progressStep.v1",
   "humanDesk.recordReport.v1",
   "humanDesk.recordStep.v1",
   "humanDesk.requestStep.v1",
   "humanDesk.withdrawWaiter.v1",
+  "intake.dismissAdmission.v1",
   "intake.prepareAdmission.v1",
   "lease.release.v1",
   "messaging.bindBatch.v1",
   "messaging.present.v1",
-  "messaging.publishOwner.v1",
   "messaging.redirect.v1",
   "messaging.resolveWait.v1",
   "messaging.scanMailbox.v1",

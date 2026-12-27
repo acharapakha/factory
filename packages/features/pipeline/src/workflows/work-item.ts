@@ -270,7 +270,17 @@ async function admit(run: ItemRun, def: ValidWorkType): Promise<boolean> {
     // A held record is assessed again on its next signal.
     await run.waitUntil(() => run.intakeSignal !== null);
     const intakeId = run.takeIntakeSignal();
-    const assessment = await run.during(run.call.prepareAdmission({ projectId, intakeId }));
+    const input = { projectId, intakeId };
+    let assessment = await run.during(run.call.prepareAdmission(input));
+    if (assessment.variant === "held" && assessment.reasonRef === "repository_read") {
+      await run.intake(intakeEvaluation(assessment, lineageDepth, lineageRules.maximumDepth));
+      const outcome = await run.restoreAccess(intakeId);
+      if (outcome === "done") assessment = await run.during(run.call.prepareAdmission(input));
+      if (assessment.variant === "held") {
+        const reason = outcome === "done" ? "access_lost_again" : outcome;
+        assessment = await run.during(run.call.dismissAdmission({ ...input, reason }));
+      }
+    }
     const tag = await run.intake(
       intakeEvaluation(assessment, lineageDepth, lineageRules.maximumDepth),
       assessment.variant === "refused_depth" ? assessment.triggerId : undefined,

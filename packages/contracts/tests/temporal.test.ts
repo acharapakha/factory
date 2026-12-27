@@ -256,6 +256,13 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "stepKey",
   },
   {
+    id: "humanDesk.progressStep.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["humanDesk.HumanStepWorkflow"],
+    identity: "workflowEffectSeq",
+  },
+  {
     id: "humanDesk.recordReport.v1",
     kind: "activity",
     execution: "control",
@@ -309,6 +316,13 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "requestIdentity",
   },
   {
+    id: "intake.dismissAdmission.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "commandId",
+  },
+  {
     id: "intake.prepareAdmission.v1",
     kind: "activity",
     execution: "control",
@@ -356,7 +370,7 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     id: "messaging.publishOwner.v1",
     kind: "activity",
     execution: "control",
-    callers: ["pipeline.WorkItemWorkflow", "humanDesk.HumanStepWorkflow"],
+    callers: ["pipeline.WorkItemWorkflow"],
     identity: "commandKey",
   },
   {
