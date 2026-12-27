@@ -104,7 +104,7 @@ export function launch(
     const start = afterUpdate && selected.length ? [rehearse(jobs.close(selected))] : [];
     start.push(rehearse({ ...api, env: { ...api.env, FACTORY_BOOT_ID: bootId, FACTORY_READINESS_FILE: file } }));
     if (!selected[0]) return start;
-    start.push(rehearse(jobs.board(selected[0])));
+    start.push(...jobs.board(selected[0]).map(rehearse));
     if (recoveryOnly) return start;
     const proxy = jobs.proxy;
     if (restored) {
