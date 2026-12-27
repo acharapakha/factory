@@ -1194,21 +1194,22 @@ suite("a change of a project's settings", { concurrency: 4 }, () => {
   });
 
   // Why: the same holds when the launcher was killed in between. The start has taken the edited file by then.
-  test("gives way to an edit that was made while the launcher was away", async (t) => {
-    const { up, change, put, clean, launch, readiness, file, text, before } = await two(t);
-    put("crash-setup", "");
-    const asked = await change();
-    await until(up.ended, up.text);
-    await clean();
-    const edited = before.replace("effort: high", "effort: high # mine");
-    writeFileSync(file, edited);
-    const next = await launch();
-    const { problem } = await asked.to("refused", next.text);
-    assert.deepEqual(problem, { step: "checking", code: "project_files_invalid" });
-    assert.equal(text(), edited);
-    assert.ok(readiness().ready.includes(id(2)), next.text());
-    await next.stop();
-  });
+  for (const step of ["setup", "worker"])
+    test(`gives way to an edit that was made after the launcher was killed in ${step}`, async (t) => {
+      const { up, change, put, clean, launch, readiness, file, text, before } = await two(t);
+      put(`crash-${step}`, "");
+      const asked = await change();
+      await until(up.ended, up.text);
+      await clean();
+      const edited = before.replace("effort: high", "effort: high # mine");
+      writeFileSync(file, edited);
+      const next = await launch();
+      const { problem } = await asked.to("refused", next.text);
+      assert.deepEqual(problem, { step: "checking", code: "project_files_invalid" });
+      assert.equal(text(), edited);
+      assert.ok(readiness().ready.includes(id(2)), next.text());
+      await next.stop();
+    });
 
   // Why: the launcher can be killed at any step. One of the two versions must be in force after the next start.
   for (const [step, wanted] of [

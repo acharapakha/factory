@@ -46,7 +46,7 @@ const failed: ProjectRequestProblem = { code: "setup_failed", step: "checking" }
  *     setting_up --failed, or the file was edited--> setting_up, restoring --earlier settings active--> refused
  *
  * Until the file is replaced, every full start puts the earlier settings in force by itself. A request that it finds
- * before that point begins again, unless the file was edited meanwhile. One that was restoring is over.
+ * before that point begins again. One that was restoring is over, and so is one whose file was edited meanwhile.
  */
 export async function advanceChange(
   work: Change,
@@ -112,6 +112,9 @@ export async function advanceChange(
     else if (touched.has()) return restore(prepared, state.problem ?? failed);
   }
   let current = state.state === "starting" ? digests(state) : undefined;
+  // This start has set up the file that is there. Without the change in it, the change isn't what runs.
+  if (current && !touched.has() && effects.file(current) !== "changed")
+    return finish("refused", { code: "project_files_invalid", step: "checking" });
   if (!current) {
     const written = await effects.prepare(work, signal).catch((error: unknown) => {
       effects.release(work);
