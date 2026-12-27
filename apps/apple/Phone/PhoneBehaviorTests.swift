@@ -25,7 +25,9 @@
     }
 
     @MainActor private final class RecordingSource: FactorySource {
+      nonisolated let boardReads = BoardReads()
       let base: StandInSource
+      var expectedCode: String?
       var boardCalls = 0
       var queueCalls = 0
       var sent: [FactoryCommand] = []
@@ -106,7 +108,8 @@
         if loseAnswer { throw AnswerLost() }
         // Keep the approval until the test takes it back, independent of the stand-in's clock.
         let answer: CommandAnswer
-        if case .approve(let id, let digest, _) = c.action {
+        if case .approve(let id, let digest, let code) = c.action {
+          if let expectedCode, code != expectedCode { return .refused(.wrongCode) }
           approved = ApprovalCard(id: id, digest: digest, title: "Approved", end: .approved, isDecidable: false,
             critical: .notCritical, would: "", isUntrusted: false, steps: [], evidence: [], change: .none, isWithdrawable: true)
           answer = .done
@@ -129,6 +132,54 @@
         _ = await base.forget(c)
         return true
       }
+    }
+
+    /// The UI tests tap the real screens. Only the factory and its changes are under test control.
+    struct RecordedRoot: View {
+      let appearance: FactoryAppearance
+      @Environment(\.scenePhase) private var phase
+      @State private var desk = FactoryDesk(RecordingSource(.code))
+      @State private var navigation = PhoneNavigation()
+
+      var body: some View {
+        PhoneRootView(desk: desk, appearance: appearance, navigation: navigation)
+          .task {
+            guard let source = desk.source as? RecordingSource else { return }
+            // Let the made-up factory verify the code that actually reached send.
+            source.expectedCode = "652931"
+            if CommandLine.arguments.contains("-boardTest") {
+              let ticket = TicketQueue.Ticket(key: "LIB-51", title: "Check opening times", url: nil, isStarted: false,
+                priority: .known(.high), createdAt: .now, isReady: false,
+                dependsOn: [.init(key: "LIB-12", state: .other("new_tracker_state"))])
+              source.queueOverride = TicketQueue(answer: .init(at: .now, tickets: [ticket], isComplete: true),
+                failure: nil, isAsking: false, canRefreshFrom: nil)
+              navigation.selectedTab = .board
+            } else {
+              await desk.board.refresh()
+              navigation.path(.needsYou, desk: desk).wrappedValue = [.approval("approval-41")]
+            }
+          }
+          .onChange(of: phase) {
+            guard phase == .background, let source = desk.source as? RecordingSource,
+              let card = desk.approval("approval-41")?.card.state.value else { return }
+            if desk.confirmation?.what == .command(.approve) {
+              source.cardProblem = source.cardProblem == nil ? .offline : nil
+              return
+            }
+            source.cardOverride[card.id] = ApprovalCard(id: card.id, digest: "different", title: card.title,
+              end: nil, isDecidable: true, critical: card.critical, would: "", isUntrusted: false,
+              steps: [], evidence: [], change: card.change)
+          }
+      }
+    }
+
+    @Observable fileprivate final class Scene {
+      var phase = ScenePhase.active
+    }
+    private struct TestScene: View {
+      let scene: Scene
+      let root: PhoneRootView
+      var body: some View { root.environment(\.scenePhase, scene.phase) }
     }
 
     private static func opened(_ scenario: Scenario = .everyday, navigation: PhoneNavigation = PhoneNavigation()) async throws
@@ -409,6 +460,35 @@
           try expect(await !desk.carryOut(sheet.id, "123456") && desk.note != nil && src.sent.isEmpty, "unreadable change closes confirmation")
         }),
 
+        ("closingConfirmationKeepsTheTheme", {
+          let (_, desk, ctrl) = try await opened()
+          let sheet = try await confirm(desk, .reject, .approval(ctrl.id))
+          desk.goBack()
+          for theme in [FactoryTheme.solarizedDark, .paper] {
+            let closing = ConfirmationSheet(desk: desk, id: sheet.id).factoryTheme(theme)
+            let expected = ImageRenderer(content: theme.background.frame(width: 8, height: 8))
+            let actual = ImageRenderer(content: closing.frame(width: 8, height: 8))
+            let color = try expectSome(expected.uiImage?.pngData(), "theme color")
+            try expect(actual.uiImage?.pngData() == color, "a closing confirmation stays on the theme")
+          }
+        }),
+
+        ("poppedPageKeepsDrawingUntilItDisappears", {
+          let desk = FactoryDesk(RecordingSource())
+          await desk.board.refresh()
+          let route = PhoneRoute.item("item-35")
+          desk.open(route)
+          let window = try mount(PhoneDestination(route: route, desk: desk).environment(desk))
+          defer { window.isHidden = true }
+          try await waitUntil("item scroll view") { descendants(window).contains { $0 is UIScrollView } }
+          // Keep the destination mounted as NavigationStack does during the transition.
+          desk.close(route)
+          await desk.board.refresh()
+          window.layoutIfNeeded()
+          try expect(desk.command(route) == nil && descendants(window).contains { $0 is UIScrollView },
+            "closing the desk page must not blank the departing screen")
+        }),
+
         ("unsentResultSurvivesNavigation", {
           let src = RecordingSource()
           let desk = FactoryDesk(src)
@@ -508,7 +588,8 @@
           let nav = PhoneNavigation()
           let root = PhoneRootView(desk: FactoryDesk(src), appearance: FactoryAppearance(), navigation: nav)
           // A window outside the app's own scene counts as in the background unless told otherwise.
-          let window = try mount(root.environment(\.scenePhase, .active))
+          let scene = Scene()
+          let window = try mount(TestScene(scene: scene, root: root))
           defer { window.isHidden = true }
           try await waitUntil("initial board") { src.boardCalls >= 1 && src.subscriberCount >= 2 }
           src.emitChange()
@@ -523,6 +604,13 @@
           src.emitChange()
           try await waitUntil("third board") { src.boardCalls >= 3 }
           try expect(src.queueCalls == countAfterLeavingBoard, "queue stops polling after leaving Board tab")
+          scene.phase = .background
+          try await waitUntil("background unsubscribed") { src.subscriberCount == 0 }
+          let reads = src.boardCalls
+          src.emitChange()
+          scene.phase = .active
+          try await waitUntil("resumed") { src.subscriberCount == 2 && src.boardCalls > reads }
+          try expect(src.boardCalls == reads + 1, "only the foreground read")
         }),
 
         // Core stale, inbox, lost-answer, unreadable-notes, dependency, and 20k-line diff invariants.
@@ -565,6 +653,7 @@
 
       var failed: [String] = []
       for (name, run) in checks {
+        FileHandle.standardOutput.write(Data("RUN \(name)\n".utf8))
         do { try await run(); print("PASS \(name)") }
         catch { let msg = "\(name): \(error)"; print("FAIL \(msg)"); failed.append(msg) }
       }

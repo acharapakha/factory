@@ -7,9 +7,11 @@ import Testing
 
 #if os(macOS)
   import AppKit
-  import FactoryEntry
-  import SwiftUI
+#else
+  import UIKit
 #endif
+import FactoryEntry
+import SwiftUI
 
 /// Keeps logins in memory. It can refuse to, like a Mac app without a team.
 private final class MemoryLogins: LoginStore {
@@ -637,22 +639,31 @@ private final class Gate: Sendable {
     func makeNSView(context: Context) -> Mark { Mark() }
     func updateNSView(_: Mark, context: Context) {}
   }
+#else
+  private struct Below: UIViewRepresentable {
+    final class Mark: UIView {}
+    func makeUIView(context: Context) -> Mark { Mark() }
+    func updateUIView(_: Mark, context: Context) {}
+  }
+#endif
 
-  /// Why: in the largest words these notices are higher than a phone on its side, and their buttons are the only way on.
-  @MainActor @Test func whatStandsAboveTheScreensScrollsWithItsButtons() async throws {
-    let gate = Gate()
-    let server = try await gate.serve()
-    let device = try Device()
-    defer { device.clear() }
-    let stuck = await renewed(gate, device, server)
-    _ = try await source(stuck)?.send(FactoryCommand(start))
-    await until { stuck.stuck != nil }
-    /// The window is never on the screen.
-    func look(_ session: FactorySession, _ text: DynamicTypeSize, _ size: CGSize) async throws -> (NSScrollView?, CGRect) {
+/// Why: in the largest words these notices are higher than a phone on its side, and their buttons are the only way on.
+@MainActor @Test func whatStandsAboveTheScreensScrollsWithItsButtons() async throws {
+  let gate = Gate()
+  let server = try await gate.serve()
+  let device = try Device()
+  defer { device.clear() }
+  let stuck = await renewed(gate, device, server)
+  _ = try await source(stuck)?.send(FactoryCommand(start))
+  await until { stuck.stuck != nil }
+  /// The window is never on the screen.
+  func look(_ session: FactorySession, _ text: DynamicTypeSize, _ size: CGSize) async throws -> (Bool?, CGRect) {
+    let root = FactoryGate(session) { _ in Below() }.environment(\.dynamicTypeSize, text)
+    #if os(macOS)
       let window = NSWindow(
         contentRect: CGRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
       window.isReleasedWhenClosed = false
-      let host = NSHostingView(rootView: FactoryGate(session) { _ in Below() }.environment(\.dynamicTypeSize, text))
+      let host = NSHostingView(rootView: root)
       host.sizingOptions = []
       window.contentView = host
       window.setContentSize(size)
@@ -663,26 +674,43 @@ private final class Gate: Sendable {
       }
       let views = all(host)
       let below = try #require(views.first { $0 is Below.Mark })
-      let found = (views.compactMap { $0 as? NSScrollView }.first, below.convert(below.bounds, to: host))
-      window.close()
-      return found
-    }
-    let size = CGSize(width: 700, height: 340)
-    let (scroll, below) = try await look(stuck, .accessibility5, size)
-    let notice = try #require(scroll)
-    let content = try #require(notice.documentView)
-    #expect(content.frame.height > notice.contentView.bounds.height && notice.contentView.bounds.height > 100)
-    #expect(below.height > size.height * 0.4)
-
-    // Without a notice the screens have it all.
-    #expect(await stuck.answerStuck(try #require(stuck.stuck?.id), signIn: stuck.signInID, sendAgain: false))
-    #expect(try await look(stuck, .accessibility5, size).1.height == size.height)
-
-    // The same for what has ended.
-    gate.set { $0.disposition = "applied" }
-    let ended = await device.start()
-    await until { ended.shownEnd != nil }
-    #expect(try await look(ended, .accessibility5, CGSize(width: 320, height: 200)).0 != nil)
-    #expect(try await look(ended, .large, size).0 == nil)
+      defer { window.close() }
+      let scrolls = views.compactMap { $0 as? NSScrollView }.first.map {
+        ($0.documentView?.frame.height ?? 0) > $0.contentView.bounds.height && $0.contentView.bounds.height > size.height * 0.3
+      }
+    #else
+      let controller = UIHostingController(rootView: root)
+      let window = UIWindow(frame: CGRect(origin: .zero, size: size))
+      window.rootViewController = controller
+      window.isHidden = false
+      defer { window.isHidden = true }
+      let host = controller.view!
+      func all(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(all) }
+      await until {
+        host.layoutIfNeeded()
+        return all(host).contains { $0 is Below.Mark && $0.frame.height > 0 }
+      }
+      let views = all(host)
+      let below = try #require(views.first { $0 is Below.Mark })
+      let scrolls = views.compactMap { $0 as? UIScrollView }.first.map {
+        $0.contentSize.height > $0.bounds.height && $0.bounds.height > size.height * 0.3
+      }
+    #endif
+    return (scrolls, below.convert(below.bounds, to: host))
   }
-#endif
+  let size = CGSize(width: 700, height: 340)
+  let (scroll, below) = try await look(stuck, .accessibility5, size)
+  #expect(scroll == true)
+  #expect(below.height > size.height * 0.4)
+
+  // Without a notice the screens have it all.
+  #expect(await stuck.answerStuck(try #require(stuck.stuck?.id), signIn: stuck.signInID, sendAgain: false))
+  #expect(try await look(stuck, .accessibility5, size).1.height == size.height)
+
+  // The same for what has ended.
+  gate.set { $0.disposition = "applied" }
+  let ended = await device.start()
+  await until { ended.shownEnd != nil }
+  #expect(try await look(ended, .accessibility5, CGSize(width: 320, height: 200)).0 == true)
+  #expect(try await look(ended, .large, size).0 == nil)
+}

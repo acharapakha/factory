@@ -4,6 +4,7 @@ import SwiftUI
 
 /// The desk keeps the facts. Only the text being entered belongs to this sheet.
 struct ConfirmationSheet: View {
+  @Environment(\.factoryTheme) private var theme
   let desk: FactoryDesk
   let id: Confirmation.ID
   @State private var words = ""
@@ -28,6 +29,7 @@ struct ConfirmationSheet: View {
       let action = button(active.what)
       PhoneSheet(title: action.title, onClose: desk.goBack) {
         facts(active)
+        if desk.confirmationStatus == .checking { LoadingCard("Checking again…") }
         switch active.readiness {
         case .asking: LoadingCard("Checking how to confirm…")
         case .failed(let problem):
@@ -41,6 +43,9 @@ struct ConfirmationSheet: View {
           }.buttonStyle(PhoneButtonStyle(action.style)).disabled(!active.isComplete(words) || !desk.isConfirmationValid)
         }
       }
+    } else {
+      // The presentation is still on screen during dismissal, after its facts are gone.
+      theme.background.ignoresSafeArea()
     }
   }
 
@@ -79,6 +84,7 @@ struct ConfirmationSheet: View {
           FactoryBanner(tone: .attention, title: "Warning", message: line.text)
         } else {
           Text(verbatim: line.text).factoryFont(.body).fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("confirmation-line")
         }
       }
       if active.what == .command(.reject) {

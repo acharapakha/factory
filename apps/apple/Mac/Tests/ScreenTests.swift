@@ -386,13 +386,25 @@
         #expect(kinds(desk.answer(.item(id))) == offered, "\(id)")
       }
       desk.open(.item("item-35"))
-      desk.core.confirm(.command(.resume), about: .item("item-35"))
+      let keys = try await Keys(desk)
+      defer { keys.window.close() }
+      try await keys.press("e", [.command, .shift])
+      try await keys.type("Already resolved")
+      let sheet = try #require(desk.core.confirmation)
       await source.set { $0.isOffline = true }
       await desk.board.refresh()
-      #expect(desk.answer(.item("item-35")) == nil)
-      desk.core.checkConfirmation()
-      #expect(desk.core.confirmation == nil)
-      #expect(desk.core.note?.contains("not offered any more") == true)
+      #expect(desk.core.offers(.item("item-35")).isEmpty)
+      #expect(try await !keys.tryKey("\r", .command))
+      #expect(desk.core.confirmation == sheet && desk.core.note == nil)
+      await source.set { $0.isOffline = false }
+      await desk.board.refresh()
+      guard desk.core.confirmation == sheet else { return }
+      try await keys.press("\r", .command)
+      try await Self.until { await !source.sent.isEmpty }
+      guard case .cancel(_, _, "Already resolved") = await source.sent.first?.action else {
+        Issue.record("Lost the typed reason")
+        return
+      }
     }
 
     @Test func whatThisFactoryDoesNotTakeIsLeftToTheTerminal() async throws {

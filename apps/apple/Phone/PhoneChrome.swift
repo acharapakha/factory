@@ -158,7 +158,8 @@ struct PhoneField: View {
       } else {
         TextField(prompt, text: $text, axis: .vertical).lineLimit(3...6)
       }
-    }.factoryFont(.body).foregroundStyle(theme.textStrong).padding(FactorySpacing.md)
+    }.accessibilityLabel(label)
+      .factoryFont(.body).foregroundStyle(theme.textStrong).padding(FactorySpacing.md)
       .background(RoundedRectangle(cornerRadius: FactoryRadius.element, style: .continuous).fill(theme.surfaceAlt))
       .overlay(RoundedRectangle(cornerRadius: FactoryRadius.element, style: .continuous).strokeBorder(theme.borderControl, lineWidth: FactoryMetrics.borderWidth))
   }
@@ -200,13 +201,12 @@ struct QuoteBlock: View {
 
 struct PhoneDock<Actions: View>: View {
   @Environment(\.factoryTheme) private var theme
-  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
   let note: String?
   let tone: FactoryTone
   @ViewBuilder let actions: Actions
   var body: some View {
     VStack(alignment: .leading, spacing: FactorySpacing.sm) {
-      if let note, !dynamicTypeSize.isAccessibilitySize {
+      if let note {
         HStack(alignment: .firstTextBaseline, spacing: FactorySpacing.sm) {
           FactoryToneMark(tone: tone)
           Text(note).factoryFont(.detailStrong).foregroundStyle(tone == .neutral ? theme.text : theme.text(tone)).fixedSize(horizontal: false, vertical: true)
@@ -240,7 +240,11 @@ struct PhoneButtonStyle: ButtonStyle {
 struct OutstandingMenu: ToolbarContent {
   let desk: FactoryDesk
 
-  var subjects: [PhoneRoute] { desk.outstanding.sorted { desk.title(of: $0) < desk.title(of: $1) } }
+  var current: PhoneRoute?
+
+  var subjects: [PhoneRoute] {
+    desk.outstanding.filter { $0 != current }.sorted { desk.title(of: $0) < desk.title(of: $1) }
+  }
 
   var body: some ToolbarContent {
     if !subjects.isEmpty {
@@ -248,8 +252,8 @@ struct OutstandingMenu: ToolbarContent {
         Menu("Requests and results", systemImage: "tray.full") {
           ForEach(subjects, id: \.self) { subject in
             NavigationLink(value: subject) {
-              Text(verbatim: desk.title(of: subject))
-              Text(desk.command(subject)?.state.command?.action.text ?? "Check approval")
+              let action = desk.command(subject)?.state.command?.action.text ?? "Check approval"
+              Text(verbatim: "\(action) — \(desk.title(of: subject))")
             }
           }
         }

@@ -101,6 +101,6 @@ struct AnsweredPage<Content: View>: View {
         }
       }
     }
-    .onChange(of: desk.core.isConfirmationValid) { desk.core.checkConfirmation() }
+    .onChange(of: desk.core.confirmationStatus) { desk.core.checkConfirmation() }
   }
 }

@@ -331,8 +331,9 @@ jobs:
           xcrun simctl launch --console "$phone" \
             com.example.factory.phone -runTests |
             tee "$RUNNER_TEMP/phone-tests.log"
-          grep -x 'PhoneBehaviorTests: \([1-9][0-9]*\)/\1 passed' \
-            "$RUNNER_TEMP/phone-tests.log"
+          checks=$(grep -c '^RUN ' "$RUNNER_TEMP/phone-tests.log")
+          grep -Fx "PhoneBehaviorTests: $checks/$checks passed" "$RUNNER_TEMP/phone-tests.log"
+        timeout-minutes: 12
 
   package:
     needs: prepare

@@ -1,6 +1,8 @@
 // The made-up factory is in no release build.
 #if DEBUG
 import Foundation
+import Observation
+import Synchronization
 import Testing
 
 @testable import FactoryModel
@@ -19,11 +21,13 @@ private actor Held: FactorySource {
   private var waiting: [Call: [CheckedContinuation<Void, Never>]] = [:]
   private var questionProblem: SourceProblem?
   private var cardProblem: SourceProblem?
+  private(set) var lookups = 0
   private var sendProblem: SourceProblem?
   private var hasNewTitle = false
   private var listed: ApprovalSummary?
   /// The approved request has been acted on.
   private var isUsed = false
+  var isPending = false
 
   func set(_ change: @Sendable (isolated Held) -> Void) { change(self) }
   func failQuestion(_ problem: SourceProblem?) { questionProblem = problem }
@@ -75,10 +79,12 @@ private actor Held: FactorySource {
     sent.append(command)
     await pass(.send)
     if let sendProblem { return .refused(.notSent(sendProblem)) }
+    if isPending { return .accepted }
     return try await inner.send(command)
   }
   func outcome(of command: FactoryCommand) async throws(SourceProblem) -> CommandAnswer? {
-    try await inner.outcome(of: command)
+    lookups += 1
+    return try await inner.outcome(of: command)
   }
   func unsettled() -> [FactoryCommand] { [] }
   func forget(_: FactoryCommand) -> Bool { true }
@@ -133,6 +139,71 @@ private let item = FactoryDesk.Subject.item("item-35")
     Issue.record("\(String(describing: desk.command(item)?.state))")
     return
   }
+}
+
+/// A failed read is no evidence that the request changed. A new board can still contradict the old card.
+@MainActor @Test func anOldCardPausesTheSameConfirmation() async throws {
+  let source = Held()
+  let desk = try await desk(source)
+  let approval = try #require(desk.approval(Fixtures.critical))
+  desk.confirm(.command(.reject), about: subject)
+  let sheet = try #require(desk.confirmation)
+  await source.failCard(.offline)
+  await approval.card.refresh()
+  desk.checkConfirmation()
+  #expect(!desk.isConfirmationValid)
+  #expect(await !desk.carryOut(sheet.id, "Reason"))
+  #expect(await source.sent.isEmpty)
+  #expect(desk.confirmation == sheet && desk.note == nil)
+  await source.failCard(nil)
+  await approval.card.refresh()
+  #expect(desk.isConfirmationValid && desk.confirmation == sheet)
+
+  await source.failCard(.offline)
+  await approval.card.refresh()
+  let old = try #require(approval.listed)
+  await source.list(ApprovalSummary(id: old.id, item: old.item, title: old.title, askedAt: old.askedAt,
+    critical: old.critical, digest: "different", isDecidable: true))
+  await desk.board.refresh()
+  desk.checkConfirmation()
+  #expect(desk.confirmation == nil && desk.note?.contains("request has changed") == true)
+}
+
+@MainActor @Test func aClosedApprovalExplainsWhyConfirmationEnded() async throws {
+  let source = Held()
+  let desk = try await desk(source)
+  desk.confirm(.command(.reject), about: subject)
+  await source.use()
+  await desk.approval(Fixtures.critical)?.card.refresh()
+  desk.checkConfirmation()
+  #expect(desk.confirmation == nil && desk.note?.contains(ApprovalEnd.used.text) == true)
+}
+
+/// An idle sign should neither redraw the menu nor repeat a running page's receipt lookup.
+@MainActor @Test func theDeskFollowsOnlyWhatThePageDoesNot() async throws {
+  let source = Held()
+  let desk = try await desk(source, item)
+  desk.open(.ticket("LIB-51"))
+  desk.open(subject)
+  let changed = Mutex(false)
+  withObservationTracking {
+    _ = desk.outstanding
+    _ = desk.ticket("LIB-51")
+  } onChange: { changed.withLock { $0 = true } }
+  await desk.follow()
+  #expect(!changed.withLock { $0 })
+
+  await source.set { $0.isPending = true }
+  try await yes(desk, .cancel, item)
+  let command = try #require(desk.command(item))
+  let page = Task { await command.run() }
+  try await until { await source.lookups == 1 }
+  await desk.follow()
+  #expect(await source.lookups == 1)
+  page.cancel()
+  await page.value
+  await desk.follow()
+  #expect(await source.lookups == 2)
 }
 
 /// Why: two questions at once replace each other at the factory, and a late one must not answer for another decision.

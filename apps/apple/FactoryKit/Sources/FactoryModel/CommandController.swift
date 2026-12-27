@@ -109,8 +109,13 @@ public final class CommandController {
     }
   }
 
+  @ObservationIgnored private var readers = 0
+  var isFollowing: Bool { readers > 0 }
+
   /// Asks again and again. A view starts it with `.task`.
   public func run() async {
+    readers += 1
+    defer { readers -= 1 }
     await ask()
     for await _ in source.changes() { await ask() }
   }

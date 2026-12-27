@@ -1,39 +1,40 @@
+import FactoryBoard
 import FactoryModel
 import FactoryTheme
 import SwiftUI
 
 struct BoardScreen: View {
-  @Environment(\.factoryTheme) private var theme
   let queue: ScreenController<TicketQueue>
   let board: ScreenController<Board>
   let appearance: FactoryAppearance
+  @Binding var path: [PhoneRoute]
+  @State private var model = BoardModel()
 
   var body: some View {
-    PhoneScroll {
-      switch queue.state {
-      case .loading: LoadingCard("Asking the factory for tickets…")
-      case .failed(let problem):
-        FactoryEmptyState(title: "No ticket board available", message: problem.text, tone: .danger) {
-          Button("Try again") { Task { await queue.refresh() } }.buttonStyle(PhoneButtonStyle(.primary))
+    let boardState = board.state, queueState = queue.state
+    TimelineView(.periodic(from: .now, by: 5)) { time in
+      BoardListView(projection: model.projection, selection: Binding(get: { model.selection }, set: select))
+        .task(id: BoardModel.key(board: boardState, queue: queueState, now: time.date)) {
+          await model.update(board: boardState, queue: queueState, now: time.date)
         }
-      case .fresh(let shown, _), .stale(let shown, _, _):
-        StaleBanner(state: queue.state, isAsking: queue.isAsking) { await queue.refresh() }
-        if let failure = shown.failure {
-          FactoryBanner(tone: .attention, title: "Tracker failed at \(Clock.short(failure.at))", message: "\(failure.text) Showing the last known ticket list.")
-        }
-        if let answer = shown.answer {
-          Text("Tracker as of \(Clock.short(answer.at)) (\(Clock.age(of: answer.at, at: Date())))\(answer.isComplete ? "" : " · list cut at \(answer.tickets.count)")")
-            .factoryFont(.caption).foregroundStyle(theme.textSecondary)
-          if answer.tickets.isEmpty { FactoryEmptyState(title: "No tickets", message: "The tracker returned no open tickets.", tone: .neutral) }
-          else { BoardPictureSlot(tickets: answer.tickets, boardState: board.state) }
-        } else {
-          FactoryEmptyState(title: shown.isAsking ? "Asking the tracker…" : "No tracker answer yet", message: "Pull down to check again.", tone: .neutral)
-        }
-      }
+    }
+    .onChange(of: BoardProjection.accessRefusal(board: boardState, queue: queueState), initial: true) {
+      model.clearOnAccessRefusal(board: boardState, queue: queueState)
     }
     .refreshable { async let q: Void = queue.refresh(); async let b: Void = board.refresh(); _ = await (q, b) }
     .navigationTitle("Board")
     .toolbar { PhoneToolbarControls(appearance: appearance) }
+  }
+
+  // A second tap after going back must open the same card again.
+  private func select(_ key: TicketKey?) {
+    model.selection = key
+    guard let card = model.selectedCard else { return }
+    switch card.kind {
+    case .work(let id, _, _): path.append(.item(id))
+    case .approval(let request): path.append(.approval(request.id))
+    case .trackerInProgress, .queue: path.append(.ticket(card.id))
+    }
   }
 }
 
@@ -84,8 +85,13 @@ struct TicketDetailView: View {
         else {
           FactoryCard {
             ForEach(ticket.dependsOn, id: \.key) { dep in
-              let tone: FactoryTone = switch dep.state { case .known(.closed): .success; case .known(.cancelled): .danger; case .known(.open): .info; default: .attention }
-              FactoryKeyValueRow(dep.key.rawValue, value: dep.state.word.replacingOccurrences(of: "_", with: " ").capitalized, tone: tone)
+              let (state, tone): (String, FactoryTone) = switch dep.state {
+              case .known(.closed): ("Closed", .success)
+              case .known(.cancelled): ("Cancelled", .danger)
+              case .known(.open): ("Open", .info)
+              case .known(.unknown), .other: ("State unknown", .attention)
+              }
+              FactoryKeyValueRow(dep.key.rawValue, value: state, tone: tone)
             }
           }
         }

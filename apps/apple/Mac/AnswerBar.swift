@@ -13,6 +13,8 @@ struct Answer: Equatable {
   let text: String
   private(set) var offers: Set<Offer> = []
 
+  static let checking = Answer(tone: .attention, title: "Checking again…", text: "")
+
   init(_ controller: ApprovalController) {
     self = Answer(sent: controller.command, of: controller.digest) ?? Answer(standing: controller)
     if controller.canWithdraw { offers.insert(.command(.withdraw)) }
@@ -162,6 +164,9 @@ struct AnswerBar: View {
         ScrollView { said }
       }
       // Never in the part that scrolls: in large words nobody would find it there.
+      if confirming != nil && desk.core.confirmationStatus == .checking {
+        Words(Answer.checking.title, .detail, tone: .attention)
+      }
       input.layoutPriority(1)
       ViewThatFits(in: .horizontal) {
         HStack(spacing: FactorySpacing.md) { buttons }
@@ -238,15 +243,15 @@ struct AnswerBar: View {
       Button("Go back", action: desk.core.goBack).buttonStyle(DeskButton()).keyboardShortcut(.cancelAction)
       if case .failed = confirming.readiness {
         Button("Ask again") { desk.core.confirm(confirming.what, about: place) }.buttonStyle(DeskButton())
+          .disabled(!desk.core.isConfirmationValid)
       } else {
         let text = asking(confirming.what)
         let typed = words
         // It takes two keys, so that a key pressed twice confirms nothing.
         DeskAction(text.confirm, key: .return, .command, tone: text.tone, isMain: text.tone == nil) {
-          words = ""
           Task { await desk.core.carryOut(confirming.id, typed) }
         }
-        .disabled(!confirming.isComplete(typed))
+        .disabled(!confirming.isComplete(typed) || !desk.core.isConfirmationValid)
       }
     } else {
       ForEach(FactoryCommand.Kind.allCases.filter { answer.offers.contains(.command($0)) }, id: \.self) { kind in

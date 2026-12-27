@@ -96,6 +96,7 @@ final class Desk {
     case .item(let id): isListed = board.state.value?.item(id)?.status(in: board.state).offers.isEmpty == false
     case .ticket(let key): isListed = core.startHold(of: key) == nil
     }
+    if core.confirmation?.subject == place && core.confirmationStatus == .checking { return .checking }
     return core.command(place).flatMap { Answer($0, offers: core.offers(place), isListed: isListed) }
   }
 

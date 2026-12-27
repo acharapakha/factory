@@ -16,6 +16,7 @@
 		FAC000000000000000000207 /* FactoryPhone.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = FactoryPhone.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		FAC000000000000000000008 /* FactoryKit */ = {isa = PBXFileReference; lastKnownFileType = wrapper; path = FactoryKit; sourceTree = "<group>"; };
 		FAC000000000000000000009 /* MacTests */ = {isa = PBXFileReference; lastKnownFileType = wrapper; name = MacTests; path = Mac; sourceTree = "<group>"; };
+		FAC000000000000000000307 /* PhoneUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PhoneUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -27,6 +28,11 @@
 		FAC000000000000000000205 /* Phone */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = Phone;
+			sourceTree = "<group>";
+		};
+		FAC000000000000000000305 /* PhoneUITests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = PhoneUITests;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -58,6 +64,7 @@
 				FAC000000000000000000009 /* MacTests */,
 				FAC000000000000000000105 /* Mac */,
 				FAC000000000000000000205 /* Phone */,
+				FAC000000000000000000305 /* PhoneUITests */,
 				FAC000000000000000000002 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -67,6 +74,7 @@
 			children = (
 				FAC000000000000000000107 /* FactoryMac.app */,
 				FAC000000000000000000207 /* FactoryPhone.app */,
+				FAC000000000000000000307 /* PhoneUITests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -120,6 +128,17 @@
 			productReference = FAC000000000000000000207 /* FactoryPhone.app */;
 			productType = "com.apple.product-type.application";
 		};
+		FAC000000000000000000300 /* PhoneUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = FAC000000000000000000301;
+			buildPhases = (FAC000000000000000000302 /* Sources */);
+			dependencies = (FAC000000000000000000303 /* FactoryPhone */);
+			fileSystemSynchronizedGroups = (FAC000000000000000000305 /* PhoneUITests */);
+			name = PhoneUITests;
+			productName = PhoneUITests;
+			productReference = FAC000000000000000000307 /* PhoneUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -149,6 +168,7 @@
 			targets = (
 				FAC000000000000000000100 /* FactoryMac */,
 				FAC000000000000000000200 /* FactoryPhone */,
+				FAC000000000000000000300 /* PhoneUITests */,
 			);
 		};
 /* End PBXProject section */
@@ -185,7 +205,20 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		FAC000000000000000000302 = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		FAC000000000000000000303 /* FactoryPhone */ = {
+			isa = PBXTargetDependency;
+			target = FAC000000000000000000200 /* FactoryPhone */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		FAC000000000000000000006 /* Debug */ = {
@@ -306,6 +339,32 @@
 			};
 			name = Release;
 		};
+		FAC000000000000000000309 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.example.factory.phone.UITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = FactoryPhone;
+			};
+			name = Debug;
+		};
+		FAC000000000000000000310 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.example.factory.phone.UITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = FactoryPhone;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -332,6 +391,15 @@
 			buildConfigurations = (
 				FAC000000000000000000209 /* Debug */,
 				FAC000000000000000000210 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		FAC000000000000000000301 /* Build configuration list for PhoneUITests */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				FAC000000000000000000309 /* Debug */,
+				FAC000000000000000000310 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

@@ -1,3 +1,4 @@
+import FactoryDiff
 import FactoryModel
 import FactoryTheme
 import SwiftUI
@@ -138,14 +139,13 @@ struct ApprovalScreen: View {
 
   let approval: ApprovalController
   let desk: FactoryDesk
-  let appearance: FactoryAppearance
   private var board: ScreenController<Board> { desk.board }
   private var subject: PhoneRoute { .approval(approval.id) }
   @State private var detail: ScreenController<ItemDetail>?
   @State private var atDecision = false
 
-  init(approval: ApprovalController, desk: FactoryDesk, appearance: FactoryAppearance) {
-    self.approval = approval; self.desk = desk; self.appearance = appearance
+  init(approval: ApprovalController, desk: FactoryDesk) {
+    self.approval = approval; self.desk = desk
     _detail = State(initialValue: approval.listed?.item.map { .detail(of: $0, desk.source) })
   }
 
@@ -282,7 +282,16 @@ struct ApprovalScreen: View {
     }
 
     SectionHeading(title: "The change")
-    ChangeDiffSlot(change: card.change, appearance: appearance)
+    switch card.change {
+    case .none: Text("No single file change is attached to this request.").factoryFont(.detail).foregroundStyle(theme.textSecondary)
+    case .unreadable:
+      FactoryBanner(tone: .danger, title: "The change could not be read", message: "Approve is unavailable because the stored change cannot be read. You can still reject it.")
+    case .differs:
+      FactoryBanner(tone: .danger, title: "Change does not match this request", message: "What the factory sent differs from the request digest. Nothing is shown and it cannot be approved.")
+    case .shown(let change):
+      Text("Commit \(change.commit.prefix(12))").factoryFont(.codeSmall)
+      DiffView(bytes: change.bytes).frame(height: 520)
+    }
 
     decisionSection(card, presentation: presentation).id("decide").onScrollVisibilityChange(threshold: 0.05) { atDecision = $0 }
 
@@ -374,7 +383,7 @@ struct ApprovalScreen: View {
     switch approval.standing {
     case .open where approval.command.state == .ready:
       if !(atDecision && dynamicTypeSize.isAccessibilitySize) {
-        PhoneDock(note: presentation.dockNote, tone: presentation.dockTone) {
+        PhoneDock(note: dynamicTypeSize.isAccessibilitySize ? nil : presentation.dockNote, tone: presentation.dockTone) {
           if !atDecision { Button("Go to decision") { proxy.scrollTo("decide", anchor: .top) }.buttonStyle(PhoneButtonStyle(.secondary)) }
         }
       }

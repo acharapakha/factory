@@ -98,12 +98,16 @@ public final class FactoryDesk {
   }
   /// Forgets what is closed and has nothing open: a change can be large.
   private func tidy() {
-    approvals = approvals.filter { pages[.approval($0)] != nil || isOutstanding($1) }
-    commands = commands.filter { pages[$0] != nil || $1.state != .ready }
-    tickets = tickets.filter { commands[.ticket($0.key)] != nil }
+    for (id, approval) in approvals where pages[.approval(id)] == nil && !isOutstanding(approval) {
+      approvals[id] = nil
+    }
+    for (subject, command) in commands where pages[subject] == nil && command.state == .ready {
+      commands[subject] = nil
+      if case .ticket(let key) = subject { tickets[key] = nil }
+    }
   }
   func follow() async {
-    for command in approvals.values.map(\.command) + commands.values where command.state.isUnsettled {
+    for command in approvals.values.map(\.command) + commands.values where command.state.isUnsettled && !command.isFollowing {
       await command.ask()
     }
     // A card can hold a long change, so it is read again only for as long as it can say something new.
@@ -192,19 +196,71 @@ public final class FactoryDesk {
     (confirmation, note) = (nil, nil)
   }
 
-  /// Whether what is being confirmed is still as it was shown, and still offered. A view calls `checkConfirmation` when it
-  /// changes.
+  public enum ConfirmationStatus: Equatable {
+    case current, checking
+    case closed(String)
+  }
+  /// Losing freshness pauses the question. A different answer on either read still closes it.
+  public var confirmationStatus: ConfirmationStatus {
+    guard let old = confirmation, !isConfirmationValid else { return .current }
+    guard case .command(let kind) = old.what else {
+      return .closed("There is news about what you sent. Nothing was forgotten.")
+    }
+    func close(_ reason: String) -> ConfirmationStatus { .closed("\(reason) Nothing was sent.") }
+    if case .failed(let problem) = board.state { return close(problem.textOnce) }
+    if let problem = command(old.subject)?.problem { return close(problem.textOnce) }
+    guard command(old.subject)?.state == .ready else { return close("Another command needs your attention.") }
+    switch old.subject {
+    case .approval(let id):
+      guard let approval = approvals[id] else { return close("The request is no longer open.") }
+      if case .failed(let problem) = approval.card.state { return close(problem.textOnce) }
+      guard let card = approval.card.state.value else { return .checking }
+      if let end = card.end, kind != .withdraw { return close(end.text) }
+      if approval.standing == .changed || old.facts != .request(card.digest, card.finalLines) {
+        return close("The request has changed. Read it again.")
+      }
+      if kind == .withdraw {
+        if !card.isWithdrawable { return close("This approval can no longer be taken back.") }
+      } else {
+        let listed = board.state.value?.approvals.first { $0.id == id }
+        if listed == nil && board.state.value?.knowsAllApprovals == true {
+          return close("The board no longer lists this request.")
+        }
+        if listed?.isDecidable == false || !card.isDecidable { return close("The factory takes no decision on this request now.") }
+        if kind == .approve {
+          switch card.change {
+          case .shown: break
+          case .differs: return close("The change does not match the request.")
+          case .none, .unreadable: return close("The change cannot be read.")
+          }
+        }
+        if listed == nil || !board.state.isFresh(at: board.now()) { return .checking }
+      }
+      if !approval.card.state.isFresh(at: approval.card.now()) { return .checking }
+    case .item(let id):
+      guard let item = board.state.value?.item(id) else { return close("The board no longer lists this item.") }
+      if old.facts != .item(item.record) { return close("The item has changed. Read it again.") }
+      if !board.state.isFresh(at: board.now()) { return .checking }
+      return close(kind == .resume ? "This run can no longer be resumed." : "This item can no longer be ended.")
+    case .ticket(let key):
+      if case .failed(let problem) = queue.state { return close(problem.textOnce) }
+      if let ticket = listed(key), old.facts != .ticket(ticket) { return close("The ticket has changed. Read it again.") }
+      if let hold = startHold(of: key) {
+        switch hold {
+        case .notCurrent, .trackerSilent: return .checking
+        default: return close(hold.text)
+        }
+      }
+    }
+    return close("The factory no longer accepts this command from here.")
+  }
+
   public var isConfirmationValid: Bool { confirmation.map { facts($0.what, $0.subject) == $0.facts } ?? true }
-  /// Closes a confirmation that no longer fits, and says why.
+
   public func checkConfirmation() {
-    guard !isConfirmationValid, let old = confirmation else { return }
+    guard case .closed(let reason) = confirmationStatus else { return }
     goBack()
-    note =
-      old.what == .giveUp
-      ? "The confirmation was closed, because there is news about what you sent. Nothing was forgotten."
-      : facts(old.what, old.subject) == nil
-        ? "The confirmation was closed, because this is not offered any more. Nothing was sent."
-        : "The confirmation was closed, because this has changed since you opened it. Nothing was sent. Read it again."
+    note = reason
   }
   private func facts(_ what: Confirmation.What, _ subject: Subject) -> Confirmation.Facts? {
     guard case .command(let kind) = what else {
@@ -220,11 +276,11 @@ public final class FactoryDesk {
 
   /// Does what the owner has said yes to in exactly this confirmation. `words` is the code or the reason. It compares once
   /// more what was shown, and between that and the sending nothing else can happen. False when nothing was sent or
-  /// forgotten; then `note` says why, unless the confirmation was not the present one or not complete.
+  /// forgotten; then `note` says why, unless the confirmation was not the present one or not complete, or is still being checked.
   @discardableResult
   public func carryOut(_ id: Confirmation.ID, _ words: String = "") async -> Bool {
     checkConfirmation()
-    guard let confirmation, confirmation.id == id, confirmation.isComplete(words),
+    guard let confirmation, confirmation.id == id, isConfirmationValid, confirmation.isComplete(words),
       let command = command(confirmation.subject)
     else { return false }
     self.confirmation = nil

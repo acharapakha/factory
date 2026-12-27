@@ -24,6 +24,8 @@ struct FactoryPhoneApp: App {
         #if DEBUG
           if CommandLine.arguments.contains("-runTests") {
             Color.clear.task { exit(await PhoneBehaviorTests.runAll() ? 0 : 1) }
+          } else if CommandLine.arguments.contains("-recordPhone") {
+            PhoneBehaviorTests.RecordedRoot(appearance: appearance)
           } else {
             screens
           }
@@ -109,6 +111,7 @@ struct PhoneRootView: View {
     let isBackground = phase == .background
     @Bindable var navigation = navigation
     let needsYouPath = navigation.path(.needsYou, desk: desk)
+    let boardPath = navigation.path(.board, desk: desk)
     let runsQueue = !isBackground && (navigation.selectedTab == .board || needsYouPath.wrappedValue.contains {
       if case .ticket = $0 { true } else { false }
     })
@@ -116,24 +119,24 @@ struct PhoneRootView: View {
       Tab("Needs you", systemImage: "tray.full", value: PhoneTab.needsYou) {
         NavigationStack(path: needsYouPath) {
           NeedsYouScreen(board: desk.board, appearance: appearance)
-            .navigationDestination(for: PhoneRoute.self) { destination($0) }
+            .navigationDestination(for: PhoneRoute.self) { PhoneDestination(route: $0, desk: desk) }
         }
       }.badge(NeedsYouSummary.from(desk.board.state)?.badgeCount ?? 0)
 
       Tab("Board", systemImage: "rectangle.split.3x1", value: PhoneTab.board) {
-        NavigationStack(path: navigation.path(.board, desk: desk)) {
-          BoardScreen(queue: desk.queue, board: desk.board, appearance: appearance)
-            .navigationDestination(for: PhoneRoute.self) { destination($0) }
+        NavigationStack(path: boardPath) {
+          BoardScreen(queue: desk.queue, board: desk.board, appearance: appearance, path: boardPath)
+            .navigationDestination(for: PhoneRoute.self) { PhoneDestination(route: $0, desk: desk) }
         }
       }
     }
     .environment(desk)
     .task(id: isBackground) { if !isBackground { await desk.run() } }
-    .onChange(of: desk.isConfirmationValid) { desk.checkConfirmation() }
+    .onChange(of: desk.confirmationStatus) { desk.checkConfirmation() }
     .sheet(item: Binding(get: { desk.confirmation }, set: { if $0 == nil && desk.confirmation != nil { desk.goBack() } })) { active in
       FactoryThemeRoot(appearance: appearance) {
         ConfirmationSheet(desk: desk, id: active.id).id(active.id)
-      }
+      }.presentationBackground(appearance.theme.background)
     }
     .alert("Confirmation closed", isPresented: Binding(get: { desk.note != nil }, set: { if !$0 { desk.goBack() } })) {
       Button("OK") { desk.goBack() }
@@ -149,25 +152,6 @@ struct PhoneRootView: View {
         }
       }
     #endif
-  }
-
-  @ViewBuilder
-  private func destination(_ route: PhoneRoute) -> some View {
-    if let command = desk.command(route) {
-      Group {
-        switch route {
-        case .item(let id):
-          ItemDetailScreen(itemID: id, desk: desk, command: command)
-        case .approval(let id):
-          if let approval = desk.approval(id) {
-            ApprovalScreen(approval: approval, desk: desk, appearance: appearance).id(ObjectIdentifier(approval))
-          }
-        case .ticket(let key):
-          TicketDetailView(ticketKey: key, desk: desk, command: command)
-        }
-      }
-      .toolbar { OutstandingMenu(desk: desk) }
-    }
   }
 
   #if DEBUG
@@ -192,4 +176,35 @@ struct PhoneRootView: View {
       }
     }
   #endif
+}
+
+/// A pop closes the page on the desk before the navigation animation finishes.
+struct PhoneDestination: View {
+  let route: PhoneRoute
+  let desk: FactoryDesk
+  @State private var command: CommandController?
+  @State private var approval: ApprovalController?
+
+  init(route: PhoneRoute, desk: FactoryDesk) {
+    self.route = route
+    self.desk = desk
+    _command = State(initialValue: desk.command(route))
+    if case .approval(let id) = route { _approval = State(initialValue: desk.approval(id)) }
+  }
+
+  var body: some View {
+    Group {
+      switch route {
+      case .item(let id):
+        if let command { ItemDetailScreen(itemID: id, desk: desk, command: command) }
+      case .approval(let id):
+        if let shown = desk.approval(id) ?? approval {
+          ApprovalScreen(approval: shown, desk: desk).id(ObjectIdentifier(shown))
+        }
+      case .ticket(let key):
+        if let command { TicketDetailView(ticketKey: key, desk: desk, command: command) }
+      }
+    }
+    .toolbar { OutstandingMenu(desk: desk, current: route) }
+  }
 }
