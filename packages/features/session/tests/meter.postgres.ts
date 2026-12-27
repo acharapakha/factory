@@ -3,7 +3,13 @@ import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { SettingsValues } from "@acharapakha/factory-contracts";
 import { decideTurnSpend } from "@acharapakha/factory-domain/usage";
-import { abandonTurn, recordSnapshot, recordTurnAdmission, recordTurnUsage } from "@acharapakha/factory-platform-db";
+import {
+  abandonTurn,
+  recordSnapshot,
+  recordTurnAdmission,
+  recordTurnUsage,
+  reserveTurn,
+} from "@acharapakha/factory-platform-db";
 import { clean, type LiveProject, now, openProject, startRun } from "@acharapakha/factory-platform-db/live-run";
 import { resolveTestSettings, testRunRules } from "@acharapakha/factory-testkit";
 import { operatorClient } from "@acharapakha/factory-testkit/postgres";
@@ -121,6 +127,17 @@ test("only the live reservation and the original settings snapshot can repeat an
   await assert.rejects(b.admit(), { code: "attempt_superseded" });
 });
 
+test("an ended run cannot repeat an admission even while its fence and reservation are live", async (t) => {
+  const project = await openProject(t);
+  const run = await turn(project, "ended", tokens(10));
+  assert.equal((await run.admit()).decision, "allow");
+  await project.asOwner(
+    `update public.run_fences set run_state=jsonb_set(run_state,'{tag}','"completed"') where run_id=$1`,
+    [run.request.fence.runId],
+  );
+  await assert.rejects(run.admit(), { code: "attempt_superseded" });
+});
+
 test("money uses exact stored counts, bounding unsplit input and charging cache writes once", async (t) => {
   const project = await openProject(t);
   const prior = await turn(project, "prior", { variant: "off" });
@@ -183,6 +200,20 @@ test("legacy gaps block token admission, but a turn with nothing presented creat
   assert.equal((await first.admit()).decision, "allow");
   await first.report(1);
   await startRun(project, "broken", { item: "one" });
+  const next = await turn(project, "next", tokens(10));
+  assert.equal((await next.admit()).decision, "spend_unknown");
+});
+
+test("giving up an adopted turn with nothing presented leaves the earlier attempt's usage unknown", async (t) => {
+  const project = await openProject(t);
+  const { context, projectId } = project;
+  const run = await startRun(project, "legacy", { item: "one", traversal: "one" });
+  const { assignmentId, logicalTurn, fence: priorFence } = run;
+  const fence = await run.replace();
+  await run.resume(fence);
+  const adoption = { variant: "adopt_native_resume", turn: logicalTurn, priorFence } as const;
+  await reserveTurn(context, { projectId, assignmentId, fence, requestId: "adopt", adoption }, testRunRules);
+  await abandonTurn(context, { logicalTurn, fence, event: "nothing_presented" }, testRunRules);
   const next = await turn(project, "next", tokens(10));
   assert.equal((await next.admit()).decision, "spend_unknown");
 });
