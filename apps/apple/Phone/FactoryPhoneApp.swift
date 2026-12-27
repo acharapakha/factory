@@ -62,9 +62,12 @@ enum PhoneLaunchOptions {
   }
 
   #if DEBUG
-    static var initialOpen: String? { UserDefaults.standard.string(forKey: "open") }
-    static var autoAction: String? { UserDefaults.standard.string(forKey: "autoAction") }
-    static var scrollTarget: String? { UserDefaults.standard.string(forKey: "scroll") }
+    static func allowsAutomation(for source: any FactorySource, scenario: Scenario? = Scenario.fromLaunch) -> Bool {
+      scenario != nil && source is StandInSource
+    }
+    static func initialOpen(for source: any FactorySource) -> String? {
+      allowsAutomation(for: source) ? UserDefaults.standard.string(forKey: "open") : nil
+    }
     private static func parseDynamicType(_ raw: String) -> DynamicTypeSize? {
       switch raw.lowercased() {
       case "accessibility5", "ax5": .accessibility5
@@ -119,7 +122,12 @@ struct PhoneRootView: View {
     #if DEBUG
       .onChange(of: board.state.value) { applyLaunchRouteIfNeeded() }
       .onChange(of: queue.state.value) { applyLaunchRouteIfNeeded() }
-      .onAppear { if PhoneLaunchOptions.initialOpen == "board" { selectedTab = .board; didOpenLaunchRoute = true } }
+      .onAppear {
+        if let open = PhoneLaunchOptions.initialOpen(for: source), open == "board" || open.hasPrefix("ticket:") {
+          selectedTab = .board
+          if open == "board" { didOpenLaunchRoute = true }
+        }
+      }
     #endif
   }
 
@@ -137,7 +145,7 @@ struct PhoneRootView: View {
 
   #if DEBUG
     private func applyLaunchRouteIfNeeded() {
-      guard !didOpenLaunchRoute, let open = PhoneLaunchOptions.initialOpen else { return }
+      guard !didOpenLaunchRoute, let open = PhoneLaunchOptions.initialOpen(for: source) else { return }
       if open == "board" {
         selectedTab = .board; didOpenLaunchRoute = true
       } else if open.hasPrefix("ticket:"), let tickets = queue.state.value?.answer?.tickets {

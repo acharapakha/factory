@@ -182,16 +182,36 @@ struct PhoneSheet<Content: View>: View {
   }
 }
 
+struct ConfirmationClosedBanner: View {
+  @Binding var message: String?
+  var body: some View {
+    if let text = message {
+      VStack(alignment: .leading, spacing: FactorySpacing.sm) {
+        FactoryBanner(tone: .attention, title: "Confirmation closed", message: text)
+        Button("OK") { message = nil }.buttonStyle(PhoneButtonStyle(.secondary))
+      }
+    }
+  }
+}
+
 struct PhoneField: View {
   @Environment(\.factoryTheme) private var theme
   let label, prompt: String
   @Binding var text: String
   var multiline = false
+  var isSecure = false
   var body: some View {
     Text(label).factoryFont(.detailStrong).foregroundStyle(theme.heading)
     Group {
-      if multiline { TextField(prompt, text: $text, axis: .vertical).lineLimit(3...6) }
-      else { TextField(prompt, text: $text).keyboardType(.numberPad).textContentType(.oneTimeCode) }
+      if multiline {
+        TextField(prompt, text: $text, axis: .vertical).lineLimit(3...6)
+      } else if isSecure {
+        SecureField(prompt, text: $text)
+          .keyboardType(.numberPad).textContentType(.oneTimeCode)
+          .autocorrectionDisabled().textInputAutocapitalization(.never)
+      } else {
+        TextField(prompt, text: $text).keyboardType(.numberPad).textContentType(.oneTimeCode)
+      }
     }.factoryFont(.body).foregroundStyle(theme.textStrong).padding(FactorySpacing.md)
       .background(RoundedRectangle(cornerRadius: FactoryRadius.element, style: .continuous).fill(theme.surfaceAlt))
       .overlay(RoundedRectangle(cornerRadius: FactoryRadius.element, style: .continuous).strokeBorder(theme.borderControl, lineWidth: FactoryMetrics.borderWidth))

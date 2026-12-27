@@ -73,6 +73,108 @@ struct ApprovalPresentation: Equatable {
     if raw.hasPrefix("critical_mark:") { return "Critical check" + raw.dropFirst(13) }
     return raw.replacingOccurrences(of: "_", with: " ")
   }
+
+  static let withdrawConsequence =
+    "Takes back your approval of this exact request as long as no push or merge step has started. Nothing is pushed or merged under it. The factory asks again, and only you can approve the new request."
+  static let rejectConsequence =
+    "Rejecting refuses this request and ends remaining work on the item for good."
+}
+
+struct StepRow: Equatable {
+  let number: Int, action: String, repository: String?, destination: String, targetRevision: String?, commit: String?, conditions: [String]
+}
+
+enum StepPresentation {
+  static func shortRevision(_ raw: String) -> String {
+    raw.count >= 40 && raw.allSatisfy(\.isHexDigit) ? String(raw.prefix(12)) : raw
+  }
+
+  private static func parseTarget(_ target: String) -> (repo: String?, dest: String?, base: String?) {
+    if target.hasPrefix("git ") { return (nil, "branch \(target.dropFirst(4))", nil) }
+    if target.hasPrefix("code host ") { let r = String(target.dropFirst(10)); return (r.contains("/") ? r : nil, nil, nil) }
+    let parts = target.split(separator: " ", maxSplits: 1)
+    let object = parts.count == 2 ? String(parts[1]) : target
+    if let range = object.range(of: ":refs/heads/") { return (String(object[..<range.lowerBound]), "branch \(object[range.upperBound...])", nil) }
+    if let colon = object.firstIndex(of: ":") {
+      let repo = String(object[..<colon]), spec = String(object[object.index(after: colon)...])
+      if let arrow = spec.range(of: "->") {
+        let head = String(spec[..<arrow.lowerBound]), base = String(spec[arrow.upperBound...])
+        return (repo, "\(head) → \(base)", base)
+      }
+      return (repo, spec, nil)
+    }
+    if let hash = object.firstIndex(of: "#") { return (String(object[..<hash]), "pull request #\(object[object.index(after: hash)...])", nil) }
+    return (object.contains("/") ? object : nil, target, nil)
+  }
+
+  private static func baseFromLines(_ lines: [ApprovalCard.Line]) -> String? {
+    for line in lines {
+      if let r = line.text.range(of: "into \""), let end = line.text[r.upperBound...].firstIndex(of: "\"") {
+        return String(line.text[r.upperBound..<end])
+      }
+    }
+    return nil
+  }
+
+  static func rows(for steps: [ApprovalCard.Step], lines: [ApprovalCard.Line] = []) -> [StepRow] {
+    let parsed = steps.map { parseTarget($0.target) }
+    let sharedRepo = parsed.compactMap(\.repo).first
+    let knownBase = parsed.compactMap(\.base).first ?? baseFromLines(lines)
+    return zip(steps.enumerated(), parsed).map { pair, p in
+      let (idx, step) = pair
+      let action = step.action.prefix(1).uppercased() + step.action.dropFirst()
+      let repo = p.repo ?? sharedRepo
+      let dest = if let d = p.dest { (d.hasPrefix("pull request #") && knownBase != nil) ? "\(d) → \(knownBase!)" : d }
+        else { knownBase.map { "branch \($0)" } ?? (repo ?? step.target) }
+      return StepRow(number: idx + 1, action: action, repository: repo, destination: dest,
+        targetRevision: step.revision.map(shortRevision), commit: step.commit.map(shortRevision), conditions: step.conditions)
+    }
+  }
+}
+
+struct DecisionConfirmation: Identifiable, Equatable {
+  enum Kind: Equatable { case approve(ApprovalQuestion), reject, withdraw }
+  struct Facts: Equatable {
+    let title: String, digest: Digest, end: ApprovalEnd?, isWithdrawable: Bool, critical: Critical, steps: [ApprovalCard.Step], warnings: [ApprovalCard.Line]
+    init(_ c: ApprovalCard) { title = c.title; digest = c.digest; end = c.end; isWithdrawable = c.isWithdrawable; critical = c.critical; steps = c.steps; warnings = c.warnings }
+  }
+  let kind: Kind, approvalID: ApprovalID, facts: Facts
+  var id: String { switch kind { case .approve(.yes): "approve-yes"; case .approve(.code): "approve-code"; case .reject: "reject"; case .withdraw: "withdraw" } }
+
+  func action(code: String = "", reason: String = "") -> FactoryCommand.Action {
+    switch kind {
+    case .approve(.yes): .approve(approvalID, digest: facts.digest, code: nil)
+    case .approve(.code): .approve(approvalID, digest: facts.digest, code: code)
+    case .reject: .reject(approvalID, digest: facts.digest, reason: reason)
+    case .withdraw: .withdraw(approvalID, digest: facts.digest)
+    }
+  }
+
+  func isReadyToSend(approval: ApprovalController, code: String, reason: String) -> Bool {
+    guard closureReason(approval: approval) == nil else { return false }
+    let c = code.trimmingCharacters(in: .whitespacesAndNewlines), r = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+    return switch kind {
+    case .approve(.yes), .withdraw: approval.offers(action())
+    case .approve(.code): !c.isEmpty && approval.offers(action(code: c))
+    case .reject: !r.isEmpty && approval.offers(action(reason: r))
+    }
+  }
+
+  func closureReason(approval: ApprovalController) -> String? {
+    guard let card = approval.card.state.value else { return "This request can no longer be read. Nothing was sent." }
+    if Facts(card) != facts { return "The request details changed while you were confirming. Read the updated card before deciding. Nothing was sent." }
+    if case .approve(let expected) = kind, approval.question != expected { return "The confirmation challenge changed or expired. Start the approval again. Nothing was sent." }
+    guard approval.offers(action()) else {
+      return switch approval.standing {
+      case .notNow(.stale): "The request or board data became old while you were confirming. Check now before deciding. Nothing was sent."
+      case .changed: "This request changed while you were confirming. Nothing was sent."
+      case .closedElsewhere(let end): "\(end.text) Nothing was sent."
+      case .open where kind != .reject && !approval.canApprove: "The change can no longer be read, so approve is off. Nothing was sent."
+      default: "This decision is no longer offered right now. Nothing was sent."
+      }
+    }
+    return nil
+  }
 }
 
 struct ApprovalScreen: View {
@@ -86,15 +188,13 @@ struct ApprovalScreen: View {
   let appearance: FactoryAppearance
   @State private var approval: ApprovalController
   @State private var detail: ScreenController<ItemDetail>?
-  @State private var sheet: DecisionSheet?
+  @State private var confirmation: DecisionConfirmation?
+  @State private var closedNotice: String?
   @State private var code = ""
   @State private var rejectReason = ""
   @State private var isPreparing = false
+  @State private var prepareTurn = 0
   @State private var atDecision = false
-  #if DEBUG
-    @State private var didRunAutoAction = false
-  #endif
-  private enum DecisionSheet: Identifiable { case approve, reject, withdraw; var id: Self { self } }
 
   init(summary: ApprovalSummary, board: ScreenController<Board>, source: any FactorySource, appearance: FactoryAppearance) {
     self.summary = summary; self.board = board; self.appearance = appearance
@@ -104,83 +204,59 @@ struct ApprovalScreen: View {
 
   var body: some View {
     let presentation = ApprovalPresentation.forState(
-      standing: approval.standing, card: approval.card.state.value,
-      commandState: approval.command.state, canWithdraw: approval.canWithdraw)
+      standing: approval.standing, card: approval.card.state.value, commandState: approval.command.state, canWithdraw: approval.canWithdraw)
     ScrollViewReader { proxy in
       PhoneScroll {
         StaleBanner(state: approval.card.state, isAsking: approval.card.isAsking) { await approval.card.refresh() }
-        if approval.card.state.isFresh {
-          StaleBanner(state: board.state, isAsking: board.isAsking) { await board.refresh() }
-        }
+        if approval.card.state.isFresh { StaleBanner(state: board.state, isAsking: board.isAsking) { await board.refresh() } }
         CommandStatusBanner(controller: approval.command)
+        ConfirmationClosedBanner(message: $closedNotice)
         standingBanner
         cardBody(presentation: presentation)
       }
       .refreshable { async let b: Void = board.refresh(); async let c: Void = approval.card.refresh(); async let d: Void = detail?.refresh() ?? (); _ = await (b, c, d) }
       .safeAreaInset(edge: .bottom, spacing: 0) { dock(presentation, proxy: proxy) }
-      #if DEBUG
-        .onChange(of: approval.card.state.value) {
-          if let target = PhoneLaunchOptions.scrollTarget {
-            Task {
-              try? await Task.sleep(for: .milliseconds(150))
-              proxy.scrollTo(target, anchor: .bottom)
-            }
-          }
-        }
-      #endif
     }
     .navigationTitle("Decision").navigationBarTitleDisplayMode(.inline).toolbarVisibility(.hidden, for: .tabBar)
     .task(id: phase == .background) {
       guard phase != .background else { return }
       async let a: Void = approval.run(); async let d: Void = detail?.run() ?? (); _ = await (a, d)
     }
-    .onChange(of: approval.standing) { syncSheetWithEligibility() }
-    .onChange(of: approval.canWithdraw) { syncSheetWithEligibility() }
-    #if DEBUG
-      .onChange(of: approval.canApprove) { runAutoActionIfNeeded() }
-      .onChange(of: approval.canReject) { runAutoActionIfNeeded() }
-    #endif
-    .sheet(item: $sheet) { active in
+    .onChange(of: approval.standing) { syncConfirmation() }
+    .onChange(of: approval.canApprove) { syncConfirmation() }
+    .onChange(of: approval.canReject) { syncConfirmation() }
+    .onChange(of: approval.canWithdraw) { syncConfirmation() }
+    .onChange(of: approval.question) { syncConfirmation() }
+    .onChange(of: approval.card.state) { syncConfirmation() }
+    .sheet(item: $confirmation, onDismiss: { code = "" }) { active in
       FactoryThemeRoot(appearance: appearance) {
         if let card = approval.card.state.value { decisionSheet(active, card: card, warning: presentation.irreversibleWarning) }
       }
     }
   }
 
-  private func syncSheetWithEligibility() {
-    switch sheet {
-    case .approve where !approval.canApprove: sheet = nil
-    case .reject where !approval.canReject: sheet = nil
-    case .withdraw where !approval.canWithdraw: sheet = nil
-    default: break
-    }
+  private func closeConfirmation(notice: String? = nil) {
+    confirmation = nil; code = ""
+    if let notice { closedNotice = notice }
   }
 
-  #if DEBUG
-    private func runAutoActionIfNeeded() {
-      guard !didRunAutoAction, let action = PhoneLaunchOptions.autoAction else { return }
-      if action == "lostReject", approval.canReject {
-        didRunAutoAction = true
-        Task { await approval.reject(reason: "Needs replay check") }
-      } else if action == "approveNow", approval.canApprove {
-        didRunAutoAction = true
-        Task { await approval.prepare(); await approval.approve() }
-      } else if action == "confirmApprove", approval.canApprove {
-        didRunAutoAction = true
-        Task { await approval.prepare(); sheet = .approve }
-      } else if action == "confirmReject", approval.canReject {
-        didRunAutoAction = true
-        sheet = .reject
-      } else if action == "confirmWithdraw", approval.canApprove {
-        didRunAutoAction = true
-        Task {
-          await approval.prepare()
-          await approval.approve()
-          if approval.canWithdraw { sheet = .withdraw }
-        }
-      }
+  private func syncConfirmation() {
+    if let active = confirmation, let reason = active.closureReason(approval: approval) { closeConfirmation(notice: reason) }
+  }
+
+  private func startApprovePreparation() {
+    code = ""; closedNotice = nil; prepareTurn += 1
+    let turn = prepareTurn
+    isPreparing = true
+    Task {
+      await approval.prepare()
+      guard turn == prepareTurn else { return }
+      isPreparing = false
+      guard let question = approval.question, let card = approval.card.state.value else { return }
+      let next = DecisionConfirmation(kind: .approve(question), approvalID: summary.id, facts: .init(card))
+      if next.closureReason(approval: approval) == nil { confirmation = next }
     }
-  #endif
+  }
 
   @ViewBuilder
   private func cardBody(presentation: ApprovalPresentation) -> some View {
@@ -238,7 +314,7 @@ struct ApprovalScreen: View {
     Text(verbatim: card.title).factoryFont(.h2).foregroundStyle(theme.heading).fixedSize(horizontal: false, vertical: true)
     Text("Asked at \(Clock.short(summary.askedAt))").factoryFont(.detail).foregroundStyle(theme.textSecondary)
     if !card.isPending, approval.canWithdraw {
-      withdrawPrompt
+      withdrawPrompt(card)
     } else if !card.isPending, needsAckBeforeWithdraw(card) {
       FactoryBanner(
         tone: .attention, title: "Approval can still be taken back",
@@ -280,19 +356,7 @@ struct ApprovalScreen: View {
 
     if !card.steps.isEmpty {
       SectionHeading(title: "Steps")
-      FactoryCard {
-        ForEach(Array(card.steps.enumerated()), id: \.element.id) { idx, step in
-          let actionWord = step.action.prefix(1).uppercased() + step.action.dropFirst()
-          VStack(alignment: .leading, spacing: FactorySpacing.xs) {
-            Text(verbatim: "\(idx + 1). \(actionWord) on \(step.target)").factoryFont(.bodyStrong).foregroundStyle(theme.heading)
-            if let rev = step.revision { Text(verbatim: "Branch: \(rev)").factoryFont(.codeSmall).foregroundStyle(theme.textSecondary) }
-            if let commit = step.commit { Text(verbatim: "Commit: \(commit.prefix(12))").factoryFont(.codeSmall).foregroundStyle(theme.textSecondary) }
-            if !step.conditions.isEmpty {
-              Text(verbatim: "Only when \(step.conditions.joined(separator: ", "))").factoryFont(.detail).foregroundStyle(theme.text(.attention))
-            }
-          }
-        }
-      }
+      stepsCard(StepPresentation.rows(for: card.steps, lines: card.lines))
     }
 
     if !card.evidence.isEmpty {
@@ -321,6 +385,34 @@ struct ApprovalScreen: View {
     digestFooter(card.digest).id("digest")
   }
 
+  private func stepsCard(_ rows: [StepRow]) -> some View {
+    let repos = Set(rows.compactMap(\.repository))
+    let singleRepo = repos.count == 1 ? repos.first : nil
+    return FactoryCard {
+      if let singleRepo {
+        FactoryKeyValueRow("Repository", value: singleRepo, monospacedValue: true)
+      }
+      ForEach(rows, id: \.number) { row in
+        VStack(alignment: .leading, spacing: FactorySpacing.xs) {
+          Text(verbatim: "\(row.number). \(row.action)").factoryFont(.bodyStrong).foregroundStyle(theme.heading)
+          if singleRepo == nil, let repo = row.repository {
+            Text(verbatim: "Repository: \(repo)").factoryFont(.codeSmall).foregroundStyle(theme.textSecondary)
+          }
+          Text(verbatim: "Destination: \(row.destination)").factoryFont(.codeSmall).foregroundStyle(theme.textSecondary)
+          if let rev = row.targetRevision {
+            Text(verbatim: "Target revision: \(rev)").factoryFont(.codeSmall).foregroundStyle(theme.textSecondary)
+          }
+          if let commit = row.commit {
+            Text(verbatim: "Commit: \(commit)").factoryFont(.codeSmall).foregroundStyle(theme.textSecondary)
+          }
+          if !row.conditions.isEmpty {
+            Text(verbatim: "Only when \(row.conditions.joined(separator: ", "))").factoryFont(.detail).foregroundStyle(theme.text(.attention))
+          }
+        }
+      }
+    }
+  }
+
   private func digestFooter(_ digest: Digest) -> some View {
     FactoryCard {
       FactoryKeyValueRow("Request digest", value: digest.rawValue, monospacedValue: true)
@@ -328,12 +420,15 @@ struct ApprovalScreen: View {
   }
 
   @ViewBuilder
-  private var withdrawPrompt: some View {
+  private func withdrawPrompt(_ card: ApprovalCard) -> some View {
     VStack(alignment: .leading, spacing: FactorySpacing.sm) {
       FactoryBanner(
         tone: .attention, title: "Approval can still be taken back",
-        message: "No shipping step has begun yet. Taking back the approval stops it before any push or merge.")
-      Button("Take back approval…") { sheet = .withdraw }.buttonStyle(PhoneButtonStyle(.danger))
+        message: ApprovalPresentation.withdrawConsequence)
+      Button("Take back approval…") {
+        closedNotice = nil
+        confirmation = DecisionConfirmation(kind: .withdraw, approvalID: summary.id, facts: .init(card))
+      }.buttonStyle(PhoneButtonStyle(.danger))
     }
   }
 
@@ -351,8 +446,7 @@ struct ApprovalScreen: View {
     }
     if approval.canApprove {
       Button(isPreparing ? "Checking confirmation…" : "Approve…") {
-        isPreparing = true
-        Task { await approval.prepare(); isPreparing = false; if approval.question != nil || approval.questionProblem != nil { sheet = .approve } }
+        startApprovePreparation()
       }.buttonStyle(PhoneButtonStyle(.primary)).disabled(isPreparing)
     } else if approval.standing == .open {
       if approval.command.state != .ready {
@@ -366,10 +460,13 @@ struct ApprovalScreen: View {
       }
     }
     if approval.canReject {
-      Button("Reject and end item…") { sheet = .reject }.buttonStyle(PhoneButtonStyle(.danger))
+      Button("Reject and end item…") {
+        closedNotice = nil; rejectReason = ""
+        confirmation = DecisionConfirmation(kind: .reject, approvalID: summary.id, facts: .init(card))
+      }.buttonStyle(PhoneButtonStyle(.danger))
     }
     if !showsTopWithdraw, approval.canWithdraw {
-      withdrawPrompt
+      withdrawPrompt(card)
     }
     if approval.standing == .open {
       Button("Leave for now") { dismiss() }.buttonStyle(PhoneButtonStyle(.secondary))
@@ -397,62 +494,65 @@ struct ApprovalScreen: View {
     }
   }
 
-  @ViewBuilder
-  private func decisionSheet(_ active: DecisionSheet, card: ApprovalCard, warning: String) -> some View {
-    switch active {
-    case .withdraw:
-      PhoneSheet(title: "Take back approval", onClose: { sheet = nil }) {
-        Text("Take back this approval?").factoryFont(.h2).foregroundStyle(theme.heading)
-        FactoryBanner(
-          tone: .attention, title: "Only before shipping begins",
-          message: "Takes back your approval of this exact request as long as no push or merge step has started.")
-        FactoryCard {
-          Text(verbatim: card.title).factoryFont(.bodyStrong).foregroundStyle(theme.heading)
-          FactoryKeyValueRow("Request digest", value: String(card.digest.rawValue.prefix(19)), monospacedValue: true)
-        }
-        Button("Take back approval") {
-          sheet = nil
-          Task { _ = await approval.withdraw(); await board.refresh() }
-        }.buttonStyle(PhoneButtonStyle(.danger)).disabled(!approval.offers(.withdraw(summary.id, digest: summary.digest)))
+  private func sheetRequestCard(_ card: ApprovalCard) -> some View {
+    FactoryCard {
+      Text(verbatim: card.title).factoryFont(.bodyStrong).foregroundStyle(theme.heading)
+      FactoryKeyValueRow("Request digest", value: String(card.digest.rawValue.prefix(19)), monospacedValue: true)
+    }
+  }
+
+  private func submitSheet(_ active: DecisionConfirmation, send: @escaping () async -> Bool) {
+    if let reason = active.closureReason(approval: approval) { closeConfirmation(notice: reason); return }
+    closeConfirmation()
+    Task {
+      if await !send() {
+        closedNotice = active.closureReason(approval: approval) ?? "This decision is no longer offered right now. Nothing was sent."
       }
-    case .approve, .reject:
-      let isApprove = active == .approve
+      await board.refresh()
+    }
+  }
+
+  @ViewBuilder
+  private func decisionSheet(_ active: DecisionConfirmation, card: ApprovalCard, warning: String) -> some View {
+    let ready = active.isReadyToSend(approval: approval, code: code, reason: rejectReason)
+    switch active.kind {
+    case .withdraw:
+      PhoneSheet(title: "Take back approval", onClose: { closeConfirmation() }) {
+        Text("Take back this approval?").factoryFont(.h2).foregroundStyle(theme.heading)
+        FactoryBanner(tone: .attention, title: "Only before shipping begins", message: ApprovalPresentation.withdrawConsequence)
+        sheetRequestCard(card)
+        Button("Take back approval") { submitSheet(active) { await approval.withdraw() } }
+          .buttonStyle(PhoneButtonStyle(.danger)).disabled(!ready)
+      }
+    case .approve(let question):
+      let steps = StepPresentation.rows(for: card.steps, lines: card.lines)
       let trimmedCode = code.trimmingCharacters(in: .whitespacesAndNewlines)
-      let trimmedReason = rejectReason.trimmingCharacters(in: .whitespacesAndNewlines)
-      let candidate: FactoryCommand.Action = isApprove
-        ? .approve(summary.id, digest: summary.digest, code: approval.question == .code ? trimmedCode : nil)
-        : .reject(summary.id, digest: summary.digest, reason: trimmedReason)
-      let ready = approval.offers(candidate) && (isApprove ? (approval.question == .yes || !trimmedCode.isEmpty) : !trimmedReason.isEmpty)
-      PhoneSheet(title: isApprove ? "Confirm approval" : "Confirm rejection", onClose: { sheet = nil }) {
-        Text(isApprove ? "Approve this change?" : "Reject and end item?").factoryFont(.h2).foregroundStyle(theme.heading)
+      PhoneSheet(title: "Confirm approval", onClose: { closeConfirmation() }) {
+        Text("Approve this change?").factoryFont(.h2).foregroundStyle(theme.heading)
         FactoryBanner(
-          tone: (!isApprove || card.critical.isCriticalOrUnknown) ? .danger : .attention,
-          title: isApprove ? (card.critical.isCriticalOrUnknown ? "Critical — cannot be undone" : "Confirm exact request") : "Cannot be undone",
-          message: isApprove ? warning : "Rejecting ends the work on this ticket permanently. Nothing will ship.")
-        FactoryCard {
-          Text(verbatim: card.title).factoryFont(.bodyStrong).foregroundStyle(theme.heading)
-          if isApprove, let commit = card.steps.compactMap(\.commit).first {
-            FactoryKeyValueRow("Commit", value: String(commit.prefix(12)), monospacedValue: true)
-          }
-          FactoryKeyValueRow("Request digest", value: String(card.digest.rawValue.prefix(19)), monospacedValue: true)
+          tone: card.critical.isCriticalOrUnknown ? .danger : .attention,
+          title: card.critical.isCriticalOrUnknown ? "Critical — cannot be undone" : "Confirm exact request",
+          message: warning)
+        if !card.warnings.isEmpty {
+          FactoryBanner(tone: .attention, title: "Warnings on this request", message: card.warnings.map(\.text).joined(separator: "\n"))
         }
-        if isApprove, let problem = approval.questionProblem {
-          FactoryBanner(tone: .danger, title: "Confirmation unavailable", message: problem.textOnce)
-          Button("Try again") { Task { await approval.prepare() } }.buttonStyle(PhoneButtonStyle(.secondary))
-        } else if isApprove, approval.question == .code {
-          PhoneField(label: "One-time authenticator code", prompt: "6-digit code", text: $code)
-        } else if !isApprove {
-          PhoneField(label: "Reason (required)", prompt: "Why reject this change?", text: $rejectReason, multiline: true)
-        }
-        Button(isApprove ? "Confirm approval" : "Reject and end item") {
-          sheet = nil
-          if isApprove {
-            let c: String? = approval.question == .code ? trimmedCode : nil; code = ""
-            Task { _ = await approval.approve(code: c); await board.refresh() }
-          } else {
-            Task { _ = await approval.reject(reason: trimmedReason); await board.refresh() }
-          }
-        }.buttonStyle(PhoneButtonStyle(isApprove ? .primary : .danger)).disabled(!ready)
+        sheetRequestCard(card)
+        if !steps.isEmpty { stepsCard(steps) }
+        if question == .code { PhoneField(label: "One-time authenticator code", prompt: "6-digit code", text: $code, isSecure: true) }
+        Button("Confirm approval") {
+          let c: String? = question == .code ? trimmedCode : nil
+          submitSheet(active) { await approval.approve(code: c) }
+        }.buttonStyle(PhoneButtonStyle(.primary)).disabled(!ready)
+      }
+    case .reject:
+      let trimmedReason = rejectReason.trimmingCharacters(in: .whitespacesAndNewlines)
+      PhoneSheet(title: "Confirm rejection", onClose: { closeConfirmation() }) {
+        Text("Reject and end item?").factoryFont(.h2).foregroundStyle(theme.heading)
+        FactoryBanner(tone: .danger, title: "Cannot be undone", message: ApprovalPresentation.rejectConsequence)
+        sheetRequestCard(card)
+        PhoneField(label: "Reason (required)", prompt: "Why reject this change?", text: $rejectReason, multiline: true)
+        Button("Reject and end item") { submitSheet(active) { await approval.reject(reason: trimmedReason) } }
+          .buttonStyle(PhoneButtonStyle(.danger)).disabled(!ready)
       }
     }
   }
