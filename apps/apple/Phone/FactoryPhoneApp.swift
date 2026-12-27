@@ -23,7 +23,12 @@ struct FactoryPhoneApp: App {
       FactoryThemeRoot(appearance: appearance) {
         #if DEBUG
           if CommandLine.arguments.contains("-runTests") {
-            Color.clear.task { exit(await PhoneBehaviorTests.runAll() ? 0 : 1) }
+            Color.clear.task {
+              let passed = await PhoneBehaviorTests.runAll()
+              // The program that started the app passes its lines on. The last ones were missing once on a busy machine.
+              try? await Task.sleep(for: .seconds(2))
+              exit(passed ? 0 : 1)
+            }
           } else if CommandLine.arguments.contains("-recordPhone") {
             PhoneBehaviorTests.RecordedRoot(appearance: appearance)
           } else {

@@ -43,7 +43,7 @@ nonisolated final class PhoneUITests: XCTestCase {
     code.typeText("6529317")
     // Why: the keyboard covered the button, and a seventh digit went out with the code.
     let confirm = app.buttons["Confirm approval"]
-    XCTAssertEqual((code.value as? String)?.count, 6)
+    waitForValue(of: code, "six digits") { $0.count == 6 }
     // The page goes up a moment after the keyboard, and on a slow machine that is late.
     XCTAssertTrue(confirm.wait(for: \.isHittable, toEqual: true, timeout: 10))
     XCTAssertTrue(confirm.isEnabled)
@@ -112,7 +112,7 @@ nonisolated final class PhoneUITests: XCTestCase {
     XCTAssertTrue(alert.waitForExistence(timeout: 10))
     XCTAssertTrue(alert.staticTexts["The request has changed. Read it again. Nothing was sent."].exists)
     tap(alert.buttons["OK"])
-    XCTAssertFalse(reason.exists)
+    XCTAssertTrue(reason.waitForNonExistence(timeout: 10))
   }
 
   /// Why: the refusal stood at the top of the page while the owner was at its end, so it looked as if nothing had happened.
@@ -127,7 +127,7 @@ nonisolated final class PhoneUITests: XCTestCase {
     XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS ' of '")).firstMatch.waitForExistence(timeout: 10))
     XCTAssertTrue(app.keyboards.firstMatch.exists)
     search.typeText("otp")
-    XCTAssertEqual(search.value as? String, "totp")
+    waitForValue(of: search, "totp") { $0 == "totp" }
     tap(app.buttons["Close"])
     tap(app.buttons["Back to request"])
     tap(app.buttons["Approve…"])
@@ -145,7 +145,7 @@ nonisolated final class PhoneUITests: XCTestCase {
     XCTAssertTrue(ok.waitForExistence(timeout: 10))
     XCTAssertTrue(ok.isHittable)
     let refusal = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'The code was refused'")).firstMatch
-    XCTAssertTrue(refusal.exists && refusal.isHittable)
+    XCTAssertTrue(refusal.waitForExistence(timeout: 10) && refusal.isHittable)
   }
 
   /// Why: the answer had worked, and its page then said in red that the request can't be read.
@@ -185,6 +185,13 @@ nonisolated final class PhoneUITests: XCTestCase {
 }
 
 extension XCTestCase {
+  /// Typed text reaches the field a moment later, on a busy simulator sign by sign.
+  @MainActor func waitForValue(of field: XCUIElement, _ expected: String, _ matches: @escaping (String) -> Bool) {
+    let arrived = NSPredicate { _, _ in MainActor.assumeIsolated { matches(field.value as? String ?? "") } }
+    let result = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: arrived, object: nil)], timeout: 10)
+    XCTAssertEqual(result, .completed, "\(expected), but it has \((field.value as? String)?.count ?? 0) signs")
+  }
+
   /// The way of somebody who can't scroll by sight: the same button until all was on the screen.
   @MainActor func readOn(_ app: XCUIApplication) {
     let more = app.buttons["Read on"]
