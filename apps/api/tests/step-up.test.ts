@@ -296,7 +296,7 @@ test("rejects stepup arguments without echoing them or touching the store", (t) 
     assert.equal(result.stdout, "");
     assert.equal(
       result.stderr,
-      'Invalid step-up command. Use: FACTORY_SECRETS_ROOT="$HOME/.factory/secrets" node apps/api/src/main.ts stepup enroll\n',
+      'Invalid step-up command. Use: FACTORY_LOGIN_ROOT="$HOME/.factory/logins" FACTORY_SECRETS_ROOT="$HOME/.factory/secrets" node apps/api/src/main.ts stepup enroll\n',
     );
     assert.ok(!result.stderr.includes(canary));
   }

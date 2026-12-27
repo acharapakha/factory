@@ -63,7 +63,7 @@ type Answer<T> = Promise<Result<T, ApprovalProblem>>;
 
 export interface ApprovalApiDeps {
   /** Opens a project, or `_instance`, exactly as far as this caller may. */
-  resolve(principal: ClientPrincipal, ref: string): Promise<Result<ProjectContext, "not_found">>;
+  resolve(principal: ActorRef | ClientPrincipal, ref: string): Promise<Result<ProjectContext, "not_found">>;
   /** The one person who may approve everything. Nobody else can, whatever they may open. */
   readonly owner: ActorRef;
   /** Whether a program with a login of its own may approve what no rule calls critical. */
@@ -313,10 +313,11 @@ export function approvalApi(deps: ApprovalApiDeps) {
     return stored?.waiter.kind === "item" && stored.bundle ? { ctx, owner, stored } : null;
   }
 
-  /** `open` for a read. A chat of the owner gets no further than this. */
+  /** `open` for a read. A chat of the owner gets no further than this, and only while the owner owns the installation. */
   async function openToRead(caller: Caller, approvalId: string) {
     const { principal, projectId } = caller;
     if (!readsFor(principal, deps.owner)) return open(caller, approvalId);
+    if (!(await deps.resolve(deps.owner, "_instance")).ok) return null;
     const project = await deps.resolve(principal, projectId);
     return project.ok ? withCard(project.value, null, approvalId) : null;
   }

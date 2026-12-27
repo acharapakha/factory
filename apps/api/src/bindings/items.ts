@@ -85,7 +85,7 @@ export async function openItems(
     return true;
   };
   const { db: opened, close } = await openDatabase(login, 8);
-  const database = chatReach(opened, owner);
+  const database = chatReach(opened, logins.owner);
   const db = servedProjects(database, served);
   const source = await projectSource(tracker, db, env).catch(async (error: unknown) => {
     await close();
@@ -104,18 +104,16 @@ export async function openItems(
     ...stepBindings(db, servingBuild),
     ...commandBindings(approving),
     ...ticketBindings(db, source),
-    ...(owner
-      ? instanceProjects({
-          owner,
-          readiness,
-          folder: requests,
-          async ownsInstance(who) {
-            const instance = await opened.resolveScope(who, "_instance");
-            return instance.ok && isOwner(instance.value);
-          },
-          listProjects: (caller) => db.listProjects(caller),
-        })
-      : []),
+    ...instanceProjects({
+      owner: logins.owner,
+      readiness,
+      folder: requests,
+      async ownsInstance(who) {
+        const instance = await opened.resolveScope(who, "_instance");
+        return instance.ok && isOwner(instance.value);
+      },
+      listProjects: (caller) => db.listProjects(caller),
+    }),
     // Before the first login there is nobody who could approve.
     ...(owner
       ? approvalBindings({

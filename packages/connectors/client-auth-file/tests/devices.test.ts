@@ -115,6 +115,17 @@ test("a different --via leaves the original delegated login intact", async (t) =
   assert.equal(result.value.actor.via, "bridge");
 });
 
+// Why: a dropped option would leave the owner believing in a login that they don't have.
+test("a login for chats takes no program and no channel, new or renewed", async (t) => {
+  const { file, logins } = setup(t);
+  await logins.create("chats", undefined, undefined, true);
+  const before = readFileSync(file, "utf8");
+  await assert.rejects(logins.create("more", "bridge", undefined, true), { code: "chats" });
+  await assert.rejects(logins.create("more", undefined, "web", true), { code: "chats" });
+  await assert.rejects(logins.create("chats", undefined, "api"), { code: "chats" });
+  assert.equal(readFileSync(file, "utf8"), before);
+});
+
 // A replacement after the size check can still be a valid checksummed snapshot.
 test("the limit applies to the actual bytes returned by the store", async (t) => {
   const { root, file, store, logins } = setup(t);

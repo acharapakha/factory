@@ -247,7 +247,6 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
         const response = structuredClone(input);
         const { approvalId, expectedDigest, decision } = response;
         if (
-          repo.chatOf !== undefined ||
           repo.actor.onBehalfOf === undefined ||
           repo.actor.via === undefined ||
           !C.validateApprovalResponse(response) ||
@@ -471,7 +470,9 @@ export async function recordApproval(
   principal?: C.ClientPrincipal,
 ) {
   const client = structuredClone(principal);
-  const { actor } = repository(ctx);
+  const { actor, chatOf } = repository(ctx);
+  // Every write on an approval passes here. A chat only reads them.
+  if (chatOf !== undefined) refuse("invalid_request", "approval");
   const record = recordActivityWith(bind(ctx, policy, client), "area_first");
   const identity = approvalIdentity(actor, request, client);
   for (let attempt = 1; ; attempt += 1) {

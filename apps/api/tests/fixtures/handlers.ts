@@ -33,7 +33,7 @@ export async function callHandlers(
         host: "127.0.0.1", port: Number(process.env.POSTGRES_PORT), database: "factory", max: 2,
         password: { revealText: () => process.env.FACTORY_APP_PASSWORD }, ready: { open: true },
       });
-      const db = chatReach(opened, owner);
+      const db = chatReach(opened, async () => owner);
       const handlers = new Map(${bindings});
       const outcomes = [];
       for (const { caller, operation, input, path } of calls) {

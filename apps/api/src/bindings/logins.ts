@@ -22,23 +22,39 @@ const messages: Record<LoginError["code"], string> = {
 
 class InvalidCommand extends Error {}
 class OwnerOnly extends Error {}
+class NoValidLogin extends Error {}
 
 export function operatorError(error: unknown) {
   if (error instanceof InvalidCommand) return "Invalid login command.";
   if (error instanceof OwnerOnly) return "Only the owner can do this. Set FACTORY_TOKEN to the owner's own login.";
+  if (error instanceof NoValidLogin)
+    return "FACTORY_TOKEN holds no valid login. If you are the owner, run: unset FACTORY_TOKEN. Then make a new login with: login create <device>";
   if (error instanceof LoginError) return messages[error.code];
   if (error instanceof StepUpSetupError) return stepUpError(error);
   return "Login command failed.";
 }
 
 /**
- * Keeps a program from making itself another login with the token it was given. A login for chats is made in the owner's
+ * Keeps a program from making itself another login with the token it was given, also once that has ended. A login for chats is made in the owner's
  * name, so that one needs the owner's own token. Whoever can write the login folder can still go around this.
  */
 async function ownerAtTerminal(needed: boolean) {
   const token = process.env.FACTORY_TOKEN;
-  const login = token ? await clientAuth(token).authenticate() : undefined;
-  if (login?.ok ? !login.value.verifiedOwnerChannel : needed) throw new OwnerOnly();
+  if (!token) {
+    if (needed) throw new OwnerOnly();
+    return;
+  }
+  const login = await clientAuth(token).authenticate();
+  if (login.ok) {
+    if (!login.value.verifiedOwnerChannel) throw new OwnerOnly();
+    return;
+  }
+  // Throws when the folder or the store is the reason. Before the first login no token can be valid.
+  await logins.list().catch((error: unknown) => {
+    if (!(error instanceof LoginError && error.code === "none")) throw error;
+  });
+  // A withdrawn or expired login of a program looks the same as the owner's, so none of them goes on.
+  throw new NoValidLogin();
 }
 
 export async function operator(args: string[]) {

@@ -59,13 +59,13 @@ export function openStore(options: Options, grant: "grant" | "setup" = "grant") 
     /** Whether the caller owns the project. A member may open it, too. */
     isOwner: (context: ProjectContext) => issued.get(context)?.owner === true,
 
-    /** The projects a person, an agent or a service has a grant on. */
-    async listProjects(principal: ActorRef): Promise<readonly ProjectId[]> {
+    /** The projects a person, an agent or a service has a grant on. With `owned` only those it owns. */
+    async listProjects(principal: ActorRef, owned = false): Promise<readonly ProjectId[]> {
       const key = principalKey(principal);
       if (!key) return [];
       const ids = await transact(
         "",
-        async (run) => ({ readOnly: true, ids: await run(openProjects, key) }),
+        async (run) => ({ readOnly: true, ids: await run(openProjects, key, owned) }),
         async (_tx, held) => held.ids,
       );
       return ids.map((id) => {

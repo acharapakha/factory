@@ -42,17 +42,14 @@ export const mayCall = (caller: ClientPrincipal, operationId: string): boolean =
 
 type Database = Pick<ReturnType<typeof openRepositories>, "listProjects" | "resolveScope">;
 
-/** Opens what `owner` owns to their chats, as a member, so storage still refuses what only the owner may write. */
-export function chatReach(db: Database, owner: ActorRef | undefined): Database {
-  const resolveScope: Database["resolveScope"] = (caller, ref, sponsor) =>
-    db.resolveScope(caller, ref, isChat(caller) ? owner : sponsor);
+/**
+ * Opens what the owner owns to their chats, as a member, so storage still refuses what only the owner may write.
+ * `owner` is asked each time, because the first login can come after the start.
+ */
+export function chatReach(db: Database, owner: () => Promise<ActorRef | undefined>): Database {
   return {
-    resolveScope,
-    async listProjects(caller) {
-      if (!isChat(caller)) return db.listProjects(caller);
-      const found = await db.listProjects(caller, owner);
-      const opened = await Promise.all(found.map(async (id) => (await resolveScope(caller, id)).ok));
-      return found.filter((_, index) => opened[index]);
-    },
+    resolveScope: async (caller, ref, sponsor) =>
+      db.resolveScope(caller, ref, isChat(caller) ? await owner() : sponsor),
+    listProjects: async (caller) => db.listProjects(caller, isChat(caller) ? await owner() : undefined),
   };
 }

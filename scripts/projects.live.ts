@@ -10,6 +10,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { type TestContext, test } from "node:test";
+import { setTimeout } from "node:timers/promises";
 import { promisify } from "node:util";
 import { toolClient } from "../apps/cli/tests/tool-client.ts";
 import { seedRepository } from "../apps/worker/tests/stand-ins/code-host.ts";
@@ -305,7 +306,9 @@ test("a request goes on after the launcher dies in each of its steps", only("cra
   const asked = tool.call("project_add", { repository: "octo/docs", team: "Documents" }).catch(() => undefined);
   const ids = new Set<string>();
   for (const next of [...others, undefined]) {
-    const [, signal] = await factory.closed;
+    const died = await Promise.race([factory.closed, setTimeout(240_000, undefined, { ref: false })]);
+    assert.ok(died, `the launcher never came to its next step: ${JSON.stringify((await tool.call("projects")).json)}`);
+    const [, signal] = died;
     assert.equal(signal, "SIGKILL", last(said));
     assert.ok(!existsSync(dying), "the launcher did not die where it should");
     for (const name of readdirSync(join(at.home, "project-requests")).filter((name) => name.endsWith(".state.json")))

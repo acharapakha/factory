@@ -19,7 +19,7 @@ Owns issuance, rotation, revocation and verification behind client-auth. The ser
 ## Interface
 
 - `bindClientAuth(read, now?)` binds a request to a fresh read of login records and an epoch millisecond clock. It preserves the stored principal, including delegation.
-- `deviceLogins(root, files, now?)` exposes that binding as `clientAuth` and local `create`, `list` and `revoke` operations. `create(device, via?, channel?, chats?)` reveals the credential once after commit. A direct login uses `api` by default or an explicit `api`, `web`, `macos` or `ios`. A delegated login takes only `via`. With `chats` the login is for the chats of the owner: it has the origin `chat`, its own scope, and names the device as the intermediary. Reusing the device rotates its session and credential and preserves its channel or delegation. A login never changes between these kinds. `list()` includes `channel` for direct logins, `via` for delegated ones, and also `chats` for one that chats use.
+- `deviceLogins(root, files, now?)` exposes that binding as `clientAuth` and local `create`, `list` and `revoke` operations. `create(device, via?, channel?, chats?)` reveals the credential once after commit. A direct login uses `api` by default or an explicit `api`, `web`, `macos` or `ios`. A delegated login takes only `via`. With `chats`, which takes neither `via` nor `channel`, the login is for the chats of the owner: it has the origin `chat`, its own scope, and names the device as the intermediary. Reusing the device rotates its session and credential and preserves its channel or delegation. A login never changes between these kinds. `list()` includes `channel` for direct logins, `via` for delegated ones, and also `chats` for one that chats use.
 
 ## State
 
@@ -34,7 +34,7 @@ A login moves between these states:
 | withdrawn | valid, with a new credential      | withdrawn | withdrawn    | unauthenticated                 |
 | expired   | valid, with a new credential      | withdrawn | —            | unauthenticated                 |
 
-A version from before the origin `chat` reports a store that holds such a login as unavailable, for every login in it.
+A version from before the origin `chat` reports a store that holds such a login as unavailable, for every login in it, also once that login is withdrawn. No command removes an entry.
 
 Each login expires 30 days after `issuedAt`. A nonpositive clock or a time before the matched login was issued makes authentication unavailable. Creation requires a positive time at least as late as every stored issue time. A clock set back inside a login's 30 days is accepted, even after a previous request saw it expire.
 

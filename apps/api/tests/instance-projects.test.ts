@@ -52,18 +52,24 @@ const SERVICE = `
     "second-chat": { ...chat, principalScopeId: "second-chat" },
     stranger: principal("stranger"),
     "chat-of-stranger": chatOf(principal("stranger")),
+    leaving: person, "leaving-chat": chat,
     unverified: { ...person, origin: "connector", verifiedOwnerChannel: false, channel: undefined },
   };
   delete callers.unverified.channel;
   const readiness = projectReadiness(process.env);
+  // Such a login is withdrawn as soon as its first request has begun.
+  const known = (who) => {
+    const caller = callers[who];
+    if (who.startsWith("leaving")) delete callers[who];
+    return caller ? { ok: true, value: caller } : { ok: false, error: "unauthenticated" };
+  };
   const server = await startHttp({
     host: "127.0.0.1", port: 0,
-    clientAuth: (token) => ({ authenticate: async () => callers[token.slice(6)]
-      ? { ok: true, value: callers[token.slice(6)] } : { ok: false, error: "unauthenticated" } }),
+    clientAuth: (token) => ({ authenticate: async () => known(token.slice(6)) }),
     checks: { protectedValues: ["protected-value"], scanner: { scan: async (bytes) =>
       ({ ok: true, value: Buffer.from(bytes).includes("synthetic-secret") ? [{ kind: "rule" }] : [] }) } },
   }, instanceProjects({
-    owner: person.actor, readiness, folder: process.env.FACTORY_PROJECT_REQUESTS,
+    owner: async () => person.actor, readiness, folder: process.env.FACTORY_PROJECT_REQUESTS,
     ownsInstance: async (who) => ("actor" in who ? who.actor : who).actorId === person.actor.actorId,
     listProjects: async () => readiness.served().filter((id) => id !== process.env.HIDDEN),
   }));
@@ -193,7 +199,18 @@ test("the same request gives the same answer, also while the queue is closed, an
   assert.equal(files().length, 1);
 });
 
-test("a secret, an unusable name or an unknown field stores nothing", async (t) => {
+// Why: a request can stand in line behind others. Whoever withdraws a login meanwhile must not find a project added.
+test("a login withdrawn after its request began asks for nothing and learns nothing", async (t) => {
+  const { ask, files } = await setup(t);
+  await assert.rejects(ask("leaving"), problem("unauthenticated"));
+  assert.deepEqual(files(), []);
+  // A repeat would tell it how far the project has come.
+  const requestId = randomUUID();
+  await ask("chat", { requestId });
+  await assert.rejects(ask("leaving-chat", { requestId }), problem("unauthenticated"));
+});
+
+test("a secret or an unusable name stores nothing", async (t) => {
   const { ask, files } = await setup(t);
   for (const linearTeam of ["synthetic-secret", "protected-value", "token-chat"])
     await assert.rejects(ask("chat", { linearTeam }), problem("quarantined"), linearTeam);
@@ -298,9 +315,36 @@ test("the list shows each caller their own requests and only the projects they c
 });
 
 test("a project the caller can't open isn't named", async (t) => {
-  const { as, publish } = await setup(t, { HIDDEN: second });
+  const { ask, as, publish, progress } = await setup(t, { HIDDEN: second });
   publish({ open: true }, { served: [first, second] });
   assert.deepEqual(row(await as("owner").listInstanceProjects(), "docs"), []);
+  // Also when they asked for it themselves.
+  await ask("owner");
+  progress("docs", { projectId: second, state: "ready", found });
+  assert.deepEqual(row(await as("owner").listInstanceProjects(), "docs"), []);
+});
+
+// Why: clients refuse a whole list for one bad row, so one odd file would hide every project.
+test("the list stays readable when files and launcher disagree", async (t) => {
+  const { ask, as, publish, progress, folder } = await setup(t);
+  await ask("chat");
+  await ask("chat", { name: "site" });
+  for (const name of ["docs", "site"]) progress(name, { projectId: second, state: "setting_up" });
+  const withId = async () => {
+    const { projects } = await as("chat").listInstanceProjects();
+    return projects.filter(({ projectId }) => projectId === second).length;
+  };
+  assert.equal(await withId(), 1, "two requests name one project");
+  publish({ open: true }, { served: [first, second], ready: [first] });
+  assert.equal(await withId(), 1, "and it is served");
+
+  // Served already, while its request still says that it is checked. This chat didn't ask for it.
+  for (const name of ["docs", "site"]) progress(name, { projectId: second, state: "checking" });
+  const other = await as("second-chat").listInstanceProjects();
+  assert.deepEqual(row(other, "docs"), [{ name: "docs", projectId: second, state: "starting" }]);
+
+  chmodSync(folder, 0o755);
+  await assert.rejects(as("chat").listInstanceProjects(), problem("POLICY_STORE_UNAVAILABLE"));
 });
 
 test("a refusal gives its reason, and a file that can't be read gives nothing away", async (t) => {
