@@ -466,3 +466,45 @@ test("single-project map keeps both the project-selected and legacy routes", asy
   assert.equal((await post(`${plain.url}/host/v1/projects/${p1}/binding`, bind)).status, 404);
   assert.deepEqual(plain.asked, []);
 });
+
+// Even a plausible lowercase word is private unless the host knows it as a tool.
+test("only closed activity and timing samples reach the selected project's store", async (t) => {
+  const calls: unknown[] = [];
+  const accept = async (sample: unknown) => {
+    calls.push(sample);
+    return true as const;
+  };
+  const host = { ...stubHost().host, activity: accept, timing: accept };
+  const server = await serveHostQuestions(new Map([[scope.projectId, host]]), key);
+  t.after(() => server.close());
+  const path = `${server.url}/host/v1/projects/${scope.projectId}/`;
+  const target = { logicalTurn: execution.logicalTurn, fence };
+  const row = { sequence: 1, elapsedMs: 1, phase: "tool", tool: "run", call: 1, callCount: 1, status: "working" };
+  const batch = { ...target, startedAtMs: 10, batch: 1, role: "writer", rows: [row] };
+  const timing = { ...target, startMs: 11, endMs: 12, toolMs: 1, callCount: 1, incomplete: false };
+  for (const [name, sample] of [
+    ["activity", batch],
+    ["timing", timing],
+  ] as const) {
+    for (const extra of [
+      { text: "private" },
+      { fence: { ...fence, login: "private" } },
+      { logicalTurn: { ...target.logicalTurn, projectId: "another" } },
+    ])
+      assert.equal((await post(path + name, { ...sample, ...extra })).status, 400);
+    assert.equal((await post(path + name, sample)).status, 200);
+  }
+  for (const extra of [
+    { role: "private" },
+    { role: "reviewer", rows: [{ ...row, tool: "write_file" }] },
+    { batch: 0 },
+    { rows: [{ ...row, tool: "private" }] },
+    { rows: [{ ...row, arguments: {} }] },
+    { rows: [{ ...row, call: null }] },
+    { rows: [row, row] },
+    { rows: Array.from({ length: 33 }, (_, i) => ({ ...row, sequence: i + 1 })) },
+  ])
+    assert.equal((await post(`${path}activity`, { ...batch, ...extra })).status, 400);
+  assert.equal((await post(`${path}timing`, { ...timing, toolMs: "private" })).status, 400);
+  assert.deepEqual(calls, [batch, timing]);
+});

@@ -116,9 +116,11 @@ export async function runnerAnswers(
   projects: string[],
   open: (id: string) => boolean,
   checked: NonNullable<HostQuestions["checked"]>,
+  observations: Pick<HostQuestions, "activity" | "timing"> = {},
 ) {
   const unasked = async () => assert.fail("not asked at a start");
   const questions: HostQuestions = {
+    ...observations,
     checked,
     binding: unasked,
     original: unasked,

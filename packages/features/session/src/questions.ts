@@ -19,6 +19,7 @@ import {
   validateTurnExecution,
 } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
+import { type ActivityBatch, isActivity, isTiming, type TimingSample } from "./samples.ts";
 
 /** Identical programs can have separate checks, even for the same model. */
 export function profileCheck(
@@ -58,7 +59,7 @@ export interface TurnUsed {
   readonly outputTokens: number;
 }
 export const MAX_RUNS = 100;
-/** What the session host may ask. All but the last four are about a run that must still be the live one. */
+/** What the session host may ask. */
 export interface HostQuestions {
   binding(request: BindRunTokenRequest): Promise<"bound" | "unbound" | "attempt_superseded">;
   /** What the named attempt was given to run, or `undefined` when it held the turn and was never given a batch. */
@@ -71,6 +72,8 @@ export interface HostQuestions {
   turn(execution: TurnExecution): Promise<TurnExecution>;
   /** The messages the turn has staged. */
   staged(execution: TurnExecution): Promise<RequestIdentity[]>;
+  activity?(question: ActivityBatch): Promise<true>;
+  timing?(question: TimingSample): Promise<true>;
   /** Replace the checks held in memory for new starts. */
   checked?(question: ProfileChecks): Promise<true>;
   /** Those of the runs whose item has ended, so nothing will read what they left on the host. */
@@ -193,6 +196,10 @@ export function ask(
   if (name === "checked")
     return reportsChecks(question) && matches(question.projectId) ? host.checked?.(question) : undefined;
   if (name === "open") return asksForProject(question) && matches(question.projectId) ? host.open(question) : undefined;
+  if (name === "activity")
+    return isActivity(question) && matches(question.logicalTurn.projectId) ? host.activity?.(question) : undefined;
+  if (name === "timing")
+    return isTiming(question) && matches(question.logicalTurn.projectId) ? host.timing?.(question) : undefined;
   if (name === "used") return isUsage(question) ? host.used(question) : undefined;
   if (!validateTurnExecution(question) || !matches(question.logicalTurn.projectId)) return undefined;
   if (name === "policy") return host.policy(question);

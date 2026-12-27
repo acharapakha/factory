@@ -3,6 +3,7 @@ import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { Worker } from "node:worker_threads";
 import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
 import { dockerRuntime } from "@acharapakha/factory-connectors/container-docker";
 import { claudeRuntime } from "@acharapakha/factory-connectors/runtime-claude";
@@ -104,6 +105,19 @@ export async function checkReports(
 
 export type CheckReports = Awaited<ReturnType<typeof checkReports>>;
 
+function observe(url: string, key: string, projectId: ProjectId, lifetime?: AsyncDisposableStack) {
+  try {
+    const observer = new Worker(new URL("./observer.ts", import.meta.url));
+    lifetime?.defer(async () => {
+      await observer.terminate();
+    });
+    observer.postMessage({ url, key, projectId });
+    return { observer };
+  } catch {
+    return {};
+  }
+}
+
 /**
  * Opens the session host of one project on this machine and checks each configured profile before any work is taken.
  * The values that no output may contain are the run's token with its digest, the runner's key and all account
@@ -115,6 +129,7 @@ export async function openSessionHost(
   hostId: string,
   report: (line: string) => void,
   checks?: CheckReports,
+  lifetime?: AsyncDisposableStack,
 ) {
   const { dataRoot, live, proxy, image, claude } = settings;
   const accounts = parseAccountEmails(
@@ -224,6 +239,7 @@ export async function openSessionHost(
       },
       contain: async (reason) => report(`Output of run ${runId} was withheld: ${reason}`),
     }),
+    ...observe(live.url, key, projectId, lifetime),
     used: answers.used,
     async facts(execution) {
       const stagedRequests = await answers.staged(execution);
