@@ -656,8 +656,8 @@ private final class Gate: Sendable {
   let stuck = await renewed(gate, device, server)
   _ = try await source(stuck)?.send(FactoryCommand(start))
   await until { stuck.stuck != nil }
-  /// The window is never on the screen.
-  func look(_ session: FactorySession, _ text: DynamicTypeSize, _ size: CGSize) async throws -> (Bool?, CGRect) {
+  /// The window is never on the screen. The last value is the height that a notch and a home bar leave free.
+  func look(_ session: FactorySession, _ text: DynamicTypeSize, _ size: CGSize) async throws -> (Bool?, CGRect, CGFloat) {
     let root = FactoryGate(session) { _ in Below() }.environment(\.dynamicTypeSize, text)
     #if os(macOS)
       let window = NSWindow(
@@ -675,6 +675,7 @@ private final class Gate: Sendable {
       let views = all(host)
       let below = try #require(views.first { $0 is Below.Mark })
       defer { window.close() }
+      let free = size.height
       let scrolls = views.compactMap { $0 as? NSScrollView }.first.map {
         ($0.documentView?.frame.height ?? 0) > $0.contentView.bounds.height && $0.contentView.bounds.height > size.height * 0.3
       }
@@ -692,20 +693,22 @@ private final class Gate: Sendable {
       }
       let views = all(host)
       let below = try #require(views.first { $0 is Below.Mark })
+      let free = size.height - host.safeAreaInsets.top - host.safeAreaInsets.bottom
       let scrolls = views.compactMap { $0 as? UIScrollView }.first.map {
         $0.contentSize.height > $0.bounds.height && $0.bounds.height > size.height * 0.3
       }
     #endif
-    return (scrolls, below.convert(below.bounds, to: host))
+    return (scrolls, below.convert(below.bounds, to: host), free)
   }
   let size = CGSize(width: 700, height: 340)
-  let (scroll, below) = try await look(stuck, .accessibility5, size)
+  let (scroll, below, free) = try await look(stuck, .accessibility5, size)
   #expect(scroll == true)
-  #expect(below.height > size.height * 0.4)
+  #expect(below.height > free * 0.4)
 
   // Without a notice the screens have it all.
   #expect(await stuck.answerStuck(try #require(stuck.stuck?.id), signIn: stuck.signInID, sendAgain: false))
-  #expect(try await look(stuck, .accessibility5, size).1.height == size.height)
+  let alone = try await look(stuck, .accessibility5, size)
+  #expect(abs(alone.1.height - alone.2) < 1)
 
   // The same for what has ended.
   gate.set { $0.disposition = "applied" }

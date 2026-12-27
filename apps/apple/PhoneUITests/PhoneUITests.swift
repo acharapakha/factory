@@ -76,10 +76,14 @@ nonisolated final class PhoneUITests: XCTestCase {
 
   @MainActor func testBoardOpensATicketWithoutShowingTrackerCodes() {
     let app = launch("-boardTest")
-    let ticket = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'LIB-51,'")).firstMatch
+    // The list draws only what is in sight, and a ticket that waits stands far down.
+    let ticket = app.buttons.matching(NSPredicate(format: "label CONTAINS 'LIB-51,'")).firstMatch
+    XCTAssertTrue(app.staticTexts["Board"].firstMatch.waitForExistence(timeout: 10))
+    for _ in 0..<12 where !(ticket.exists && ticket.isHittable) { app.swipeUp() }
     tap(ticket)
-    let dependency = app.staticTexts["LIB-12"]
+    // The row says both to VoiceOver. The texts inside it have no value.
+    let dependency = app.staticTexts.matching(
+      NSPredicate(format: "label == 'LIB-12' AND value CONTAINS 'State unknown'")).firstMatch
     XCTAssertTrue(dependency.waitForExistence(timeout: 10))
-    XCTAssertTrue((dependency.value as? String)?.contains("State unknown") == true)
   }
 }
