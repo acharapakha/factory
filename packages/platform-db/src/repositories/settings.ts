@@ -78,7 +78,7 @@ export function readSettingsLayer(ctx: ProjectContext, source: Source) {
 }
 type LayerChange = Source & { expectedRevision: number; values: Partial<C.SettingsValues>; effectiveFrom: string };
 
-async function lockSettings(tx: Tx, project: string, machine?: string) {
+export async function lockSettings(tx: Tx, project: string, machine?: string) {
   await tx.query(sql.lockSettings, `settings:${project}`);
   if (machine) await tx.query(sql.lockSettings, `machine:${machine}`);
 }

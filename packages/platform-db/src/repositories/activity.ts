@@ -30,6 +30,7 @@ import { enqueueIntent, type Intent } from "./outbox.ts";
 import { conflict, invalid } from "./refusal.ts";
 
 interface Repository {
+  client: ClientPrincipal | undefined;
   ownerChannel: string | undefined;
   actor: ActorRef;
   principalScopeId: string | undefined;
@@ -94,6 +95,7 @@ export function openRepositoriesFor(
       if (scope.ok) {
         const context = scope.value;
         issued.set(context, {
+          client,
           ownerChannel: client?.verifiedOwnerChannel ? client.channel : undefined,
           actor,
           principalScopeId: client?.principalScopeId,

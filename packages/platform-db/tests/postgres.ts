@@ -80,7 +80,7 @@ import {
   submitIntake,
 } from "../src/index.ts";
 import { type Expansion, migrationPlan } from "../src/migrate.ts";
-import { openDirectory, openSetupRepositories } from "../src/provision.ts";
+import { type CheckProjectChange, openDirectory, openSetupRepositories } from "../src/provision.ts";
 import { authorities, declareForLiveProofOnly, recordAudit } from "../src/statements.ts";
 import { type TurnWrite, write } from "./kill-child.ts";
 import { rebuildFromLedger } from "./rebuild-items.ts";
@@ -6104,6 +6104,7 @@ async function blockedWriter(owner: Client, table: string, blocker: number | nul
 async function raceWrites<A, B>(
   owner: Client,
   table:
+    | "project_changes"
     | "attempts"
     | "turns"
     | "runtime_releases"
@@ -6823,4 +6824,204 @@ test("a project is set up by the operator alone and opens for its services only 
   await assert.rejects(directory.claim({ ...claim(a), projectId: absent }), refused("not_available"));
   await raw.query("delete from public.projects where id=$1", [absent]);
   await raw.query("delete from public.project_grants where grant_kind=1 and target_project_id=$1", [instance]);
+});
+
+test("a project change spends its proof, moves setup and settles one receipt together", async (t) => {
+  const { db, owner } = await repositories(t);
+  const directory = openDirectory({
+    ...connection,
+    password: config.password("factory_migrator"),
+    max: 2,
+    ready: { open: true },
+  });
+  t.after(() => directory.close());
+  const client = proofChannels(crypto.randomUUID());
+  const projectId = crypto.randomUUID();
+  assert.ok(validateProjectId(projectId));
+  await owner.query("insert into public.projects values ($1,1,2,7)", [projectId]);
+  await enrol(owner, client.actor, [
+    [instance, "owner"],
+    [projectId, "owner"],
+  ]);
+  await owner.query(`set app.project_id='${projectId}'`);
+  const opened = await db.resolveScope(client, projectId);
+  assert.ok(opened.ok);
+  const ctx = opened.value;
+  const source = { layer: "project", subjectId: projectId } as const;
+  const user = { layer: "user", subjectId: client.actor.actorId, values: {}, hash: digest({}), revision: 3 } as const;
+  await recordSettingsLayer(ctx, identity("initial"), {
+    ...source,
+    expectedRevision: 0,
+    effectiveFrom: now,
+    values: { "policy.protected_paths": ["old"] },
+  });
+  const initial = await recordSnapshot(
+    ctx,
+    {
+      ...identity("snapshot"),
+      user,
+      machineId: "local",
+      resolvedAt: now,
+      labels: clear,
+      provenanceRef: "project-setup",
+    },
+    { scope: { projectId }, applyPoint: "next_session" },
+    resolveTestSettings,
+  );
+  const setup = {
+    provider: "claude",
+    profileId: "main",
+    workType: "ticket",
+    allowedTeamIds: ["team"],
+    configuration: { configId: "config", repos: [], connectors: [], profileImports: [] },
+  };
+  await owner.query("insert into public.project_setups values ($1,$2,sha256('file'),null,$3,$4,now())", [
+    projectId,
+    JSON.stringify(setup),
+    JSON.stringify(initial),
+    JSON.stringify(user),
+  ]);
+
+  const request = {
+    commandId: "protect",
+    operationName: "add_protected_path",
+    target: projectId,
+    payload: { path: "new" },
+    preconditions: {},
+    originalSchemaId: "urn:factory:settings:SettingsWriteCommand:1",
+    causation: observation.causation,
+    servingBuild: "test",
+  } as const;
+  const proof = {
+    tag: "verified",
+    challenge: { challengeId: "first", aggregateDigest: digest([7, 1]), expiresAt: Date.now() + 300_000 },
+  } as const;
+  const check: CheckProjectChange = ({ principal, projectVersion, layer, stored, request, now }) => {
+    assert.deepEqual(principal, client);
+    assert.equal(stored.ownerLayer.subjectId, client.actor.actorId);
+    assert.ok(now > 0);
+    const paths = [...(layer.values["policy.protected_paths"] ?? []), request.payload.path].sort();
+    return {
+      subjectDigest: digest([projectVersion, layer.revision]),
+      subject: { patch: { "policy.protected_paths": paths } },
+      resolve: resolveTestSettings,
+    };
+  };
+  const commit = () => directory.commitChange(ctx, request, proof, check);
+  const counts = async () =>
+    (
+      await owner.query(`select
+    (select count(*)::int from public.settings_layers) as layers,
+    (select count(*)::int from public.policy_revisions) as policies,
+    (select count(*)::int from public.settings_snapshots) as snapshots,
+    (select count(*)::int from public.project_changes) as changes,
+    (select count(*)::int from public.command_receipts) as receipts,
+    (select count(*)::int from public.command_channels) as channels`)
+    ).rows[0];
+  const before = await counts();
+
+  // A start already holds the row. Its ticket becomes visible only after the operator has begun waiting.
+  await owner.query("begin");
+  await owner.query("select from public.projects where id=$1 for share", [projectId]);
+  const pending = assert.rejects(commit(), { code: "ticket_open" });
+  await blockedWriter(owner, "projects");
+  await owner.query(
+    `insert into public.intakes values
+    ($1,'fresh','source','one',1,'ticket','task','{"disposition":"observed"}','{}',null,null,now())`,
+    [projectId],
+  );
+  await owner.query("commit");
+  await pending;
+  await owner.query('update public.intakes set record=\'{"disposition":"dismissed"}\'');
+  await owner.query("update public.projects set version=8 where id=$1", [projectId]);
+  await assert.rejects(commit(), { code: "stale_revision" });
+  await owner.query("update public.projects set version=7 where id=$1", [projectId]);
+  const expired = { ...proof, challenge: { ...proof.challenge, expiresAt: 1 } };
+  await assert.rejects(directory.commitChange(ctx, request, expired, check), { code: "step_up_required" });
+  const { channel: _, ...unverified } = client;
+  const bare = await db.resolveScope({ ...unverified, verifiedOwnerChannel: false }, projectId);
+  assert.ok(bare.ok);
+  await assert.rejects(directory.commitChange(bare.value, request, proof, check), { code: "not_owner" });
+
+  // The pinned owner copy must still be the one that contributed to this snapshot.
+  const replaceOwner = (revision: number) =>
+    owner.query("update public.project_setups set owner_layer=$1", [JSON.stringify({ ...user, revision })]);
+  await replaceOwner(4);
+  await assert.rejects(commit(), { code: "stale_revision" });
+  await replaceOwner(3);
+
+  // Fail at COMMIT, after even the receipt has been settled.
+  await owner.query(`create function public.reject_change() returns trigger language plpgsql
+    as $$begin raise exception 'abort'; end;$$;
+    create constraint trigger fail_change after insert on public.project_changes deferrable initially deferred
+    for each row execute function public.reject_change()`);
+  try {
+    await assert.rejects(commit(), code("rejected"));
+  } finally {
+    await owner.query("drop function public.reject_change() cascade");
+  }
+  assert.deepEqual(await counts(), before);
+  assert.deepEqual((await readProjectSetup(ctx))?.snapshot, initial);
+
+  const fresh = { ...proof, challenge: { ...proof.challenge, challengeId: "fresh" } };
+  const send = () => directory.commitChange(ctx, request, fresh, check);
+  const [first, repeat] = await raceWrites(owner, "project_changes", send, async () => {
+    await assert.rejects(
+      directory.exclusively(async () => {}),
+      { code: "busy" },
+    );
+    return send();
+  });
+  assert.equal(first.disposition, "applied");
+  assert.deepEqual(repeat, first);
+  assert.deepEqual(await readReceipt(ctx, request), first);
+  assert.deepEqual(await counts(), { layers: 2, policies: 2, snapshots: 2, changes: 1, receipts: 1, channels: 1 });
+  const saved = (await readProjectSetup(ctx))?.snapshot;
+  assert.ok(saved);
+  assert.deepEqual(first.resultingRef, saved.snapshotRef);
+  assert.deepEqual((await readSettingsLayer(ctx, source))?.values["policy.protected_paths"], ["new", "old"]);
+  assert.ok(saved.values["policy.protected_paths"].includes("new"));
+  assert.deepEqual(
+    (
+      await owner.query(`select actor_id,challenge_id,encode(subject_digest,'hex') as digest,
+    old_revision,new_revision,old_snapshot_id,new_snapshot_id from public.project_changes`)
+    ).rows,
+    [
+      {
+        actor_id: client.actor.actorId,
+        challenge_id: "fresh",
+        digest: fresh.challenge.aggregateDigest.slice(7),
+        old_revision: "1",
+        new_revision: "2",
+        old_snapshot_id: initial.snapshotRef.id,
+        new_snapshot_id: saved.snapshotRef.id,
+      },
+    ],
+  );
+
+  const changed = { ...request, payload: { path: "another" } };
+  await assert.rejects(directory.commitChange(ctx, changed, fresh, check), conflict);
+  const reused = { ...fresh, challenge: { ...fresh.challenge, aggregateDigest: digest([7, 2]) } };
+  await assert.rejects(directory.commitChange(ctx, { ...changed, commandId: "other" }, reused, check), {
+    code: "challenge_closed",
+  });
+  assert.deepEqual((await readProjectSetup(ctx))?.snapshot, saved);
+  assert.equal(await readReceipt(ctx, { commandId: "other" }), undefined);
+
+  await owner.query("update public.projects set lifecycle=4 where id=$1", [projectId]);
+  assert.deepEqual(await directory.commitChange(ctx, request, expired, check), first);
+  await assert.rejects(directory.commitChange(ctx, { ...request, commandId: "new" }, proof, check), {
+    code: "not_available",
+  });
+  for (const id of [projectId, instance]) {
+    const grant =
+      "update public.project_grants set state=$1 where target_project_id=$2 and principal_id=decode($3,'hex')";
+    await owner.query(grant, [2, id, key(client.actor)]);
+    await assert.rejects(send(), { code: "identity_closed" });
+    await owner.query(grant, [1, id, key(client.actor)]);
+  }
+  await owner.query("delete from public.project_grants where target_project_id=$1 and principal_id=decode($2,'hex')", [
+    instance,
+    key(client.actor),
+  ]);
 });
