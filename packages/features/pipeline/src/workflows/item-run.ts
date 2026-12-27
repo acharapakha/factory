@@ -16,6 +16,7 @@ import type {
   ResolutionScope,
   RunCommandSignal,
   RunOutcome,
+  RunStart,
   StageEvidence,
   TransitionRecordRequest,
   VerifiedHumanOutcome,
@@ -391,9 +392,16 @@ export class ItemRun {
 
   // Runs
 
+  // Replacements inherit the decided part and exact profile by run ID. A new round can reuse the assignment.
+  readonly delegated = new Map<RunId, Required<Pick<RunStart, "delegation" | "provider" | "profileId">>>();
+
   /** Only a single-writer stage uses the last child's identity. */
   lastRunId?: RunId;
   helper?: NonNullable<DelegationProgress["part"]>;
+
+  helperTimedOut() {
+    if (this.helper?.outcome === "failed") this.helper.outcome = "time_up";
+  }
 
   /** Ends every task that has not ended, and through it its run, leases and human step. Each is tried; then failures throw. */
   async cancelTasks(causeRef: Id): Promise<void> {
@@ -451,6 +459,8 @@ export class ItemRun {
   /** Follows a started child to its end; whatever that is, the run is closed once. */
   follow(runId: RunId, result: Promise<unknown>, byRole: boolean): void {
     this.lastRunId = runId;
+    const selector = this.delegated.get(runId)?.delegation;
+    if (selector?.variant === "helper") this.helper = { index: selector.partIndex, runId, outcome: "failed" };
     this.#closed.push(
       result.catch((error: unknown) => {
         // Noted at once: an item whose workflow fails runs no job any more, and still has to say it.

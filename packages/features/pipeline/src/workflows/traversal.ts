@@ -4,6 +4,7 @@ import type {
   DelegationNext,
   Id,
   ResolutionScope,
+  RunStart,
   Scope,
   StageRuntime,
   StageTurnRequest,
@@ -400,12 +401,15 @@ async function delegated(
     profileId = next.profileId;
     const taskId = next.variant === "helper" ? (`helper-${writerRunId}-${next.index}` as AssignmentId) : assignmentId;
     state.tasks[taskId] = { tag: "pending", assignmentId: taskId };
-    await startTask(run, { taskId, roleMode, provider: next.provider, profileId }, runtime);
+    const delegation: RunStart["delegation"] =
+      next.variant === "helper"
+        ? { variant: "helper", parentRunId: writerRunId, partIndex: next.index }
+        : { variant: next.variant, parentRunId: writerRunId };
+    await startTask(run, { taskId, roleMode, provider: next.provider, profileId }, runtime, delegation);
     const runId: RunId | undefined = run.lastRunId;
     if (!runId || runId === writerRunId)
       throw ApplicationFailure.nonRetryable("Missing next run", "invalid_transition");
     const helper = next.variant === "helper";
-    if (helper) run.helper = { index: next.index, runId, outcome: "failed" };
     const deadline = helper ? Math.min(until, Date.now() + next.timeLimitMs) : until;
     // The same backstop as the stage alarm if a job holds up the inbox.
     const alarm = new CancellationScope();
@@ -414,7 +418,7 @@ async function delegated(
         .run(async () => {
           await sleep(Math.max(1, deadline + LATE_MS - Date.now()));
           if (run.helper?.runId !== runId || !state.runs[runId]) return;
-          if (run.helper.outcome === "failed") run.helper.outcome = "time_up";
+          run.helperTimedOut();
           await run.commandRun(runId, "cancel", { causeRef: "helper_time_over" });
         })
         .catch(() => {});
@@ -424,7 +428,7 @@ async function delegated(
       alarm.cancel();
     }
     if (state.runs[runId]) {
-      if (run.helper && run.helper.outcome === "failed") run.helper.outcome = "time_up";
+      run.helperTimedOut();
       await run.commandRun(runId, "cancel", {
         causeRef: run.givenUp ?? (helper ? "helper_time_over" : "stage_time_over"),
       });
@@ -458,9 +462,14 @@ async function fail(run: ItemRun, cause: Id, assignmentId: AssignmentId | undefi
   return false;
 }
 
-async function startTask(run: ItemRun, plan: TaskPlan, runtime: StageRuntime): Promise<void> {
+async function startTask(
+  run: ItemRun,
+  plan: TaskPlan,
+  runtime: StageRuntime,
+  delegation?: RunStart["delegation"],
+): Promise<void> {
   const { state } = run;
-  const { taskId, provider, profileId, role, roleMode, humanSetup } = plan;
+  const { taskId, roleMode, humanSetup } = plan;
   const failover = state.tasks[taskId]?.tag === "waiting_quota";
   if (failover) await run.task(taskId, { type: "failover_decided" });
   if (state.tasks[taskId]?.tag === "pending") await run.task(taskId, { type: "deps_satisfied" });
@@ -492,6 +501,11 @@ async function startTask(run: ItemRun, plan: TaskPlan, runtime: StageRuntime): P
       : { runId: previous, reason: previous === revoked ? "revoke" : failover ? "failover" : "resume" };
   const runId = `run_${uuid4()}` as RunId;
   state.effectSeq += 1;
+  const binding =
+    delegation && plan.role === undefined
+      ? { delegation, provider: plan.provider, profileId: plan.profileId }
+      : previous && run.delegated.get(previous);
+  if (binding) run.delegated.set(runId, binding);
   const child = await startChild("session.RunWorkflow.v1", {
     workflowId: `run/${runId}`,
     parentClosePolicy: ParentClosePolicy.REQUEST_CANCEL,
@@ -502,9 +516,7 @@ async function startTask(run: ItemRun, plan: TaskPlan, runtime: StageRuntime): P
         traversalId,
         assignmentId: taskId,
         runId,
-        provider,
-        profileId,
-        role,
+        ...(binding || { provider: plan.provider, profileId: plan.profileId, role: plan.role }),
         roleMode,
         purpose: "standard",
         stageRuntime: runtime,
@@ -518,6 +530,6 @@ async function startTask(run: ItemRun, plan: TaskPlan, runtime: StageRuntime): P
     await settleSetup(runId);
   } finally {
     // Only now: a run that ended meanwhile must not finish its task before the wait it needs has begun.
-    run.follow(runId, child.result(), role !== undefined);
+    run.follow(runId, child.result(), !binding && plan.role !== undefined);
   }
 }

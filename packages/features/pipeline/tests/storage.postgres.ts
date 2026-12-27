@@ -509,7 +509,7 @@ test("only the chosen result passes a split implementation and only with a revie
       JSON.stringify([stage]),
     ]);
   const ask = (requestId: string) => assess({ ...stage, itemId, projectId, requestId });
-  const complete = async ({ logicalTurn, fence, runId }: typeof planner, headRevision?: string) => {
+  const complete = async ({ logicalTurn, fence, runId, content }: typeof planner, headRevision?: string) => {
     const input = { logicalTurn, fence };
     const batchId = `batch-${runId}`;
     const journalId = `journal-${digest(runId).slice(7)}`;
@@ -532,7 +532,8 @@ test("only the chosen result passes a split implementation and only with a revie
       parts: [
         { objective: "Write a parser", paths: ["parser"] },
         { objective: "Use the parser", paths: ["cli"], dependsOn: [0] },
-        { objective: "Read the tests", paths: ["tests"] },
+        { objective: "Write tests", paths: ["tests"] },
+        { objective: "Read the docs", paths: ["docs"] },
       ],
     };
     const stagedRequests =
@@ -551,6 +552,7 @@ test("only the chosen result passes a split implementation and only with a revie
       {
         labels: clean,
         resultRef: journalId,
+        ...(content.delegation && { report: { digest: digestBytes(Buffer.from(runId)), size: runId.length } }),
         completion: {
           ...input,
           variant: "completed",
@@ -597,16 +599,19 @@ test("only the chosen result passes a split implementation and only with a revie
     timeLimitMs: 1200,
   });
   assert.equal((await ask("planning")).variant, "finding");
-  const report = await startRun(project, "report", { ...scope, assignment: `helper-${planner.runId}-2` });
-  const reportRef = await complete(report);
-  await visit(entry.definition.typeId);
+  const helper = (partIndex: number, path: string) =>
+    startRun(project, path, {
+      ...scope,
+      assignment: `helper-${planner.runId}-${partIndex}`,
+      helper: { variant: "helper", parentRunId: planner.runId, partIndex, allowedPaths: [path] },
+    });
   const progress = {
     projectId,
     itemId,
     traversalId: stage.traversalId,
     assignmentId: planner.assignmentId,
     round: 1,
-    helpers: 3,
+    helpers: 4,
     remainingMs: 1200,
     profileId: planner.assembly.profileId,
   };
@@ -617,14 +622,33 @@ test("only the chosen result passes a split implementation and only with a revie
       part: { index: 0, runId: aFence().runId, outcome: "failed" },
     });
   const next = await failure();
-  assert.partialDeepStrictEqual(next, { variant: "helper", index: 2, count: 3 });
+  assert.partialDeepStrictEqual(next, { variant: "helper", index: 2, count: 4 });
   assert.deepEqual(await failure(), next);
-  const part = { index: 2, runId: report.runId, outcome: "done" } as const;
+  const committed = await helper(2, "tests");
+  const head = { headRevision: "d".repeat(40), journalId: await complete(committed, "d".repeat(40)) };
+  await visit(entry.definition.typeId);
+  assert.partialDeepStrictEqual(
+    await project.advance({
+      ...progress,
+      writerRunId: planner.runId,
+      part: { index: 2, runId: committed.runId, outcome: "done" },
+    }),
+    { variant: "helper", index: 3, count: 4 },
+  );
+  const report = await helper(3, "docs");
+  await complete(report);
+  await visit(entry.definition.typeId);
+  const part = { index: 3, runId: report.runId, outcome: "done" } as const;
   const advance = () => project.advance({ ...progress, writerRunId: planner.runId, part });
   assert.equal((await advance()).variant, "closing");
   assert.equal((await advance()).variant, "closing");
   const saved = await readTogether(context, (read) => read.delegation(planner.runId));
-  assert.deepEqual(saved?.ends, [{ outcome: "failed" }, { outcome: "skipped" }, { outcome: "done", reportRef }]);
+  assert.deepEqual(saved?.ends, [
+    { outcome: "failed" },
+    { outcome: "skipped" },
+    { outcome: "done", head, reportRef: digestBytes(Buffer.from(committed.runId)) },
+    { outcome: "done", reportRef: digestBytes(Buffer.from(report.runId)) },
+  ]);
   const closing = await startRun(project, "closing", { ...scope, assignment: "planner" });
   const headRevision = "c".repeat(40);
   const journalId = await complete(closing, headRevision);

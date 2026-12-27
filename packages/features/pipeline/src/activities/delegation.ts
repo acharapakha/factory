@@ -36,17 +36,27 @@ async function partEnd(read: Reads, request: Published, part: Part, provider: st
   if (outcome !== "done") return { outcome };
   const runs = await read.traversalRuns(request.itemId, request.traversalId);
   const run = runs.find((r) => r.runId === runId);
-  const reportRef = await read.runResult(runId);
   if (
-    !reportRef ||
     run?.phase !== "completed" ||
     run.assignmentId !== `helper-${request.runId}-${index}` ||
     run.provider !== provider ||
     (await read.delegation(runId))
   )
     return invalid();
-  const headRevision = run.headRevision;
-  return { outcome, reportRef, ...(headRevision && { head: { headRevision, journalId: reportRef } }) };
+  return readHelperResult(read, runId, run.headRevision);
+}
+
+export async function readHelperResult(
+  read: Pick<Reads, "runResult" | "runReport">,
+  runId: Part["runId"],
+  headRevision: string | null,
+): Promise<End> {
+  const reportRef = await read.runReport(runId);
+  if (!reportRef) return invalid();
+  if (!headRevision) return { outcome: "done", reportRef };
+  const journalId = await read.runResult(runId);
+  if (!journalId) return invalid();
+  return { outcome: "done", reportRef, head: { headRevision, journalId } };
 }
 
 /** A retry after storing the end but before storing all its skips repeats exactly that suffix. */

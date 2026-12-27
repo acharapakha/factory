@@ -231,13 +231,16 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   /** No attempt of the run can write any more. */
   let fenced = !carried;
   let cancelled = false;
-  /** The owner can cancel this run alone. Its item may then start another one in the same stage. */
+  /** The owner or the item can cancel just this run and need the slot again in the same stage. */
   let cancelledAlone = false;
   function noteCancel() {
     for (const c of pending.commands) {
       if (!("kind" in c) || c.kind !== "cancel") continue;
       cancelled = true;
-      cancelledAlone ||= c.commandKey !== undefined;
+      cancelledAlone ||=
+        c.commandKey !== undefined ||
+        c.causeRef === "helper_time_over" ||
+        (c.causeRef === "unfinishable" && start.delegation?.variant === "helper");
     }
   }
   // A sealed result or a racing checkpoint can still settle a refusal.
@@ -246,6 +249,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     if (patched("bound-provider-refusal")) leavingProvider = true;
   }
   let resultRef: string | undefined;
+  let publishedPlan = false;
   let approvalPending = false;
   /** A cancel holds for good. A fence can replace it while the run is stopping, so it is kept until the run is stopped. */
   let cancel: Cause | undefined;
@@ -319,7 +323,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   async function release(reason: NonNullable<wire.SlotRelease["reason"]>) {
     if (!slot) return;
     const disposition = await io.release({ ...slot, reason });
-    if (switching) requireValid(disposition.variant !== "stale_generation");
+    if (switching || publishedPlan || start.delegation?.variant === "helper")
+      requireValid(disposition.variant !== "stale_generation");
     slot = undefined;
   }
   async function teardown(bestEffort = false) {
@@ -930,6 +935,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     await move({ type: "turn_committed", outcome }, { causeRef: stored.checkpointId });
     const storedTurn = committed ?? (await io.readTurn(key));
     requireValid(storedTurn.turnOutcome === outcome);
+    // Only a delegation may be staged at commit. A continuation discards it.
+    publishedPlan = outcome === "result" && prepared.stagedRequestIds.length > 0;
     await read(storedTurn);
     turn = undefined;
     unfinished = false;
@@ -1682,7 +1689,6 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     });
     if (cleanupFailed || (replacing && (!removed || (switching && (slot || quota.blockFailed()))))) safe = false;
     // Another run of the item would wait for the slot this one still holds. The end of the item or its stage frees it.
-    // The factory cancels only when one of them ends.
     if (slot && (cancelled ? cancelledAlone : !completed) && patched("release-after-cleanup")) safe = false;
     if (!outcome) return { safe };
 
@@ -1691,6 +1697,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       if (told) return withProof(told, safe);
       if (cleanupFailed)
         return ApplicationFailure.nonRetryable("Host cleanup could not be confirmed", "run_end_unproven", outcome);
+      if (slot && completed && (publishedPlan || start.delegation?.variant === "helper")) return unproven(outcome);
       if (!safe && (cancelled || outcome.variant !== "completed" || !whole)) return unproven(outcome);
     };
     const error = separate ? decide() : undefined;

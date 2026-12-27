@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import * as wire from "@acharapakha/factory-contracts";
 import { ApplicationFailure } from "@temporalio/workflow";
-import { completion, fixture, Lab } from "./harness.ts";
+import { completion, endedWith, fixture, Lab } from "./harness.ts";
 
 const lab = new Lab();
 before(() => lab.open());
@@ -72,3 +72,50 @@ test("RunWorkflow forwards delegation selectors and ends an out-of-scope helper 
   assert.equal(bad.transitions.at(-1)?.toState, "failed");
   assert.ok(bad.releases.some((r) => r.reason === "ended"));
 });
+
+// Both a deadline and the parent's refusal of a successor can leave the stage running.
+for (const causeRef of ["helper_time_over", "unfinishable"]) {
+  test(`a helper cancelled for ${causeRef} cannot leave its slot to the next part`, async () => {
+    const f = fixture();
+    const parentRunId = "writer";
+    assert.ok(wire.validateRunId(parentRunId));
+    f.start.delegation = { variant: "helper", parentRunId, partIndex: 0 };
+    const admit = f.fakes["scheduling.admit.v1"];
+    assert.ok(admit);
+    f.fakes["scheduling.admit.v1"] = async (input) => {
+      if (f.releases.length)
+        await lab.handle(f).signal("session.runCommand.v1", { kind: "cancel", projectId: f.start.projectId, causeRef });
+      return admit(input);
+    };
+    const release = f.fakes["scheduling.release.v1"];
+    assert.ok(release);
+    f.fakes["scheduling.release.v1"] = async (input) => {
+      if (input.reason === "wait") return release(input);
+      throw ApplicationFailure.nonRetryable("slot still held", "invalid_request");
+    };
+    await assert.rejects(lab.run(f), endedWith("run_end_unproven", /./));
+  });
+}
+
+for (const role of ["writer", "helper"])
+  test(`a completed ${role} cannot hand off while its slot is still held`, async () => {
+    const f = fixture();
+    const parentRunId = "writer";
+    assert.ok(wire.validateRunId(parentRunId));
+    if (role === "helper") f.start.delegation = { variant: "helper", parentRunId, partIndex: 0 };
+    else {
+      const prepare = f.fakes["session.prepareCommit.v1"];
+      assert.ok(prepare);
+      f.fakes["session.prepareCommit.v1"] = async (input) => ({
+        ...(await prepare(input)),
+        stagedRequestIds: [{ logicalTurn: input.logicalTurn, publicationSlot: 1 }],
+      });
+    }
+    const release = f.fakes["scheduling.release.v1"];
+    assert.ok(release);
+    f.fakes["scheduling.release.v1"] = async (input) => {
+      if (input.reason !== "ended") return release(input);
+      return { variant: "stale_generation", currentGeneration: 2 };
+    };
+    await assert.rejects(lab.run(f), endedWith("run_end_unproven", /./));
+  });

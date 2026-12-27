@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import type { DelegationNext, DelegationProgress } from "@acharapakha/factory-contracts";
+import { aFence } from "@acharapakha/factory-testkit";
+import { readHelperResult } from "../src/activities/index.ts";
 import { ANOTHER_RUNTIME, AT, DIGEST, type Item, Lab, PROJECT, stage, task } from "./harness.ts";
 
 let lab: Lab;
@@ -52,6 +54,19 @@ test("parts run in order, and a refusal leaves one last writer before review", a
         "writer",
         "writer",
         "review",
+      ],
+    );
+    assert.deepEqual(
+      runs.map((r) => r.delegation),
+      [
+        undefined,
+        { variant: "helper", parentRunId: runs[0]?.runId, partIndex: 0 },
+        { variant: "helper", parentRunId: runs[0]?.runId, partIndex: 2 },
+        { variant: "closing", parentRunId: runs[0]?.runId },
+        { variant: "helper", parentRunId: runs[3]?.runId, partIndex: 0 },
+        { variant: "closing", parentRunId: runs[3]?.runId },
+        { variant: "alone", parentRunId: runs[5]?.runId },
+        undefined,
       ],
     );
     assert.ok(runs.every((r) => !r.role && !r.predecessor && r.provider === "codex"));
@@ -146,4 +161,18 @@ test("revocation drains the helper and never restarts its round", async () => {
     assert.equal((await item.runStarts()).length, 2);
     assert.equal(item.inputs("releases.resolveRuntime.v1").length, 1);
   });
+});
+
+// Closing reads the report by digest. Only checkout uses the journal of the committing turn.
+test("every completed helper supplies a report, only a commit supplies a journal to check out", async () => {
+  const { runId } = aFence();
+  const headRevision = "c".repeat(40);
+  const read = { runResult: async () => "journal", runReport: async () => DIGEST };
+  const end = { outcome: "done", reportRef: DIGEST };
+  assert.deepEqual(await readHelperResult(read, runId, null), end);
+  assert.deepEqual(await readHelperResult(read, runId, headRevision), {
+    ...end,
+    head: { headRevision, journalId: "journal" },
+  });
+  await assert.rejects(readHelperResult({ ...read, runReport: async () => null }, runId, null));
 });

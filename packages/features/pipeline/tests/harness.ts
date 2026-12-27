@@ -209,7 +209,7 @@ export function workType(...stageIds: string[]): WorkDefinition {
 }
 
 /** Every setting has a value in a snapshot, so the contract's own example stands in for one. */
-const SETTINGS: SettingsSnapshotResult = JSON.parse(
+export const SETTINGS: SettingsSnapshotResult = JSON.parse(
   readFileSync(
     new URL("../../../contracts/fixtures/valid/settings/SettingsSnapshotResult/machine.json", import.meta.url),
     "utf8",
@@ -381,6 +381,8 @@ function bundle(): Promise<WorkflowBundleWithSourceMap> {
   return bundling;
 }
 
+const sinks = { timing: { run: { fn: () => {} } } };
+
 export class Lab {
   readonly env: TestWorkflowEnvironment;
   readonly #bundle: WorkflowBundleWithSourceMap;
@@ -393,8 +395,14 @@ export class Lab {
     this.#replayed = forReplay(bundle);
   }
 
-  static async open(): Promise<Lab> {
-    return new Lab(await TestWorkflowEnvironment.createTimeSkipping(), await bundle());
+  static async open(workflowsPath?: string): Promise<Lab> {
+    const code = workflowsPath ? await bundleWorkflowCode({ workflowsPath, logger: temporalLog }) : await bundle();
+    return new Lab(await TestWorkflowEnvironment.createTimeSkipping(), code);
+  }
+
+  async replayChild(workflowId: string) {
+    const history = await this.env.client.workflow.getHandle(workflowId).fetchHistory();
+    await Worker.runReplayHistory({ workflowBundle: this.#replayed, sinks }, history, workflowId);
   }
 
   /** Runs one item through `script`, then checks its histories. The worker's own errors fail the test. */
@@ -424,6 +432,7 @@ export class Lab {
       connection: this.env.nativeConnection,
       taskQueue: itemId,
       workflowBundle: this.#bundle,
+      sinks,
       activities: contractChecked(Object.fromEntries(all) as Fakes),
     });
     const start: WorkItemStart = {
