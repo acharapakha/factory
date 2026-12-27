@@ -25,6 +25,7 @@ export interface BootstrapProblem {
     | "invalid_request"
     | "access_denied"
     | "rate_limited"
+    | "scan_timeout"
     | (string & {});
   retryable: boolean;
   correlationId: string;

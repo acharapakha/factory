@@ -299,6 +299,19 @@
                 }
               }
             }
+          },
+          "504": {
+            "description": "scan_timeout",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
           }
         },
         "x-factory-actors": ["human_owner", "chat"],
@@ -313,6 +326,7 @@
           "POLICY_STORE_UNAVAILABLE",
           "IDEMPOTENCY_CONFLICT",
           "quarantined",
+          "scan_timeout",
           "login_unavailable"
         ],
         "x-factory-lifecycle": "draft",
@@ -1166,7 +1180,8 @@
               "unsupported_version",
               "invalid_request",
               "access_denied",
-              "rate_limited"
+              "rate_limited",
+              "scan_timeout"
             ]
           },
           "retryable": { "type": "boolean" },

@@ -45,6 +45,7 @@ export const HTTP_STATUS = {
   validator_pending: 503,
   turn_lost: 503,
   rate_limited: 429,
+  scan_timeout: 504,
 } as const satisfies Readonly<Record<KnownProblemCode, number>>;
 
 /** The `type` member of a problem with this code (RFC 9457 §3.1.1: a non-resolvable absolute URI). */
