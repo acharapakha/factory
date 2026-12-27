@@ -13,7 +13,7 @@ const MAX_PENDING = 64;
 export function workflowTiming(context: ProjectContext, namespace: string, write = recordWorkInterval) {
   let pending = 0;
   let tail = Promise.resolve();
-  function record(source: Source, interval: WorkInterval) {
+  function record(source: Source, interval: WorkInterval): void {
     // The slot may precede assembly. Only the parent can name the item at that point.
     if (
       pending >= MAX_PENDING ||
@@ -37,7 +37,6 @@ export function workflowTiming(context: ProjectContext, namespace: string, write
         pending--;
       }
     });
-    return tail;
   }
 
   return { timing: { run: { fn: record } } };
