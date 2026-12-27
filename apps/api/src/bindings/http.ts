@@ -67,7 +67,7 @@ function problemBody(reason: ProblemCode): BootstrapProblem {
   return {
     type: problemType(code),
     title: titles[reason],
-    status: code === "scan_timeout" ? 504 : HTTP_STATUS[code],
+    status: HTTP_STATUS[code],
     code,
     retryable: code === "scan_timeout" || code === "login_unavailable" || code === "POLICY_STORE_UNAVAILABLE",
     correlationId: randomUUID(),

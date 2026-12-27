@@ -60,6 +60,7 @@ const REFUSED = [
   "WithdrawApproval",
   // Control over work, projects and access.
   "CancelWork",
+  "ChangeProject",
   "ControlEnrollment",
   "ControlProjectLifecycle",
   "CreateProject",

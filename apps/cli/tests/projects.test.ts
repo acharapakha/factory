@@ -18,11 +18,24 @@ type Row = InstanceProjects["projects"][number];
 type Problem = NonNullable<Row["problem"]>;
 
 const source = (name: string) => fileURLToPath(new URL(`../src/${name}`, import.meta.url));
+const applied = JSON.parse(
+  await readFile(
+    new URL("../../../packages/contracts/fixtures/valid/commands/CommandReceipt/applied.json", import.meta.url),
+    "utf8",
+  ),
+);
 const versions = { bootstrap: 1, families: [{ family: "public", majors: [1], current: 1, deprecated: [] }] };
 const asked = { repository: "octo/docs", linearTeam: "Docs" };
 const projectId = "00000000-0000-4000-8000-000000000001" as NonNullable<Row["projectId"]>;
 const EARLIER = "00000000-0000-4000-8000-00000000000a";
 const since = "2026-01-02T03:04:05.000Z" as NonNullable<Row["since"]>;
+
+/** The receipt of a change: it was taken in, and nothing says more about it. */
+const accepted = ({ commandId, schemaId }: { commandId?: string; schemaId?: string }) => {
+  const { disposition: _applied, resultingRef: _ref, ...receipt } = applied.value;
+  const id = { projectId, commandId, originalSchemaId: schemaId };
+  return { ...receipt, ...id, operationName: "ChangeProject", disposition: "accepted" };
+};
 
 /** An API that keeps the last request. Each look at the list takes the next of `steps`, and the last one stays. */
 async function api(
@@ -50,23 +63,25 @@ async function api(
     down?: string;
   } = {},
 ) {
-  const sent: { requestId: string; name?: string }[] = [];
+  const sent: { requestId: string; name?: string; commandId?: string; schemaId?: string; payload?: object }[] = [];
   let looks = 0;
   let polls = 0;
   const server = createServer(async (request, response) => {
     const answer = (body: object, status = 200) =>
       response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
-    const refuse = (code: string) =>
-      response.writeHead(503, { "content-type": "application/problem+json" }).end(
+    const refuse = (code: string, status = 503) =>
+      response.writeHead(status, { "content-type": "application/problem+json" }).end(
         JSON.stringify({
           type: `urn:factory:problem:${code}`,
           title: "Refused",
-          status: 503,
+          status,
           code,
-          retryable: true,
+          retryable: status === 503,
           correlationId: EARLIER,
         }),
       );
+    // Setup closes the project within moments, and with it the receipt.
+    if (request.url?.startsWith(`/v1/projects/${projectId}/commands/`)) return refuse("access_denied", 404);
     if (request.method === "GET" && request.url === down) return refuse("POLICY_STORE_UNAVAILABLE");
     if (request.url === "/versions") return answer(versions);
     if (request.url === "/v1/capabilities")
@@ -83,7 +98,7 @@ async function api(
         operations: [
           "GetTicket",
           "SubmitIntake",
-          ...(listed[0]?.revision ? ["GetCommand", "ControlProjectLifecycle"] : []),
+          ...(listed[0]?.revision ? ["GetCommand", "ControlProjectLifecycle", "ChangeProject"] : []),
         ],
         channels: [],
       });
@@ -92,11 +107,7 @@ async function api(
       sent.push(body);
       if (request.url === `/v1/projects/${projectId}/lifecycle`) {
         const { commandId, schemaId } = body;
-        const fixture = new URL(
-          "../../../packages/contracts/fixtures/valid/commands/CommandReceipt/applied.json",
-          import.meta.url,
-        );
-        const { resultingRef, ...receipt } = JSON.parse(await readFile(fixture, "utf8")).value;
+        const { resultingRef, ...receipt } = applied.value;
         return answer(
           {
             ...receipt,
@@ -110,12 +121,18 @@ async function api(
         );
       }
       if (sent.length <= lose) return response.destroy();
+      if (request.url === `/v1/projects/${projectId}/changes`) return answer(accepted(body), 202);
       if (repeat) return refuse(repeat);
       return answer({ requestId: body.requestId, name: "docs", state: stored, since }, 202);
     }
     const last = sent.at(-1);
     if (last) polls += 1;
     if (last && silent) return;
+    // A change isn't in the list at once, and it names neither a repository nor a team.
+    if (last?.payload) {
+      const row = { name: "docs", requestId: last.commandId, ...steps[Math.min(looks++, steps.length - 1)] };
+      return answer({ acceptsProjects: true, projects: [row] });
+    }
     const step = last && steps[Math.min(looks++, steps.length - 1)];
     const rows = last ? [{ requestId: last.requestId, ...step }] : listed;
     return answer({
@@ -155,11 +172,16 @@ async function api(
     }
   }
   /** The command in this process, with a shorter time to look what comes of the request. */
-  async function brief(requestId?: string) {
+  async function brief(requestId?: string, change?: object) {
     const { FACTORY_API_URL: baseUrl, FACTORY_STATE_DIR: stateDir } = env;
     const commands = createCommands(() => ({ baseUrl, stateDir, token: "synthetic-chat" }), { projectMs: 1_500 });
     const registry = createRegistry();
-    registry.add({ name: "add", summary: "", run: () => commands.addProject({ ...asked, requestId }) });
+    registry.add({
+      name: "add",
+      summary: "",
+      run: () =>
+        change ? commands.changeProject("docs", undefined, change) : commands.addProject({ ...asked, requestId }),
+    });
     const [out, err] = [new PassThrough(), new PassThrough()];
     const status = await registry.run(["add", "--json"], { input: Readable.from([]), out, err });
     out.end();
@@ -182,6 +204,41 @@ test("stop and start use the named project's revision and the owner command", as
     assert.partialDeepStrictEqual(sent, [{ expectedRevision: "4", payload: { variant } }]);
     assert.match(result.stdout, /Applied/);
   }
+});
+
+// Why: the receipt says only that the factory has the change. Nobody may read it as "the new settings count".
+test("a change is followed to its end, and is never called done before", async (t) => {
+  const listed = [{ projectId, state: "ready", revision: "4" }] as const;
+  const change = ["project", "change", "docs", "--effort", "low", "--team", "Docs", "--team", "Web"];
+  const going = { projectId, changeOf: projectId, state: "setting_up" } as const;
+  const done = await api(t, [going, { projectId, state: "ready" }], { listed });
+  const { status, stdout, stderr } = await done.run(...change);
+  assert.equal(status, 0, stderr);
+  assert.match(stdout, /new settings count from the next ticket.*profile of its own.*p-00000000/s);
+  assert.partialDeepStrictEqual(done.sent, [
+    { expectedRevision: "4", payload: { effort: "low", linearTeams: ["Docs", "Web"] } },
+  ]);
+
+  const problem = { step: "checking", code: "ticket_open", ticket: "DOC-12" } as NonNullable<Row["problem"]>;
+  const refused = await (await api(t, [{ changeOf: projectId, state: "refused", problem }], { listed })).run(...change);
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /ticket DOC-12 is still open/);
+
+  const waiting = await (await api(t, [going], { listed })).brief(undefined, {});
+  assert.equal(waiting.status, 3);
+  assert.equal(waiting.json.status, "pending");
+  assert.match(waiting.json.message, /goes back to the earlier ones.*project list/);
+});
+
+test("what a change can't be isn't sent, and a sentence says who can do it", async (t) => {
+  const { run, sent } = await api(t, [], { listed: [{ projectId, state: "ready", revision: "4" }] });
+  for (const option of [["--allowed-host", "example.org"], ["--passthrough"]]) {
+    const { status, stderr } = await run("project", "change", "docs", "--effort", "low", ...option);
+    assert.equal(status, 1);
+    assert.match(stderr, /owner edits them in the project's file/);
+  }
+  assert.equal((await run("project", "change", "docs")).status, 2);
+  assert.equal(sent.length, 0);
 });
 
 const add = ["project", "add", asked.repository, "--team", asked.linearTeam];

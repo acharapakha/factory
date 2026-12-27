@@ -299,6 +299,19 @@
                 }
               }
             }
+          },
+          "504": {
+            "description": "scan_timeout",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
           }
         },
         "x-factory-actors": ["human_owner", "chat"],
@@ -313,6 +326,7 @@
           "POLICY_STORE_UNAVAILABLE",
           "IDEMPOTENCY_CONFLICT",
           "quarantined",
+          "scan_timeout",
           "login_unavailable"
         ],
         "x-factory-lifecycle": "draft",
@@ -1166,7 +1180,8 @@
               "unsupported_version",
               "invalid_request",
               "access_denied",
-              "rate_limited"
+              "rate_limited",
+              "scan_timeout"
             ]
           },
           "retryable": { "type": "boolean" },
@@ -1513,7 +1528,7 @@
       "InstanceProjects_v1": {
         "title": "InstanceProjects",
         "$comment": "lifecycle: draft.",
-        "description": "Projects and requests to add projects on this instance.",
+        "description": "Projects of this instance, with the requests to add or change one.",
         "type": "object",
         "additionalProperties": false,
         "required": ["acceptsProjects", "projects"],
@@ -1527,6 +1542,7 @@
           "projects": {
             "type": "array",
             "items": {
+              "description": "A project, or a request. projectId names the project that the row stands for. changeOf names the project that a request wants to change. It is there exactly when the row's state is that of such a request, under way or refused. On the project's own row it equals projectId. A refused change is a row of its own, without projectId. A row with changeOf has neither repository nor linearTeam. A request to add a project has both.",
               "type": "object",
               "additionalProperties": false,
               "required": ["name", "state"],
@@ -1535,10 +1551,11 @@
                 "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
                 "revision": { "$ref": "#/components/schemas/Id_v1" },
                 "requestId": {
-                  "description": "The client-generated request ID, visible only to the caller who submitted it.",
+                  "description": "The client-generated ID of the latest request, visible only to the caller who submitted it. For a change it is the ID of the command.",
                   "type": "string",
                   "format": "uuid"
                 },
+                "changeOf": { "$ref": "#/components/schemas/ProjectId_v1" },
                 "repository": { "$ref": "#/components/schemas/ProjectRepository_v1" },
                 "linearTeam": { "$ref": "#/components/schemas/ProjectTeamName_v1" },
                 "state": { "$ref": "#/components/schemas/InstanceProjectState_v1" },

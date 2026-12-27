@@ -35,6 +35,8 @@ export async function emptyHome() {
     COMPOSE_PROJECT_NAME: `first-ticket-${randomBytes(4).toString("hex")}`,
     COMPOSE_ENV_FILES: "/dev/null",
     FACTORY_PORT: String(first + names.length),
+    // No board is installed in an empty home, so the live runs would do without one.
+    FACTORY_BOARD_APP: inRepository("scripts/stand-in-board"),
   };
   const outside = join(user, "outside");
   mkdirSync(outside);

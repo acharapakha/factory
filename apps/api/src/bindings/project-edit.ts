@@ -38,7 +38,7 @@ export async function editProject(
     return "Project edit complete.";
   };
 
-  const { linearTeams, projectId: _, ...change } = request.change;
+  const { linearTeams, projectId: _, expectedRevision: _seen, ...change } = request.change;
   const organizations = new Set<string>();
   const teamIds: string[] = [];
   for (const name of linearTeams ?? []) {

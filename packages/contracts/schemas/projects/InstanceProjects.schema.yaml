@@ -2,7 +2,7 @@ $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:projects:InstanceProjects:1
 title: InstanceProjects
 $comment: "lifecycle: draft."
-description: Projects and requests to add projects on this instance.
+description: Projects of this instance, with the requests to add or change one.
 type: object
 additionalProperties: false
 required: [acceptsProjects, projects]
@@ -15,6 +15,11 @@ properties:
   projects:
     type: array
     items:
+      description: >-
+        A project, or a request. projectId names the project that the row stands for. changeOf names the project that a
+        request wants to change. It is there exactly when the row's state is that of such a request, under way or refused.
+        On the project's own row it equals projectId. A refused change is a row of its own, without projectId. A row with
+        changeOf has neither repository nor linearTeam. A request to add a project has both.
       type: object
       additionalProperties: false
       required: [name, state]
@@ -23,10 +28,13 @@ properties:
         projectId: { $ref: "urn:factory:common:ProjectId:1" }
         revision: { $ref: "urn:factory:common:Id:1" }
         requestId:
-          description: The client-generated request ID, visible only to the caller who submitted it.
+          description: >-
+            The client-generated ID of the latest request, visible only to the caller who submitted it. For a change it is
+            the ID of the command.
           type: string
           format: uuid
-        # These are the submitted values, even when discovery returns another spelling.
+        changeOf: { $ref: "urn:factory:common:ProjectId:1" }
+        # The submitted values, even when discovery returns another spelling.
         repository: { $ref: "urn:factory:projects:ProjectRepository:1" }
         linearTeam: { $ref: "urn:factory:projects:ProjectTeamName:1" }
         state: { $ref: "urn:factory:projects:InstanceProjectState:1" }

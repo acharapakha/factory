@@ -38,6 +38,8 @@ type Addition = { repository: string; linearTeam: string };
 /** What the owner wants to be different. Everything that isn't named stays as it is. */
 export type ProjectSettingsChange = {
   projectId: ProjectId;
+  /** What the caller had seen. The same command against another revision is another command. */
+  expectedRevision?: string;
   linearTeams?: readonly string[];
   model?: string;
   effort?: string;
@@ -159,7 +161,7 @@ function fields(
   );
 }
 
-const uuid = (value: unknown): value is ProjectId => validateProjectId(value) && formats.uuid(value);
+export const uuid = (value: unknown): value is ProjectId => validateProjectId(value) && formats.uuid(value);
 const printable = (value: unknown): value is string =>
   typeof value === "string" && value.trim().length > 0 && value.isWellFormed() && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(value);
 
@@ -168,11 +170,15 @@ function teamName(value: unknown): value is string {
 }
 
 function isSettingsChange(value: unknown): value is ProjectSettingsChange {
-  if (!fields(value, ["projectId"], ["linearTeams", "model", "effort", "workType"]) || !uuid(value.projectId))
+  if (
+    !fields(value, ["projectId"], ["linearTeams", "model", "effort", "workType", "expectedRevision"]) ||
+    !uuid(value.projectId)
+  )
     return false;
-  const { linearTeams: teams, projectId: _, ...ids } = value;
+  const { linearTeams: teams, projectId: _, expectedRevision, ...ids } = value;
   return (
-    Object.keys(value).length > 1 &&
+    (expectedRevision === undefined || validateId(expectedRevision)) &&
+    (teams !== undefined || Object.keys(ids).length > 0) &&
     Object.values(ids).every((id) => validateId(id)) &&
     (!("linearTeams" in value) ||
       (Array.isArray(teams) && teams.length > 0 && teams.every(teamName) && new Set(teams).size === teams.length))

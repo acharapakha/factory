@@ -3205,7 +3205,7 @@ function instanceProjectRules(
     if (!isRecord(project)) continue;
     const at = `${path}/projects/${i}`;
     rowPaths?.add(at);
-    const { state, projectId, requestId, repository, linearTeam, found, problem } = project;
+    const { state, projectId, requestId, changeOf, repository, linearTeam, found, problem } = project;
     const needsId = state !== "checking" && state !== "refused";
     if ((needsId && typeof projectId !== "string") || (typeof projectId === "string" && !uuid(projectId)))
       fail(`${at}/projectId`, "Expected a project UUID");
@@ -3221,8 +3221,23 @@ function instanceProjectRules(
       state === "refused" ||
       state === "setting_up" ||
       [requestId, found, repository, linearTeam].some((value) => value !== undefined);
-    if (request && (repository === undefined || linearTeam === undefined))
-      fail(at, "A request must include the submitted repository and team");
+    // A request to change a project names neither: the project's file knows its teams only by their IDs.
+    const named = [repository, linearTeam].filter((value) => value !== undefined).length;
+    // Once a change has ended, its ID stays on the project without them.
+    const ended = named === 0 && found === undefined && !["checking", "refused", "setting_up"].includes(String(state));
+    if (changeOf === undefined ? request && named !== 2 && !ended : named > 0 || found !== undefined)
+      fail(at, "A request must include both the submitted repository and team, or only changeOf for a change");
+    // A state that this version doesn't know may have a project's ID or none.
+    const going = ["checking", "setting_up", "starting"].includes(String(state));
+    const over = ["ready", "down", "paused", "archived"].includes(String(state));
+    if (
+      changeOf !== undefined &&
+      (over || (projectId === undefined ? going : state === "refused" || changeOf !== projectId))
+    )
+      fail(
+        `${at}/changeOf`,
+        "Only a change under way, on its project's row, or a refused one without projectId has it",
+      );
 
     const problemPath = `${at}/problem`;
     if (!isRecord(problem)) {

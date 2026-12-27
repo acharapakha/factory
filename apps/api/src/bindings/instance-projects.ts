@@ -9,15 +9,17 @@ import {
   type ProjectId,
   type RequestProjectInput,
   type RequestProjectResult,
+  validateChangeProjectCommand,
   validateProjectLifecycleCommand,
   validateRequestProjectInput,
 } from "@acharapakha/factory-contracts";
-import { readProjectStatus, replayCommand } from "@acharapakha/factory-platform-db";
+import { acceptCommandAfter, declineCommand, readProjectStatus, replayCommand } from "@acharapakha/factory-platform-db";
 import { isChat } from "./chat-login.ts";
 import { commandRequest, open, openForOwner, type Repositories, readCommand, storeCommand } from "./commands.ts";
 import { type Binding, type CheckCommand, OperationProblem } from "./http.ts";
 import {
   type AdditionRequest,
+  type ChangeRequest,
   isChange,
   nameOf,
   type ProjectRequest,
@@ -33,6 +35,7 @@ import {
   stateFor,
   store,
   storeControl,
+  uuid,
 } from "./project-requests.ts";
 import type { ProjectReadiness, Publication } from "./readiness.ts";
 
@@ -81,6 +84,8 @@ function entriesIn(folder: string): Entry[] {
   return entries.sort((a, b) => Date.parse(a.request.since) - Date.parse(b.request.since));
 }
 
+const addition = (entry: Entry): entry is Entry<AdditionRequest> => !isChange(entry.request);
+const change = (entry: Entry): entry is Entry<ChangeRequest> => isChange(entry.request);
 const unfinished = ({ state }: Entry) => !state || !["ready", "down", "refused"].includes(state.state);
 
 /** Whether a project runs is the launcher's latest word. The request only says how far its addition has come. */
@@ -113,14 +118,31 @@ function joined(
   return [...served.map((id) => ({ id, entry: holders.get(id) })), ...others];
 }
 
-/** A refusal names another project only to a login that can open it. The name asked for is the caller's own word. */
+/** The change of each project that is under way, or else the newest that wasn't refused. */
+function lastChanges(entries: readonly Entry<ChangeRequest>[]) {
+  const changes = new Map<ProjectId, Entry<ChangeRequest>>();
+  for (const entry of entries) {
+    const { projectId } = entry.request.change;
+    const held = changes.get(projectId);
+    if (entry.state?.state !== "refused" && !(held && unfinished(held))) changes.set(projectId, entry);
+  }
+  return changes;
+}
+
+/** A refusal names another project, or a ticket, only to a login that can open the project. The name asked for is the caller's own word. */
 function problemOf(
-  { matches, subject, subjectId, ...problem }: ProjectRequestProblem,
+  { matches, subject, subjectId, ticket, ...problem }: ProjectRequestProblem,
   name: string,
   visible: readonly ProjectId[],
+  changed?: ProjectId,
 ): NonNullable<Row["problem"]> {
   const named = problem.code === "name_in_use" ? name : subjectId && visible.includes(subjectId) ? subject : undefined;
-  return { ...problem, ...(named !== undefined && { subject: named }), ...(matches && { matches: [...matches] }) };
+  return {
+    ...problem,
+    ...(named !== undefined && { subject: named }),
+    ...(ticket && changed && visible.includes(changed) && { ticket }),
+    ...(matches && { matches: [...matches] }),
+  };
 }
 
 export function instanceProjects({
@@ -264,6 +286,101 @@ export function instanceProjects({
     });
   };
 
+  /** What came of a change is in the list. The receipt says only that the launcher will find it, also after a crash. */
+  const ask: Binding[1] = async (caller, input, params, _stepUp, check, _clean, checkLogin) => {
+    if (!db || isChat(caller) || !caller.verifiedOwnerChannel || !(await ownsInstance(caller))) return;
+    const context = await openForOwner(db, caller, params.projectId);
+    const { instanceId } = caller.actor;
+    const { principalScopeId } = caller;
+    if (!context) {
+      // Its own setup closes a project for minutes. A repeat must not look like a project that is gone.
+      const own = ({ request }: Entry) =>
+        isChange(request) &&
+        request.change.projectId === params.projectId &&
+        request.instanceId === instanceId &&
+        request.principalScopeId === principalScopeId;
+      if (folder && entriesIn(folder).some((entry) => own(entry) && unfinished(entry))) throw unavailable();
+      return;
+    }
+    const { projectId } = context;
+    const command = readCommand(input);
+    const { payload, commandId, expectedRevision } = command;
+    if (!expectedRevision || !uuid(commandId) || !validateChangeProjectCommand(payload) || !Object.keys(payload).length)
+      throw new OperationProblem("invalid_request");
+    await check?.();
+    const request = commandRequest("ChangeProject", projectId, command, { ...payload }, "api");
+    const receipt = () => storeCommand(replayCommand(context, request).then((value) => value ?? null));
+    const prior = await receipt();
+    await checkLogin?.();
+    if (prior) return prior;
+    if (!folder) throw unavailable();
+
+    const keep = async () => {
+      // Another command with this ID can have been answered while this one stood in line.
+      const answered = await receipt();
+      await checkLogin?.();
+      if (answered) return answered;
+      // The command's ID is taken before `keep` runs, so a command that is refused for its ID leaves no request. The
+      // receipt counts once the transaction ends, so never before the request is there.
+      const accept = (keep = async () => {}) =>
+        storeCommand(acceptCommandAfter(context, request, async () => void (await keep())));
+      const decline = (code: "invalid_request" | "stale_revision") =>
+        storeCommand(declineCommand(context, request, { code, recovery: { variant: "none" } }));
+      const identity = { instanceId, principalScopeId, requestId: commandId };
+      const wanted = { ...identity, change: { projectId, expectedRevision, ...payload } };
+      const known = entryAt(folder, requestKey(identity))?.request;
+      if (known) {
+        // The last attempt ended before its receipt was stored.
+        const { name, since } = known;
+        if (!sameRequest(known, { ...wanted, name, since })) throw new OperationProblem("IDEMPOTENCY_CONFLICT");
+        return accept();
+      }
+      const publication = readiness.publication();
+      const waiting = entriesIn(folder).filter(unfinished);
+      if (closedBecause(publication) || !publication?.served.includes(projectId) || waiting.length >= MAX_UNFINISHED)
+        throw unavailable();
+      const status = await readProjectStatus(context);
+      if (!status) throw unavailable();
+      if (status.suspended) return decline("invalid_request");
+      // An earlier change that isn't over will leave other settings than the caller has seen.
+      const overtaken = waiting.some((entry) => change(entry) && entry.request.change.projectId === projectId);
+      if (overtaken || status.revision !== expectedRevision) return decline("stale_revision");
+      const name = publication.names[projectId] ?? `project-${projectId}`;
+      const since = new Date().toISOString();
+      return accept(async () => {
+        const { status: stored } = await store(folder, { ...wanted, name, since });
+        if (stored === "conflict") throw new OperationProblem("IDEMPOTENCY_CONFLICT");
+      });
+    };
+    const next = last.then(keep);
+    last = next.catch(() => {});
+    return next.catch((error: unknown) => {
+      throw error instanceof OperationProblem ? error : unavailable();
+    });
+  };
+
+  /** Names neither a repository nor a team: the project's file knows its teams only by their IDs. */
+  function changeRow(
+    caller: ClientPrincipal,
+    { request, state }: Entry<ChangeRequest>,
+    visible: readonly ProjectId[],
+  ): Row {
+    const own = request.principalScopeId === caller.principalScopeId;
+    const { problem } = state?.state === "refused" ? state : {};
+    // A change that has ended leaves only its ID: the state is the project's own again.
+    const going = !state || unfinished({ request, state }) || state.state === "refused";
+    return {
+      name: request.name,
+      ...(own && { requestId: request.requestId }),
+      // A refusal is shown only to its own caller, who sent this ID, or to one who can open the project.
+      ...(going && { changeOf: request.change.projectId }),
+      state: state?.state ?? "checking",
+      ...(state && { since: state.since }),
+      // Why the project goes back while it still does so isn't its answer yet.
+      ...(problem && { problem: problemOf(problem, request.name, visible, request.change.projectId) }),
+    };
+  }
+
   function rowOf(
     caller: ClientPrincipal,
     entry: Entry<AdditionRequest>,
@@ -292,11 +409,14 @@ export function instanceProjects({
     if (!(await mayAsk(caller))) return undefined;
     // The launcher publishes a project before its request says so. Read later, a request would be ahead of what runs.
     const entries = folder
-      ? entriesIn(folder).filter(
-          (entry): entry is Entry<AdditionRequest> =>
-            entry.request.instanceId === caller.actor.instanceId && !isChange(entry.request),
-        )
+      ? entriesIn(folder).filter(({ request }) => request.instanceId === caller.actor.instanceId)
       : [];
+    const asked = entries.filter(change);
+    const changes = lastChanges(asked);
+    const changing = (id: ProjectId) => {
+      const entry = changes.get(id);
+      return entry && unfinished(entry) ? entry : undefined;
+    };
     const publication = readiness.publication();
     // Asked second, so that a project served in between isn't taken for one the caller can't open.
     const visible = await listProjects(caller);
@@ -306,22 +426,46 @@ export function instanceProjects({
     const current = publication ?? nothing;
     // The chats act for the owner, who therefore sees what each of them asked for. A chat sees only its own requests.
     const shown = ({ request }: Entry) => !isChat(caller) || request.principalScopeId === caller.principalScopeId;
-    const projects = joined(entries, current.served).flatMap(({ id, entry }): Row[] => {
-      const asked = entry && shown(entry) ? rowOf(caller, entry, current, visible) : undefined;
-      if (id === undefined) return asked ? [asked] : [];
-      if (!visible.includes(id)) return [];
-      const state = entry ? stateOf(entry, current) : current.ready.includes(id) ? "ready" : "down";
-      return [{ ...asked, name: current.names[id] ?? `project-${id}`, projectId: id, state }];
+    const projects = joined(entries.filter(addition), current.served).flatMap(({ id, entry }): Row[] => {
+      const added = entry && shown(entry) ? rowOf(caller, entry, current, visible) : undefined;
+      if (id === undefined) return added ? [added] : [];
+      const now = changing(id);
+      const last = changes.get(id);
+      // Setup closes the project for a while, also to the one who asked for the change.
+      if (!visible.includes(id) && !(now && now.request.principalScopeId === caller.principalScopeId)) return [];
+      // While somebody else changes the project, its state says nothing about the caller's own addition.
+      const request = last && shown(last) ? changeRow(caller, last, visible) : now ? { changeOf: id } : added;
+      const runs = entry ? stateOf(entry, current) : current.ready.includes(id) ? "ready" : "down";
+      const state = now ? (now.state?.state ?? "checking") : runs;
+      return [{ ...request, name: current.names[id] ?? `project-${id}`, projectId: id, state }];
     });
+    for (const entry of asked)
+      if (entry.state?.state === "refused" && shown(entry)) {
+        const own = entry.request.principalScopeId === caller.principalScopeId;
+        if (own || visible.includes(entry.request.change.projectId)) projects.push(changeRow(caller, entry, visible));
+      }
+    const closed = new Set<Row>();
     if (db)
       for (const project of projects) {
         if (!project.projectId || !current.served.includes(project.projectId)) continue;
-        const context = await open(db, caller, project.projectId);
-        const status = context && (await readProjectStatus(context));
+        const { projectId } = project;
+        // Setup of a change can close the project at any moment, also between these two.
+        const status = await open(db, caller, projectId)
+          .then((context) => context && readProjectStatus(context))
+          .catch((error: unknown) => {
+            if (!changing(projectId)) throw error;
+          });
+        const going = status ? undefined : changing(projectId);
+        if (going) {
+          // Closed since the list began. From now on only the one who asked for the change may see it.
+          if (going.request.principalScopeId !== caller.principalScopeId) closed.add(project);
+          continue;
+        }
         if (!status) throw unavailable();
         project.revision = status.revision;
         if (status.suspended) {
           project.state = "paused";
+          delete project.changeOf;
           delete project.problem;
           delete project.since;
         }
@@ -329,12 +473,13 @@ export function instanceProjects({
     return {
       acceptsProjects: because === undefined,
       ...(because && { closedBecause: because }),
-      projects,
+      projects: projects.filter((project) => !closed.has(project)),
     };
   };
 
   return [
     ["ControlProjectLifecycle", control],
+    ["ChangeProject", ask],
     ["RequestProject", request],
     ["ListInstanceProjects", list],
   ];
