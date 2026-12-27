@@ -2,45 +2,18 @@ import FactoryModel
 import FactoryTheme
 import SwiftUI
 
-struct ItemConfirmation: Identifiable, Equatable {
-  enum Kind: Equatable { case resume, cancel }
-  let kind: Kind, itemID: ItemID, ticket: TicketKey, title: String?, facts: ItemFacts
-  var id: Kind { kind }
-  static let cancelWarning =
-    "Ending this work item stops its remaining work for good. It cannot undo commits, pull requests or merges that were already published."
-  static let resumeNote =
-    "Lets the stopped run go on. If the agent had not finished this step, it starts again from the beginning and its work so far is lost."
-  func action(reason: String? = nil) -> FactoryCommand.Action { kind == .resume ? .resume(itemID) : .cancel(itemID, reason: reason) }
-  func closureReason(command: CommandController, board: ScreenController<Board>, queue: ScreenController<TicketQueue>) -> String? {
-    if !board.state.isFresh { return "The item's state is no longer current. Refresh before trying again. Nothing was sent." }
-    guard let current = board.state.value?.item(itemID) else { return "This item is no longer on the board. Nothing was sent." }
-    if current.ticket != ticket || current.title != title || current.record.facts != facts {
-      return "This item changed while you were confirming. Read its current state before trying again. Nothing was sent."
-    }
-    return command.offers(action(), board, queue) ? nil : "This action is no longer offered for \(ticket.rawValue). Nothing was sent."
-  }
-}
-
 struct ItemDetailScreen: View {
   @Environment(\.factoryTheme) private var theme
   @Environment(\.scenePhase) private var phase
-  let itemID: ItemID, board: ScreenController<Board>, queue: ScreenController<TicketQueue>, appearance: FactoryAppearance
+  let itemID: ItemID
+  let desk: FactoryDesk
+  let command: CommandController
+  private var board: ScreenController<Board> { desk.board }
   @State private var detail: ScreenController<ItemDetail>
-  @State private var command: CommandController
-  @State private var confirmation: ItemConfirmation?
-  @State private var closedNotice: String?
-  @State private var cancelReason = ""
 
-  init(itemID: ItemID, board: ScreenController<Board>, queue: ScreenController<TicketQueue>, source: any FactorySource, appearance: FactoryAppearance) {
-    self.itemID = itemID; self.board = board; self.queue = queue; self.appearance = appearance
-    _detail = State(initialValue: .detail(of: itemID, source))
-    _command = State(initialValue: CommandController(source, about: .item(itemID)))
-  }
-
-  private func syncConfirmation() {
-    if let active = confirmation, let reason = active.closureReason(command: command, board: board, queue: queue) {
-      confirmation = nil; closedNotice = reason
-    }
+  init(itemID: ItemID, desk: FactoryDesk, command: CommandController) {
+    self.itemID = itemID; self.desk = desk; self.command = command
+    _detail = State(initialValue: .detail(of: itemID, desk.source))
   }
 
   var body: some View {
@@ -48,7 +21,6 @@ struct ItemDetailScreen: View {
       StaleBanner(state: board.state, isAsking: board.isAsking) { await board.refresh() }
       if board.state.isFresh { StaleBanner(state: detail.state, isAsking: detail.isAsking) { await detail.refresh() } }
       CommandStatusBanner(controller: command)
-      ConfirmationClosedBanner(message: $closedNotice)
       if let item = board.state.value?.item(itemID) { itemBody(item) }
       else if case .failed(let problem) = board.state {
         FactoryEmptyState(title: "Could not load item", message: problem.text, tone: .danger) {
@@ -64,36 +36,6 @@ struct ItemDetailScreen: View {
       guard phase != .background else { return }
       async let d: Void = detail.run(); async let c: Void = command.run(); _ = await (d, c)
     }
-    .onChange(of: board.state) { syncConfirmation() }
-    .onChange(of: command.state) { syncConfirmation() }
-    .onChange(of: command.problem) { syncConfirmation() }
-    .sheet(item: $confirmation) { active in
-      let ticket = active.ticket.rawValue
-      let valid = active.closureReason(command: command, board: board, queue: queue) == nil
-      FactoryThemeRoot(appearance: appearance) {
-        PhoneSheet(title: active.kind == .cancel ? "End item" : "Resume run", onClose: { confirmation = nil }) {
-          Text(active.kind == .cancel ? "End \(ticket)?" : "Let \(ticket) go on?").factoryFont(.h2).foregroundStyle(theme.heading)
-          if let title = active.title { FactoryCard { Text(verbatim: title).factoryFont(.bodyStrong).foregroundStyle(theme.heading) } }
-          if active.kind == .cancel {
-            FactoryBanner(tone: .danger, title: "Cannot be undone", message: ItemConfirmation.cancelWarning)
-            PhoneField(label: "Reason (optional)", prompt: "Why end this item?", text: $cancelReason, multiline: true)
-          } else {
-            FactoryCard { Text(ItemConfirmation.resumeNote).factoryFont(.body).foregroundStyle(theme.text) }
-          }
-          Button(active.kind == .cancel ? "End \(ticket)" : "Let \(ticket) go on") {
-            if let reason = active.closureReason(command: command, board: board, queue: queue) { confirmation = nil; closedNotice = reason; return }
-            let reason = cancelReason.trimmingCharacters(in: .whitespacesAndNewlines)
-            confirmation = nil
-            Task {
-              if await !command.send(active.action(reason: reason.isEmpty ? nil : reason), board, queue) {
-                closedNotice = active.closureReason(command: command, board: board, queue: queue) ?? "This action is no longer offered for \(ticket). Nothing was sent."
-              }
-              await board.refresh()
-            }
-          }.buttonStyle(PhoneButtonStyle(active.kind == .cancel ? .danger : .primary)).disabled(!valid)
-        }
-      }
-    }
   }
 
   @ViewBuilder
@@ -107,7 +49,7 @@ struct ItemDetailScreen: View {
       SectionHeading(title: "Waiting for your decision")
       ForEach(item.approvals) { approval in
         let tone: FactoryTone = approval.critical.isCriticalOrUnknown ? .danger : .attention
-        NavigationLink(value: PhoneRoute.approval(approval)) {
+        NavigationLink(value: PhoneRoute.approval(approval.id)) {
           FactoryCard(tone: tone, padding: FactorySpacing.lg) {
             FactoryStateChip(approval.critical.chipTitle ?? "Approval waiting", tone: tone, showsIndicator: false)
             Text(verbatim: approval.title).factoryFont(.bodyStrong).foregroundStyle(theme.heading)
@@ -161,8 +103,7 @@ struct ItemDetailScreen: View {
 
   @ViewBuilder
   private func itemActions(_ item: WorkItem, status: ItemStatus) -> some View {
-    let canResume = command.offers(.resume(itemID), board, queue)
-    let canCancel = command.offers(.cancel(itemID, reason: nil), board, queue)
+    let offers = desk.offers(.item(itemID))
     if !item.status.offers.isEmpty {
       SectionHeading(title: "Actions")
       if !command.isAvailable || (!command.offers(.resume) && !command.offers(.cancel)) {
@@ -174,16 +115,14 @@ struct ItemDetailScreen: View {
       } else if command.state != .ready {
         Text("Dismiss the notice above with OK before taking another action.").factoryFont(.detail).foregroundStyle(theme.textSecondary)
       } else {
-        if canResume {
+        if offers.contains(.resume) {
           Button("Let stopped run go on…") {
-            closedNotice = nil
-            confirmation = ItemConfirmation(kind: .resume, itemID: itemID, ticket: item.ticket, title: item.title, facts: item.record.facts)
+            desk.confirm(.command(.resume), about: .item(itemID))
           }.buttonStyle(PhoneButtonStyle(.secondary))
         }
-        if canCancel {
+        if offers.contains(.cancel) {
           Button("End item…") {
-            closedNotice = nil; cancelReason = ""
-            confirmation = ItemConfirmation(kind: .cancel, itemID: itemID, ticket: item.ticket, title: item.title, facts: item.record.facts)
+            desk.confirm(.command(.cancel), about: .item(itemID))
           }.buttonStyle(PhoneButtonStyle(.danger))
         }
       }

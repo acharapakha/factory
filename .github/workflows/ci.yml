@@ -314,10 +314,22 @@ jobs:
       # A release has no made-up factory. Its code and the tests have to build without it.
       - run: swift build --package-path FactoryKit -c release --build-tests -Xswiftc -enable-testing
       - run: xcodebuild build -quiet -project Factory.xcodeproj -scheme FactoryMac -destination platform=macOS
-      # Builds the app for iPhone and runs the same tests there.
+      # Run the package tests and the phone's own checks on the same device.
       - run: |
+          set -eo pipefail
           phone=$(xcrun simctl create ci "iPhone 17")
-          xcodebuild test -quiet -project Factory.xcodeproj -scheme FactoryPhone -destination "id=$phone"
+          derived="$RUNNER_TEMP/FactoryPhone"
+          xcodebuild test -quiet -jobs 4 -project Factory.xcodeproj \
+            -scheme FactoryPhone -destination "id=$phone" \
+            -derivedDataPath "$derived"
+          xcrun simctl bootstatus "$phone" -b
+          xcrun simctl install "$phone" \
+            "$derived/Build/Products/Debug-iphonesimulator/FactoryPhone.app"
+          xcrun simctl launch --console "$phone" \
+            com.example.factory.phone -runTests |
+            tee "$RUNNER_TEMP/phone-tests.log"
+          grep -x 'PhoneBehaviorTests: \([1-9][0-9]*\)/\1 passed' \
+            "$RUNNER_TEMP/phone-tests.log"
 
   package:
     needs: prepare

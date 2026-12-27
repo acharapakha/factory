@@ -3,7 +3,7 @@ import FactoryModel
 import FactoryTheme
 import SwiftUI
 
-enum PhoneRoute: Hashable { case item(ItemID), approval(ApprovalSummary), ticket(TicketQueue.Ticket) }
+typealias PhoneRoute = FactoryDesk.Subject
 enum PhoneTab: String, Hashable { case needsYou, board }
 
 extension Attention {
@@ -81,7 +81,7 @@ struct CommandBannerModel: Equatable {
 /// Full-width command notice with action buttons standing below it. Ended commands stay until OK.
 struct CommandStatusBanner: View {
   let controller: CommandController
-  @State private var forgetFailed = false
+  @Environment(FactoryDesk.self) private var desk
 
   var body: some View {
     if let m = CommandBannerModel.from(controller.state, problem: controller.problem) {
@@ -89,10 +89,11 @@ struct CommandStatusBanner: View {
         FactoryBanner(tone: m.tone, title: m.title, message: m.message)
         if m.isBusy { HStack(spacing: FactorySpacing.sm) { ProgressView(); Text("Checking with the factory…").factoryFont(.detail) } }
         if m.canAsk { Button("Ask again") { Task { await controller.ask() } }.buttonStyle(PhoneButtonStyle(.secondary)) }
-        if m.canStopAsking { Button("Stop asking") { Task { forgetFailed = await !controller.giveUp() } }.buttonStyle(PhoneButtonStyle(.secondary)) }
+        if m.canStopAsking, let subject = controller.state.command?.action.subject {
+          Button("Stop asking…") { desk.confirm(.giveUp, about: subject) }.buttonStyle(PhoneButtonStyle(.secondary))
+        }
         if m.canAcknowledge { Button("OK") { controller.dismiss() }.buttonStyle(PhoneButtonStyle(.secondary)) }
       }
-      .alert("Not everything could be removed", isPresented: $forgetFailed) {} message: { Text("Unlock the device and try again.") }
     }
   }
 }
@@ -142,35 +143,20 @@ struct PhoneSheet<Content: View>: View {
   }
 }
 
-struct ConfirmationClosedBanner: View {
-  @Binding var message: String?
-  var body: some View {
-    if let text = message {
-      VStack(alignment: .leading, spacing: FactorySpacing.sm) {
-        FactoryBanner(tone: .attention, title: "Confirmation closed", message: text)
-        Button("OK") { message = nil }.buttonStyle(PhoneButtonStyle(.secondary))
-      }
-    }
-  }
-}
-
 struct PhoneField: View {
   @Environment(\.factoryTheme) private var theme
   let label, prompt: String
   @Binding var text: String
-  var multiline = false
   var isSecure = false
   var body: some View {
     Text(label).factoryFont(.detailStrong).foregroundStyle(theme.heading)
     Group {
-      if multiline {
-        TextField(prompt, text: $text, axis: .vertical).lineLimit(3...6)
-      } else if isSecure {
+      if isSecure {
         SecureField(prompt, text: $text)
           .keyboardType(.numberPad).textContentType(.oneTimeCode)
           .autocorrectionDisabled().textInputAutocapitalization(.never)
       } else {
-        TextField(prompt, text: $text).keyboardType(.numberPad).textContentType(.oneTimeCode)
+        TextField(prompt, text: $text, axis: .vertical).lineLimit(3...6)
       }
     }.factoryFont(.body).foregroundStyle(theme.textStrong).padding(FactorySpacing.md)
       .background(RoundedRectangle(cornerRadius: FactoryRadius.element, style: .continuous).fill(theme.surfaceAlt))
@@ -251,9 +237,32 @@ struct PhoneButtonStyle: ButtonStyle {
   }
 }
 
+struct OutstandingMenu: ToolbarContent {
+  let desk: FactoryDesk
+
+  var subjects: [PhoneRoute] { desk.outstanding.sorted { desk.title(of: $0) < desk.title(of: $1) } }
+
+  var body: some ToolbarContent {
+    if !subjects.isEmpty {
+      ToolbarItem(placement: .topBarTrailing) {
+        Menu("Requests and results", systemImage: "tray.full") {
+          ForEach(subjects, id: \.self) { subject in
+            NavigationLink(value: subject) {
+              Text(verbatim: desk.title(of: subject))
+              Text(desk.command(subject)?.state.command?.action.text ?? "Check approval")
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
 struct PhoneToolbarControls: ToolbarContent {
+  @Environment(FactoryDesk.self) private var desk
   let appearance: FactoryAppearance
   var body: some ToolbarContent {
+    OutstandingMenu(desk: desk)
     ToolbarItemGroup(placement: .topBarTrailing) {
       Button { appearance.toggleTheme() } label: { Image(systemName: appearance.themeID == .solarizedDark ? "sun.max" : "moon") }
         .accessibilityLabel(appearance.themeID == .solarizedDark ? "Switch to Paper light theme" : "Switch to Solarized Dark theme")

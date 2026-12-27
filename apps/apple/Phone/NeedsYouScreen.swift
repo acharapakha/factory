@@ -89,7 +89,7 @@ struct NeedsYouScreen: View {
 
   private func approvalCard(_ approval: ApprovalSummary, board: Board, isLead: Bool) -> some View {
     let tone: FactoryTone = approval.critical.isCriticalOrUnknown ? .danger : .attention
-    return NavigationLink(value: PhoneRoute.approval(approval)) {
+    return NavigationLink(value: PhoneRoute.approval(approval.id)) {
       FactoryCard(tone: tone, padding: isLead ? FactorySpacing.card : FactorySpacing.lg) {
         CardHeader(chip: approval.critical.chipTitle ?? (isLead ? "Approval waiting" : "Approval"), tone: tone, showsIndicator: false, key: board.item(approval.item)?.ticket.rawValue)
         Text(verbatim: approval.title).factoryFont(isLead ? .h3 : .bodyStrong).foregroundStyle(theme.heading).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)

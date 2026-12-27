@@ -58,7 +58,7 @@ struct BoardPictureSlot: View {
         let tone = linkedStatus?.attention.tone ?? (dep?.tone == .danger ? .danger : chip.1)
         let priority = ticket.priority == .known(.none) ? nil : ticket.priority.word.capitalized
         let cardTone: FactoryTone? = (tone == .danger || tone == .attention) ? tone : nil
-        NavigationLink(value: linked.map { PhoneRoute.item($0.id) } ?? .ticket(ticket)) {
+        NavigationLink(value: linked.map { PhoneRoute.item($0.id) } ?? .ticket(ticket.key)) {
           FactoryCard(tone: cardTone, padding: FactorySpacing.lg) {
             CardHeader(chip: linkedStatus?.attention.word ?? chip.0, tone: tone, showsIndicator: cardTone == nil, meta: priority, key: ticket.key.rawValue)
             Text(verbatim: ticket.title).factoryFont(.bodyStrong).foregroundStyle(theme.heading).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)

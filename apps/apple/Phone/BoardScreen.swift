@@ -37,55 +37,22 @@ struct BoardScreen: View {
   }
 }
 
-struct StartConfirmation: Identifiable, Equatable {
-  let ticketKey: TicketKey, title: String, project: String?
-  var id: TicketKey { ticketKey }
-  func closureReason(command: CommandController, board: ScreenController<Board>, queue: ScreenController<TicketQueue>) -> String? {
-    if !command.offers(.start(ticketKey), board, queue) {
-      return command.startHold(of: ticketKey, board, queue)?.text ?? "This ticket can no longer be started right now. Nothing was sent."
-    }
-    let live = queue.state.value?.answer?.tickets.first { $0.key == ticketKey }
-    guard let live, live.title == title, board.state.value?.project == project else {
-      return "The ticket details changed while you were confirming. Read them again before starting. Nothing was sent."
-    }
-    return nil
-  }
-}
-
 struct TicketDetailView: View {
   @Environment(\.factoryTheme) private var theme
   @Environment(\.scenePhase) private var phase
-  let initialTicket: TicketQueue.Ticket
-  let board: ScreenController<Board>
-  let queue: ScreenController<TicketQueue>
-  let appearance: FactoryAppearance
-  @State private var command: CommandController
-  @State private var confirmation: StartConfirmation?
-  @State private var closedNotice: String?
-
-  init(initialTicket: TicketQueue.Ticket, board: ScreenController<Board>, queue: ScreenController<TicketQueue>, source: any FactorySource, appearance: FactoryAppearance) {
-    self.initialTicket = initialTicket; self.board = board; self.queue = queue; self.appearance = appearance
-    _command = State(initialValue: CommandController(source, about: .ticket(initialTicket.key)))
-  }
-
-  private var ticketKey: TicketKey { initialTicket.key }
-  private var liveTicket: TicketQueue.Ticket? { queue.state.value?.answer?.tickets.first { $0.key == ticketKey } }
-  private var canStart: Bool { command.offers(.start(ticketKey), board, queue) }
-  private func syncConfirmation() {
-    if let active = confirmation, let reason = active.closureReason(command: command, board: board, queue: queue) {
-      confirmation = nil; closedNotice = reason
-    }
-  }
+  let ticketKey: TicketKey
+  let desk: FactoryDesk
+  let command: CommandController
+  private var board: ScreenController<Board> { desk.board }
+  private var queue: ScreenController<TicketQueue> { desk.queue }
 
   var body: some View {
-    let hasAnswer = queue.state.value?.answer != nil
-    let ticket = liveTicket ?? (hasAnswer ? nil : initialTicket)
+    let ticket = desk.ticket(ticketKey)
     let startedItem = board.state.value?.openWork.first { $0.ticket == ticketKey }
     PhoneScroll {
       StaleBanner(state: queue.state, isAsking: queue.isAsking) { await queue.refresh() }
       if queue.state.isFresh { StaleBanner(state: board.state, isAsking: board.isAsking) { await board.refresh() } }
       CommandStatusBanner(controller: command)
-      ConfirmationClosedBanner(message: $closedNotice)
 
       if let ticket {
         FactoryStateChip(
@@ -103,12 +70,10 @@ struct TicketDetailView: View {
           NavigationLink(value: PhoneRoute.item(startedItem.id)) {
             Label("Open work item", systemImage: "doc.text")
           }.buttonStyle(PhoneButtonStyle(.primary))
-        } else if canStart {
+        } else if desk.offers(.ticket(ticketKey)).contains(.start) {
           SectionHeading(title: "Start work")
           Button("Start \(ticketKey.rawValue)…") {
-            closedNotice = nil
-            confirmation = StartConfirmation(
-              ticketKey: ticketKey, title: ticket.title, project: board.state.value?.project)
+            desk.confirm(.command(.start), about: .ticket(ticketKey))
           }.buttonStyle(PhoneButtonStyle(.primary))
         } else if !ticket.isStarted {
           startExplanation
@@ -135,34 +100,6 @@ struct TicketDetailView: View {
     .refreshable { async let q: Void = queue.refresh(); async let b: Void = board.refresh(); _ = await (q, b) }
     .navigationTitle(ticketKey.rawValue).navigationBarTitleDisplayMode(.inline).toolbarVisibility(.hidden, for: .tabBar)
     .task(id: phase == .background) { guard phase != .background else { return }; await command.run() }
-    .onChange(of: board.state) { syncConfirmation() }
-    .onChange(of: queue.state) { syncConfirmation() }
-    .onChange(of: command.state) { syncConfirmation() }
-    .onChange(of: command.problem) { syncConfirmation() }
-    .sheet(item: $confirmation) { active in
-      FactoryThemeRoot(appearance: appearance) {
-        let valid = active.closureReason(command: command, board: board, queue: queue) == nil
-        PhoneSheet(title: "Start ticket", onClose: { confirmation = nil }) {
-          Text("Start \(active.ticketKey.rawValue)?").factoryFont(.h2).foregroundStyle(theme.heading)
-          FactoryCard {
-            Text(verbatim: active.title).factoryFont(.bodyStrong).foregroundStyle(theme.heading)
-            if let project = active.project { FactoryKeyValueRow("Project", value: project) }
-            FactoryKeyValueRow("Ticket", value: active.ticketKey.rawValue, monospacedValue: true)
-          }
-          Text("The factory accepts this ticket and begins work as soon as a run slot is free.").factoryFont(.body).foregroundStyle(theme.text)
-          Button("Start \(active.ticketKey.rawValue)") {
-            if let reason = active.closureReason(command: command, board: board, queue: queue) { confirmation = nil; closedNotice = reason; return }
-            confirmation = nil
-            Task {
-              if await !command.send(.start(active.ticketKey), board, queue) {
-                closedNotice = active.closureReason(command: command, board: board, queue: queue) ?? "This ticket can no longer be started right now. Nothing was sent."
-              }
-              async let b: Void = board.refresh(); async let q: Void = queue.refresh(); _ = await (b, q)
-            }
-          }.buttonStyle(PhoneButtonStyle(.primary)).disabled(!valid)
-        }
-      }
-    }
   }
 
   @ViewBuilder
@@ -173,7 +110,7 @@ struct TicketDetailView: View {
       Text("Wait for the current request above to be resolved first.").factoryFont(.detail).foregroundStyle(theme.textSecondary)
     } else if command.state != .ready {
       Text("Dismiss the notice above with OK before trying again.").factoryFont(.detail).foregroundStyle(theme.textSecondary)
-    } else if let hold = command.startHold(of: ticketKey, board, queue) {
+    } else if let hold = desk.startHold(of: ticketKey) {
       Text(hold.text).factoryFont(.detail).foregroundStyle(theme.text(.attention))
     }
   }

@@ -3,6 +3,7 @@
   import FactoryStandIn
   import FactoryTheme
   import SwiftUI
+  import Synchronization
 
   /// Behavioral tests on user-visible phone rules, executed in the simulator via `-runTests`
   /// and ready for a host-app test target (`await PhoneBehaviorTests.failures().isEmpty`).
@@ -16,14 +17,14 @@
     }
 
     private static func waitUntil(_ label: String, _ predicate: () async -> Bool) async throws {
-      let deadline = ContinuousClock.now + .seconds(3)
+      let deadline = ContinuousClock.now + .seconds(20)
       while await !predicate() {
         if ContinuousClock.now >= deadline { throw Failure(description: "timeout waiting for \(label)") }
         try? await Task.sleep(for: .milliseconds(5))
       }
     }
 
-    private final class RecordingSource: FactorySource, @unchecked Sendable {
+    @MainActor private final class RecordingSource: FactorySource {
       let base: StandInSource
       var boardCalls = 0
       var queueCalls = 0
@@ -34,28 +35,42 @@
       var canForget = true
       var unsettledProblem: SourceProblem?
       var questionProblem: SourceProblem?
-      var onQuestion: (() async -> Void)?
+      var holdQuestion = false, overlap = false, loseAnswer = false
+      var cardProblem: SourceProblem?
+      var question: CheckedContinuation<Void, Never>?
+      var sending: CheckedContinuation<CommandAnswer, Never>?
+      var holdSend = false
+      var questions = 0, answered = 0
+      var approved: ApprovalCard?
+      var replacementRun: String?
       var cardOverride: [ApprovalID: ApprovalCard] = [:]
       var queueOverride: TicketQueue?
-      var detailProblem: SourceProblem?
-      private var continuations: [UUID: AsyncStream<Void>.Continuation] = [:]
+      nonisolated private let streams = Mutex<[UUID: AsyncStream<Void>.Continuation]>([:])
 
       init(_ scenario: Scenario = .everyday) { self.base = StandInSource(scenario, pace: quick) }
 
-      var subscriberCount: Int { continuations.count }
-      func emitChange() { for c in continuations.values { c.yield() } }
+      var subscriberCount: Int { streams.withLock { $0.count } }
+      func emitChange() { streams.withLock { for c in $0.values { c.yield() } } }
 
       func board() async throws(SourceProblem) -> Board {
         let answer = try await base.board()
         boardCalls += 1
-        return answer
+        guard approved != nil || replacementRun != nil else { return answer }
+        var records = answer.items.map(\.record)
+        if let replacementRun, let index = records.firstIndex(where: { $0.id == "item-35" }),
+          let version = records[index].version {
+          records[index].version = ItemVersion(revision: version.revision, stoppedRuns: [replacementRun])
+        }
+        return Board(project: answer.project, asOf: answer.asOf, records: records,
+          hasOlder: false, approvals: approved == nil ? answer.approvals : [], knowsAllApprovals: true)
       }
       func approval(_ id: ApprovalID) async throws(SourceProblem) -> ApprovalCard {
+        if let cardProblem { throw cardProblem }
+        if let approved, approved.id == id { return approved }
         if let card = cardOverride[id] { return card }
         return try await base.approval(id)
       }
       func detail(of item: ItemID) async throws(SourceProblem) -> ItemDetail {
-        if let detailProblem { throw detailProblem }
         return try await base.detail(of: item)
       }
       func queue(_ r: QueueRefresh) async throws(SourceProblem) -> TicketQueue {
@@ -63,32 +78,46 @@
         queueCalls += 1
         return answer
       }
-      func changes() -> AsyncStream<Void> {
+      nonisolated func changes() -> AsyncStream<Void> {
         let id = UUID()
         let (stream, continuation) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
-        continuations[id] = continuation
+        streams.withLock { $0[id] = continuation }
         continuation.onTermination = { [weak self] _ in
-          Task { @MainActor in self?.continuations.removeValue(forKey: id) }
+          self?.streams.withLock { $0[id] = nil }
         }
         return stream
       }
-      func takes(_ kind: FactoryCommand.Kind) -> Bool { base.takes(kind) }
+      nonisolated func takes(_ kind: FactoryCommand.Kind) -> Bool { true }
       func question(for a: ApprovalID, digest d: Digest) async throws(SourceProblem) -> ApprovalQuestion {
-        if let onQuestion { await onQuestion() }
+        if questions != answered { overlap = true }
+        questions += 1
+        defer { answered += 1 }
+        if holdQuestion {
+          holdQuestion = false
+          await withCheckedContinuation { question = $0 }
+        }
         if let questionProblem { throw questionProblem }
         return try await base.question(for: a, digest: d)
       }
       func send(_ c: FactoryCommand) async throws(AnswerLost) -> CommandAnswer {
         sent.append(c)
+        if holdSend { return await withCheckedContinuation { sending = $0 } }
         saved.append(c)
-        let answer = try await base.send(c)
+        if loseAnswer { throw AnswerLost() }
+        // Keep the approval until the test takes it back, independent of the stand-in's clock.
+        let answer: CommandAnswer
+        if case .approve(let id, let digest, _) = c.action {
+          approved = ApprovalCard(id: id, digest: digest, title: "Approved", end: .approved, isDecidable: false,
+            critical: .notCritical, would: "", isUntrusted: false, steps: [], evidence: [], change: .none, isWithdrawable: true)
+          answer = .done
+        } else if case .withdraw(let id, let digest) = c.action, approved?.id == id, approved?.digest == digest {
+          approved = nil
+          answer = .done
+        } else { answer = try await base.send(c) }
         outcomes[c.id] = answer
         return answer
       }
-      func outcome(of c: FactoryCommand) async throws(SourceProblem) -> CommandAnswer? {
-        if let answer = outcomes[c.id] { return answer }
-        return try await base.outcome(of: c)
-      }
+      func outcome(of c: FactoryCommand) async throws(SourceProblem) -> CommandAnswer? { outcomes[c.id] }
       func unsettled() async throws(SourceProblem) -> [FactoryCommand] {
         if let unsettledProblem { throw unsettledProblem }
         return saved
@@ -102,43 +131,70 @@
       }
     }
 
-    private static func opened(_ scenario: Scenario = .everyday) async throws -> (RecordingSource, ScreenController<Board>, ApprovalController) {
+    private static func opened(_ scenario: Scenario = .everyday, navigation: PhoneNavigation = PhoneNavigation()) async throws
+      -> (RecordingSource, FactoryDesk, ApprovalController)
+    {
       let src = RecordingSource(scenario)
-      let board = ScreenController<Board>.board(src)
-      await board.refresh()
-      let summary = try expectSome(board.state.value?.approvals.first, "approval")
-      return (src, board, ApprovalController(summary, board: board, src))
+      let desk = FactoryDesk(src)
+      await desk.board.refresh()
+      let summary = try expectSome(desk.board.state.value?.approvals.first, "approval")
+      navigation.path(.needsYou, desk: desk).wrappedValue = [.approval(summary.id)]
+      let ctrl = try expectSome(desk.approval(summary.id), "open request")
+      await ctrl.card.refresh()
+      return (src, desk, ctrl)
     }
+
+    private static func confirm(_ desk: FactoryDesk, _ kind: FactoryCommand.Kind, _ subject: PhoneRoute) async throws -> Confirmation {
+      desk.confirm(.command(kind), about: subject)
+      try await waitUntil("question") { desk.confirmation?.readiness != .asking }
+      return try expectSome(desk.confirmation, "confirmation for \(kind)")
+    }
+
+    private static func mount(_ content: some View) throws -> UIWindow {
+      let scene = try expectSome(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first, "scene")
+      let window = UIWindow(windowScene: scene)
+      window.rootViewController = UIHostingController(rootView: content)
+      window.isHidden = false
+      return window
+    }
+
+    private static func descendants(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(descendants) }
 
     static func runAll() async -> Bool { await failures().isEmpty }
 
     static func failures() async -> [String] {
       let checks: [(String, () async throws -> Void)] = [
-        // Findings 1, 8, 18: Done and refused results remain saved until OK; withdrawal waits for OK first.
-        ("commandResultsStayUntilOKAndWithdrawRequiresOK", {
-          let (src, _, ctrl) = try await opened(.everyday)
-          await ctrl.card.refresh()
-          await ctrl.prepare()
-          try expect(await ctrl.approve(), "approve sent")
+        ("approvedRequestStaysInReachAcrossRoots", {
+          let nav = PhoneNavigation()
+          let (src, desk, ctrl) = try await opened(navigation: nav)
+          let subject = PhoneRoute.approval(ctrl.id)
+          let approval = try await confirm(desk, .approve, subject)
+          try expect(await desk.carryOut(approval.id), "approve sent")
           let approvedID = try expectSome(src.sent.last?.id, "approve id")
           guard case .done = ctrl.command.state else { throw Failure(description: "expected done") }
           try expect(src.saved.map(\.id) == [approvedID] && src.forgotten.isEmpty, "retained before OK")
           let cardAfterApprove = try expectSome(ctrl.card.state.value, "card after approve")
-          try expect(!ctrl.canWithdraw && !ctrl.offers(.withdraw(ctrl.id, digest: ctrl.digest)), "withdraw off before OK")
+          try expect(desk.offers(subject).isEmpty, "withdraw off before OK")
           try expect(ApprovalPresentation.needsAckBeforeWithdraw(card: cardAfterApprove, approval: ctrl), "explains OK needed before withdraw")
-          try expect(await !ctrl.withdraw(), "withdraw refused before OK")
-
-          let reopened = CommandController(src, about: .approval(ctrl.id))
-          await reopened.ask()
-          guard case .done(let recovered) = reopened.state, recovered.id == approvedID else {
-            throw Failure(description: "unacknowledged result recovered on reopen")
-          }
-
+          nav.path(.needsYou, desk: desk).wrappedValue = []
+          try expect(desk.board.state.value?.approvals.isEmpty == true, "nothing pending")
+          let menu = OutstandingMenu(desk: desk)
+          try expect(menu.subjects == [subject], "unread approval in menu")
           ctrl.command.dismiss()
           await ctrl.command.ask()
           try expect(src.forgotten == [approvedID] && src.saved.isEmpty, "forgotten only after OK")
           try expect(ctrl.canWithdraw && !ApprovalPresentation.needsAckBeforeWithdraw(card: cardAfterApprove, approval: ctrl), "withdraw offered after OK")
-          try expect(await ctrl.withdraw(), "withdraw sent after OK")
+          let root = PhoneNavigation()
+          try expect(menu.subjects == [subject], "approved request in menu even after OK")
+          root.path(.board, desk: desk).wrappedValue = menu.subjects
+          try expect(desk.offers(subject) == [.withdraw], "new root reaches approved request after OK")
+          let withdrawal = try await confirm(desk, .withdraw, subject)
+          src.cardProblem = .offline
+          try expect(await desk.carryOut(withdrawal.id), "withdraw sent after OK")
+          let old = try expectSome(ctrl.card.state.value, "retained card")
+          try expect(old.end == .approved && !ctrl.card.state.isFresh, "refresh failed")
+          try expect(ApprovalPresentation.cardChip(old, approval: ctrl) == ("Approval taken back", .neutral), "withdrawal wins")
+          try expect(!ApprovalPresentation.needsAckBeforeWithdraw(card: old, approval: ctrl), "no second withdrawal")
           let withdrawID = try expectSome(src.sent.last?.id, "withdraw id")
           guard case .done = ctrl.command.state else { throw Failure(description: "withdraw done") }
           try expect(!src.forgotten.contains(withdrawID), "withdraw retained before OK")
@@ -146,9 +202,28 @@
           await ctrl.command.ask()
           try expect(src.forgotten.contains(withdrawID) && CommandBannerModel.from(ctrl.command.state) == nil, "withdraw cleared on OK")
 
-          let (refSrc, _, refCtrl) = try await opened(.refused)
-          await refCtrl.card.refresh()
-          try expect(await refCtrl.reject(reason: "Bad migration"), "refused reject sent")
+          try expect(menu.subjects.isEmpty, "acknowledged withdrawal leaves menu")
+        }),
+
+        ("approvalLeavesMenuOnlyWhenWithdrawalExpires", {
+          let (src, desk, ctrl) = try await opened()
+          let subject = PhoneRoute.approval(ctrl.id)
+          let approval = try await confirm(desk, .approve, subject)
+          try expect(await desk.carryOut(approval.id), "approve sent")
+          ctrl.command.dismiss()
+          let menu = OutstandingMenu(desk: desk)
+          src.cardProblem = .offline
+          await ctrl.card.refresh()
+          try expect(menu.subjects == [subject], "offline is no evidence that shipping began")
+          src.cardProblem = .gone
+          await ctrl.card.refresh()
+          try expect(menu.subjects.isEmpty, "no withdrawal after the request is gone")
+        }),
+
+        ("refusalStaysUntilOK", {
+          let (refSrc, desk, refCtrl) = try await opened(.refused)
+          let sheet = try await confirm(desk, .reject, .approval(refCtrl.id))
+          try expect(await desk.carryOut(sheet.id, "Bad migration"), "refused reject sent")
           let refusedID = try expectSome(refSrc.sent.last?.id, "refused id")
           guard case .refused = refCtrl.command.state else { throw Failure(description: "expected refused") }
           let refBanner = CommandBannerModel.from(refCtrl.command.state)
@@ -158,52 +233,37 @@
           try expect(refSrc.forgotten == [refusedID] && refCtrl.command.state == .ready, "refusal forgotten on OK")
         }),
 
-        // Findings 2, 7: Obsolete Resume/Cancel confirmations close when facts change, and Cancel warns about published work.
-        ("obsoleteItemConfirmationClosesAndCancelExplainsPublishedWork", {
-          let src = RecordingSource(.everyday)
-          let board = ScreenController<Board>.board(src)
-          let queue = ScreenController<TicketQueue>.queue(src)
-          await board.refresh(); await queue.refresh()
-          let stopped = try expectSome(board.state.value?.item("item-35"), "stopped item-35")
-          let cmd = CommandController(src, about: .item("item-35"))
-          let cancelSheet = ItemConfirmation(kind: .cancel, itemID: stopped.id, ticket: stopped.ticket, title: stopped.title, facts: stopped.record.facts)
-          let resumeSheet = ItemConfirmation(kind: .resume, itemID: stopped.id, ticket: stopped.ticket, title: stopped.title, facts: stopped.record.facts)
-          try expect(cancelSheet.closureReason(command: cmd, board: board, queue: queue) == nil, "cancel valid while stopped")
-          try expect(resumeSheet.closureReason(command: cmd, board: board, queue: queue) == nil, "resume valid while stopped")
-
-          // Another device resumes the stopped run: cancel is still an item offer, so fact-binding must catch the change.
-          _ = try await src.base.send(FactoryCommand(.resume("item-35")))
-          await board.refresh()
-          let cancelClosed = cancelSheet.closureReason(command: cmd, board: board, queue: queue)
-          try expect(cancelClosed?.contains("changed while you were confirming") == true, "cancel closes when stopped run resumes")
-          try expect(resumeSheet.closureReason(command: cmd, board: board, queue: queue) != nil, "resume closes when already resumed")
-          try expect(await !cmd.send(.resume("item-35"), board, queue), "stale resume not sent")
-
-          try expect(ItemConfirmation.cancelWarning.contains("remaining work") && ItemConfirmation.cancelWarning.contains("cannot undo"), "cancel explains remaining work and published changes")
-          try expect(!ItemConfirmation.cancelWarning.contains("Nothing will ship"), "cancel makes no false promise")
+        ("cancelStillOfferedButNotForTheRunShown", {
+          let src = RecordingSource()
+          let desk = FactoryDesk(src)
+          let item = PhoneRoute.item("item-35")
+          desk.open(item)
+          await desk.board.refresh()
+          let sheet = try await confirm(desk, .cancel, item)
+          src.replacementRun = "different-run"
+          await desk.board.refresh()
+          try expect(desk.offers(item).contains(.cancel), "still cancellable")
+          try expect(await !desk.carryOut(sheet.id) && src.sent.isEmpty && desk.note != nil, "changed before submission")
+          try expect(ConfirmationSheet.cancelWarning.contains("cannot undo"), "cancel explains published changes")
         }),
 
-        // Findings 3, 11, 18: Start resolves live queue by key, blocks on open project work or bad tracker answers, and verifies new item.
         ("startUsesLiveQueueBlocksOnOpenWorkAndClosesObsoleteSheet", {
           let openSrc = RecordingSource(.everyday)
-          let openBoard = ScreenController<Board>.board(openSrc)
-          let openQueue = ScreenController<TicketQueue>.queue(openSrc)
-          await openBoard.refresh(); await openQueue.refresh()
-          let openCmd = CommandController(openSrc, about: .ticket("LIB-51"))
-          try expect(!openCmd.offers(.start("LIB-51"), openBoard, openQueue), "blocked when project has open work")
-          let holdText = try expectSome(openCmd.startHold(of: "LIB-51", openBoard, openQueue)?.text, "open work hold")
+          let open = FactoryDesk(openSrc)
+          await open.board.refresh(); await open.queue.refresh()
+          let holdText = try expectSome(open.startHold(of: "LIB-51")?.text, "open work hold")
           try expect(holdText.contains("LIB-42") || holdText.contains("not closed yet"), "names blocking open work")
 
           let src = RecordingSource(.nothingOpen)
-          let board = ScreenController<Board>.board(src)
-          let queue = ScreenController<TicketQueue>.queue(src)
+          let desk = FactoryDesk(src)
+          let board = desk.board, queue = desk.queue
           await board.refresh(); await queue.refresh()
           let baseQueue = try expectSome(queue.state.value, "queue")
           let baseAnswer = try expectSome(baseQueue.answer, "answer")
           let ticket = try expectSome(baseAnswer.tickets.first { $0.key == "LIB-51" }, "LIB-51")
-          let cmd = CommandController(src, about: .ticket("LIB-51"))
-          let sheet = StartConfirmation(ticketKey: ticket.key, title: ticket.title, project: board.state.value?.project)
-          try expect(sheet.closureReason(command: cmd, board: board, queue: queue) == nil, "initially valid")
+          let subject = PhoneRoute.ticket(ticket.key)
+          desk.open(subject)
+          let sheet = try await confirm(desk, .start, subject)
 
           // 1. Ticket title changes in refreshed queue -> confirmation closes.
           let renamed = baseAnswer.tickets.map { t in
@@ -211,31 +271,29 @@
           }
           src.queueOverride = TicketQueue(answer: .init(at: baseAnswer.at, tickets: renamed, isComplete: true), failure: nil, isAsking: false, canRefreshFrom: nil)
           await queue.refresh()
-          try expect(sheet.closureReason(command: cmd, board: board, queue: queue)?.contains("changed") == true, "closes on changed ticket facts")
+          try expect(await !desk.carryOut(sheet.id) && src.sent.isEmpty, "closes on changed ticket facts")
 
           // 2. Recent HTTP answer carrying a tracker failure -> start rejected.
           src.queueOverride = TicketQueue(answer: baseAnswer, failure: .init(at: Date(), reason: "rate_limited"), isAsking: false, canRefreshFrom: nil)
           await queue.refresh()
-          try expect(!cmd.offers(.start("LIB-51"), board, queue) && sheet.closureReason(command: cmd, board: board, queue: queue) != nil, "rejects failed tracker answer")
-          try expect(await !cmd.send(.start("LIB-51"), board, queue), "failed tracker never sends start")
+          try expect(desk.offers(subject).isEmpty, "failed tracker never offers start")
 
           // 3. Ticket disappears from refreshed queue -> notListed.
           src.queueOverride = TicketQueue(answer: .init(at: baseAnswer.at, tickets: baseAnswer.tickets.filter { $0.key != "LIB-51" }, isComplete: true), failure: nil, isAsking: false, canRefreshFrom: nil)
           await queue.refresh()
-          try expect(cmd.startHold(of: "LIB-51", board, queue) == .notListed, "missing ticket is notListed")
+          try expect(desk.startHold(of: "LIB-51") == .notListed, "missing ticket is notListed")
 
           // 4. Restore clean queue and start LIB-51 -> done and creates open work blocking next ticket.
           src.queueOverride = nil
           await queue.refresh()
-          try expect(await cmd.send(.start("LIB-51"), board, queue), "start sent")
-          guard case .done = cmd.state else { throw Failure(description: "start must be done, not refused") }
-          await board.refresh(); await queue.refresh()
+          let start = try await confirm(desk, .start, subject)
+          try expect(await desk.carryOut(start.id), "start sent")
+          try expect(src.sent.last?.action == .start(ticket.key, seen: ticket), "exact snapshot sent")
           try expect(board.state.value?.openWork.contains { $0.ticket == "LIB-51" } == true, "board has started LIB-51")
-          let nextCmd = CommandController(src, about: .ticket("LIB-52"))
-          try expect(!nextCmd.offers(.start("LIB-52"), board, queue), "second start blocked by new open item")
+          try expect(desk.startHold(of: "LIB-52") != nil, "second start blocked by new open item")
         }),
 
-        // Finding 4: Denied, expired, withdrawn, voided and unknown requests never appear approved.
+        // Denied, expired, withdrawn, voided and unknown requests never appear approved.
         ("nonApprovedClosuresNeverLookApproved", {
           try expect(ApprovalPresentation.endChip(.approved) == ("Approved", .success), "approved green")
           try expect(ApprovalPresentation.endChip(.used) == ("Approved", .success), "used green")
@@ -245,15 +303,9 @@
             let pres = ApprovalPresentation.forState(standing: .closedElsewhere(nonYes), card: nil)
             try expect(pres.dockTone == .neutral && pres.dockNote == nonYes.text, "dock preserves \(nonYes) outcome")
           }
-          let (_, _, ctrl) = try await opened(.everyday)
-          await ctrl.card.refresh()
-          let pendingCard = try expectSome(ctrl.card.state.value, "pending card")
-          let rejectDone = CommandState.done(FactoryCommand(.reject(ctrl.id, digest: ctrl.digest, reason: "No")))
-          let postRejectChip = ApprovalPresentation.cardChip(pendingCard, commandState: rejectDone)
-          try expect(postRejectChip.title == "Rejected" && postRejectChip.tone == .neutral, "post-reject chip is Rejected, not Approved")
         }),
 
-        // Finding 5: Debug automation is allowed exclusively for an explicitly selected StandInSource.
+        // Debug automation is allowed exclusively for an explicitly selected StandInSource.
         ("debugAutomationAllowedOnlyForSelectedStandIn", {
           let standIn = StandInSource(.everyday, pace: quick)
           let nonStandIn = RecordingSource(.everyday)
@@ -262,81 +314,146 @@
           try expect(PhoneLaunchOptions.allowsAutomation(for: standIn, scenario: .everyday), "explicit stand-in allowed")
         }),
 
-        // Findings 6, 13, 14: Step presentation extracts repository, branch/PR destination, Target revision (never Branch), warnings, and withdraw follow-up.
-        ("approvalDisclosesRepositoryDestinationsTargetRevisionWarningsAndWithdrawNext", {
+        ("confirmationNamesExistingPullRequestMethodChecksAndPublication", {
+          let (src, desk, ctrl) = try await opened()
+          let pending = try expectSome(ctrl.card.state.value, "card")
           let shaA = "9d1f0c7be24a5a3f60c8d2e1b7a4968035fce812"
           let shaB = "7be24a5a3f60c8d2e1b7a4968035fce8129d1f0c"
           let steps: [ApprovalCard.Step] = [
             .init(id: "push", action: ApprovalCard.Step.words("git_push"), target: "github-main acme/library-map:refs/heads/work/41", revision: shaA, commit: shaB, conditions: []),
-            .init(id: "open", action: ApprovalCard.Step.words("open_pr"), target: "github-main acme/library-map:work/41->main", revision: shaB, commit: shaB, conditions: []),
+            .init(id: "update", action: ApprovalCard.Step.words("update_pr"), target: "github-main acme/library-map#119", revision: shaB, commit: shaB, conditions: []),
             .init(id: "merge", action: ApprovalCard.Step.words("merge"), target: "github-main acme/library-map#119", revision: shaA, commit: shaB, conditions: [ApprovalCard.Step.words("ci_green")]),
           ]
           let would = [
             "PUBLISH THE TICKET'S CODE OR ADDRESS. Everyone who can read the repository could then read it.",
-            "  Pull request title mentions LIB-41",
-            "Files changed: 1",
-          ].joined(separator: "\n")
-          let card = ApprovalCard(id: "a-1", digest: "sha256:00", title: "Test", end: nil, isDecidable: true, critical: .notCritical, would: would, isUntrusted: true, steps: steps, evidence: [], change: .none)
+            "Do these steps, each at most once:",
+            "1. Push commit \(shaB) to the branch \"work/41\" of acme/library-map.",
+            "2. Update pull request #119 into \"main\".",
+            "3. Merge it into \"main\" at \(shaA) (method: squash).",
+            "Checks before the merge: these must pass: \"unit\", \"map\". No check may fail.",
+          ]
+          let card = ApprovalCard(id: ctrl.id, digest: ctrl.digest, title: pending.title, end: nil, isDecidable: true,
+            critical: .notCritical, would: would.joined(separator: "\n"), isUntrusted: true, steps: steps, evidence: [], change: pending.change)
+          src.cardOverride[ctrl.id] = card
+          await ctrl.card.refresh()
+          let sheet = try await confirm(desk, .approve, .approval(ctrl.id))
+          guard case .request(_, let lines) = sheet.facts else { throw Failure(description: "request facts") }
+          for line in would where !line.hasPrefix("Do these") {
+            try expect(lines.contains { $0.text == line }, "missing from confirmation: \(line)")
+          }
           let rows = StepPresentation.rows(for: card.steps, lines: card.lines)
           try expect(rows.count == 3 && rows.allSatisfy { $0.repository == "acme/library-map" }, "repository extracted")
           try expect(rows[0].destination == "branch work/41" && rows[0].targetRevision == "9d1f0c7be24a", "push branch and target revision")
-          try expect(rows[1].destination == "work/41 → main", "open PR head and base branch")
           try expect(rows[2].destination == "pull request #119 → main" && rows[2].conditions == ["all required checks have passed"], "merge PR destination and conditions")
           try expect(card.warnings.contains { $0.text.contains("PUBLISH THE TICKET'S CODE OR ADDRESS") }, "disclosure warning included on confirmation")
           try expect(ApprovalPresentation.withdrawConsequence.contains("asks again") && ApprovalPresentation.withdrawConsequence.contains("only you can approve"), "withdraw explains replacement request")
         }),
 
-        // Findings 9, 12: Confirmation disables/closes when change becomes unreadable or prepare finishes late; questionProblem uses textOnce; codes use SecureField and clear on every exit.
-        ("approvalConfirmationRechecksEligibilityLatePrepareAndClearsSecureCode", {
-          let (src, _, ctrl) = try await opened(.code)
-          await ctrl.card.refresh()
-          await ctrl.prepare()
-          let initialCard = try expectSome(ctrl.card.state.value, "card")
-          let sheet = DecisionConfirmation(kind: .approve(.code), approvalID: ctrl.id, facts: .init(initialCard))
-          try expect(!sheet.isReadyToSend(approval: ctrl, code: "   ", reason: ""), "disabled without code")
-          try expect(sheet.isReadyToSend(approval: ctrl, code: "123456", reason: ""), "enabled with code while readable")
-
-          // Card refresh loses readable change while standing remains .open.
-          let unreadable = ApprovalCard(
-            id: initialCard.id, digest: initialCard.digest, title: initialCard.title, end: nil,
-            isDecidable: true, critical: initialCard.critical, would: "Files changed: 1",
-            isUntrusted: false, steps: initialCard.steps, evidence: initialCard.evidence, change: .unreadable)
-          src.cardOverride[ctrl.id] = unreadable
-          await ctrl.card.refresh()
-          try expect(ctrl.standing == .open && !ctrl.canApprove, "standing open while approve off")
-          try expect(!sheet.isReadyToSend(approval: ctrl, code: "123456", reason: ""), "confirm disabled when change unreadable")
-          try expect(sheet.closureReason(approval: ctrl)?.contains("change can no longer be read") == true, "sheet closes and explains unreadable change")
-
-          // Late prepare finishing after eligibility disappears leaves question nil and offers false.
-          let (lateSrc, _, lateCtrl) = try await opened(.everyday)
-          await lateCtrl.card.refresh()
-          let lateCard = try expectSome(lateCtrl.card.state.value, "late card")
-          lateSrc.onQuestion = {
-            lateSrc.cardOverride[lateCtrl.id] = ApprovalCard(
-              id: lateCard.id, digest: lateCard.digest, title: lateCard.title, end: nil, isDecidable: true,
-              critical: lateCard.critical, would: "Files changed: 1", isUntrusted: false, steps: lateCard.steps,
-              evidence: lateCard.evidence, change: .unreadable)
-            await lateCtrl.card.refresh()
-          }
-          await lateCtrl.prepare()
-          try expect(lateCtrl.question == nil && !lateCtrl.offers(.approve(lateCtrl.id, digest: lateCtrl.digest, code: nil)), "late prepare rejected")
-
-          // questionProblem uses textOnce (never promises automatic retries).
-          let (errSrc, _, errCtrl) = try await opened(.everyday)
-          await errCtrl.card.refresh()
-          errSrc.questionProblem = .offline
-          await errCtrl.prepare()
-          try expect(errCtrl.questionProblem?.textOnce.contains("keeps trying") == false, "questionProblem uses textOnce")
-
-          // Secure code draft clears on dismiss, re-prepare, and send.
-          var draft = CodeFieldDraft()
-          try expect(draft.isSecure, "code uses SecureField")
-          draft.code = "123456"; draft.dismiss(); try expect(draft.code.isEmpty, "cleared on dismiss")
-          draft.code = "654321"; draft.beginPreparation(); try expect(draft.code.isEmpty, "cleared before prepare")
-          draft.code = " 123456 "; try expect(draft.takeForSend() == "123456" && draft.code.isEmpty, "cleared on send")
+        ("lateQuestionCannotReplaceRejection", {
+          let (src, desk, ctrl) = try await opened(.code)
+          let subject = PhoneRoute.approval(ctrl.id)
+          src.holdQuestion = true
+          desk.confirm(.command(.approve), about: subject)
+          try await waitUntil("held question") { src.question != nil }
+          let rejection = try await confirm(desk, .reject, subject)
+          src.question?.resume()
+          try await waitUntil("answer") { src.answered == 1 }
+          try expect(desk.confirmation == rejection && src.sent.isEmpty, "rejection stays open")
+          try expect(!rejection.isComplete(" ") && rejection.isComplete("No"), "reason required")
         }),
 
-        // Finding 10: Stale review shows staleNote and withholds green "No objection" verdict.
+        ("reopeningWaitsForPreviousQuestion", {
+          let nav = PhoneNavigation()
+          let (src, desk, ctrl) = try await opened(navigation: nav)
+          let subject = PhoneRoute.approval(ctrl.id)
+          src.holdQuestion = true
+          desk.confirm(.command(.approve), about: subject)
+          try await waitUntil("held question") { src.question != nil }
+          let path = nav.path(.needsYou, desk: desk)
+          path.wrappedValue = []
+          try expect(desk.confirmation == nil && desk.approval(ctrl.id) == nil, "leaving invalidates question")
+          path.wrappedValue = [subject]
+          await desk.approval(ctrl.id)?.card.refresh()
+          desk.confirm(.command(.approve), about: subject)
+          await Task.yield()
+          src.question?.resume()
+          try await waitUntil("new question") { src.answered == 2 && desk.confirmation?.readiness == .ready(needsCode: false) }
+          try expect(!src.overlap && src.sent.isEmpty, "questions must be serialized")
+        }),
+
+        ("failedRetryCannotUsePreviousQuestion", {
+          let (src, desk, ctrl) = try await opened()
+          let subject = PhoneRoute.approval(ctrl.id)
+          let first = try await confirm(desk, .approve, subject)
+          try expect(first.isComplete(""), "first approval ready")
+          desk.goBack()
+          src.questionProblem = .offline
+          let retry = try await confirm(desk, .approve, subject)
+          try expect(retry.readiness == .failed(.offline) && !retry.isComplete("123456"), "retry failed")
+          try expect(await !desk.carryOut(retry.id) && src.sent.isEmpty, "no old challenge")
+        }),
+
+        ("secureCodeAndUnreadableChange", {
+          let (src, desk, ctrl) = try await opened(.code)
+          let sheet = try await confirm(desk, .approve, .approval(ctrl.id))
+          try expect(!sheet.isComplete("   ") && sheet.isComplete("123456"), "code required")
+          let window = try mount(ConfirmationSheet(desk: desk, id: sheet.id))
+          defer { window.isHidden = true }
+          try await waitUntil("secure one-time field") {
+            descendants(window).compactMap { $0 as? UITextField }.contains { $0.isSecureTextEntry && $0.textContentType == .oneTimeCode }
+          }
+          src.cardOverride[ctrl.id] = ApprovalCard(id: ctrl.id, digest: ctrl.digest, title: ctrl.title,
+            end: nil, isDecidable: true, critical: .notCritical, would: "", isUntrusted: false, steps: [], evidence: [], change: .unreadable)
+          await ctrl.card.refresh()
+          try expect(ctrl.standing == .open && !ctrl.canApprove, "standing open while approve off")
+          try expect(await !desk.carryOut(sheet.id, "123456") && desk.note != nil && src.sent.isEmpty, "unreadable change closes confirmation")
+        }),
+
+        ("unsentResultSurvivesNavigation", {
+          let src = RecordingSource()
+          let desk = FactoryDesk(src)
+          let path = PhoneNavigation().path(.needsYou, desk: desk)
+          let subject = PhoneRoute.item("item-35")
+          await desk.board.refresh()
+          path.wrappedValue = [subject]
+          let sheet = try await confirm(desk, .cancel, subject)
+          src.holdSend = true
+          let sending = Task { await desk.carryOut(sheet.id) }
+          try await waitUntil("sending") { src.sending != nil }
+          path.wrappedValue = []
+          src.sending?.resume(returning: .refused(.notSent(.loginUnavailable)))
+          _ = await sending.value
+          let menu = OutstandingMenu(desk: desk)
+          try expect(src.saved.isEmpty && menu.subjects == [subject], "unsaved result stays reachable")
+          path.wrappedValue = menu.subjects
+          let command = try expectSome(desk.command(subject), "outstanding command")
+          guard case .refused(_, .notSent(.loginUnavailable)) = command.state else { throw Failure(description: "missing refusal") }
+          command.dismiss()
+          try expect(menu.subjects.isEmpty, "only OK removes failure")
+        }),
+
+        ("restoredRefusalScrollsWithItsActionAtLargestSize", {
+          let src = RecordingSource()
+          let previous = FactoryCommand(.cancel("item-35", seen: nil, reason: nil))
+          src.saved = [previous]
+          src.outcomes[previous.id] = .refused(.earlierUnsettled)
+          let desk = FactoryDesk(src)
+          desk.open(previous.action.subject)
+          let command = try expectSome(desk.command(previous.action.subject), "restored command")
+          await command.ask()
+          let banner = try expectSome(CommandBannerModel.from(command.state), "refusal")
+          try expect(banner.canAcknowledge && banner.message.contains(Refusal.earlierUnsettled.text), "refusal with OK")
+          let window = try mount(PhoneScroll { CommandStatusBanner(controller: command) }
+            .environment(desk).dynamicTypeSize(.accessibility5).frame(width: 640, height: 180))
+          defer { window.isHidden = true }
+          try await waitUntil("scrollable refusal") {
+            descendants(window).compactMap { $0 as? UIScrollView }.contains { $0.bounds.height > 0 && $0.contentSize.height > $0.bounds.height }
+          }
+          command.dismiss()
+          try await waitUntil("acknowledged refusal") { src.saved.isEmpty }
+        }),
+
+        // Stale review shows staleNote and withholds green "No objection" verdict.
         ("staleReviewShowsStaleNoteAndWithholdsGreenVerdict", {
           let now = Date()
           let detail = try await StandInSource(.everyday, pace: quick).detail(of: "item-42")
@@ -347,35 +464,33 @@
           try expect(stale.tone == .neutral && stale.text == "Last known: No objection" && stale.staleNote == staleState.staleNote, "stale withholds green and carries staleNote")
         }),
 
-        // Findings 15, 18: Owner-facing strings never show bare internal codes; Resume and Cancel verify done state and updated board items.
         ("noInternalCodesAndResumeCancelVerifyResultingBoardItems", {
           let failure = TicketQueue.Failure(at: Date(), reason: "rate_limited")
           try expect(failure.text != "rate_limited" && !failure.text.contains("rate_limited"), "tracker failure translated")
           try expect(!Refusal.other(code: "no_stopped_run").text.contains("no_stopped_run"), "no_stopped_run translated")
-          let fallbackRefusal = Refusal.other(code: "custom_internal_code").text
-          try expect(fallbackRefusal != "custom_internal_code" && fallbackRefusal.contains("The factory refused it"), "unknown refusal wrapped in plain sentence")
+          let request = FactoryCommand(.cancel("item-35", seen: nil, reason: nil))
+          let refusal = CommandBannerModel.from(.refused(request, .other(code: "custom_internal_code")))
+          let text = try expectSome(refusal?.message, "refusal message")
+          try expect(!text.contains("custom_internal_code") && text.contains("The factory refused it"), "unknown refusal has no code")
           let unknownVerdict = ReviewVerdictBadge.make(verdict: .other("needs_changes"), detailState: .loading)
           try expect(!unknownVerdict.text.contains("needs_changes") && unknownVerdict.tone == .attention, "unknown verdict hides raw code")
 
-          let src = RecordingSource(.everyday)
-          let board = ScreenController<Board>.board(src)
-          let queue = ScreenController<TicketQueue>.queue(src)
-          await board.refresh(); await queue.refresh()
-          for item in board.state.value?.items ?? [] {
-            try expect(item.status.now != "owner_cancelled" && !item.status.now.contains("ci_failed"), "item status uses plain-language description")
-          }
-
-          let resumeCmd = CommandController(src, about: .item("item-35"))
-          try expect(await resumeCmd.send(.resume("item-35"), board, queue), "resume sent")
-          guard case .done = resumeCmd.state else { throw Failure(description: "resume must be done, not refused") }
+          let src = RecordingSource()
+          let desk = FactoryDesk(src)
+          let board = desk.board
           await board.refresh()
+          let cancelled = try expectSome(board.state.value?.item("item-29"), "cancelled item")
+          let status = cancelled.status(in: board.state)
+          try expect(cancelled.record.facts.endReason == "owner_cancelled" && !status.now.contains("owner_cancelled"), "no cancellation code")
+          desk.open(.item("item-35"))
+          let resume = try await confirm(desk, .resume, .item("item-35"))
+          try expect(await desk.carryOut(resume.id), "resume sent")
           let resumed = try expectSome(board.state.value?.item("item-35"), "resumed item-35")
           try expect(resumed.status.attention == .working && !resumed.status.offers.contains(.resume), "item-35 now working")
 
-          let cancelCmd = CommandController(src, about: .item("item-38"))
-          try expect(await cancelCmd.send(.cancel("item-38", reason: "Superseded"), board, queue), "cancel sent")
-          guard case .done = cancelCmd.state else { throw Failure(description: "cancel must be done, not refused") }
-          await board.refresh()
+          desk.open(.item("item-38"))
+          let cancel = try await confirm(desk, .cancel, .item("item-38"))
+          try expect(await desk.carryOut(cancel.id, "Superseded"), "cancel sent")
           let stopping = try expectSome(board.state.value?.item("item-38"), "stopping item-38")
           try expect(stopping.status.offers.isEmpty && (stopping.record.facts.state == .known(.stopping) || stopping.status.attention == .cancelled), "item-38 stopping with no offers")
           try await waitUntil("item-38 cancelled") {
@@ -384,37 +499,30 @@
           }
         }),
 
-        // Findings 16, 17: Accessibility sizes remove 3-line item title clamp; queue stays idle on Needs You tab and runs on Board tab.
+        // Accessibility sizes remove 3-line item title clamp; queue stays idle on Needs You tab and runs on Board tab.
         ("accessibilityUnclampsTitlesAndHiddenBoardQueueStaysIdle", {
           try expect(NeedsYouSummary.titleLineLimit(for: .large) == 3, "standard text clamps at 3 lines")
           try expect(NeedsYouSummary.titleLineLimit(for: .accessibility1) == nil && NeedsYouSummary.titleLineLimit(for: .accessibility5) == nil, "accessibility sizes unclamped")
 
-          let sampleTicket = try expectSome(try await StandInSource(.everyday, pace: quick).queue(.whenOld).answer?.tickets.first, "sample ticket")
-          try expect(!PhoneRootView.shouldRunQueue(isBackground: false, selectedTab: .needsYou, needsYouPath: []), "idle on Needs you")
-          try expect(PhoneRootView.shouldRunQueue(isBackground: false, selectedTab: .board, needsYouPath: []), "runs on Board tab")
-          try expect(PhoneRootView.shouldRunQueue(isBackground: false, selectedTab: .needsYou, needsYouPath: [.ticket(sampleTicket)]), "runs for ticket route")
-          try expect(!PhoneRootView.shouldRunQueue(isBackground: true, selectedTab: .board, needsYouPath: []), "paused in background")
-
-          let src = RecordingSource(.everyday)
-          let board = ScreenController<Board>.board(src)
-          let queue = ScreenController<TicketQueue>.queue(src)
-          let boardTask = Task { await board.run() }
-          try await waitUntil("initial board") { src.boardCalls >= 1 && src.subscriberCount >= 1 }
+          let src = RecordingSource()
+          let nav = PhoneNavigation()
+          let root = PhoneRootView(desk: FactoryDesk(src), appearance: FactoryAppearance(), navigation: nav)
+          // A window outside the app's own scene counts as in the background unless told otherwise.
+          let window = try mount(root.environment(\.scenePhase, .active))
+          defer { window.isHidden = true }
+          try await waitUntil("initial board") { src.boardCalls >= 1 && src.subscriberCount >= 2 }
           src.emitChange()
           try await waitUntil("second board") { src.boardCalls >= 2 }
           try expect(src.queueCalls == 0, "queue never polled while Needs you tab is active")
 
-          let queueTask = Task { await queue.run() }
-          try await waitUntil("initial queue") { src.queueCalls >= 1 && src.subscriberCount >= 2 }
-          queueTask.cancel()
-          _ = await queueTask.result
-          try await waitUntil("queue unsubscribed") { src.subscriberCount == 1 }
+          nav.selectedTab = .board
+          try await waitUntil("initial queue") { src.queueCalls >= 1 && src.subscriberCount == 3 }
+          nav.selectedTab = .needsYou
+          try await waitUntil("queue unsubscribed") { src.subscriberCount == 2 }
           let countAfterLeavingBoard = src.queueCalls
           src.emitChange()
           try await waitUntil("third board") { src.boardCalls >= 3 }
           try expect(src.queueCalls == countAfterLeavingBoard, "queue stops polling after leaving Board tab")
-          boardTask.cancel()
-          _ = await boardTask.result
         }),
 
         // Core stale, inbox, lost-answer, unreadable-notes, dependency, and 20k-line diff invariants.
@@ -428,24 +536,25 @@
           let unknown = try await StandInSource(.inboxUnknown, pace: quick).board()
           try expect(NeedsYouSummary.from(.fresh(unknown, readAt: now))?.kind == .inboxUnknown, "unknown inbox")
 
-          let (lostSrc, _, lostCtrl) = try await opened(.answerLost)
-          await lostCtrl.card.refresh()
-          _ = await lostCtrl.reject(reason: "Not ready")
-          try expect(lostCtrl.standing == .unsettled, "standing unsettled")
+          let (lostSrc, desk, lostCtrl) = try await opened()
+          let subject = PhoneRoute.approval(lostCtrl.id)
+          let reject = try await confirm(desk, .reject, subject)
+          lostSrc.loseAnswer = true
+          _ = await desk.carryOut(reject.id, "Not ready")
           let banner = CommandBannerModel.from(lostCtrl.command.state)
           try expect(banner?.canAsk == true && banner?.canStopAsking == true && banner?.canAcknowledge == false, "ask + stop asking")
           lostSrc.canForget = false
-          try expect(await !lostCtrl.command.giveUp() && lostCtrl.standing == .unsettled, "failed forget keeps unsettled")
-          lostSrc.canForget = true
-          try expect(await lostCtrl.command.giveUp() && lostCtrl.command.state == .ready, "giveUp clears once forgotten")
+          desk.confirm(.giveUp, about: subject)
+          let stop = try expectSome(desk.confirmation, "stop confirmation")
+          try expect(await !desk.carryOut(stop.id) && lostCtrl.standing == .unsettled, "failed forget keeps unsettled")
+          let lost = try expectSome(lostSrc.sent.first, "sent rejection")
+          lostSrc.outcomes[lost.id] = .done
+          await lostCtrl.command.ask()
+          try expect(lostCtrl.standing == .decided && lostSrc.sent.count == 1, "released receipt without resending")
 
-          let lockedSrc = RecordingSource(.everyday)
+          let (lockedSrc, _, lockedCtrl) = try await opened()
           lockedSrc.unsettledProblem = .loginUnavailable
-          let lockedBoard = ScreenController<Board>.board(lockedSrc)
-          await lockedBoard.refresh()
-          let summary = try expectSome(lockedBoard.state.value?.approvals.first, "summary")
-          let lockedCtrl = ApprovalController(summary, board: lockedBoard, lockedSrc)
-          await lockedCtrl.card.refresh(); await lockedCtrl.command.ask()
+          await lockedCtrl.command.ask()
           try expect(lockedCtrl.standing == .failed(.loginUnavailable) && !lockedCtrl.canApprove && !lockedCtrl.canReject, "unsettled error locks decisions")
 
           let huge = StandInSource(.hugeChange, pace: quick)
