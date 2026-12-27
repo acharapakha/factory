@@ -40,6 +40,16 @@ describe("the whole path", () => {
       // Three steps, and one more ask for the merge: CI was not finished at the first.
       assert.equal(world.count("effect.dispatch.v1"), 4);
       assert.equal(world.count("session.runTurn.v1"), 1);
+      // The control worker accepts a real child of this item in the project namespace.
+      assert.deepEqual(
+        world.intervals.map((i) => i.kind),
+        ["slot", "preparation", "slot", "run_turn"],
+      );
+      assert.partialDeepStrictEqual(world.intervals.at(-1), {
+        itemId: ticket.itemId,
+        fence: world.turns[0]?.fence,
+        logicalTurnSeq: world.turns[0]?.turn.logicalTurnSeq,
+      });
       clean(ticket);
     });
   });

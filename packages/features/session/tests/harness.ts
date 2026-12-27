@@ -9,8 +9,9 @@ import {
   CONTROL_QUEUE,
   hostQueue,
 } from "@acharapakha/factory-contracts/temporal";
+import type { RunInterval } from "@acharapakha/factory-features/session/workflows";
 import { TestWorkflowEnvironment } from "@temporalio/testing";
-import { bundleWorkflowCode, Worker, type WorkflowBundleWithSourceMap } from "@temporalio/worker";
+import { bundleWorkflowCode, Worker, type WorkerOptions, type WorkflowBundleWithSourceMap } from "@temporalio/worker";
 
 export const at = "2026-01-01T00:00:00.000Z";
 const digest: wire.Digest = `sha256:${"a".repeat(64)}`;
@@ -68,6 +69,7 @@ export function fixture(runId: string = crypto.randomUUID(), project: string = p
   assert.ok(wire.validateSettingsSnapshotResult(snapshot));
   for (const ref of [snapshot.snapshotRef, ...snapshot.layerRevisionRefs]) ref.projectId = start.projectId;
   snapshot.effectiveScope.projectId = start.projectId;
+  const intervals: RunInterval[] = [];
   const transitions: wire.RunTransitionRequest[] = [];
   const releases: wire.SlotRelease[] = [];
   const executions: wire.TurnExecution[] = [];
@@ -257,9 +259,13 @@ export function fixture(runId: string = crypto.randomUUID(), project: string = p
     "context.recordSummary.v1": async () => ({ summaryId: "summary" }),
     "recovery.ingestJournal.v1": async (i) => ({ ...i, status: "complete", entries: [] }),
   } satisfies Partial<AllActivities>;
-  const hooks: { committing?: () => Promise<void>; transition?: (i: wire.RunTransitionRequest) => Promise<void> } = {};
+  const hooks: {
+    dataConverter?: WorkerOptions["dataConverter"];
+    committing?: () => Promise<void>;
+    transition?: (i: wire.RunTransitionRequest) => Promise<void>;
+  } = {};
   const fakes: { -readonly [N in keyof AllActivities]?: AllActivities[N] } = activities;
-  return { start, snapshot, fakes, hooks, transitions, executions, commits, abandonments, releases };
+  return { start, snapshot, fakes, hooks, intervals, transitions, executions, commits, abandonments, releases };
 }
 
 /**
@@ -272,6 +278,18 @@ function forReplay({ code }: WorkflowBundleWithSourceMap) {
   assert.ok(at > 0, "the bundle has no inline source map");
   const inline = Buffer.from(JSON.stringify(map)).toString("base64");
   return { code: `${code.slice(0, at)}\n//# sourceMappingURL=data:application/json;charset=utf-8;base64,${inline}` };
+}
+
+export function timingSink(intervals: RunInterval[]) {
+  return {
+    timing: {
+      run: {
+        fn(_info: unknown, interval: RunInterval) {
+          intervals.push(structuredClone(interval));
+        },
+      },
+    },
+  };
 }
 
 export class Lab {
@@ -306,6 +324,8 @@ export class Lab {
     const control = await Worker.create({
       ...options,
       activities: fakes("control"),
+      sinks: timingSink(f.intervals),
+      ...(f.hooks.dataConverter && { dataConverter: f.hooks.dataConverter }),
       taskQueue: CONTROL_QUEUE,
       workflowBundle: this.bundle,
     });
@@ -335,7 +355,11 @@ export class Lab {
           while (runId) {
             const history = await this.env.client.workflow.getHandle(workflowId, runId).fetchHistory();
             histories.push(history);
-            await Worker.runReplayHistory({ workflowBundle: this.#replayed }, history, workflowId);
+            await Worker.runReplayHistory(
+              { workflowBundle: this.#replayed, sinks: timingSink(f.intervals) },
+              history,
+              workflowId,
+            );
             runId =
               history.events?.at(-1)?.workflowExecutionContinuedAsNewEventAttributes?.newExecutionRunId ?? undefined;
           }
