@@ -235,6 +235,8 @@ test("a change to the rules themselves needs the owner, and says that it can be 
     "apps/api/src/bindings/switches.ts",
     "scripts/isolation.ts",
     "apps/api/src/bindings/program-reach.ts",
+    "apps/api/src/bindings/readiness.ts",
+    "packages/platform-db/src/statements/project-active.ts",
     "packages/domain/decisions/src/assess-gate.ts",
     "packages/features/ship/src/activities/mark.ts",
     "packages/platform-db/src/repositories/reads.ts",
@@ -261,9 +263,11 @@ const source = (file: string) => readFileSync(new URL(`../../../../${file}`, imp
 // the rule sees nothing. So each file has to give as many as are counted here.
 test("in the larger files only the code that decides who approves needs the owner", () => {
   for (const [file, count] of [
-    ["packages/features/human-desk/src/api/approvals.ts", 7],
+    ["packages/features/human-desk/src/api/approvals.ts", 10],
     ["packages/features/human-desk/src/activities/approval.ts", 1],
-    ["packages/platform-db/src/repositories/approvals.ts", 4],
+    ["packages/platform-db/src/repositories/approvals.ts", 5],
+    ["packages/platform-db/src/repositories/projects.ts", 1],
+    ["packages/platform-db/src/directory.ts", 1],
     ["packages/platform-db/src/repositories/activity.ts", 4],
     ["packages/features/broker/src/activities/authority.ts", 2],
     ["packages/features/broker/src/activities/dispatch.ts", 1],
@@ -272,13 +276,13 @@ test("in the larger files only the code that decides who approves needs the owne
     ["packages/features/ship/src/activities/store.ts", 5],
     ["packages/features/session/src/activities/host/push.ts", 4],
     ["packages/features/projects/src/api/index.ts", 4],
-    ["apps/api/src/bindings/approvals.ts", 3],
-    ["apps/api/src/bindings/items.ts", 5],
+    ["apps/api/src/bindings/approvals.ts", 4],
+    ["apps/api/src/bindings/items.ts", 6],
     ["apps/api/src/bindings/serve.ts", 4],
     ["apps/worker/src/bindings/shipping.ts", 8],
     ["apps/worker/src/bindings/service.ts", 2],
     ["apps/worker/src/bindings/worker.ts", 3],
-    ["deploy/local/factory.ts", 8],
+    ["deploy/local/factory.ts", 9],
   ] as const) {
     const text = source(file);
     const [[rule, ...names] = [], ...others] = rules([changed(file, text, "// Nothing left.\n")]);
@@ -305,6 +309,28 @@ test("treating delivery as compliance needs the owner", () => {
 // Why: a line that is still there proves little. It can stand in a comment, or something after it can overrule it.
 test("a decision that is commented out, overruled or answered in advance needs the owner", () => {
   for (const [file, old, now] of [
+    [
+      "apps/api/src/bindings/readiness.ts",
+      "projectIds.push(projectId)",
+      "if (!projectIds.length) projectIds.push(projectId)",
+    ],
+    ["packages/platform-db/src/directory.ts", "active: 2", "active: 3"],
+    ["packages/platform-db/src/repositories/projects.ts", "(await tx.query(projectActive))[0] === true", "true"],
+    [
+      "packages/platform-db/src/repositories/approvals.ts",
+      'if (proof?.method === "yes" && !(await tx.query(projectActive))[0]) refuse("step_up_required");',
+      "",
+    ],
+    [
+      "packages/features/human-desk/src/api/approvals.ts",
+      'return (await isProjectActive(ctx)) ? "yes" : "totp";',
+      'return "yes";',
+    ],
+    [
+      "packages/features/human-desk/src/api/approvals.ts",
+      "const method = await methodOf(ctx, stored);",
+      'const method = "yes";',
+    ],
     [
       "apps/worker/src/bindings/shipping.ts",
       "approverEligible: approverStillCounts(given?.approver, programAllowed),",

@@ -89,6 +89,7 @@ function stored(row: Readonly<Record<string, unknown>>): StoredSetup {
     ownerLayer: ownerLayer ?? undefined,
   };
 }
+
 export const readSetup = declare<[], StoredSetup>("callback", read, stored);
 
 // Both inventories start with the whole directory, even when setup never finished.

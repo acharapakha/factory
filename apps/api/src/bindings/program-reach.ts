@@ -1,13 +1,24 @@
 // What a program's own login can open while the owner lets programs approve: the one project whose file says so.
 import type { ActorRef, ClientPrincipal, ProjectId } from "@acharapakha/factory-contracts";
-import type { openRepositories } from "@acharapakha/factory-platform-db";
+import { isProjectActive, type openRepositories } from "@acharapakha/factory-platform-db";
+import type { ProjectReady } from "./readiness.ts";
 
 type Database = Pick<ReturnType<typeof openRepositories>, "listProjects" | "resolveScope">;
 
 /** `project` is the one with the mode on. Every other project answers a program as if the mode were off. */
-export function programReach(db: Database, owner: ActorRef | undefined, project: ProjectId | undefined) {
-  const resolveScope = (principal: ActorRef | ClientPrincipal, ref: string) =>
-    db.resolveScope(principal, ref, ref === project ? owner : undefined);
+export function programReach(
+  db: Database,
+  owner: ActorRef | undefined,
+  project: ProjectId | undefined,
+  ready: ProjectReady,
+) {
+  const resolveScope = async (principal: ActorRef | ClientPrincipal, ref: string) => {
+    const sponsor = ref === project && ready(project) ? owner : undefined;
+    const scope = await db.resolveScope(principal, ref, sponsor);
+    if (sponsor && scope.ok && "actor" in principal && principal.actor.via && !(await isProjectActive(scope.value)))
+      return { ok: false, error: "not_found" } as const;
+    return scope;
+  };
   return {
     resolveScope,
     async listProjects(caller: ClientPrincipal): Promise<readonly ProjectId[]> {

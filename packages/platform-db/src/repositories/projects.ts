@@ -13,6 +13,7 @@ import type { ProjectContext } from "../bindings.ts";
 import { grantKind, instanceProject, lifecycle } from "../directory.ts";
 import { ProvisionError, StorageRefusal } from "../errors.ts";
 import { claimSetup } from "../runner.ts";
+import { projectActive } from "../statements/project-active.ts";
 import * as sql from "../statements/projects.ts";
 import { active, hasOpenItem } from "../statements/releases.ts";
 import { connect, type Options, principalKey, type Tx } from "../transaction.ts";
@@ -26,6 +27,11 @@ import {
 } from "./project-change.ts";
 
 export type { OwnerLayer, ProjectSetup, StoredSetup } from "../statements/projects.ts";
+
+/** An owner can still open a suspended or archived project for its history. */
+export function isProjectActive(ctx: ProjectContext): Promise<boolean> {
+  return repository(ctx).run(async (tx) => (await tx.query(projectActive))[0] === true);
+}
 
 /** What the operator set up for this project. Undefined for a project that was made another way. */
 export async function readProjectSetup(ctx: ProjectContext): Promise<sql.StoredSetup | undefined> {

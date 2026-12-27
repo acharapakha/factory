@@ -11,8 +11,8 @@ import { intakeBindings } from "./intake.ts";
 import { logins } from "./logins.ts";
 import { programReach } from "./program-reach.ts";
 import { type OpenTracker, projectSource } from "./project-source.ts";
+import { parseRunnerProjects, projectReadiness } from "./readiness.ts";
 import { resultBindings } from "./result.ts";
-import { parseRunnerProjects } from "./runner.ts";
 import { openChecks } from "./scan.ts";
 import { spendBindings } from "./spend.ts";
 import { readApprovalCode } from "./step-up.ts";
@@ -32,12 +32,16 @@ export async function openItems(
   tracker: OpenTracker,
   { approvalCode, passthrough }: { readonly approvalCode: boolean; readonly passthrough: ProjectId | undefined },
 ) {
+  const ready = projectReadiness(env, passthrough);
   if (env.PGHOST === undefined) return undefined;
   const login = await databaseLogin(env);
   const owner = await logins.owner().catch(() => {
     throw new StartError("The logins in FACTORY_LOGIN_ROOT can't be read");
   });
-  const projects = new Set<string>(parseRunnerProjects(env.FACTORY_PROJECTS));
+  // A standalone program login may name its one project through the switch alone.
+  const projects = new Set<string>(
+    env.FACTORY_PROJECTS === undefined && passthrough ? [passthrough] : parseRunnerProjects(env.FACTORY_PROJECTS),
+  );
   const data = env.FACTORY_DATA_ROOT;
   if (data !== undefined && !isAbsolute(data)) throw new StartError("FACTORY_DATA_ROOT must be an absolute folder.");
   const checks = await openChecks(env, login.password);
@@ -62,12 +66,12 @@ export async function openItems(
     throw error;
   });
   // Only approvals and a program's own receipts go through this.
-  const approving = programReach(db, owner, passthrough);
+  const approving = programReach(db, owner, passthrough, ready);
   const files = data === undefined ? undefined : fsArtifactStore({ root: join(data, "artifacts") });
   const bindings = [
     ...admissionBindings(db, servingBuild),
     ...resultBindings(db, files, servingBuild),
-    ...intakeBindings({ db, servingBuild, source, passed, researchAvailable: !!files }),
+    ...intakeBindings({ db, servingBuild, source, ready, passed, researchAvailable: !!files }),
     ...workBindings(db, servingBuild),
     ...talkBindings(db, servingBuild),
     ...spendBindings(db),
@@ -84,6 +88,7 @@ export async function openItems(
           },
           owner,
           approvalCode,
+          ready,
           passthrough: passthrough !== undefined,
           credentials: () => readApprovalCode(env),
           files,

@@ -38,10 +38,12 @@ const titles = {
   quarantined: "Remove credentials, key-like examples and repeated encoding. Try again with plain text.",
   scan_timeout: "The secret scan timed out. Try again.",
   access_denied: "Access denied",
+  approval_code_required: "An approval code is required for this project.",
   client_too_old: "Client too old",
   unsupported_version: "Unsupported version",
   IDEMPOTENCY_CONFLICT: "The command ID was already used with other input",
   stale_revision: "The target has changed",
+  unroutable: "This project is inactive and cannot start tickets.",
   cursor_expired: "The cursor has expired",
   POLICY_STORE_UNAVAILABLE: "The service could not read or save its records",
 };
@@ -57,10 +59,11 @@ export class OperationProblem extends Error {
   }
 }
 
-function problemBody(code: ProblemCode): BootstrapProblem {
+function problemBody(reason: ProblemCode): BootstrapProblem {
+  const code = reason === "approval_code_required" ? "access_denied" : reason;
   return {
     type: problemType(code),
-    title: titles[code],
+    title: titles[reason],
     status: code === "scan_timeout" ? 504 : HTTP_STATUS[code],
     code,
     retryable: code === "scan_timeout" || code === "login_unavailable" || code === "POLICY_STORE_UNAVAILABLE",

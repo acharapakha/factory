@@ -14,17 +14,20 @@ import { buildWorkItemStart, chooseWorkType, readTicket } from "@acharapakha/fac
 import { profileCheck } from "@acharapakha/factory-features/session/api";
 import {
   declineCommand,
+  isProjectActive,
   type ProjectContext,
   readOpenIntake,
   readRuntimeRelease,
   readTrackerVersion,
   replayCommand,
   submitIntake,
+  TransactionError,
   WORK_TYPE_MISMATCH,
   WORK_TYPE_RELEASE_MISMATCH,
 } from "@acharapakha/factory-platform-db";
 import { commandRequest, openForOwner, type Repositories, readCommand, storeCommand } from "./commands.ts";
 import { type Binding, OperationProblem } from "./http.ts";
+import type { ProjectReady } from "./readiness.ts";
 
 export interface IntakeSource {
   /** Reads this project's tracker, and no other. */
@@ -38,6 +41,7 @@ export interface IntakeSource {
   readonly setupDigest?: string;
 }
 interface Options {
+  readonly ready: ProjectReady;
   readonly researchAvailable?: boolean;
   readonly db: Repositories;
   readonly passed?: ReadonlyMap<ProjectId, ReadonlySet<Digest>>;
@@ -80,7 +84,14 @@ function checkStart(
 }
 
 /** Starts a ticket. The receipt is stored with the start, and the relay hands the start to the workflow. */
-export function intakeBindings({ db, servingBuild, source, passed, researchAvailable }: Options): readonly Binding[] {
+export function intakeBindings({
+  db,
+  servingBuild,
+  source,
+  ready,
+  passed,
+  researchAvailable,
+}: Options): readonly Binding[] {
   return [
     [
       "GetTicket",
@@ -89,6 +100,7 @@ export function intakeBindings({ db, servingBuild, source, passed, researchAvail
         if (!context) return undefined;
         const target = { projectId: context.projectId, key };
         const refuse = (reason: string): TicketText => ({ ...target, answer: { variant: "refusal", reason } });
+        if (!(await isProjectActive(context)) || !ready(context.projectId)) return refuse("project_not_ready");
         const setup = await source(context);
         if (!setup) return refuse("project_not_set_up");
         const ticket = await readTicket(setup.reader, setup.project, key);
@@ -112,12 +124,22 @@ export function intakeBindings({ db, servingBuild, source, passed, researchAvail
         if (!validateSubmitIntake(payload)) throw new Error("Invalid command");
         const { ticketRef, workType } = payload;
         const request = commandRequest("SubmitIntake", ticketRef, command, { ...payload }, servingBuild);
+        // The project can become read-only while the tracker is answering.
+        const store = (work: Promise<CommandReceipt>) =>
+          storeCommand(work).catch(async (error: unknown) => {
+            if (error instanceof TransactionError && error.code === "rejected" && !(await isProjectActive(context)))
+              throw new OperationProblem("unroutable");
+            throw error;
+          });
         const decline = (reason: string, code?: ProblemCode) =>
-          storeCommand(declineCommand(context, request, refusal(reason, code)));
+          store(declineCommand(context, request, refusal(reason, code)));
 
         // A repeat must not depend on the tracker, or on what the ticket says by now.
         const earlier = await storeCommand(replayCommand(context, request).then((receipt) => receipt ?? null));
         if (earlier) return earlier;
+        // An archived project is read-only, even for a refusal.
+        if (!(await isProjectActive(context))) throw new OperationProblem("unroutable");
+        if (!ready(context.projectId)) return decline("project_not_ready", "unroutable");
         const setup = await source(context);
         if (!setup) return decline("project_not_set_up", "unroutable");
         const { reader, project, setupDigest, shippedPacks } = setup;
@@ -163,7 +185,7 @@ export function intakeBindings({ db, servingBuild, source, passed, researchAvail
           return decline("ticket_changed", "stale_revision");
         const { connectorInstanceId, id, identifier, objective, title, teamId, stateId } = ticket.value;
         const selectedType = chosen.value.definition.typeId;
-        return storeCommand(
+        return store(
           submitIntake(
             context,
             request,
@@ -186,6 +208,7 @@ export function intakeBindings({ db, servingBuild, source, passed, researchAvail
               return project.choices ? checkStart(start, release.manifest, passed?.get(context.projectId)) : start;
             },
             (reason) => refusal(reason, reason === "ticket_changed" ? "stale_revision" : "invalid_request"),
+            () => ready(context.projectId),
           ),
         );
       },

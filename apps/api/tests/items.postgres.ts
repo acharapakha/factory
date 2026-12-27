@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
+import { chmodSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -49,8 +50,9 @@ import { aFence, aLogicalTurn, aRelease, testRunRules } from "@acharapakha/facto
 import { operatorClient } from "@acharapakha/factory-testkit/postgres";
 import { principal } from "./fixtures/client-sessions.ts";
 import { ownSpendOnly, workPages } from "./fixtures/read-pages.ts";
+import { boot, waiting } from "./fixtures/readiness.ts";
 
-async function setup(t: TestContext, { defaultWorkType = "ticket_without_validation", scan = false } = {}) {
+async function setup(t: TestContext, { defaultWorkType = "ticket_without_validation", scan = false, env = {} } = {}) {
   const project = await openProject(t);
   const { projectId, asOwner, context } = project;
   const { shippedPacks } = await loadPacks();
@@ -72,11 +74,13 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
 
   // The operations are the app's own, so they run as in the service: in their own process.
   const code = `
+    import { operatorClient } from "@acharapakha/factory-testkit/postgres";
     import { openRepositories } from "@acharapakha/factory-platform-db";
     import { admissionBindings } from "./src/bindings/admission.ts";
     import { commandBindings } from "./src/bindings/commands.ts";
     import { startHttp } from "./src/bindings/http.ts";
     import { intakeBindings } from "./src/bindings/intake.ts";
+    import { projectReadiness } from "./src/bindings/readiness.ts";
     import { resultBindings } from "./src/bindings/result.ts";
     import { spendBindings } from "./src/bindings/spend.ts";
     import { stepBindings } from "./src/bindings/steps.ts";
@@ -96,6 +100,18 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
       process.send([...source.asked.values()].reduce((total, count) => total + count, 0));
     });
     const results = JSON.parse(process.env.RESULT);
+    if (process.env.ARCHIVE_ON_READ) {
+      const read = source.reader.getIssue;
+      source.reader.getIssue = async (ref) => {
+        const operator = await operatorClient();
+        try {
+          await operator.query("update public.projects set lifecycle=4 where id=$1", [PROJECT]);
+        } finally {
+          await operator.end();
+        }
+        return read(ref);
+      };
+    }
     const checks = ${scan} && {protectedValues:["protected-command"], scanner:{
       async scan(bytes) {
         const lines = Buffer.from(bytes).toString().split("\\n");
@@ -115,7 +131,7 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
     }, [
       ...admissionBindings(db, "test"),
       ...intakeBindings({
-        db, servingBuild: "test", researchAvailable: true,
+        db, servingBuild: "test", ready: projectReadiness(process.env), researchAvailable: true,
         // Simulate removing this setup before EX-10 returns to the preview binding.
         source: async () => source.asked.has("EX-10") ? undefined : source,
       }),
@@ -138,6 +154,8 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
       PROJECT: projectId,
       WORK_TYPE: defaultWorkType,
       RESULT: JSON.stringify(resultsOf(projectId)),
+      FACTORY_PROJECTS: projectId,
+      ...env,
     },
     stdio: ["ignore", "pipe", "inherit", "ipc"],
   });
@@ -361,6 +379,57 @@ test("a private repository denial reaches the owner through steps and text statu
   await asOwner(`update public.human_steps set progress='{"nextCheckAt":"invalid"}' where step_id=$1`, [stepId]);
   assert.match(await cli("owner", "status", itemId), /could not check for a step/);
 });
+// The file may disappear, be replaced, or still describe the previous boot. None should spend a tracker read.
+test("only the current private readiness file permits a new start", async (t) => {
+  const { env, publish } = boot(t);
+  const { start, trackerReads, projectId, owner } = await setup(t, { env });
+  const refused = async (id: string) => {
+    assert.deepEqual((await start(id)).decline, {
+      code: "unroutable",
+      recovery: { variant: "ref", recoveryRef: "project_not_ready" },
+    });
+  };
+  await refused("missing");
+  assert.deepEqual((await owner.getTicket("EX-1")).answer, { variant: "refusal", reason: "project_not_ready" });
+  publish([projectId], crypto.randomUUID());
+  await refused("stale");
+  publish([crypto.randomUUID()]);
+  await refused("elsewhere");
+  publish([projectId]);
+  chmodSync(env.FACTORY_READINESS_FILE, 0o644);
+  await refused("public");
+  publish([]);
+  writeFileSync(env.FACTORY_READINESS_FILE, "{");
+  await refused("invalid");
+  assert.equal(await trackerReads(), 0);
+  publish([projectId]);
+  const receipt = await start("served");
+  assert.equal(receipt.disposition, "applied");
+  publish([]);
+  assert.deepEqual(await start("served"), receipt);
+  assert.deepEqual(await owner.getCommand("served"), receipt);
+  assert.equal(await trackerReads(), 1);
+});
+
+test("an inactive project keeps its receipts without asking the tracker", async (t) => {
+  const { start, trackerReads, projectId, asOwner } = await setup(t);
+  const old = await start("closed", "EX-3");
+  for (const lifecycle of [3, 4]) {
+    await asOwner("update public.projects set lifecycle=$1 where id=$2", [lifecycle, projectId]);
+    await assert.rejects(start("inactive"), problem("unroutable"));
+    assert.deepEqual(await start("closed", "EX-3"), old);
+  }
+  assert.equal(await trackerReads(), 1);
+});
+
+// Archiving makes even a decline read-only. Both writes must still give the caller an HTTP answer.
+for (const ticket of ["EX-1", "EX-3"]) {
+  test(`archiving during the tracker read returns unroutable for ${ticket}`, async (t) => {
+    const { start, owner } = await setup(t, { env: { ARCHIVE_ON_READ: "1" } });
+    await assert.rejects(start("archiving", ticket), problem("unroutable"));
+    await assert.rejects(owner.getCommand("archiving"), problem("access_denied"));
+  });
+}
 
 // Unlike the queue, a preview spends a tracker read and reveals the full text.
 test("only the owner in person can preview a ticket", async (t) => {
@@ -1809,24 +1878,43 @@ test("a default start refuses a revoked active release before reading the tracke
   assert.equal(await trackerReads(), 0);
 });
 
+// Closing admission must win even after the tracker answered, while the start is waiting for its lock.
+test("a waiting start checks readiness under the start lock", async (t) => {
+  const { env, publish } = boot(t);
+  const { start, trackerReads, projectId, owner } = await setup(t, { env });
+  publish([projectId]);
+  const operator = await operatorClient();
+  try {
+    await operator.query("begin");
+    await operator.query("select pg_advisory_xact_lock(hashtextextended($1, 3))", [projectId]);
+    const pending = start("draining");
+    await waiting(operator, 1);
+    assert.equal(await trackerReads(), 1);
+    publish([]);
+    await operator.query("commit");
+    const receipt = await pending;
+    assert.deepEqual(receipt.decline, {
+      code: "unroutable",
+      recovery: { variant: "ref", recoveryRef: "project_not_ready" },
+    });
+    assert.deepEqual((await owner.listWork()).items, []);
+    publish([projectId]);
+    assert.deepEqual(await start("draining"), receipt);
+    assert.equal((await start("later")).disposition, "applied");
+  } finally {
+    await operator.end();
+  }
+});
+
 // Why: activation must wait for a start that already checked its release and is still storing the intake.
 test("release activation cannot overtake a start that checked its release", async (t) => {
   const { context, start } = await setup(t);
   const operator = await operatorClient();
-  const waiting = async (count: number) => {
-    const text = `with recursive behind(pid) as (select pg_backend_pid() union
-      select l.pid from pg_locks l join behind b on b.pid=any(pg_blocking_pids(l.pid)) where not l.granted)
-      select count(*)::int-1 as n from behind`;
-    for (let i = 0; (await operator.query(text)).rows[0]?.n !== count; i++) {
-      assert.ok(i < 400, "The sessions did not wait for each other");
-      await setTimeout(10);
-    }
-  };
   try {
     await operator.query("begin");
     await operator.query("lock table public.intakes in share mode");
     const started = start("first");
-    await waiting(1);
+    await waiting(operator, 1);
     const refused = assert.rejects(
       recordRuntimeRelease(context, { workflowId: "next-release", effectSeq: 0 }, aRelease({ releaseId: "second" })),
       /Changing the active release while items are open/,
@@ -1834,7 +1922,7 @@ test("release activation cannot overtake a start that checked its release", asyn
     // Keep both promise rejections observable after releasing the test's table lock.
     const outcomes = Promise.all([started, refused]);
     void outcomes.catch(() => {});
-    await waiting(2);
+    await waiting(operator, 2);
     await operator.query("commit");
     assert.equal((await outcomes)[0].disposition, "applied");
   } finally {

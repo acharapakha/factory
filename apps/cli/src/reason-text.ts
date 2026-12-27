@@ -279,6 +279,7 @@ export const REASONS = new Map<string, string>([
   ["start_not_delivered", "The start could not be delivered. Start the ticket again."],
   ["open_item", "Another ticket of this project is still at work. Wait for its end or cancel it."],
   ["project_changed", "The project got another file while the ticket was read. Start the ticket again."],
+  ["project_not_ready", "Nothing started. Check the project file and wait for its worker and runner to be ready."],
   ["profile_missing", "The release lacks the chosen profile. Check the program and run project setup again."],
   [
     "profile_not_checked",
