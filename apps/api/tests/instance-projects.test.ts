@@ -32,6 +32,7 @@ const found = {
   team: { key: "DOC", name: "Docs" },
   profile: "main",
   model: "model-1",
+  effort: "high",
   workType: "ticket_with_review",
   allowedHosts: [],
   skippedPaths: ["tools/release/**"],
@@ -252,7 +253,7 @@ test("at most ten requests are unfinished, also when they come at once", async (
   assert.ok(one && two);
   progress(one, { projectId: second, state: "setting_up" });
   await assert.rejects(ask("owner"), problem("POLICY_STORE_UNAVAILABLE"));
-  progress(two, { projectId: second, state: "refused", problem: { step: "checking", code: "team_in_use" } });
+  progress(two, { projectId: second, state: "refused", problem: { step: "checking", code: "team_not_found" } });
   await ask("owner");
 });
 
@@ -267,14 +268,16 @@ test("the list shows each caller their own requests and only the projects they c
     acceptsProjects: true,
     projects: [
       { name: "factory", projectId: first, state: "ready" },
-      { name: "docs", requestId: mine.requestId, projectId: second, state: "checking", since, found },
+      { name: "docs", requestId: mine.requestId, projectId: second, state: "checking", since, found, ...docs },
     ],
   });
   const other = await as("second-chat").listInstanceProjects();
   assert.deepEqual(other.projects, listed.projects.slice(0, 1));
   // The chats act for the owner, who sees what they asked for. The ID still belongs to the one who sent it.
   const owners = await as("owner").listInstanceProjects();
-  assert.deepEqual(row(owners, "docs"), [{ name: "docs", projectId: second, state: "checking", since, found }]);
+  assert.deepEqual(row(owners, "docs"), [
+    { name: "docs", projectId: second, state: "checking", since, found, ...docs },
+  ]);
   assert.ok(row(owners, "site")[0]?.requestId);
 
   // Once it is served, it is one entry. Others see the project and nothing of the request.
@@ -282,7 +285,7 @@ test("the list shows each caller their own requests and only the projects they c
   progress("docs", { projectId: second, state: "starting", found });
   publish({ open: true }, { served, ready: [first] });
   assert.deepEqual(row(await as("chat").listInstanceProjects(), "docs"), [
-    { name: "docs", requestId: mine.requestId, projectId: second, state: "starting", since, found },
+    { name: "docs", requestId: mine.requestId, projectId: second, state: "starting", since, found, ...docs },
   ]);
   assert.deepEqual(row(await as("second-chat").listInstanceProjects(), "docs"), [
     { name: "docs", projectId: second, state: "starting" },
@@ -301,12 +304,20 @@ test("a project the caller can't open isn't named", async (t) => {
 });
 
 test("a refusal gives its reason, and a file that can't be read gives nothing away", async (t) => {
-  const { ask, as, folder, files, progress } = await setup(t);
+  const { ask, as, folder, files, progress, publish } = await setup(t);
   await ask("chat");
   const refusal = { step: "checking", code: "team_in_use", subject: "factory" };
   progress("docs", { projectId: second, state: "refused", problem: refusal });
   const [refused] = row(await as("chat").listInstanceProjects(), "docs");
   assert.deepEqual([refused?.state, refused?.problem, refused?.projectId], ["refused", refusal, undefined]);
+  // Shortly before the launcher says that it starts, the project is served: the earlier wait is over.
+  const waits = { step: "access", code: "database_unavailable" };
+  progress("docs", { projectId: second, state: "setting_up", problem: waits });
+  assert.deepEqual(row(await as("chat").listInstanceProjects(), "docs")[0]?.problem, waits);
+  publish({ open: true }, { served: [first, second], ready: [first] });
+  const [starting] = row(await as("chat").listInstanceProjects(), "docs");
+  assert.deepEqual([starting?.state, starting?.problem, starting?.linearTeam], ["starting", undefined, "Docs"]);
+  publish({ open: true });
   progress("docs", `{"path":"${folder}"`);
   const text = JSON.stringify(await as("chat").listInstanceProjects());
   assert.ok(!text.includes(folder) && !text.includes("chat-of-holder") && !text.includes("holder"));

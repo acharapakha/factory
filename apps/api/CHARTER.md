@@ -124,7 +124,7 @@ The API creates no project. It checks the request, scans it for secrets and stor
 - `POLICY_STORE_UNAVAILABLE` means that nothing was stored: requests are closed, ten are unfinished, or the folder can't be used. The list names the reason if requests are closed.
 - Requests are closed with `launcher_gone` without the folder, without a supervisor or once the parent process has ended; with `maintenance` while `hold.json` lies in the folder or the launcher says so; and with `restart_needed` if the launcher says so or doesn't publish `additions`.
 
-The list names a served project only to a caller who can open it. A chat sees its own requests. The owner sees those of every chat, but a `requestId` only of their own. The state of a served project comes from the readiness file and only the progress of an addition from its request. A request whose state file can't be read is `checking`, without details.
+The list names a served project only to a caller who can open it. A chat sees its own requests. The owner sees those of every chat, but a `requestId` only of their own. Each request shows the repository and team that were asked for. A stored state that the contract doesn't allow counts as unreadable, because clients refuse the whole list for one bad row. The state of a served project comes from the readiness file and only the progress of an addition from its request. A request whose state file can't be read is `checking`, without details.
 
 The readiness file may also hold `"names":{"<project uuid>":"<name>"}` and `"additions":{"open":true}` or `{"open":false,"because":"maintenance"}`. A wrong value there counts as absent and never keeps a project from being served.
 

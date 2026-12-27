@@ -116,7 +116,8 @@ export function instanceProjects({
       return "maintenance";
     }
     // A launcher that doesn't publish this field carries out no requests.
-    return publication?.additions ? publication.additions.because : "restart_needed";
+    const additions = publication?.additions ?? { open: false, because: "restart_needed" };
+    return additions.open ? undefined : additions.because;
   }
 
   function answer(entry: Entry): RequestProjectResult {
@@ -166,13 +167,15 @@ export function instanceProjects({
     const { found, problem } = state ?? {};
     return {
       name: request.name,
+      repository: request.repository,
+      linearTeam: request.linearTeam,
       ...(request.principalScopeId === caller.principalScopeId && { requestId: request.requestId }),
       // A later request may take over the ID of a refused one.
       ...(state && current !== "refused" && { projectId: state.projectId }),
       state: current,
       ...(state?.state === current && { since: state.since }),
       ...(found && { found: { ...found, allowedHosts: [], skippedPaths: [...found.skippedPaths] } }),
-      ...(problem && current !== "ready" && { problem: problemOf(problem) }),
+      ...(problem && state?.state === current && { problem: problemOf(problem) }),
     };
   }
 

@@ -2,6 +2,7 @@ import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs
 import { isAbsolute } from "node:path";
 import { formats, type ProjectId, validateProjectId, validateProjectName } from "@acharapakha/factory-contracts";
 import { StartError } from "./database.ts";
+import { isProjectAdditions, type ProjectAdditions } from "./project-requests.ts";
 
 export type ProjectReady = (projectId: ProjectId) => boolean;
 export type ProjectReadiness = ReturnType<typeof projectReadiness>;
@@ -28,7 +29,7 @@ export interface Publication {
   /** What the owner calls each project. */
   readonly names: Readonly<Record<string, string>>;
   /** Whether the launcher takes requests for projects. Undefined if it doesn't say so in a way this version knows. */
-  readonly additions: { readonly because?: "maintenance" | "restart_needed" } | undefined;
+  readonly additions: ProjectAdditions | undefined;
 }
 
 function namesIn(value: object): Publication["names"] {
@@ -36,15 +37,6 @@ function namesIn(value: object): Publication["names"] {
   return Object.fromEntries(
     Object.entries(value.names).filter(([id, name]) => validateProjectId(id) && validateProjectName(name)),
   );
-}
-
-function additionsIn(value: object): Publication["additions"] {
-  if (!("additions" in value) || typeof value.additions !== "object" || value.additions === null) return undefined;
-  const { additions } = value;
-  if (!("open" in additions)) return undefined;
-  if (additions.open === true) return {};
-  const because = "because" in additions ? additions.because : undefined;
-  return because === "maintenance" || because === "restart_needed" ? { because } : undefined;
 }
 
 function projectIds(value: unknown): value is ProjectId[] {
@@ -75,7 +67,8 @@ function published(file: string, boot: string): Publication | undefined {
     const { served, ready } = value;
     if (!projectIds(served) || !projectIds(ready) || !ready.every((id) => served.includes(id))) return undefined;
     // Neither field may keep a project from being served, so a bad one only counts as absent.
-    return { served, ready, names: namesIn(value), additions: additionsIn(value) };
+    const additions = "additions" in value && isProjectAdditions(value.additions) ? value.additions : undefined;
+    return { served, ready, names: namesIn(value), additions };
   } finally {
     closeSync(fd);
   }
