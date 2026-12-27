@@ -37,6 +37,7 @@ async function setup(t: TestContext, settings: (projectId: string) => Readonly<R
   const env = {
     ...process.env,
     FACTORY_API_PORT: "0",
+    FACTORY_INSTANCE_ID: "local-1",
     FACTORY_LOGIN_ROOT: logins,
     FACTORY_SECRETS_ROOT: home,
     FACTORY_SCANNER: scanner.stdout.trim(),
