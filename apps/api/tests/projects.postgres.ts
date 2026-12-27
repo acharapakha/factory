@@ -38,6 +38,7 @@ import {
   validateSessionAssembly,
 } from "@acharapakha/factory-contracts";
 import { approvalScopeDigest, digest, digestBytes, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
+import { createClient } from "@acharapakha/factory-contracts/sdk";
 import { gatewayStore } from "@acharapakha/factory-features/gateway/api";
 import { settleDisabledUpdates } from "@acharapakha/factory-features/intake/api";
 import {
@@ -73,6 +74,7 @@ import {
 import { openSetupRepositories } from "@acharapakha/factory-platform-db/provision";
 import { aFence, aLogicalTurn, aRelease, testRunRules } from "@acharapakha/factory-testkit";
 import { operatorClient } from "@acharapakha/factory-testkit/postgres";
+import { waitForApi } from "./fixtures/programs.ts";
 import "@acharapakha/factory-testkit/leftovers";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "project-setup-")));
@@ -1414,6 +1416,106 @@ test("a change is taken in once, whatever was stored before the answer was lost"
   );
   assert.deepEqual(nowhere.answers, [null, null]);
   await operator.query("update public.projects set lifecycle=2 where id=$1", [projectId]);
+});
+
+// Why: clients keep one login and one API for days. A new project must open to them, and a stopped one keeps its history.
+test("a login made before a project opens it without a restart, also while it is stopped", async (t) => {
+  const first = project("before");
+  await first.run();
+  const board = (await deviceLogins(logins, fileSecretStore).create("board", undefined, "web"))();
+  const folder = realpathSync(mkdtempSync(join(root, "publication-")));
+  const env = {
+    ...apiEnvironment(first.projectId),
+    FACTORY_PROJECT_REQUESTS: folder,
+    FACTORY_BOOT_ID: crypto.randomUUID(),
+    FACTORY_READINESS_FILE: join(folder, "ready"),
+  };
+  const publish = (served: string[], ready = served) =>
+    writeFileSync(
+      env.FACTORY_READINESS_FILE,
+      JSON.stringify({ bootId: env.FACTORY_BOOT_ID, served, ready, additions: { open: true } }),
+      { mode: 0o600 },
+    );
+  publish([first.projectId]);
+  const api = spawn(process.execPath, ["src/main.ts"], {
+    cwd: new URL("../", import.meta.url),
+    env,
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  const closed = once(api, "close");
+  t.after(async () => {
+    api.kill("SIGKILL");
+    await closed;
+  });
+  const baseUrl = await waitForApi(api.stdout, closed);
+  const client = (projectId?: ProjectId) =>
+    createClient({ baseUrl, token: board, ...(projectId !== undefined && { projectId }) });
+  const boardClient = client();
+  assert.deepEqual((await boardClient.getCapabilities()).authorizedChoices, [first.projectId]);
+  assert.deepEqual(
+    (await boardClient.listInstanceProjects()).projects.map(({ projectId }) => projectId),
+    [first.projectId],
+  );
+
+  const added = project("after");
+  await added.run();
+  const login = await deviceLogins(logins, fileSecretStore).clientAuth(board).authenticate();
+  assert.ok(login.ok);
+  const db = openRepositories(service);
+  t.after(() => db.close());
+  const scope = await db.resolveScope(login.value, added.projectId);
+  assert.ok(scope.ok);
+  const labels = { sensitive: false, untrusted: true, sSources: [], uSources: ["source"] };
+  const started = await submitIntake(
+    scope.value,
+    {
+      commandId: "start-history",
+      operationName: "SubmitIntake",
+      target: "HISTORY-1",
+      preconditions: {},
+      payload: { ticketRef: "HISTORY-1" },
+      originalSchemaId: "urn:factory:intake:SubmitIntake:1",
+      causation: { variant: "root", correlationId: "start-history" },
+      servingBuild: "test",
+    },
+    {
+      connectorInstanceId: "tracker",
+      sourceObjectId: "history",
+      ticket: { identifier: "HISTORY-1", objective: { text: "Keep the history", labels } },
+      workType: "ticket_with_review",
+    },
+    () => ({ ok: true, value: { itemId: "refused" } }),
+    () => ({ code: "invalid_request", recovery: { variant: "none" } }),
+  );
+  assert.equal(started.disposition, "applied");
+  await rejectedChange(added.projectId);
+  publish([first.projectId, added.projectId]);
+  const own = client(added.projectId);
+  const read = async () => {
+    const { projects } = await boardClient.listInstanceProjects();
+    const { authorizedChoices } = await boardClient.getCapabilities();
+    const { operations } = await own.getProjectCapabilities();
+    const { items } = await own.listWork({});
+    const { entries } = await own.getInbox({ state: "all" });
+    const state = projects.find(({ projectId }) => projectId === added.projectId)?.state;
+    return {
+      state,
+      choice: authorizedChoices.includes(added.projectId),
+      stops: operations.includes("ControlProjectLifecycle"),
+      items: items.map(({ ticket, status }) => [ticket?.key, status.projectId, status.itemId, status.status]),
+      entries: entries.map(({ entryId }) => entryId),
+    };
+  };
+  const readable = {
+    choice: true,
+    stops: true,
+    items: [["HISTORY-1", added.projectId, "refused", "failed"]],
+    entries: ["rejected"],
+  };
+  assert.deepEqual(await read(), { state: "ready", ...readable });
+  await operator.query("update public.projects set lifecycle=3 where id=$1", [added.projectId]);
+  publish([first.projectId, added.projectId], [first.projectId]);
+  assert.deepEqual(await read(), { state: "paused", ...readable });
 });
 
 // Why: a ticket that was read under the earlier file must not start with settings that the project no longer has.
