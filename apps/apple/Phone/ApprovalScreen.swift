@@ -78,10 +78,28 @@ struct ApprovalPresentation: Equatable {
     "Takes back your approval of this exact request as long as no push or merge step has started. Nothing is pushed or merged under it. The factory asks again, and only you can approve the new request."
   static let rejectConsequence =
     "Rejecting refuses this request and ends remaining work on the item for good."
+
+  static func needsAckBeforeWithdraw(card: ApprovalCard, approval: ApprovalController) -> Bool {
+    !approval.canWithdraw && card.isWithdrawable && card.digest == approval.digest
+      && approval.card.state.isFresh && approval.command.offers(.withdraw)
+      && approval.command.problem == nil && !approval.command.state.isUnsettled && approval.command.state != .ready
+  }
 }
 
 struct StepRow: Equatable {
   let number: Int, action: String, repository: String?, destination: String, targetRevision: String?, commit: String?, conditions: [String]
+}
+
+struct CodeFieldDraft: Equatable {
+  var code = ""
+  let isSecure = true
+  mutating func beginPreparation() { code = "" }
+  mutating func dismiss() { code = "" }
+  mutating func takeForSend() -> String {
+    let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
+    code = ""
+    return trimmed
+  }
 }
 
 enum StepPresentation {
@@ -162,7 +180,6 @@ struct DecisionConfirmation: Identifiable, Equatable {
 
   func closureReason(approval: ApprovalController) -> String? {
     guard let card = approval.card.state.value else { return "This request can no longer be read. Nothing was sent." }
-    if Facts(card) != facts { return "The request details changed while you were confirming. Read the updated card before deciding. Nothing was sent." }
     if case .approve(let expected) = kind, approval.question != expected { return "The confirmation challenge changed or expired. Start the approval again. Nothing was sent." }
     guard approval.offers(action()) else {
       return switch approval.standing {
@@ -173,6 +190,7 @@ struct DecisionConfirmation: Identifiable, Equatable {
       default: "This decision is no longer offered right now. Nothing was sent."
       }
     }
+    if Facts(card) != facts { return "The request details changed while you were confirming. Read the updated card before deciding. Nothing was sent." }
     return nil
   }
 }
@@ -190,7 +208,7 @@ struct ApprovalScreen: View {
   @State private var detail: ScreenController<ItemDetail>?
   @State private var confirmation: DecisionConfirmation?
   @State private var closedNotice: String?
-  @State private var code = ""
+  @State private var codeDraft = CodeFieldDraft()
   @State private var rejectReason = ""
   @State private var isPreparing = false
   @State private var prepareTurn = 0
@@ -228,7 +246,7 @@ struct ApprovalScreen: View {
     .onChange(of: approval.canWithdraw) { syncConfirmation() }
     .onChange(of: approval.question) { syncConfirmation() }
     .onChange(of: approval.card.state) { syncConfirmation() }
-    .sheet(item: $confirmation, onDismiss: { code = "" }) { active in
+    .sheet(item: $confirmation, onDismiss: { codeDraft.dismiss() }) { active in
       FactoryThemeRoot(appearance: appearance) {
         if let card = approval.card.state.value { decisionSheet(active, card: card, warning: presentation.irreversibleWarning) }
       }
@@ -236,7 +254,7 @@ struct ApprovalScreen: View {
   }
 
   private func closeConfirmation(notice: String? = nil) {
-    confirmation = nil; code = ""
+    confirmation = nil; codeDraft.dismiss()
     if let notice { closedNotice = notice }
   }
 
@@ -245,7 +263,7 @@ struct ApprovalScreen: View {
   }
 
   private func startApprovePreparation() {
-    code = ""; closedNotice = nil; prepareTurn += 1
+    codeDraft.beginPreparation(); closedNotice = nil; prepareTurn += 1
     let turn = prepareTurn
     isPreparing = true
     Task {
@@ -301,12 +319,6 @@ struct ApprovalScreen: View {
     }
   }
 
-  private func needsAckBeforeWithdraw(_ card: ApprovalCard) -> Bool {
-    !approval.canWithdraw && card.isWithdrawable && card.digest == summary.digest
-      && approval.card.state.isFresh && approval.command.offers(.withdraw)
-      && approval.command.problem == nil && !approval.command.state.isUnsettled && approval.command.state != .ready
-  }
-
   @ViewBuilder
   private func cardContent(_ card: ApprovalCard, presentation: ApprovalPresentation) -> some View {
     let chip = ApprovalPresentation.cardChip(card, commandState: approval.command.state)
@@ -315,7 +327,7 @@ struct ApprovalScreen: View {
     Text("Asked at \(Clock.short(summary.askedAt))").factoryFont(.detail).foregroundStyle(theme.textSecondary)
     if !card.isPending, approval.canWithdraw {
       withdrawPrompt(card)
-    } else if !card.isPending, needsAckBeforeWithdraw(card) {
+    } else if !card.isPending, ApprovalPresentation.needsAckBeforeWithdraw(card: card, approval: approval) {
       FactoryBanner(
         tone: .attention, title: "Approval can still be taken back",
         message: "Tap OK above to acknowledge the previous result before taking back this approval.")
@@ -370,11 +382,7 @@ struct ApprovalScreen: View {
 
     if let detail {
       let shownChange: Change? = if case .shown(let c) = card.change { c } else { nil }
-      switch detail.state {
-      case .loading: SectionHeading(title: "Review by a second agent"); LoadingCard("Reading review…")
-      case .failed(let problem): SectionHeading(title: "Review by a second agent"); FactoryBanner(tone: .attention, title: "Review could not be read", message: problem.text)
-      case .fresh(let value, _), .stale(let value, _, _): ReviewSection(review: value.review, expectedChange: shownChange)
-      }
+      ReviewSection(detail: detail, expectedChange: shownChange)
     }
 
     SectionHeading(title: "The change")
@@ -514,7 +522,7 @@ struct ApprovalScreen: View {
 
   @ViewBuilder
   private func decisionSheet(_ active: DecisionConfirmation, card: ApprovalCard, warning: String) -> some View {
-    let ready = active.isReadyToSend(approval: approval, code: code, reason: rejectReason)
+    let ready = active.isReadyToSend(approval: approval, code: codeDraft.code, reason: rejectReason)
     switch active.kind {
     case .withdraw:
       PhoneSheet(title: "Take back approval", onClose: { closeConfirmation() }) {
@@ -526,7 +534,6 @@ struct ApprovalScreen: View {
       }
     case .approve(let question):
       let steps = StepPresentation.rows(for: card.steps, lines: card.lines)
-      let trimmedCode = code.trimmingCharacters(in: .whitespacesAndNewlines)
       PhoneSheet(title: "Confirm approval", onClose: { closeConfirmation() }) {
         Text("Approve this change?").factoryFont(.h2).foregroundStyle(theme.heading)
         FactoryBanner(
@@ -538,9 +545,11 @@ struct ApprovalScreen: View {
         }
         sheetRequestCard(card)
         if !steps.isEmpty { stepsCard(steps) }
-        if question == .code { PhoneField(label: "One-time authenticator code", prompt: "6-digit code", text: $code, isSecure: true) }
+        if question == .code {
+          PhoneField(label: "One-time authenticator code", prompt: "6-digit code", text: $codeDraft.code, isSecure: codeDraft.isSecure)
+        }
         Button("Confirm approval") {
-          let c: String? = question == .code ? trimmedCode : nil
+          let c: String? = question == .code ? codeDraft.takeForSend() : nil
           submitSheet(active) { await approval.approve(code: c) }
         }.buttonStyle(PhoneButtonStyle(.primary)).disabled(!ready)
       }

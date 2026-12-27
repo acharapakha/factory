@@ -146,17 +146,8 @@ struct ItemDetailScreen: View {
       }
     }
 
-    switch detail.state {
-    case .loading: LoadingCard("Reading review and usage…")
-    case .failed(let problem):
-      VStack(alignment: .leading, spacing: FactorySpacing.sm) {
-        FactoryBanner(tone: .danger, title: "Could not read review and usage", message: problem.text)
-        Button("Try again") { Task { await detail.refresh() } }.buttonStyle(PhoneButtonStyle(.secondary))
-      }
-    case .fresh(let value, _), .stale(let value, _, _):
-      ReviewSection(review: value.review, expectedChange: nil)
-      usageSection(value.usage)
-    }
+    ReviewSection(detail: detail, expectedChange: nil, showsStaleBanner: !board.state.isFresh)
+    if let value = detail.state.value { usageSection(value.usage) }
 
     itemActions(item, status: status)
   }
@@ -218,42 +209,62 @@ struct ItemDetailScreen: View {
   }
 }
 
+struct ReviewVerdictBadge: Equatable {
+  let text: String, tone: FactoryTone, staleNote: String?
+  static func make(verdict: Open<Review.Answer.Verdict>, detailState: ScreenState<ItemDetail>) -> ReviewVerdictBadge {
+    let stale = detailState.staleNote
+    let (base, tone): (String, FactoryTone) = switch verdict {
+    case .known(.approve): ("No objection", stale == nil ? .success : .neutral)
+    case .known(.askOwner): ("It asks you to look at the change", .attention)
+    case .other: ("Unrecognized verdict", .attention)
+    }
+    return ReviewVerdictBadge(text: stale == nil ? base : "Last known: \(base)", tone: tone, staleNote: stale)
+  }
+}
+
 struct ReviewSection: View {
   @Environment(\.factoryTheme) private var theme
-  let review: Review?
+  let detail: ScreenController<ItemDetail>
   let expectedChange: Change?
+  var showsStaleBanner = true
 
   var body: some View {
     SectionHeading(title: "Review by a second agent", detail: "It decides nothing.")
-    if let review {
-      switch review {
-      case .none: Text("No review by a second agent is recorded.").factoryFont(.detail).foregroundStyle(theme.textSecondary)
-      case .underWay(let s):
-        FactoryCard(tone: .info) {
-          FactoryStateChip("Under way", tone: .info, showsIndicator: false)
-          FactoryKeyValueRow("Commit", value: s.commit, monospacedValue: true)
-        }
-      case .unanswered(let s):
-        FactoryBanner(tone: .attention, title: "No valid answer", message: "The review of commit \(s.commit) ended without a usable answer.")
-      case .answered(let s, let answer):
-        let (vText, vTone): (String, FactoryTone) = switch answer.verdict {
-        case .known(.approve): ("No objection", .success)
-        case .known(.askOwner): ("It asks you to look at the change", .attention)
-        case .other: ("Unrecognized verdict", .attention)
-        }
-        if let expectedChange, !review.isAbout(expectedChange) {
-          FactoryBanner(tone: .attention, title: "Review is of an earlier change", message: "The review read an earlier change, not the one in this request.")
-        }
-        let cardTone: FactoryTone? = vTone == .attention ? .attention : nil
-        FactoryCard(tone: cardTone) {
-          FactoryStateChip(vText, tone: vTone, showsIndicator: cardTone == nil)
-          QuoteBlock(text: answer.summary, source: "In its own words · commit \(s.commit)")
-          ForEach(Array(answer.reasons.enumerated()), id: \.offset) { _, r in
-            QuoteBlock(text: r.text, source: r.paths.isEmpty ? nil : "In \(r.paths.joined(separator: ", "))")
-          }
-          if !answer.lookedAt.isEmpty { FactoryKeyValueRow("Looked at", value: answer.lookedAt.joined(separator: "; ")) }
-        }
+    if showsStaleBanner { StaleBanner(state: detail.state, isAsking: detail.isAsking) { await detail.refresh() } }
+    switch detail.state {
+    case .loading: LoadingCard("Reading review…")
+    case .failed(let problem):
+      VStack(alignment: .leading, spacing: FactorySpacing.sm) {
+        FactoryBanner(tone: .attention, title: "Review could not be read", message: problem.text)
+        Button("Try again") { Task { await detail.refresh() } }.buttonStyle(PhoneButtonStyle(.secondary))
       }
-    } else { Text("Review could not be read.").factoryFont(.detail).foregroundStyle(theme.textSecondary) }
+    case .fresh(let value, _), .stale(let value, _, _):
+      if let review = value.review {
+        switch review {
+        case .none: Text("No review by a second agent is recorded.").factoryFont(.detail).foregroundStyle(theme.textSecondary)
+        case .underWay(let s):
+          FactoryCard(tone: .info) {
+            FactoryStateChip("Under way", tone: .info, showsIndicator: false)
+            FactoryKeyValueRow("Commit", value: s.commit, monospacedValue: true)
+          }
+        case .unanswered(let s):
+          FactoryBanner(tone: .attention, title: "No valid answer", message: "The review of commit \(s.commit) ended without a usable answer.")
+        case .answered(let s, let answer):
+          let badge = ReviewVerdictBadge.make(verdict: answer.verdict, detailState: detail.state)
+          if let expectedChange, !review.isAbout(expectedChange) {
+            FactoryBanner(tone: .attention, title: "Review is of an earlier change", message: "The review read an earlier change, not the one in this request.")
+          }
+          let cardTone: FactoryTone? = badge.tone == .attention ? .attention : nil
+          FactoryCard(tone: cardTone) {
+            FactoryStateChip(badge.text, tone: badge.tone, showsIndicator: cardTone == nil)
+            QuoteBlock(text: answer.summary, source: "In its own words · commit \(s.commit)")
+            ForEach(Array(answer.reasons.enumerated()), id: \.offset) { _, r in
+              QuoteBlock(text: r.text, source: r.paths.isEmpty ? nil : "In \(r.paths.joined(separator: ", "))")
+            }
+            if !answer.lookedAt.isEmpty { FactoryKeyValueRow("Looked at", value: answer.lookedAt.joined(separator: "; ")) }
+          }
+        }
+      } else { Text("Review could not be read.").factoryFont(.detail).foregroundStyle(theme.textSecondary) }
+    }
   }
 }

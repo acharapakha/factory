@@ -21,15 +21,16 @@ struct FactoryPhoneApp: App {
   var body: some Scene {
     WindowGroup {
       FactoryThemeRoot(appearance: appearance) {
-        screens
-      }
-      #if DEBUG
-        .task {
+        #if DEBUG
           if CommandLine.arguments.contains("-runTests") {
-            exit(await PhoneBehaviorTests.runAll() ? 0 : 1)
+            Color.clear.task { exit(await PhoneBehaviorTests.runAll() ? 0 : 1) }
+          } else {
+            screens
           }
-        }
-      #endif
+        #else
+          screens
+        #endif
+      }
     }
   }
 
@@ -99,7 +100,15 @@ struct PhoneRootView: View {
     _queue = State(initialValue: .queue(source))
   }
 
+  static func shouldRunQueue(isBackground: Bool, selectedTab: PhoneTab, needsYouPath: [PhoneRoute]) -> Bool {
+    guard !isBackground else { return false }
+    if selectedTab == .board { return true }
+    return needsYouPath.contains { if case .ticket = $0 { true } else { false } }
+  }
+
   var body: some View {
+    let isBackground = phase == .background
+    let runsQueue = Self.shouldRunQueue(isBackground: isBackground, selectedTab: selectedTab, needsYouPath: needsYouPath)
     TabView(selection: $selectedTab) {
       Tab("Needs you", systemImage: "tray.full", value: PhoneTab.needsYou) {
         NavigationStack(path: $needsYouPath) {
@@ -115,10 +124,8 @@ struct PhoneRootView: View {
         }
       }
     }
-    .task(id: phase == .background) {
-      guard phase != .background else { return }
-      async let b: Void = board.run(); async let q: Void = queue.run(); _ = await (b, q)
-    }
+    .task(id: isBackground) { guard !isBackground else { return }; await board.run() }
+    .task(id: runsQueue) { guard runsQueue else { return }; await queue.run() }
     #if DEBUG
       .onChange(of: board.state.value) { applyLaunchRouteIfNeeded() }
       .onChange(of: queue.state.value) { applyLaunchRouteIfNeeded() }

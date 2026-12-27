@@ -7,6 +7,8 @@ struct NeedsYouSummary: Equatable {
   let kind: Kind
   let badgeCount: Int
 
+  static func titleLineLimit(for size: DynamicTypeSize) -> Int? { size.isAccessibilitySize ? nil : 3 }
+
   static func from(_ state: ScreenState<Board>) -> NeedsYouSummary? {
     guard let board = state.value else { return nil }
     let count = board.approvals.count + board.needsYou.count + board.unknown.count
@@ -22,6 +24,7 @@ struct NeedsYouSummary: Equatable {
 
 struct NeedsYouScreen: View {
   @Environment(\.factoryTheme) private var theme
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
   let board: ScreenController<Board>
   let appearance: FactoryAppearance
   @State private var showAllUnderWay = false
@@ -107,7 +110,8 @@ struct NeedsYouScreen: View {
     return NavigationLink(value: PhoneRoute.item(item.id)) {
       FactoryCard(tone: cardTone, padding: FactorySpacing.lg) {
         CardHeader(chip: status.attention.word, tone: tone, showsIndicator: cardTone == nil, key: item.ticket.rawValue)
-        Text(verbatim: item.title ?? "No title").factoryFont(.bodyStrong).foregroundStyle(theme.heading).multilineTextAlignment(.leading).lineLimit(3).fixedSize(horizontal: false, vertical: true)
+        Text(verbatim: item.title ?? "No title").factoryFont(.bodyStrong).foregroundStyle(theme.heading).multilineTextAlignment(.leading)
+          .lineLimit(NeedsYouSummary.titleLineLimit(for: dynamicTypeSize)).fixedSize(horizontal: false, vertical: true)
         Text(status.now).factoryFont(.detail).foregroundStyle(theme.text).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
         if let since = status.since { Text("Since \(Clock.short(since))").factoryFont(.caption).foregroundStyle(theme.textSecondary) }
       }

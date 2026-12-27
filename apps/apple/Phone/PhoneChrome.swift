@@ -52,49 +52,28 @@ struct StaleBanner<Value: Sendable>: View {
 }
 
 struct CommandBannerModel: Equatable {
-  let tone: FactoryTone
-  let title, message: String
-  let isBusy, canAsk, canStopAsking, canAcknowledge: Bool
+  let tone: FactoryTone, title: String, message: String
+  var isBusy = false, canAsk = false, canStopAsking = false, canAcknowledge = false
 
   static func from(_ state: CommandState, problem: SourceProblem? = nil) -> CommandBannerModel? {
     if state == .ready, let problem {
-      return .init(
-        tone: .attention, title: "Saved requests could not be read",
-        message: "\(problem.text) Nothing can be sent until this is read.",
-        isBusy: false, canAsk: true, canStopAsking: false, canAcknowledge: false)
+      return .init(tone: .attention, title: "Saved requests could not be read",
+        message: "\(problem.text) Nothing can be sent until this is read.", canAsk: true)
     }
-    switch state {
-    case .ready:
-      return nil
+    return switch state {
+    case .ready: nil
     case .sending(let c):
-      return .init(
-        tone: .info, title: "Sending…", message: "\(c.action.text). Waiting for the factory.",
-        isBusy: true, canAsk: false, canStopAsking: false, canAcknowledge: false)
+      .init(tone: .info, title: "Sending…", message: "\(c.action.text). Waiting for the factory.", isBusy: true)
     case .accepted(let c):
-      return .init(
-        tone: .active, title: "Accepted by the factory",
-        message: "\(c.action.text). \(CommandAnswer.accepted.text)",
-        isBusy: true, canAsk: false, canStopAsking: state.canGiveUp, canAcknowledge: false)
+      .init(tone: .active, title: "Accepted by the factory", message: "\(c.action.text). \(CommandAnswer.accepted.text)", isBusy: true, canStopAsking: state.canGiveUp)
     case .answerUnknown(let c):
-      return .init(
-        tone: .attention, title: "No answer yet",
-        message: "\(c.action.text). The connection dropped before an answer came. Asking what became of it.",
-        isBusy: true, canAsk: false, canStopAsking: state.canGiveUp, canAcknowledge: false)
+      .init(tone: .attention, title: "No answer yet", message: "\(c.action.text). The connection dropped before an answer came. Asking what became of it.", isBusy: true, canStopAsking: state.canGiveUp)
     case .unresolved(let c, let why):
-      return .init(
-        tone: .attention, title: "Outcome unknown",
-        message: "\(c.action.text). \(why.text)",
-        isBusy: false, canAsk: true, canStopAsking: state.canGiveUp, canAcknowledge: false)
+      .init(tone: .attention, title: "Outcome unknown", message: "\(c.action.text). \(why.text)", canAsk: true, canStopAsking: state.canGiveUp)
     case .done(let c):
-      return .init(
-        tone: .success, title: "Done",
-        message: "\(c.action.text). \(CommandAnswer.done.text)",
-        isBusy: false, canAsk: false, canStopAsking: false, canAcknowledge: true)
+      .init(tone: .success, title: "Done", message: "\(c.action.text). \(CommandAnswer.done.text)", canAcknowledge: true)
     case .refused(let c, let r):
-      return .init(
-        tone: .danger, title: "Not done",
-        message: "\(c.action.text). \(r.text)",
-        isBusy: false, canAsk: false, canStopAsking: false, canAcknowledge: true)
+      .init(tone: .danger, title: "Not done", message: "\(c.action.text). \(r.text)", canAcknowledge: true)
     }
   }
 }
@@ -108,31 +87,12 @@ struct CommandStatusBanner: View {
     if let m = CommandBannerModel.from(controller.state, problem: controller.problem) {
       VStack(alignment: .leading, spacing: FactorySpacing.sm) {
         FactoryBanner(tone: m.tone, title: m.title, message: m.message)
-        if m.isBusy {
-          HStack(spacing: FactorySpacing.sm) {
-            ProgressView()
-            Text("Checking with the factory…").factoryFont(.detail)
-          }
-        }
-        if m.canAsk {
-          Button("Ask again") { Task { await controller.ask() } }
-            .buttonStyle(PhoneButtonStyle(.secondary))
-        }
-        if m.canStopAsking {
-          Button("Stop asking") {
-            Task { forgetFailed = await !controller.giveUp() }
-          }
-          .buttonStyle(PhoneButtonStyle(.secondary))
-        }
-        if m.canAcknowledge {
-          Button("OK") { controller.dismiss() }
-            .buttonStyle(PhoneButtonStyle(.secondary))
-        }
+        if m.isBusy { HStack(spacing: FactorySpacing.sm) { ProgressView(); Text("Checking with the factory…").factoryFont(.detail) } }
+        if m.canAsk { Button("Ask again") { Task { await controller.ask() } }.buttonStyle(PhoneButtonStyle(.secondary)) }
+        if m.canStopAsking { Button("Stop asking") { Task { forgetFailed = await !controller.giveUp() } }.buttonStyle(PhoneButtonStyle(.secondary)) }
+        if m.canAcknowledge { Button("OK") { controller.dismiss() }.buttonStyle(PhoneButtonStyle(.secondary)) }
       }
-      .alert("Not everything could be removed", isPresented: $forgetFailed) {
-      } message: {
-        Text("Unlock the device and try again.")
-      }
+      .alert("Not everything could be removed", isPresented: $forgetFailed) {} message: { Text("Unlock the device and try again.") }
     }
   }
 }
