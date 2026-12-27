@@ -21,7 +21,7 @@ test("the login guide puts only validated repository names in the command", () =
     [
       "gh auth login --hostname github.com --web",
       "gh api --hostname github.com user --jq .login",
-      "gh api --hostname github.com repos/example/shop --jq .permissions.pull",
+      "gh api --hostname github.com repos/example/shop --jq '.full_name, .permissions.pull'",
     ],
   );
 });
@@ -43,6 +43,11 @@ test("each check reopens the login and distinguishes denied access from an unrea
   login = "other";
   assert.deepEqual(await check(), { variant: "unmet", diagnosis: [{ code: "oauth_token_rejected" }] });
   login = place.account;
+  reply = () => Response.json({ full_name: "example/shop", permissions: { pull: false } });
+  assert.deepEqual(await check(), {
+    variant: "unmet",
+    diagnosis: [{ code: "missing_permission", target: "contents:read" }],
+  });
   reply = () => Response.json({ full_name: "else/shop", permissions: { pull: true } });
   assert.equal((await check()).variant, "unavailable");
   for (const [status, code] of [
@@ -55,5 +60,16 @@ test("each check reopens the login and distinguishes denied access from an unrea
     assert.equal(result.diagnosis[0]?.code, code);
     assert.doesNotMatch(JSON.stringify(result), /private_value/);
   }
-  assert.equal(loads, 5);
+  assert.equal(loads, 6);
+});
+
+test("a local CLI failure leaves access unknown", async () => {
+  const reader = githubReadGuide(place, {
+    exec: async () => {
+      throw new Error("Cannot read the keychain");
+    },
+    transport: async () => assert.fail("No token was available"),
+  });
+  assert.ok(reader);
+  assert.equal((await reader.guide.observe(recipe, reader.binding)).variant, "unavailable");
 });

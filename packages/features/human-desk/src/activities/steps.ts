@@ -159,6 +159,7 @@ export function stepActivities({ context, service, build, scanner, reader }: Ste
         (v) => validateHumanStepRef(v) || validateHumanStepRefusal(v),
         async ({ area }) => {
           if (scope.projectId !== context.projectId || !scope.itemId) invalid();
+          if (scope.assignmentId !== assignmentId) return { result: { refused: true, reason: "invalid_parameters" } };
           if (
             !reader ||
             scope.runId ||

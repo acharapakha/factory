@@ -58,15 +58,14 @@ async function desk(t: TestContext, ...answers: StepObservation[]) {
       },
     },
   };
-  const handlers = () =>
-    registerActivities(
-      stepActivities({ reader, context, service: actor, build: "build", scanner: { scan: async () => ok([]) } }),
-    );
+  const handlers = (scanner: StepOptions["scanner"] = { scan: async () => ok([]) }) =>
+    registerActivities(stepActivities({ reader, context, service: actor, build: "build", scanner }));
   function request(): HumanStepRequest {
+    const assignmentId = randomUUID();
     const input = {
-      scope: { projectId, itemId: randomUUID() },
+      scope: { projectId, itemId: randomUUID(), assignmentId },
       commandId: randomUUID(),
-      assignmentId: randomUUID(),
+      assignmentId,
       origin: {
         variant: "missing_credential",
         bindingRef: "github_read",
@@ -83,10 +82,67 @@ async function desk(t: TestContext, ...answers: StepObservation[]) {
     const result = await open(input);
     assert.ok("stepId" in result, JSON.stringify(result));
     assert.deepEqual(await open(input), result);
-    return { start: { scope: input.scope, stepId: result.stepId }, assignmentId: input.assignmentId };
+    const { assignmentId } = input;
+    const { itemId } = input.scope;
+    assert.ok(itemId);
+    return { start: { scope: { projectId, itemId, assignmentId }, stepId: result.stepId }, assignmentId };
   }
   return { handlers, create, request, asOwner, install: () => grant(instance), reader };
 }
+
+test("a request without the child assignment does not reserve the item", async (t) => {
+  const { handlers, request, install } = await desk(t);
+  await install();
+  const open = handlers()["humanDesk.requestStep.v1"];
+  const input = request();
+  const missing = { ...request(), scope: { ...input.scope } };
+  delete missing.scope.assignmentId;
+  assert.deepEqual(await open(missing), { refused: true, reason: "invalid_parameters" });
+  assert.ok("stepId" in (await open(input)));
+});
+
+test("an ended item cannot open a step", async (t) => {
+  const { handlers, request, install, asOwner } = await desk(t);
+  await install();
+  const input = request();
+  await asOwner("insert into public.items_projection values ($1,$2,'task','cancelled',0,'{}',null,'[]',1,'origin')", [
+    input.scope.projectId,
+    input.scope.itemId,
+  ]);
+  assert.deepEqual(await handlers()["humanDesk.requestStep.v1"](input), {
+    refused: true,
+    reason: "invalid_parameters",
+  });
+});
+
+test("scanner findings refuse setup and withhold proof of access", async (t) => {
+  const { handlers, request, install, create } = await desk(t);
+  await install();
+  const calls = handlers({
+    scan: async () => ok([{ kind: "rule", rule: "test", startLine: 1, startColumn: 1, endLine: 1, endColumn: 2 }]),
+  });
+  assert.deepEqual(await calls["humanDesk.requestStep.v1"](request()), { refused: true, reason: "secret_detected" });
+  const { start } = await create();
+  const result = await calls["humanDesk.observeStep.v1"]({ ...start, observationSeq: 1 });
+  assert.ok(result.variant === "unavailable" && result.cause === "unsafe_response");
+});
+
+test("a withdrawal during a check prevents storing its result", async (t) => {
+  const { handlers, create, install, reader, asOwner } = await desk(t);
+  await install();
+  const { start, assignmentId } = await create();
+  const calls = handlers();
+  reader.guide.observe = async () => {
+    await calls["humanDesk.withdrawWaiter.v1"]({
+      projectId: start.scope.projectId,
+      stepId: start.stepId,
+      assignmentId,
+    });
+    return met;
+  };
+  await assert.rejects(calls["humanDesk.observeStep.v1"]({ ...start, observationSeq: 1 }), { code: "invalid_request" });
+  assert.deepEqual(await asOwner("select * from public.step_observations where step_id=$1", [start.stepId]), []);
+});
 
 test("only stored proof for the pinned target closes a waiting step", async (t) => {
   const { handlers, create, request, install, reader, asOwner } = await desk(t);
@@ -123,9 +179,10 @@ test("only stored proof for the pinned target closes a waiting step", async (t) 
   const withdraw = calls["humanDesk.withdrawWaiter.v1"];
   const signal = { stepId, projectId: scope.projectId, assignmentId };
   await assert.rejects(withdraw({ ...signal, assignmentId: request().assignmentId }), { code: "invalid_request" });
+  const cancelled = { ...header, outcome: { variant: "cancelled", reason: "item_cancelled", stepId } } as const;
+  await assert.rejects(close(cancelled), { code: "invalid_request" });
   await withdraw(signal);
   await assert.rejects(done(evidenceRef), refused);
-  const cancelled = { ...header, outcome: { variant: "cancelled", reason: "item_cancelled", stepId } } as const;
   const receipt = await close(cancelled);
   assert.equal(receipt.notifiedWaiters, 0);
   assert.deepEqual(await close(cancelled), receipt);
@@ -176,7 +233,8 @@ test("the child resumes its wait on another worker and closes once after a chang
     await early.handle.result();
     assert.deepEqual(await notices(early.stepId), ["outcome"]);
     const waiting = await start();
-    await ready.promise;
+    const timeout = setTimeout(() => ready.reject(new Error("No step progress")), 30_000);
+    await ready.promise.finally(() => clearTimeout(timeout));
     // Finish the activity and arm the timer before handing over the queue.
     await waiting.handle.query("__stack_trace");
     return waiting;
@@ -213,6 +271,14 @@ test("the child resumes its wait on another worker and closes once after a chang
     });
   });
   assert.deepEqual(await notices(stepId), ["instructions", "reminder", "diagnosis", "reminder", "outcome"]);
+  const reminders = await asOwner(
+    "select notice#>>'{observation,diagnosis,0,code}' as code from public.step_notices where step_id=$1 and notice->>'notice'='reminder' order by sequence",
+    [stepId],
+  );
+  assert.deepEqual(
+    reminders.map((row) => row.code),
+    ["missing_permission", "oauth_token_rejected"],
+  );
   const signals = await asOwner(
     "select payload->'outcome'->>'variant' as result from public.outbox where kind=1 and payload->>'assignmentId'=$1",
     [assignmentId],

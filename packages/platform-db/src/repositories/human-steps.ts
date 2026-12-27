@@ -36,8 +36,11 @@ export const recordHumanStep = recordActivityWith(
         ...step,
         observe: (seq: number, observation: ExternalObservation) =>
           tx.query(sql.observation, project, stepId, seq, JSON.stringify(observation)),
-        notify: (input: StepNotificationRequest, receipt: StepNotificationReceipt) =>
-          tx.query(sql.notice, project, stepId, input.noticeSeq, JSON.stringify({ ...input, ...receipt })),
+        notify: (input: StepNotificationRequest, receipt: StepNotificationReceipt) => {
+          const notice = { ...input, ...receipt };
+          if (input.notice === "reminder" && step.latest) notice.observation = step.latest;
+          return tx.query(sql.notice, project, stepId, input.noticeSeq, JSON.stringify(notice));
+        },
         progress: (input: StepProgress) => tx.query(sql.progress, stepId, input.state, JSON.stringify(input)),
         withdraw: () => tx.query(sql.withdraw, stepId),
         close: (outcome: VerifiedHumanOutcome) => tx.query(sql.close, stepId, outcome.variant, JSON.stringify(outcome)),

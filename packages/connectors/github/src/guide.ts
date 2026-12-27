@@ -40,9 +40,12 @@ export function readGuide(
         actions: [
           { variant: "command", text: "gh auth login --hostname github.com --web" },
           { variant: "command", text: "gh api --hostname github.com user --jq .login" },
-          { variant: "command", text: `gh api --hostname github.com repos/${fullName} --jq .permissions.pull` },
+          {
+            variant: "command",
+            text: `gh api --hostname github.com repos/${fullName} --jq '.full_name, .permissions.pull'`,
+          },
         ],
-        success: [`Choose ${account}. The last two commands should print ${account} and true.`],
+        success: [`Expect ${account}, ${fullName} and true. If the repository was renamed, check the configured name.`],
         failureModes: [
           { symptom: "Different account", meaning: "Another login is active.", next: `Select ${account}.` },
           {

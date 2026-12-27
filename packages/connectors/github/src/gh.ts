@@ -121,6 +121,7 @@ export function ghCredentials(
       timer.unref();
       return ok(token);
     } catch (e) {
+      if (diagnose) return unavailable("Cannot read the GitHub CLI login");
       return authFailed(
         record(e) && e.code === "ENOENT" ? "Install GitHub CLI and run gh auth login." : rejected.gh.error.reason,
       );
