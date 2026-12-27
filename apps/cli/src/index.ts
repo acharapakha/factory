@@ -63,7 +63,6 @@ export type Outcome =
       readonly state: "pending" | "unknown";
       readonly requestId: string;
       readonly message: string;
-      readonly retry: string;
       readonly project?: object;
     }
   | {
@@ -300,12 +299,13 @@ export function createRegistry(): { add(verb: Verb): void; run(argv: readonly st
             break;
           }
           case "project_request": {
-            const { state, requestId, message, retry, project } = outcome;
+            const { state, requestId, project } = outcome;
+            const message = `${outcome.message} To ask again, repeat the same call with this request ID. Without it, that would be a second request.`;
             writeLine(
               io.out,
               json
-                ? JSON.stringify({ status: state, requestId, message, project, retry })
-                : `${message} Look with "${commandLine(undefined, "project", "list")}". To ask again, use only ${retry}. Without the ID it would be a second request.`,
+                ? JSON.stringify({ status: state, requestId, message, project })
+                : `${message} Request ID: ${requestId} (--request-id). See all with "${commandLine(undefined, "project", "list")}".`,
             );
             break;
           }

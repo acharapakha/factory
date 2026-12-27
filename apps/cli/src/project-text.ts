@@ -80,8 +80,7 @@ export function shownProject(
 ) {
   const { skippedPaths: _, ...facts } = found ?? {};
   const { subject, ...reason } = problem ?? {};
-  const named =
-    problem?.code === "name_in_use" || rows.some(({ projectId, name }) => projectId !== undefined && name === subject);
+  const named = subject === row.name || rows.some(({ projectId, name }) => projectId !== undefined && name === subject);
   const shown = {
     ...row,
     ...(problem && { problem: { ...reason, ...(named && { subject }) } as Problem }),

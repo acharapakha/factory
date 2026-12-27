@@ -35,6 +35,7 @@ async function api(
     stored = "checking",
     silent = false,
     repeat,
+    down,
   }: {
     closedBecause?: InstanceProjects["closedBecause"];
     lose?: number;
@@ -45,13 +46,30 @@ async function api(
     silent?: boolean;
     /** The code that refuses every attempt after the lost ones. */
     repeat?: string;
+    /** The address that only ever answers 503. */
+    down?: string;
   } = {},
 ) {
   const sent: { requestId: string; name?: string }[] = [];
   let looks = 0;
+  let polls = 0;
   const server = createServer(async (request, response) => {
     const answer = (body: object, status = 200) =>
       response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+    const refuse = (code: string) =>
+      response
+        .writeHead(503, { "content-type": "application/problem+json" })
+        .end(
+          JSON.stringify({
+            type: `urn:factory:problem:${code}`,
+            title: "Refused",
+            status: 503,
+            code,
+            retryable: true,
+            correlationId: EARLIER,
+          }),
+        );
+    if (request.method === "GET" && request.url === down) return refuse("POLICY_STORE_UNAVAILABLE");
     if (request.url === "/versions") return answer(versions);
     if (request.url === "/v1/capabilities")
       return answer({
@@ -65,20 +83,11 @@ async function api(
       const body = JSON.parse(Buffer.concat(await request.toArray()).toString());
       sent.push(body);
       if (sent.length <= lose) return response.destroy();
-      if (repeat)
-        return response.writeHead(503, { "content-type": "application/problem+json" }).end(
-          JSON.stringify({
-            type: `urn:factory:problem:${repeat}`,
-            title: "Refused",
-            status: 503,
-            code: repeat,
-            retryable: true,
-            correlationId: EARLIER,
-          }),
-        );
+      if (repeat) return refuse(repeat);
       return answer({ requestId: body.requestId, name: "docs", state: stored, since }, 202);
     }
     const last = sent.at(-1);
+    if (last) polls += 1;
     if (last && silent) return;
     const step = last && steps[Math.min(looks++, steps.length - 1)];
     const rows = last ? [{ requestId: last.requestId, ...step }] : listed;
@@ -119,18 +128,18 @@ async function api(
     }
   }
   /** The command in this process, with a shorter time to look what comes of the request. */
-  async function brief() {
+  async function brief(requestId?: string) {
     const { FACTORY_API_URL: baseUrl, FACTORY_STATE_DIR: stateDir } = env;
-    const commands = createCommands(() => ({ baseUrl, stateDir, token: "synthetic-chat" }), { projectMs: 300 });
+    const commands = createCommands(() => ({ baseUrl, stateDir, token: "synthetic-chat" }), { projectMs: 1_500 });
     const registry = createRegistry();
-    registry.add({ name: "add", summary: "", run: () => commands.addProject(asked) });
+    registry.add({ name: "add", summary: "", run: () => commands.addProject({ ...asked, requestId }) });
     const [out, err] = [new PassThrough(), new PassThrough()];
     const status = await registry.run(["add", "--json"], { input: Readable.from([]), out, err });
     out.end();
     err.end();
     return { status, json: JSON.parse((await text(out)) || (await text(err))) };
   }
-  return { run, call, sent, brief };
+  return { run, call, sent, brief, polls: () => polls };
 }
 
 const add = ["project", "add", asked.repository, "--team", asked.linearTeam];
@@ -184,10 +193,9 @@ test("an unknown outcome names the request's ID, and a repeat with it is the sam
   const { run, call, sent } = await api(t, [{ state: "ready", projectId }], { lose: 4, closedBecause: undefined });
   const lost = await run(...add, "--json");
   assert.equal(lost.status, 3);
-  const { status, requestId, retry } = JSON.parse(lost.stdout);
+  const { status, requestId } = JSON.parse(lost.stdout);
   assert.equal(status, "unknown");
   assert.equal(requestId, sent[0]?.requestId);
-  assert.ok(retry.endsWith(`project add octo/docs --team Docs --request-id ${requestId}`), retry);
 
   const input = { repository: asked.repository, team: "Docs", requestId };
   const again = await call("project_add", input);
@@ -215,15 +223,26 @@ test("a request that the factory has is asked for again while it takes no new on
   assert.equal(sent[0]?.requestId, EARLIER);
 });
 
+// Why: the caller was told to repeat with this ID. "Refused" would make them give up or ask with a new one.
+test("a repeat keeps its ID while the factory can't list its projects or answers nothing", async (t) => {
+  const known = await api(t, [], { down: "/v1/instance/projects" });
+  assert.deepEqual((await known.brief(EARLIER)).json.status, "pending");
+  assert.equal(known.sent.length, 1);
+  const early = await api(t, [], { down: "/v1/capabilities" });
+  const { status, json } = await early.brief(EARLIER);
+  assert.deepEqual([status, json.status, json.requestId, early.sent.length], [3, "unknown", EARLIER, 0]);
+});
+
 // Why: "done" would send the agent on to a project that isn't there.
 test("a request that isn't settled in time is pending, also when the list doesn't answer", {
   timeout: 10_000,
 }, async (t) => {
   for (const silent of [false, true]) {
-    const { brief, sent } = await api(t, [{ state: "setting_up", projectId }], { silent });
+    const { brief, sent, polls } = await api(t, [{ state: "setting_up", projectId }], { silent });
     const { status, json } = await brief();
     assert.deepEqual([status, json.status, json.requestId], [3, "pending", sent[0]?.requestId]);
     assert.match(json.message, /^The factory has the request\./);
+    assert.ok(polls() > 0, "the list was asked");
   }
 });
 
@@ -255,6 +274,7 @@ test("the list keeps private paths and the names of projects that the login does
       { name: "site", projectId, state: "ready", found },
       { state: "refused", problem: inUse("hidden-one") },
       { state: "refused", problem: inUse("site") },
+      { state: "refused", problem: { ...inUse("hidden-one"), code: "name_in_use" } },
     ],
   });
   const { json } = await call("projects");

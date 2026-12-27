@@ -36,11 +36,11 @@ const SERVICE = `
   const tickets = terminalFixture("pending").bindings
     .filter(([name]) => ["GetTicket", "SubmitIntake", "GetCommand"].includes(name))
     .map(([name, run]) => [name, async (caller, input, params, ...rest) =>
-      JSON.parse(JSON.stringify(await run(caller, input, params, ...rest)).replaceAll("proj-1", params.projectId))]);
+      JSON.parse(JSON.stringify(await run(caller, input, params, ...rest)).replaceAll("proj-1", params.projectId).replace("Last", params.id === "EX-LEAK" ? "PASTED" : "Last"))]);
   const owner = await logins.owner();
   const server = await startHttp({
     host: "127.0.0.1", port: 0, clientAuth,
-    checks: { protectedValues: [], scanner: { scan: async (bytes) => ({ ok: true, value: bytes.includes("EX-LEAK") ? [{}] : [] }) } },
+    checks: { protectedValues: [], scanner: { scan: async (bytes) => ({ ok: true, value: bytes.includes("PASTED") ? [{}] : [] }) } },
     visibleProjects: () => readiness.served().map((projectId) => ({ projectId, name: "project-" + projectId })),
   }, [...tickets, ...instanceProjects({
     owner: logins.owner, readiness, folder: process.env.FACTORY_PROJECT_REQUESTS,
@@ -152,7 +152,7 @@ test("a chat asks for a project, follows it and starts a ticket in it", async (t
   assert.deepEqual([leak.isError, leak.json.code], [true, "quarantined"]);
   assert.match(leak.json.message, /ticket or a comment.*looks like a login/);
   const own = [main, "ticket", "EX-LEAK", "--project", second];
-  assert.match((await promisify(execFile)(process.execPath, own, { env: as("owner", owner) })).stdout, /^Digest: /m);
+  assert.match((await promisify(execFile)(process.execPath, own, { env: as("owner", owner) })).stdout, /"PASTED"/);
 
   login(["revoke", "chats"], owner);
   const late = await chat.call("project_add", { repository: "octo/site", team: "Site" });

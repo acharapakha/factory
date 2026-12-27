@@ -298,32 +298,21 @@ export function createCommands(
     async addProject({ requestId: earlier, ...input }: ProjectRequest): Promise<Outcome> {
       const body = { ...input, requestId: earlier ?? randomUUID() };
       const { requestId } = body;
-      const retry = commandLine(
-        undefined,
-        "project",
-        "add",
-        input.repository,
-        "--team",
-        input.linearTeam,
-        ...(input.name === undefined ? [] : ["--name", input.name]),
-        "--request-id",
-        requestId,
-      );
       let sent = false;
       let checked = false;
       // Whether an attempt without an answer may have stored the request already.
       let doubt = earlier !== undefined;
-      let closed: string | undefined;
       try {
         const { client: makeClient } = await context();
         const { operations } = await instance(makeClient);
         if (!["RequestProject", "ListInstanceProjects"].every((operation) => operations.includes(operation)))
           throw new Refusal("operation_unavailable");
         const client = makeClient();
-        const { closedBecause } = await client.listInstanceProjects(request);
-        closed = closedBecause && CLOSED[closedBecause];
-        // A request that the factory already has is answered even while it takes no new ones.
-        if (closed && !earlier) return { status: "refused", code: "projects_closed", sentence: closed };
+        // A request that the factory already has is answered even while it takes no new ones, or can't list any.
+        if (!earlier) {
+          const { closedBecause } = await client.listInstanceProjects(request);
+          if (closedBecause) return { status: "refused", code: "projects_closed", sentence: CLOSED[closedBecause] };
+        }
         checked = true;
         const submission = makeClient(undefined, async () => {
           sent = true;
@@ -367,7 +356,6 @@ export function createCommands(
             state: "pending",
             requestId,
             project,
-            retry,
             message: `The factory has the request. ${now}`,
           };
         return { status: "ok", data: { project, settled: true }, text: `${row.name}: ${now}` };
@@ -380,18 +368,23 @@ export function createCommands(
             sentence:
               "Name the repository as owner/name or by its GitHub address, and the team by its key or its full name. A name for the project has small letters, digits and hyphens.",
           };
-        if (!sent) return knownFailure(error) ?? unreachable(error) ?? { status: "refused", code: "request_failed" };
         const code = error instanceof ApiError ? error.problem.code : undefined;
+        const unavailable = code === "POLICY_STORE_UNAVAILABLE" || code === "login_unavailable";
+        const known = knownFailure(error);
         // These two judge the request itself. Any other refusal of a repeat says nothing about the attempt before it.
         const judged = code === "IDEMPOTENCY_CONFLICT" || code === "invalid_request";
-        if (code && (judged || !(doubt || code === "POLICY_STORE_UNAVAILABLE"))) return { status: "refused", code };
-        const why = closed ?? (code && refusalMessage(code));
+        if (!sent && (!doubt || (known && !unavailable)))
+          return known ?? unreachable(error) ?? { status: "refused", code: "request_failed" };
+        if (sent && known && (judged || !(doubt || code === "POLICY_STORE_UNAVAILABLE"))) return known;
+        const why =
+          code === undefined || unavailable
+            ? "It did not answer, or it takes no new projects now."
+            : refusalMessage(code);
         return {
           status: "project_request",
           state: "unknown",
           requestId,
-          retry,
-          message: `It is not known whether the factory has the request.${why ? ` ${why}` : ""}`,
+          message: `It is not known whether the factory has the request. ${why}`,
         };
       }
     },

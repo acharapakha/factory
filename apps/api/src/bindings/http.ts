@@ -6,6 +6,7 @@ import {
   type ClientPrincipal,
   HTTP_STATUS,
   problemType,
+  type TicketText,
   type VersionsResponse,
   validateClientPrincipal,
   validateId,
@@ -329,13 +330,16 @@ export async function startHttp(
     const talk = route.operationId === "GetWriterTalk" || route.operationId === "GetWriterConversation";
     if (talk && !(await cleanResult(result))) return problem(request, response, "POLICY_STORE_UNAVAILABLE");
     // Tracker text can hold a pasted credential. The owner can read it there, but a chat passes on what it reads.
+    let answer = result;
     if (route.operationId === "GetTicket" && isChat(principal)) {
       const scanned = await scan(result);
-      if (scanned !== "clean") throw new OperationProblem(scanned);
+      if (scanned === "quarantined")
+        answer = { ...(result as TicketText), answer: { variant: "refusal", reason: scanned } } satisfies TicketText;
+      else if (scanned !== "clean") throw new OperationProblem("POLICY_STORE_UNAVAILABLE");
     }
     if (talk || researchRead || route.operationId === "GetTicket") response.setHeader("cache-control", "no-store");
     // The contract asks for this header, so that no browser shows evidence as a page.
-    sendJson(response, route.status, result, route.operationId === "GetEntryEvidence");
+    sendJson(response, route.status, answer, route.operationId === "GetEntryEvidence");
   }
 
   function handle(request: IncomingMessage, response: ServerResponse) {
