@@ -77,6 +77,8 @@ export interface ClaudeRuntimeOptions {
   readonly tools: readonly string[];
   /** A folder of this user, closed to others, where the check works. */
   readonly checkFolder: string;
+  /** Notify the host when a turn loses the pass. */
+  onHostTool?(): void;
   /**
    * The token of the run this fence names. It is asked for at the start of a turn and goes only into the run
    * folder. The signal says that the turn no longer needs it.
@@ -195,6 +197,7 @@ export function claudeRuntime(options: ClaudeRuntimeOptions): ClaudeRuntime {
         onHostTool: () => {
           withdraw();
           started.delete(native.id);
+          options.onHostTool?.();
         },
       }),
     );

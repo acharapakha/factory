@@ -228,6 +228,21 @@ node apps/cli/src/main.ts --project <projectId> start <ticket>
 
 `status <item>` says what happens now and since when, then what comes next and whether somebody has to act. It also shows the agents' time and tokens. Input counts every call of a turn, so the same conversation counts again each time it is sent, mostly as cached input. What Claude uses to shorten a long conversation is missing. At the end it says whether the ticket was delivered, failed (and why) or cancelled. `diff <approval>` prints the exact change before anything is pushed. `approve <approval>` shows what would be done and asks for your yes, or for your code if you want one. Nothing is merged before that. A script answers with `approve <approval> --yes <digest>`: the digest stands in the last line of the card, and a code can't be given this way. For an agent that answers for you, add `--unless-critical`: see "Critical changes". After the approval the change is shipped: it is merged when the checks are green. If a check fails, the item waits up to 30 minutes for a new run of it: `status` names the check and says until when. Run it again at the code host, or `cancel <item>`. The whole wait ends after two hours. A merge that is already being sent then can still land up to two minutes later, and `status` says so. `stop <item>` ends what the agent does now, and the item then waits for you. `resume <item>` lets it go on: the agent starts its step again from the beginning, without the files and commits from before the stop. If it had finished the step, its result counts. Resume only while the runner runs, because a step that finds none fails after a minute. `reject <approval> "<reason>"` ends the work without a merge. For another attempt, change the ticket and start it again. Put `node apps/cli/src/main.ts --project <projectId>` before each of these.
 
+## Check stored projects
+
+With the terminal login above and the migrated database running, use these commands even if the services are stopped or a project file is missing.
+
+```sh
+node deploy/local/factory.ts project inventory
+node deploy/local/factory.ts project idle
+```
+
+`inventory` prints JSON with a `projects` list and an `idle` flag. Each standard project has a `projectId`, `lifecycle`, `version`, `openWork` flag and `openKinds` list. The list of projects includes archived projects. The overall `openKinds` and `idle` also cover evaluation projects.
+
+Both commands name the kinds of work still open. These can be intakes, items, runs, deliveries, turns, approvals or effects. An effect can remain unsettled after its ticket ends. A plan with no pending step or invocation does not count.
+
+`idle` exits with 0 for idle, 2 for open work and 1 if it could not complete the check. **Neither command closes admission.** Close admission before checking for an update. A new ticket can otherwise start as soon as its project has been checked.
+
 ## See the board
 
 Open `http://factory.localhost:8093`. It shows what waits for your approval, what needs you for something else, what is under way and what has ended. It asks again every five seconds while you look at it, and says so when it doesn't know. Open a card to see the exact change, and the agent time and tokens so far. It only shows: you approve in the terminal, with the command that stands below the change.

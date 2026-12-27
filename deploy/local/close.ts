@@ -29,8 +29,7 @@ async function closeStarts(env: NodeJS.ProcessEnv) {
         payload: { draining: true },
       };
       const check = async () => {
-        if ((await scanJson({ params, command }, checks, { token, text: [command.commandId] })) !== "clean")
-          throw new Error();
+        if ((await scanJson({ params, command }, checks, { token })) !== "clean") throw new Error();
       };
       await Promise.resolve(drain(login.value, command, params, undefined, check)).catch(() => {});
       const current = await read(login.value, undefined, params);

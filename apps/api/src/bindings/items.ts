@@ -1,6 +1,7 @@
 import { isAbsolute, join } from "node:path";
 import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
-import type { ProjectId } from "@acharapakha/factory-contracts";
+import type { Digest, ProjectId } from "@acharapakha/factory-contracts";
+import type { HostQuestions } from "@acharapakha/factory-features/session/api";
 import { admissionBindings } from "./admission.ts";
 import { approvalBindings } from "./approvals.ts";
 import type { VisibleProjects } from "./capabilities.ts";
@@ -37,6 +38,11 @@ export async function openItems(
   const data = env.FACTORY_DATA_ROOT;
   if (data !== undefined && !isAbsolute(data)) throw new StartError("FACTORY_DATA_ROOT must be an absolute folder.");
   const checks = await openChecks(env);
+  const passed = new Map<ProjectId, ReadonlySet<Digest>>();
+  const checked: NonNullable<HostQuestions["checked"]> = async ({ projectId, passed: pins }) => {
+    passed.set(projectId, new Set(pins));
+    return true;
+  };
   const source = await projectSource(tracker);
   const { db: database, close } = await openDatabase(login, 8);
   // An update drains the listed projects. A grant elsewhere must never let a start bypass it.
@@ -53,7 +59,7 @@ export async function openItems(
   const approving = programReach(db, owner, passthrough);
   const bindings = [
     ...admissionBindings(db, servingBuild),
-    ...intakeBindings({ db, servingBuild, source }),
+    ...intakeBindings({ db, servingBuild, source, passed }),
     ...workBindings(db, servingBuild),
     ...spendBindings(db),
     ...commandBindings(approving),
@@ -78,5 +84,5 @@ export async function openItems(
   // Clients choose among these. A project has no stored name, so its ID stands in for one.
   const visibleProjects: VisibleProjects = async (caller) =>
     (await approving.listProjects(caller)).map((projectId) => ({ projectId, name: `project-${projectId}` }));
-  return { bindings, checks, visibleProjects, close };
+  return { bindings, checks, checked, visibleProjects, close };
 }

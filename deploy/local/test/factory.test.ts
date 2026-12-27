@@ -1507,7 +1507,7 @@ test("the build's name changes with every file that Git doesn't ignore, and only
   const git = (...args: string[]) =>
     execFileSync("git", ["-C", folder, "-c", "user.name=x", "-c", "user.email=x@example.com", ...args]);
   const write = (name: string, text: string) => writeFileSync(join(folder, name), text);
-  const build = () => readBuild(process.env, folder);
+  const build = async () => (await readBuild(process.env, folder))?.build;
   git("init", "--quiet");
   write(".gitignore", "*.log\n");
   write("code.ts", "1");
@@ -1553,4 +1553,75 @@ test("the build's name changes with every file that Git doesn't ignore, and only
   await isNew();
   write(" first.ts", "2");
   await isNew();
+});
+
+function projectLauncher(t: TestContext) {
+  const user = home(t);
+  writeFileSync(
+    join(user, "docker"),
+    `#!/bin/sh
+test -z "$FACTORY_TOKEN" || exit 1
+case "$1" in
+  compose) echo '{"services":{"postgres":{"environment":{"POSTGRES_DB":"demo"},"ports":[{"published":5543}]},"temporal":{"ports":[{"published":7233}]},"postgres-bootstrap":{"environment":{}}}}' ;;
+  image) touch "$HOME/inspected" ;;
+  *) exit 1 ;;
+esac`,
+    { mode: 0o700 },
+  );
+  const run = `
+    import { places, runProject } from "./deploy/local/factory.ts";
+    process.exitCode = await runProject([process.argv[2]], places(process.env.HOME), process.env, process.argv[1]);
+  `;
+  const env = { HOME: user, PATH: `${user}:${process.env.PATH}`, FACTORY_TOKEN: "synthetic", OTHER: "unrelated" };
+  const operator = join(user, "operator.mjs");
+  return { user, operator, env, args: ["--input-type=module", "--eval", run, operator] };
+}
+
+// Reading stored projects must work even when the services or sandbox cannot start.
+test("the project launcher needs only the database and login settings", (t) => {
+  const { user, operator, env: caller, args } = projectLauncher(t);
+  writeFileSync(operator, `console.log(JSON.stringify({args: process.argv.slice(2), env: process.env}));`);
+  const result = spawnSync(process.execPath, [...args, "inventory"], {
+    cwd: repository,
+    env: { ...caller, FACTORY_PORT: "invalid" },
+    encoding: "utf8",
+    timeout: 15_000,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const { env, args: received } = JSON.parse(result.stdout);
+  assert.deepEqual(received, ["project", "inventory"]);
+  assert.equal(env.OTHER, undefined);
+  assert.equal(env.FACTORY_TOKEN, "synthetic");
+  assert.equal(existsSync(join(user, "inspected")), false);
+  assert.equal(env.FACTORY_LOGIN_ROOT, join(user, "logins"));
+  assert.equal(env.FACTORY_SECRETS_ROOT, join(user, "secrets"));
+  assert.deepEqual(
+    Object.keys(env)
+      .filter((name) => name.startsWith("FACTORY_"))
+      .sort(),
+    ["FACTORY_LOGIN_ROOT", "FACTORY_SECRETS_ROOT", "FACTORY_TOKEN"],
+  );
+  assert.equal(env.TEMPORAL_ADDRESS, undefined);
+  assert.deepEqual([env.PGHOST, env.PGPORT, env.PGDATABASE], ["127.0.0.1", "5543", "demo"]);
+});
+
+// The child must be able to hide input at the terminal. The stand-in asks for a code even though these reads never do.
+test("the project launcher forwards the terminal and exit status", (t) => {
+  const { operator, env, args } = projectLauncher(t);
+  const terminal = new URL("../../../apps/api/src/bindings/step-up.ts", import.meta.url);
+  writeFileSync(
+    operator,
+    `import { createProcessTerminal } from "${terminal}";
+    const code = await createProcessTerminal().readHidden("One-time approval code: ");
+    if (code.length !== 6) throw new Error();
+    process.exitCode = 2;`,
+  );
+  const result = spawnSync("python3", ["apps/cli/tests/approval-pty.py", process.execPath, ...args, "idle"], {
+    cwd: repository,
+    env,
+    input: "937581\n",
+    encoding: "utf8",
+    timeout: 15_000,
+  });
+  assert.equal(result.status, 2, result.stderr || result.stdout);
 });

@@ -67,6 +67,7 @@ async function open(t: TestContext, change: Partial<HostQuestions> = {}, answerM
       staged: noting("staged", host.staged),
       ended: noting("ended", host.ended),
       open: noting("open", host.open),
+      ...(host.checked && { checked: noting("checked", host.checked) }),
       used: noting("used", host.used),
     },
     key,
@@ -180,9 +181,22 @@ test("nothing is asked for a caller without the key, from a web page or with ano
   assert.deepEqual(asked, []);
 });
 
-// Why: the address answers eight questions. Anything else, or a flood, must end before the store.
+// A valid report cannot succeed on a listener that has nowhere to keep it.
+test("a store without checked refuses even an empty report", async (t) => {
+  const { url } = await open(t);
+  assert.equal((await post(`${url}/host/v1/checked`, { projectId: scope.projectId, passed: [] })).status, 400);
+});
+
+// Malformed questions must end before the store.
 test("unknown paths, other methods, malformed and oversized questions are refused", async (t) => {
-  const { url, asked } = await open(t);
+  const { url, asked } = await open(t, { checked: async () => true });
+  const checks = { projectId: scope.projectId, passed: [hash("check")] };
+  for (const wrong of [
+    { ...checks, extra: 1 },
+    { ...checks, passed: ["invalid"] },
+    { ...checks, passed: "bad" },
+  ])
+    assert.equal((await post(`${url}/host/v1/checked`, wrong)).status, 400);
   assert.equal((await post(`${url}/host/v1/tokens`, execution)).status, 400);
   assert.equal((await post(`${url}/`, bind)).status, 404);
   const get = await fetch(`${url}/host/v1/binding`, { headers: { authorization: `Bearer ${key}` } });
@@ -305,6 +319,7 @@ function stubHost(change: Partial<HostQuestions> = {}) {
     staged: note("staged", base.staged),
     ended: note("ended", base.ended),
     open: note("open", base.open),
+    checked: note("checked", async () => true as const),
     used: note("used", base.used),
   };
   return { host, asked };
@@ -368,6 +383,8 @@ test("multi-project listener routes same run ID separately, including usage, and
   assert.deepEqual(await live2.turn(execution2), execution2);
   assert.equal(await live1.open({ projectId: p1 }), true);
   assert.equal(await live2.open({ projectId: p2 }), false);
+  assert.equal(await live1.checked({ projectId: p1, passed: [hash("check")] }), true);
+  assert.equal(s1.asked.at(-1), "checked");
   // Same runId in both projects routes usage to each project's own store.
   const u1 = { ...used, outputTokens: 20 };
   const u2 = { ...used, outputTokens: 75 };
@@ -408,6 +425,7 @@ test("multi-project listener routes same run ID separately, including usage, and
     ["staged", execution2],
     ["ended", { projectId: p2, runIds: [fence.runId] }],
     ["open", { projectId: p2 }],
+    ["checked", { projectId: p2, passed: [] }],
   ] as const)
     assert.equal((await post(`${server.url}/host/v1/projects/${p1}/${question}`, body)).status, 400, question);
   await assert.rejects(live1.binding(bind2), { message: "no_live_answer" });
