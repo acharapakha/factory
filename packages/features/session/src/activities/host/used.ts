@@ -34,29 +34,17 @@ function add(used: TurnUsed, { inputTokens, cachedTokens, outputTokens }: Report
 const pending = ({ root, hostId }: UsageHost) => join(root, "usage", "pending", hostId);
 const record = /^journal-[a-f0-9]{64}\.json$/;
 const partial = /^journal-[a-f0-9]{64}\.json\.[a-f0-9-]{36}\.partial$/;
-const acknowledgementMs = 2_000;
 
-async function remove(host: UsageHost, file: string, code = "usage_recovery_failed") {
-  await fs.rm(file, { force: true }).catch(() => host.report(code));
+function report(host: UsageHost, code: string) {
+  try {
+    host.report(code);
+  } catch {
+    // A failed diagnostic must not interrupt a turn or its usage recovery.
+  }
 }
 
-async function send(host: UsageHost, file: string, used: TurnUsed) {
-  const stop = new AbortController();
-  const late = Promise.withResolvers<never>();
-  const timer = setTimeout(() => {
-    stop.abort();
-    late.reject(new Error("usage_store_timeout"));
-  }, acknowledgementMs);
-  try {
-    await Promise.race([host.used(used, stop.signal), late.promise]);
-  } catch (error) {
-    host.report("usage_store_failed");
-    if (!(error instanceof Refusal)) return false;
-  } finally {
-    clearTimeout(timer);
-  }
-  await remove(host, file);
-  return true;
+async function remove(host: UsageHost, file: string, code = "usage_recovery_failed") {
+  await fs.rm(file, { force: true }).catch(() => report(host, code));
 }
 
 async function recoverRecord(host: UsageHost, file: string): Promise<TurnUsed | undefined> {
@@ -64,7 +52,7 @@ async function recoverRecord(host: UsageHost, file: string): Promise<TurnUsed | 
   try {
     text = await read(file);
   } catch {
-    host.report("usage_recovery_failed");
+    report(host, "usage_recovery_failed");
     await remove(host, file);
     return;
   }
@@ -76,11 +64,11 @@ async function recoverRecord(host: UsageHost, file: string): Promise<TurnUsed | 
     // A malformed record is discarded like any other invalid value.
   }
   if (isUsage(used)) return used;
-  if (used !== null) host.report("usage_record_invalid");
+  if (used !== null) report(host, "usage_record_invalid");
   await remove(host, file);
 }
 
-/** Snapshot before new turns can write into this host's spool. Retry the same files after a lost answer. */
+/** Start with old checkpoints. Only finished streams can add files to this pass. */
 export async function recoverUsage(host: UsageHost) {
   const usage = join(host.root, "usage");
   const parent = join(usage, "pending");
@@ -98,16 +86,28 @@ export async function recoverUsage(host: UsageHost) {
     // Earlier hosts saved raw events here without a run, generation or turn.
     for (const name of await readdir(usage)) if (record.test(name)) discarded.push(join(usage, name));
   } catch {
-    host.report("usage_recovery_failed");
+    report(host, "usage_recovery_failed");
+  }
+  async function send(file: string, used: TurnUsed) {
+    try {
+      await host.used(used);
+    } catch (error) {
+      const retryable = !(error instanceof Refusal);
+      if (retryable) files.add(file);
+      report(host, "usage_store_failed");
+      if (retryable) return false;
+    }
+    await remove(host, file);
+    return true;
   }
   async function flush() {
     for (const file of discarded.splice(0)) {
-      host.report("usage_record_invalid");
+      report(host, "usage_record_invalid");
       await remove(host, file);
     }
     for (const file of files) {
       const used = await recoverRecord(host, file);
-      if (used && !(await send(host, file, used))) break;
+      if (used && !(await send(file, used))) break;
       files.delete(file);
     }
   }
@@ -117,11 +117,16 @@ export async function recoverUsage(host: UsageHost) {
       pass = undefined;
     }));
   void retry();
-  return retry;
+  return { retry, send };
 }
 
 /** Checkpoint the numbers before reading the next event. Publish only once the stream is done or the host restarts. */
-export function attemptUsage(host: UsageHost, { fence, logicalTurn }: TurnExecution, journalId: string) {
+export function attemptUsage(
+  host: UsageHost,
+  { fence, logicalTurn }: TurnExecution,
+  journalId: string,
+  send: (file: string, used: TurnUsed) => Promise<boolean>,
+) {
   const file = join(pending(host), `${journalId}.json`);
   let total: TurnUsed | undefined = {
     runId: fence.runId,
@@ -133,15 +138,15 @@ export function attemptUsage(host: UsageHost, { fence, logicalTurn }: TurnExecut
   };
   let reported = false;
   return {
-    async observe(report: Reported) {
+    async observe(event: Reported) {
       if (!total) return;
-      total = add(total, report);
+      total = add(total, event);
       if (total) {
         try {
           await replace(file, JSON.stringify(total));
         } catch {
           total = undefined;
-          host.report("usage_checkpoint_failed");
+          report(host, "usage_checkpoint_failed");
           await remove(host, file, "usage_checkpoint_remove_failed");
         }
       } else if (reported) {
@@ -149,8 +154,8 @@ export function attemptUsage(host: UsageHost, { fence, logicalTurn }: TurnExecut
       }
       reported = true;
     },
-    async publish() {
-      if (reported && total) await send(host, file, total);
+    publish() {
+      if (reported && total) void send(file, total);
     },
   };
 }

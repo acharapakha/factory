@@ -13,7 +13,7 @@ import type { HostRuntime, Resume, SessionHostOptions, Values } from "./bindings
 import { handleOutput } from "./output.ts";
 import type { Prepared } from "./prepare.ts";
 import { Refusal, requireHost, take } from "./private.ts";
-import { attemptUsage } from "./used.ts";
+import type { attemptUsage } from "./used.ts";
 import { WORKSPACE_TOOL_NAMES } from "./workspace-tools/index.ts";
 
 type Event = RuntimeEvent<Values>;
@@ -35,12 +35,12 @@ export async function execute(
   host: SessionHostOptions,
   runtime: HostRuntime,
   /** The native session behind each session ID. In memory, as the runtime's own list of sessions is. */
-  sessions: Map<string, Resume> | undefined,
+  sessions: { refs: Map<string, Resume>; sessionRef(id: string): Resume } | undefined,
   p: Prepared,
   request: TurnExecution,
   text: TurnContent,
   signal: AbortSignal,
-  journalId: string,
+  usage: ReturnType<typeof attemptUsage>,
 ) {
   const { receipt, content, tools, resources, output } = p;
   const writes = resources.plan.workspace === "isolated_clone";
@@ -72,7 +72,7 @@ export async function execute(
     ].join("\n"),
   };
   interrupted(signal);
-  const known = sessions?.get(receipt.sessionId);
+  const known = sessions?.refs.get(receipt.sessionId);
   let possiblySeen = request.possiblySeen;
   const handle = await (known ? runtime.resume(known, spec) : runtime.start(spec))
     .catch((error: unknown) => {
@@ -100,7 +100,6 @@ export async function execute(
     );
   };
   signal.addEventListener("abort", stop, { once: true });
-  const usage = attemptUsage(host, request, journalId);
   /** What the agent said since its last tool call. */
   let said: string[] = [];
   const observed: {
@@ -112,10 +111,7 @@ export async function execute(
       switch (event.type) {
         case "session.started": {
           requireHost(event.cliVersion === p.ready.cliVersion, "version_mismatch");
-          if (sessions) {
-            requireHost(runtime.sessionRef, "runtime_configuration_invalid");
-            sessions.set(receipt.sessionId, runtime.sessionRef(event.nativeSessionId));
-          }
+          sessions?.refs.set(receipt.sessionId, sessions.sessionRef(event.nativeSessionId));
           take(host.view.append(p.view, { sequence: input.sequence, phase: "running" }), "view_failed");
           break;
         }
@@ -160,11 +156,10 @@ export async function execute(
     );
     return { end, quota, lastMessage: said.join("") };
   } finally {
-    const published = usage.publish();
+    usage.publish();
     signal.removeEventListener("abort", stop);
     await stopping;
     await resources.step("handle_close_failed", () => handle.close());
     await resources.step("run_folder_failed", () => rm(runDir, { force: true, recursive: true }));
-    await published;
   }
 }

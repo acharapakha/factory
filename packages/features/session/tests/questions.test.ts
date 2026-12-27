@@ -8,7 +8,7 @@ import { StorageRefusal } from "@acharapakha/factory-platform-db";
 import { aFence } from "@acharapakha/factory-testkit";
 import { liveAnswers, Refusal } from "../src/activities/host/index.ts";
 import { type HostQuestions, serveHostQuestions } from "../src/api/index.ts";
-import { execution, hash, scope } from "./host-fixture.ts";
+import { execution, fixtureHost, hash, scope } from "./host-fixture.ts";
 
 const { fence } = execution;
 const key = randomBytes(32).toString("base64url");
@@ -108,10 +108,29 @@ test("the host sends what a turn used as numbers alone", async (t) => {
   assert.deepEqual(got, [used]);
 });
 
-test("the usage sender honours the host's deadline signal", async (t) => {
-  const { live, asked } = await open(t);
-  await assert.rejects(live.used(used, AbortSignal.abort()), { message: "no_live_answer" });
-  assert.deepEqual(asked, []);
+test("in-flight usage gets the same timeout as other live answers and retries on the same host", {
+  timeout: 1_500,
+}, async (t) => {
+  const pending = Promise.withResolvers<true>();
+  t.after(() => pending.resolve(true));
+  const { url, asked } = await open(t, { used: () => pending.promise });
+  const f = fixtureHost(t);
+  const failure = Promise.withResolvers<string>();
+  f.options.used = liveAnswers({ url, key, timeoutMs: 200 }).used;
+  f.options.report = failure.resolve;
+  f.state.turn = async function* () {
+    yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
+    yield { type: "usage", inputTokens: 10, cachedTokens: 7, outputTokens: 2, quality: "exact" };
+    yield { type: "turn.completed", stopReason: "end" };
+  };
+  const host = await f.open();
+  await host.ready();
+  assert.equal((await host.run(execution)).variant, "completed");
+  assert.equal(await failure.promise, "usage_store_failed");
+  assert.deepEqual(asked, ["used"]);
+  pending.resolve(true);
+  await host.retryUsage();
+  assert.deepEqual(asked, ["used", "used"]);
 });
 
 test("usage rejects counts past the storage limit and distinguishes permanent refusals from outages", async (t) => {

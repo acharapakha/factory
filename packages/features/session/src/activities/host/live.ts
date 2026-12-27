@@ -6,17 +6,12 @@ import { Refusal } from "./private.ts";
  * Asks the control side about the live run over its loopback address. **Without an answer every call fails**, so the
  * host never goes on with a run that it can't confirm. The error names no address and no key.
  */
-export function liveAnswers(options: { url: string; key: string; timeoutMs?: number }) {
+export function liveAnswers(options: { url: string; key: string; timeoutMs?: number }): HostQuestions {
   const { url, key, timeoutMs = 15_000 } = options;
   if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(url)) throw new Error("The address for live answers must be on 127.0.0.1");
   if (!HOST_KEY.test(key)) throw new Error("The key for live answers is not valid");
 
-  async function call<T>(
-    name: string,
-    question: object,
-    valid: (value: unknown) => value is T,
-    signal = AbortSignal.timeout(timeoutMs),
-  ): Promise<T> {
+  async function call<T>(name: string, question: object, valid: (value: unknown) => value is T): Promise<T> {
     let status: number;
     let body: unknown;
     try {
@@ -25,7 +20,7 @@ export function liveAnswers(options: { url: string; key: string; timeoutMs?: num
         headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
         body: JSON.stringify(question),
         redirect: "error",
-        signal,
+        signal: AbortSignal.timeout(timeoutMs),
       });
       status = reply.status;
       body = reply.body ? await readJson(reply.body) : undefined;
@@ -47,6 +42,6 @@ export function liveAnswers(options: { url: string; key: string; timeoutMs?: num
     staged: (execution: TurnExecution) => call("staged", execution, answers.staged),
     ended: (question) => call("ended", question, answers.ended),
     open: (question) => call("open", question, answers.open),
-    used: (question, signal?: AbortSignal) => call("used", question, answers.used, signal),
-  } satisfies HostQuestions;
+    used: (question) => call("used", question, answers.used),
+  };
 }

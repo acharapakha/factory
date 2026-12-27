@@ -119,7 +119,7 @@ export interface SessionHostOptions {
       contain(reason: Parameters<OutputHost["contain"]>[0] | "secret_detected"): Promise<void>;
     };
   facts(execution: TurnExecution): Promise<TurnFacts>;
-  used(usage: TurnUsed, signal: AbortSignal): Promise<true>;
+  used(usage: TurnUsed): Promise<true>;
   policy(
     execution: TurnExecution,
     head: string,
