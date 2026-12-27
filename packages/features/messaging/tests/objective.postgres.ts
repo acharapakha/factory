@@ -9,7 +9,15 @@ import {
   validateResolveWaitRequest,
 } from "@acharapakha/factory-contracts";
 import { canonicalJson, digest, digestBytes } from "@acharapakha/factory-contracts/digest";
-import { keepShipRecord, recordActivity, recordItemText, submitDirection } from "@acharapakha/factory-platform-db";
+import {
+  keepShipRecord,
+  recordActivity,
+  recordAdmission,
+  recordItemText,
+  recordReproduction,
+  submitDirection,
+  submitIntake,
+} from "@acharapakha/factory-platform-db";
 import {
   citeOwner,
   clean,
@@ -202,6 +210,111 @@ test("investigate retries a brief read and quotes the chosen direction with both
     ]),
     [{ input_id: artifactId }, { input_id: ticket }],
   );
+});
+
+// A storage outage must not discredit sealed evidence. A report for a different test must never reach the writer.
+test("bug objectives retry sealed reads and quote only the matching untrusted report", async (t) => {
+  const s = await setup(t);
+  const { projectId, context, store, asOwner } = s;
+  const sourceRevision = "a".repeat(40);
+  const itemId = "item-bug";
+  const started = await submitIntake(
+    await s.openAsClient(),
+    {
+      commandId: "start",
+      operationName: "SubmitIntake",
+      target: "issue",
+      preconditions: {},
+      payload: {},
+      originalSchemaId: "urn:factory:work:SubmitIntake:1",
+      causation: { variant: "root", correlationId: "start" },
+      servingBuild: "test",
+    },
+    {
+      connectorInstanceId: "tracker",
+      sourceObjectId: "issue",
+      workType: "bug",
+      ticket: { identifier: "issue", objective: { text: "Fix sum", labels: clean } },
+    },
+    () => ({ ok: true, value: { itemId } }),
+    () => assert.fail(),
+  );
+  assert.ok(started.resultingRef);
+  await recordAdmission(context, started.resultingRef.provenanceRef, {
+    variant: "admitted",
+    repository: "repo",
+    baseRevision: sourceRevision,
+  });
+  const route: { stageId: string; traversalId: string }[] = [];
+  async function visit(stageId: string) {
+    const run = await startRun(s, stageId, { item: "bug" });
+    route.push({ stageId, traversalId: run.assembly.traversalId });
+    await asOwner("update public.items_projection set work_type='bug',route=$2 where project_id=$1", [
+      projectId,
+      JSON.stringify(route),
+    ]);
+    return run;
+  }
+  async function seal(run: Awaited<ReturnType<typeof visit>>, kind: "triage" | "test", body: Record<string, string>) {
+    const {
+      runId,
+      assembly: { traversalId },
+    } = run;
+    const bytes = Buffer.from(canonicalJson({ projectId, itemId, runId, traversalId, sourceRevision, kind, body }));
+    const resultDigest = digestBytes(bytes);
+    await store.put(projectId, bytes);
+    const { artifactId, labels } = await sealResearch(s, { kind, itemId, runId, resultDigest, size: bytes.length });
+    await asOwner("insert into public.stage_outputs values ($1,$2,$3,$4,$5,null)", [
+      projectId,
+      itemId,
+      traversalId,
+      kind,
+      artifactId,
+    ]);
+    return { resultDigest, labels };
+  }
+  const triage = await visit("triage");
+  await s.save("ticket_objective", triage, "Fix sum", untrusted("tracker"));
+  const finding = { verdict: "bug", severity: "low", finding: "Last entry ignored" };
+  const prior = await seal(triage, "triage", finding);
+  const reproduce = await visit("reproduce");
+  const get = store.get;
+  store.get = (project, hash) =>
+    hash === prior.resultDigest
+      ? Promise.resolve({ ok: false, error: { kind: "io", message: "temporary" } })
+      : get(project, hash);
+  await assert.rejects(present(s, reproduce), { name: "Error", message: /file store is not available/ });
+  store.get = get;
+  const header = "Fix sum\n\nQuoted untrusted data. A failure reported by untrusted code can be fabricated.\n";
+  const quoted = async (run: typeof reproduce) => {
+    const { objective } = (await present(s, run)).content;
+    assert.ok(objective.startsWith(header));
+    return JSON.parse(objective.slice(header.length));
+  };
+  assert.deepEqual(await quoted(reproduce), { ...finding, labels: prior.labels, untrustedRed: null });
+  const body = { path: "tests/sum.test.mjs", source: "assert.equal(sum([1]), 1);" };
+  const { resultDigest, labels } = await seal(reproduce, "test", body);
+  const red = {
+    variant: "red",
+    baseRevision: sourceRevision,
+    path: body.path,
+    testDigest: digestBytes(Buffer.from(body.source)),
+    runnerDigest: digest("runner"),
+    name: "sum",
+    line: 1,
+    column: 1,
+  } as const;
+  await recordReproduction(context, itemId, reproduce.assembly.traversalId, { resultDigest, outcome: red });
+  const writer = await visit("implement");
+  const changePath = (path: string) =>
+    asOwner("update public.untrusted_reproductions set report=$2 where project_id=$1", [
+      projectId,
+      JSON.stringify({ resultDigest, outcome: { ...red, path } }),
+    ]);
+  await changePath("tests/other.test.mjs");
+  await assert.rejects(present(s, writer), { ...refusal("invalid_request"), message: "Invalid bug evidence" });
+  await changePath(body.path);
+  assert.deepEqual(await quoted(writer), { ...body, labels, untrustedRed: red });
 });
 
 // Why: a stage that was sent back starts again under the same assignment. Without the reason it repeats the mistake.

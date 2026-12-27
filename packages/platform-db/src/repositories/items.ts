@@ -154,12 +154,7 @@ export const itemArea = (tx: Tx, project: string) => ({
       )
         invalid("Missing bug evidence");
       if (stageEvidence.stageId === "reproduce" && output.outputId === "test") {
-        const [report] = await tx.query(sql.reproduction, itemId, current.traversalId);
-        if (
-          report?.outcome.variant !== "red" ||
-          report.resultDigest !== current.resultDigest ||
-          !(await bugInput(tx, itemId, "reproduce"))
-        )
+        if (!(await untrustedRed(tx, itemId, current)) || !(await bugInput(tx, itemId, "reproduce")))
           invalid("Missing untrusted red report or triage");
       } else if (stageEvidence.stageId !== "triage" || output.outputId !== "triage") invalid("Unknown bug output");
       outputLabels = current.labels;
@@ -287,6 +282,8 @@ const OUTLINE_REASONS = new Set([
   "approvals_exhausted",
   "base_moved",
   "brief_withheld",
+  "bug_result_withheld",
+  "bug_shipping_unavailable",
   "cancelled_after_merge",
   "cancelled_with_ship_operation_in_progress",
   "ci_check_missing",
@@ -304,6 +301,7 @@ const OUTLINE_REASONS = new Set([
   "host_unreadable",
   "inputs_unbound",
   "invalid_brief",
+  "invalid_bug_result",
   "invalid_report",
   "journal_unread",
   "local_fix",
@@ -326,6 +324,7 @@ const OUTLINE_REASONS = new Set([
   "remediation_closed",
   "remediation_unresolved",
   "report_withheld",
+  "reproduction_refused",
   "route_needs_a_choice",
   "run_end_unproven",
   "run_needs_another_provider",
@@ -341,6 +340,11 @@ const OUTLINE_REASONS = new Set([
   "successful_end_without_a_pass",
   "systemic_redesign",
   "task_failed_after_retries",
+  "triage_duplicate",
+  "triage_feature_request",
+  "triage_insufficient_information",
+  "triage_non_bug",
+  "triage_systemic_cause",
   "unclassified_finding",
   "unknown_frame",
   "unsupported_gate_kind",
@@ -567,7 +571,8 @@ export function recordReproduction(
       !["running", "paused"].includes(item.status) ||
       item.route.at(-1)?.stageId !== "reproduce" ||
       current?.traversalId !== traversalId ||
-      current.resultDigest !== report.resultDigest
+      current.resultDigest !== report.resultDigest ||
+      (report.outcome.variant === "red" && report.outcome.baseRevision !== (await intakeOf(tx, itemId))?.baseRevision)
     )
       stale("STALE_TRAVERSAL");
     const [saved] = await tx.query(sql.reproduction, itemId, traversalId);
@@ -575,6 +580,15 @@ export function recordReproduction(
     await tx.query(sql.saveReproduction, ctx.projectId, itemId, traversalId, JSON.stringify(report));
     return report;
   });
+}
+
+async function untrustedRed(tx: Tx, itemId: string, result: { traversalId: string; resultDigest: string }) {
+  const [report] = await tx.query(sql.reproduction, itemId, result.traversalId);
+  return report?.outcome.variant === "red" &&
+    report.resultDigest === result.resultDigest &&
+    report.outcome.baseRevision === (await intakeOf(tx, itemId))?.baseRevision
+    ? report.outcome
+    : null;
 }
 
 /** Only an active, completed producer whose output was recorded can supply the next session. */
@@ -598,8 +612,6 @@ export async function bugInput(tx: Tx, itemId: string, stage: "reproduce" | "imp
   )
     return null;
   if (stage === "reproduce") return { ...stored, untrustedRed: null };
-  const [report] = await tx.query(sql.reproduction, itemId, traversalId);
-  return report?.outcome.variant === "red" && report.resultDigest === stored.resultDigest
-    ? { ...stored, untrustedRed: report.outcome }
-    : null;
+  const red = await untrustedRed(tx, itemId, stored);
+  return red ? { ...stored, untrustedRed: red } : null;
 }

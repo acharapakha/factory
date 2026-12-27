@@ -83,8 +83,7 @@ export function messagingActivities({ context, files }: MessagingOptions) {
       }));
       const source = artifacts.find((a) => a.id === prior?.artifactId);
       if (!prior || !source || source.digest !== prior.resultDigest) refuse("invalid_request", "Missing bug evidence");
-      const file = await files.get(projectId, prior.resultDigest);
-      const result = file.ok && readStageResult(file.value, prior.resultDigest);
+      const result = readStageResult(await bytes(prior.resultDigest), prior.resultDigest);
       const red = prior.untrustedRed;
       if (
         !result ||

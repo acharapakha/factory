@@ -248,8 +248,14 @@ export async function openSessionHost(
     keepArtifact: put,
     reproduction: {
       async read(digest) {
-        const found = await files.get(projectId, digest);
-        return found.ok ? found.value : undefined;
+        // Retry only the read. The test itself must run at most once.
+        for (let attempt = 1; ; attempt++) {
+          const found = await files.get(projectId, digest);
+          if (found.ok) return found.value;
+          if (found.error.kind !== "io") return undefined;
+          if (attempt === 2) throw new Error("The file store is not available");
+          await pause(1_000);
+        }
       },
       open: (repository) =>
         openTestRunner({

@@ -16,6 +16,7 @@ import {
   readTogether,
   readWork,
   recordAdmission,
+  recordReproduction,
   recordRunTransition,
   relayOnce,
   submitDirection,
@@ -507,7 +508,7 @@ async function writtenResults(t: TestContext, workType: "research" | "bug") {
       ...(untrustedReproduction && { untrustedReproduction }),
       requestId: crypto.randomUUID(),
     });
-  return { files, seal, judge, owner, context, itemId, record, sourceRevision };
+  return { files, seal, judge, owner, context, itemId, record, sourceRevision, asOwner, projectId };
 }
 
 // Why: an owner checkpoint and both readable artifacts on the same route must survive separate activity calls.
@@ -563,7 +564,7 @@ for (const scenario of ["2", "decline", "replacement run"])
 // A finding ends the item with its sealed text. For a bug only the exact report can become writer input.
 for (const end of ["non_bug", "refused", "red"] as const)
   test(`stored bug assessment with ${end}`, async (t) => {
-    const { seal, judge, record, itemId, context, sourceRevision } = await writtenResults(t, "bug");
+    const { seal, judge, record, itemId, context, sourceRevision, asOwner, projectId } = await writtenResults(t, "bug");
     const first = await judge(await seal("triage", end === "non_bug" ? end : "bug"));
     if (end === "non_bug") {
       assert.ok(first.variant === "finding" && first.reasonRef === "triage_non_bug");
@@ -601,10 +602,23 @@ for (const end of ["non_bug", "refused", "red"] as const)
       assert.equal((await judge(visit, { resultDigest, outcome: red })).variant, "finding");
       return;
     }
+    // Bypass assessment to check the storage boundary itself.
+    const wrongBase = { resultDigest, outcome: { ...red, baseRevision: "b".repeat(40) } };
+    await assert.rejects(recordReproduction(context, itemId, visit.traversalId, wrongBase), { code: "stale_revision" });
     const last = await judge(visit, { resultDigest, outcome: red });
     assert.equal(last.variant, "passed");
     assert.equal((await judge(visit)).variant, "passed");
-    await record({ ...move, effectSeq: 3, expectedRevision: 2, stageEvidence: last.evidence });
+    const advance = () => record({ ...move, effectSeq: 3, expectedRevision: 2, stageEvidence: last.evidence });
+    // Simulate a report stored before the base check.
+    const replaceReport = (report: UntrustedReproduction) =>
+      asOwner("update public.untrusted_reproductions set report=$2 where project_id=$1", [
+        projectId,
+        JSON.stringify(report),
+      ]);
+    await replaceReport(wrongBase);
+    await assert.rejects(advance(), final("invalid_request"));
+    await replaceReport({ resultDigest, outcome: red });
+    await advance();
     await record({
       ...move,
       effectSeq: 4,
@@ -623,4 +637,6 @@ for (const end of ["non_bug", "refused", "red"] as const)
       }),
       final("invalid_request"),
     );
+    await replaceReport(wrongBase);
+    assert.equal(await readTogether(context, (read) => read.bugInput(itemId, "implement")), null);
   });

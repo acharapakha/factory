@@ -14,7 +14,7 @@ import {
 } from "../apps/runner/src/bindings/runner.ts";
 import { openSessionHost } from "../apps/runner/src/bindings/session.ts";
 import { ACCOUNT, KEY, machine, PROJECT, runnerAnswers } from "../apps/runner/tests/machine.ts";
-import { fsArtifactStore } from "../packages/connectors/artifacts-fs/src/index.ts";
+import { fsArtifactStore, nodeArtifactFileSystem } from "../packages/connectors/artifacts-fs/src/index.ts";
 import { claudeRuntime } from "../packages/connectors/runtime-claude/src/index.ts";
 import { canonicalJson, digestBytes, type JsonValue } from "../packages/contracts/src/digest.ts";
 import {
@@ -280,6 +280,14 @@ test("a sealed test yields an untrusted failure report only for its own traversa
     variant: "refused",
     reason: "invalid_test",
   });
+  // An outage says nothing about the test. Retry the read before running untrusted code.
+  const failRead = async () => {
+    throw new Error("temporary");
+  };
+  const outage = t.mock.method(nodeArtifactFileSystem, "open", failRead);
+  assert.deepEqual((await reproduce(request)).outcome, { variant: "refused", reason: "unavailable" });
+  outage.mock.restore();
+  t.mock.method(nodeArtifactFileSystem, "open", failRead, { times: 1 });
   const { outcome } = await reproduce(request);
   assert.equal(outcome.variant, "red");
   assert.deepEqual(
