@@ -59,6 +59,7 @@ export async function createSessionHost(options: SessionHostOptions) {
     try {
       return host.createRuntime({
         profile: host.profile,
+        providerAccountRef: host.providerAccountRef,
         tools,
         checkFolder,
         runToken: async (fence, signal) => {

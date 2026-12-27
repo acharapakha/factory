@@ -2,7 +2,7 @@ import type { ActorRef } from "../generated/types/common/ActorRef.ts";
 import type { Id } from "../generated/types/common/Id.ts";
 import { validateActorRef, validateId } from "../generated/validators/common.js";
 
-const OWNER_CHANNELS = ["cli", "web", "macos", "ios", "api"] as const;
+export const OWNER_CHANNELS = Object.freeze(["cli", "web", "macos", "ios", "api"] as const);
 type ClientOrigin = "human" | "run" | "connector";
 type ClientActor = Readonly<ActorRef> & { readonly kind: Exclude<ActorRef["kind"], "run"> };
 

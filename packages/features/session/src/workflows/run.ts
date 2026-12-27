@@ -1,5 +1,5 @@
 import type * as wire from "@acharapakha/factory-contracts";
-import type { AllSignals } from "@acharapakha/factory-contracts/temporal";
+import { type AllSignals, MAX_REPORTED_QUOTA_WAIT_MS } from "@acharapakha/factory-contracts/temporal";
 import * as runs from "@acharapakha/factory-domain/runs";
 import {
   ActivityFailure,
@@ -21,6 +21,9 @@ import { continueAsNew, signalExternal } from "./generated/calls.ts";
 import { closed, declaredCalls, failure, id, requireValid } from "./io.ts";
 import { type Completion, Turn } from "./turn.ts";
 
+const REPORTED_QUOTA_RESET = "reported-quota-reset";
+const MAX_QUOTA_RETRIES = 3;
+
 type Selected = Extract<wire.ProfileChoice, { variant: "selected" }>;
 type Resolved = Extract<wire.RuntimeResolution, { variant: "resolved" }>;
 type HandedTurn = { logicalTurn: wire.LogicalTurn; attemptId: wire.AttemptId; hostId: string };
@@ -36,6 +39,7 @@ interface Continued {
   settings: wire.SettingsSnapshotResult;
   session: Session;
   fenceState?: runs.RunFenceState;
+  quotaRetries?: number;
   /** The turns so far whose end no journal tells. Without the list nobody knows whether there are any. */
   unread?: readonly UnreadTurn[];
 }
@@ -158,7 +162,10 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   /** A cancel holds for good. A fence can replace it while the run is stopping, so it is kept until the run is stopped. */
   let cancel: Cause | undefined;
   let successorRunId: wire.RunId | undefined;
-  let polling: Extract<wire.ProfileChoice, { variant: "binding_exhausted" }> | undefined;
+  let polling:
+    | (Extract<wire.ProfileChoice, { variant: "binding_exhausted" }> & { reportedReset?: boolean })
+    | undefined;
+  let quotaRetries = carried?.quotaRetries ?? 0;
   let misses = 0;
   let slotHeldBy: readonly wire.RunId[] = [];
   setHandler(defineQuery<readonly wire.RunId[]>("slotHeldBy"), () => slotHeldBy);
@@ -589,7 +596,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       provider: profile.provider,
       providerAccountRef: profile.providerAccountRef,
       skipped: [],
-      ...(result.resetsAt ? { resetsAt: result.resetsAt } : {}),
+      ...(result.resetsAt ? { resetsAt: result.resetsAt, reportedReset: patched(REPORTED_QUOTA_RESET) } : {}),
     };
     if (patched("finished-turn-first")) {
       // No turn continues in an old session, so after the wait it starts again under a new number, like any lost turn.
@@ -728,7 +735,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         if (finishFirst && Date.now() >= until) return exhausted();
         if (await condition(interrupted, "5s")) return;
       }
-      if (journal.result?.quotaObservation) await io.observe(journal.result.quotaObservation);
+      if (journal.result?.quotaObservation && !patched(REPORTED_QUOTA_RESET))
+        await io.observe(journal.result.quotaObservation);
       if (journal.phase === "limit_hit") {
         requireValid(journal.result?.variant === "limit_hit");
         turn.step({ type: "journal_limit", turn: logicalTurn, fence: priorFence });
@@ -873,7 +881,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     }
     if (interrupted() && !(result.variant === "completed" && patched("finished-turn-first"))) return;
     turn.step({ type: "adapter_turn_started" });
-    if (result.quotaObservation) await io.observe(result.quotaObservation);
+    if (result.quotaObservation && !patched(REPORTED_QUOTA_RESET)) await io.observe(result.quotaObservation);
     if (result.variant === "limit_hit") {
       turn.step({ type: "adapter_turn_limit" });
       return limit(result);
@@ -890,11 +898,22 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       requireValid(t !== null);
       return t;
     };
+    if (polling.reportedReset && quotaRetries >= MAX_QUOTA_RETRIES)
+      throw ApplicationFailure.nonRetryable(`The run still hit a plan limit of ${provider}`, "quota_retries_exhausted");
     const delay = runs.profileRetryDelayMs(polling, { now }, misses);
+    if (polling.reportedReset && delay > MAX_REPORTED_QUOTA_WAIT_MS && patched("bound-reported-quota-wait"))
+      throw ApplicationFailure.nonRetryable(
+        `The reported plan limit reset of ${provider} is more than eight days away`,
+        "quota_reset_too_far",
+      );
     if (await condition(() => pending.commands.length > 0, delay)) return;
+    if (polling.reportedReset) {
+      quotaRetries++;
+      return move({ type: "quota_reset" });
+    }
     delete polling.resetsAt;
     const reading = await io.pollQuota(hostId)({ projectId, provider, providerAccountRef });
-    await io.observe(reading);
+    if (!patched(REPORTED_QUOTA_RESET)) await io.observe(reading);
     const quota = await io.quotaState({ provider, providerAccountRef });
     requireValid(quota.provider === provider && quota.providerAccountRef === providerAccountRef);
     if (reading.variant === "unavailable" && quota.freshness === "unknown")
@@ -1047,6 +1066,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
               pending,
               effectSeq,
               fenceState,
+              ...(quotaRetries > 0 && { quotaRetries }),
               ...(unknown ? {} : { unread }),
             } satisfies Continued);
           }
