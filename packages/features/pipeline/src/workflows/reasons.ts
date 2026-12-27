@@ -38,6 +38,7 @@ const REASONS = [
   "ci_wait_exhausted",
   "ci_dispatch_exhausted",
   "base_moved",
+  "base_moved_after_push",
   "base_clash",
   "base_rewritten",
   "join_failed",

@@ -131,6 +131,7 @@ async function change(
     if (
       pr.state !== "open" ||
       pr.merged ||
+      pr.draft ||
       pr.headRef !== head ||
       pr.headSha !== expectedHeadSha ||
       pr.baseRef !== base ||

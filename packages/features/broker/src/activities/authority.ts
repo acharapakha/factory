@@ -121,7 +121,6 @@ function targetFacts(op: BrokerOperation, planned: Snapshot, current: Snapshot):
   // An earlier push can land after its absence was proved. The host then refuses this one, and a probe adopts that one.
   const landed = receipt(op, planned.facts.stepId).attempts > 0 && facts.branchHead === source.headRevision;
   const head = action === "git_push" && !landed ? source.expectedOldRevision : source.headRevision;
-  const before = planned.live?.pr_state;
   // The merge moves the target branch and closes the pull request itself. The connector then sends nothing.
   const own = mergedBefore(op, planned, live);
   if (own !== false) return [own];
@@ -132,12 +131,12 @@ function targetFacts(op: BrokerOperation, planned: Snapshot, current: Snapshot):
     if (pr_state.status !== "known") return false;
     const { pr } = pr_state;
     const merge = action === "merge";
-    const text = merge ? planned.rendered?.digest : before?.status === "known" && before.pr.representationDigest;
+    const text = merge ? planned.rendered?.digest : source.expectedPreviousRepresentationDigest;
     return (
       pr.prNumber === (merge ? op.verifiedPrNumber : source.openPr) &&
       pr.state === "open" &&
       !pr.merged &&
-      !(merge && pr.draft) &&
+      !pr.draft &&
       pr.headRef === source.branch &&
       pr.headSha === head &&
       pr.baseRef === source.baseBranch &&

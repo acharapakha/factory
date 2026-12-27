@@ -206,6 +206,7 @@ export function fixture(existing = false, branch = defaultBranch) {
   if (existing) {
     store.source.openPr = 7;
     store.source.expectedOldRevision = old;
+    store.source.expectedPreviousRepresentationDigest = digest("previous");
   }
   const proposal = proposalFor(existing);
   const reads: CodeHostLiveFactsTarget[] = [];
@@ -220,6 +221,8 @@ export function fixture(existing = false, branch = defaultBranch) {
   };
   const remote: {
     ref: string | null;
+    draft: boolean;
+    prBase: string;
     bodyDigest: ReturnType<typeof digest>;
     ci: "green" | "failed" | "none" | "pending";
     checksHead: string;
@@ -227,6 +230,8 @@ export function fixture(existing = false, branch = defaultBranch) {
     facts: { -readonly [K in keyof CodeHostLiveFacts]?: CodeHostLiveFacts[K] };
   } = {
     ref: store.source.expectedOldRevision,
+    draft: false,
+    prBase: base,
     bodyDigest: digest("previous"),
     ci: "green",
     checksHead: head,
@@ -309,11 +314,11 @@ export function fixture(existing = false, branch = defaultBranch) {
                   prNumber: 7,
                   state: "open",
                   merged: false,
-                  draft: false,
+                  draft: remote.draft,
                   headRef: branch,
                   headSha: remote.ref ?? head,
                   baseRef: "main",
-                  baseSha: base,
+                  baseSha: remote.prBase,
                   title: "Title",
                   body: "Body",
                   representationDigest: remote.bodyDigest,
