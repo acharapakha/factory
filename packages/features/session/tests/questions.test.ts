@@ -118,9 +118,7 @@ test("in-flight usage gets the same timeout as other live answers and retries on
   t.after(() => pending.resolve(true));
   const { url, asked } = await open(t, { used: () => pending.promise });
   const f = fixtureHost(t);
-  const failure = Promise.withResolvers<string>();
   f.options.used = liveAnswers({ url, key, timeoutMs: 200 }).used;
-  f.options.report = failure.resolve;
   f.state.turn = async function* () {
     yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
     yield { type: "usage", inputTokens: 10, cachedTokens: 7, outputTokens: 2, quality: "exact" };
@@ -129,7 +127,7 @@ test("in-flight usage gets the same timeout as other live answers and retries on
   const host = await f.open();
   await host.ready();
   assert.equal((await host.run(execution)).variant, "completed");
-  assert.equal(await failure.promise, "usage_store_failed");
+  assert.deepEqual(f.errors, ["usage_store_failed"]);
   assert.deepEqual(asked, ["used"]);
   pending.resolve(true);
   await host.retryUsage();

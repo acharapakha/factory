@@ -1,3 +1,4 @@
+import { addAbortListener } from "node:events";
 import fs, { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { TurnExecution } from "@acharapakha/factory-contracts";
@@ -10,16 +11,24 @@ interface Reported {
   /** All input, including cached input. Successive reports measure distinct usage. */
   readonly inputTokens?: number;
   readonly cachedTokens?: number;
+  readonly cacheWriteTokens?: number;
   readonly outputTokens?: number;
 }
 
-function add(used: TurnUsed, { inputTokens, cachedTokens, outputTokens }: Reported): TurnUsed | undefined {
+function add(
+  { cacheWriteTokens: previousWrites, ...used }: TurnUsed,
+  { inputTokens, cachedTokens, cacheWriteTokens, outputTokens }: Reported,
+): TurnUsed | undefined {
   if (
     inputTokens === undefined ||
     cachedTokens === undefined ||
     outputTokens === undefined ||
     ![inputTokens, cachedTokens, outputTokens].every((n) => Number.isSafeInteger(n) && n >= 0) ||
-    cachedTokens > inputTokens
+    cachedTokens > inputTokens ||
+    (cacheWriteTokens !== undefined &&
+      (!Number.isSafeInteger(cacheWriteTokens) ||
+        cacheWriteTokens < 0 ||
+        cacheWriteTokens > inputTokens - cachedTokens))
   )
     return undefined;
   const total = {
@@ -27,6 +36,10 @@ function add(used: TurnUsed, { inputTokens, cachedTokens, outputTokens }: Report
     newInputTokens: used.newInputTokens + (inputTokens - cachedTokens),
     cachedInputTokens: used.cachedInputTokens + cachedTokens,
     outputTokens: used.outputTokens + outputTokens,
+    ...(previousWrites !== undefined &&
+      cacheWriteTokens !== undefined && {
+        cacheWriteTokens: previousWrites + cacheWriteTokens,
+      }),
   };
   return isUsage(total) ? total : undefined;
 }
@@ -133,10 +146,12 @@ export function attemptUsage(
     generation: fence.generation,
     turn: logicalTurn.logicalTurnSeq,
     newInputTokens: 0,
+    cacheWriteTokens: 0,
     cachedInputTokens: 0,
     outputTokens: 0,
   };
   let reported = false;
+  let published: Promise<boolean> | undefined;
   return {
     async observe(event: Reported) {
       if (!total) return;
@@ -145,7 +160,6 @@ export function attemptUsage(
         try {
           await replace(file, JSON.stringify(total));
         } catch {
-          total = undefined;
           report(host, "usage_checkpoint_failed");
           await remove(host, file, "usage_checkpoint_remove_failed");
         }
@@ -155,7 +169,17 @@ export function attemptUsage(
       reported = true;
     },
     publish() {
-      if (reported && total) void send(file, total);
+      if (reported && total) published = send(file, total);
+    },
+    async settled(signal?: AbortSignal) {
+      if (!published || signal?.aborted) return;
+      if (!signal) {
+        await published;
+        return;
+      }
+      const interrupted = Promise.withResolvers<void>();
+      using _listener = addAbortListener(signal, () => interrupted.resolve());
+      await Promise.race([published, interrupted.promise]);
     },
   };
 }
