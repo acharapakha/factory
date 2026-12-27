@@ -1091,7 +1091,7 @@ test("an answer carries the posted question, selected label and their sources on
 // The predecessor asked, so the question carries its run. Mail between runs was meant for the predecessor alone.
 test("a replacement provider gets the answer to its predecessor's question, but not its mail", async (t) => {
   const box = await mailbox(t);
-  const { s, run, input, seed, show, scan, finish, talk } = box;
+  const { s, run, input, seed, show, scan, finish } = box;
   await firstMove(s, run.runId, "provisioning");
   await choose(box);
   await seed(3, "private");
@@ -1106,7 +1106,10 @@ test("a replacement provider gets the answer to its predecessor's question, but 
   assert.equal(execution.possiblySeen, true);
   assert.deepEqual(await s.received(replacement.runId), ["ask", "tracker"]);
   assert.equal((await finish(execution)).turnOutcome, "result");
-  assert.equal((await talk())?.entries.at(-1)?.state, "received");
+  assert.deepEqual(
+    (await readTogether(s.context, (r) => r.ownerInput(run.itemId))).map(({ kind, state }) => [kind, state]),
+    [["answer", "received"]],
+  );
 });
 
 // An item fact can quote a private citation even when the citation itself is hidden.
