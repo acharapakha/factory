@@ -1279,6 +1279,7 @@ const schema44 = {
     "GetProjectCapabilities",
     "GetSettingsChallenge",
     "GetSpend",
+    "GetTicket",
     "GetTicketQueue",
     "GetWorkContext",
     "GetWorkProgress",
