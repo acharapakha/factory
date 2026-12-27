@@ -1,6 +1,5 @@
 import { createPrivateKey, createSign } from "node:crypto";
 import type {
-  CheckEvidence,
   CheckEvidenceReader,
   CodeHost,
   CodeHostGrantedPermissions,
@@ -10,7 +9,13 @@ import type {
   CodeHostUnknownFact,
 } from "@acharapakha/factory-ports/code-host";
 import { type Access, type PermissionSet, renewOnce } from "./access.ts";
-import { type CheckLogs, type ObserveAttempts, type Reading, readEvidence } from "./check-evidence.ts";
+import {
+  type CheckLogs,
+  type GitHubEvidence,
+  type ObserveAttempts,
+  type Reading,
+  readEvidence,
+} from "./check-evidence.ts";
 import { fetchMergeRule, fetchRepoVisibility, gatherLiveFacts, type MergeRule, type ReadSession } from "./facts.ts";
 import { type GhLogin, ghBase, ghCredentials } from "./gh.ts";
 import { gitOperations } from "./git.ts";
@@ -112,7 +117,7 @@ interface GitHubCodeHost extends CodeHost, CheckEvidenceReader {
   readCheckEvidence(
     input: Parameters<CheckEvidenceReader["readCheckEvidence"]>[0],
     observe?: ObserveAttempts,
-  ): Promise<CheckEvidence>;
+  ): Promise<GitHubEvidence>;
   checkAccess(repo: CodeHostRepo, permissionSet: PermissionSet): Promise<CodeHostResult<CodeHostGrantedPermissions>>;
   /** Makes or updates a bare copy of one branch on this host and gives the commit GitHub has now. */
   mirrorRepository(mirror: RepositoryMirror): Promise<CodeHostResult<{ readonly revision: string }>>;
@@ -544,11 +549,13 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
                   logs,
                   (job, step) => stepLog(transport, signal, login, session, job, step),
                   observe !== undefined,
+                  signal,
                 )
               : unknown;
           // A refused or expired login has to prove everything again, once.
-          return evidence.kind === "unavailable" && again && !signal.aborted && loginRejected
-            ? read(signal, false)
+          if (evidence.kind === "unavailable" && again && !signal.aborted && loginRejected) return read(signal, false);
+          return evidence.kind === "available" && visibility.status === "known" && visibility.visibility === "public"
+            ? { ...evidence, publicVisibility: true }
             : evidence;
         };
         const { attempts, ...evidence } = await withinRead(4 * timeoutMs, (signal) => read(signal, true));

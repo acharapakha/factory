@@ -11,18 +11,21 @@ import {
 import { isCheckConclusion, isPositiveInt, matchesUrl, type ReadSession } from "./facts.ts";
 import { readCheckpoint, record, type stepLog } from "./http.ts";
 
+type ProtectedValues = readonly (string | { readonly email: string })[];
+
 /** Its presence turns the reader on. */
 export interface CheckLogs {
   /** Strings match exactly. Mark addresses for case-insensitive matching. */
-  protectedValues(): readonly (string | { readonly email: string })[];
-  clean(bytes: Uint8Array): Promise<boolean>;
+  protectedValues(): ProtectedValues | Promise<ProtectedValues>;
+  clean(bytes: Uint8Array, signal: AbortSignal): Promise<boolean>;
 }
 
 type Read = CheckEvidenceReader["readCheckEvidence"];
 type Row = Record<string, unknown> & { id: number };
 type Observation = CheckExecution & { readonly name: string; readonly conclusion: string };
 export type ObserveAttempts = (head: readonly Observation[], base: readonly Observation[]) => void;
-export type Reading = CheckEvidence & { readonly attempts?: Parameters<ObserveAttempts> };
+export type GitHubEvidence = CheckEvidence & { readonly publicVisibility?: true };
+export type Reading = GitHubEvidence & { readonly attempts?: Parameters<ObserveAttempts> };
 
 async function list(session: ReadSession, path: string, field: "workflow_runs" | "jobs", sha: string) {
   const pages = await session.getPages(`${session.repoUrl}/actions/${path}per_page=100`);
@@ -235,6 +238,7 @@ export async function readEvidence(
   logs: CheckLogs,
   download: (jobId: number, step: number) => ReturnType<typeof stepLog>,
   includeAttempts: boolean,
+  signal: AbortSignal,
 ): Promise<Reading> {
   const unknown = { kind: "unavailable", reason: "identity_unknown" } as const;
   if (
@@ -340,9 +344,9 @@ export async function readEvidence(
     readCheckpoint();
     const values = [
       ...withheld,
-      ...logs
-        .protectedValues()
-        .map((value) => (typeof value === "string" ? value : { asciiCaseInsensitive: value.email })),
+      ...(await logs.protectedValues()).map((value) =>
+        typeof value === "string" ? value : { asciiCaseInsensitive: value.email },
+      ),
     ];
     const cleaned = Buffer.from(text);
     const names = Buffer.from([entry.name, step.name, ...others].join("\n"));
@@ -351,7 +355,7 @@ export async function readEvidence(
       const exact = scanExact(bytes, values);
       if (!exact.ok || exact.value.length) return blocked;
       readCheckpoint();
-      if ((await logs.clean(bytes)) !== true) return blocked;
+      if ((await logs.clean(bytes, signal)) !== true) return blocked;
     }
   } catch {
     return blocked;
