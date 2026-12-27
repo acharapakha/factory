@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
 import { validateItemId, validateSettingsSnapshot } from "@acharapakha/factory-contracts";
 import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
-import { resolveTestSettings } from "@acharapakha/factory-testkit";
+import { aFence, aLogicalTurn, resolveTestSettings, testRunRules } from "@acharapakha/factory-testkit";
 import { DatabaseError, Pool } from "pg";
 import {
+  abandonTurn,
   openRepositories,
   pollRelay,
   type RelayTargets,
@@ -52,6 +53,17 @@ async function session(
   assert.ok(scope.ok);
   return scope.value;
 }
+
+// A contradictory abandonment must be refused regardless of which attempt currently holds the fence.
+test("only nothing presented can mark a turn as never launched", async (t) => {
+  const ctx = await session(t, () => assert.fail("unexpected query"));
+  const logicalTurn = aLogicalTurn({ projectId });
+  const fence = aFence();
+  for (const event of ["failover_fresh_session", "fresh_rehydration", "stop_or_cancel"] as const)
+    await assert.rejects(abandonTurn(ctx, { logicalTurn, fence, event, notLaunched: true }, testRunRules), {
+      code: "invalid_request",
+    });
+});
 
 // A retry must compare canonical input before invoking business code, even when keys arrive in a different order.
 test("a stored activity wins on replay and a changed request never runs", async (t) => {

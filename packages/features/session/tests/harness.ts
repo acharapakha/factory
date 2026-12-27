@@ -74,6 +74,7 @@ export function fixture(runId: string = crypto.randomUUID(), project: string = p
   const intervals: RunInterval[] = [];
   const transitions: wire.RunTransitionRequest[] = [];
   const releases: wire.SlotRelease[] = [];
+  const admissions: wire.TurnMeterRequest[] = [];
   const executions: wire.TurnExecution[] = [];
   const abandonments: wire.TurnAbandonRequest[] = [];
   const commits: wire.TurnCommit[] = [];
@@ -208,6 +209,10 @@ export function fixture(runId: string = crypto.randomUUID(), project: string = p
       stripped: false,
       refused: [],
     }),
+    "session.meterTurn.v1": async (request) => {
+      admissions.push(request);
+      return { logicalTurn: request.logicalTurn, fence: request.fence, decision: "allow" };
+    },
     "session.runTurn.v1": async (i) => {
       executions.push(i);
       return completion(i);
@@ -278,6 +283,7 @@ export function fixture(runId: string = crypto.randomUUID(), project: string = p
     hooks,
     intervals,
     transitions,
+    admissions,
     executions,
     commits,
     abandonments,

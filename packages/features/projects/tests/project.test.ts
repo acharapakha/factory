@@ -93,6 +93,9 @@ for (const [name, text, line] of [
   ["empty repos", file.replace(/repos:[\s\S]*?main/, "repos: []"), 10],
   ["missing repos", file.replace(/ {2}repos:[\s\S]*?main\n/, ""), 8],
   ["unknown setting", file.replace("project.parallelism.max_sessions", "unknown"), 18],
+  ["zero money limit", `${file}\n  spend.hard_cap: { variant: money, limit: { currency: USD, amount: "0.00" } }`, 19],
+  ["foreign currency", `${file}\n  spend.hard_cap: { variant: money, limit: { currency: EUR, amount: "1" } }`, 19],
+  ["zero warning", `${file}\n  spend.warn_thresholds: [0, 1]`, 19],
   ["invalid setting", file.replace(": 4", ": -1"), 18],
   [
     "conflicting configuration",
