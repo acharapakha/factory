@@ -327,12 +327,24 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     }
     return removed;
   }
-  async function clearAndRelease(reason: "interrupted" | "ended", closing = false, replacing = false) {
+  async function clearAndRelease(
+    reason: "interrupted" | "ended",
+    { closing = false, replacing = false, waits = false } = {},
+  ) {
     const after = patched("release-after-cleanup");
     if (!after) await within(CLEAR_MS, () => release(reason));
     const removed = await clearSession(!replacing, closing);
-    // Nobody else may give the slot back while the item stays in this stage. A stop still has to answer the owner soon.
-    if (after && removed) await within(reason === "ended" ? RECORDS_MS : CLEAR_MS, () => release(reason));
+    if (!after || !removed) return removed;
+    // Nobody else may give the slot back while the item stays in this stage, and a later run would wait for it for days.
+    // So the run doesn't end before control took it. A cancel ends the item, which frees the slot.
+    if (waits && !cancelled)
+      await within(
+        undefined,
+        () => release(reason),
+        () => cancelled,
+      );
+    else await within(CLEAR_MS, () => release(reason));
+    if (slot) log.error("The slot could not be given back", { projectId, itemId, runId });
     return removed;
   }
   async function beforeReplacement() {
@@ -949,8 +961,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     );
   }
 
-  /** Does the work, and gives it up after this time. False when it failed or was given up. */
-  async function within(ms: number, work: () => Promise<unknown>) {
+  /** Does the work, and gives it up after this time. False when it failed or was given up. Without `ms` only `stop` cuts it short. */
+  async function within(ms: number | undefined, work: () => Promise<unknown>, stop = () => false) {
     const scope = new CancellationScope({ cancellable: true });
     let done: boolean | undefined;
     const end = scope.run(work).then(
@@ -962,7 +974,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         log.warn("A step of the run's end failed", { runId, cause: String(cause) });
       },
     );
-    await condition(() => done !== undefined, ms);
+    const over = () => done !== undefined || stop();
+    await (ms === undefined ? condition(over) : condition(over, ms));
     scope.cancel();
     await end;
     return done === true;
@@ -1568,8 +1581,15 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     const replacing =
       outcome?.variant === "superseded" && outcome.cause === "failover_decided" && patched(PROFILE_WAITS);
     const reason = !outcome || outcome.variant === "cancelled" ? "interrupted" : "ended";
-    const removed = await clearAndRelease(reason, true, replacing);
+    const completed = outcome?.variant === "completed";
+    const removed = await clearAndRelease(reason, {
+      closing: true,
+      replacing,
+      waits: outcome?.variant !== "superseded",
+    });
     if (cleanupFailed || (replacing && (!removed || (switching && (slot || quota.blockFailed()))))) safe = false;
+    // Another run of the item would wait for the slot this one still holds. The end of the item frees it.
+    if (slot && !completed && !cancelled && patched("release-after-cleanup")) safe = false;
     if (!outcome) return { safe };
 
     const separate = patched(ISOLATE_SUMMARY);

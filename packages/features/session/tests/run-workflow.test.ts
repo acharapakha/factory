@@ -2072,23 +2072,45 @@ test("a run whose lost turn can never be given up ends within minutes", async ()
   assert.equal(fences.at(-1), "stop");
 });
 // Why: while the item stays in its stage nobody else may free the slot, so its next run would wait for it for ever.
-test("a clean end keeps trying to give the slot back through a longer outage", async () => {
-  const f = fixture();
+/** Control does not take the slot of an ended run back for `ms`. */
+function holdSlot(f: ReturnType<typeof fixture>, ms: number, then?: () => Promise<unknown>) {
   const release = f.fakes["scheduling.release.v1"];
   assert.ok(release);
   let since: number | undefined;
   f.fakes["scheduling.release.v1"] = async (input) => {
     if (input.reason === "ended") {
       const now = await lab.env.currentTimeMs();
+      if (since === undefined) await then?.();
       since ??= now;
-      if (now - since < 4 * 60_000) throw new Error("no connection");
+      if (now - since < ms) throw new Error("no connection");
     }
     return release(input);
   };
-  assert.equal((await lab.run(f)).result.variant, "completed");
-  assert.ok(since !== undefined);
-  assert.equal(f.releases.at(-1)?.reason, "ended");
-});
+}
+function refuseHost(f: ReturnType<typeof fixture>) {
+  f.fakes["session.provision.v1"] = async () => {
+    throw ApplicationFailure.nonRetryable("host unavailable", "unavailable");
+  };
+}
+// Why: a later run of the same item would wait for the slot for up to eight days, and an outage must not cost a ticket.
+for (const variant of ["completed", "failed"] as const) {
+  test(`a ${variant} run gives its slot back however long the outage takes`, async () => {
+    const f = fixture();
+    if (variant === "failed") refuseHost(f);
+    holdSlot(f, 60 * 60_000);
+    assert.equal((await lab.run(f)).result.variant, variant);
+    assert.equal(f.releases.at(-1)?.reason, "ended");
+  });
+  test(`a cancel ends the wait of a ${variant} run for its slot`, async () => {
+    const f = fixture();
+    if (variant === "failed") refuseHost(f);
+    holdSlot(f, Number.POSITIVE_INFINITY, () => command(f, "cancel"));
+    if (variant === "completed") assert.equal((await lab.run(f)).result.variant, variant);
+    else await lab.run(f).catch(() => {});
+    const { startTime, closeTime } = await lab.handle(f).describe();
+    assert.ok(closeTime && closeTime.getTime() - startTime.getTime() < 2 * 60_000);
+  });
+}
 test("a stopped run whose slot can never be given back still answers the owner", async () => {
   const f = fixture();
   cutOff(f, "lost", () => command(f, "stop"));
@@ -2776,6 +2798,16 @@ for (const activity of ["session.workerStatus.v1", "session.provision.v1"] as co
     assert.deepEqual((await lab.run(f)).result, { variant: "failed", cause: "provision_failed", runId: f.start.runId });
     assert.equal(f.executions.length, 0);
   });
+
+// Why: the next run of the item would wait for that slot for up to eight days. The end of the item frees it.
+test("a failed run whose slot is refused for good says that no other run may follow", async () => {
+  const f = fixture();
+  refuseHost(f);
+  f.fakes["scheduling.release.v1"] = async () => {
+    throw ApplicationFailure.nonRetryable("refused", "invalid_request");
+  };
+  assert.deepEqual(await unproven(f), { variant: "failed", cause: "provision_failed", runId: f.start.runId });
+});
 
 // A review can continue only after the parent learns that this run ended safely.
 for (const stage of ["setup", "admission", "resume"])
