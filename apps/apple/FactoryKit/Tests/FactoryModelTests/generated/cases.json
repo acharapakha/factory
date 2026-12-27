@@ -437,8 +437,10 @@
     ]
    },
    "now": "The agent has a question.",
-   "next": "somebody has to answer it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {
@@ -453,8 +455,10 @@
     ]
    },
    "now": "The agent asks for permission.",
-   "next": "somebody has to give or refuse it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {
@@ -610,8 +614,10 @@
     ]
    },
    "now": "The agent has a question.",
-   "next": "somebody has to answer it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {
@@ -626,8 +632,10 @@
     ]
    },
    "now": "The agent asks for permission.",
-   "next": "somebody has to give or refuse it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {
@@ -783,8 +791,10 @@
     ]
    },
    "now": "The agent has a question.",
-   "next": "somebody has to answer it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {
@@ -799,8 +809,10 @@
     ]
    },
    "now": "The agent asks for permission.",
-   "next": "somebody has to give or refuse it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {
@@ -956,8 +968,10 @@
     ]
    },
    "now": "The agent has a question.",
-   "next": "somebody has to answer it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {
@@ -972,8 +986,10 @@
     ]
    },
    "now": "The agent asks for permission.",
-   "next": "somebody has to give or refuse it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {
@@ -1634,8 +1650,10 @@
     ]
    },
    "now": "The agent has a question.",
-   "next": "somebody has to answer it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {
@@ -1650,8 +1668,10 @@
     ]
    },
    "now": "The agent asks for permission.",
-   "next": "somebody has to give or refuse it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {
@@ -1807,8 +1827,10 @@
     ]
    },
    "now": "The agent has a question.",
-   "next": "somebody has to answer it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {
@@ -1823,8 +1845,10 @@
     ]
    },
    "now": "The agent asks for permission.",
-   "next": "somebody has to give or refuse it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {
@@ -1980,8 +2004,10 @@
     ]
    },
    "now": "The agent has a question.",
-   "next": "somebody has to answer it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {
@@ -1996,8 +2022,10 @@
     ]
    },
    "now": "The agent asks for permission.",
-   "next": "somebody has to give or refuse it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {
@@ -2153,8 +2181,10 @@
     ]
    },
    "now": "The agent has a question.",
-   "next": "somebody has to answer it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {
@@ -2169,8 +2199,10 @@
     ]
    },
    "now": "The agent asks for permission.",
-   "next": "somebody has to give or refuse it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {
@@ -2706,8 +2738,10 @@
     ]
    },
    "now": "The agent has a question.",
-   "next": "somebody has to answer it. Then the agent goes on.",
-   "offers": []
+   "next": "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.",
+   "offers": [
+    "cancel"
+   ]
   },
   {
    "facts": {

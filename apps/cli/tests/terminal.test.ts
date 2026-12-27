@@ -89,7 +89,7 @@ for (const [scenario, told] of [
     "run-stopped",
     "The agent's run on the change was stopped. It doesn't go on by itself.\nNext: somebody has to let it go on or end the item. If the agent hadn't finished this step, it starts the step again and its work so far is lost.\n  Let it go on: node apps/cli/src/main.ts resume item-1\n  End the item now: node apps/cli/src/main.ts cancel item-1 --revision rev-4\n",
   ],
-  ["one-asks", "The agent has a question.\nNext: somebody has to answer it."],
+  ["one-asks", "The agent has a question.\nNext: it can't be answered in the terminal, on the board or in an app yet."],
   [
     "agent-at-work",
     "An agent is working on the change.\nNext: the factory checks the change and asks for an approval. Nobody has to do anything now.",
@@ -104,7 +104,7 @@ for (const [scenario, told] of [
     "step-under-way",
     "The factory is preparing or shipping the change.\nNext: an approval is asked for if there is none yet.",
   ],
-  ["other-item", "The agent has a question.\nNext: somebody has to answer it. Then the agent goes on.\n"],
+  ["other-item", "The agent has a question.\nNext: it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.\n"],
   [
     "reviewing",
     "An agent is working on the review of the change.\nNext: an approval is asked for, whatever the review says. Nobody has to do anything now.\n",
