@@ -178,7 +178,12 @@ test("a missing report blocks a money cap until non-launch is proven, and a real
   await prior.replace();
   const waiting = await turn(project, "waiting", money("1"));
   assert.equal((await waiting.admit()).decision, "spend_unknown");
-  await project.asOwner("update public.turn_meter set not_launched=true where run_id=$1", [prior.request.fence.runId]);
+  const { logicalTurn, fence } = prior.request;
+  await abandonTurn(
+    project.context,
+    { logicalTurn, fence, event: "fresh_rehydration", notLaunched: true },
+    testRunRules,
+  );
   const next = await turn(project, "next", money("1"));
   assert.equal((await next.admit()).decision, "allow");
   const uncapped = await turn(project, "uncapped", { variant: "off" }, "unlisted");

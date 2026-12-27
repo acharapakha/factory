@@ -471,7 +471,7 @@ export async function abandonTurn(
             ? event === "fresh_rehydration" || event === "failover_fresh_session"
             : current.reason === "successor"
               ? event === "failover_fresh_session"
-              : event === "stop_or_cancel";
+              : event === "stop_or_cancel" || (event === "nothing_presented" && request.notLaunched);
         // Several bumps can pass before cleanup. The turn still names the only fence that held it.
         if (!cleanup || current.fence.generation <= fence.generation) superseded();
       }
@@ -482,6 +482,8 @@ export async function abandonTurn(
         !(await tx.query(sql.abandon, ...key(logicalTurn), next.value.state.reason))[0]
       )
         superseded();
+      // Only the first abandonment can establish non-launch, never a changed retry.
+      if (request.notLaunched) await tx.query(sql.notLaunched, ...execution(fence), logicalTurn.logicalTurnSeq);
     }
     return { variant: "abandoned", logicalTurn, event };
   });

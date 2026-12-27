@@ -57,6 +57,10 @@ test("runs on the granted host and returns the committed result", async () => {
   assert.deepEqual(states(f), ["provisioning", "idle", "admitting", "in_turn", "idle", "completed"]);
   assert.equal(f.releases.length, 2);
   const scheduled = histories[0]?.events?.flatMap((e) => e.activityTaskScheduledEventAttributes ?? []);
+  assert.equal(
+    scheduled?.some((a) => a.activityType?.name === "session.meterTurn.v1"),
+    false,
+  );
   const turn = scheduled?.find((a) => a.activityType?.name === "session.runTurn.v1");
   assert.equal(turn?.taskQueue?.name, "run.host");
   assert.equal(turn?.retryPolicy?.maximumAttempts, 1);
@@ -383,6 +387,109 @@ test("fences an open turn, then resumes under a different attempt", async () => 
   assert.equal(f.commits.length, 1);
 });
 
+// A reservation abandoned before admission has no meter row. It must not look like a lost usage report.
+test("a stop during presentation leaves no gap before resume", async () => {
+  const f = fixture();
+  f.snapshot.values["spend.hard_cap"] = { variant: "tokens", limit: 1 };
+  const present = f.fakes["messaging.present.v1"];
+  assert.ok(present);
+  f.fakes["messaging.present.v1"] = async (input) => {
+    if (!f.abandonments.length) await command(f, "stop");
+    return present(input);
+  };
+  f.hooks.transition = async ({ toState }) => {
+    if (toState === "stopped") await command(f, "resume");
+  };
+  assert.equal((await lab.run(f)).result.variant, "completed");
+  assert.equal(f.admissions.length, 1);
+  assert.equal(f.abandonments[0]?.event, "nothing_presented");
+});
+
+// Only work handed to the host needs a report. A stop while the decision is in flight must leave resume open.
+test("a stop during metering abandons the allowance and checks the resumed attempt", async () => {
+  const f = fixture();
+  f.snapshot.values["spend.hard_cap"] = { variant: "tokens", limit: 1 };
+  const allow = f.fakes["session.meterTurn.v1"];
+  assert.ok(allow);
+  f.fakes["session.meterTurn.v1"] = async (input) => {
+    if (!f.admissions.length) await command(f, "stop");
+    return allow(input);
+  };
+  f.hooks.transition = async ({ toState }) => {
+    if (toState === "stopped") await command(f, "resume");
+  };
+  assert.equal((await lab.run(f)).result.variant, "completed");
+  assert.equal(f.admissions.length, 2);
+  assert.equal(f.abandonments[0]?.notLaunched, true);
+  assert.deepEqual(f.abandonments[0]?.fence, f.admissions[0]?.fence);
+  assert.equal(f.executions.length, 1);
+  assert.deepEqual(f.executions[0]?.fence, f.admissions[1]?.fence);
+});
+
+// A lost reply can follow a committed decision. Retry with the same identity and never fall through to execution.
+test("metering retries are bounded and use the effective turn snapshot", async () => {
+  const f = fixture();
+  f.snapshot.values["spend.hard_cap"] = { variant: "tokens", limit: 1 };
+  f.fakes["settings.snapshot.v1"] = async ({ applyPoint }) => ({
+    ...f.snapshot,
+    snapshotRef: { ...f.snapshot.snapshotRef, id: applyPoint },
+  });
+  f.fakes["session.meterTurn.v1"] = async (input) => {
+    f.admissions.push(input);
+    throw new Error("no reply");
+  };
+  await assert.rejects(lab.run(f), endedWith("spend_unknown", /spending/, true));
+  assert.equal(f.admissions.length, 3);
+  assert.equal(f.admissions[0]?.snapshotRef.id, "next_turn");
+  assert.deepEqual(f.admissions, Array(3).fill(f.admissions[0]));
+  assert.equal(f.executions.length, 0);
+  assert.equal(f.abandonments.length, 1);
+  assert.equal(f.releases.length, 2);
+  assert.deepEqual(states(f).slice(-2), ["recovering", "failed"]);
+});
+
+// The host can fail before sending input. Only that explicit assurance allows a missing report to be ignored.
+test("a failure before input releases the old allowance on recovery", async () => {
+  const f = fixture();
+  f.snapshot.values["spend.hard_cap"] = { variant: "tokens", limit: 1 };
+  f.fakes["session.runTurn.v1"] = async (input) => {
+    if (f.admissions.length === 2) return completion(input);
+    throw ApplicationFailure.nonRetryable("lost", "turn_lost", {
+      kind: "runtime_error",
+      errorClass: "transient",
+      submissionPhase: "before_input",
+      reason: "start_failed",
+    });
+  };
+  f.fakes["session.readJournal.v1"] = async ({ projectId, runId, logicalTurn }) => ({
+    variant: "missing",
+    projectId,
+    runId,
+    logicalTurn,
+  });
+  assert.equal((await lab.run(f)).result.variant, "completed");
+  assert.equal(f.abandonments[0]?.notLaunched, true);
+  assert.deepEqual(f.abandonments[0]?.fence, f.admissions[0]?.fence);
+});
+
+// A fence in storage can precede its signal. It cannot be reported as a spending refusal.
+test("a superseded admission waits for the interruption", async () => {
+  const f = fixture();
+  f.snapshot.values["spend.hard_cap"] = { variant: "tokens", limit: 1 };
+  const refused = Promise.withResolvers<void>();
+  f.fakes["session.meterTurn.v1"] = async () => {
+    refused.resolve();
+    throw ApplicationFailure.nonRetryable("stale", "attempt_superseded");
+  };
+  const { result } = await lab.run(f, async () => {
+    await refused.promise;
+    await lab.env.sleep("5s");
+    await command(f, "cancel");
+  });
+  assert.equal(result.variant, "cancelled");
+  assert.equal(f.executions.length, 0);
+});
+
 function loseTurn(f: Fixture, sealed?: boolean, finishAt = 1) {
   let lost: TurnExecution | undefined;
   f.fakes["session.runTurn.v1"] = async (i) => {
@@ -422,11 +529,17 @@ for (const sealed of [true, false]) {
       : "gives an unfinished turn up and starts the next one with possible disclosure marked",
     async () => {
       const f = fixture();
+      f.snapshot.values["spend.hard_cap"] = { variant: "tokens", limit: 1 };
       loseTurn(f, sealed);
       await lab.run(f);
+      assert.deepEqual(
+        f.admissions.map(({ logicalTurn, fence }) => ({ logicalTurn, fence })),
+        f.executions.map(({ logicalTurn, fence }) => ({ logicalTurn, fence })),
+      );
       const [lost, again] = f.executions;
       assert.equal(f.executions.length, sealed ? 1 : 2);
       assert.equal(f.abandonments[0]?.event, sealed ? undefined : "fresh_rehydration");
+      assert.equal(f.abandonments[0]?.notLaunched, undefined);
       assert.equal(again?.possiblySeen, sealed ? undefined : true);
       assert.equal(f.commits[0]?.logicalTurn.logicalTurnSeq, sealed ? 1 : 2);
       assert.notEqual(f.commits[0]?.fence.attemptId, lost?.fence.attemptId);

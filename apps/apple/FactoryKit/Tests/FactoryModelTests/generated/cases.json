@@ -3170,6 +3170,14 @@
    "text": "The result of a stage could not be confirmed. Check the repository. (stage_assessment_escalated)"
   },
   {
+   "code": "spend_limit",
+   "text": "This start of the ticket reached its spending limit. The agent could not begin another turn. (spend_limit)"
+  },
+  {
+   "code": "spend_unknown",
+   "text": "The factory could not check spending for this start. Missing usage blocks both kinds of limit. Only listed Claude models have prices. For other providers use a token limit. (spend_unknown)"
+  },
+  {
    "code": "task_failed_after_retries",
    "text": "The agent's run failed, or could not begin. Look at what the runner printed. (task_failed_after_retries)"
   },

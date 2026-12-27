@@ -181,6 +181,8 @@ import type { TurnAbandonDisposition } from "../generated/types/session/TurnAban
 import type { TurnAbandonRequest } from "../generated/types/session/TurnAbandonRequest.ts";
 import type { TurnExecution } from "../generated/types/session/TurnExecution.ts";
 import type { TurnExecutionResult } from "../generated/types/session/TurnExecutionResult.ts";
+import type { TurnMeterRequest } from "../generated/types/session/TurnMeterRequest.ts";
+import type { TurnMeterResult } from "../generated/types/session/TurnMeterResult.ts";
 import type { TurnReservationRequest } from "../generated/types/session/TurnReservationRequest.ts";
 import type { UntrustedReproduction } from "../generated/types/session/UntrustedReproduction.ts";
 import type { WorkerStatus } from "../generated/types/session/WorkerStatus.ts";
@@ -284,6 +286,7 @@ export const activityNames = [
   "session.bindRunToken.v1",
   "session.commitTurn.v1",
   "session.fenceAttempt.v1",
+  "session.meterTurn.v1",
   "session.pollQuota.v1",
   "session.prepareCommit.v1",
   "session.probe.v1",
@@ -456,6 +459,7 @@ export const activities = {
   "session.bindRunToken.v1": { kind: "activity", name: "session.bindRunToken.v1", execution: "control" } as const,
   "session.commitTurn.v1": { kind: "activity", name: "session.commitTurn.v1", execution: "control" } as const,
   "session.fenceAttempt.v1": { kind: "activity", name: "session.fenceAttempt.v1", execution: "control" } as const,
+  "session.meterTurn.v1": { kind: "activity", name: "session.meterTurn.v1", execution: "control" } as const,
   "session.pollQuota.v1": { kind: "activity", name: "session.pollQuota.v1", execution: "host" } as const,
   "session.prepareCommit.v1": { kind: "activity", name: "session.prepareCommit.v1", execution: "control" } as const,
   "session.probe.v1": { kind: "activity", name: "session.probe.v1", execution: "host" } as const,
@@ -561,6 +565,7 @@ export interface AllActivities {
   readonly "session.bindRunToken.v1": (input: BindRunTokenRequest) => Promise<Fence>;
   readonly "session.commitTurn.v1": (input: TurnCommit) => Promise<TurnDisposition>;
   readonly "session.fenceAttempt.v1": (input: AttemptRequest) => Promise<Fence>;
+  readonly "session.meterTurn.v1": (input: TurnMeterRequest) => Promise<TurnMeterResult>;
   readonly "session.pollQuota.v1": (input: QuotaPollRequest) => Promise<QuotaObservation>;
   readonly "session.prepareCommit.v1": (input: PrepareCommitRequest) => Promise<TurnCommit>;
   readonly "session.probe.v1": (input: SessionProbeRequest) => Promise<SessionProbeResult>;

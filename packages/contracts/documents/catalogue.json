@@ -2321,7 +2321,7 @@
       "family": "session",
       "name": "TurnAbandonRequest",
       "major": 1,
-      "digest": "sha256:37c7d49671b9fde56f3e2f30e356181c571fcfb22ef6d093faa8f9e02d80cd08"
+      "digest": "sha256:4fa1713708b20906ee907e89f6f958ec6c323525836301b42197eb677ab02706"
     },
     "urn:factory:session:TurnContent:1": {
       "family": "session",
@@ -2346,6 +2346,18 @@
       "name": "TurnLoss",
       "major": 1,
       "digest": "sha256:b567d532a6e2b66258b28cc217eddf88741d796fbe6da408dbfe26feb95ea2ee"
+    },
+    "urn:factory:session:TurnMeterRequest:1": {
+      "family": "session",
+      "name": "TurnMeterRequest",
+      "major": 1,
+      "digest": "sha256:7cd9c62ad2c7d4c22b5c037bdde8487bbc18d1312e481961e85ec0d1b069bf05"
+    },
+    "urn:factory:session:TurnMeterResult:1": {
+      "family": "session",
+      "name": "TurnMeterResult",
+      "major": 1,
+      "digest": "sha256:136fa4b9796691e8f0fb3627b08b08e7fcb8476f9a16bacf525fa37821078fd4"
     },
     "urn:factory:session:TurnReservationRequest:1": {
       "family": "session",
@@ -5070,7 +5082,7 @@
       "callers": ["session.RunWorkflow"],
       "receivers": [],
       "input": "urn:factory:session:TurnAbandonRequest:1",
-      "inputDigest": "sha256:37c7d49671b9fde56f3e2f30e356181c571fcfb22ef6d093faa8f9e02d80cd08",
+      "inputDigest": "sha256:4fa1713708b20906ee907e89f6f958ec6c323525836301b42197eb677ab02706",
       "output": ["urn:factory:session:TurnAbandonDisposition:1"],
       "outputDigests": {
         "urn:factory:session:TurnAbandonDisposition:1": "sha256:1a6f1fbb22af6b700879fa4e59f24ea4040b1811122b2ff96fa2c3111f0eb052"
@@ -5191,6 +5203,26 @@
       "authority": "authenticatedDispatcher",
       "evidence": [],
       "failures": [],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "session.meterTurn.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "session",
+      "callers": ["session.RunWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:session:TurnMeterRequest:1",
+      "inputDigest": "sha256:7cd9c62ad2c7d4c22b5c037bdde8487bbc18d1312e481961e85ec0d1b069bf05",
+      "output": ["urn:factory:session:TurnMeterResult:1"],
+      "outputDigests": {
+        "urn:factory:session:TurnMeterResult:1": "sha256:136fa4b9796691e8f0fb3627b08b08e7fcb8476f9a16bacf525fa37821078fd4"
+      },
+      "identity": "logicalTurnAndFence",
+      "authority": "activeAttempt",
+      "evidence": [],
+      "failures": ["invalid_request", "attempt_superseded", "IDEMPOTENCY_CONFLICT"],
       "lifecycle": "draft",
       "version": "1.0.0"
     },

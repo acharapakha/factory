@@ -71,6 +71,7 @@ export const TABLE: readonly Line[] = [
   standIn("messaging.scanMailbox.v1", run.scanMailbox),
   standIn("messaging.bindBatch.v1", run.bindBatch),
   standIn("messaging.present.v1", run.present),
+  standIn("session.meterTurn.v1", () => async ({ logicalTurn, fence }) => ({ logicalTurn, fence, decision: "allow" })),
   standIn("session.prepareCommit.v1", run.prepareCommit),
   standIn("session.commitTurn.v1", run.commitTurn),
   standIn("session.readTurn.v1", run.readTurn),

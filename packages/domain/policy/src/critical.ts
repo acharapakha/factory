@@ -229,7 +229,7 @@ export function criticalFindings(facts: CriticalGateFacts): CriticalHit[] {
           : cause === "spend_limit"
             ? "The spending limit stopped the review of this change."
             : cause === "spend_unknown"
-              ? "The review stopped because usage is unknown."
+              ? "The review stopped because usage is unknown or the model has no price. Only listed Claude models have prices. For other providers use a token limit."
               : cause === "not_started"
                 ? "The reviewer could not start for this change."
                 : cause === "joined"

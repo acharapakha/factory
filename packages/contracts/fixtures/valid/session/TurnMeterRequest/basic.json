@@ -1,0 +1,30 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "logicalTurn": {
+      "projectId": "proj-1",
+      "assignmentId": "asg-1",
+      "logicalTurnSeq": 7
+    },
+    "fence": {
+      "runId": "run-1",
+      "attemptId": "att-2",
+      "generation": 4
+    },
+    "snapshotRef": {
+      "projectId": "proj-1",
+      "kind": "settings_snapshot",
+      "id": "snap-7",
+      "schemaId": "urn:factory:settings:SettingsSnapshot:1",
+      "labels": {
+        "untrusted": false,
+        "sensitive": false,
+        "uSources": [],
+        "sSources": []
+      },
+      "provenanceRef": "prov-1",
+      "revision": "7",
+      "digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+    }
+  }
+}

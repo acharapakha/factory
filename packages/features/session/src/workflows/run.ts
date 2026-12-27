@@ -314,11 +314,20 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     await boundaryIO.observe(settings, false, committed);
     return committed;
   }
-  async function abandon(event: wire.TurnAbandonEvent) {
+  async function abandon(reason: wire.TurnAbandonEvent) {
     requireValid(turn);
     await account();
     const { turn: logicalTurn, fence } = turn.state;
-    const disposition = await io.abandonTurn({ logicalTurn, fence, event });
+    const notLaunched = turn.notLaunched && settings?.values["spend.hard_cap"].variant !== "off";
+    // A stop can arrive before admission has written a row. In that case the abandonment itself
+    // must show that nothing reached the agent, or resume would wait for a report that cannot exist.
+    const event = notLaunched && reason === "stop_or_cancel" ? "nothing_presented" : reason;
+    const disposition = await io.abandonTurn({
+      logicalTurn,
+      fence,
+      event,
+      ...(notLaunched && { notLaunched }),
+    });
     let committed: wire.CommittedTurn | undefined;
     if (disposition.variant === "already_committed") {
       const stored = await io.readTurn({ logicalTurn, checkpointId: disposition.checkpointId });
@@ -1084,6 +1093,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       delete turn.batchId;
       if (turn.objectiveRef !== pending.advice[0]) delete turn.objectiveRef;
     }
+    turn.notLaunched = !sealed;
     turn.adopted = continuation === "adopt_native_resume";
     await move({ type: "attempt_started", turn: reserved, providerEligible: true });
     if (sealed && (finishFirst || !interrupted())) {
@@ -1113,6 +1123,31 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     }
     await boundaryIO.observe(settings, true);
     if (interrupted()) return;
+    if (settings.values["spend.hard_cap"].variant !== "off") {
+      const { logicalTurn, fence } = invocation;
+      let decision: wire.TurnMeterResult["decision"];
+      try {
+        ({ decision } = await io.meterTurn({ projectId, logicalTurn, fence, snapshotRef: settings.snapshotRef }));
+      } catch (error) {
+        const cause = failure(error);
+        if (cause instanceof ApplicationFailure && cause.type === "attempt_superseded") {
+          await condition(interrupted);
+          return;
+        }
+        if (!(error instanceof ActivityFailure)) throw error;
+        decision = "spend_unknown";
+      }
+      if (interrupted()) return;
+      if (decision !== "allow") {
+        turn.step({ type: "crash_before_input" });
+        await move({ type: "turn_lost" });
+        return end(
+          decision,
+          decision === "spend_limit" ? "The spending limit was reached" : "Could not check spending",
+        );
+      }
+    }
+    turn.notLaunched = false;
     let result: wire.TurnExecutionResult;
     execution = new CancellationScope({ cancellable: true });
     try {

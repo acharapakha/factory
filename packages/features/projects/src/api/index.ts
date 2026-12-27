@@ -181,6 +181,15 @@ export function parseProjectFileWithLaunch(text: string, defaults: ResolutionInp
       ...(reason && "key" in reason ? location(reason.key) : ["settings"]),
     );
   }
+  const cap = after.value.values["spend.hard_cap"];
+  // Amounts are decimal strings. Tiny positive amounts must not round to zero.
+  if (
+    cap.variant === "money" &&
+    (cap.limit.currency !== "USD" || !/[1-9]/.test(cap.limit.amount) || cap.limit.amount.startsWith("-"))
+  )
+    return fail("expected_positive_usd", "settings", "spend.hard_cap");
+  if (after.value.values["spend.warn_thresholds"].some((fraction) => fraction <= 0))
+    return fail("expected_positive_fraction", "settings", "spend.warn_thresholds");
   const ownerProof = gatedChanges(before.value, after.value).map(({ path, gate }) => {
     const source = "member" in path ? ["settings", path.key, path.member] : location(path.key);
     return { ...path, gate, line: line(...source) };
