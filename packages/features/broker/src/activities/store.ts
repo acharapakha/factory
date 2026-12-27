@@ -152,6 +152,7 @@ export function readFailedMerge(body: unknown, request: FailedMergeRequest) {
     finalCheckEvent(check) !== "final_check_condition_unmet" ||
     check.approvalId !== approvalId ||
     check.operationId !== operationId ||
+    check.operationKey !== proposal.operationKey ||
     check.stepId !== merge.stepId ||
     check.evidenceRef !== dispatchAttemptId ||
     (attempt.refusal && (attempt.check?.result !== "allowed" || attempt.authorization?.tag !== "allowed"))
@@ -178,7 +179,11 @@ export function readFailedMerge(body: unknown, request: FailedMergeRequest) {
     snapshot.facts.checks.evidenceRef !== fingerprint([proposal.operationKey, merge.stepId, snapshot.live]) ||
     pull?.status !== "known" ||
     pull.pr?.prNumber !== prNumber ||
+    pull.pr.state !== "open" ||
+    pull.pr.merged !== false ||
+    pull.pr.draft !== false ||
     pull.pr.headRef !== branch ||
+    pull.pr.headSha !== headRevision ||
     pull.pr.baseRef !== baseBranch ||
     pull.pr.baseSha !== baseRevision ||
     !representationDigest ||
