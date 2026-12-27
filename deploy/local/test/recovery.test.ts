@@ -611,6 +611,7 @@ test("drain waits for its hold, freezes a just-added project, and abort releases
   writePrivate(hold, JSON.stringify({ kind: "update", since: earlier, projects: [PROJECT] }));
   const closed = new Set<string>();
   const projects = [PROJECT, id(2)];
+  let served = projects;
   let discovered = false;
   let crash = false;
   const server = createServer(async (request, response) => {
@@ -619,7 +620,7 @@ test("drain waits for its hold, freezes a just-added project, and abort releases
       discovered = true;
       if (crash) put("bin/ps", "#!/bin/sh\nexit 1\n");
       return response.end(
-        JSON.stringify({ versions: { bootstrap: 1, families: [] }, authorizedChoices: projects, operations: [] }),
+        JSON.stringify({ versions: { bootstrap: 1, families: [] }, authorizedChoices: served, operations: [] }),
       );
     }
     const projectId = request.url?.split("/")[3] ?? "";
@@ -645,10 +646,10 @@ test("drain waits for its hold, freezes a just-added project, and abort releases
   await once(server.listen(0, "127.0.0.1"), "listening");
   const address = server.address();
   assert.ok(address && typeof address === "object");
-  const update = (action: string) => {
+  const update = (action: string, more = {}) => {
     const child = spawn(process.execPath, ["deploy/local/update.ts", action], {
       cwd: root,
-      env: { ...env, FACTORY_PORT: String(address.port), FACTORY_TOKEN: "owner" },
+      env: { ...env, FACTORY_PORT: String(address.port), FACTORY_TOKEN: "owner", ...more },
       timeout: 10_000,
     });
     let stderr = "";
@@ -705,6 +706,16 @@ test("drain waits for its hold, freezes a just-added project, and abort releases
   rmSync(unfinished);
   assert.equal(existsSync(hold), false);
   assert.equal(closed.size, 0);
+
+  // One of the two can't start after the update. It must not keep the other one closed.
+  writePrivate(hold, JSON.stringify(frozen));
+  closed.add(PROJECT);
+  served = [PROJECT];
+  assert.equal((await update("abort")).code, 1);
+  assert.ok(existsSync(hold));
+  assert.deepEqual(await update("abort", { FACTORY_PROJECTS: PROJECT }), { code: 0, stderr: "" });
+  assert.deepEqual([existsSync(hold), closed.size], [false, 0]);
+  served = projects;
 
   // A pre-additions launcher has no acknowledgement to send.
   writePrivate(at.running, JSON.stringify([{ name: "factory:up", pid: process.pid, since: "today" }]));
@@ -790,7 +801,10 @@ test("no start clears a frozen update, and a finished one clears any other hold"
   assert.equal(run("up").status, 1);
   assert.equal(readFileSync(hold, "utf8"), update);
   rmSync(join(root, `fail-${PROJECT}`));
-  assert.match((await start("up")).text, /additions stay closed until the update is done or aborted/);
+  assert.match(
+    (await start("up")).text,
+    /The update is not finished, so no project can be added\. Not running: factory/,
+  );
   assert.equal(readFileSync(hold, "utf8"), update);
   writePrivate(hold, JSON.stringify({ kind: "backup", since: new Date().toISOString() }));
   await start("up");
@@ -801,7 +815,7 @@ test("a start that ends during a maintenance command keeps its hold and runs", a
   const { at, start } = recoveryHome(t);
   const hold = holdPath(at.home);
   mkdirSync(dirname(hold), { mode: 0o700 });
-  writePrivate(hold, JSON.stringify({ kind: "update", since: new Date().toISOString(), projects: [PROJECT] }));
+  writePrivate(hold, JSON.stringify({ kind: "backup", since: new Date().toISOString(), projects: [PROJECT] }));
   using _command = onlyMaintenance(at);
   const { text } = await start("up");
   assert.match(text, /Project additions stay closed. Another maintenance command is running/);
@@ -1556,7 +1570,7 @@ test("two named projects serve open work together and resume without inheriting 
 
 // Why: one gate covers the installation. A project left out must keep it closed, or the owner would never learn of it.
 test("an update closes the served projects before the API and reopens them only when all can serve", async (t) => {
-  const { start, put, projectFile } = recoveryHome(t);
+  const { at, start, put, projectFile } = recoveryHome(t);
   projectFile(2);
   const projects = `${PROJECT},${id(2)}`;
   const gate = (name: string) =>
@@ -1571,10 +1585,17 @@ test("an update closes the served projects before the API and reopens them only 
   assert.match(complete.calls, new RegExp(`close ${projects}\ndata [^]*reopen ${projects}\n`));
   assert.doesNotMatch(complete.text, /New starts remain closed/);
   put(`fail-${id(2)}`, "");
+  const hold = holdPath(at.home);
+  const update = { kind: "update", since: new Date().toISOString(), projects: projects.split(",") };
+  writePrivate(hold, JSON.stringify(update));
   const partial = await start("up", undefined, "--after-update");
   assert.match(partial.calls, new RegExp(`close ${PROJECT}\ndata `));
   assert.doesNotMatch(partial.calls, /reopen/);
   assert.match(partial.text, /The factory runs.*New starts remain closed/s);
+  // The owner reads which project it is and how to go on without it. The test of the drain runs that command.
+  assert.ok(partial.text.includes(`Not running: repo2 (${id(2)}).`), partial.text);
+  assert.ok(partial.text.includes(`run: FACTORY_PROJECTS=${PROJECT} node deploy/local/update.ts abort`), partial.text);
+  assert.deepEqual(JSON.parse(readFileSync(hold, "utf8")), update);
 });
 
 test("a failed setup of every project preserves the previous installation", async (t) => {

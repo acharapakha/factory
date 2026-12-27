@@ -262,6 +262,8 @@ export function launch(
     idle: (id: string) => idle.has(id),
     served: () => known.filter((p) => served.includes(p.projectId)),
     ready: (id: string) => ready.includes(id),
+    /** Projects that should run and don't, except those that their owner stopped. */
+    missing: () => known.filter((p) => !idle.has(p.projectId) && !ready.includes(p.projectId)),
     publish: () => publish(ready),
     /** Its runner asks the API before it is ready, so the project is served first. */
     serve(project: LocalProject) {

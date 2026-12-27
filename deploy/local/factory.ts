@@ -669,6 +669,15 @@ export function prepare(at: Places, { passwords }: Pick<Stack, "passwords">): vo
   clearProxy(join(proxy, "settings.json"));
 }
 
+/** One project that can't start must not keep the others closed, so the owner can end the update without it. */
+function unfinishedUpdate(missing: readonly LocalProject[], served: readonly LocalProject[]) {
+  const names = missing.map(({ label, projectId }) => `${label} (${projectId})`).join(", ");
+  const repair = names && ` Not running: ${names}. Repair that and start with --after-update again`;
+  const command = `FACTORY_PROJECTS=${served.map((p) => p.projectId).join(",")} node deploy/local/update.ts abort`;
+  const end = `end the update with the projects that are served. Set FACTORY_TOKEN to your login and run: ${command}`;
+  return `The update is not finished, so no project can be added.${repair}${served.length ? `${repair ? ", or" : " To open it,"} ${end}` : repair && "."}`;
+}
+
 function clearProxy(file: string) {
   writePrivate(file, JSON.stringify({ version: 1, runs: [] }), 0o644);
 }
@@ -1252,7 +1261,7 @@ export async function up(
         try {
           const held = readAdditionHold(join(requestFolder(at), "hold.json"));
           // The update is over once admission is open again. What opens it clears this hold too.
-          if (held?.kind === "update") say("Project additions stay closed until the update is done or aborted.");
+          if (held?.kind === "update") say(unfinishedUpdate(boot.added.missing(), boot.added.served()));
           else if (held) {
             using _command = onlyMaintenance(at);
             clearAdditionHold(at);
