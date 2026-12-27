@@ -73,7 +73,7 @@ const ACTIVITIES: Readonly<Record<ActivityName, ContractPlaces>> = {
   "lease.release.v1": { ...itemOnly, project: [] },
   "messaging.bindBatch.v1": { ...runOnly, project: TURN, run: FENCE },
   "messaging.present.v1": { ...runOnly, project: TURN, run: FENCE },
-  "messaging.publishOwner.v1": { workflows: ["work_item", "human_step"], project: PROJECT },
+  "messaging.publishOwner.v1": { ...itemOnly, project: PROJECT },
   "messaging.redirect.v1": { workflows: ["run", "work_item"], project: PROJECT, run: ["deadRunId"] },
   "messaging.resolveWait.v1": { workflows: ["run", "work_item"], project: PROJECT, item: ITEM },
   // A union: one variant names the project in its turn, the others at the top.
