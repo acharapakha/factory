@@ -1,4 +1,5 @@
 import "./queue.css";
+import { failureText } from "@acharapakha/factory-contracts/words";
 import { Button } from "@astryxdesign/core/Button";
 import { type ReactNode, type RefObject, useLayoutEffect, useRef } from "react";
 import type { Board } from "../reads.ts";
@@ -8,7 +9,6 @@ import { Command } from "./parts.tsx";
 import {
   type Blocker,
   evaluateQueue,
-  failureText,
   inProgressText,
   isAnswerOld,
   openWork,

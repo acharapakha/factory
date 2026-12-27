@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { commandLine, PROGRAM } from "@acharapakha/factory-contracts/words";
 import type { createCommands } from "./commands.ts";
 import type { Verb } from "./index.ts";
-import { commandLine, PROGRAM } from "./program.ts";
 
 export function admissionVerb(commands: ReturnType<typeof createCommands>): Verb {
   return {

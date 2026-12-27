@@ -1,9 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { canonicalJson } from "@acharapakha/factory-contracts/sdk";
-import { quoted } from "./change-text.ts";
+import { commandLine, PROGRAM, quoted } from "@acharapakha/factory-contracts/words";
 import type { createCommands } from "./commands.ts";
 import type { Verb } from "./index.ts";
-import { commandLine, PROGRAM } from "./program.ts";
 import { digest, ID } from "./receipt-store.ts";
 
 export function resultVerb(commands: ReturnType<typeof createCommands>): Verb {
