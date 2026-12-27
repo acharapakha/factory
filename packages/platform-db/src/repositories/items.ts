@@ -286,6 +286,7 @@ const OUTLINE_REASONS = new Set([
   "approval_voided_repeatedly",
   "approvals_exhausted",
   "base_moved",
+  "brief_withheld",
   "cancelled_after_merge",
   "cancelled_with_ship_operation_in_progress",
   "ci_check_missing",
@@ -297,10 +298,13 @@ const OUTLINE_REASONS = new Set([
   "cleared_false_positive",
   "conflicting_findings",
   "contract_unamended",
+  "direction_declined",
   "gate_not_assessed",
   "head_moved",
   "host_unreadable",
   "inputs_unbound",
+  "invalid_brief",
+  "invalid_report",
   "journal_unread",
   "local_fix",
   "max_transitions",
@@ -321,10 +325,12 @@ const OUTLINE_REASONS = new Set([
   "rejected",
   "remediation_closed",
   "remediation_unresolved",
+  "report_withheld",
   "route_needs_a_choice",
   "run_end_unproven",
   "run_needs_another_provider",
   "run_not_resumed",
+  "runtime_revoked",
   "ship_condition_unmet",
   "ship_not_planned",
   "ship_refused",
@@ -518,7 +524,7 @@ export function submitDirection(ctx: ProjectContext, request: CommandRequest, ch
       (await tx.query(direction, itemId)).length
     )
       return { variant: "declined", decline: { code: "stale_revision", recovery: { variant: "none" } } };
-    if (!choices || (choice !== "decline" && Number(choice) > choices))
+    if (choice !== "decline" && (!choices || Number(choice) > choices))
       return { variant: "declined", decline: { code: "invalid_request", recovery: { variant: "none" } } };
     await tx.query(saveDirection, projectId, itemId, traversalId, resultDigest, choice, key);
     await enqueueIntent(tx, projectId, {

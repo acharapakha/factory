@@ -83,6 +83,8 @@ export function parseProjectFile(text: string, defaults: ResolutionInputs) {
   if (!validateProjectId(projectId) || !UUID.test(projectId)) return fail("invalid_project", "projectId");
   if (provider !== "claude") return fail("unsupported_provider", "provider");
   if (!validateId(workType)) return fail("invalid_work_type", "workType");
+  // Refuse the default before looking for bindings for a role chosen only at ticket start.
+  if (workType === "research") return err({ code: "ticket_only", line: line("workType"), workType });
   if (typeof approvalCode !== "boolean") return fail("invalid_approval_code", "approvalCode");
   const passthrough = passthroughOf(input);
   if (passthrough === undefined || (passthrough && approvalCode)) return fail("invalid_passthrough", "passthrough");

@@ -16,18 +16,19 @@ export function resultBindings(
   servingBuild = "api",
 ): readonly Binding[] {
   const get =
-    (legacy: boolean): Handler =>
+    (mode: "legacy" | "research"): Handler =>
     async (caller, _input, { projectId, id }, _stepUp, _check, cleanResult) => {
       const context = await openForOwner(db, caller, projectId);
       if (!context || !validateItemId(id)) return undefined;
-      return read(context, id, cleanResult, legacy);
+      return read(context, id, cleanResult, mode);
     };
   async function read(
     context: ProjectContext,
     id: ItemId,
     cleanResult: Parameters<Handler>[5],
-    legacy = false,
+    mode: "legacy" | "research" | "direction",
   ): Promise<ResearchResult | undefined> {
+    const legacy = mode === "legacy";
     const scope = { projectId: context.projectId, itemId: id };
     const snapshot = await readTogether(context, async (read) => {
       const item = await read.item(id);
@@ -49,6 +50,8 @@ export function resultBindings(
       expectedRevision,
     } = snapshot;
     const file = await files?.get(context.projectId, resultDigest);
+    if (mode === "direction" && (!file || (!file.ok && file.error.kind === "io")))
+      throw new OperationProblem("POLICY_STORE_UNAVAILABLE");
     const result = file?.ok && readResearchResult(file.value, resultDigest);
     if (
       !result ||
@@ -75,8 +78,8 @@ export function resultBindings(
     };
   }
   return [
-    ["GetResult", get(true)],
-    ["GetResearchResult", get(false)],
+    ["GetResult", get("legacy")],
+    ["GetResearchResult", get("research")],
     [
       "SubmitDirection",
       async (caller, input, { projectId, id }, _stepUp, check, cleanResult) => {
@@ -89,7 +92,7 @@ export function resultBindings(
         const request = commandRequest("SubmitDirection", id, command, { ...payload }, servingBuild);
         const earlier = await storeCommand(replayCommand(context, request).then((receipt) => receipt ?? null));
         if (earlier) return earlier;
-        const data = await read(context, id, cleanResult);
+        const data = payload.choice === "decline" ? undefined : await read(context, id, cleanResult, "direction");
         const choices =
           data?.result.variant === "brief" && data.result.resultDigest === payload.resultDigest
             ? data.result.brief.body.directions.length

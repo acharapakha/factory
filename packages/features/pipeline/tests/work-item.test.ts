@@ -59,10 +59,11 @@ describe("WorkItemWorkflow", () => {
   });
   after(() => lab.env.teardown());
 
-  // The direction can arrive before the first assessment returns. A continuation must carry the committed brief.
-  test("research waits for the owner's direction, continues and delivers without shipping", async () => {
+  // A signal only prompts a read. The stored choice must still reach the next stage if its signal is lost.
+  test("research checks on signal and recovers a lost direction signal without shipping", async () => {
     const { entry } = shippedType("research");
     const plan = (id: string) => stage({ ...task(id), provider: "claude", roleMode: "code" });
+    let pending = 0;
     let chosen = false;
     await lab.item(
       {
@@ -72,7 +73,7 @@ describe("WorkItemWorkflow", () => {
       },
       {
         "pipeline.assessStage.v1": async ({ requestId, ...scope }) => {
-          if (!chosen) return { variant: "pending", evidenceRef: "brief" };
+          if (!chosen) return { variant: "pending", evidenceRef: `brief-${++pending}` };
           const brief = scope.stageId === "brief";
           return {
             variant: "passed",
@@ -86,17 +87,20 @@ describe("WorkItemWorkflow", () => {
         },
       },
       async (item) => {
-        await item.until("direction", (s) => s.awaitedEvidence === "brief");
-        await item.sleep("3 hours");
-        assert.equal(item.inputs("pipeline.assessStage.v1").length, 1);
+        await item.until("direction", (s) => s.awaitedEvidence === "brief-1");
         const visit = records(item).at(-1)?.enteredStage;
         assert.ok(visit);
-        chosen = true;
         await item.signal("pipeline.directionReceived.v1", {
           projectId: PROJECT,
           itemId: item.itemId,
           traversalId: visit.traversalId,
         });
+        await item.until("reread on signal", (s) => s.awaitedEvidence === "brief-2");
+        await lab.env.sleep("9 minutes");
+        assert.equal(item.inputs("pipeline.assessStage.v1").length, 2);
+        chosen = true;
+        await item.sleep("1 minute");
+        await item.called("pipeline.assessStage.v1", 3);
         const result = await item.result();
         assert.equal(result.item.tag, "closed");
         assert.equal(result.continuedRuns, 1);

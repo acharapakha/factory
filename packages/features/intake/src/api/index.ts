@@ -177,7 +177,7 @@ const TICKET_TYPES = ["ticket_without_validation", "ticket_with_review"];
 /** The project file sets the minimum. Each supported ticket type has its own selection rule. */
 export function chooseWorkType(projectWorkType: string, workTypes: readonly WorkTypePackEntry[], requested?: string) {
   const typeId = requested ?? projectWorkType;
-  if (![...TICKET_TYPES, "research"].includes(projectWorkType) || ![...TICKET_TYPES, "research"].includes(typeId))
+  if (!TICKET_TYPES.includes(projectWorkType) || (typeId !== "research" && !TICKET_TYPES.includes(typeId)))
     return err("unsupported_work_type");
   const [chosen, ...others] = workTypes.filter(({ definition }) => definition.typeId === typeId);
   if (!chosen || others.length > 0 || !validWorkTypeEntry(chosen)) return err("invalid_work_type");

@@ -298,7 +298,12 @@ export async function startHttp(
       const result = await scan({ params, command: input.value });
       if (result !== "clean") throw new OperationProblem(result);
     };
-    const cleanResult = async (value: unknown) => (await scan(value)) === "clean";
+    const cleanResult = async (value: unknown) => {
+      const result = await scan(value);
+      if (route.operationId === "SubmitDirection" && result !== "clean" && result !== "quarantined")
+        throw new OperationProblem(result);
+      return result === "clean";
+    };
     const researchRead = route.operationId === "GetResult" || route.operationId === "GetResearchResult";
     const result: unknown =
       researchRead || route.operationId === "SubmitDirection"

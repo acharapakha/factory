@@ -214,19 +214,17 @@ export function pipelineActivities({
         );
       };
       const outputId = first ? "brief" : "report";
-      if (
-        acceptedRevisionRef ||
-        (!first && stageId !== "investigate") ||
-        stored?.traversalId !== traversalId ||
-        !(await verify(stored, outputId))
-      )
+      if (acceptedRevisionRef || (!first && stageId !== "investigate") || stored?.traversalId !== traversalId)
         return reject(first ? "invalid_brief" : "invalid_report");
-      if (first) {
-        if (!direction) return { variant: "pending", evidenceRef: stored.artifactId };
-        if (direction.traversalId !== traversalId || direction.resultDigest !== stored.resultDigest)
-          return reject("invalid_brief");
+      if (first && direction) {
+        if (direction.traversalId !== traversalId) return reject("invalid_brief");
+        // A replacement run keeps the traversal, but the owner's direction belongs to the revoked run.
+        if (direction.resultDigest !== stored.resultDigest) return reject("runtime_revoked");
         if (direction.choice === "decline") return reject("direction_declined");
-      } else if (!(await verify(chosen, "brief"))) return reject("invalid_brief");
+      }
+      if (!(await verify(stored, outputId))) return reject(first ? "invalid_brief" : "invalid_report");
+      if (first && !direction) return { variant: "pending", evidenceRef: stored.artifactId };
+      if (!first && !(await verify(chosen, "brief"))) return reject("invalid_brief");
       return {
         variant: "passed",
         evidence: {

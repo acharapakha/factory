@@ -41,13 +41,17 @@ async function settle<T>(work: Promise<T>): Promise<T> {
 export function messagingActivities({ context, files }: MessagingOptions) {
   const { projectId } = context;
 
-  async function text(hash: string) {
+  async function bytes(hash: string) {
     const found = await files.get(projectId, hash);
     if (!found.ok) {
       if (found.error.kind === "io") throw new Error("The file store is not available");
       return refuse("invalid_request", `Stored text is not readable: ${found.error.kind}`);
     }
-    return new TextDecoder("utf-8", { fatal: true }).decode(found.value);
+    return found.value;
+  }
+
+  async function text(hash: string) {
+    return new TextDecoder("utf-8", { fatal: true }).decode(await bytes(hash));
   }
 
   async function bind(request: BatchRequest) {
@@ -105,8 +109,7 @@ export function messagingActivities({ context, files }: MessagingOptions) {
       const source = artifacts.find((a) => a.id === chosen?.artifactId);
       if (!chosen || !source || source.digest !== chosen.resultDigest)
         refuse("invalid_request", "Missing chosen brief");
-      const file = await files.get(projectId, chosen.resultDigest);
-      const brief = file.ok ? readResearchResult(file.value, chosen.resultDigest) : undefined;
+      const brief = readResearchResult(await bytes(chosen.resultDigest), chosen.resultDigest);
       if (
         brief?.kind !== "brief" ||
         brief.itemId !== run.itemId ||
