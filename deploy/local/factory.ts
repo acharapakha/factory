@@ -644,7 +644,7 @@ export function makeSecrets(at: Places): string {
 }
 
 /** Writes a file for this user only, whole or not at all. The new file is this start's own: no link can lead it away. */
-export function writePrivate(path: string, text: string, mode = 0o600): void {
+export function writePrivate(path: string, text: string | Buffer, mode = 0o600): void {
   const next = `${path}.${randomBytes(8).toString("hex")}.new`;
   try {
     writeFileSync(next, text, { mode, flag: "wx" });
@@ -655,22 +655,23 @@ export function writePrivate(path: string, text: string, mode = 0o600): void {
     throw error;
   }
 }
+/** Room for every change of the readiness, taken while there still is some. */
+const READINESS_BYTES = 4096;
 /**
  * Replaces what the API reads about this start. On a full disk it goes into the space that the file already has, so a
- * project can always be withdrawn. The API takes a half-written answer for none.
+ * project can always be withdrawn. JSON may end in spaces. The API takes a half-written answer for none.
  */
 export function writeReadiness(path: string, text: string): void {
+  const next = Buffer.from(text.padEnd(READINESS_BYTES));
   try {
-    writePrivate(path, text);
+    writePrivate(path, next);
   } catch (error) {
-    const next = Buffer.from(text);
     const size = lstatSync(path, { throwIfNoEntry: false })?.size ?? 0;
     if (next.length > size) throw error;
-    // JSON may end in spaces, so nothing of the old text is left behind it.
-    const padded = Buffer.concat([next, Buffer.alloc(size - next.length, " ")]);
+    const whole = Buffer.concat([next, Buffer.alloc(size - next.length, " ")]);
     const fd = openSync(path, constants.O_WRONLY | constants.O_NOFOLLOW);
     try {
-      if (writeSync(fd, padded, 0, size, 0) !== size) throw error;
+      if (writeSync(fd, whole, 0, size, 0) !== size) throw error;
     } finally {
       closeSync(fd);
     }

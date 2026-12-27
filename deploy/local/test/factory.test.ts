@@ -40,6 +40,7 @@ import {
   readStack,
   stackState,
   startLogins,
+  writeReadiness,
 } from "../factory.ts";
 import { type Program, type Projects, type Supervision, supervise } from "../supervisor.ts";
 import { reopen, waitForUpdate } from "../update.ts";
@@ -2208,6 +2209,28 @@ test("the project launcher needs only the database and login settings", (t) => {
   );
   assert.equal(env.TEMPORAL_ADDRESS, undefined);
   assert.deepEqual([env.PGHOST, env.PGPORT, env.PGDATABASE], ["127.0.0.1", "5543", "demo"]);
+});
+
+// Why: an addition that failed on a full disk leaves a longer list of projects, and the next one still has to be withdrawn.
+test("the readiness can still change, and also grow, when no new file can be written", (t) => {
+  const folder = home(t);
+  const file = join(folder, "readiness.json");
+  const read = () => JSON.parse(readFileSync(file, "utf8"));
+  writeReadiness(file, JSON.stringify({ served: ["a"], ready: ["a"] }));
+  chmodSync(folder, 0o500);
+  try {
+    for (const next of [
+      { served: ["a", "a longer name"], ready: [] },
+      { served: [], ready: [] },
+    ]) {
+      writeReadiness(file, JSON.stringify(next));
+      assert.deepEqual(read(), next);
+    }
+    assert.throws(() => writeReadiness(file, JSON.stringify("x".repeat(5000))), { code: "EACCES" });
+    assert.deepEqual(read(), { served: [], ready: [] });
+  } finally {
+    chmodSync(folder, 0o700);
+  }
 });
 
 // Why: an unfinished setup without its file holds up updates, and the log sends the owner to this command.
