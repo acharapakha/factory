@@ -19,6 +19,8 @@ const EXAMPLES = [
   "human-desk/DeskPage",
   "intake/TicketQueue",
   "intake/TicketText",
+  "projects/InstanceProjects",
+  "projects/RequestProjectResult",
   "usage/SpendRollup",
   "work/WorkList",
   "work/WorkReview",

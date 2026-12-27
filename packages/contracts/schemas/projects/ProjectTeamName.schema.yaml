@@ -1,7 +1,6 @@
 $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:projects:ProjectTeamName:1
 title: ProjectTeamName
-$comment: "lifecycle: draft."
 description: A Linear team name or search key without surrounding whitespace, control characters or line breaks.
 type: string
 minLength: 1

@@ -33,6 +33,7 @@ export {
   checkSessionProbeResult,
   checkStagedAdoption,
   checkUsageCorrections,
+  PROJECT_PROBLEMS,
   RULE_REPORT_CAP,
   RULES,
   type RuleContext,

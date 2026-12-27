@@ -399,6 +399,49 @@ test("a refusal names the project in the way only to a login that can open it", 
   }
 });
 
+// Why: clients pass over what they don't know, so nothing would stop a private field on its way to them.
+test("a launcher's record with a field, a step or a reason of its own is not shown", async (t) => {
+  const { ask, as, progress } = await setup(t);
+  await ask("chat");
+  const shown = async (state: object) => {
+    progress("docs", { projectId: second, ...state });
+    const list = await as("owner").listInstanceProjects();
+    assert.ok(!JSON.stringify(list).includes("private"));
+    return row(list, "docs")[0];
+  };
+  const refused = (problem: object) => shown({ state: "refused", problem: { step: "checking", ...problem } });
+  const match = { key: "DOC", name: "Docs" };
+  const matches = [match, { ...match, key: "DOC2" }];
+  assert.deepEqual((await shown({ state: "checking", found }))?.found, found);
+  assert.deepEqual((await refused({ code: "team_ambiguous", matches }))?.problem?.matches, matches);
+  const noted = { note: "private" };
+  for (const state of [
+    { state: "checking", found: { ...found, ...noted } },
+    { state: "checking", found: { ...found, team: { ...match, ...noted } } },
+  ])
+    assert.equal((await shown(state))?.found, undefined);
+  for (const problem of [
+    { code: "team_ambiguous", matches: matches.map((each) => ({ ...each, ...noted })) },
+    { code: "team_not_found", ...noted },
+    { code: "private" },
+    { code: "setup_failed", step: "private" },
+  ])
+    assert.equal((await refused(problem))?.state, "checking");
+
+  // Each reason and each step that the contract names is still passed on.
+  const contract = new URL("../../../packages/contracts/documents/openapi.instance.v1.json", import.meta.url);
+  const { ProjectRequestProblemCode_v1: codes, InstanceProjects_v1: list } = JSON.parse(readFileSync(contract, "utf8"))
+    .components.schemas;
+  const { step: steps } = list.properties.projects.items.properties.problem.properties;
+  for (const code of codes["x-extensible-enum"]) {
+    if (code === "database_unavailable") continue;
+    const more = code === "team_ambiguous" ? { matches } : code === "name_in_use" ? { subject: "docs" } : {};
+    assert.equal((await refused({ code, ...more }))?.problem?.code, code);
+  }
+  for (const step of steps["x-extensible-enum"])
+    assert.equal((await refused({ code: "setup_failed", step }))?.problem?.step, step);
+});
+
 // Why: clients refuse a whole list for one bad row, so one odd file would hide every project.
 test("the list stays readable when files and launcher disagree", async (t) => {
   const { ask, as, publish, progress, folder } = await setup(t);

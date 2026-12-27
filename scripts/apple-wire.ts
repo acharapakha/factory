@@ -20,18 +20,22 @@ const READS = [
   "GetTicketQueue",
   "GetWorkReview",
   "GetWorkStatus",
+  "ListInstanceProjects",
   "ListWork",
 ];
 /** The commands they send. All of them answer with a receipt. */
 const WRITES = [
   "CancelWork",
+  "ControlProjectLifecycle",
   "IssueApprovalChallenge",
   "ResumeWork",
   "SubmitApprovalDecision",
   "SubmitIntake",
   "WithdrawApproval",
 ];
-const DOCUMENT = "packages/contracts/published/http/v1/openapi.public.v1.json";
+/** What they ask for in plain JSON. The answer is the state of the request, and no receipt. */
+const REQUESTS = ["RequestProject"];
+const DOCUMENTS = ["public", "instance"].map((name) => `packages/contracts/published/http/v1/openapi.${name}.v1.json`);
 
 interface Schema {
   readonly $ref?: string;
@@ -77,8 +81,9 @@ interface Written {
 }
 
 export function wireSwift(root: string): string {
-  const document: Document = JSON.parse(readFileSync(join(root, DOCUMENT), "utf8"));
-  const { schemas } = document.components;
+  const documents = DOCUMENTS.map((path): Document => JSON.parse(readFileSync(join(root, path), "utf8")));
+  const paths = documents.flatMap((document) => Object.entries(document.paths));
+  const schemas: Document["components"]["schemas"] = Object.assign({}, ...documents.map((d) => d.components.schemas));
   const wanted: string[] = [];
   /** What is sent, with all its parts. */
   const sent = new Set<string>();
@@ -192,7 +197,7 @@ export function wireSwift(root: string): string {
     ];
   }
 
-  const reads = Object.entries(document.paths)
+  const reads = paths
     .flatMap(([path, { get }]) => (get && READS.includes(get.operationId) ? [{ path, get }] : []))
     .toSorted((a, b) => a.get.operationId.localeCompare(b.get.operationId));
   if (reads.length !== READS.length) throw new Error("The contract lacks a read that the apps make.");
@@ -211,7 +216,7 @@ export function wireSwift(root: string): string {
     ];
   });
 
-  const writes = Object.entries(document.paths)
+  const writes = paths
     .flatMap(([path, { post }]) => (post && WRITES.includes(post.operationId) ? [{ path, post }] : []))
     .toSorted((a, b) => a.post.operationId.localeCompare(b.post.operationId));
   if (writes.length !== WRITES.length) throw new Error("The contract lacks a command that the apps send.");
@@ -230,6 +235,24 @@ export function wireSwift(root: string): string {
     return [
       `  static func ${name(post.operationId)}(${parameters.join(", ")}, command: UUID, expectedRevision: String${optional}, payload: ${type}) -> Write<${type}> {`,
       `    Write(operation: "${post.operationId}", path: "${filled}", body: .init(command, "${schemaId.const}", expectedRevision, payload))`,
+      "  }",
+    ];
+  });
+
+  const requests = paths
+    .flatMap(([path, { post }]) => (post && REQUESTS.includes(post.operationId) ? [{ path, post }] : []))
+    .toSorted((a, b) => a.post.operationId.localeCompare(b.post.operationId));
+  if (requests.length !== REQUESTS.length) throw new Error("The contract lacks a request that the apps send.");
+  const asks = requests.map(({ path, post }) => {
+    const body = post.requestBody?.content?.["application/json"]?.schema.$ref;
+    const answer = post.responses["202"]?.content?.["application/json"]?.schema.$ref;
+    if (body === undefined || answer === undefined || post.parameters?.length)
+      throw new Error(`Not a plain request: ${post.operationId}`);
+    const type = reference(body);
+    sent.add(type);
+    return [
+      `  static func ${name(post.operationId)}(_ body: ${type}) -> Ask<${type}, ${reference(answer)}> {`,
+      `    Ask(operation: "${post.operationId}", path: "${path}", body: body)`,
       "  }",
     ];
   });
@@ -259,7 +282,7 @@ ${indent([...types])
 }
 
 extension Wire {
-${[...functions, ...sends].flat().join("\n")}
+${[...functions, ...sends, ...asks].flat().join("\n")}
 }
 `;
 }

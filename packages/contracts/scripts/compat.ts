@@ -56,6 +56,8 @@ const FIX: Readonly<Record<string, string>> = {
   "closed-object-opened":
     "Keep the answer closed or publish a new major version (old validators reject unknown fields)",
   "open-object-closed": "Keep the input open or publish a new major version (old senders may supply extra fields)",
+  "open-object-field-required":
+    "Keep the field optional or publish a new major version (an earlier factory answers without it)",
   "digest-rule-changed": "Revert the x-factory-digest or x-factory-set change or publish a new major",
   "directional-old-to-new": "Revert the breaking schema change or publish a new major",
   "directional-new-to-old": "Revert the breaking schema change or publish a new major",
@@ -69,6 +71,13 @@ const FIX: Readonly<Record<string, string>> = {
   "version-bump-required": "Bump the version to match the required change level",
   "event-removed": "Restore the published event type",
   "event-binding-changed": "Keep event data schema and envelope stable on the same major",
+};
+
+const SHAPE_VERB: Readonly<Record<ShapeRule, string>> = {
+  "closed-object-field-added": "adds",
+  "closed-object-opened": "opens",
+  "open-object-closed": "closes",
+  "open-object-field-required": "requires",
 };
 
 export interface CompatOptions {
@@ -318,7 +327,7 @@ export function compatCheck(
     const id = ref ? (componentIds.get(ref) ?? ref) : label;
     const source = curById.get(id)?.file;
     const subject = source || !ref ? id : `${label} ${ref}`;
-    const what = `${subject} ${rule === "closed-object-field-added" ? "adds" : rule === "closed-object-opened" ? "opens" : "closes"} ${path || "/"}`;
+    const what = `${subject} ${SHAPE_VERB[rule]} ${path || "/"}`;
     const key = JSON.stringify([rule, source ?? file, what]);
     if (reported.has(key)) return;
     reported.add(key);

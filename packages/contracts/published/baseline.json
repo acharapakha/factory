@@ -4,8 +4,8 @@
   "http": ["http/v1/openapi.public.v1.json", "http/v1/openapi.instance.v1.json"],
   "files": {
     "http/v1/openapi.public.v1.json": "sha256:bc7bdc658e81c8a623a5929aca64260833ef0891ba0c476f4db89a5cc7065904",
-    "http/v1/openapi.instance.v1.json": "sha256:0482ed9d99c5b54130c75256dc0e0c117639330bf1a7e0124fcf4958d892e531",
-    "compat/v1/openapi.compat.v1.json": "sha256:6882866e4e948f6587dbc02eaf443e8696360e67039221463795fd20aceb3d7c"
+    "http/v1/openapi.instance.v1.json": "sha256:35cb6ecdbd1c07cb59f74ed04aa7af1426b3701d8516a414bf218e2966a339c8",
+    "compat/v1/openapi.compat.v1.json": "sha256:fb8a25c77581c04fdbdfcfc0d679ca5bc91e47d5db10728d2111b5f2a574f800"
   },
   "families": {
     "attach/v1": {
@@ -9104,6 +9104,262 @@
               "WithdrawApproval"
             ]
           }
+        },
+        "urn:factory:projects:InstanceProjectState:1": {
+          "name": "InstanceProjectState",
+          "digest": "sha256:6f4aa69bc60d3d18527f269914f85ea82b0b930961ad2d681dc9a0f550abbcd9",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:factory:projects:InstanceProjectState:1",
+            "title": "InstanceProjectState",
+            "description": "Current state of a project or a request to add it.",
+            "type": "string",
+            "x-factory-open": true,
+            "x-extensible-enum": [
+              "checking",
+              "setting_up",
+              "starting",
+              "ready",
+              "down",
+              "paused",
+              "refused",
+              "archived"
+            ]
+          }
+        },
+        "urn:factory:projects:InstanceProjects:1": {
+          "name": "InstanceProjects",
+          "digest": "sha256:e6ad69d2bcc5b574f3a40765ba77d0869c9162c834c487902c71c10bfe05e81b",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:factory:projects:InstanceProjects:1",
+            "title": "InstanceProjects",
+            "description": "Projects of this instance, with the requests to add or change one.",
+            "type": "object",
+            "x-factory-open": true,
+            "required": ["acceptsProjects", "projects"],
+            "properties": {
+              "acceptsProjects": { "type": "boolean" },
+              "closedBecause": {
+                "description": "The reason additions are closed when acceptsProjects is false.",
+                "type": "string",
+                "x-factory-open": true,
+                "x-extensible-enum": ["maintenance", "restart_needed", "launcher_gone"]
+              },
+              "projects": {
+                "type": "array",
+                "items": {
+                  "description": "A project, or a request. projectId names the project that the row stands for. changeOf names the project that a request wants to change. It is there exactly when the row's state is that of such a request, under way or refused. On the project's own row it equals projectId. A refused change is a row of its own, without projectId. A row with changeOf has neither repository nor linearTeam. A request to add a project has both.",
+                  "type": "object",
+                  "x-factory-open": true,
+                  "required": ["name", "state"],
+                  "properties": {
+                    "name": { "$ref": "urn:factory:projects:ProjectName:1" },
+                    "projectId": { "$ref": "urn:factory:common:ProjectId:1" },
+                    "revision": { "$ref": "urn:factory:common:Id:1" },
+                    "requestId": {
+                      "description": "The client-generated ID of the latest request, visible only to the caller who submitted it. For a change it is the ID of the command.",
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "changeOf": { "$ref": "urn:factory:common:ProjectId:1" },
+                    "repository": { "$ref": "urn:factory:projects:ProjectRepository:1" },
+                    "linearTeam": { "$ref": "urn:factory:projects:ProjectTeamName:1" },
+                    "state": { "$ref": "urn:factory:projects:InstanceProjectState:1" },
+                    "since": { "$ref": "urn:factory:common:Instant:1" },
+                    "found": {
+                      "type": "object",
+                      "x-factory-open": true,
+                      "required": [
+                        "repository",
+                        "account",
+                        "baseBranch",
+                        "team",
+                        "profile",
+                        "model",
+                        "effort",
+                        "workType",
+                        "allowedHosts",
+                        "skippedPaths"
+                      ],
+                      "properties": {
+                        "repository": { "$ref": "urn:factory:projects:ProjectRepository:1" },
+                        "account": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$" },
+                        "baseBranch": { "$ref": "urn:factory:tools:GitBranchName:1" },
+                        "team": { "$ref": "urn:factory:projects:ProjectTeamMatch:1" },
+                        "profile": { "$ref": "urn:factory:common:Id:1" },
+                        "model": { "$ref": "urn:factory:common:Id:1" },
+                        "effort": { "$ref": "urn:factory:common:Id:1" },
+                        "workType": { "$ref": "urn:factory:common:Id:1" },
+                        "allowedHosts": { "type": "array", "maxItems": 0, "items": { "type": "string" } },
+                        "skippedPaths": {
+                          "description": "Protective path patterns from the source project that were omitted.",
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "maxLength": 1024,
+                            "pattern": "^(?!\\s{1,1024}$)[^\\p{Cc}\\p{Cs}\\p{Zl}\\p{Zp}]{1,1024}$"
+                          }
+                        }
+                      }
+                    },
+                    "problem": {
+                      "type": "object",
+                      "x-factory-open": true,
+                      "required": ["step", "code"],
+                      "properties": {
+                        "step": {
+                          "description": "Checking, or the setup step where the problem occurred.",
+                          "type": "string",
+                          "x-factory-open": true,
+                          "x-extensible-enum": [
+                            "checking",
+                            "temporal_route",
+                            "nats_account",
+                            "storage_root",
+                            "knowledge_index",
+                            "repository_copy",
+                            "ticket_tracker",
+                            "settings",
+                            "runtime_release",
+                            "capacity",
+                            "access"
+                          ]
+                        },
+                        "code": { "$ref": "urn:factory:projects:ProjectRequestProblemCode:1" },
+                        "subject": { "$ref": "urn:factory:projects:ProjectName:1" },
+                        "ticket": {
+                          "description": "The tracker's key of the open ticket, such as DOC-12. Never its title.",
+                          "type": "string",
+                          "pattern": "^[A-Z][A-Z0-9]{0,15}-[1-9][0-9]{0,9}$"
+                        },
+                        "matches": { "type": "array", "items": { "$ref": "urn:factory:projects:ProjectTeamMatch:1" } }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "urn:factory:projects:ProjectRepository:1": {
+          "name": "ProjectRepository",
+          "digest": "sha256:5b640212be9593d8705849c999955eed025a181c9400ad1428e85fe96602619a",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:factory:projects:ProjectRepository:1",
+            "title": "ProjectRepository",
+            "description": "A GitHub owner and repository, optionally prefixed by https://github.com/ and followed by a .git suffix and a trailing slash. The repository name alone is 1 to 100 characters.",
+            "type": "string",
+            "maxLength": 164,
+            "pattern": "^(?:https://github\\.com/)?[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}/(?!\\.{0,2}(?:\\.[gG][iI][tT])?/?$)(?!.{0,100}(?:\\.[gG][iI][tT]){2}/?$)[A-Za-z0-9._-]{1,100}(?:\\.[gG][iI][tT])?/?$"
+          }
+        },
+        "urn:factory:projects:ProjectRequestProblemCode:1": {
+          "name": "ProjectRequestProblemCode",
+          "digest": "sha256:8a4ae8c824dc725de6f9dd621bb727889b98eb280e914f029939c6473a14b75b",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:factory:projects:ProjectRequestProblemCode:1",
+            "title": "ProjectRequestProblemCode",
+            "description": "A problem while checking or setting up a project request.",
+            "type": "string",
+            "x-factory-open": true,
+            "x-extensible-enum": [
+              "repository_not_found",
+              "repository_empty",
+              "no_push_access",
+              "github_login",
+              "linear_login",
+              "team_not_found",
+              "team_ambiguous",
+              "team_in_use",
+              "repository_in_use",
+              "name_in_use",
+              "too_many_projects",
+              "passthrough_on",
+              "project_files_invalid",
+              "factory_outdated",
+              "setup_failed",
+              "database_unavailable",
+              "ticket_open",
+              "project_stopped",
+              "custom_profiles"
+            ]
+          }
+        },
+        "urn:factory:projects:ProjectTeamMatch:1": {
+          "name": "ProjectTeamMatch",
+          "digest": "sha256:9924f11a4adadb928e7247041cb64b9f4b13a78e3c10914d7b5cfc308fd5deeb",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:factory:projects:ProjectTeamMatch:1",
+            "title": "ProjectTeamMatch",
+            "description": "A Linear team identified by its key and name.",
+            "type": "object",
+            "x-factory-open": true,
+            "required": ["key", "name"],
+            "properties": {
+              "key": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" },
+              "name": { "$ref": "urn:factory:projects:ProjectTeamName:1" }
+            }
+          }
+        },
+        "urn:factory:projects:ProjectTeamName:1": {
+          "name": "ProjectTeamName",
+          "digest": "sha256:2521f2a566dc86029dd479132b7ba4b0753ff5c1604b66481a6f282bd8f6a103",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:factory:projects:ProjectTeamName:1",
+            "title": "ProjectTeamName",
+            "description": "A Linear team name or search key without surrounding whitespace, control characters or line breaks.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100,
+            "pattern": "^[^\\s\\p{Cc}\\p{Cs}](?:[^\\p{Cc}\\p{Cs}\\p{Zl}\\p{Zp}]{0,98}[^\\s\\p{Cc}\\p{Cs}])?$"
+          }
+        },
+        "urn:factory:projects:RequestProjectInput:1": {
+          "name": "RequestProjectInput",
+          "digest": "sha256:f7a6f0f4ecb85350f3dd41801190652084072977ef1be431e8c57d6a7819c750",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:factory:projects:RequestProjectInput:1",
+            "title": "RequestProjectInput",
+            "description": "Request a project from a GitHub repository and a Linear team. Reusing the client-generated requestId with the same content returns the same request. Reusing it with different content gives IDEMPOTENCY_CONFLICT.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["requestId", "repository", "linearTeam"],
+            "properties": {
+              "requestId": { "type": "string", "format": "uuid" },
+              "repository": { "$ref": "urn:factory:projects:ProjectRepository:1" },
+              "linearTeam": { "$ref": "urn:factory:projects:ProjectTeamName:1" },
+              "name": { "$ref": "urn:factory:projects:ProjectName:1" }
+            }
+          }
+        },
+        "urn:factory:projects:RequestProjectResult:1": {
+          "name": "RequestProjectResult",
+          "digest": "sha256:4ef79d8c79c22a1288f4a569179753d11f82ce65e384dc825178c584d3c09860",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:factory:projects:RequestProjectResult:1",
+            "title": "RequestProjectResult",
+            "description": "The status of the accepted request, also visible on the instance project list.",
+            "type": "object",
+            "x-factory-open": true,
+            "required": ["requestId", "name", "state", "since"],
+            "properties": {
+              "requestId": { "type": "string", "format": "uuid" },
+              "name": { "$ref": "urn:factory:projects:ProjectName:1" },
+              "state": {
+                "type": "string",
+                "x-factory-open": true,
+                "x-extensible-enum": ["checking", "setting_up", "starting", "ready", "down", "refused"]
+              },
+              "since": { "$ref": "urn:factory:common:Instant:1" }
+            }
+          }
         }
       },
       "declarations": {},
@@ -9183,7 +9439,74 @@
           }
         ],
         "urn:factory:projects:ProjectName:1": [{ "name": "basic", "value": "demo-project" }],
-        "urn:factory:projects:ProjectOperationId:1": [{ "name": "known", "value": "GetProjectCapabilities" }]
+        "urn:factory:projects:ProjectOperationId:1": [{ "name": "known", "value": "GetProjectCapabilities" }],
+        "urn:factory:projects:InstanceProjectState:1": [{ "name": "checking", "value": "checking" }],
+        "urn:factory:projects:InstanceProjects:1": [
+          {
+            "name": "projects-and-requests",
+            "value": {
+              "acceptsProjects": false,
+              "closedBecause": "maintenance",
+              "projects": [
+                { "name": "factory", "projectId": "51c046a4-4d4a-4a46-92c7-8fd5d76ff6fc", "state": "ready" },
+                {
+                  "name": "docs",
+                  "requestId": "2f7b755a-3ca4-4a46-92c7-8fd5d76ff6fc",
+                  "repository": "acme/docs",
+                  "linearTeam": "DOC",
+                  "projectId": "a2fd46a4-4d4a-4a46-92c7-8fd5d76ff6fc",
+                  "state": "starting",
+                  "since": "2026-12-27T14:02:11.000Z",
+                  "found": {
+                    "repository": "acme/docs",
+                    "account": "acme-dev",
+                    "baseBranch": "trunk",
+                    "team": { "key": "DOC", "name": "Docs" },
+                    "profile": "main",
+                    "model": "default",
+                    "effort": "medium",
+                    "workType": "ticket_with_review",
+                    "allowedHosts": [],
+                    "skippedPaths": ["tools/release/**"]
+                  }
+                },
+                {
+                  "name": "site",
+                  "requestId": "ccf66655-c353-4da7-a18d-c721c56e86ed",
+                  "repository": "acme/site",
+                  "linearTeam": "Factory",
+                  "state": "refused",
+                  "problem": { "step": "checking", "code": "team_in_use", "subject": "factory" }
+                }
+              ]
+            }
+          }
+        ],
+        "urn:factory:projects:ProjectRepository:1": [{ "name": "docs", "value": "acme/docs" }],
+        "urn:factory:projects:ProjectRequestProblemCode:1": [{ "name": "ambiguous-team", "value": "team_ambiguous" }],
+        "urn:factory:projects:ProjectTeamMatch:1": [{ "name": "docs", "value": { "key": "DOC", "name": "Docs" } }],
+        "urn:factory:projects:ProjectTeamName:1": [{ "name": "docs", "value": "Docs" }],
+        "urn:factory:projects:RequestProjectInput:1": [
+          {
+            "name": "docs",
+            "value": {
+              "requestId": "2f7b755a-3ca4-4a46-92c7-8fd5d76ff6fc",
+              "repository": "https://github.com/acme/docs",
+              "linearTeam": "Docs"
+            }
+          }
+        ],
+        "urn:factory:projects:RequestProjectResult:1": [
+          {
+            "name": "checking",
+            "value": {
+              "requestId": "2f7b755a-3ca4-4a46-92c7-8fd5d76ff6fc",
+              "name": "docs",
+              "state": "checking",
+              "since": "2026-12-27T14:02:11.000Z"
+            }
+          }
+        ]
       }
     },
     "publication/v1": {
