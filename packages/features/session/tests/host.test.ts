@@ -20,6 +20,7 @@ import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { createRunFolder, faultsOf, HostProblem, openTurn } from "@acharapakha/factory-platform/host-program";
 import { RuntimeFault } from "@acharapakha/factory-ports/worker-runtime";
 import { aRelease } from "@acharapakha/factory-testkit";
+import { temporalLog } from "@acharapakha/factory-testkit/temporal-log";
 import { ApplicationFailure, CancelledFailure } from "@temporalio/activity";
 import { MockActivityEnvironment } from "@temporalio/testing";
 import { Refusal } from "../src/activities/host/index.ts";
@@ -960,7 +961,10 @@ test("stop interrupts the handle and a deadline reports timeout", async (t) => {
   for (const deadline of [false, true]) {
     const f = fixtureHost(t);
     // The host keeps 15 seconds of the activity's time for the clean-up.
-    const activity = new MockActivityEnvironment({ startToCloseTimeoutMs: deadline ? 15_200 : 60_000 });
+    const activity = new MockActivityEnvironment(
+      { startToCloseTimeoutMs: deadline ? 15_200 : 60_000 },
+      { logger: temporalLog },
+    );
     const interrupted = Promise.withResolvers<void>();
     f.state.interrupted = interrupted.resolve;
     f.state.turn = async function* () {

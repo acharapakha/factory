@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
+import { fileURLToPath } from "node:url";
 
 interface Observed {
   readonly costReads: number;
@@ -104,4 +105,31 @@ export async function factoryEnvironment(t: TestContext, baseUrl: string) {
   const state = await mkdtemp(join(tmpdir(), "factory-terminal-"));
   t.after(() => rm(state, { recursive: true, force: true }));
   return { FACTORY_API_URL: baseUrl, FACTORY_STATE_DIR: state, FACTORY_TOKEN: "synthetic-alice" };
+}
+
+/** The terminal program and a server in the given scenario. */
+export async function setup(t: TestContext, scenario?: string, report?: object | null) {
+  const server = await terminalServer(t, scenario, report);
+  const env = await factoryEnvironment(t, server.baseUrl);
+  const main = fileURLToPath(new URL("../src/main.ts", import.meta.url));
+  const run = (args: string[], answers?: string[]) =>
+    new Promise<{ status: number | string | null; stdout: string; stderr: string }>((resolve) => {
+      const tty = answers ? ["--import", "data:text/javascript,process.stdin.isTTY=true"] : [];
+      const child = execFile(
+        process.execPath,
+        [...tty, main, ...args],
+        { env, timeout: 5000 },
+        (error, stdout, stderr) => resolve({ status: error ? (error.code ?? null) : 0, stdout, stderr }),
+      );
+      if (answers)
+        child.stderr?.on("data", (chunk: string) => {
+          if (chunk.includes("Type yes to start this ticket:")) child.stdin?.write(`${answers.shift()}\n`);
+        });
+    });
+  return {
+    ...server,
+    stateDir: env.FACTORY_STATE_DIR,
+    run: (...args: string[]) => run(args),
+    terminal: (answer: string, ...args: string[]) => run(args, answer.split("\n")),
+  };
 }

@@ -15,6 +15,21 @@ import {
   toAssessmentRecord,
 } from "./fixtures.ts";
 
+// Only an objection speaks for the reviewer. A missing review must explain why.
+test("O9 distinguishes an objection from a missing review", () => {
+  for (const [review, code, subjects] of [
+    ["ask_owner", "unfavourable", []],
+    ["not_started", "abstention", ["not_started"]],
+  ] as const) {
+    const result = decisions.assessGate(cleanFacts({ review }));
+    assert.equal(result.verdict, "owner_required");
+    assert.partialDeepStrictEqual(
+      result.findings.find((f) => f.rule === "O9"),
+      { effect: "asks_owner", code, subjects },
+    );
+  }
+});
+
 // Why: under always_ask or a human_only merge policy, the gate must ask the owner with policy_always_ask and leave unproved questions undetermined.
 test("O1 asks the owner under always_ask or human_only merge policy with undetermined questions", () => {
   const result = decisions.assessGate(cleanFacts({ policy: "always_ask", mergePolicy: "ship_gate" }));

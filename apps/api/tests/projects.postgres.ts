@@ -420,7 +420,11 @@ test("the API names a missing runner project at startup", async () => {
   const missing = crypto.randomUUID();
   const api = spawn(process.execPath, ["src/main.ts"], {
     cwd: new URL("../", import.meta.url),
-    env: apiEnvironment(`${known.projectId},${missing}`),
+    env: {
+      ...apiEnvironment(`${known.projectId},${missing}`),
+      FACTORY_BOOT_ID: crypto.randomUUID(),
+      FACTORY_READINESS_FILE: join(root, "not-yet-published"),
+    },
     timeout: 30_000,
   });
   let message = "";
@@ -431,6 +435,79 @@ test("the API names a missing runner project at startup", async () => {
   const [code] = await once(api, "close");
   assert.equal(code, 1, message);
   assert.ok(message.includes(missing), message);
+});
+
+// The runner reports its checks before the launcher can mark a new project ready.
+test("runner answers follow publication and still require the gateway grant", async () => {
+  const { projectId, run } = project("published");
+  await run();
+  const added = project("added");
+  await added.run();
+  const code = `
+    import assert from "node:assert/strict";
+    import { writeFileSync } from "node:fs";
+    import { liveAnswers } from "@acharapakha/factory-features/session/activities/host";
+    import { operatorClient } from "@acharapakha/factory-testkit/postgres";
+    import { projectReadiness } from "./src/bindings/readiness.ts";
+    import { startRunnerAnswers } from "./src/bindings/runner.ts";
+    import { waiting } from "./tests/fixtures/readiness.ts";
+    const added = process.argv[1];
+    const { FACTORY_PROJECTS: projectId, FACTORY_BOOT_ID: bootId, FACTORY_READINESS_FILE: file } = process.env;
+    const publish = (served, id = bootId) =>
+      writeFileSync(file, JSON.stringify({ bootId: id, served, ready: [] }), { mode: 0o600 });
+    const checked = [];
+    const server = await startRunnerAnswers(process.env, projectReadiness(process.env), async q => {
+      checked.push(q.projectId);
+      return true;
+    });
+    const host = id => liveAnswers({ projectId: id, key: "k".repeat(43), url: server.url });
+    const ask = id => host(id).checked({ projectId: id, runnerStart: 1, sequence: 1, passed: [] });
+    try {
+      await assert.rejects(ask(projectId));
+      publish([projectId]);
+      assert.equal(await ask(projectId), true);
+      assert.equal(await host(projectId).open({ projectId }), false);
+      publish([projectId, added]);
+      assert.equal(await ask(added), true);
+      // Starting before publication must still leave room for eight simultaneous lookups.
+      const operator = await operatorClient();
+      try {
+        await operator.query("begin");
+        await operator.query("select id from public.projects where id=$1 for update", [added]);
+        const reads = Promise.allSettled(Array.from({ length: 8 }, () => host(added).open({ projectId: added })));
+        await waiting(operator, 8);
+        await operator.query("commit");
+        assert.ok((await reads).every(result => result.status === "fulfilled" && result.value === false));
+      } finally {
+        await operator.end();
+      }
+      const unknown = crypto.randomUUID();
+      publish([projectId, unknown]);
+      const refused = await fetch(server.url + "/host/v1/projects/" + unknown + "/checked", {
+        method: "POST",
+        headers: { authorization: "Bearer " + "k".repeat(43) },
+        body: JSON.stringify({ projectId: unknown, runnerStart: 1, sequence: 1, passed: [] }),
+      });
+      assert.equal(refused.status, 409);
+      assert.deepEqual(await refused.json(), { code: "scope_mismatch" });
+      publish([]);
+      await assert.rejects(ask(projectId));
+      publish([projectId], crypto.randomUUID());
+      await assert.rejects(ask(projectId));
+      assert.deepEqual(checked, [projectId, added]);
+    } finally {
+      await server.close();
+    }
+  `;
+  execFileSync(process.execPath, ["--input-type=module", "--eval", code, added.projectId], {
+    cwd: new URL("../", import.meta.url),
+    env: {
+      ...apiEnvironment(projectId),
+      FACTORY_BOOT_ID: crypto.randomUUID(),
+      FACTORY_READINESS_FILE: join(root, "ready"),
+    },
+    timeout: 30_000,
+  });
 });
 
 // A half-made project must stay closed, say which step is missing and be finished by the same command.
@@ -1261,41 +1338,59 @@ for (const [writer, reviewer, type] of [
       import assert from "node:assert/strict";
       import { liveAnswers } from "@acharapakha/factory-features/session/activities/host";
       import { openItems } from "./src/bindings/items.ts";
+      import { projectReadiness } from "./src/bindings/readiness.ts";
       import { startRunnerAnswers } from "./src/bindings/runner.ts";
       import { itemSource } from "./tests/fixtures/items-service.ts";
       const { projectId, caller, checks, explicit, writer, reviewer } = JSON.parse(process.argv[1]);
       const { reader } = await itemSource(projectId);
+      let now = 0;
+      const readiness = projectReadiness(process.env);
       const items = await openItems(process.env, ({ connectorInstanceId, allowedTeamIds: [teamId] }) => ({
         async getIssue(ref) {
           const { value } = await reader.getIssue(ref);
           const { state, authorship } = value;
           return { ok: true, value: { ...value, teamId, state: { ...state, teamId }, authorship: { ...authorship, connectorInstanceId } } };
         }
-      }), { approvalCode: true });
-      const server = await startRunnerAnswers(process.env, items.checked);
+      }), { approvalCode: true }, readiness, () => now);
+      const server = await startRunnerAnswers(process.env, readiness, items.checked);
       const live = liveAnswers({ projectId, key: "k".repeat(43), url: server.url });
       const [, submit] = items.bindings.find(([name]) => name === "SubmitIntake");
       const start = (commandId, workType = "ticket_with_review") => submit(caller, { commandId, schemaId: "urn:factory:intake:SubmitIntake:1",
         payload: { ticketRef: "EX-6", workType } }, { projectId });
       try {
+        const report = (runnerStart, sequence, passed) => live.checked({ projectId, runnerStart, sequence, passed });
+        const first = writer === "chain" ? "main" : writer;
+        // Only the fallback writer passed its check.
+        const all = checks.filter(([id]) => writer !== "chain" || id !== "main").map(([, check]) => check);
+        const blocked = async (commandId, profile) =>
+          assert.equal((await start(commandId)).decline?.recovery.recoveryRef, "profile_not_checked:" + profile);
+        await blocked("before", first);
         if (explicit) {
           // Research has no binding of its own. It waits for the check of the project's profile.
-          assert.equal((await start("research", "research")).decline.recovery.recoveryRef, "profile_not_checked:main");
-          assert.equal((await start("before")).decline.recovery.recoveryRef, "profile_not_checked:" + (writer === "chain" ? "main" : writer));
-          const others = checks.filter(([id]) => id !== reviewer).map(([, check]) => check);
-          await live.checked({ projectId, passed: others });
-          assert.equal((await start("partial")).decline.recovery.recoveryRef, "profile_not_checked:" + reviewer);
+          assert.equal((await start("research", "research")).decline?.recovery.recoveryRef, "profile_not_checked:main");
+          await report(1, 1, checks.filter(([id]) => id !== reviewer).map(([, check]) => check));
+          await blocked("partial", reviewer);
           if (writer === "chain") {
             // Both roles have a checked profile, but both would use Claude.
-            await live.checked({ projectId, passed: checks.filter(([id]) => id !== "second").map(([, check]) => check) });
-            assert.equal((await start("same")).decline?.recovery.recoveryRef, "profile_not_checked:second");
+            await report(1, 2, checks.filter(([id]) => id !== "second").map(([, check]) => check));
+            await blocked("same", "second");
           }
-          // Only the fallback writer passed its check.
-          const ready = checks.filter(([id]) => writer !== "chain" || id !== "main");
-          await live.checked({ projectId, passed: ready.map(([, check]) => check) });
+        }
+        await report(1, 4, []);
+        await report(1, 3, all);
+        await blocked("withdrawn", first);
+        await report(2, 1, []);
+        await report(1, 5, all);
+        await blocked("restarted", first);
+        await report(2, 2, all);
+        if (!explicit) {
+          now = 150_000;
+          await report(2, 2, all);
+          await blocked("expired", first);
+          await report(2, 3, all);
         }
         assert.equal((await start("ready")).disposition, "applied");
-        await live.checked({ projectId, passed: [] });
+        await report(2, 4, []);
         assert.equal((await start("repeat")).resultingRef.kind, "running_item");
       } finally {
         await server.close();

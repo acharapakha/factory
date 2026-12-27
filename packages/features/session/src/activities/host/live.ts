@@ -12,6 +12,7 @@ export function liveAnswers(options: {
   key: string;
   projectId?: string;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }): Required<HostQuestions> {
   const { url, key, projectId, timeoutMs = 15_000 } = options;
   if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(url)) throw new Error("The address for live answers must be on 127.0.0.1");
@@ -26,12 +27,13 @@ export function liveAnswers(options: {
     try {
       if ((name === "activity" && !isActivity(question)) || (name === "timing" && !isTiming(question)))
         throw new Error("invalid_sample");
+      const timeout = AbortSignal.timeout(timeoutMs);
       const reply = await fetch(`${base}${name}`, {
         method: "POST",
         headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
         body: JSON.stringify(question),
         redirect: "error",
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout,
       });
       status = reply.status;
       body = reply.body ? await readJson(reply.body) : undefined;

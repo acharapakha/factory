@@ -562,6 +562,9 @@ importers:
       '@acharapakha/factory-ports':
         specifier: workspace:*
         version: link:../ports
+      '@temporalio/worker':
+        specifier: ^1.28.0
+        version: 1.28.0(lightningcss@1.33.0)(long@5.3.2)(postcss@8.5.35)(protobufjs@8.8.1)
       pg:
         specifier: 8.23.1
         version: 8.23.1

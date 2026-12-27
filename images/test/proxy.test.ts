@@ -7,7 +7,10 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { createInterface } from "node:readline";
+import { Readable } from "node:stream";
 import { after, before, test } from "node:test";
+import { setTimeout as pause } from "node:timers/promises";
 import { dockerRuntime } from "../../packages/connectors/container-docker/src/index.ts";
 import type { ContainerRuntime, ContainerRuntimeResult } from "../../packages/ports/src/container-runtime/index.ts";
 
@@ -89,17 +92,20 @@ async function startRun(runId: string) {
 }
 
 type Run = Awaited<ReturnType<typeof startRun>>;
-function allow(runs: readonly { readonly run: Run; readonly hosts: readonly string[] }[]) {
-  const content = {
-    version: 1,
-    runs: runs.map(({ run: { token, proxyAddress }, hosts }) => ({
-      tokenSha256: createHash("sha256").update(token).digest("hex"),
-      proxyAddress,
-      hosts,
-    })),
-  };
+const secondFile = join(settings, `${randomUUID()}.json`);
+function allow(run: Run, hosts: readonly string[]) {
+  const tokenSha256 = createHash("sha256").update(run.token).digest("hex");
+  const content = { version: 1, runs: [{ tokenSha256, proxyAddress: run.proxyAddress, hosts }] };
   writeFileSync(join(settings, "new"), JSON.stringify(content));
-  renameSync(join(settings, "new"), join(settings, "settings.json"));
+  renameSync(join(settings, "new"), run === one ? join(settings, "settings.json") : secondFile);
+}
+
+async function applied(after = 0) {
+  for (let i = 0; i < 20; i++) {
+    if (docker("logs", proxyId).slice(after).includes('"settings":"applied","runs":2')) return;
+    await pause(100);
+  }
+  assert.fail("The proxy did not load both project files");
 }
 
 /** In the container: ask the proxy for a host, greet it by a name, and print what came of it. */
@@ -130,7 +136,7 @@ before(async () => {
     ...["--memory", "256m", "--pids-limit", "64"],
     ...["--mount", `type=bind,src=${join(root, "apps/proxy")},dst=/app,readonly`],
     ...["--mount", `type=bind,src=${settings},dst=/settings,readonly`],
-    ...["--env", "FACTORY_PROXY_SETTINGS=/settings/settings.json", nodeImage, "node", "/app/src/main.ts"],
+    ...["--env", "FACTORY_PROXY_SETTINGS=/settings", nodeImage, "node", "/app/src/main.ts"],
   );
   runtime = value(
     dockerRuntime({
@@ -149,10 +155,9 @@ before(async () => {
   );
   one = await startRun("one");
   two = await startRun("two");
-  allow([
-    { run: one, hosts: [registry] },
-    { run: two, hosts: [] },
-  ]);
+  allow(one, [registry]);
+  allow(two, []);
+  await applied();
 });
 
 after(() => {
@@ -208,15 +213,28 @@ test("another run gets nothing with its own token, with a stolen one or from the
   assert.match(await asked(two, one.proxyAddress, one.token, registry), /^(no way|E[A-Z]+)$/);
 });
 
-test("taking the registry off the list closes an open connection", async () => {
-  const held = await one.exec("node", "-e", ask, one.proxyAddress, one.token, registry, registry, "hold");
-  let seen = "";
-  for await (const chunk of held.stdout) {
-    // The list changes only once the connection is open.
-    if (seen === "") allow([{ run: one, hosts: [] }]);
-    seen += Buffer.from(chunk).toString();
+test("removing a project closes only its tunnel, then removing the other host closes the survivor", async () => {
+  const before = docker("logs", proxyId).length;
+  allow(two, [registry]);
+  await applied(before);
+  async function hold(run: Run) {
+    const held = await run.exec("node", "-e", ask, run.proxyAddress, run.token, registry, registry, "hold");
+    const output = createInterface({ input: Readable.from(held.stdout) })[Symbol.asyncIterator]();
+    const next = async () => (await output.next()).value;
+    assert.equal(await next(), "open true");
+    return next;
   }
-  assert.equal(seen, "open true\nclosed\n");
-  assert.match(docker("logs", proxyId), /"answer":"host_removed"\}\n\{"settings":"applied","runs":1,"closed":1\}/);
+  const first = await hold(one);
+  const second = await hold(two);
+  const removed = /"answer":"host_removed"\}\n\{"settings":"applied","runs":1,"closed":1\}/;
+  rmSync(secondFile);
+  assert.equal(await second(), "closed");
+  assert.match(docker("logs", proxyId).slice(before), removed);
+  assert.equal(await asked(two, two.proxyAddress, two.token, registry), "407");
+
+  const mark = docker("logs", proxyId).length;
+  allow(one, []);
+  assert.equal(await first(), "closed");
+  assert.match(docker("logs", proxyId).slice(mark), removed);
   assert.equal(await asked(one, one.proxyAddress, one.token, registry), "403");
 });
