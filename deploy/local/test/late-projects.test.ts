@@ -491,7 +491,7 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
     put("slow-setup", "");
     const up = await launch();
     const request = await ask();
-    await until(() => lines("setups").length === 1, up.text);
+    await until(() => lines("setup-pid").length === 1, up.text);
     assert.deepEqual(readiness().additions, { open: true });
     await up.stop();
     assert.match(up.text(), /\nThe factory is stopped\./);

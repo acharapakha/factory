@@ -3,7 +3,6 @@ import { type ChildProcess, execFile, execFileSync, spawn } from "node:child_pro
 import { once } from "node:events";
 import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { createServer as createHttpServer, request, type ServerResponse } from "node:http";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -15,17 +14,9 @@ import { AxeBuilder } from "@axe-core/playwright";
 import { type Browser, chromium, type Locator, type Page, type Route } from "playwright-core";
 import tokens from "../tokens.json" with { type: "json" };
 import { sampleBoard } from "./examples.ts";
+import { MAIN, startBoard } from "./start-board.ts";
 
-const MAIN = join(import.meta.dirname, "../src/main.ts");
 const LOGIN = "synthetic-alice";
-
-async function freePort(): Promise<number> {
-  const server = createServer().listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const address = server.address();
-  await new Promise((done) => server.close(done));
-  return typeof address === "object" && address ? address.port : 0;
-}
 
 async function firstLine(child: ChildProcess, starts: string): Promise<string> {
   assert.ok(child.stdout);
@@ -60,28 +51,24 @@ async function setup(t: TestContext, withQueue = false) {
     ),
   );
   const apiUrl = (await firstLine(api, "API ")).slice(4);
-  const port = await freePort();
-  const env = {
+  const env: NodeJS.ProcessEnv = {
     PATH: process.env.PATH,
     FACTORY_API_URL: apiUrl,
     FACTORY_TOKEN: LOGIN,
     FACTORY_PROJECT: "proj-1",
-    FACTORY_BOARD_PORT: String(port),
     FACTORY_BOARD_ROOT: join(folder, "board"),
   };
-  const start = async (more: Record<string, string> = {}) => {
-    const child = lives(
-      spawn(process.execPath, [MAIN], { env: { ...env, ...more }, stdio: ["ignore", "pipe", "inherit"] }),
-    );
-    await firstLine(child, "Board ready: ");
-    return child;
-  };
   return {
-    port,
+    /** Known once the board has started, like its address. */
+    get port() {
+      return Number(env.FACTORY_BOARD_PORT);
+    },
     apiUrl,
-    address: `http://factory.localhost:${port}`,
-    folder: env.FACTORY_BOARD_ROOT,
-    start,
+    get address() {
+      return `http://factory.localhost:${env.FACTORY_BOARD_PORT}`;
+    },
+    folder: join(folder, "board"),
+    start: (more?: Record<string, string>) => startBoard(env, lives, more),
     newCodeLater: () => promisify(execFile)(process.execPath, [MAIN, "code"], { env }),
     newCode: () =>
       /[A-Z0-9]{4}-[A-Z0-9]{4}/.exec(execFileSync(process.execPath, [MAIN, "code"], { env, encoding: "utf8" }))?.[0] ??
@@ -116,8 +103,8 @@ function send(port: number, method: string, path: string, headers: Record<string
 // project, and no answer may give the factory's login away.
 test("only the page itself, opened with a one-time code, gets the project's data", { timeout: 60_000 }, async (t) => {
   const board = await setup(t);
-  const { port, address, folder, newCode, newCodeLater } = board;
   const first = await board.start();
+  const { port, address, folder, newCode, newCodeLater } = board;
   const own = { Host: `factory.localhost:${port}`, "Sec-Fetch-Site": "same-origin" };
   const login = { ...own, Origin: address, "Content-Type": "application/json" };
   const enter = (code: string, headers: Record<string, string> = login) =>
@@ -223,7 +210,8 @@ test("only the page itself, opened with a one-time code, gets the project's data
 test("only a login or project refusal invalidates the shared board, even on an item read", {
   timeout: 60_000,
 }, async (t) => {
-  const { port, address, apiUrl, start, newCode } = await setup(t);
+  const board = await setup(t);
+  const { apiUrl, newCode } = board;
   let deny = /\/inbox$/;
   let missing: RegExp | undefined;
   let unavailable = false;
@@ -245,7 +233,8 @@ test("only a login or project refusal invalidates the shared board, even on an i
   await once(proxy, "listening");
   const at = proxy.address();
   assert.ok(at && typeof at === "object");
-  await start({ FACTORY_API_URL: `http://127.0.0.1:${at.port}` });
+  await board.start({ FACTORY_API_URL: `http://127.0.0.1:${at.port}` });
+  const { port, address } = board;
   const own = { Host: `factory.localhost:${port}`, "Sec-Fetch-Site": "same-origin" };
   const login = { ...own, Origin: address, "Content-Type": "application/json" };
   const entered = await send(port, "POST", "/login", login, JSON.stringify({ code: newCode() }));
@@ -304,7 +293,8 @@ test("only a login or project refusal invalidates the shared board, even on an i
 
 // Why: a slow factory would get slower with every open tab, if each of them started a question of its own.
 test("all tabs share one question for as long as the factory takes", { timeout: 60_000 }, async (t) => {
-  const { port, address, start, newCode } = await setup(t);
+  const board = await setup(t);
+  const { newCode } = board;
   const asked: ServerResponse[] = [];
   const slow = createHttpServer((_, response) => {
     asked.push(response);
@@ -314,7 +304,8 @@ test("all tabs share one question for as long as the factory takes", { timeout: 
   await once(slow, "listening");
   const at = slow.address();
   assert.ok(at && typeof at === "object");
-  await start({ FACTORY_API_URL: `http://127.0.0.1:${at.port}` });
+  await board.start({ FACTORY_API_URL: `http://127.0.0.1:${at.port}` });
+  const { port, address } = board;
   const own = { Host: `factory.localhost:${port}`, "Sec-Fetch-Site": "same-origin" };
   const login = { ...own, Origin: address, "Content-Type": "application/json" };
   const entered = await send(port, "POST", "/login", login, JSON.stringify({ code: newCode() }));
