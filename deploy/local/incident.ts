@@ -1,5 +1,5 @@
 // Run from the checkout. The stop path needs neither a login nor a working database.
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { closeSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -90,7 +90,7 @@ async function run(at: Places, args: string[]) {
   await incidentStack(at, settings, (stack) => {
     const project = readProject(at);
     if (Array.isArray(project)) throw new Error();
-    const result = spawnSync(process.execPath, ["apps/api/src/main.ts", "incident", ...args], {
+    return spawn(process.execPath, ["apps/api/src/main.ts", "incident", ...args], {
       stdio: "inherit",
       env: {
         ...databaseEnv(at, stack),
@@ -101,7 +101,6 @@ async function run(at: Places, args: string[]) {
         FACTORY_INCIDENT_SCOPE: scope,
       },
     });
-    if (result.status !== 0) throw new Error();
   });
   // A new detection during the prompt takes precedence, even for the same entry.
   using _register = lockRegister(at);

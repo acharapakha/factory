@@ -1,5 +1,5 @@
 // The selection and the incident register stay outside the data being replaced.
-import { execFileSync, spawn } from "node:child_process";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, unwatchFile, watchFile, writeFileSync } from "node:fs";
@@ -102,6 +102,10 @@ export function incidentClear(at: Places) {
   }
 }
 
+export function requireClear(at: Places) {
+  if (!incidentClear(at)) throw new Refused("Check the incident register.");
+}
+
 export function watchIncident(at: Places, stop: () => void) {
   const path = registerPath(at);
   const check = () => {
@@ -116,7 +120,8 @@ export function selected(at: Places, env: NodeJS.ProcessEnv, cwd = import.meta.d
   return selection(at, env, cwd, "clear");
 }
 
-function selection(at: Places, env: NodeJS.ProcessEnv, cwd: string, required: "clear" | "open") {
+function selection(at: Places, env: NodeJS.ProcessEnv, cwd: string, action: "clear" | "confirm" | "stop") {
+  const required = action === "clear" ? "clear" : "open";
   const root = directory(at);
   if (!present(root)) {
     if (incidentClear(at) !== (required === "clear")) throw new Refused("Check the incident register.");
@@ -150,9 +155,6 @@ function selection(at: Places, env: NodeJS.ProcessEnv, cwd: string, required: "c
     (required === "clear" && !incidentClear(at))
   )
     throw new Refused("The incident register does not clear this installation.");
-  const data = join(at.home, pair.data);
-  const invalid = folderProblem(data);
-  if (invalid) throw new Refused(invalid);
   // Compose may have read COMPOSE_FILE from .env. Keep those overlays, in order.
   const { FACTORY_TOKEN: _token, ...settings } = env;
   const variables = dockerAt(cwd, settings, "compose", "config", "--environment");
@@ -162,16 +164,17 @@ function selection(at: Places, env: NodeJS.ProcessEnv, cwd: string, required: "c
   const chosen = { ...settings, COMPOSE_FILE: files.endsWith(`:${path}`) ? files : `${files}:${path}` };
   const config = dockerAt(cwd, chosen, "compose", "config", "--format", "json");
   const resolved = JSON.parse(config);
+  if (!isDeepStrictEqual(resolved["x-factory"], pair) || resolved.name !== pair.project)
+    throw new Refused("Cannot identify the selected stack.");
+  const managed: NodeJS.ProcessEnv = { ...env, COMPOSE_FILE: chosen.COMPOSE_FILE };
+  // Taking the identified project down must work even if its volume is gone.
+  if (action === "stop") return { at, env: managed, config };
+  const data = join(at.home, pair.data);
+  const invalid = folderProblem(data);
+  if (invalid) throw new Refused(invalid);
   const db = resolved.volumes?.["postgres-data"];
   const mount = resolved.services.postgres.volumes.find((v: { target: string }) => v.target === "/var/lib/postgresql");
-  if (
-    !isDeepStrictEqual(resolved["x-factory"], pair) ||
-    resolved.name !== pair.project ||
-    db?.name !== volume ||
-    !db.external ||
-    mount?.type !== "volume" ||
-    mount.source !== "postgres-data"
-  )
+  if (db?.name !== volume || !db.external || mount?.type !== "volume" || mount.source !== "postgres-data")
     throw new Refused("Compose does not use the selected database.");
   const [found] = JSON.parse(dockerAt(cwd, settings, "volume", "inspect", volume));
   if (
@@ -181,7 +184,6 @@ function selection(at: Places, env: NodeJS.ProcessEnv, cwd: string, required: "c
     found.Labels?.["com.docker.compose.project"] !== pair.project
   )
     throw new Refused("The selected database is missing or has changed.");
-  const managed: NodeJS.ProcessEnv = { ...env, COMPOSE_FILE: chosen.COMPOSE_FILE };
   return { at: { ...at, data }, env: managed, config, volume, pair: { ...pair, volume } };
 }
 
@@ -202,7 +204,7 @@ async function adopt(at: Places, env: NodeJS.ProcessEnv) {
   if (!created) throw new Refused("The database is missing.");
   const root = directory(at);
   using _register = lockRegister(at);
-  if (!incidentClear(at)) throw new Refused("Check the incident register.");
+  requireClear(at);
   mkdirSync(root, { mode: 0o700 });
   const identity = { installation: randomUUID(), generation: 0 };
   writePrivate(join(root, "register.json"), JSON.stringify({ ...identity, incident: "clear" }));
@@ -372,7 +374,7 @@ async function inspectOffline(
   try {
     // No bootstrap, namespace, migration, API or worker during the final inspection.
     for (const phase of inspectionPhases) {
-      if (!incidentClear(at)) throw new Refused("Check the incident register.");
+      requireClear(at);
       docker(env, ...resumeCommand(phase).slice(1));
     }
     verifiedStorage(at, config, env, "inspection");
@@ -389,9 +391,9 @@ async function inspectOffline(
 export async function incidentStack(
   home: Places,
   settings: NodeJS.ProcessEnv,
-  confirm?: (stack: ReturnType<typeof readStack>) => void,
+  confirm?: (stack: ReturnType<typeof readStack>) => ChildProcess,
 ) {
-  const { at, env, config: managed } = selection(home, settings, "deploy/local", "open");
+  const { at, env, config: managed } = selection(home, settings, "deploy/local", confirm ? "confirm" : "stop");
   const config = managed ?? docker(env, "compose", "config", "--format", "json");
   if (!managed && read<{ compose: string }>(join(at.home, "installation.json")).compose !== JSON.parse(config).name)
     throw new Refused("Cannot identify the stack.");
@@ -399,12 +401,42 @@ export async function incidentStack(
   await stopped(at, env);
   if (!confirm) return;
   verifiedStorage(at, config, env, "down");
+  // Wait for the interrupted command to exit before taking Postgres down. Never interrupt cleanup.
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+  let interrupted = false;
+  let child: ChildProcess | undefined;
+  let timer: NodeJS.Timeout | undefined;
+  const stop = () => {
+    interrupted = true;
+    if (!timer && child?.kill("SIGTERM")) timer = setTimeout(() => child?.kill("SIGKILL"), 5000);
+  };
+  const wait = async (command: ChildProcess, cleanup = false) => {
+    if (!cleanup) child = command;
+    const [code] = await once(command, "close");
+    child = undefined;
+    if (interrupted || code !== 0) throw new Refused("Incident confirmation failed.");
+  };
+  const compose = (args: string[], timeout: number) =>
+    spawn("docker", args, {
+      cwd: "deploy/local",
+      env,
+      stdio: "ignore",
+      detached: true,
+      timeout,
+      killSignal: "SIGKILL",
+    });
+  for (const signal of signals) process.on(signal, stop);
   try {
-    docker(env, ...resumeCommand(["postgres"]).slice(1));
+    await wait(compose(resumeCommand(["postgres"]).slice(1), 330_000));
     verifiedStorage(at, config, env, "postgres");
-    confirm(readStack(config));
+    await wait(confirm(readStack(config)));
   } finally {
-    docker(env, "compose", "down");
+    clearTimeout(timer);
+    try {
+      await wait(compose(["compose", "down"], 30_000), true);
+    } finally {
+      for (const signal of signals) process.off(signal, stop);
+    }
   }
 }
 
@@ -412,6 +444,10 @@ async function main() {
   try {
     const at = places();
     const [action, ...command] = process.argv.slice(2);
+    if (action === "check-incident" && !command.length) {
+      if ((present(at.home) && folderProblem(at.home)) || !incidentClear(at)) process.exitCode = 1;
+      return;
+    }
     const problem = folderProblem(at.home);
     if (problem) throw new Refused(problem);
     const { FACTORY_TOKEN: _token, ...env } = process.env;

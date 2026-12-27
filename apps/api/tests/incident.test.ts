@@ -9,13 +9,12 @@ import { digest } from "@acharapakha/factory-contracts/digest";
 import { PROGRAM_LIMIT_MS } from "./fixtures/programs.ts";
 
 const detectionId = randomUUID();
-const projectId = randomUUID();
 const entry = randomUUID();
 const clear = ["false-positive", detectionId];
 const remove = ["confirm", detectionId, entry];
 const code = "287082";
 
-function incident(t: TestContext, rotated = false, entryIds: string[] = [entry]) {
+function incident(t: TestContext, rotated = false, entryIds: string[] = [entry], projectId: string = randomUUID()) {
   const home = mkdtempSync(join(tmpdir(), "incident-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const path = join(home, "register.json");
@@ -63,6 +62,12 @@ function incident(t: TestContext, rotated = false, entryIds: string[] = [entry])
     return result;
   };
 }
+
+test("a non-UUID in the register never reaches the confirmation prompt", (t) => {
+  const result = incident(t, false, [], "project-slug")(clear, "yes");
+  assert.equal(result.stdout, "");
+  assert.equal(result.status, 1);
+});
 
 test("only the owner's current session can answer for a known detection", (t) => {
   const run = incident(t);

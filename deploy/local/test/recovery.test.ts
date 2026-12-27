@@ -23,10 +23,13 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { type TestContext, test } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
+import { detection } from "../../../apps/api/src/bindings/incident-case.ts";
 import { places } from "../factory.ts";
 
 const repository = realpathSync(join(import.meta.dirname, "../../.."));
 const PROJECT = "11111111-aaaa-4111-8111-111111111111";
+const openRegister = (identity = { installation: randomUUID(), generation: 0 }) =>
+  JSON.stringify({ ...identity, incident: "open", cases: [detection([PROJECT, randomUUID(), "empty"], randomUUID())] });
 const IMAGE = `sandbox-base@sha256:${"a".repeat(64)}`;
 const config = execFileSync("docker", ["compose", "-f", "deploy/local/compose.yaml", "config", "--format", "json"], {
   cwd: repository,
@@ -160,12 +163,15 @@ echo "$*" >> calls
 case "$*" in
   "compose config --environment") echo COMPOSE_FILE=compose.yaml:overlay.yaml ;;
   "compose config "*) if test "$COMPOSE_FILE" = "compose.yaml:overlay.yaml:$HOME/.factory/maintenance/selection.json"; then cat managed; else cat config; fi ;;
-  "compose down") : > mounted; : > partial; : > inspecting ;;
+  "compose down")
+    if test -f closing; then kill -TERM "$PPID"; fi
+    : > mounted; : > partial; : > inspecting ;;
   "compose ps -q postgres") echo db ;;
   "compose ps -q") echo '${containers.map(({ Id }) => Id).join("\n")}' ;;
   "ps -aq "*) if test -f noProxyInfo; then exit 1; fi ;;
   "ps -q --no-trunc --filter volume="*) if test -f mounted; then cat mounted; else echo db; fi ;;
   "compose up "*) echo db > mounted
+    if test -f interrupt; then kill -INT "$PPID"; exec sleep 2; fi
     case "$*" in *" temporal") echo yes > inspecting ;; *) : > inspecting ;; esac
     if test -f changed; then mv changed config; fi
     if test -f edit; then mv edit dirty; fi ;;
@@ -219,13 +225,13 @@ esac
       timeout: onReady ? 60_000 : 15_000,
     });
     let text = "";
+    let incident = false;
     child.stderr.on("data", (chunk) => {
       text += chunk;
     });
     child.stdout.on("data", (chunk) => {
       text += chunk;
       if (String(chunk).includes("The factory runs")) {
-        let incident = false;
         try {
           incident = onReady?.() === "incident";
         } finally {
@@ -234,7 +240,7 @@ esac
       }
     });
     const [code] = await once(child, "close");
-    assert.equal(code, 0, text);
+    assert.equal(code, incident ? 1 : 0, text);
     assert.match(text, /The factory runs/);
     return { text, calls: readFileSync(file("calls"), "utf8") };
   }
@@ -757,20 +763,29 @@ test("stopped without init inspects work but refuses a command on the live stack
 });
 
 // The supervisor gives the reopen step only the API settings, even with a custom Compose project.
-test("abort reopens admission without Docker on a managed installation", async (t) => {
-  const { root, env, put } = await managedHome(t);
-  put("bin/docker", "#!/bin/sh\nexit 1\n");
+test("an incident during the last drain read or abort discovery prevents success", async (t) => {
+  const { root, env, put, path, start } = await managedHome(t);
+  await start("up");
+  put("mounted", "db");
+  const register = path("register.json");
+  const clear = readFileSync(register, "utf8");
+  const open = openRegister(JSON.parse(clear));
   let closed = true;
+  let incident: "discovery" | "drain" | undefined = "drain";
+  let reads = 0;
   const server = createServer((request, response) => {
     response.setHeader("content-type", "application/json");
-    if (request.url === "/v1/capabilities")
+    if (request.url === "/v1/capabilities") {
+      if (incident === "discovery") writeFileSync(register, open);
       return response.end(
         JSON.stringify({ versions: { bootstrap: 1, families: [] }, authorizedChoices: [PROJECT], operations: [] }),
       );
+    }
     if (request.method === "POST") {
-      closed = false;
+      closed = incident === "drain";
       return response.destroy();
     }
+    if (incident === "drain" && ++reads === 2) writeFileSync(register, open);
     response.end(
       JSON.stringify({
         projectId: PROJECT,
@@ -786,14 +801,26 @@ test("abort reopens admission without Docker on a managed installation", async (
   await once(server.listen(0, "127.0.0.1"), "listening");
   const address = server.address();
   assert.ok(address && typeof address === "object");
-  const child = spawn(process.execPath, ["deploy/local/update.ts", "abort"], {
-    cwd: root,
-    env: { ...env, FACTORY_PORT: String(address.port), FACTORY_TOKEN: "owner" },
-    timeout: 10_000,
-  });
-  const [code] = await once(child, "close");
-  assert.equal(code, 0);
+  const update = async (action: string) => {
+    const child = spawn(process.execPath, ["deploy/local/update.ts", action], {
+      cwd: root,
+      env: { ...env, FACTORY_PORT: String(address.port), FACTORY_TOKEN: "owner" },
+      timeout: 10_000,
+    });
+    const [code] = await once(child, "close");
+    return code;
+  };
+  assert.equal(await update("drain"), 1);
+  assert.equal(reads, 2);
+  put("bin/docker", "#!/bin/sh\nexit 1\n");
+  writeFileSync(register, clear);
+  incident = undefined;
+  assert.equal(await update("abort"), 0);
   assert.equal(closed, false);
+  closed = true;
+  incident = "discovery";
+  assert.equal(await update("abort"), 1);
+  assert.equal(closed, true);
 });
 
 // A direct stack start can put an idle database on the right port while the selected one has work.
@@ -958,6 +985,37 @@ test("owner stop still tears down the factory if cancellation fails", async (t) 
   assert.match(run("resume", "--maintenance").stderr, /did not stop cleanly/);
 });
 
+// Publish while the real launcher or update is waiting for one of its subprocesses.
+const reportIncident = (home: string) => `
+  import { writeFileSync } from "node:fs";
+  writeFileSync(${JSON.stringify(join(home, "incident.json"))}, ${JSON.stringify(openRegister())}, { mode: 0o600 });
+`;
+
+test("an incident during prerequisites fails startup and warns about admission", (t) => {
+  const { at, run, put } = recoveryHome(t);
+  put("packages/platform/scan/scripts/fetch-gitleaks.ts", `${reportIncident(at.home)}console.log("/scanner")`);
+  const result = run("up", "--after-update");
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /incident register.*Admission may be open/s);
+  assert.doesNotMatch(result.stdout, /Starting/);
+});
+
+for (const action of ["resume", "legacy"]) {
+  test(`an incident during inventory prevents ${action} from reporting success`, async (t) => {
+    const { at, run, start, local, put, root } = recoveryHome(t);
+    if (action === "resume") {
+      await start("up");
+      put("mounted", "");
+    }
+    const inventory = "apps/migrate/src/main.ts";
+    put(inventory, readFileSync(join(root, inventory), "utf8") + reportIncident(at.home));
+    const result = action === "resume" ? run(action) : local("update", action);
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stderr, /incident register/);
+    assert.doesNotMatch(result.stdout, /Starting API|The factory runs/);
+  });
+}
+
 // A broken database must not stand between detection and shutdown. Send no signal to the launcher.
 test("an offline incident stops the running group and blocks every restart and copy", async (t) => {
   const { local, run, start, path, put, root, requestResume } = await managedHome(t);
@@ -972,7 +1030,7 @@ test("an offline incident stops the running group and blocks every restart and c
     return "incident";
   });
   assert.equal(stopped?.status, 0, stopped?.stderr);
-  assert.match(text, /Stopping worker.*Stopping API.*factory is stopped/s);
+  assert.match(text, /Stopping worker.*Stopping API.*incident register/s);
   assert.equal(existsSync(path("resume")), false);
   assert.doesNotMatch(readFileSync(join(root, "calls"), "utf8"), /compose up|inventory|migrate|login/);
   const record = JSON.parse(readFileSync(path("register.json"), "utf8"));
@@ -990,6 +1048,30 @@ test("an offline incident stops the running group and blocks every restart and c
   }
 });
 
+test("stop rejects a misplaced value before writing the register or printing it", (t) => {
+  const { local, at } = recoveryHome(t);
+  for (const project of ["misplaced-value", PROJECT.toUpperCase()]) {
+    const result = local("incident", "stop", project, randomUUID(), "empty");
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    assert.ok(!result.stderr.includes(project));
+    assert.ok(!existsSync(join(at.home, "incident.json")));
+  }
+});
+
+test("a missing selected volume permits shutdown but prevents confirmation", async (t) => {
+  const { local, put, putJson, root, env } = await managedHome(t);
+  const id = randomUUID();
+  putJson("volumes", []);
+  put("calls", "");
+  const stop = local("incident", "stop", PROJECT, id, "empty");
+  assert.equal(stop.status, 0, stop.stderr);
+  assert.match(readFileSync(join(root, "calls"), "utf8"), /compose down/);
+  Object.assign(env, { FACTORY_TOKEN: "synthetic" });
+  assert.equal(local("incident", "false-positive", id).status, 1);
+  assert.doesNotMatch(readFileSync(join(root, "calls"), "utf8"), /compose up/);
+});
+
 test("even without maintenance or Docker the incident persists and rejects free text", (t) => {
   const { local, put, at, run } = recoveryHome(t);
   put("bin/docker", "#!/bin/sh\nexit 1\n");
@@ -1005,15 +1087,12 @@ test("even without maintenance or Docker the incident persists and rejects free 
   assert.match(run("up").stderr, /incident register/);
 });
 
-// Stand in for the terminal, leaving the real start lock, register, selection and storage checks in place.
-test("only a successful owner answer clears its detection and removal leaves the stop in place", async (t) => {
-  const { local, path, start, put, putJson, containers, env, root } = await managedHome(t);
+async function confirmation(t: TestContext) {
+  const home = await managedHome(t);
+  const { local, start, put, putJson, containers, env } = home;
   await start("up");
   const one = randomUUID();
-  const two = randomUUID();
-  const entry = randomUUID();
   const incident = (...args: string[]) => local("incident", ...args);
-  const record = () => JSON.parse(readFileSync(path("register.json"), "utf8"));
   assert.equal(incident("stop", PROJECT, one, "empty").status, 0);
   Object.assign(env, { FACTORY_TOKEN: "synthetic" });
   putJson(
@@ -1021,6 +1100,49 @@ test("only a successful owner answer clears its detection and removal leaves the
     containers.filter((c) => c.Id === "db"),
   );
   put("calls", "");
+  return { ...home, incident, one };
+}
+
+test("interrupting Postgres startup cancels confirmation and takes the stack down", async (t) => {
+  const { incident, one, put, root } = await confirmation(t);
+  put("interrupt", "");
+  const result = incident("false-positive", one);
+  assert.equal(result.status, 1);
+  assert.match(readFileSync(join(root, "calls"), "utf8"), /compose up .* postgres\ncompose down/);
+});
+
+test("a signal during shutdown leaves the incident open even after a successful answer", async (t) => {
+  const { incident, one, path, put, root } = await confirmation(t);
+  put("apps/api/src/main.ts", 'import { writeFileSync } from "node:fs"; writeFileSync("closing", "");');
+  const result = incident("false-positive", one);
+  assert.equal(result.status, 1);
+  assert.equal(readFileSync(join(root, "mounted"), "utf8"), "");
+  assert.equal(JSON.parse(readFileSync(path("register.json"), "utf8")).incident, "open");
+});
+
+test("interrupting the confirmation prompt stops its child and takes Postgres down", async (t) => {
+  const { incident, one, path, put, root } = await confirmation(t);
+  put(
+    "apps/api/src/main.ts",
+    `
+    import { appendFileSync } from "node:fs";
+    process.on("SIGTERM", () => { appendFileSync("calls", "cancelled\\n"); process.exit(0); });
+    process.kill(process.ppid, "SIGHUP");
+    setTimeout(() => {}, 1500);
+  `,
+  );
+  const result = incident("false-positive", one);
+  assert.equal(result.status, 1);
+  assert.match(readFileSync(join(root, "calls"), "utf8"), /compose up .* postgres.*cancelled\ncompose down/s);
+  assert.equal(JSON.parse(readFileSync(path("register.json"), "utf8")).incident, "open");
+});
+
+// Stand in for the terminal, leaving the real start lock, register, selection and storage checks in place.
+test("only a successful owner answer clears its detection and removal leaves the stop in place", async (t) => {
+  const { incident, one, path, put, root } = await confirmation(t);
+  const two = randomUUID();
+  const entry = randomUUID();
+  const record = () => JSON.parse(readFileSync(path("register.json"), "utf8"));
   assert.equal(incident("false-positive", randomUUID()).status, 1);
   assert.equal(readFileSync(join(root, "calls"), "utf8"), "");
   put("apps/api/src/main.ts", "process.exit(1)");

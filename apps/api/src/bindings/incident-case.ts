@@ -1,5 +1,5 @@
 // Only opaque references cross the terminal boundary. Never ask for a sample, a log line or free text.
-import { formats, validateDigest, validateProjectId } from "@acharapakha/factory-contracts";
+import { formats, validateDigest } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 
 export type Detection = {
@@ -26,7 +26,7 @@ const id = (value: unknown): value is string => typeof value === "string" && for
 export function detection(args: string[], revision: string): Detection {
   const [projectId, detectionId, ...refs] = args;
   const entryIds = refs.length === 1 && refs[0] === "empty" ? [] : refs;
-  if (!validateProjectId(projectId) || !id(detectionId) || !refs.length || !entryIds.every(id)) throw new Error();
+  if (!id(projectId) || !id(detectionId) || !refs.length || !entryIds.every(id)) throw new Error();
   return {
     projectId,
     detectionId,
@@ -53,7 +53,7 @@ export function checkRegister(record: Register) {
     if (
       !id(c.detectionId) ||
       !id(c.revision) ||
-      !validateProjectId(c.projectId) ||
+      !id(c.projectId) ||
       c.reason !== "suspected_secret" ||
       c.tag !==
         (c.clearedAt ? "cleared_false_positive" : c.rotationEvidenceDigest ? "rotated_verified" : "quarantined") ||

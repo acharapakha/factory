@@ -2,8 +2,10 @@
 // container and volume state so even a failed command can reveal an unsafe write.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import {
+  chmodSync,
   copyFileSync,
   existsSync,
   mkdirSync,
@@ -17,6 +19,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { detection } from "../../../apps/api/src/bindings/incident-case.ts";
 import { type Program, supervise } from "../supervisor.ts";
 
 function stack(t: TestContext) {
@@ -26,6 +29,7 @@ function stack(t: TestContext) {
     copyFileSync(join(import.meta.dirname, "..", file), join(dir, file));
   }
   const path = (file: string) => join(dir, file);
+  symlinkSync(join(import.meta.dirname, "../maintenance.ts"), path("maintenance.ts"));
   const put = (file: string, value = "") => writeFileSync(path(file), value);
   const has = (file: string) => existsSync(path(file));
   mkdirSync(path(".runtime/blue"), { recursive: true });
@@ -46,6 +50,7 @@ case "$1" in
   inspect) exit 42 ;;
   up)
     touch running
+    if [[ -f incident ]]; then mv incident .factory/incident.json; fi
     if [[ -f block ]]; then exec sleep 15; fi
     [[ ! -f unhealthy ]] ;;
   ps)
@@ -311,3 +316,34 @@ test("a direct stack start also respects an open incident", (t) => {
   assert.match(run("up").stderr, /incident register/);
   assert.ok(!has("running"));
 });
+
+test("a direct stack start checks the complete private register", (t) => {
+  const { env, run, put, has } = stack(t);
+  assert.equal(run("down").status, 0);
+  const root = join(env.HOME ?? "", ".factory");
+  mkdirSync(root, { mode: 0o700 });
+  const path = join(root, "incident.json");
+  writeFileSync(path, '{"incident":"clear"}', { mode: 0o600 });
+  assert.match(run("up").stderr, /incident register/);
+  put(".factory/incident.json", JSON.stringify({ installation: randomUUID(), generation: 0, incident: "clear" }));
+  chmodSync(path, 0o644);
+  assert.match(run("up").stderr, /incident register/);
+  assert.ok(!has("running"));
+  chmodSync(path, 0o600);
+  assert.equal(run("up").status, 0);
+});
+
+for (const unhealthy of [false, true]) {
+  test(`an incident during a ${unhealthy ? "failed" : "successful"} Compose start takes the stack down`, (t) => {
+    const { env, run, put, has } = stack(t);
+    mkdirSync(join(env.HOME ?? "", ".factory"), { mode: 0o700 });
+    if (unhealthy) put("unhealthy");
+    const current = detection([randomUUID(), randomUUID(), "empty"], randomUUID());
+    put("incident", JSON.stringify({ installation: randomUUID(), generation: 0, incident: "open", cases: [current] }));
+    chmodSync(join(env.HOME ?? "", "incident"), 0o600);
+    const result = run("up");
+    assert.ok(!has("running") && has("blue_db"));
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /incident register/);
+  });
+}
