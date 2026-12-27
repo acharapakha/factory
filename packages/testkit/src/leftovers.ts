@@ -15,8 +15,8 @@ while read -r what pid; do
   case $what in
     +)
       since=$(ps -o lstart= -p "$pid")
-      # Without its start time a living program couldn't be stopped later, and the tests have to know.
-      [ -n "$since" ] || ! kill -s 0 "$pid" || exit 1
+      # Without its start time a living program can't be stopped later. End the rest now: the tests notice and fail.
+      [ -n "$since" ] || ! kill -s 0 "$pid" || break
       left="$left$pid "
       eval "since_$pid=\\$since"
       ;;
@@ -40,9 +40,11 @@ while [ "$turn" -lt 480 ]; do
   turn=$((turn + 1))
 done
 for target in $targets; do
-  case $target in -*) ;; *) same "$target" || continue ;; esac
-  # One signal to a group can miss a program that is just being started.
-  for try in 1 2 3 4 5; do kill -s KILL -- "$target" || break; sleep 0.05; done
+  # Another start time means another program. A group can also live on without the program that led it.
+  now=$(ps -o lstart= -p "\${target#-}")
+  eval "since=\\$since_\${target#-}"
+  [ -z "$now" ] || [ "$now" = "$since" ] || continue
+  kill -s KILL -- "$target"
 done
 `;
 
