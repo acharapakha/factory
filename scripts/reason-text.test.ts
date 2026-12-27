@@ -42,6 +42,12 @@ test("the terminal and board explain known beginnings and keep the full reason c
   }
 });
 
+test("the owner sees both reasons automatic provider switching can stop", () => {
+  const words = reasonText("run_needs_another_provider");
+  assert.match(words, /no other provider could take over.*or.*limit.*automatic switches/i);
+  assert.equal(boardReasonText("run_needs_another_provider"), words);
+});
+
 // A later pass may already have updated the pull request before the target branch moved.
 test("a move after a push tells the owner to review the pull request", () => {
   const words = reasonText("base_moved_after_push");

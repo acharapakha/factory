@@ -22,6 +22,7 @@ export {
   type SettingsRevisionState,
   settingsApplyTransition,
   settingsRevisionTransition,
+  validateBindingChains,
   validateBindingChange,
 } from "./bindings.ts";
 export {
