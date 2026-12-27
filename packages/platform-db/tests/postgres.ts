@@ -561,6 +561,64 @@ test("command channels admit exactly the verified owner channels", async (t) => 
   assert.deepEqual(rows, [{ guard: `((channel)::text = ANY (ARRAY[${channels}]))` }]);
 });
 
+// A second receipt cannot spend the same challenge, even for a different operation.
+test("project changes bind one proof to one command and its own project's snapshots", async (t) => {
+  const operator = await login("factory_migrator");
+  t.after(() => operator.end());
+  const app = await login("factory_app");
+  t.after(() => app.end());
+  const a = crypto.randomUUID();
+  const b = crypto.randomUUID();
+  const command = crypto.randomUUID();
+  const next = crypto.randomUUID();
+  await operator.query("insert into public.projects values ($1,1,2,1),($2,1,2,1)", [a, b]);
+  const insert = `insert into public.project_changes
+    (project_id,command_key,actor_id,changed_at,operation,old_revision,new_revision,
+     old_snapshot_id,new_snapshot_id,challenge_id,subject_digest)
+    values ($1,$2,'owner',now(),$3,3,4,$4,$5,$6,sha256('subject'))`;
+  const archive = [a, next, "archive", null, null, "proof"];
+  for (const project of [a, b]) {
+    await operator.query(`set app.project_id='${project}'`);
+    await operator.query(
+      `insert into public.command_receipts values
+        ($1,'owner','one',$2,sha256('one'),'{}'),($1,'owner','two',$3,sha256('two'),'{}')`,
+      [project, command, next],
+    );
+  }
+  await operator.query("insert into public.policy_revisions values ($1,1,sha256('policy'),'[]','{}')", [b]);
+  await operator.query(
+    `insert into public.settings_snapshots values
+      ($1,'local',1,'old',1,sha256('policy'),sha256('old'),'[]','{}'),
+      ($1,'local',2,'new',1,sha256('policy'),sha256('new'),'[]','{}')`,
+    [b],
+  );
+  const addition = [b, command, "add_protected_path", "old", "new", "proof"];
+  await operator.query(insert, addition);
+  await assert.rejects(operator.query(insert, [b, next, "archive", null, null, "proof"]), { code: "23505" });
+  await assert.rejects(operator.query(insert, [b, next, "add_protected_path", "old", null, "other"]), {
+    code: "23514",
+  });
+  await assert.rejects(operator.query(insert, [b, next, "add_protected_path", "old", "missing", "other"]), {
+    code: "23503",
+  });
+  await assert.rejects(operator.query(insert, [b, crypto.randomUUID(), "archive", null, null, "other"]), {
+    code: "23503",
+  });
+  await assert.rejects(operator.query(insert, archive), { code: "42501" });
+  await operator.query(`set app.project_id='${a}'`);
+  await assert.rejects(operator.query(insert, [a, ...addition.slice(1)]), { code: "23503" });
+  await operator.query(insert, archive);
+  await assert.rejects(operator.query(insert, [a, next, "archive", null, null, "other"]), { code: "23505" });
+
+  await app.query(`set app.project_id='${b}'`);
+  const history = "select project_id,old_snapshot_id,new_snapshot_id from public.project_changes";
+  assert.deepEqual((await app.query(history)).rows, [
+    { project_id: b, old_snapshot_id: "old", new_snapshot_id: "new" },
+  ]);
+  await assert.rejects(app.query("select challenge_id from public.project_changes"), { code: "42501" });
+  await assert.rejects(app.query(insert, [b, next, "archive", null, null, "other"]), { code: "42501" });
+});
+
 // The owner is subject to FORCE too. Only a scoped transaction can seed a tenant.
 test("raw service SQL enforces visibility, write checks and complete references", async (t) => {
   const owner = await login("factory_migrator");

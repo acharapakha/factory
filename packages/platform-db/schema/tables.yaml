@@ -121,6 +121,7 @@ tables:
   capacity_reservations: { owner: platform, scope: tenant }
   turn_usage: { owner: session, scope: tenant }
   project_setups: { owner: projects, scope: tenant }
+  project_changes: { owner: projects, scope: tenant }
   intakes: { owner: intake, scope: tenant }
 co_writes:
   activity: session.commitTurn

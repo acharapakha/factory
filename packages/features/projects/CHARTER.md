@@ -6,7 +6,7 @@ owner: core
 imports: []
 entries: ["./api"]
 tables:
-  owns: [project_setups]
+  owns: [project_setups, project_changes]
 external:
   - name: yaml
     verdict: direct
@@ -52,3 +52,5 @@ Setup stores explicit bindings in the project layer and configured profiles in t
 ## State
 
 `project_setups` holds one row per project. The settings and release tables belong to other features and are written through the database's own functions.
+
+`project_changes` records one use of an owner challenge per project and links it to the command receipt. Only the operator writes it. A protected path addition links the old and new project layer revisions and their settings snapshots. An archive records the old and new project versions. Services can read the project's history without the challenge ID or subject digest.
