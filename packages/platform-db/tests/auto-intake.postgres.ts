@@ -1,0 +1,311 @@
+import assert from "node:assert/strict";
+import { type TestContext, test } from "node:test";
+import { setTimeout } from "node:timers/promises";
+import { digest } from "@acharapakha/factory-contracts/digest";
+import { aRelease } from "@acharapakha/factory-testkit";
+import { operatorClient } from "@acharapakha/factory-testkit/postgres";
+import {
+  changeAdmission,
+  type QuotaAccount,
+  readAdmission,
+  readItemIntake,
+  recordAdmission,
+  recordRuntimeRelease,
+  StorageRefusal,
+  submitIntake,
+} from "../src/index.ts";
+import { openDirectory } from "../src/provision.ts";
+import { clean, openOwner, openProject, untrusted } from "./live-run.ts";
+
+const account = { provider: "claude", providerAccountRef: "host-login" };
+const setupDigest = digest("setup");
+const workType = "ticket_without_validation";
+const refused = (reason: string) => ({ variant: "refused", reason });
+
+async function setup(t: TestContext) {
+  const project = await openProject(t);
+  const { context, projectId, asOwner } = project;
+  const owner = await openOwner(project);
+  const release = aRelease();
+  await recordRuntimeRelease(context, { workflowId: "setup", effectSeq: 0 }, release);
+  const stored = {
+    provider: "claude",
+    profileId: "main",
+    workType,
+    allowedTeamIds: ["team"],
+    configuration: { configId: "config", repos: [], connectors: [], profileImports: [] },
+  };
+  await asOwner("insert into public.project_setups values ($1,$2,decode($3,'hex'),null,null,null,now())", [
+    projectId,
+    JSON.stringify(stored),
+    setupDigest.slice(7),
+  ]);
+  function command(operationName: string) {
+    return {
+      commandId: operationName,
+      operationName,
+      target: projectId,
+      preconditions: {},
+      originalSchemaId: `urn:factory:intake:${operationName}:1`,
+      causation: { variant: "root", correlationId: operationName } as const,
+      servingBuild: "test",
+    };
+  }
+  function change(payload: { draining: boolean } | { mode: string; maxOpen: number }) {
+    const request = command("draining" in payload ? "DrainAdmission" : "SetAdmission");
+    return changeAdmission(
+      owner.context,
+      { ...request, payload },
+      {
+        projectId,
+        kind: "admission",
+        id: projectId,
+        labels: clean,
+        schemaId: "urn:factory:intake:Admission:1",
+        provenanceRef: request.commandId,
+      },
+    );
+  }
+  const source = (id: string) => ({
+    connectorInstanceId: "tracker",
+    sourceObjectId: id,
+    workType,
+    setupDigest,
+    releaseId: release.releaseId,
+    ticket: {
+      identifier: id,
+      objective: { text: "Quoted ticket", labels: untrusted(id) },
+      tracker: { teamId: "team", stateId: "todo" },
+    },
+  });
+  const build = (id: string) => (n: number) => ({ ok: true, value: { itemId: `item-${id}-${n}` } }) as const;
+  const automatic = (id = "one", blockerIds: string[] = [], setup = setupDigest) => ({
+    source: { ...source(id), setupDigest: setup },
+    build: build(id),
+    ready: () => true,
+    blockerIds,
+    account,
+    deadlines: ({ limit }: QuotaAccount) => ({ limit: limit?.retryAt ? Date.parse(limit.retryAt) : 0, outage: 0 }),
+  });
+  const auto = (...args: Parameters<typeof automatic>) => submitIntake(context, automatic(...args));
+  const manual = () =>
+    submitIntake(
+      owner.context,
+      { ...command("SubmitIntake"), target: "one", payload: { ticketRef: "one" } },
+      source("one"),
+      build("one"),
+      () => ({ code: "invalid_request", recovery: { variant: "none" } }),
+    );
+  const enable = (maxOpen = 3) => change({ mode: "auto", maxOpen });
+  const drain = () => change({ draining: true });
+
+  // Queue both callers behind the same transaction. Observe the waits before releasing it.
+  const gate = await operatorClient();
+  t.after(() => gate.end());
+  await gate.query(`set app.project_id='${projectId}'`);
+  async function waiting(count: number) {
+    const sql = `with recursive behind(pid) as (select pg_backend_pid() union
+      select l.pid from pg_locks l join behind b on b.pid=any(pg_blocking_pids(l.pid)) where not l.granted)
+      select count(*)::int-1 as n from behind`;
+    for (let i = 0; (await gate.query(sql)).rows[0]?.n !== count; i++) {
+      assert.ok(i < 300, "Expected competing transactions");
+      await setTimeout(10);
+    }
+  }
+  async function race<A, B>(
+    first: () => Promise<A>,
+    second: () => Promise<B>,
+    lock = "select pg_advisory_xact_lock(hashtextextended($1, 3))",
+  ) {
+    await gate.query("begin");
+    try {
+      await gate.query(lock, [projectId]);
+      const a = first();
+      await waiting(1);
+      const b = second();
+      await waiting(2);
+      return Promise.all([a, b]);
+    } finally {
+      await gate.query("commit");
+    }
+  }
+  return { ...project, owner, automatic, auto, manual, enable, drain, race, gate, waiting };
+}
+
+test("only a service outside a client connection can start automatically", async (t) => {
+  const { enable, db, projectId, owner, openAsClient, automatic } = await setup(t);
+  await enable();
+  const human = await db.resolveScope(owner.actor, projectId);
+  assert.ok(human.ok);
+  for (const context of [owner.context, human.value, await openAsClient()])
+    await assert.rejects(submitIntake(context, automatic()), StorageRefusal);
+});
+
+test("automatic starts are off by default and a stale setup leaves the ticket free", async (t) => {
+  const { context, auto, enable, projectId, asOwner } = await setup(t);
+  assert.deepEqual(await readAdmission(context), {
+    mode: "manual",
+    maxOpen: 1,
+    revision: 0,
+    draining: false,
+    activeItemIds: [],
+  });
+  assert.deepEqual(await auto(), refused("manual_mode"));
+  await enable();
+  assert.deepEqual(await auto("one", [], digest("old")), refused("project_changed"));
+  const admission = await auto();
+  assert.equal(admission.variant, "applied");
+  const intake = await readItemIntake(context, "item-one-1");
+  assert.equal(intake?.ticket.automaticRevision, 1);
+  assert.equal(intake?.record.intakeId, `intake-auto-${digest([projectId, "tracker", "one"]).slice(7)}`);
+  assert.deepEqual(await asOwner("select command_id from public.command_receipts"), [{ command_id: "SetAdmission" }]);
+});
+
+test("two automatic callers make one dispatch and even a dismissed first try cannot restart", async (t) => {
+  const { enable, race, auto, asOwner, context } = await setup(t);
+  await enable();
+  const [a, b] = await race(auto, auto);
+  assert.equal(a.variant, "applied");
+  const intakeId = a.resultingRef.provenanceRef;
+  assert.deepEqual(b, { ...refused("earlier_try"), itemId: "item-one-1", intakeId });
+  assert.deepEqual(await asOwner("select dedupe_key from public.outbox"), [{ dedupe_key: intakeId }]);
+  assert.deepEqual(await auto("two"), refused("agent_busy"));
+  await recordAdmission(context, intakeId, { variant: "dismissed", reason: "source_update_failed" });
+  assert.deepEqual(await auto(), b);
+  assert.equal((await auto("two")).variant, "applied");
+});
+
+for (const first of ["owner", "automatic"]) {
+  test(`one try and the same owner receipt when ${first} wins the start lock`, async (t) => {
+    const { enable, race, auto, manual, asOwner } = await setup(t);
+    await enable();
+    const [receipt, result] =
+      first === "owner" ? await race(manual, auto) : await race(auto, manual).then(([a, b]) => [b, a] as const);
+    assert.equal(receipt.resultingRef?.kind, first === "owner" ? "item" : "running_item");
+    assert.equal(receipt.resultingRef?.id, "item-one-1");
+    assert.deepEqual(await manual(), receipt);
+    assert.equal(result.variant, first === "owner" ? "refused" : "applied");
+    if (result.variant === "refused") assert.equal(result.reason, "earlier_try");
+    assert.deepEqual(await asOwner("select try_number from public.intakes where try_number is not null"), [
+      { try_number: 1 },
+    ]);
+    assert.deepEqual(await asOwner("select target_ref from public.outbox"), [{ target_ref: "item-one-1" }]);
+  });
+}
+
+test("a drain that wins the start lock excludes a waiting automatic caller", async (t) => {
+  const { enable, race, drain, auto, context } = await setup(t);
+  await enable();
+  const [, result] = await race(drain, auto);
+  assert.deepEqual(result, refused("admission_draining"));
+  assert.deepEqual((await readAdmission(context)).activeItemIds, []);
+});
+
+test("a project stop ahead of an automatic caller closes the project before admission", async (t) => {
+  const { enable, race, auto, context, projectId, options, actor, owner } = await setup(t);
+  await enable();
+  const password = process.env.FACTORY_MIGRATOR_PASSWORD;
+  assert.ok(password);
+  const directory = openDirectory({ ...options, password: { revealText: () => password } });
+  t.after(() => directory.close());
+  const stop = () =>
+    directory.move({ projectId, owner: owner.actor, services: [actor] }, () => ({ projectId, tag: "suspended" }));
+  const [, result] = await race(stop, auto, "select id from public.projects where id=$1 for update");
+  assert.deepEqual(result, refused("project_suspended"));
+  assert.deepEqual((await readAdmission(context)).activeItemIds, []);
+});
+
+test("the first account limit during selection wins even when there was no account row", async (t) => {
+  const { enable, auto, gate, waiting, projectId } = await setup(t);
+  await enable();
+  await gate.query("begin");
+  const limit = {
+    observedAt: new Date().toISOString(),
+    retryAt: new Date(Date.now() + 60_000).toISOString(),
+    consecutiveFailures: 1,
+  };
+  await gate.query("insert into public.quota_accounts values ($1,'claude','host-login',1,'[]',null,$2,null)", [
+    projectId,
+    JSON.stringify(limit),
+  ]);
+  const result = auto();
+  try {
+    await waiting(1);
+  } finally {
+    await gate.query("commit");
+  }
+  assert.deepEqual(await result, refused("quota_limited"));
+});
+
+async function inDelivery(t: TestContext, maxOpen: number) {
+  const project = await setup(t);
+  const { enable, manual, asOwner, projectId } = project;
+  await enable(maxOpen);
+  await manual();
+  await asOwner(
+    `insert into public.items_projection values
+    ($1,'item-one-1',$2,'running',0,'{"variant":"stable"}',null,'[]',4,'ship')`,
+    [projectId, workType],
+  );
+  await asOwner(
+    `insert into public.stage_turns values
+    ($1,'item-one-1','stage','delivery',1,false,true,now(),'claim',now(),null)`,
+    [projectId],
+  );
+  return project;
+}
+
+test("an automatic start waits for a return from delivery to the agent", async (t) => {
+  const { auto, gate, waiting, projectId } = await inDelivery(t, 2);
+  await gate.query("begin");
+  await gate.query("select from public.label_heads where project_id=$1 for update", [projectId]);
+  await gate.query("update public.stage_turns set active=false,released_at=now() where project_id=$1", [projectId]);
+  await gate.query(
+    `insert into public.stage_turns values
+    ($1,'item-one-1','return','agent',2,true,true,now(),null,null,null)`,
+    [projectId],
+  );
+  const result = auto("two");
+  try {
+    await waiting(1);
+  } finally {
+    await gate.query("commit");
+  }
+  assert.deepEqual(await result, refused("agent_busy"));
+});
+
+test("delivery frees the agent but still occupies a place", async (t) => {
+  const { auto, asOwner } = await inDelivery(t, 1);
+  assert.deepEqual(await auto("two"), refused("open_item:item-one-1"));
+  await asOwner("update public.admission_policy set max_open=2,revision=revision+1");
+  assert.equal((await auto("two")).variant, "applied");
+});
+
+test("a retained agent blocks new work and a local dependency needs confirmed completion", async (t) => {
+  const { auto, enable, manual, asOwner, projectId, context } = await setup(t);
+  await enable();
+  const intakeId = (await manual()).resultingRef?.provenanceRef;
+  assert.ok(intakeId);
+  await recordAdmission(context, intakeId, { variant: "admitted", repository: "repo", baseRevision: "base" });
+  const dependent = () => auto("two", ["one"]);
+  assert.deepEqual(await dependent(), refused("blocker_open"));
+  await asOwner(
+    `insert into public.items_projection values
+    ($1,'item-one-1',$2,'closed',0,'{"variant":"stable"}',null,'[]',4,'end')`,
+    [projectId, workType],
+  );
+  await asOwner(
+    `insert into public.stage_turns values
+    ($1,'item-one-1','stage','agent',1,false,true,now(),'claim',now(),null)`,
+    [projectId],
+  );
+  assert.deepEqual(await auto("two"), refused("agent_busy"));
+  await asOwner("update public.stage_turns set active=false,released_at=now() where item_id='item-one-1'");
+  assert.deepEqual(await dependent(), refused("blocker_unknown"));
+  await asOwner(
+    `insert into public.tracker_updates values
+    ($1,'item-one-1',$2,'completed','todo','done','confirmed',null,1,1)`,
+    [projectId, intakeId],
+  );
+  assert.equal((await dependent()).variant, "applied");
+});
