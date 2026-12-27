@@ -18,6 +18,7 @@ import {
   removeFolder,
   runBriefly,
   type Settings,
+  versionOf,
 } from "@acharapakha/factory-platform/host-program";
 import { settingsDigest } from "./settings.ts";
 
@@ -108,7 +109,7 @@ export function programReader(
   return readerOf(launcher, {
     files,
     digest: filesDigest,
-    version: async (path, signal) => VERSION.exec(await ask(path, ["--version"], signal))?.[1],
+    version: async (path, signal) => versionOf(await ask(path, ["--version"], signal), VERSION),
     complete: async (program, signal) => {
       const list = await ask(program.path, ["debug", "models", "--bundled"], signal);
       const { catalogue, base } = closeCatalogue(list, settings.profile.model, settings.profile.effort);

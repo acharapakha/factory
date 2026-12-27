@@ -7,6 +7,7 @@ import {
   type Program,
   programReader as readerOf,
   runBriefly,
+  versionOf,
 } from "@acharapakha/factory-platform/host-program";
 import { sessionEnvironment } from "./settings.ts";
 
@@ -23,7 +24,7 @@ export const programReader = (launcher: string, timeoutMs: number): ((signal?: A
     version: async (path, signal) => {
       const env = sessionEnvironment(process.env, tmpdir());
       const said = await runBriefly({ path, args: ["--version"], env, cwd: "/", input: "" }, timeoutMs, signal);
-      return VERSION.exec(said?.split("\n", 1)[0] ?? "")?.[1];
+      return versionOf(said, VERSION);
     },
     complete: async (program) => Object.freeze(program),
   });

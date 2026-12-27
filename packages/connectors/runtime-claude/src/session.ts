@@ -13,7 +13,6 @@ import {
   readLines,
   SERVERS,
   stoppable,
-  within,
 } from "@acharapakha/factory-platform/host-program";
 import type {
   RuntimeErrorClass,
@@ -179,7 +178,7 @@ async function* readTurn(
       reading.expectOpen();
       switch (frame.kind) {
         case "text":
-          yield { type: "assistant.text", text: frame.text };
+          if (frame.text !== "") yield { type: "assistant.text", text: frame.text };
           break;
         case "call":
           if (seen.has(frame.id)) throw new OutputProblem("adapter_incompatible", "call_repeated");
@@ -261,12 +260,14 @@ export function openSession(plan: SessionPlan): SessionHandle<ClaudeValues> {
     ...(plan.stillChecked && { stillChecked: plan.stillChecked }),
     prepare: async (signal, keep) => {
       const program = await stoppable(plan.program(signal), signal);
-      const content = await within(plan.content(signal), signal);
+      const content = await stoppable(plan.content(signal), signal);
       const folder = await createRunFolder(runDir, content);
       keep(folder);
       await check?.prepare(folder);
       const closed = sessionEnvironment(process.env, folder.tmp);
       await stoppable(confirmProgram(program, signal), signal);
+      // The launcher can stay the same while the program behind it changes during the token wait.
+      await stoppable(plan.program(signal), signal);
       return {
         program,
         command: {

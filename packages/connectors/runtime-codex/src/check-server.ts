@@ -168,17 +168,25 @@ export async function openCheckServer(
     socket.on("error", () => {});
     socket.destroy();
   });
-  const base = `http://127.0.0.1:${await listen(main)}`;
-  const webUrl = `http://127.0.0.1:${await listen(web)}/`;
+  const close = async () => {
+    main.closeAllConnections();
+    await Promise.all([main, web].map((server) => new Promise<void>((done) => server.close(() => done()))));
+  };
+  let base: string;
+  let webUrl: string;
+  try {
+    base = `http://127.0.0.1:${await listen(main)}`;
+    webUrl = `http://127.0.0.1:${await listen(web)}/`;
+  } catch (error) {
+    await close();
+    throw error;
+  }
   return {
     modelUrl: `${base}/v1`,
     urls: { factory: `${base}/factory`, sandbox: `${base}/sandbox` },
     token,
     webUrl,
     seen: () => ({ requests, answers, offers, toolCalls, webVisits }),
-    close: async () => {
-      main.closeAllConnections();
-      await Promise.all([main, web].map((server) => new Promise<void>((done) => server.close(() => done()))));
-    },
+    close,
   };
 }

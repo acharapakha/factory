@@ -103,7 +103,8 @@ function assistant(fields: Fields): Frame[] {
   const frames = blocks(fields).flatMap((block): Frame[] => {
     switch (block.type) {
       case "text":
-        return block.text === "" ? [] : [{ kind: "text", text: text(block, "text") }];
+        if (typeof block.text !== "string") throw unknown();
+        return [{ kind: "text", text: block.text }];
       case "tool_use":
         return [{ kind: "call", id: text(block, "id"), tool: text(block, "name") }];
       case "thinking":

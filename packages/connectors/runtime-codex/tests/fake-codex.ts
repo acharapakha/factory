@@ -381,7 +381,7 @@ appendFileSync(
 );
 
 switch (args[0]) {
-  case "--version":
+  case "--version": {
     // It leaves something in its home that can't be removed.
     if (leaks("versionLocks")) {
       mkdirSync(join(env.HOME ?? "", "locked"));
@@ -392,9 +392,13 @@ switch (args[0]) {
       appendFileSync(`${controlFile}.children`, `${process.pid}\n`);
       await hold();
     }
-    console.log(`codex-cli ${control.version}`);
-    process.exit(0);
+    const version = leaks("versionChanges") && existsSync(`${controlFile}.last`) ? "9.9.9" : control.version;
+    if (leaks("versionBlank")) console.log();
+    process.stdout.write(`codex-cli ${version}${leaks("versionCut") ? "" : "\n"}`);
+    if (leaks("versionExtra")) console.log("another answer");
+    process.exit(leaks("versionFailed") ? 1 : 0);
     break;
+  }
   case "debug":
     await write(JSON.stringify(control.models));
     process.exit(0);

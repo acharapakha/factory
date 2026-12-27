@@ -109,6 +109,16 @@ export async function within<T>(work: Promise<T>, signal: AbortSignal): Promise<
   }
 }
 
+/** Only the remote wait can be dropped. A local check before release must finish cleaning up. */
+export async function receiveToken(
+  wait: Promise<string | (() => Promise<string>)>,
+  signal: AbortSignal,
+): Promise<string> {
+  const release = await within(wait, signal);
+  signal.throwIfAborted();
+  return typeof release === "string" ? release : release();
+}
+
 function presentation(input: TurnInput): readonly string[] {
   const seen = input.possiblySeen
     ? " You may already have seen this input. Check what is done before you repeat it."

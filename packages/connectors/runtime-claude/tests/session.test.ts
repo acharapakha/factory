@@ -877,6 +877,18 @@ describe("the run folder", () => {
   });
 });
 
+// Even a silent block still belongs between initialization and the result.
+test("an empty text after the result is out of order", async () => {
+  const empty = {
+    type: "assistant",
+    parent_tool_use_id: null,
+    session_id: "{{session}}",
+    message: { content: [{ type: "text", text: "" }] },
+  };
+  const last = (await play({ scenario: "result_override", afterResult: [empty] })).at(-1);
+  assert.deepEqual(last, { type: "error", errorClass: "adapter_incompatible", detail: "frame_after_result" });
+});
+
 // Why: an answer may begin with an empty part. It says nothing, and is no sign of a changed program.
 test("an empty text gives no event and doesn't end the turn", async () => {
   const events = await play({ scenario: "deceptive_text", text: "" });

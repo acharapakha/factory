@@ -136,6 +136,26 @@ describe("no wait is without an end", () => {
     assert.equal(existsSync(fake.spec.runDir), false);
   });
 
+  // The host checks the program again once the token service has answered.
+  test("a stop waits for the version check at token release", async () => {
+    const runtime = fake.open({
+      runToken: async (_fence, signal) => async () => {
+        fake.set({ leaks: ["versionHangs"] });
+        await runtime.pins(signal);
+        return TOKEN;
+      },
+    });
+    await runtime.probe(await fake.request());
+    const handle = await runtime.start(fake.spec);
+    const end = last(handle);
+    await until(() => fake.children().length > 0, "the token check");
+    const begun = Date.now();
+    await handle.interrupt("stop");
+    assert.deepEqual(fake.children().filter(alive), []);
+    assert.ok(Date.now() - begun < 6_000);
+    assert.equal(await end, "interrupted_stop");
+  });
+
   // Why: exit code 0 after our interrupt says nothing about the turn.
   test("a program that stays after its result is stopped, and that is no success", async () => {
     assert.equal(await play({ scenario: "lingers" }), "exit_mismatch");

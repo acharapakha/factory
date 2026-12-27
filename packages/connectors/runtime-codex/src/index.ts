@@ -18,7 +18,9 @@ import {
   fixSettings,
   HostProblem,
   isLeftBehind,
+  receiveToken,
   type ServerUrls,
+  sameProgram,
 } from "@acharapakha/factory-platform/host-program";
 import {
   RuntimeFault,
@@ -59,8 +61,9 @@ export interface CodexRuntimeOptions {
   /**
    * The token of the run this fence names. It is asked for at the start of a turn and goes only into the program's
    * environment. The signal says that the turn no longer needs it.
+   * A host that needs a local check returns a function that checks and releases the token.
    */
-  readonly runToken: (fence: Fence, signal: AbortSignal) => Promise<string>;
+  readonly runToken: (fence: Fence, signal: AbortSignal) => Promise<string | (() => Promise<string>)>;
   /** Longest the whole check may take. Default: 3 minutes. */
   readonly checkTimeoutMs?: number;
   /** Longest one short question to the program may take. Default: 20 seconds. */
@@ -75,7 +78,7 @@ export type CodexPins = Pick<
 
 export interface CodexRuntime extends WorkerRuntime<CodexValues> {
   /** Reads the installed program afresh. */
-  pins(): Promise<CodexPins>;
+  pins(signal?: AbortSignal): Promise<CodexPins>;
   /** Always refuses: this version tells the limits only from a start that loads the user's own settings. */
   pollQuota(account: Id): Promise<never>;
 }
@@ -102,8 +105,7 @@ export function codexRuntime(options: CodexRuntimeOptions): CodexRuntime {
     return generation;
   };
 
-  const passFor = (program: Program): Pass | undefined =>
-    pass?.program.digest === program.digest && pass.program.configDigest === program.configDigest ? pass : undefined;
+  const passFor = (program: Program): Pass | undefined => (sameProgram(program, pass?.program) ? pass : undefined);
 
   const checkedProgram = async (signal?: AbortSignal): Promise<Pass> => {
     const found = passFor(await readProgram(signal));
@@ -143,7 +145,7 @@ export function codexRuntime(options: CodexRuntimeOptions): CodexRuntime {
       // An update during the check: what ran at its start is then not what is installed now.
       if (outcome === "isolated") {
         await confirmProgram(program, signal);
-        if ((await readProgram(signal)).digest !== program.digest) throw new HostProblem("fatal", "program_changed");
+        if (!sameProgram(await readProgram(signal), program)) throw new HostProblem("fatal", "program_changed");
       }
       // A newer request came meanwhile, or a session showed that the check no longer holds.
       if (own !== generation) return { ...answer, outcome: "inconclusive" };
@@ -164,7 +166,7 @@ export function codexRuntime(options: CodexRuntimeOptions): CodexRuntime {
   return {
     provider: "codex",
     capabilities: () => ({ runsOn: "host", resume: false }),
-    pins: () => faults.outward(async () => pinsOf(await readProgram())),
+    pins: (signal) => faults.outward(async () => pinsOf(await readProgram(signal))),
     health: async () => {
       try {
         return passFor(await readProgram())
@@ -212,7 +214,7 @@ export function codexRuntime(options: CodexRuntimeOptions): CodexRuntime {
             stillChecked: () => still(pass),
             rules: spec.prompt,
             urls,
-            token: (signal) => faults.inward(() => runToken(spec.fence, signal)),
+            token: (signal) => faults.inward(() => receiveToken(runToken(spec.fence, signal), signal)),
             onHostTool: withdraw,
           }),
         );

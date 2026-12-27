@@ -103,8 +103,8 @@ export function checks(options: SessionHostOptions, runtime: HostRuntime, tools:
     state = done.value.state;
     return answer;
   }
-  async function passed() {
-    const pins = await runtime.pins();
+  async function passed(signal?: AbortSignal) {
+    const pins = await runtime.pins(signal);
     if (
       state &&
       (!sameProbeTuple(state.tuple, tuple(pins)) || !matches(pins, { ...pins, expectedTools: [...tools] }))

@@ -49,7 +49,7 @@ export interface Values {
   sessionRef: Resume;
 }
 export interface HostRuntime extends WorkerRuntime<Values> {
-  pins(): Promise<Pins>;
+  pins(signal?: AbortSignal): Promise<Pins>;
   /** Required when the runtime advertises resume support. */
   sessionRef?(id: string): Resume;
 }
@@ -81,7 +81,8 @@ export interface SessionHostOptions {
     providerAccountRef: string;
     tools: readonly string[];
     checkFolder: string;
-    runToken(fence: Fence, signal: AbortSignal): Promise<string>;
+    /** Wait for the binding, then run the local program check to release the token. */
+    runToken(fence: Fence, signal: AbortSignal): Promise<() => Promise<string>>;
   }): HostRuntime;
   containers: Pick<
     ContainerRuntime,

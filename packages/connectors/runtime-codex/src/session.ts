@@ -10,7 +10,6 @@ import {
   readLines,
   type ServerUrls,
   stoppable,
-  within,
 } from "@acharapakha/factory-platform/host-program";
 import type {
   RuntimeEvent,
@@ -149,13 +148,15 @@ export function openSession<V extends RuntimeValues>(plan: SessionPlan): Session
     prepare: async (signal, keep) => {
       const program = await stoppable(plan.program(signal), signal);
       await checkUserRules();
-      const token = await within(plan.token(signal), signal);
+      const token = await stoppable(plan.token(signal), signal);
       checkToken(token);
       const { base, catalogue } = program;
       const folder = await createRunFolder(runDir, { rules, base, catalogue });
       keep(folder);
       await plan.prepare?.(folder);
       await stoppable(confirmProgram(program, signal), signal);
+      // The launcher can stay the same while the program behind it changes during the token wait.
+      await stoppable(plan.program(signal), signal);
       return {
         program,
         command: {

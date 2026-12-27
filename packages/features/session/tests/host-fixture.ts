@@ -126,7 +126,8 @@ export function fixtureHost(t: TestContext, existingRoot?: string) {
       pins.expectedTools = [...tools];
       const start = async (spec: SessionSpec<Values>): Promise<SessionHandle<Values>> => {
         specs.push(spec);
-        state.token = await runToken(spec.fence, new AbortController().signal);
+        const release = await runToken(spec.fence, new AbortController().signal);
+        state.token = await release();
         const answer =
           state.turn ??
           async function* () {

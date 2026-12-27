@@ -15,6 +15,23 @@ export interface Program {
   readonly digest: Digest;
 }
 
+type Identity = Pick<Program, "digest" | "version"> & { readonly configDigest?: Digest };
+
+/** A launcher can report a new version without changing its own bytes. */
+export function sameProgram(program: Identity, checked: Identity | undefined): boolean {
+  return (
+    checked?.digest === program.digest &&
+    checked.version === program.version &&
+    checked.configDigest === program.configDigest
+  );
+}
+
+/** A successful version command must give one complete line, possibly after empty lines. */
+export function versionOf(answer: string | undefined, format: RegExp): string | undefined {
+  const line = /^(?:\r?\n)*([^\r\n]+)\r?\n$/.exec(answer ?? "")?.[1];
+  return line === undefined ? undefined : format.exec(line)?.[1];
+}
+
 /** How a connector reads its program. A stop ends each of these. */
 export interface ProgramKind<P extends Program> {
   /** The files whose change means another program. */

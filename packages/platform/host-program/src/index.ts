@@ -14,7 +14,15 @@ export {
 } from "./lines.ts";
 export { faultsOf, HostProblem, isLeftBehind, OutputProblem } from "./problem.ts";
 export { type Command, exitCode, launch, runBriefly } from "./process.ts";
-export { confirmProgram, fileDigest, type Program, type ProgramKind, programReader } from "./program.ts";
+export {
+  confirmProgram,
+  fileDigest,
+  type Program,
+  type ProgramKind,
+  programReader,
+  sameProgram,
+  versionOf,
+} from "./program.ts";
 export {
   checkToken,
   checkUrls,
@@ -33,4 +41,13 @@ export {
   type ServerUrls,
   type Settings,
 } from "./settings.ts";
-export { type Ended, failure, openTurn, type Reading, stoppable, type TurnHandle, within } from "./turn.ts";
+export {
+  type Ended,
+  failure,
+  openTurn,
+  type Reading,
+  receiveToken,
+  stoppable,
+  type TurnHandle,
+  within,
+} from "./turn.ts";

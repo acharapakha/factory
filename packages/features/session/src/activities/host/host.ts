@@ -145,7 +145,7 @@ export async function createSessionHost(options: SessionHostOptions) {
           : []),
       ]);
       interrupted(signal);
-      await p.bound(fence);
+      await p.bound(fence, signal);
       const previous = await sealed();
       if (previous) return previous;
       const stored = await host.readTurn(structuredClone(request));
@@ -154,7 +154,7 @@ export async function createSessionHost(options: SessionHostOptions) {
       requireHost(text, "turn_content_mismatch");
       await record.write("started");
       started = true;
-      await p.bound(fence);
+      await p.bound(fence, signal);
       if (p.resources.state === "binding_token") p.resources.move("bound");
       p.resources.move("start");
       const usage = attemptUsage(host, request, record.journalId, send);

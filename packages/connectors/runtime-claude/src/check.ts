@@ -496,8 +496,11 @@ async function liveTurn(input: CheckInput, root: string, open: boolean): Promise
     };
   } finally {
     signal.removeEventListener("abort", abort);
-    await session.close();
-    await server.close();
+    try {
+      await session.close();
+    } finally {
+      await server.close();
+    }
   }
 }
 
