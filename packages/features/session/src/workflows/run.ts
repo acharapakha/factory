@@ -217,6 +217,15 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   /** No attempt of the run can write any more. */
   let fenced = !carried;
   let cancelled = false;
+  /** The owner can cancel this run alone. Its item may then start another one in the same stage. */
+  let cancelledAlone = false;
+  function noteCancel() {
+    for (const c of pending.commands) {
+      if (!("kind" in c) || c.kind !== "cancel") continue;
+      cancelled = true;
+      cancelledAlone ||= c.commandKey !== undefined;
+    }
+  }
   // A sealed result or a racing checkpoint can still settle a refusal.
   let leavingProvider = false;
   function leaveProvider() {
@@ -240,7 +249,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     pending,
     () => state,
     () => {
-      cancelled ||= pending.commands.some((c) => "kind" in c && c.kind === "cancel");
+      noteCancel();
       execution?.cancel();
     },
   );
@@ -338,6 +347,26 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       });
       if (!closing) throw ApplicationFailure.nonRetryable("Host cleanup could not be confirmed", "cleanup_failed");
     }
+    return removed;
+  }
+  async function clearAndRelease(
+    reason: "interrupted" | "ended",
+    { closing = false, replacing = false, waits = false } = {},
+  ) {
+    const after = patched("release-after-cleanup");
+    if (!after) await within(CLEAR_MS, () => release(reason));
+    const removed = await clearSession(!replacing, closing);
+    if (!after || !removed) return removed;
+    // Nobody else may give the slot back while the item stays in this stage, and a later run would wait for it for days.
+    // So the run doesn't end before control took it, unless it is cancelled.
+    if (waits && !cancelled)
+      await within(
+        undefined,
+        () => release(reason),
+        () => cancelled,
+      );
+    else await within(CLEAR_MS, () => release(reason));
+    if (slot) log.error("The slot could not be given back", { projectId, itemId, runId });
     return removed;
   }
   async function beforeReplacement() {
@@ -963,8 +992,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     );
   }
 
-  /** Does the work, and gives it up after this time. False when it failed or was given up. */
-  async function within(ms: number, work: () => Promise<unknown>) {
+  /** Does the work, and gives it up after this time. False when it failed or was given up. Without `ms` only `stop` cuts it short. */
+  async function within(ms: number | undefined, work: () => Promise<unknown>, stop = () => false) {
     const scope = new CancellationScope({ cancellable: true });
     let done: boolean | undefined;
     const end = scope.run(work).then(
@@ -976,7 +1005,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         log.warn("A step of the run's end failed", { runId, cause: String(cause) });
       },
     );
-    await condition(() => done !== undefined, ms);
+    const over = () => done !== undefined || stop();
+    await (ms === undefined ? condition(over) : condition(over, ms));
     scope.cancel();
     await end;
     return done === true;
@@ -1462,8 +1492,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         leavingProvider = false;
         wait = undefined;
         // A resume must start with a fresh session, even when it arrived during the stop.
-        await within(CLEAR_MS, () => release("interrupted"));
-        await clearSession(true);
+        await clearAndRelease("interrupted");
         if (told) throw told;
         if (cancel) {
           await move({ type: "run_cancelled" }, cancel);
@@ -1581,12 +1610,21 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     let safe = fenced && !handed && !unknown && !unread.length && told?.type !== PROTECTED_VALUE;
     // Nobody saw a turn to its end that was stopped. One that was lost was recovered, and the result is what followed.
     const whole = !handed && !unknown && !unread.some(({ stopped }) => stopped);
-    // A failed call does not prove the reservation is uncommitted. Control takes back what an ended run still holds.
-    await within(CLEAR_MS, () => release(!outcome || outcome.variant === "cancelled" ? "interrupted" : "ended"));
+    // A failed call does not prove the reservation is uncommitted. Control takes back what an ended run still holds,
+    // but only once its item has left the stage or ended with nothing outstanding.
     const replacing =
       outcome?.variant === "superseded" && outcome.cause === "failover_decided" && patched(PROFILE_WAITS);
-    const removed = await clearSession(!replacing, true);
+    const reason = !outcome || outcome.variant === "cancelled" ? "interrupted" : "ended";
+    const completed = outcome?.variant === "completed";
+    const removed = await clearAndRelease(reason, {
+      closing: true,
+      replacing,
+      waits: outcome?.variant !== "superseded",
+    });
     if (cleanupFailed || (replacing && (!removed || (switching && (slot || quota.blockFailed()))))) safe = false;
+    // Another run of the item would wait for the slot this one still holds. The end of the item or its stage frees it.
+    // The factory cancels only when one of them ends.
+    if (slot && (cancelled ? cancelledAlone : !completed) && patched("release-after-cleanup")) safe = false;
     if (!outcome) return { safe };
 
     const separate = patched(ISOLATE_SUMMARY);
@@ -1619,7 +1657,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     }
   }
   return CancellationScope.nonCancellable(async () => {
-    cancelled ||= pending.commands.some((c) => "kind" in c && c.kind === "cancel");
+    noteCancel();
     const work = new CancellationScope({ cancellable: true });
     const ended = work.run(loop);
     let outcome: wire.RunOutcome;

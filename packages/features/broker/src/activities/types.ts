@@ -1,4 +1,5 @@
 import type {
+  ActorRef,
   Destination,
   Digest,
   EffectProposal,
@@ -114,6 +115,7 @@ export interface BrokerStore {
 }
 
 export interface BrokerTransaction {
+  readonly verifiedOwner?: ActorRef;
   operation: BrokerOperation | null;
   /** Claim in project scope, rejecting a prior command for a different operation. */
   claim(proposal: EffectProposal): Promise<void>;
@@ -174,6 +176,7 @@ export interface BrokerOperation {
   steps: Snapshot[];
   attempts: Attempt[];
   observations: Observation[];
+  resolution?: { owner: ActorRef; decisionRef: string; evidenceRef?: string };
   /** The approval that started this operation. */
   approvalId?: string;
   /** When a check of the merge was first read as failed. It stays, so no later run starts the time again. */

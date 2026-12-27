@@ -129,6 +129,7 @@ test("no package entry opens a transaction", () => {
     "recordTurnTiming",
     "recordTurnUsage",
     "recordWorkInterval",
+    "recoverStageTurns",
     "redirectDelivery",
     "relayOnce",
     "releaseCapacitySlot",
