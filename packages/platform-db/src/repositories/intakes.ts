@@ -41,6 +41,8 @@ interface Source {
   readonly connectorInstanceId: string;
   readonly sourceObjectId: string;
   readonly ticket: sql.IntakeTicket;
+  /** Read before the ticket. Without a version, every confirmation of this issue counts as newer. */
+  readonly trackerVersion?: number;
   readonly workType: string;
   /** Of the setup that the start was made from. If the project has another one by now, the start is refused. */
   readonly setupDigest?: string;
@@ -128,8 +130,15 @@ export async function submitIntake(
       return { variant: "declined", decline: refuse(`${WORK_TYPE_MISMATCH}:${last.itemId}`) };
     const open = running ? undefined : await openTicket(tx.query);
     if (open) return { variant: "declined", decline: refuse(`${OPEN_ITEM}:${open.itemId}`) };
-    if (last && !running && (await tx.query(sql.unsettledTrackerWrite, last.itemId))[0])
-      return { variant: "declined", decline: refuse("tracker_write_unsettled") };
+    if (last && !running) {
+      const [conflict] = await tx.query(
+        sql.trackerStartConflict,
+        connectorInstanceId,
+        sourceObjectId,
+        source.trackerVersion ?? 0,
+      );
+      if (conflict) return { variant: "declined", decline: refuse(conflict) };
+    }
     const tryNumber = (last?.tryNumber ?? 0) + 1;
     const start = running ? undefined : build(tryNumber);
     if (start && !start.ok) return { variant: "declined", decline: refuse(start.error) };
@@ -175,7 +184,6 @@ export async function submitIntake(
       receivedAt,
     );
     if (start) {
-      if (last) await tx.query(sql.supersedeTrackerUpdates, last.itemId);
       const signal: BoundIntakeSignal = { projectId, intakeId, bindingRef: connectorInstanceId, sourceEvent };
       // Without the receipt's key: the receipt is settled here, and the relay only reports the delivery.
       await enqueueIntent(tx, projectId, {
@@ -224,6 +232,7 @@ export async function recordAdmission(
   const detail = outcome.variant === "admitted" ? [outcome.repository, outcome.baseRevision] : [outcome.reason];
   if (!validateId(intakeId) || !detail.every((value) => validateId(value))) throw new Error("Invalid admission");
   return repository(ctx).run(async (tx) => {
+    await tx.query(sql.lockStarts, ctx.projectId);
     const [intake] = await tx.query(sql.byIntake, intakeId);
     if (!intake) throw new Error("Unknown intake");
     if (intake.record.disposition !== "observed") return intake;
@@ -239,6 +248,10 @@ export async function recordAdmission(
       outcome.variant === "admitted"
         ? { repository: outcome.repository, baseRevision: outcome.baseRevision }
         : { repository: null, baseRevision: null };
+    if (outcome.variant === "admitted" && intake.tryNumber !== null && intake.tryNumber > 1) {
+      const { connectorInstanceId, sourceObjectId } = intake.record.sourceObject;
+      await tx.query(sql.supersedeEarlierTries, connectorInstanceId, sourceObjectId, intake.tryNumber);
+    }
     await tx.query(sql.settleIntake, intakeId, JSON.stringify(record), source.repository, source.baseRevision);
     return { ...intake, record, ...source };
   });

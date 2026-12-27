@@ -88,6 +88,7 @@ test("no package entry opens a transaction", () => {
     "readStageOutputs",
     "readStageRuntime",
     "readTogether",
+    "readTrackerVersion",
     "readTurn",
     "readTurnOrigin",
     "readTurnSeal",

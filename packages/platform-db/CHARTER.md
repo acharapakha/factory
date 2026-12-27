@@ -127,8 +127,9 @@ The machine definitions live in `machines/` and their generated tables live in `
 
 ### Tracker updates
 
+- Take `readTrackerVersion(context)` before reading the ticket and pass it to `submitIntake` as `source.trackerVersion`. A later confirmation for that issue declines a new try with `ticket_changed`. Without a version every confirmation counts as later.
 - `reconcileTrackerUpdates(context, decide)` scans the latest admitted tries with a recorded team and initial state. The intake rule selects the desired status from the item and its ship records. The scan persists each change once and returns the outstanding updates. It takes the project start lock.
-- `advanceTrackerUpdate(context, seen, decide, observe)` checks that the try, desired status and phase still match after the caller's read. Only a new claim returns the issue and state IDs. A send awaiting read-back prevents a new try of that issue (`tracker_write_unsettled`). A new try supersedes unsent updates and reported conflicts. Tracker updates do not count as open work.
+- `advanceTrackerUpdate(context, seen, decide, observe)` checks that the try, desired status, phase and claim count still match after the caller's read. Only a new claim returns the issue and state IDs. A send awaiting read-back prevents a new try of that issue (`tracker_write_unsettled`). A new try pauses unsent updates and reported conflicts until admission supersedes them. A dismissal or failed delivery lets the earlier try resume. Tracker updates do not count as open work.
 
 ### Approvals, invocations and step-up
 

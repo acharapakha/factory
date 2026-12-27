@@ -17,6 +17,7 @@ import {
   type ProjectContext,
   readOpenIntake,
   readRuntimeRelease,
+  readTrackerVersion,
   replayCommand,
   submitIntake,
   WORK_TYPE_MISMATCH,
@@ -150,6 +151,7 @@ export function intakeBindings({ db, servingBuild, source, passed }: Options): r
           })
         )
           return decline(WORK_TYPE_RELEASE_MISMATCH);
+        const trackerVersion = await readTrackerVersion(context);
         const ticket = await readTicket(reader, project, ticketRef);
         if (!ticket.ok) {
           if (NO_ANSWER.includes(ticket.error)) throw new OperationProblem("POLICY_STORE_UNAVAILABLE");
@@ -166,6 +168,7 @@ export function intakeBindings({ db, servingBuild, source, passed }: Options): r
             {
               connectorInstanceId,
               sourceObjectId: id,
+              trackerVersion,
               ticket: { identifier, objective, tracker: { teamId, stateId }, ...(title !== undefined && { title }) },
               workType: selectedType,
               releaseId: release.releaseId,
@@ -180,7 +183,7 @@ export function intakeBindings({ db, servingBuild, source, passed }: Options): r
               );
               return project.choices ? checkStart(start, release.manifest, passed?.get(context.projectId)) : start;
             },
-            refusal,
+            (reason) => refusal(reason, reason === "ticket_changed" ? "stale_revision" : "invalid_request"),
           ),
         );
       },

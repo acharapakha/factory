@@ -16,7 +16,8 @@ function desired({
   status: ItemState | null;
   accepted: boolean;
   unsettledMerge: boolean;
-}): TrackerStatus | null {
+}): TrackerStatus | "pause" | null {
+  if (status === "stopping") return "pause";
   if (accepted) return "completed";
   if (status === "delivered" || status === "closed") return null;
   if (status === "cancelled" || status === "failed") return unsettledMerge ? null : "unstarted";
@@ -53,26 +54,21 @@ function mapping({ teamId, states }: TrackerObservation) {
 export function observeTrackerUpdate(context: ProjectContext, update: TrackerUpdate, read: TrackerObservation | null) {
   return advanceTrackerUpdate(context, update, desired, (current) => {
     if (!read) return current.state === "sending" ? { state: "verifying" } : undefined;
-    if (
-      read.connectorInstanceId !== current.connectorInstanceId ||
-      read.teamId !== current.teamId ||
-      read.issueId !== current.issueId
-    ) {
+    if (read.connectorInstanceId !== current.connectorInstanceId || read.issueId !== current.issueId) {
       // A different issue says nothing about a write that might still have landed.
       if (current.state === "sending") return { state: "verifying" };
       if (current.state === "verifying") return;
       return { state: "needs_owner", reason: "issue_changed" };
     }
+    if (read.teamId !== current.teamId) return { state: "needs_owner", reason: "issue_changed" };
     const targetStateId = mapping(read)?.get(current.desired);
-    if (
-      !targetStateId ||
-      (current.targetStateId && current.targetStateId !== targetStateId && current.state !== "needs_owner")
-    )
+    if (!targetStateId || (current.targetStateId && current.targetStateId !== targetStateId))
       return { state: "needs_owner", reason: "state_mapping" };
     if (read.stateId === targetStateId) return { state: "confirmed", targetStateId };
     if (read.authorized !== true) return { state: "needs_owner", reason: "not_authorized" };
-    if (current.state !== "pending" || read.stateId !== current.expectedStateId)
-      return { state: "needs_owner", reason: "state_conflict" };
+    if (read.stateId !== current.expectedStateId) return { state: "needs_owner", reason: "state_conflict" };
+    if (current.state === "needs_owner") return;
+    if (current.claims >= 3) return { state: "needs_owner", reason: "write_not_applied" };
     return { state: "sending", targetStateId };
   });
 }

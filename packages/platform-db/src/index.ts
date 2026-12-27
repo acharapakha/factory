@@ -142,6 +142,7 @@ export { keepShipRecord } from "./repositories/ship.ts";
 export { stepUpStore } from "./repositories/step-up.ts";
 export {
   advanceTrackerUpdate,
+  readTrackerVersion,
   reconcileTrackerUpdates,
   type TrackerStatus,
   type TrackerUpdate,

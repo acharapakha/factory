@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
 import { digest } from "@acharapakha/factory-contracts/digest";
-import { keepShipRecord, recordAdmission, submitIntake } from "@acharapakha/factory-platform-db";
+import {
+  keepShipRecord,
+  readTrackerVersion,
+  reconcileTrackerUpdates,
+  recordAdmission,
+  submitIntake,
+} from "@acharapakha/factory-platform-db";
 import { clean, openProject, untrusted } from "@acharapakha/factory-platform-db/live-run";
 import { observeTrackerUpdate, type TrackerObservation, trackerUpdates } from "../src/api/index.ts";
 
@@ -21,7 +27,7 @@ const read: TrackerObservation = {
 async function setup(t: TestContext) {
   const { context, projectId, openAsClient, asOwner } = await openProject(t);
   const client = await openAsClient();
-  const start = (commandId: string) =>
+  const start = async (commandId: string, stateId = "todo", trackerVersion?: number) =>
     submitIntake(
       client,
       {
@@ -38,9 +44,10 @@ async function setup(t: TestContext) {
         connectorInstanceId: "tracker",
         sourceObjectId: "issue",
         workType: "change",
+        trackerVersion: trackerVersion ?? (await readTrackerVersion(context)),
         ticket: {
           identifier: "issue",
-          tracker: { teamId: "team", stateId: "todo" },
+          tracker: { teamId: "team", stateId },
           objective: { text: "Text", labels: untrusted("issue") },
         },
       },
@@ -129,6 +136,7 @@ test("missing and ambiguous mappings require a correction, which a read can conf
     assert.equal((await next()).reason, "state_mapping");
   }
   assert.equal(await observeTrackerUpdate(context, await next(), read), undefined);
+  assert.equal((await next()).reason, "state_mapping");
   await observeTrackerUpdate(context, await next(), { ...read, stateId: "working" });
   assert.deepEqual(await trackerUpdates(context), []);
 });
@@ -137,6 +145,8 @@ test("a team without permission requires manual correction", async (t) => {
   const { context, admit, next } = await setup(t);
   await admit("first");
   assert.equal(await observeTrackerUpdate(context, await next(), { ...read, authorized: false }), undefined);
+  assert.equal((await next()).reason, "not_authorized");
+  await observeTrackerUpdate(context, await next(), read);
   assert.equal((await next()).reason, "not_authorized");
 });
 
@@ -152,11 +162,13 @@ test("a changed mapping cannot confirm a write to a different state", async (t) 
   await admit("first");
   await observeTrackerUpdate(context, await next(), read);
   const states = read.states.map((s) => (s.id === "working" ? { ...s, id: "replacement" } : s));
-  await observeTrackerUpdate(context, await next(), { ...read, states, stateId: "replacement" });
-  assert.equal((await next()).reason, "state_mapping");
+  for (let poll = 0; poll < 2; poll++) {
+    await observeTrackerUpdate(context, await next(), { ...read, states, stateId: "replacement" });
+    assert.equal((await next()).reason, "state_mapping");
+  }
 });
 
-test("only acceptance for the last traversal wins over cancellation", async (t) => {
+test("acceptance stays on the route through later stages and cancellation", async (t) => {
   const { context, projectId, admit, projectItem, next, asOwner } = await setup(t);
   await admit("first");
   const accept = async (traversalId: string) => {
@@ -200,10 +212,138 @@ test("only acceptance for the last traversal wins over cancellation", async (t) 
   await projectItem("running");
   assert.equal((await next()).desired, "started");
   await accept("last");
-  await asOwner("update public.items_projection set status='cancelled' where project_id=$1 and item_id='item-1'", [
-    projectId,
-  ]);
+  assert.equal((await next()).desired, "completed");
+  await asOwner(
+    `update public.items_projection set route=route || '[{"stageId":"later","traversalId":"after"}]'::jsonb
+    where project_id=$1`,
+    [projectId],
+  );
+  assert.equal((await next()).desired, "completed");
+  await asOwner("update public.items_projection set status='stopping' where project_id=$1", [projectId]);
+  assert.deepEqual(await trackerUpdates(context), []);
+  await asOwner("update public.items_projection set status='cancelled' where project_id=$1", [projectId]);
   const update = await next();
   assert.equal(update.desired, "completed");
   assert.deepEqual(await observeTrackerUpdate(context, update, read), { issueId: "issue", stateId: "done" });
+});
+
+for (const state of ["sending", "verifying"]) {
+  test(`an issue moved to another team needs its owner while ${state}`, async (t) => {
+    const { context, admit, next } = await setup(t);
+    await admit("first");
+    await observeTrackerUpdate(context, await next(), read);
+    if (state === "verifying") await observeTrackerUpdate(context, await next(), null);
+    for (let poll = 0; poll < 2; poll++) {
+      await observeTrackerUpdate(context, await next(), { ...read, teamId: "other" });
+      const update = await next();
+      assert.deepEqual([update.state, update.reason], ["needs_owner", "issue_changed"]);
+    }
+  });
+}
+
+for (const outcome of ["dismissed", "undelivered"]) {
+  test(`an earlier end resumes after a retry is ${outcome}`, async (t) => {
+    const { context, admit, next, start, projectItem, asOwner } = await setup(t);
+    await admit("first");
+    await observeTrackerUpdate(context, await next(), { ...read, stateId: "working" });
+    await projectItem();
+    const end = await next();
+    const retry = (await start("retry", "working")).resultingRef;
+    assert.ok(retry);
+    assert.deepEqual(await trackerUpdates(context), []);
+    if (outcome === "dismissed") {
+      await recordAdmission(context, retry.provenanceRef, { variant: "dismissed", reason: "source_update_failed" });
+    } else {
+      await asOwner("update public.outbox set state=3,attempt_count=1 where dedupe_key=$1", [retry.provenanceRef]);
+    }
+    assert.deepEqual(await next(), end);
+    assert.deepEqual(await observeTrackerUpdate(context, end, { ...read, stateId: "working" }), {
+      issueId: "issue",
+      stateId: "todo",
+    });
+    assert.deepEqual((await start("too-early")).decline?.recovery, {
+      variant: "ref",
+      recoveryRef: "tracker_write_unsettled",
+    });
+    await observeTrackerUpdate(context, await next(), read);
+    assert.deepEqual(await trackerUpdates(context), []);
+  });
+}
+
+test("fresh reads permit three sends in all and a late confirmation", async (t) => {
+  const { context, admit, next } = await setup(t);
+  await admit("first");
+  const send = { issueId: "issue", stateId: "working" };
+  assert.deepEqual(await observeTrackerUpdate(context, await next(), read), send);
+  await observeTrackerUpdate(context, await next(), null);
+  assert.deepEqual(await observeTrackerUpdate(context, await next(), read), send);
+  const sending = await next();
+  const retry = () => observeTrackerUpdate(context, sending, read);
+  assert.deepEqual((await Promise.all([retry(), retry()])).filter(Boolean), [send]);
+  for (let poll = 0; poll < 2; poll++) {
+    assert.equal(await observeTrackerUpdate(context, await next(), read), undefined);
+    assert.equal((await next()).reason, "write_not_applied");
+  }
+  await observeTrackerUpdate(context, await next(), { ...read, stateId: "working" });
+  assert.deepEqual(await trackerUpdates(context), []);
+});
+
+test("a start read before the previous end was confirmed must read the ticket again", async (t) => {
+  const { context, admit, next, projectItem, start } = await setup(t);
+  await admit("first");
+  await observeTrackerUpdate(context, await next(), { ...read, stateId: "working" });
+  await projectItem();
+  const end = await next();
+  const version = await readTrackerVersion(context);
+  await observeTrackerUpdate(context, end, { ...read, stateId: "working" });
+  await observeTrackerUpdate(context, await next(), read);
+  assert.deepEqual((await start("stale", "working", version)).decline?.recovery, {
+    variant: "ref",
+    recoveryRef: "ticket_changed",
+  });
+  // A fresh read may also see a human move the ticket back.
+  assert.equal((await start("fresh", "working")).disposition, "applied");
+});
+
+test("a cancelled item waits for merge compensation", async (t) => {
+  const { context, admit, projectItem, projectId, next, asOwner } = await setup(t);
+  await admit("first");
+  await projectItem("cancelled");
+  await asOwner(
+    `insert into public.operations values
+    ($1,'merge','merge','digest','{"scope":{"itemId":"item-1"},"steps":[{"actionContract":"merge"}]}',
+    'compensating','binding','{}')`,
+    [projectId],
+  );
+  assert.deepEqual(await trackerUpdates(context), []);
+  assert.deepEqual(await trackerUpdates(context), []);
+  await asOwner("update public.operations set state='compensated' where project_id=$1", [projectId]);
+  assert.equal((await next()).desired, "unstarted");
+});
+
+test("stopping withdraws an unsent start", async (t) => {
+  const { context, admit, projectItem, next } = await setup(t);
+  await admit("first");
+  const pending = await next();
+  await projectItem("stopping");
+  assert.equal(await observeTrackerUpdate(context, pending, read), undefined);
+  assert.deepEqual(await trackerUpdates(context), []);
+});
+
+test("stopping reads back a claimed start without retrying it", async (t) => {
+  const { context, admit, projectItem, next } = await setup(t);
+  await admit("first");
+  await observeTrackerUpdate(context, await next(), read);
+  await projectItem("stopping");
+  assert.equal(await observeTrackerUpdate(context, await next(), read), undefined);
+  assert.deepEqual(await trackerUpdates(context), []);
+});
+
+test("a confirmed return to To Do leaves subsequent scans", async (t) => {
+  const { context, admit, projectItem, next } = await setup(t);
+  await admit("first");
+  await projectItem();
+  await observeTrackerUpdate(context, await next(), read);
+  for (let poll = 0; poll < 2; poll++)
+    await reconcileTrackerUpdates(context, () => assert.fail("reconsidered a settled end"));
 });
