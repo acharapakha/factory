@@ -116,6 +116,7 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
         refuse("challenge_closed");
     }
     return {
+      ownerInput: reads(tx, project).ownerInput,
       /**
        * Makes room for the item's next approval, so that it never has two that could be answered or used. The newest
        * one is closed. It has to be one of `earlier`, which are all that the caller knows to come before the next one:

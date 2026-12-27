@@ -237,6 +237,8 @@ test("a change to the rules themselves needs the owner, and says that it can be 
     "apps/api/src/bindings/program-reach.ts",
     "packages/domain/decisions/src/assess-gate.ts",
     "packages/features/ship/src/activities/mark.ts",
+    "packages/platform-db/src/repositories/reads.ts",
+    "packages/platform-db/src/statements/remarks.ts",
     "packages/features/broker/src/activities/ticket-named.ts",
     "packages/features/human-desk/src/api/mark.ts",
     "packages/features/human-desk/src/api/who-approves.ts",
@@ -260,7 +262,8 @@ const source = (file: string) => readFileSync(new URL(`../../../../${file}`, imp
 test("in the larger files only the code that decides who approves needs the owner", () => {
   for (const [file, count] of [
     ["packages/features/human-desk/src/api/approvals.ts", 7],
-    ["packages/platform-db/src/repositories/approvals.ts", 3],
+    ["packages/features/human-desk/src/activities/approval.ts", 1],
+    ["packages/platform-db/src/repositories/approvals.ts", 4],
     ["packages/platform-db/src/repositories/activity.ts", 4],
     ["packages/features/broker/src/activities/authority.ts", 2],
     ["packages/features/broker/src/activities/dispatch.ts", 1],
@@ -272,7 +275,7 @@ test("in the larger files only the code that decides who approves needs the owne
     ["apps/api/src/bindings/approvals.ts", 3],
     ["apps/api/src/bindings/items.ts", 5],
     ["apps/api/src/bindings/serve.ts", 4],
-    ["apps/worker/src/bindings/shipping.ts", 6],
+    ["apps/worker/src/bindings/shipping.ts", 8],
     ["apps/worker/src/bindings/service.ts", 2],
     ["apps/worker/src/bindings/worker.ts", 3],
     ["deploy/local/factory.ts", 8],
@@ -289,18 +292,28 @@ test("in the larger files only the code that decides who approves needs the owne
   }
 });
 
+// Why: the state of a steer can be in a different piece of code from the name of the reader.
+test("treating delivery as compliance needs the owner", () => {
+  const files = ["bind", "mark"].map((name) => {
+    const path = `packages/features/ship/src/activities/${name}.ts`;
+    const before = source(path);
+    return changed(path, before, before.replace('state: "open" as const', 'state: "satisfied" as const'));
+  });
+  assert.equal(rules(files.filter(({ before, after }) => before !== after))[0]?.[0], "mode_guard");
+});
+
 // Why: a line that is still there proves little. It can stand in a comment, or something after it can overrule it.
 test("a decision that is commented out, overruled or answered in advance needs the owner", () => {
   for (const [file, old, now] of [
     [
       "apps/worker/src/bindings/shipping.ts",
-      "approverEligible: approverStillCounts(given?.approver, passthrough),",
-      "// approverEligible: approverStillCounts(given?.approver, passthrough),\napproverEligible: true,",
+      "approverEligible: approverStillCounts(given?.approver, programAllowed),",
+      "// approverEligible: approverStillCounts(given?.approver, programAllowed),\napproverEligible: true,",
     ],
     [
       "apps/worker/src/bindings/shipping.ts",
-      "approverEligible: approverStillCounts(given?.approver, passthrough),",
-      "/* approverEligible: approverStillCounts(given?.approver, passthrough), */",
+      "approverEligible: approverStillCounts(given?.approver, programAllowed),",
+      "/* approverEligible: approverStillCounts(given?.approver, programAllowed), */",
     ],
     [
       "packages/platform-db/src/repositories/approvals.ts",
@@ -413,6 +426,22 @@ test("the usual findings of the gate are not critical, and every other open one 
     assert.match(found?.reason ?? "", reason);
   }
   assert.deepEqual(said({ sentBack: true }), [["sent_back", "Your words to the agent"]]);
+});
+
+// Why: a remark and an unrelated finding need different instructions on the same card.
+test("the conversation warning covers only the owner's input", () => {
+  const hits = criticalFindings({
+    ...facts,
+    answered: ["question"],
+    findings: [finding("O6", "steer_unresolved", "remark"), finding("O8", "out_of_scope_justified", "x.ts")],
+  });
+  assert.deepEqual(
+    hits.map(({ reason, subjects }) => [reason, ...subjects]),
+    [
+      ["Use factory talk to check that the change follows your remarks and answers.", "steer_unresolved: remark"],
+      ["The gate found something that only you can answer.", "out_of_scope_justified: x.ts"],
+    ],
+  );
 });
 
 // Why: the wire takes 50 subjects, and the owner must still see that there are more.

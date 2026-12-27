@@ -36,7 +36,13 @@ import {
   voidApproval,
 } from "@acharapakha/factory-features/human-desk/activities";
 import { pipelineActivities } from "@acharapakha/factory-features/pipeline/activities";
-import { effectTransaction, keepShipRecord, openRepositories, readApproval } from "@acharapakha/factory-platform-db";
+import {
+  effectTransaction,
+  keepShipRecord,
+  openRepositories,
+  postRemark,
+  readApproval,
+} from "@acharapakha/factory-platform-db";
 import { openProject, startRun } from "@acharapakha/factory-platform-db/live-run";
 import { aProjectPair } from "@acharapakha/factory-testkit";
 import { Client } from "pg";
@@ -641,6 +647,7 @@ async function open(
   };
   return {
     admin,
+    db,
     ctx,
     as,
     ask,
@@ -1143,6 +1150,68 @@ test("a program's yes is judged again in the moment it is stored", async (t) => 
     assert.equal(await state(asked), "pending");
   }
 });
+
+// Why: an older assessment could miss even a received remark. Have the input arrive after the initial read.
+for (const opening of [true, false])
+  test(`owner input stops a stale ${opening ? "approval request" : "program decision"} under its lock`, async (t) => {
+    const { admin, as, ask, challenge, ctx, db, decide, state } = await open(t, {
+      approvalCode: false,
+      passthrough: p1,
+    });
+    const asked = await ask(opening ? "old-request" : "old-decision", opening, ["test"], undefined, harmless);
+    const { itemId, approvalId, id } = asked;
+    const owner = await db.resolveScope(people.owner ?? assert.fail(), p1);
+    assert.ok(owner.ok);
+    const asOwner = async (sql: string, values: unknown[]) => (await admin.query(sql, values)).rows;
+    await asOwner("update public.items_projection set manifest_id='manifest' where project_id=$1 and item_id=$2", [
+      p1,
+      itemId,
+    ]);
+    const { runId, logicalTurn } = await startRun({ projectId: p1, context: ctx, asOwner }, id, { writing: base });
+    await admin.query("begin");
+    if (opening) await admin.query("select from public.items_projection where item_id=$1 for no key update", [itemId]);
+    else await admin.query("select from public.approvals where approval_id=$1 for update", [approvalId]);
+    const result = opening
+      ? assert.rejects(Promise.resolve(asked.request()), { code: "invalid_request", details: ["late_answer"] })
+      : assert.rejects(decide(asked, { token: "program" }), refused("access_denied"));
+    const until = Date.now() + 5000;
+    while (
+      !(await admin.query("select from pg_locks where not granted and pg_backend_pid()=any(pg_blocking_pids(pid))"))
+        .rowCount
+    ) {
+      assert.ok(Date.now() < until, "the decision did not wait for the lock");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    const receipt = await postRemark(owner.value, {
+      commandId: id,
+      operationName: "SubmitSteer",
+      target: itemId,
+      originalSchemaId: "urn:factory:work:SubmitSteer:1",
+      servingBuild: "test",
+      causation: { variant: "root", correlationId: id },
+      preconditions: { expectedRevision: "0" },
+      payload: { variant: "direct", text: "Keep both", reviewedThrough: 0, target: { variant: "run", runId } },
+    });
+    assert.equal(receipt.disposition, "applied");
+    if (!opening) {
+      await admin.query("update public.owner_remarks set logical_turn_seq=$2 where run_id=$1", [
+        runId,
+        logicalTurn.logicalTurnSeq,
+      ]);
+      await admin.query("update public.turns set reserved=false,checkpoint_id=run_id where run_id=$1", [runId]);
+    }
+    await admin.query("commit");
+    await result;
+    if (opening) {
+      assert.equal(await state(asked), undefined);
+      return;
+    }
+    assert.deepEqual((await as("program").getApproval(approvalId)).actions, []);
+    assert.equal((await as("owner").getApprovalMark(approvalId)).state, "unknown");
+    await assert.rejects(decide(asked, { token: "program" }), refused("access_denied"));
+    await decide(asked, { stepUp: { challengeId: await challenge(asked), proof: "yes" } });
+    assert.equal(await state(asked), "approved");
+  });
 
 // Why: whoever owns the installation can be a plain member of somebody's project. There they decide nothing.
 test("the installation's owner opens no approval of a project where they are only a member", async (t) => {

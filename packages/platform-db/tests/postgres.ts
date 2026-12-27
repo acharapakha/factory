@@ -6957,7 +6957,6 @@ test("conversation links the selected option and supplies the gate only the owne
   assert.equal(thread?.entries[0]?.state, "answered");
   assert.deepEqual(thread?.entries[1], { ...answer, text: "o2" });
   assert.deepEqual(await session.readTogether(context, (r) => r.ownerInput(itemId)), [answer]);
-  assert.deepEqual(await session.readTogether(context, (r) => r.pendingRemarks(itemId)), []);
   assert.deepEqual((await session.writerTalk(owner, itemId))?.entries, []);
   await asOwner("update public.asks set respondent_id='another'");
   await assert.rejects(read(), /Wrong respondent/);

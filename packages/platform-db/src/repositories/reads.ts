@@ -57,11 +57,6 @@ export function reads(tx: Tx, projectId: string) {
     async ownerInput(itemId: string) {
       return (await tx.query(remarks, known(itemId))).map(({ text: _, ...entry }) => entry);
     },
-    async pendingRemarks(itemId: string) {
-      return (await tx.query(remarks, known(itemId)))
-        .filter((r) => r.kind === "remark" && r.state === "pending")
-        .map((r) => r.id);
-    },
     stageOutputs: (itemId: string) => tx.query(items.outputs, known(itemId)),
     settingsLayer: async (source: Source) => (await latest(tx, projectId, source)) ?? null,
     /** The settings last resolved for the project on this machine. */

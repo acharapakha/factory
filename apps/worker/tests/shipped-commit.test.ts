@@ -111,3 +111,39 @@ test("a change that was joined with its target branch ships joined, and its revi
   const join = { from: built, previousBase: base, baseRevision: moved, headRevision: joined, mirror: "copy" };
   assert.deepEqual(asked(stages, join), { ships: joined, reviewed: built });
 });
+
+// Why: the program could have approved under older rules before the merge waited for checks.
+test("the worker rechecks owner input when a program's approval is used", () => {
+  const { stdout, stderr } = spawnSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "--eval",
+      `
+    import { shipping } from "./src/bindings/shipping.ts";
+    const { access } = shipping({ repository: { place: {} }, passthrough: true });
+    const eligible = async (approver, itemId, entries) => {
+      const read = {
+        approval: async () => ({ approver }),
+        item: async () => ({ status: "running" }),
+        settingsSnapshot: async () => ({ snapshot: { policyVersion: 1 } }),
+        ownerInput: async id => id === "work" ? entries : [],
+      };
+      return (await access({ scope: { itemId }, approval: { approvalId: "old" } }, {}, read)).approverEligible;
+    };
+    const program = { via: "helper" };
+    const remark = [{ kind: "remark", state: "received" }];
+    console.log(JSON.stringify([
+      await eligible(program, "work", []),
+      await eligible(program, "work", remark),
+      await eligible(program, "work", [{ kind: "answer", state: "pending" }]),
+      await eligible(program, undefined, []),
+      await eligible({ kind: "human" }, "work", remark),
+    ]));
+  `,
+    ],
+    { cwd: new URL("../", import.meta.url), encoding: "utf8" },
+  );
+  assert.ok(stdout, stderr);
+  assert.deepEqual(JSON.parse(stdout), [true, false, false, false, true]);
+});
