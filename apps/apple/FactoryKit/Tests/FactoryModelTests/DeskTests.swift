@@ -212,7 +212,7 @@ private let item = FactoryDesk.Subject.item("item-35")
   try await yes(desk, .reject)
   await source.list(
     ApprovalSummary(
-      id: old.id, item: old.item, title: old.title, askedAt: old.askedAt, critical: old.critical, digest: "changed",
+      id: old.id, item: nil, title: old.title, askedAt: old.askedAt, critical: old.critical, digest: "changed",
       isDecidable: true))
   await desk.board.refresh()
   desk.close(subject)
