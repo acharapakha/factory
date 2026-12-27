@@ -1,0 +1,321 @@
+import FactoryModel
+import Foundation
+
+/// A project that this login may see, with what the factory does for it there.
+public struct FactoryProject: Identifiable, Hashable, Sendable {
+  public let id: String
+  public let name: String
+  let operations: Set<String>
+}
+
+extension FactoryCommand.Kind {
+  /// What the factory has to offer for it. The first is the command itself.
+  var operations: [String] {
+    switch self {
+    case .approve: ["SubmitApprovalDecision", "IssueApprovalChallenge", "GetApprovalQuestion", "GetApproval"]
+    case .reject: ["SubmitApprovalDecision", "GetApproval"]
+    case .withdraw: ["WithdrawApproval", "GetApproval"]
+    case .start: ["SubmitIntake"]
+    case .resume: ["ResumeWork", "GetWorkStatus"]
+    case .cancel: ["CancelWork", "GetWorkStatus"]
+    }
+  }
+  /// The form in which it is sent. The receipt names it.
+  var schema: String {
+    switch self {
+    case .approve, .reject: "urn:factory:security:SubmitApprovalDecision:1"
+    case .withdraw: "urn:factory:human-desk:WithdrawApproval:1"
+    case .start: "urn:factory:intake:SubmitIntake:1"
+    case .resume: "urn:factory:work:ResumeWork:1"
+    case .cancel: "urn:factory:work:CancelWork:1"
+    }
+  }
+}
+
+extension HTTPSource {
+  /// Asks a factory for its projects and what each of them offers.
+  static func discover(_ transport: Transport) async throws(SourceProblem) -> [FactoryProject] {
+    func isOurs(_ versions: Wire.VersionsResponse) -> Bool {
+      versions.families.contains { $0.family == "public" && $0.majors.contains(1) }
+    }
+    let known = try await transport.ask(Wire.getCapabilities())
+    guard isOurs(known.versions) else { throw .versionsDiffer }
+    var projects: [FactoryProject] = []
+    for id in known.authorizedChoices {
+      let project = try await transport.ask(Wire.getProjectCapabilities(projectId: id))
+      guard isOurs(project.versions) else { throw .versionsDiffer }
+      guard project.projectId == id else { throw .noAnswer }
+      projects.append(
+        FactoryProject(id: id, name: written(project.name), operations: Set(project.operations.map(\.word))))
+    }
+    return projects
+  }
+
+  public nonisolated func takes(_ kind: FactoryCommand.Kind) -> Bool {
+    saved != nil && (kind.operations + ["GetCommand"]).allSatisfy(operations.contains)
+  }
+
+  /// Begins a confirmation. This decides nothing, so it is not kept: the next one replaces it.
+  public func question(for id: ApprovalID, digest: Digest) async throws(SourceProblem) -> ApprovalQuestion {
+    guard takes(.approve) else { throw .gone }
+    confirmations[id] = nil
+    let command = UUID()
+    let begin = Wire.issueApprovalChallenge(
+      projectId: project, id: id.rawValue, command: command, payload: .init(expectedDigest: digest.rawValue))
+    switch await transport.send(begin) {
+    case .receipt(let receipt):
+      guard isSound(receipt, command, begin.operation, begin.body.schemaId), receipt.disposition == .known(.applied) else { throw .noAnswer }
+    case .refused(let code): throw ["access_denied", "stale_revision"].contains(code) ? .gone : .noAnswer
+    case .notSent(let problem): throw problem
+    case .lost: throw .noAnswer
+    }
+    let asked = try await transport.ask(Wire.getApprovalQuestion(projectId: project, id: id.rawValue))
+    guard asked.projectId == project, asked.approvalId == id.rawValue, asked.state == .known(.issued) else {
+      throw .noAnswer
+    }
+    guard case .known(let method) = asked.method else { throw .versionsDiffer }
+    confirmations[id] = Confirmation(digest: digest, challenge: asked.challengeId)
+    return method == .yes ? .yes : .code
+  }
+
+  public func send(_ command: FactoryCommand) async throws(AnswerLost) -> CommandAnswer {
+    guard takes(command.action.kind), let saved else { return .refused(.notOffered) }
+    let ready: Ready
+    switch await prepared(command) {
+    case .success(let made): ready = made
+    case .failure(let refusal): return .refused(refusal.why)
+    }
+    // From here to the note nothing waits, so no other command can come in between.
+    do {
+      let notes = try saved.all()
+      let own = notes.own.filter { $0.action.subject == command.action.subject }
+      // The same one was sent already. Only its receipt can tell more.
+      if own.contains(where: { $0.id == command.id }) { throw AnswerLost() }
+      let same = notes.others.first {
+        $0.command.action.subject == command.action.subject && $0.command.action.kind == command.action.kind
+      }
+      if let same {
+        if await isStuck(same) { onStuck(same.command) }
+        return .refused(.earlierUnsettled)
+      }
+      if own.contains(where: { ended[$0.id] == nil }) { return .refused(.earlierUnsettled) }
+      try saved.keep(command, input: ready.input)
+    } catch let lost as AnswerLost {
+      throw lost
+    } catch {
+      return .refused(.notSaved)
+    }
+    underWay.insert(command.id)
+    defer { underWay.remove(command.id) }
+    let answer: CommandAnswer
+    switch await ready.go() {
+    case .receipt(let receipt):
+      guard let said = await self.answer(receipt, to: command) else { throw AnswerLost() }
+      answer = said
+    case .refused(let code): answer = .refused(await refusal(code, of: command.action))
+    case .notSent(let problem):
+      // Nothing was sent, so there is nothing to ask about later.
+      _ = forget(command)
+      return .refused(.notSent(problem))
+    case .lost: throw AnswerLost()
+    }
+    if answer != .accepted { ended[command.id] = answer }
+    return answer
+  }
+
+  public func outcome(of command: FactoryCommand) async throws(SourceProblem) -> CommandAnswer? {
+    asked[command.id] = .now
+    if let end = ended[command.id] { return end }
+    guard let receipt = try await receipt(of: command) else { return nil }
+    guard let answer = await answer(receipt, to: command) else { throw .noAnswer }
+    if answer != .accepted { ended[command.id] = answer }
+    return answer
+  }
+  private func receipt(of command: FactoryCommand) async throws(SourceProblem) -> Wire.CommandReceipt? {
+    do throws(SourceProblem) {
+      return try await transport.ask(Wire.getCommand(projectId: project, commandId: command.id.wire))
+    } catch {
+      if error == .gone { return nil }
+      throw error
+    }
+  }
+
+  /// One that is on its way is not among them: whoever sent it waits for the answer.
+  public func unsettled() throws(SourceProblem) -> [FactoryCommand] {
+    try noted().own.filter { !underWay.contains($0.id) }
+  }
+  public func forget(_ command: FactoryCommand) -> Bool {
+    guard (try? saved?.remove(command)) != nil else { return false }
+    ended[command.id] = nil
+    return true
+  }
+
+  /// Those that no screen has asked about for a while.
+  func unattended() throws(SourceProblem) -> [FactoryCommand] {
+    try unsettled().filter { command in asked[command.id].map { .now - $0 > every * 4 } ?? true }
+  }
+  /// What was noted with an earlier login belongs to this one, too, when the factory shows it a receipt for exactly
+  /// what was sent. Nil when it doesn't.
+  func claim(_ command: FactoryCommand, input: String) async throws(SourceProblem) -> CommandAnswer? {
+    guard let receipt = try await receipt(of: command), receipt.normalizedInputDigest == input,
+      let answer = await answer(receipt, to: command)
+    else { return nil }
+    do { try saved?.keep(command, input: input) } catch { throw .loginUnavailable }
+    if answer != .accepted { ended[command.id] = answer }
+    return answer
+  }
+  /// Whether no receipt can come for this login: the factory was asked and has none, and the command left so long ago
+  /// that it isn't on its way any more. A factory that can't be asked says nothing about it.
+  private func isStuck(_ note: SavedCommands.Other) async -> Bool {
+    guard note.at.addingTimeInterval((every * 12) / .seconds(1)) < .now else { return false }
+    do throws(SourceProblem) { return try await claim(note.command, input: note.input) == nil } catch { return false }
+  }
+  /// Drops the note of one command that is still stuck, and sends nothing. False when this device can't do that now.
+  func release(_ command: FactoryCommand) async -> Bool {
+    guard let note = try? noted().others.first(where: { $0.command.id == command.id }), await isStuck(note) else {
+      return true
+    }
+    return forget(command)
+  }
+  func noted() throws(SourceProblem) -> SavedCommands.Found {
+    do { return try saved?.all() ?? .init() } catch { throw .loginUnavailable }
+  }
+
+  // MARK: What is sent
+
+  private struct NotReady: Error { let why: Refusal }
+  private struct Ready {
+    let input: String
+    let go: @Sendable () async -> Transport.Sent
+  }
+  /// What the digest in a receipt is made of.
+  private struct Input<Payload: Encodable>: Encodable {
+    let operationName: String
+    let target: String
+    let preconditions: [String: String?]
+    let payload: Payload
+  }
+
+  private func prepared(_ command: FactoryCommand) async -> Result<Ready, NotReady> {
+    /// `preconditions` and `stored` are what the factory makes of the request before it takes the digest.
+    func ready<Payload>(
+      _ write: Write<Payload>, on target: String, _ preconditions: [String: String?], stored: Payload? = nil,
+      confirmed: Transport.Confirmed? = nil
+    ) -> Result<Ready, NotReady> {
+      let encoder = JSONEncoder()
+      encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+      let input = Input(
+        operationName: write.operation, target: target, preconditions: preconditions,
+        payload: stored ?? write.body.payload)
+      guard let bytes = try? encoder.encode(input) else { return .failure(NotReady(why: .notSent(.noAnswer))) }
+      return .success(
+        Ready(input: Self.digest(bytes)) { [transport] in await transport.send(write, confirmed: confirmed) })
+    }
+    let noRevision = ["expectedRevision": String?.none]
+    switch command.action {
+    case .approve(let id, let digest, let code):
+      guard let confirmation = confirmations.removeValue(forKey: id), confirmation.digest == digest else {
+        return .failure(NotReady(why: .confirmationOver))
+      }
+      let proof = code ?? "yes"
+      guard proof.utf8.allSatisfy({ (0x21...0x7e).contains($0) && $0 != UInt8(ascii: ",") }), !proof.isEmpty else {
+        return .failure(NotReady(why: .wrongCode))
+      }
+      return ready(
+        Wire.submitApprovalDecision(
+          projectId: project, id: id.rawValue, command: command.id,
+          payload: .init(expectedDigest: digest.rawValue, decision: .known(.approve), note: nil)),
+        on: id.rawValue, noRevision,
+        confirmed: .init(challenge: confirmation.challenge, proof: proof))
+    case .reject(let id, let digest, let reason):
+      return ready(
+        Wire.submitApprovalDecision(
+          projectId: project, id: id.rawValue, command: command.id,
+          payload: .init(expectedDigest: digest.rawValue, decision: .known(.deny), note: reason)),
+        on: id.rawValue, noRevision)
+    case .withdraw(let id, let digest):
+      return ready(
+        Wire.withdrawApproval(
+          projectId: project, id: id.rawValue, command: command.id, payload: .init(expectedDigest: digest.rawValue)),
+        on: id.rawValue, noRevision)
+    case .start(let ticket):
+      return ready(
+        Wire.submitIntake(
+          projectId: project, command: command.id, payload: .init(ticketRef: ticket.rawValue, workType: nil)),
+        on: ticket.rawValue, [:])
+    case .resume(let id), .cancel(let id, _):
+      let work: Wire.WorkStatus
+      do throws(SourceProblem) {
+        work = try await transport.ask(Wire.getWorkStatus(projectId: project, id: id.rawValue))
+      } catch {
+        return .failure(NotReady(why: .notSent(error)))
+      }
+      guard work.projectId == project, work.itemId == id.rawValue, let revision = work.revision else {
+        return .failure(NotReady(why: .notSent(.noAnswer)))
+      }
+      if case .cancel(_, let reason) = command.action {
+        return ready(
+          Wire.cancelWork(
+            projectId: project, id: id.rawValue, command: command.id, expectedRevision: revision,
+            payload: .init(target: .item, reason: reason)),
+          on: id.rawValue, ["expectedRevision": revision].merging(reason.map { ["reason": $0] } ?? [:]) { $1 },
+          stored: .init(target: .item, reason: nil))
+      }
+      // A run that is still being stopped takes the command right after that.
+      let runs = if case .known(let known) = work.tasks { known.items.compactMap(\.run) } else { [Wire.WorkStatus.Tasks.Known.Item.Run]() }
+      let stopped = runs.filter { ["stopping", "stopped"].contains($0.phase.word) }
+      guard stopped.count == 1 else {
+        return .failure(NotReady(why: .other(code: stopped.isEmpty ? "no_stopped_run" : "several_stopped_runs")))
+      }
+      return ready(
+        Wire.resumeWork(
+          projectId: project, id: id.rawValue, command: command.id, expectedRevision: revision,
+          payload: .init(target: .run(.init(runId: stopped[0].runId)))),
+        on: id.rawValue, ["expectedRevision": revision])
+    }
+  }
+
+  // MARK: What comes back
+
+  /// Whether a receipt is about this command and keeps the contract's rule: it holds a decline exactly when it is
+  /// declined, names no result then, and names one when it is applied.
+  private func isSound(
+    _ receipt: Wire.CommandReceipt, _ command: UUID, _ operation: String, _ schema: String
+  ) -> Bool {
+    guard receipt.projectId == project, receipt.commandId == command.wire, receipt.operationName == operation,
+      receipt.originalSchemaId == schema, receipt.actor.instanceId == receipt.instanceId,
+      receipt.resultingRef.map({ $0.projectId == project }) ?? true
+    else { return false }
+    return switch receipt.disposition {
+    case .known(.accepted): receipt.decline == nil
+    case .known(.applied): receipt.decline == nil && receipt.resultingRef != nil
+    case .known(.declined): receipt.decline != nil && receipt.resultingRef == nil
+    case .other: false
+    }
+  }
+  /// Nil for a receipt that settles nothing.
+  private func answer(_ receipt: Wire.CommandReceipt, to command: FactoryCommand) async -> CommandAnswer? {
+    guard isSound(receipt, command.id, command.action.kind.operations[0], command.action.kind.schema) else { return nil }
+    switch receipt.disposition {
+    case .known(.accepted): return .accepted
+    case .known(.applied): return .done
+    case .known(.declined): return .refused(await refusal(receipt.decline?.code.word ?? "declined", of: command.action))
+    case .other: return nil
+    }
+  }
+
+  /// The factory has one code for several things, so it is asked what is so now.
+  private func refusal(_ code: String, of action: FactoryCommand.Action) async -> Refusal {
+    switch (action, code) {
+    case (.approve(let id, _, _), "stale_revision"), (.reject(let id, _, _), "stale_revision"):
+      let now = try? await transport.ask(Wire.getApproval(projectId: project, id: id.rawValue))
+      return now.map { $0.state != .known(.pending) } == true ? .decidedElsewhere : .changed
+    case (.approve(_, _, .some), "invalid_request"), (.approve(_, _, .some), "invalid_code"): return .wrongCode
+    case (.approve(let id, _, _), "access_denied"):
+      let now = try? await transport.ask(Wire.getApprovalQuestion(projectId: project, id: id.rawValue))
+      return now.map { $0.state != .known(.issued) } == true ? .confirmationOver : .notAllowed
+    case (_, "access_denied"): return .notAllowed
+    default: return .other(code: code)
+    }
+  }
+}

@@ -6,7 +6,7 @@ const isText = (value: unknown) => typeof value === "string";
 const UNREAD = "they could not be read";
 const UNKNOWN: Readonly<Record<string, string>> = {
   pushed_workflows_unverified: "the workflow files of the change can't be read",
-  base_workflows_unverified: "the workflow files of the target branch can't be read",
+  base_workflows_unverified: "the workflow files of a branch needed for this step can't be read",
   truncated_tree: "the repository has too many files to list",
   dynamic_runs_on: "a job names its runner only when it runs",
   reusable_workflow_unresolved: "a job uses a workflow from another file",
@@ -16,8 +16,7 @@ const UNKNOWN: Readonly<Record<string, string>> = {
 };
 
 /** Each job with all its events, or why the jobs are unknown. */
-function jobsOf(step: unknown, quoted: (text: string) => string): string[] | string {
-  const fact = isNode(step) && isNode(step.live) ? step.live.triggers_executor : undefined;
+function jobsOf(fact: unknown, quoted: (text: string) => string): string[] | string {
   if (!isNode(fact)) return UNREAD;
   if (fact.status !== "known") return UNKNOWN[String(fact.reason)] ?? UNREAD;
   if (!Array.isArray(fact.triggeredJobs)) return UNREAD;
@@ -45,11 +44,44 @@ function jobsOf(step: unknown, quoted: (text: string) => string): string[] | str
   );
 }
 
-/** One line for each job that the push, the pull request and the merge can start, or why that is unknown. */
-export function jobLines(steps: readonly unknown[], quoted: (text: string) => string): string[] {
+const MAX_JOB_TEXT = 12_000;
+
+/** Share the space left on the card between the steps. Only the display is shortened. */
+export function jobLines(steps: readonly unknown[], quoted: (text: string) => string, room = MAX_JOB_TEXT): string[] {
+  const perStep = Math.floor(Math.min(MAX_JOB_TEXT, room) / 3);
   return ["push", "pull request", "merge"].flatMap((step, index) => {
-    const jobs = jobsOf(steps[index], quoted);
-    if (typeof jobs === "string") return [`  The ${step}: unknown, because ${jobs}.`];
-    return jobs.length > 0 ? [`  The ${step}:`, ...jobs.map((job) => `    ${job}`)] : [`  The ${step}: none.`];
+    const entry = steps[index];
+    const fact = isNode(entry) && isNode(entry.live) ? entry.live.triggers_executor : undefined;
+    const jobs = jobsOf(fact, quoted);
+    const listeners = isNode(fact) ? fact.listeners : undefined;
+    const rows = typeof jobs === "string" ? [] : jobs.map((job) => `    ${job}`);
+    const warnings = [];
+    if (isNode(listeners)) {
+      const files: readonly unknown[] = Array.isArray(listeners.files) ? listeners.files : [];
+      for (const file of files) {
+        if (isNode(file) && isText(file.path) && isText(file.name))
+          rows.push(`    Workflow ${quoted(file.name)} in ${quoted(file.path)} may start after another workflow runs.`);
+      }
+      if (listeners.incomplete)
+        warnings.push("    Whether more workflows may start is unknown because some workflow files could not be read.");
+    }
+    const heading =
+      typeof jobs === "string"
+        ? `  The ${step}: unknown, because ${jobs}.`
+        : rows.length
+          ? `  The ${step}:`
+          : `  The ${step}: none.`;
+    const omitted = (count: number) => `    ${count} more jobs or workflows omitted.`;
+    const lines = [heading];
+    let left = perStep - [heading, ...warnings, omitted(rows.length), ""].join("\n").length;
+    for (const [at, row] of rows.entries()) {
+      left -= row.length + 1;
+      if (left < 0) {
+        lines.push(omitted(rows.length - at));
+        break;
+      }
+      lines.push(row);
+    }
+    return [...lines, ...warnings];
   });
 }

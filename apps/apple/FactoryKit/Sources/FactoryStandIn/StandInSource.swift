@@ -1,3 +1,5 @@
+// No release has a made-up factory in it.
+#if DEBUG
 import FactoryModel
 import Foundation
 
@@ -46,6 +48,7 @@ public actor StandInSource: FactorySource {
       tickets = TicketQueue(
         answer: .init(at: now(), tickets: [], isComplete: true), failure: nil, isAsking: false, canRefreshFrom: nil)
     case .nobodyNeeded: records = records.filter { ["item-40", "item-39", "item-37", "item-31"].contains($0.id) }
+    case .nothingOpen: records = fixtures.ended.filter { $0.facts.state != .known(.delivered) }
     case .many:
       records = fixtures.open.prefix(2) + fixtures.many
       tickets = fixtures.manyTickets
@@ -110,7 +113,7 @@ public actor StandInSource: FactorySource {
 
   // MARK: Commands
 
-  public nonisolated var takesCommands: Bool { true }
+  public nonisolated func takes(_: FactoryCommand.Kind) -> Bool { true }
 
   public func question(for approval: ApprovalID, digest: Digest) async throws(SourceProblem) -> ApprovalQuestion {
     try await answer()
@@ -137,6 +140,9 @@ public actor StandInSource: FactorySource {
     try await answer()
     return hidden.contains(command.id) ? nil : receipts[command.id]
   }
+  // This factory ends with the app, so nothing of it is left at the next start.
+  public func unsettled() -> [FactoryCommand] { [] }
+  public func forget(_: FactoryCommand) -> Bool { true }
 
   // MARK: What happens inside
 
@@ -193,6 +199,17 @@ public actor StandInSource: FactorySource {
       if let refusal = refusal(id, digest) { return refusal }
       return scenario == .code && code != "123456" ? .wrongCode : nil
     case .reject(let id, let digest, _): return refusal(id, digest)
+    case .withdraw(let id, let digest):
+      return cards[id].map { $0.isWithdrawable && $0.digest == digest } == true ? nil : .notAllowed
+    case .start(let key):
+      let ticket = tickets.answer?.tickets.first { $0.key == key }
+      let board = Board(
+        project: "library-map", asOf: now(), records: records, hasOlder: false, approvals: nil, knowsAllApprovals: false)
+      switch ticket.map(board.hold) {
+      case .some(nil): return nil
+      case .openWork: return .other(code: "open_item")
+      default: return .notAllowed
+      }
     case .resume(let id), .cancel(let id, _):
       let item = records.first { $0.id == id }
       return item == nil || item?.facts.endReason != nil ? .other(code: "no_change") : nil
@@ -201,7 +218,7 @@ public actor StandInSource: FactorySource {
   private static func decided(_ action: FactoryCommand.Action) -> ApprovalID? {
     switch action {
     case .approve(let id, _, _), .reject(let id, _, _): id
-    case .resume, .cancel: nil
+    case .withdraw, .start, .resume, .cancel: nil
     }
   }
   private func refusal(_ id: ApprovalID, _ digest: Digest) -> Refusal? {
@@ -213,6 +230,8 @@ public actor StandInSource: FactorySource {
     switch action {
     case .approve(let id, _, _): close(id, approved: true)
     case .reject(let id, _, _): close(id, approved: false)
+    case .withdraw(let id, _): withdraw(id)
+    case .start(let key): start(key)
     case .resume(let id):
       change(id) {
         $0.waitsFor = nil
@@ -231,7 +250,9 @@ public actor StandInSource: FactorySource {
 
   private func close(_ id: ApprovalID, approved: Bool) {
     guard let card = cards[id], let item = fixtures.summary(card).item else { return }
-    cards[id] = nil
+    // An approval can be taken back for as long as nothing was pushed.
+    cards[id] = approved ? card.approved() : nil
+    if approved { later(60) { $0.cards[id] = nil } }
     let end = now().addingTimeInterval(2 * 3_600)
     change(item) {
       if approved {
@@ -247,9 +268,38 @@ public actor StandInSource: FactorySource {
     }
   }
 
+  /// The factory asks again after that, and only the owner can answer.
+  private func withdraw(_ id: ApprovalID) {
+    guard let card = cards[id], let item = fixtures.summary(card).item else { return }
+    cards[id] = nil
+    change(item) { $0.waitsFor = nil }
+  }
+  private func start(_ key: TicketKey) {
+    guard let answer = tickets.answer, let ticket = answer.tickets.first(where: { $0.key == key }) else { return }
+    let number = key.rawValue.split(separator: "-").last.map(String.init) ?? key.rawValue
+    records.insert(
+      ItemRecord(
+        id: ItemID("item-\(number)"), ticket: key, title: ticket.title, startedAt: now(),
+        facts: ItemFacts(state: .known(.ready), lastChange: now())), at: 0)
+    let rest = answer.tickets.filter { $0.key != key }
+    tickets = TicketQueue(
+      answer: .init(at: answer.at, tickets: rest, isComplete: answer.isComplete), failure: tickets.failure,
+      isAsking: false, canRefreshFrom: tickets.canRefreshFrom)
+  }
+
   private func change(_ id: ItemID, _ edit: (inout ItemFacts) -> Void) {
     guard let index = records.firstIndex(where: { $0.id == id }) else { return }
     edit(&records[index].facts)
     records[index].facts.lastChange = now()
   }
 }
+
+extension ApprovalCard {
+  fileprivate func approved() -> ApprovalCard {
+    ApprovalCard(
+      id: id, digest: digest, title: title, end: .approved, isDecidable: false, critical: critical,
+      would: lines.map(\.text).joined(separator: "\n"), isUntrusted: isUntrusted, steps: steps, evidence: evidence,
+      change: change, isWithdrawable: true)
+  }
+}
+#endif

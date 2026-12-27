@@ -1,3 +1,5 @@
+// The made-up factory is in no release build.
+#if DEBUG
 import Foundation
 import Testing
 
@@ -77,7 +79,7 @@ private let quick = 0.01
 
 /// Why: what is open on a screen must not be decided after it became something else.
 @MainActor @Test(arguments: [
-  (Scenario.decidedElsewhere, ApprovalController.Standing.closedElsewhere), (.changedWhileOpen, .changed),
+  (Scenario.decidedElsewhere, ApprovalController.Standing.closedElsewhere(.approved)), (.changedWhileOpen, .changed),
 ])
 func aRequestThatMovesOnCanNotBeDecided(_ scenario: Scenario, _ standing: ApprovalController.Standing) async throws {
   let screen = try await opened(scenario)
@@ -121,7 +123,148 @@ func aRequestThatMovesOnCanNotBeDecided(_ scenario: Scenario, _ standing: Approv
   let running = Task { await beaten.run() }
   defer { running.cancel() }
   #expect(await until { if case .refused(_, .decidedElsewhere) = beaten.command.state { true } else { false } })
-  #expect(await until { beaten.standing == .closedElsewhere })
+  #expect(await until { beaten.standing == .closedElsewhere(.approved) })
+}
+
+@MainActor @Test func anApprovalCanBeTakenBack() async throws {
+  let screen = try await opened(.everyday)
+  await screen.card.refresh()
+  #expect(!screen.canWithdraw)
+  await screen.prepare()
+  await screen.approve()
+  // Why: taking it back must not wipe away how the approval ended before the owner has seen it.
+  let approved = screen.command.state
+  #expect(screen.standing == .decided && !screen.canWithdraw)
+  #expect(await !screen.withdraw())
+  #expect(screen.command.state == approved)
+  screen.command.dismiss()
+  #expect(screen.standing == .closedElsewhere(.approved) && screen.canWithdraw)
+  #expect(await screen.withdraw())
+  if case .done(let last) = screen.command.state { #expect(last.action.kind == .withdraw) } else { Issue.record("Not done") }
+  #expect(!screen.canWithdraw)
+}
+
+/// Why: a confirmation can stand open while the request moves on, and the question's answer can come too late.
+@MainActor @Test func aConfirmationHoldsOnlyWhileItIsOffered() async throws {
+  let screen = try await opened(.code)
+  await screen.card.refresh()
+  let (id, digest) = (screen.id, screen.digest)
+  #expect(!screen.offers(.approve(id, digest: digest, code: "123456")))
+  await screen.prepare()
+  #expect(screen.offers(.approve(id, digest: digest, code: "123456")))
+  #expect(!screen.offers(.approve(id, digest: digest, code: nil)))
+  #expect(!screen.offers(.approve(id, digest: "other", code: "123456")))
+  #expect(screen.offers(.reject(id, digest: digest, reason: "No")) && !screen.offers(.withdraw(id, digest: digest)))
+  let late = try await opened(.everyday)
+  await late.card.refresh()
+  let asking = Task { await late.prepare() }
+  await Task.yield()
+  await late.command.send(.reject(late.id, digest: "other", reason: "No"))
+  await asking.value
+  #expect(!late.canApprove && late.question == nil)
+}
+
+/// Why: the factory has one item of a project open at a time, and refuses a start until that has ended.
+@MainActor @Test func anOpenItemHoldsUpTheNextStart() async throws {
+  let source = StandInSource(.nothingOpen, pace: quick)
+  let (board, queue) = (ScreenController<Board>.board(source), ScreenController<TicketQueue>.queue(source))
+  let commands = CommandController(source)
+  #expect(commands.startHold(of: "LIB-51", board, queue) == .notCurrent)
+  await board.refresh()
+  await queue.refresh()
+  #expect(commands.startHold(of: "LIB-51", board, queue) == nil)
+  #expect(commands.startHold(of: "LIB-40", board, queue) == .started)
+  #expect(commands.startHold(of: "LIB-48", board, queue) == .waitsFor(["LIB-40"]))
+  #expect(commands.startHold(of: "LIB-99", board, queue) == .notListed)
+  #expect(await commands.send(.start("LIB-51"), board, queue))
+  commands.dismiss()
+  await board.refresh()
+  let hold = commands.startHold(of: "LIB-52", board, queue)
+  guard case .openWork(let items) = hold else {
+    Issue.record("\(String(describing: hold))")
+    return
+  }
+  #expect(items.map(\.ticket) == ["LIB-51"] && hold?.text.contains("LIB-51") == true)
+  #expect(await !commands.send(.start("LIB-52"), board, queue))
+  #expect(commands.state == .ready)
+  // Why: delivered work is open until it is closed, although nobody is at work on it.
+  #expect(try await StandInSource(.everyday, pace: quick).board().openWork.contains { $0.ticket == "LIB-31" })
+}
+
+/// Why: the factory passes on an old answer of the tracker as its own new one. A ticket on it may be long gone.
+@MainActor @Test func aStartNeedsACurrentAnswerOfTheTracker() async throws {
+  let source = StandInSource(.nothingOpen, pace: quick)
+  let (board, answer) = (try await source.board(), try #require(try await source.queue(.now).answer))
+  let now = Date()
+  func hold(boardAt: Date, queueAt: Date, askedAt: Date, _ failure: TicketQueue.Failure? = nil) -> StartHold? {
+    let queue = TicketQueue(
+      answer: .init(at: askedAt, tickets: answer.tickets, isComplete: true), failure: failure, isAsking: false,
+      canRefreshFrom: nil)
+    return .now("LIB-51", .fresh(board, readAt: boardAt), .fresh(queue, readAt: queueAt), at: now)
+  }
+  #expect(hold(boardAt: now, queueAt: now, askedAt: now - 11 * 60) == nil)
+  #expect(hold(boardAt: now, queueAt: now, askedAt: now - 13 * 60) == .trackerSilent(nil))
+  let failure = TicketQueue.Failure(at: now, reason: "timeout")
+  #expect(hold(boardAt: now, queueAt: now, askedAt: now, failure) == .trackerSilent(failure))
+  #expect(hold(boardAt: now - 61, queueAt: now, askedAt: now) == .notCurrent)
+  #expect(hold(boardAt: now, queueAt: now - 61, askedAt: now) == .notCurrent)
+}
+
+/// Why: a sheet that was opened for a stopped run must not end the work that somebody else has let go on since.
+@MainActor @Test func anItemsCommandIsCheckedAgainWhenItIsSent() async throws {
+  let source = StandInSource(.everyday, pace: quick)
+  let (board, queue) = (ScreenController<Board>.board(source), ScreenController<TicketQueue>.queue(source))
+  await board.refresh()
+  let commands = CommandController(source, about: .item("item-35"))
+  #expect(commands.offers(.resume("item-35"), board, queue) && commands.offers(.cancel("item-35", reason: nil), board, queue))
+  #expect(!commands.offers(.resume("item-40"), board, queue))
+  await CommandController(source).send(.resume("item-35"))
+  await board.refresh()
+  #expect(await !commands.send(.resume("item-35"), board, queue))
+  #expect(await !commands.send(.cancel("item-35", reason: nil), board, queue))
+  #expect(commands.state == .ready)
+}
+
+#if os(macOS)
+/// Why: the view of a change knows only what Git writes, and shows all else with a warning.
+@Test(arguments: [Diffs.openingHours, Diffs.secondFactor, Diffs.huge])
+func theMadeUpChangesAreGits(_ bytes: Data) throws {
+  let folder = URL.temporaryDirectory.appending(path: "diffs-\(UUID().uuidString)")
+  try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+  defer { try? FileManager.default.removeItem(at: folder) }
+  let patch = folder.appending(path: "patch")
+  try bytes.write(to: patch)
+  let (git, output) = (Process(), Pipe())
+  git.executableURL = URL(filePath: "/usr/bin/git")
+  git.arguments = ["apply", "--numstat", patch.path]
+  git.currentDirectoryURL = folder
+  git.standardOutput = output
+  try git.run()
+  let files = String(decoding: try output.fileHandleForReading.readToEnd() ?? Data(), as: UTF8.self).split(separator: "\n")
+  git.waitUntilExit()
+  let change = Diffs.change(bytes, commit: "c")
+  #expect(git.terminationStatus == 0 && change.bytes == bytes)
+  #expect(files.map { $0.split(separator: "\t").last.map(String.init) } == change.files.map(\.path))
+  #expect(change.files.map(\.path) == change.files.map(\.path).sorted())
+  let ids = change.lines.map(\.text).filter { $0.hasPrefix("index ") }
+  #expect(ids.count == files.count && ids.allSatisfy { $0.contains(/^index [0-9a-f]{40}\.\.[0-9a-f]{40}( 100644)?$/) })
+}
+#endif
+
+/// Why: a ticket that is started twice would have two agents at work on it.
+@MainActor @Test func aTicketIsStartedOnce() async throws {
+  let source = StandInSource(.nothingOpen, pace: quick)
+  func startable() async throws -> [TicketKey] {
+    let board = try await source.board()
+    return try await source.queue(.whenOld).answer?.tickets.filter(board.canStart).map(\.key) ?? []
+  }
+  #expect(try await startable() == ["LIB-51", "LIB-52", "LIB-44"])
+  // An item that is at work counts, also when the tracker doesn't know it yet.
+  let ticket = try #require(try await source.queue(.whenOld).answer?.tickets.first { $0.key == "LIB-51" })
+  let commands = CommandController(source, about: .ticket("LIB-51"))
+  await commands.send(.start("LIB-51"))
+  #expect(try await startable() == [])
+  #expect(try await !source.board().canStart(ticket))
 }
 
 /// Why: a decision needs the board, the card and the clock to agree. Each of them alone can be wrong or old.
@@ -220,8 +363,9 @@ func aRequestThatMovesOnCanNotBeDecided(_ scenario: Scenario, _ standing: Approv
   let took = clock.measure { change = Diffs.change(bytes, commit: "c") }
   #expect(change?.lines.count == 20_000)
   #expect(change?.files.count == 41)
-  #expect(change?.files[0].added == 185)
+  #expect(change?.files[1].added == 185)
   // A debug build takes a fraction of a second.
   #expect(took < .seconds(5))
   print("20,000 lines: \(took)")
 }
+#endif

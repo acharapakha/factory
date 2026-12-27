@@ -44,6 +44,21 @@ public struct ApprovalSummary: Identifiable, Hashable, Sendable {
   }
 }
 
+/// How a request was closed. Only `approved` and `used` may look like a yes.
+public enum ApprovalEnd: Hashable, Sendable {
+  case approved
+  /// It was approved, and the factory has acted on it.
+  case used
+  case denied
+  case expired
+  /// The approval was taken back.
+  case withdrawn
+  /// The change, a rule or its item is no longer what the request was about.
+  case voided
+  /// It is gone, or this app doesn't know the word that the factory has for it.
+  case unknown
+}
+
 /// All that belongs to one digest: what the owner reads before a decision.
 public struct ApprovalCard: Identifiable, Hashable, Sendable {
   /// One fact of what an approval would do.
@@ -81,8 +96,12 @@ public struct ApprovalCard: Identifiable, Hashable, Sendable {
   public let id: ApprovalID
   public let digest: Digest
   public let title: String
-  public let isPending: Bool
+  /// Nil while it waits for a decision.
+  public let end: ApprovalEnd?
+  public var isPending: Bool { end == nil }
   public let isDecidable: Bool
+  /// It is approved, and that can still be taken back.
+  public let isWithdrawable: Bool
   public let critical: Critical
   /// What the factory says of it and, last, a warning of this app when the number of files doesn't fit the change.
   public let lines: [Line]
@@ -96,14 +115,16 @@ public struct ApprovalCard: Identifiable, Hashable, Sendable {
 
   /// `would` is the factory's own text, one fact per line.
   public init(
-    id: ApprovalID, digest: Digest, title: String, isPending: Bool, isDecidable: Bool, critical: Critical,
-    would: String, isUntrusted: Bool, steps: [Step], evidence: [Evidence], change: ChangeAnswer
+    id: ApprovalID, digest: Digest, title: String, end: ApprovalEnd?, isDecidable: Bool, critical: Critical,
+    would: String, isUntrusted: Bool, steps: [Step], evidence: [Evidence], change: ChangeAnswer,
+    isWithdrawable: Bool = false
   ) {
     self.id = id
     self.digest = digest
     self.title = title
-    self.isPending = isPending
+    self.end = end
     self.isDecidable = isDecidable
+    self.isWithdrawable = isWithdrawable
     self.critical = critical
     let said = if case .critical = critical { true } else { false }
     let texts = would.split(separator: "\n", omittingEmptySubsequences: false).map { written(String($0)) }

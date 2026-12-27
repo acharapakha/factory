@@ -32,7 +32,8 @@ public struct Change: Hashable, Sendable {
 
   public let commit: String
   public let digest: Digest
-  public let byteCount: Int
+  /// Exactly what the factory stored and the digest is about.
+  public let bytes: Data
   public let lines: [Line]
   public let files: [File]
   /// Lines in which something is written out.
@@ -44,6 +45,7 @@ public struct Change: Hashable, Sendable {
       .count
   }
 
+  public var byteCount: Int { bytes.count }
   public var added: Int { files.reduce(0) { $0 + $1.added } }
   public var removed: Int { files.reduce(0) { $0 + $1.removed } }
 
@@ -51,7 +53,7 @@ public struct Change: Hashable, Sendable {
   public init(commit: String, digest: Digest, bytes: Data) {
     self.commit = commit
     self.digest = digest
-    byteCount = bytes.count
+    self.bytes = bytes
     let text = ChangeText(bytes)
     writtenOut = text.writtenOut
     (lines, files) = Self.read(text.lines)

@@ -13,7 +13,7 @@ external:
   - { name: "@types/react-dom", verdict: direct, dev: true, reason: "types of react-dom" }
   - { name: playwright-core, verdict: direct, dev: true, reason: "drives an installed Chrome in the test of the page" }
   - { name: "@axe-core/playwright", verdict: direct, dev: true, reason: "checks the page's accessibility" }
-entries: [".", "./view"]
+entries: [".", "./view", "./client"]
 bin: [factory-web]
 ---
 
@@ -39,6 +39,7 @@ Every command on a page is made in `src/page/commands.ts`. It takes nothing but 
 
 - `factory-web` builds the page and serves it on both loopback addresses, as `http://factory.localhost:<port>`. A page that can't be built is replaced by one that says so. Settings: `FACTORY_API_URL`, `FACTORY_TOKEN`, `FACTORY_PROJECT`, `FACTORY_BOARD_PORT` and `FACTORY_BOARD_ROOT`, a private folder.
 - `./view` is what a card says, as a pure function of the board's answer. It is there for its test: no other unit imports an app.
+- `./client` is the board's controller and source boundary, with an in-memory scenario source for tests and previews. No other unit imports an app.
 - `factory-web code` prints a new one-time code. It works once, for five minutes and five tries.
 - `GET /` and the files of the page need no login. They hold nothing of the project.
 - `POST /login` with `{"code"}` opens a session of 30 days. It needs two values: a cookie that no script can read, and a key that the page keeps for its own origin and sends along. A browser gives the cookie to every port of `factory.localhost`, so the cookie alone opens nothing. Only the page itself may send this request.
@@ -51,7 +52,7 @@ Every command on a page is made in `src/page/commands.ts`. It takes nothing but 
 
 ## Limit
 
-The factory has no login yet that can only read. The one this server holds is the owner's, so whoever takes over the server's process could do what the owner can in the terminal: start and cancel work, and approve where no code is asked for. This code calls only seven reads: `ListWork`, `GetInbox`, `GetApproval`, `GetApprovalMark`, `GetEntryEvidence`, `GetSpend` and `GetTicketQueue`. The login has a name of its own, `web`, so it can be ended alone.
+The factory has no login yet that can only read. The one this server holds is the owner's, so whoever takes over the server's process could do what the owner can in the terminal: start and cancel work, and approve where no code is asked for. This code calls only seven reads: `ListWork`, `GetInbox`, `GetApproval`, `GetApprovalMark`, `GetEntryEvidence`, `GetSpend` and `GetTicketQueue`. The login has a name of its own, `factory-board`, so it can be ended alone.
 
 ## State
 

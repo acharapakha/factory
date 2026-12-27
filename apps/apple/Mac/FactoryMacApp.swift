@@ -1,17 +1,36 @@
+import FactoryAPI
+import FactoryEntry
 import FactoryModel
-import FactoryStandIn
 import SwiftUI
+
+#if DEBUG
+  import FactoryStandIn
+#endif
 
 @main
 struct FactoryMacApp: App {
-  /// The only place that knows which factory the screens show.
-  private let source: any FactorySource = StandInSource(.fromLaunch)
+  /// One for the whole app: windows with sessions of their own could send the same thing twice.
+  @State private var session = FactorySession(service: "com.example.factory.mac")
+  #if DEBUG
+    /// The made-up factory, when the app is started with `-scenario <name>`.
+    private let standIn = Scenario.fromLaunch.map { StandInSource($0) }
+  #endif
 
   var body: some Scene {
-    WindowGroup {
-      BoardScreen(source: source)
-    }
-    .defaultSize(width: 900, height: 600)
+    WindowGroup { screens }
+      .defaultSize(width: 900, height: 600)
+  }
+
+  /// The only place that knows which factory the screens show.
+  @ViewBuilder private var screens: some View {
+    #if DEBUG
+      if let standIn { BoardScreen(source: standIn) } else { real }
+    #else
+      real
+    #endif
+  }
+  private var real: some View {
+    FactoryGate(session) { BoardScreen(source: $0) }
   }
 }
 
@@ -39,6 +58,7 @@ struct BoardScreen: View {
         }
         .opacity(board.state.isFresh ? 1 : 0.6)
       }
+      SignOutButton().padding(8)
     } detail: {
       if let item = board.state.value?.item(chosen) {
         VStack(alignment: .leading, spacing: 12) {

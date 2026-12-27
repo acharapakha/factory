@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { outOfDate } from "./apple-generate.ts";
@@ -14,11 +14,14 @@ test("the job for the apps starts for the fixtures that their tests read, not fo
   const read = (path: string) => readFileSync(join(import.meta.dirname, "..", path), "utf8");
   const [, selector = ""] = /job apple '([^']+)'/.exec(read(".github/workflows/ci.yml")) ?? [];
   const starts = (path: string) => new RegExp(`^(${selector})`).test(path);
-  const tests = read("apps/apple/FactoryKit/Tests/FactoryAPITests/HTTPSourceTests.swift");
+  const folder = "apps/apple/FactoryKit/Tests/FactoryAPITests";
+  const tests = readdirSync(join(import.meta.dirname, "..", folder))
+    .map((name) => read(`${folder}/${name}`))
+    .join("\n");
   const used = new Set([...tests.matchAll(/"([a-z-]+\/[A-Z]\w+)[/"]/g)].map(([, schema]) => schema));
   assert.ok(used.size > 5);
   const fixture = (schema: string | undefined) => `packages/contracts/fixtures/valid/${schema}/basic.json`;
   for (const schema of used) assert.ok(starts(fixture(schema)), schema);
-  for (const schema of ["bootstrap/VersionsResponse", "messaging/Message", "work/WorkStatus"])
+  for (const schema of ["bootstrap/VersionsResponse", "messaging/Message", "work/SteerWork"])
     assert.ok(used.has(schema) || !starts(fixture(schema)), schema);
 });

@@ -1,6 +1,7 @@
 // Reads tickets and comments, keeps them to one workspace and its teams, and turns them into the port's shapes.
 
 import type {
+  IssueFacts,
   ObjectAuthorshipEvidence,
   UnattributedAuthorshipReason,
   WorkSourceComment,
@@ -14,8 +15,11 @@ import {
   category,
   commentFields,
   decodeComments,
+  decodeFacts,
   decodeIssuePage,
   decodeIssues,
+  FACT_FIELDS,
+  ID,
   ISSUE_FIELDS,
   priorityNumber,
   type RawComments,
@@ -32,7 +36,6 @@ export interface Scope {
 }
 type Item = { readonly id: string; readonly url: string; readonly trashed: boolean; readonly team: { id: string } };
 
-export const ID = /^[A-Za-z0-9_-]{1,64}$/;
 export const IDENTIFIER = /^[A-Z][A-Z0-9]{0,9}-[1-9]\d{0,8}$/;
 /** Whole tickets per list call: a result over the agent's own limit is not returned at all. */
 const PAGE_SIZE = 10;
@@ -187,34 +190,43 @@ export function ticketReader(agent: LinearAgent, { instanceId, organization, all
     };
   }
 
-  /** Reads tickets by reference. A ticket that is missing, deleted or in another team is not told apart. */
-  async function readIssues(...refs: readonly WorkSourceIssueRef[]): Promise<WorkSourceIssue[]> {
-    const keys = refs.map((ref) => {
-      if (ref.kind === "id") return id(ref.id, "id");
-      if (!IDENTIFIER.test(ref.identifier)) throw invalid("identifier", "is not a ticket key");
-      return ref.identifier;
-    });
-    const items = decodeIssues(
+  async function readFacts(ids: readonly string[]): Promise<readonly IssueFacts[]> {
+    const wanted = new Set(ids);
+    if (!wanted.size || wanted.size !== ids.length) throw invalid("ids", "expected distinct ticket IDs");
+    const items = decodeFacts(
       await agent.read("RetrieveEntities", {
-        entities: keys.map((key) => ({ type: "Issue", id: key })),
+        entities: ids.map((key) => ({ type: "Issue", id: id(key, "id") })),
+        selectByType: { Issue: FACT_FIELDS },
+      }),
+    );
+    for (const item of items) if (!wanted.delete(item.id)) throw malformed("unexpected or repeated ticket");
+    for (const missing of wanted) throw notFound("issue", missing);
+    for (const item of items) if (!inScope(item)) throw notFound("issue", item.id);
+    return items.map((item) => ({
+      id: item.id,
+      identifier: item.identifier,
+      teamId: item.team.id,
+      category: category(item.statusType),
+      archived: item.archivedAt !== null,
+      sourceRevision: new Date(item.updatedAt).toISOString(),
+      relations: item.relations.map((relation) => toRelation(item.id, relation)),
+    }));
+  }
+
+  /** A ticket that is missing, deleted or in another team is not told apart. */
+  async function readIssue(ref: WorkSourceIssueRef): Promise<WorkSourceIssue> {
+    const key = ref.kind === "id" ? id(ref.id, "id") : ref.identifier;
+    if (ref.kind === "identifier" && !IDENTIFIER.test(key)) throw invalid("identifier", "is not a ticket key");
+    const [item, ...rest] = decodeIssues(
+      await agent.read("RetrieveEntities", {
+        entities: [{ type: "Issue", id: key }],
         selectByType: { Issue: ISSUE_FIELDS },
       }),
     );
-    const known = (item: RawIssue) =>
-      refs.some((ref) => (ref.kind === "id" ? ref.id === item.id : ref.identifier === item.identifier));
-    if (items.length > refs.length || !items.every(known)) throw malformed("the answer is for another ticket");
-    return Promise.all(
-      refs.map((ref, index) => {
-        const item = items.find((raw) => (ref.kind === "id" ? raw.id === ref.id : raw.identifier === ref.identifier));
-        if (item === undefined || !inScope(item)) throw notFound("issue", keys[index] ?? "");
-        return toIssue(item);
-      }),
-    );
-  }
-  async function readIssue(ref: WorkSourceIssueRef): Promise<WorkSourceIssue> {
-    const [issue] = await readIssues(ref);
-    if (issue === undefined) throw notFound("issue", "");
-    return issue;
+    if (!item) throw notFound("issue", key);
+    if (rest.length || item[ref.kind] !== key) throw malformed("the answer is for another ticket");
+    if (!inScope(item)) throw notFound("issue", key);
+    return toIssue(item);
   }
 
   // Oldest first: a ticket that changes while pages are read keeps its place.
@@ -280,7 +292,7 @@ export function ticketReader(agent: LinearAgent, { instanceId, organization, all
     requireTeam,
     inScope,
     readIssue,
-    readIssues,
+    readFacts,
     listArguments,
     nextSkip,
     issuePage,

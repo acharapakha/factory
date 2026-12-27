@@ -90,6 +90,12 @@ const whole =
     return items;
   };
 
+export const ID = /^[A-Za-z0-9_-]{1,64}$/;
+const ticketId: Decode<string> = (value, at) => {
+  const id = text(value, at);
+  if (!ID.test(id)) throw wrong(at);
+  return id;
+};
 const REF = object({ id: text });
 const ROLE = object({ id: text, type: optional(text), role: optional(nullable(text)) });
 const PRIORITY = exactly("No priority", "Urgent", "High", "Medium", "Low");
@@ -126,6 +132,15 @@ const SCOPE_FIELDS = { url: true, trashed: true, team: REF_FIELDS };
 const SCOPE = { id: text, url: text, trashed: flag, team: REF };
 const STATE = object({ id: text, name: text, stateType: text });
 
+export const FACT_FIELDS = {
+  ...SCOPE_FIELDS,
+  identifier: true,
+  statusType: true,
+  archivedAt: true,
+  updatedAt: true,
+  relations: { limit: LIMIT, select: { relationType: true, direction: true, issue: REF_FIELDS } },
+};
+
 export const ISSUE_FIELDS = {
   ...SCOPE_FIELDS,
   identifier: true,
@@ -140,7 +155,7 @@ export const ISSUE_FIELDS = {
   archivedAt: true,
   createdAt: true,
   updatedAt: true,
-  relations: { limit: LIMIT, select: { relationType: true, direction: true, issue: REF_FIELDS } },
+  relations: FACT_FIELDS.relations,
   comments: comments(0),
 };
 const ISSUE = {
@@ -186,6 +201,7 @@ export const QUEUE_FIELDS = {
 };
 const QUEUE_TICKET = {
   ...SCOPE,
+  id: ticketId,
   identifier: text,
   title: text,
   statusType: text,
@@ -195,7 +211,7 @@ const QUEUE_TICKET = {
     object({
       relationType: text,
       direction: text,
-      issue: object({ id: text, identifier: text, statusType: optional(nullable(text)) }),
+      issue: object({ id: ticketId, identifier: text, statusType: optional(nullable(text)) }),
     }),
   ),
 };
@@ -220,6 +236,14 @@ const page = <S extends Record<string, Decode<unknown>>>(shape: S) => {
   };
 };
 
+export const decodeFacts = entities("Issue", {
+  ...SCOPE,
+  identifier: text,
+  statusType: text,
+  archivedAt: nullable(time),
+  updatedAt: time,
+  relations: ISSUE.relations,
+});
 export const decodeIssues = entities("Issue", ISSUE);
 export const decodeIssuePage = page(ISSUE);
 export const decodeComments = entities("Issue", { ...SCOPE, comments: COMMENTS });

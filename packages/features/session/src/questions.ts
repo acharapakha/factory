@@ -2,6 +2,7 @@ import {
   type BindRunTokenRequest,
   type JournalRequest,
   type Labels,
+  MAX_TURN_USAGE_COUNT,
   type ProjectId,
   type RequestIdentity,
   type RunId,
@@ -104,13 +105,16 @@ const asksForProject = (value: unknown): value is ProjectQuestion =>
   isObject(value) && Object.keys(value).length === 1 && "projectId" in value && validateProjectId(value.projectId);
 
 const COUNTS = ["generation", "turn", "newInputTokens", "cachedInputTokens", "outputTokens"];
-const isUsage = (value: unknown): value is TurnUsed => {
+export const isUsage = (value: unknown): value is TurnUsed => {
   if (!isObject(value)) return false;
   const { runId, ...counts } = Object.fromEntries(Object.entries(value));
   return (
     validateRunId(runId) &&
     Object.keys(counts).length === COUNTS.length &&
-    COUNTS.every((name) => Number.isSafeInteger(counts[name]) && Number(counts[name]) >= 0)
+    COUNTS.every(
+      (name) =>
+        Number.isSafeInteger(counts[name]) && Number(counts[name]) >= 0 && Number(counts[name]) <= MAX_TURN_USAGE_COUNT,
+    )
   );
 };
 

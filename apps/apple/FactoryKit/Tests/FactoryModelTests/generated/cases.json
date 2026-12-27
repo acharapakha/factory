@@ -1140,10 +1140,10 @@
   {
    "facts": {
     "status": "failed",
-    "endReason": "something_new",
+    "endReason": "no_route",
     "openApprovals": 0
    },
-   "now": "Failed. something_new",
+   "now": "Failed. The plan has no way on from this result. (no_route)",
    "next": "nothing more happens with this item. A new start of the ticket makes a new one.",
    "offers": []
   },
@@ -1159,10 +1159,10 @@
   {
    "facts": {
     "status": "cancelled",
-    "endReason": "something_new",
+    "endReason": "no_route",
     "openApprovals": 0
    },
-   "now": "Cancelled. something_new",
+   "now": "Cancelled. The plan has no way on from this result. (no_route)",
    "next": "nothing more happens with this item. A new start of the ticket makes a new one.",
    "offers": []
   },
@@ -2314,10 +2314,10 @@
   {
    "facts": {
     "status": "failed",
-    "endReason": "something_new",
+    "endReason": "no_route",
     "openApprovals": null
    },
-   "now": "Failed. something_new",
+   "now": "Failed. The plan has no way on from this result. (no_route)",
    "next": "nothing more happens with this item. A new start of the ticket makes a new one.",
    "offers": []
   },
@@ -2333,10 +2333,10 @@
   {
    "facts": {
     "status": "cancelled",
-    "endReason": "something_new",
+    "endReason": "no_route",
     "openApprovals": null
    },
-   "now": "Cancelled. something_new",
+   "now": "Cancelled. The plan has no way on from this result. (no_route)",
    "next": "nothing more happens with this item. A new start of the ticket makes a new one.",
    "offers": []
   },
@@ -3138,10 +3138,6 @@
   {
    "code": "plan_rejected_x",
    "text": "The plan for the work was not usable. (plan_rejected_x)"
-  },
-  {
-   "code": "not_known",
-   "text": "not_known"
   },
   {
    "code": "ci_failed:unit",

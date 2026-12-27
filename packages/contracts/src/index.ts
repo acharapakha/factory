@@ -23,7 +23,7 @@ export {
   type HumanStepRecipeName,
   type SetupGuide,
 } from "./human-desk.ts";
-export { type ClientPrincipal, validateClientPrincipal } from "./principal.ts";
+export { type ClientPrincipal, OWNER_CHANNELS, validateClientPrincipal } from "./principal.ts";
 export { decodeProblemCore, HTTP_STATUS, type KnownProblemCode, problemType } from "./problems.ts";
 export {
   checkAcceptedRevisionLabels,
@@ -64,3 +64,6 @@ export {
 export function epochMilliseconds(value: string): number | undefined {
   return dateTime(value) ? Date.parse(value) : undefined;
 }
+
+/** Largest count accepted in one turn usage report. */
+export const MAX_TURN_USAGE_COUNT = 1e10;
