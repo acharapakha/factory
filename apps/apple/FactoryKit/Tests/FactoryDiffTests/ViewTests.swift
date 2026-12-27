@@ -228,6 +228,21 @@ private func lines(_ count: Int, _ text: (Int) -> String) -> String {
   #expect(abs(try #require(screen.top(below)) - place) < 2)
 }
 
+/// Why: each part of a long line that came into view went through all the hits of the line, up to a hundred thousand.
+@MainActor @Test func aPartOfALongLineTakesOnlyItsOwnHits() async throws {
+  let screen = await Screen(lines(3) { $0 == 1 ? String(repeating: "abc", count: 3_000) : "none" }, width: 330)
+  screen.controller.press(.file(0))
+  await screen.find("bca")
+  let matches = try #require(screen.controller.matches), row = try #require(matches.all.first?.row)
+  #expect(matches.all.count == 2_999)
+  // Parts that begin and end in the middle of a hit, between two of them, before the first and after the last.
+  for start in [0, 1, 2, 3, 998, 999, 1_000, 4_501, 8_990, 9_001, 20_000] {
+    for part in [start..<start + 1, start..<start + 1_000] {
+      #expect(Array(matches.on(row, in: part)) == matches.all.filter { $0.range.overlaps(part) }, "\(part)")
+    }
+  }
+}
+
 /// Why: a hit that can't be seen looks like a text that isn't there.
 @MainActor @Test func aHitIsOpenedMarkedAndInSight() async throws {
   let far = String(repeating: "x", count: 997) + "needle" + String(repeating: "y", count: 4_500) + "last\t"

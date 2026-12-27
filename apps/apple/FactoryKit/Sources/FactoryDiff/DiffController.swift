@@ -114,7 +114,17 @@ struct DiffMatches: Sendable {
   var all: [DiffMatch] = []
   private var rows: [DiffRows.Row: Range<Int>] = [:]
 
-  func on(_ row: DiffRows.Row) -> ArraySlice<DiffMatch> { all[rows[row] ?? 0..<0] }
+  /// Those that touch this part of a line or name. They stand in order and never overlap, so the first is found without
+  /// going through the others: a very long line can have all of them.
+  func on(_ row: DiffRows.Row, in part: Range<Int>) -> ArraySlice<DiffMatch> {
+    let own = rows[row] ?? 0..<0
+    var (low, high) = (own.lowerBound, own.upperBound)
+    while low < high {
+      let middle = (low + high) / 2
+      if all[middle].range.upperBound <= part.lowerBound { low = middle + 1 } else { high = middle }
+    }
+    return all[low..<own.upperBound].prefix { $0.range.lowerBound < part.upperBound }
+  }
   fileprivate mutating func add(_ ranges: [Range<Int>], on row: DiffRows.Row) {
     if ranges.isEmpty { return }
     rows[row] = all.count..<all.count + ranges.count

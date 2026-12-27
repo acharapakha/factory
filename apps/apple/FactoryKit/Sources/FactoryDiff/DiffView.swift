@@ -85,9 +85,14 @@ public struct DiffView: View {
   }
 
   private var search: some View {
-    ViewThatFits(in: .horizontal) {
-      HStack { field.frame(minWidth: 160); places.fixedSize(); steps }
-      VStack(alignment: .leading) { field; places; HStack { steps } }
+    // The field stands in no layout that can change: with the first letter comes a count, and a field that moves for it
+    // is a new one, without the keyboard.
+    VStack(alignment: .leading) {
+      field
+      ViewThatFits(in: .horizontal) {
+        HStack { places.fixedSize(); Spacer(); steps }
+        VStack(alignment: .leading) { places; HStack { steps } }
+      }
     }
   }
 

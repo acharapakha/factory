@@ -231,7 +231,7 @@ final class DiffLayout {
     let start = start(row), tone = theme.colors(for: .attention)
     func mark(_ text: NSAttributedString, from start: Int) -> NSAttributedString {
       let text = NSMutableAttributedString(attributedString: text)
-      for match in matches.on(row.whole) {
+      for match in matches.on(row.whole, in: start..<start + text.length) {
         let place = match.range.clamped(to: start..<start + text.length)
         if place.isEmpty { continue }
         text.addAttributes(
