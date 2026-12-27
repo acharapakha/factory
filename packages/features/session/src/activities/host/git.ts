@@ -163,6 +163,7 @@ export function mirror(cwd: string, length: number) {
     // --format quotes unusual names even with -z. Raw entries separate the header and path with a tab.
     const entries = await git(["ls-tree", "-r", "-t", "-z", id]);
     const names: string[] = [];
+    const directories: string[] = [];
     const symlinks = new Map<string, string>();
     for (let start = 0; start < entries.length; ) {
       const end = entries.indexOf(0, start);
@@ -173,13 +174,15 @@ export function mirror(cwd: string, length: number) {
       // Decode each path separately so retaining one name cannot pin the whole listing.
       const path = text(entries.subarray(tab + 1, end));
       names.push(path);
-      if (entries.toString("ascii", start, start + 12) === "120000 blob ") {
+      const mode = entries.toString("ascii", start, start + 12);
+      if (mode === "040000 tree ") directories.push(path);
+      if (mode === "120000 blob ") {
         requireValid(objectId(oid, length));
         symlinks.set(path, oid);
       }
       start = end + 1;
     }
-    return { names, symlinks };
+    return { names, directories, symlinks };
   }
 
   const diff = ["diff", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none"];
@@ -189,7 +192,7 @@ export function mirror(cwd: string, length: number) {
     requireValid(fields.pop() === "" && fields.length % 3 === 0);
     const files: ChangeSummary["files"] = [];
     const blobs = new Set<string>();
-    const symlinks: { path: string; blob: string }[] = [];
+    const symlinks = new Set<string>();
     const count = fields.length / 3;
     for (let i = 0; i < count; i++) {
       const header = fields[2 * i];
@@ -198,13 +201,13 @@ export function mirror(cwd: string, length: number) {
       requireValid(header && path && stat && path.toLowerCase() !== ".gitmodules");
       // Only regular files and symlinks are data. In particular, refuse gitlinks on either side.
       const match =
-        /^:(?:100644|100755|120000|000000) (100644|100755|120000|000000) [0-9a-f]+ ([0-9a-f]+) ([ADMT])$/.exec(header);
+        /^:(100644|100755|120000|000000) (100644|100755|120000|000000) [0-9a-f]+ ([0-9a-f]+) ([ADMT])$/.exec(header);
       const counts = /^(?:(\d+)\t(\d+)|-\t-)\t(.*)$/s.exec(stat);
       requireValid(match && counts && counts[3] === path);
-      const [, mode, blob, kind] = match;
+      const [, oldMode, mode, blob, kind] = match;
+      if (oldMode === "120000" || mode === "120000") symlinks.add(path);
       if (kind !== "D") {
         requireValid(objectId(blob, length));
-        if (mode === "120000") symlinks.push({ path, blob });
         blobs.add(blob);
       }
       files.push({
@@ -217,7 +220,23 @@ export function mirror(cwd: string, length: number) {
     }
     const patch = await git([...diff, "--binary", "--full-index", base, head, "--"]);
     requireValid(Boolean(patch.length) === Boolean(files.length));
-    return { files, blobs, symlinks, patch };
+    return { base, head, files, blobs, symlinks, patch };
+  }
+
+  // The same output limit as every Git read applies to the whole batch. Targets can contain newlines.
+  async function readBlobs(ids: ReadonlySet<string>, cache: Map<string, Buffer>) {
+    if (!ids.size) return;
+    const bytes = await git(["cat-file", "--batch"], Buffer.from(`${[...ids].join("\n")}\n`));
+    let at = 0;
+    for (const id of ids) {
+      const start = bytes.indexOf(10, at) + 1;
+      const [, found, size] = /^([0-9a-f]+) blob (\d+)\n$/.exec(bytes.toString("latin1", at, start)) ?? [];
+      const end = start + Number(size);
+      requireValid(found === id && bytes[end] === 10);
+      cache.set(id, bytes.subarray(start, end));
+      at = end + 1;
+    }
+    requireValid(at === bytes.length);
   }
 
   async function patchId(patch: Buffer) {
@@ -293,6 +312,7 @@ export function mirror(cwd: string, length: number) {
     isAncestor,
     tree,
     changes,
+    readBlobs,
     patchId,
     ancestry,
     read: (type: "commit" | "blob", id: string) => git(["cat-file", type, id]),

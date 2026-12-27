@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -572,4 +573,118 @@ test("redirecting a link on an unchanged link's way is refused, while untouched 
   assert.ok(
     (await session.checkPush(host, { ...input(commit({})), baseRevision, protectedPaths: ["rules/private/**"] })).ok,
   );
+});
+
+// Why: a link back to its own directory still has a filename to resolve.
+test("a link through docs/here to a file is finite", async (t) => {
+  const { commit, input, host, runPath } = fixture(t);
+  mkdirSync(join(runPath, "docs"));
+  symlinkSync(".", join(runPath, "docs/here"));
+  // This invalid link never reaches latest because the first directory is absent.
+  symlinkSync("missing/../latest", join(runPath, "unrelated"));
+  const baseRevision = commit({ "docs/file": "ok" });
+  symlinkSync("docs/here/file", join(runPath, "latest"));
+  assert.ok((await session.checkPush(host, { ...input(commit({})), baseRevision })).ok);
+});
+
+// Why: even a target that cannot be validated can depend on a link later in the path.
+for (const [target, alias, protectedPath] of [
+  ["docs/here/alias/policy", "docs/alias", "docs/rules/policy"],
+  ["dir/../alias/policy", "alias", "rules/policy"],
+] as const) {
+  test(`an unchanged link to ${target} follows the redirected alias`, async (t) => {
+    const { commit, input, denied, runPath } = fixture(t);
+    mkdirSync(join(runPath, "docs"));
+    symlinkSync(".", join(runPath, "docs/here"));
+    symlinkSync(target, join(runPath, "latest"));
+    symlinkSync("safe", join(runPath, alias));
+    const baseRevision = commit({ "dir/file": "ok" });
+    rmSync(join(runPath, alias));
+    symlinkSync("rules", join(runPath, alias));
+    const request = { ...input(commit({})), baseRevision };
+    await denied({ ...request, protectedPaths: [protectedPath] }, "protected_path");
+    if (target.includes("..")) await denied({ ...request, protectedPaths: ["unrelated"] }, "protected_path");
+  });
+}
+
+// Why: replacing a link also changes the links that used to pass through it.
+for (const replacement of ["file", "folder"]) {
+  test(`replacing a link with a ${replacement} changes policy/current even for a scoped helper`, async (t) => {
+    const { commit, input, denied, runPath } = fixture(t);
+    for (const dir of ["policy", "inside"]) mkdirSync(join(runPath, dir));
+    symlinkSync("../inside/alias", join(runPath, "policy/current"));
+    symlinkSync("other", join(runPath, "inside/alias"));
+    const baseRevision = commit({});
+    rmSync(join(runPath, "inside/alias"));
+    const head = commit({ [replacement === "file" ? "inside/alias" : "inside/alias/file"]: "new" });
+    const request = { ...input(head), baseRevision };
+    await denied(request, "protected_path");
+    await denied({ ...request, scope: { startHead: baseRevision, allowedPaths: ["inside/**"] } }, "out_of_scope");
+  });
+}
+
+/** Links made in Git alone, so that the checkout need not distinguish case. */
+function stagedLinks(runPath: string) {
+  return {
+    stage(target: string, ...paths: string[]) {
+      const id = gitInput(runPath, target, "hash-object", "-w", "--stdin");
+      const entries = paths.map((path) => `120000 ${id}\t${path}\n`).join("");
+      gitInput(runPath, entries, "-c", "core.ignorecase=false", "update-index", "--index-info");
+    },
+    commit() {
+      git(runPath, "commit", "-qm", "links");
+      return git(runPath, "rev-parse", "HEAD");
+    },
+  };
+}
+
+// Why: two ways at each of 30 steps are a billion, and the check would never end.
+test("links that double their ways at each step are refused in time", { timeout: 60_000 }, async (t) => {
+  const { input, runPath, denied } = fixture(t);
+  const { stage, commit } = stagedLinks(runPath);
+  for (let i = 0; i < 30; i++) {
+    stage(`l${i + 1}/p`, `l${i}`);
+    stage(`l${i + 1}/q`, `L${i}`);
+  }
+  await denied({ ...input(commit()), protectedPaths: ["rules/**"] }, "protected_path");
+});
+
+// Why: every chain has six links even when case folding gives two choices at each step.
+test("case alternatives share the same remaining chain without consuming its depth", async (t) => {
+  const { input, host, runPath, denied } = fixture(t);
+  const { stage, commit } = stagedLinks(runPath);
+  const chain = "abcde";
+  for (const [i, name] of [...chain].entries()) stage(chain[i + 1] ?? "old", name, name.toUpperCase());
+  stage("rules", "ab", "Ab/alias");
+  const baseRevision = commit();
+  stage("a", "latest");
+  assert.ok((await session.checkPush(host, { ...input(commit()), baseRevision })).ok);
+  // A real directory beside a folded match must also be followed.
+  stage("Ab/alias/file", "through-dir");
+  await denied({ ...input(commit()), baseRevision, protectedPaths: ["Ab/rules/file"] }, "protected_path");
+});
+
+// Why: a single new link must not start a Git process per existing target.
+test("existing link blobs share one batch read", async (t) => {
+  const { commit, input, host, runPath } = fixture(t, "sha256");
+  for (let i = 0; i < 3000; i++) symlinkSync(`file-\n${i}`, join(runPath, `link-${i}`));
+  const baseRevision = commit({});
+  symlinkSync("link-1", join(runPath, "latest"));
+  const request = { ...input(commit({})), baseRevision };
+  let batches = 0;
+  let singles = 0;
+  function record(message: unknown) {
+    const { args } = (message as { options: { args: string[] } }).options;
+    const command = args[args.indexOf("cat-file") + 1];
+    if (command === "--batch") batches++;
+    if (command === "blob") singles++;
+  }
+  const channel = "tracing:child_process.spawn:start";
+  subscribe(channel, record);
+  t.after(() => {
+    unsubscribe(channel, record);
+  });
+  assert.ok((await session.checkPush(host, request)).ok);
+  assert.equal(singles, 1); // The new blob was already read for scanning.
+  assert.equal(batches, 1);
 });
