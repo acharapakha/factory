@@ -60,8 +60,9 @@ jobs:
       - uses: $/.github/actions/setup
         with:
           mode: restore
+      # In every shard: the tests that need it fail in CI without it, and any shard can hold them.
       - name: Install oasdiff for contracts
-        if: fromJSON(inputs.package).dir == 'packages/contracts' && startsWith(matrix.shard, '1/')
+        if: fromJSON(inputs.package).dir == 'packages/contracts'
         working-directory: ${{ runner.temp }}
         shell: bash
         env:
