@@ -57,6 +57,8 @@ const maxSettingsBytes = 1024 * 1024;
 const maxFiles = 64;
 const idleMs = 300_000;
 const pollMs = 500;
+// Longer than one interval: a login that comes right after a poll must live to see the next one, even a slow one.
+const waitMs = 2 * pollMs;
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 
 /** Only the default file and `<uuid>.json` project files are read from a settings folder. */
@@ -306,7 +308,7 @@ export async function startProxy(options: ProxyOptions) {
     if (run || undecided.size >= maxWaiting) return answer(run);
 
     // A new run may connect just before the poll reads its file. Never scan on a client's behalf.
-    const deadline = performance.now() + pollMs;
+    const deadline = performance.now() + waitMs;
     const check = () => finish(findRun(runs, digest, localAddress));
     const cancel = () => finish(undefined);
     const finish = (found: Run | undefined) => {
@@ -317,7 +319,7 @@ export async function startProxy(options: ProxyOptions) {
       // A synchronous scan can finish after the deadline but before the timer fires.
       answer(performance.now() < deadline ? found : undefined);
     };
-    const timer = setTimeout(cancel, pollMs);
+    const timer = setTimeout(cancel, waitMs);
     client.on("error", () => client.destroy());
     client.once("close", cancel);
     undecided.add(check);

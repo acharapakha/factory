@@ -772,7 +772,7 @@ test("a full login queue refuses overflow, leaves room for known runs and frees 
   for (const reply of waiting) assert.equal((await reply).status, 200);
 });
 
-test("each unknown login times out after 500 ms even without a poll", async (t) => {
+test("each unknown login times out after a second even without a poll", async (t) => {
   const { ask, child, line, write } = await setup(t, { runs: [], beforeStart: holdPoll });
   const first = ask();
   await line({ request: 1 });
@@ -780,7 +780,7 @@ test("each unknown login times out after 500 ms even without a poll", async (t) 
   await line({ now: 1 });
   const second = ask();
   await line({ request: 2 });
-  child.send(499);
+  child.send(999);
   await line({ answer: "no_run" });
   assert.equal((await first).status, 407);
   write([run([host])]);
@@ -794,7 +794,17 @@ test("a poll that finishes at the login deadline cannot admit the run", async (t
   const reply = ask();
   await line({ request: 1 });
   write([run([host])]);
-  child.send({ poll: 500 });
+  child.send({ poll: 1000 });
   assert.equal((await reply).status, 407);
   assert.deepEqual(resolved(), []);
+});
+
+// Why: polls come every 500 ms and take time. A login that arrives just after one is older than that at the next.
+test("a login that came right after a poll is still there when the next one ends late", async (t) => {
+  const { ask, child, line, write } = await setup(t, { runs: [], beforeStart: holdPoll });
+  const reply = ask();
+  await line({ request: 1 });
+  write([run([host])]);
+  child.send({ poll: 510 });
+  assert.equal((await reply).status, 200);
 });
