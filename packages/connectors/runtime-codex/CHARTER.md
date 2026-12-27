@@ -23,14 +23,18 @@ Runs the Codex program that is installed and logged in on this machine, one proc
 - `codexRuntime(options)` implements `WorkerRuntime` for one model, one effort and one list of tools. The host gives the program's path, a private folder for checks and `runToken(fence)`, which is asked for the run's token when a turn starts. A session can name fewer `tools` than were checked, and is then offered only those.
 - `probe(request)` checks the installed program. The request must name what `pins()` returns: versions, the digest of the program file and its helpers, the digest of the start settings and the tools. The check makes one short turn with a real model. Checks run one after another. A new request takes the earlier pass away at once, and only the newest result counts.
 - `start(spec)` gives a handle for one turn. `resume` always refuses with `resume_unsupported`, and `capabilities().resume` is false. A session is started without a record of it, so there is nothing to continue.
-- `pollQuota(account)` always refuses with `limits_need_user_settings`. This version tells the limits of the plan only from its local server (`app-server`), which has no way to leave out the settings, tool servers and skills of its user. `pnpm run live-codex` shows this with planted ones in a home of its own, and fails once a version can do without.
+- `pollQuota(account)` asks the checked program's local server once for the plan's primary and secondary windows. The host supplies the account reference. Only the remaining percentages, limits and UTC resets go into the observation. A missing answer or a timeout gives `unavailable`. A known stop can block the plan even with a balance. An unknown permission cannot show recovery.
 - `spec.runDir` must not exist yet, in a folder of this user that others can't write to. It is removed when the turn ends.
 - The tool servers are `factory` (`spec.gatewayUrl`) and `sandbox` (`spec.workspaceToolsUrl`). Both addresses must be `127.0.0.1` or `[::1]`, because they get the run token. Both must answer at the start, or the turn ends with `tool_server_unavailable`.
 - One tool call may take two hours. The model's script stops waiting after 30 seconds and the model has to go on waiting, which its instructions tell it. A turn that ends while a call is open fails with `call_left_open`: nobody knows what that call did.
 
 ## How the program works closed
 
-No start of the program reads the settings, rules or skills of its user. A session leaves them out by switches. The short questions for its version and its model list run in an empty home. The login is the only thing of the user that a session has.
+A model turn skips user settings and rules by switches. The connector also checks for user instructions before the turn. The short questions for the version and model list run in an empty home.
+
+The local server loads user settings. A poll uses a fresh `HOME` and points `CODEX_HOME` at the same program directory as a session. It refuses with `limits_need_user_settings` if that directory is unsafe. The connector sets the built-in provider, the model and account service addresses and an empty notification command on the command line. The server gets no run token, starts no thread and is never asked for credentials. Its logs and databases go into the temporary folder. Codex may maintain its own installation ID in its directory.
+
+On Codex 0.179.0, in a temporary home without a login, `initialize` succeeded and `account/rateLimits/read` required authentication. Neither local test address received a request. The MCP server, notification command, hook, skill and user rules left no marks. A separate read of the test settings showed that `openai_base_url` alone left the account address unchanged. Setting `chatgpt_base_url` overrode it. This check cannot show where an authenticated request goes or what windows it returns. Repeat it on each upgrade with `node --test --test-name-pattern='quota reads' tests/codex.live.ts` from this folder.
 
 The model has one tool, a script runner without files, network, modules or a view of the environment. Beside the language it knows only the program's helpers for its answer. The script reaches the tools of the two servers and nothing else. Its runner is a feature of the program (`code_mode_host`) that must stay on. The program's own tools go by switches, and the patch tool by a private copy of the program's model list in which it is off. The digest of that list is part of the settings digest. A list in an unknown form is refused.
 
@@ -71,7 +75,7 @@ The time before a start, with the wait for the token, is one minute. A stop in t
 - A resume: `resume_unsupported`.
 - A missing login and another account kind, such as an API key, are not told apart from a login that is refused: all are `login_refused`. The program's own answer about its login needs its user's settings, so it isn't asked. A session goes only to the address where the plan is served, so that a key that bills per token is refused and not used up.
 - A fixed answer shape: `output_schema_unsupported`.
-- The limits of the plan (see `pollQuota`), and the reset time of a limit that ends a turn. The program tells that only in words without a time zone, so it is null.
+- The reset time in a turn's own limit event. The program tells that only in words without a time zone, so it is null. A separate poll can give the window's reset.
 - A line this connector doesn't know: `unknown_frame_<type>_<item type>`, or `unknown_frame` when it has no usable name. Run `pnpm run live-codex` for every new version of the program.
 - A swap of the program file by another process of the same user, in the moment between the last comparison of its digest and the start.
 - A process that leaves the process group on purpose. The script runner does, but ends by itself with the program.

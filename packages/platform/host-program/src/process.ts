@@ -18,6 +18,8 @@ const BRIEF_BYTES = 16 * 1024 * 1024;
 
 export interface Running {
   readonly output: AsyncIterable<Uint8Array>;
+  /** For a start with input left open. Null closes the pipe. */
+  send(input: string | null): void;
   /**
    * The start of standard error, so far, of a command that asked for it. It can hold account details: compare it with
    * fixed phrases, and never keep or report any of it.
@@ -101,7 +103,7 @@ export async function settles(work: Promise<unknown>, ms: number): Promise<boole
   }
 }
 
-export async function launch(command: Command): Promise<Running> {
+export async function launch(command: Omit<Command, "input"> & { readonly input: string | null }): Promise<Running> {
   const { path, args, cwd } = command;
   const options = { cwd, env: { ...NOT_PASSED_ON, ...command.env }, detached: true };
   const child: ChildProcessByStdio<Writable, Readable, Readable | null> = command.complaint
@@ -138,7 +140,7 @@ export async function launch(command: Command): Promise<Running> {
 
   // The program may end before it read everything; its exit then says why.
   child.stdin.on("error", () => {});
-  child.stdin.end(command.input);
+  if (command.input !== null) child.stdin.end(command.input);
 
   let stopping: Promise<void> | undefined;
   const stop = async (): Promise<void> => {
@@ -190,6 +192,10 @@ export async function launch(command: Command): Promise<Running> {
   }
   return {
     output: output(),
+    send: (input) => {
+      if (input === null) child.stdin.end();
+      else child.stdin.write(input);
+    },
     complaint: async () => {
       await settles(complained, GRACE_MS);
       return complaint;
