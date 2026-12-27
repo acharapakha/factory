@@ -142,6 +142,7 @@ const SERVICE = `
   import { approvalBindings } from "./src/bindings/approvals.ts";
   import { commandBindings } from "./src/bindings/commands.ts";
   import { OperationProblem, startHttp } from "./src/bindings/http.ts";
+  import { servedProjects } from "./src/bindings/items.ts";
   import { projectReadiness } from "./src/bindings/readiness.ts";
   import { programReach } from "./src/bindings/program-reach.ts";
   import { workBindings } from "./src/bindings/work.ts";
@@ -151,10 +152,14 @@ const SERVICE = `
       ...address, password: { revealText: () => password }, max: 8, ready: { open: true },
     });
     // As src/bindings/items.ts does it: only approvals and receipts open the project with the mode on for a program.
-    const ready = projectReadiness(process.env, passthrough);
-    const approving = programReach(repositories, owner, passthrough, ready);
+    const { served, ready } = projectReadiness(process.env, passthrough);
+    const db = servedProjects(repositories, served);
+    const approving = programReach(db, owner, passthrough, ready);
     const bindings = [...approvalBindings({
-      repositories: approving,
+      repositories: {
+        resolveScope: (caller, ref) =>
+          ref === "_instance" ? repositories.resolveScope(caller, ref) : approving.resolveScope(caller, ref),
+      },
       owner,
       ready,
       approvalCode,
@@ -162,7 +167,7 @@ const SERVICE = `
       credentials: async () => ({ seed: Buffer.from(seed, "hex"), recoveryHashes }),
       files: fsArtifactStore({ root: fileRoot }),
       servingBuild: "build",
-    }), ...commandBindings(approving), ...workBindings(repositories, "build")].map(([id, handler]) => [id, async (...call) => {
+    }), ...commandBindings(approving), ...workBindings(db, "build")].map(([id, handler]) => [id, async (...call) => {
       try {
         return await handler(...call);
       } catch (error) {
@@ -235,7 +240,11 @@ async function open(
   const files = fsArtifactStore({ root: fileRoot });
   const child = spawn(process.execPath, ["--input-type=module", "--eval", SERVICE], {
     cwd: new URL("../", import.meta.url),
-    env: { FACTORY_LOGIN_ROOT: loginRoot, FACTORY_PROJECTS: passthrough ?? p1, ...settings },
+    env: {
+      FACTORY_LOGIN_ROOT: loginRoot,
+      FACTORY_PROJECTS: passthrough ?? (approvalCode ? `${p1},${p2}` : p1),
+      ...settings,
+    },
     stdio: ["ignore", "pipe", "pipe", "ipc"],
   });
   const closed = once(child, "close");
@@ -1132,6 +1141,8 @@ test("a project that loses readiness needs the owner's code even for a pending q
   assert.equal(await state(asked), "pending");
   await decide(asked, { stepUp: { challengeId, proof: recoveryCode() } });
   assert.equal(await state(asked), "approved");
+  publish([], undefined, []);
+  await assert.rejects(as("owner").getApproval(asked.approvalId), refused("access_denied"));
 });
 
 // A decision can wait on storage long after its caller and proof were checked.
@@ -1158,7 +1169,9 @@ test("a waiting approval cannot use a yes or a program after readiness is lost",
 
 // The owner still sees this project's history, but only another project has a file.
 test("an unconfigured project cannot inherit plain confirmation from the configured one", async (t) => {
-  const { ask, as } = await open(t, { approvalCode: false, env: { FACTORY_PROJECTS: p2 } });
+  const { env, publish } = boot(t);
+  publish([p2], undefined, [p1, p2]);
+  const { ask, as } = await open(t, { approvalCode: false, env: { ...env, FACTORY_PROJECTS: p2 } });
   const { approvalId, scopeDigest } = await ask("no-file");
   const owner = as("owner");
   const commandId = randomUUID();
