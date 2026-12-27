@@ -25,6 +25,13 @@ test("the service stops and names the setting its tool server or its runner addr
   t.after(() => rmSync(root, { recursive: true }));
   mkdirSync(join(root, "postgres"), { mode: 0o700 });
   writeFileSync(join(root, "postgres/factory_app"), "password", { mode: 0o600 });
+  const project = "11111111-aaaa-4111-8111-111111111111";
+  const database = { PGHOST: "x", FACTORY_SECRETS_ROOT: root, FACTORY_LOGIN_ROOT: root };
+  for (const raw of ["", "bad", [project, project].join(",")]) {
+    const [status, , error] = start({ ...database, FACTORY_ARCHIVED_PROJECTS: raw });
+    assert.equal(status, 1);
+    assert.match(String(error), /^API stopped. FACTORY_ARCHIVED_PROJECTS /);
+  }
   const env = { FACTORY_MCP_PORT: "0", FACTORY_INSTANCE_ID: "local", FACTORY_SECRETS_ROOT: root };
   for (const [change, cause] of [
     [{ FACTORY_API_HOST: " " }, "FACTORY_API_HOST must name a host"],
@@ -233,10 +240,16 @@ test("the service stops unless the approval code is set up, or switched off on t
       { FACTORY_APPROVAL_CODE: "false", FACTORY_PASSTHROUGH: value },
       /FACTORY_PASSTHROUGH must be false or the ID of the project/,
     );
+  // The launcher names the file apart from the API's own secrets. It alone counts then, also while it is missing.
+  const apart = { FACTORY_APPROVAL_CODE: "true", FACTORY_SECRETS_ROOT: join(root, "own"), PGHOST: "x" };
+  mkdirSync(join(root, "own"), { mode: 0o700 });
+  for (const file of [join(root, "none/owner"), join(root, "stepup/none"), join(root, "stepup/owner"), "stepup/owner"])
+    refused({ ...apart, FACTORY_STEPUP_FILE: file }, missing);
   // One project may be named, but never while a code is needed, whether the setting says so or is missing.
   const project = "11111111-aaaa-4111-8111-111111111111";
   const set = { version: 1, seedHex: "ab".repeat(32), recoveryHashes: ["cd".repeat(32)] };
   writeFileSync(join(root, "stepup/owner"), JSON.stringify(set), { mode: 0o600 });
+  refused({ ...apart, FACTORY_STEPUP_FILE: join(root, "stepup/owner") }, /The database credential is not available/);
   for (const code of [{ FACTORY_APPROVAL_CODE: "true" }, {}])
     refused({ ...code, FACTORY_PASSTHROUGH: project }, /Programs can't approve while each approval needs a code/);
   refused(

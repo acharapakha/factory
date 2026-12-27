@@ -53,7 +53,7 @@ Without either boot setting, `FACTORY_PROJECTS` alone supplies the served projec
 
 A repeat gets its receipt even after admission closes. A new start checks before asking the tracker and under the start lock. An unready project declines with `unroutable` and `project_not_ready`. If the project is already inactive or is archived during the tracker read, the API returns HTTP `unroutable` without writing. If it is suspended during the read, the start transaction can still store a declined receipt. History, cancellation and commands to recover receipts stay available.
 
-Set `PGHOST` to serve items. When set, `FACTORY_PROJECTS` must list distinct lowercase project UUIDs separated by commas. An empty value stops startup. With both boot settings, `FACTORY_PROJECTS` is optional and the published list alone controls which projects are served. The API lists and serves only projects the caller can open from the current list. Grants elsewhere give no access. A command accepted while its project was served may finish after the project leaves the list, and the database still blocks writes to archived projects. `PGHOST`, `PGPORT`, `PGDATABASE` and `FACTORY_SECRETS_ROOT` must name a working database, as for the factory tools, or the process does not start. Without `PGHOST` these operations are refused.
+Set `PGHOST` to serve items. When set, `FACTORY_PROJECTS` must list distinct lowercase project UUIDs separated by commas. An empty value stops startup. With both boot settings, `FACTORY_PROJECTS` is optional and the published list alone controls which projects are served. The launcher separately passes the IDs of all archived projects in `FACTORY_ARCHIVED_PROJECTS`, read once at start. These offer reads only and never open a tracker, and either setting is enough to start. The API lists and serves only projects the caller can open from those two lists. Grants elsewhere give no access. A command accepted while its project was served may finish after the project leaves the list, and the database still blocks writes to archived projects. `PGHOST`, `PGPORT`, `PGDATABASE` and `FACTORY_SECRETS_ROOT` must name a working database, as for the factory tools, or the process does not start. Without `PGHOST` these operations are refused.
 
 Serving items also requires `FACTORY_INSTANCE_ID` for the gateway, the scanner, runner key and all account addresses listed under Factory tools, even when the tool server is off. After authorizing the target and before replaying or writing, the handler checks the serialized command and path parameters and their decoded strings and names for protected values, the caller's bearer and its digest, and secret patterns. This covers owner remarks too. A match or input limit gives `quarantined`. A timeout gives retryable `scan_timeout`. Other scanner failures give retryable `POLICY_STORE_UNAVAILABLE`. These refusals create no receipt. A closed connection cancels the scan.
 
@@ -152,6 +152,8 @@ The receipt of a start names the login in `via`, its ID in `actorId` and the own
 | `true`  | A code is needed, and the service starts only if one is set up and readable.                                                                                                                             |
 | `false` | The owner answers the challenge with `yes`. So can every program with the owner's own login, but no delegated login and no run of an agent. `FACTORY_API_HOST` must be `127.0.0.1` or `::1`, not a name. |
 
+The code is read from `stepup/owner` under `FACTORY_SECRETS_ROOT`, or from the file that `FACTORY_STEPUP_FILE` names by its absolute path. The local launcher sets the second one, so that the service needs no access to the folder of all secrets. The file is read again for each approval. A missing file or folder means that no code is set up.
+
 Any other value stops the start. The state of the secrets file never decides. The service can't see a tunnel or a proxy that forwards to its address: with `false`, don't set one up.
 
 `FACTORY_PASSTHROUGH` names the one project in which a program with a login of its own (`login create <device> --via <program>`) may approve a merge that no rule calls critical. The default is `false`. The service doesn't start with a project while a code is needed. `src/bindings/program-reach.ts` opens that project for such a login if its principal owns it, and only to the approval operations, `GetCommand` and the list of projects. Everything else stays `access_denied`. A login that is revoked is refused with its next request. An approval that it gave before stands.
@@ -175,6 +177,8 @@ The setup can't know which recovery codes an approval has used, so a used one st
 ### Project change confirmation
 
 The local operator shows the project UUID, change, revision and command ID before asking for six hidden digits in an interactive terminal. Project changes always require an enrolled authenticator, including when a merge takes a plain yes. They share the installation owner's spent codes and lockout with approvals. A confirmation expires after five minutes.
+
+The launcher calls `archiveCommand` in the process holding its exclusive start lock after checking that no earlier programs remain. A repeat with the same project and command ID recovers the receipt without spending another code.
 
 ### Project setup
 

@@ -9,6 +9,7 @@ import {
   constants,
   existsSync,
   globSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -28,6 +29,8 @@ import { DatabaseSync } from "node:sqlite";
 import type { ProjectAdditions } from "../../apps/api/src/bindings/project-requests.ts";
 import { deviceLogins } from "../../packages/connectors/client-auth-file/src/index.ts";
 import { fileSecretStore } from "../../packages/connectors/secrets-file/src/index.ts";
+import { uuid } from "../../packages/contracts/src/formats.ts";
+import { type ProjectId, validateProjectId } from "../../packages/contracts/src/index.ts";
 import { machineDefaults } from "../../packages/features/projects/src/api/index.ts";
 import { readProfiles, type WorkerProfiles } from "../../packages/features/projects/src/profiles.ts";
 import { mapping, readProjectYaml } from "../../packages/features/projects/src/project-yaml.ts";
@@ -38,7 +41,7 @@ import { loadPacks } from "../../packages/platform/packs/src/index.ts";
 import { additionEffects } from "./addition-effects.ts";
 import { additions } from "./additions.ts";
 import { type Board, boardLogin, boardProgram, boardStatus, findBoard, installBoard } from "./board.ts";
-import { compatible, launch } from "./launch.ts";
+import { compatible, directory, launch } from "./launch.ts";
 import {
   acceptPause,
   cancelResume,
@@ -49,8 +52,8 @@ import {
   updateSet,
   watchIncident,
 } from "./maintenance.ts";
-import { readProjects } from "./projects.ts";
-import { installation, localReport, verifiedStorage } from "./recovery.ts";
+import { checkConflicts, ProjectConflict, readProjects } from "./projects.ts";
+import { installation, lastProjects, localReport, verifiedStorage } from "./recovery.ts";
 import { type Program, type Projects, supervise } from "./supervisor.ts";
 
 const REPOSITORY = realpathSync(join(import.meta.dirname, "../.."));
@@ -130,6 +133,7 @@ export function places(home = join(realpathSync(homedir()), ".factory")): Places
 const projectFile = ({ home }: Places) => join(home, "project.yaml");
 const requestFolder = ({ home }: Places) => join(home, "project-requests");
 const accountFile = ({ runner }: Places) => join(runner, "account");
+const apiSecrets = ({ home }: Places) => join(home, "api-secrets");
 const proxyIdFile = ({ home }: Places) => join(home, "proxy.id");
 
 /** What the project file says to the programs. Setup reads all of it and checks it. */
@@ -334,7 +338,11 @@ function programs(
       withinMs: 90_000,
       command: [node, "deploy/local/update.ts", "abort"],
       cwd,
-      env: { ...gate(projects), ...pick(env, ["FACTORY_PORT"]) },
+      env: {
+        // It reads the stack's settings again, so it needs every variable that they came from.
+        ...forStack(env),
+        ...gate(projects),
+      },
     }),
     migration: {
       name: "database migration",
@@ -369,6 +377,9 @@ function programs(
           FACTORY_LOGIN_ROOT: logins,
           FACTORY_PROJECT_REQUESTS: requestFolder(at),
           ...database,
+          FACTORY_SECRETS_ROOT: apiSecrets(at),
+          // Enrollment replaces this file while the API is running.
+          FACTORY_STEPUP_FILE: approvalCodeFile(at),
           FACTORY_INSTANCE_ID: INSTANCE_ID,
           ...(projects.length && { FACTORY_PROJECTS: temporal(projects).FACTORY_PROJECTS }),
           ...(projects.length &&
@@ -701,6 +712,40 @@ function checkPassword(path: string, password: string): void {
   );
 }
 
+function privateFolder(path: string) {
+  if (!existsSync(path)) mkdirSync(path, { mode: 0o700 });
+  const problem = folderProblem(path);
+  if (problem) throw new Error(problem);
+}
+
+/** Files whose name starts with a dot are the Mac's own, and no store reads them. */
+const unexpected = (folder: string, known: readonly string[]) =>
+  readdirSync(folder).find((name) => !name.startsWith(".") && !known.includes(name));
+
+/** Under the start lock, before the API can run. Rebuild both hard links even after an interrupted start. */
+function prepareApiSecrets(at: Places) {
+  const root = apiSecrets(at);
+  const files = { postgres: "factory_app", runner: "key" };
+  privateFolder(root);
+  const refuse = (folder: string, known: readonly string[]) => {
+    const name = unexpected(folder, known);
+    if (name !== undefined) throw new Error(`Unexpected entry ${join(folder, name)}. The API may read nothing else.`);
+  };
+  refuse(root, Object.keys(files));
+  for (const [folder, name] of Object.entries(files)) {
+    const path = join(root, folder);
+    privateFolder(path);
+    refuse(path, [name]);
+    const source = join(at.secrets, folder, name);
+    const target = join(path, name);
+    rmSync(target, { force: true });
+    if (!existsSync(source)) continue;
+    const problem = fileProblem(source);
+    if (problem) throw new Error(problem);
+    linkSync(source, target);
+  }
+}
+
 /**
  * Puts what the programs read into place: the stack's database passwords, a new key between the runner and the API,
  * and the proxy's empty settings.
@@ -708,14 +753,11 @@ function checkPassword(path: string, password: string): void {
 export function prepare(at: Places, { passwords }: Pick<Stack, "passwords">): void {
   const { secrets, proxy, runner, data } = at;
   const folder = join(secrets, "postgres");
-  for (const path of [folder, join(secrets, "runner"), join(data, "artifacts"), requestFolder(at)]) {
-    if (!existsSync(path)) mkdirSync(path, { mode: 0o700 });
-    const problem = folderProblem(path);
-    if (problem !== undefined) throw new Error(problem);
-  }
+  for (const path of [folder, join(secrets, "runner"), join(data, "artifacts"), requestFolder(at)]) privateFolder(path);
   for (const [role, password] of Object.entries(passwords)) keepPassword(join(folder, role), password);
   const key = randomBytes(32).toString("base64url");
   for (const path of [join(secrets, "runner/key"), join(runner, "key")]) writePrivate(path, key);
+  prepareApiSecrets(at);
   // Docker refuses to start a container over the name file of an earlier one.
   rmSync(proxyIdFile(at), { force: true });
   // The proxy runs as another user in its container and must read this. It holds no secret.
@@ -891,6 +933,7 @@ const installed = (env: NodeJS.ProcessEnv, name: string) =>
 export type Claims = { readonly repositories: readonly string[]; readonly teams: readonly string[] };
 
 export interface LocalProject extends Project {
+  readonly project: ReturnType<typeof readProjects>["projects"][number]["project"];
   readonly label: string;
   readonly claims: Claims;
   readonly allowedHosts: readonly string[];
@@ -911,7 +954,7 @@ type Found =
       readonly notices: string[];
       readonly commit: string;
     }
-  | { readonly missing: string[] };
+  | { readonly missing: string[]; readonly projects: LocalProject[] };
 
 /** Every project file as the programs need it. A draft counts as if it stood at its place already. */
 async function readLocal(at: Places, env: NodeJS.ProcessEnv, draft?: { file: string; name: string }) {
@@ -926,7 +969,7 @@ async function readLocal(at: Places, env: NodeJS.ProcessEnv, draft?: { file: str
         model,
         profiles: { [profileId]: _, ...extraProfiles },
       } = project;
-      return { ...launch, projectId, profileId, ...model, extraProfiles };
+      return { ...launch, project, projectId, profileId, ...model, extraProfiles };
     }),
   };
 }
@@ -965,7 +1008,7 @@ async function configured(at: Places, env: NodeJS.ProcessEnv, missing: string[])
 
 /** The local projects for the update and incident tools. A home with one file keeps the original, shorter check. */
 export async function localProjects(at: Places, env: NodeJS.ProcessEnv) {
-  if (!existsSync(join(at.home, "projects"))) {
+  if (!existsSync(join(at.home, "projects")) && existsSync(projectFile(at))) {
     const project = readProject(at);
     if (Array.isArray(project)) throw new Refused(project.join("\n"));
     return [project];
@@ -978,6 +1021,18 @@ export async function localProjects(at: Places, env: NodeJS.ProcessEnv) {
 
 const codeAdvice = (at: Places, project: Project) =>
   `${enrolment(at)}\n     Or approve with a plain yes: write the line approvalCode: false into ${project.file}.`;
+
+/** What stands in the way of these projects together. One that is archived doesn't count. */
+function setProblems(at: Places, projects: readonly LocalProject[], whole: boolean) {
+  try {
+    checkConflicts(projects);
+  } catch (error) {
+    if (!(error instanceof ProjectConflict)) throw error;
+    return [error.message];
+  }
+  // Only a set of projects needs inventory to decide which accounts and codes are required.
+  return whole || projects.length <= 1 ? projectProblems(at, projects) : [];
+}
 
 function projectProblems(at: Places, projects: readonly LocalProject[]) {
   const providers = projects.flatMap((p) => Object.values(p.extraProfiles).map(({ provider }) => provider));
@@ -1000,9 +1055,7 @@ async function lookAtMachine(at: Places, env: NodeJS.ProcessEnv, docker: boolean
     const original = readProject(at);
     if (Array.isArray(original)) diagnostics.push(...original);
   }
-  // Only a set of projects needs inventory to decide which accounts and codes are required.
-  if (!docker || projects.length <= 1) missing.push(...projectProblems(at, projects));
-  else if (existsSync(accountFile(at))) missing.push(...listed(accountProblem(at)));
+  if (projects.length > 1 && existsSync(accountFile(at))) missing.push(...listed(accountProblem(at)));
   missing.push(...diagnostics);
   for (const project of projects) missing.push(...(await checkProject(project, env)));
 
@@ -1027,7 +1080,7 @@ async function lookAtMachine(at: Places, env: NodeJS.ProcessEnv, docker: boolean
   if (!scanner) missing.push(`The secret scanner can't be fetched. Run: node ${relative(REPOSITORY, fetchScanner)}`);
   const checkout = await readBuild(env);
   if (!checkout?.build) missing.push("The factory runs from its Git repository, and Git gives no commit here.");
-  if (missing.length > 0) return { missing };
+  if (missing.length > 0) return { missing, projects };
   return image && dockerSocket && claudeProgram && scanner && plugin && checkout?.build
     ? {
         commit: checkout.commit,
@@ -1035,7 +1088,7 @@ async function lookAtMachine(at: Places, env: NodeJS.ProcessEnv, docker: boolean
         notices,
         machine: { build: checkout.build, dockerSocket, image, scanner, claudeProgram, linearPlugin: plugin },
       }
-    : { missing };
+    : { missing, projects };
 }
 
 type StartMode = "start" | "resume" | "update";
@@ -1051,6 +1104,8 @@ async function problems(at: Places, env: NodeJS.ProcessEnv, docker: boolean, mod
   else if ((await compose(env, "version")) === undefined) found.push("Docker has no Compose plugin. Install it.");
   for (const path of [at.runner, at.data]) found.push(...listed(folderProblem(path)));
   for (const path of [at.secrets, at.logins]) found.push(...openEntries(path));
+  // The first start makes it.
+  if (lstatSync(apiSecrets(at), { throwIfNoEntry: false })) found.push(...openEntries(apiSecrets(at)));
   const lock = join(at.logins, ".writer");
   if (existsSync(lock))
     found.push(`Another login command runs, or one was stopped half-way. If none runs, run: rmdir '${lock}'`);
@@ -1126,6 +1181,13 @@ export async function startLogins(
   return { token, ...(await boardLogin(home, env, login)) };
 }
 
+/** What the running stack's database says of each project. Undefined if it can't be asked. */
+async function storedProjects(at: Places, env: NodeJS.ProcessEnv) {
+  const config = await compose(env, "config", "--format", "json");
+  if (!config || stackState(config, await compose(env, "ps", "--format", "json")) !== "up") return undefined;
+  return directory(databaseEnv(at, readStack(config))).catch(() => undefined);
+}
+
 /** Check the machine and the project before preparing files or issuing logins. */
 export async function prerequisites(
   at: Places,
@@ -1135,9 +1197,27 @@ export async function prerequisites(
 ) {
   const docker = (await ask("docker", ["info", "--format", "{{.ServerVersion}}"], forDocker(env))) !== undefined;
   const found = await lookAtMachine(at, env, docker);
+  const whole = !docker || mode === "update";
+  let unsuitable = setProblems(at, found.projects, whole);
+  if (unsuitable.length && mode === "resume") {
+    const last = lastProjects(at.home);
+    if (last)
+      unsuitable = setProblems(
+        at,
+        found.projects.filter((p) => last.includes(p.projectId)),
+        whole,
+      );
+  } else if (unsuitable.length && docker && existsSync(join(at.secrets, "postgres"))) {
+    const states = await storedProjects(at, env);
+    const current = found.projects.filter((p) => states?.get(p.projectId)?.lifecycle !== "archived");
+    unsuitable = setProblems(at, current, whole);
+    if (unsuitable.length && !states)
+      unsuitable.push("If one of these projects is archived, run pnpm stack:up and try again, or remove its file.");
+  }
   const missing = [
     ...listed(homeProblem),
     ...(await problems(at, env, docker, mode)),
+    ...unsuitable,
     ...("missing" in found ? found.missing : []),
   ];
   if (missing.length > 0 || !("machine" in found))
@@ -1159,8 +1239,6 @@ export async function prerequisites(
   if (mode === "update") {
     for (const [role, password] of Object.entries(stack.passwords))
       checkPassword(join(at.secrets, "postgres", role), password);
-    const problems = projectProblems(at, found.projects);
-    if (problems.length) throw new Error(problems.join("\n"));
   }
   return { stack, state, ...found, config, settings };
 }
@@ -1425,12 +1503,40 @@ async function lockSettings(at: Places) {
   }
 }
 
+export async function outsideWork(
+  at: Places,
+  stack: Stack,
+  projects: { projectId: ProjectId }[],
+  inspect?: typeof import("../../packages/platform/temporal/src/inspection.ts").inspectTemporal,
+  neverStarted: (projectId: ProjectId) => boolean = () => false,
+) {
+  const found: string[] = [];
+  for (const { projectId } of projects) {
+    if (lstatSync(join(at.data, projectId, "host/active.json"), { throwIfNoEntry: false }))
+      found.push(`${projectId} host cleanup`);
+  }
+  if (found.length || !projects.length) return found;
+  inspect ??= (await import("../../packages/platform/temporal/src/inspection.ts")).inspectTemporal;
+  const signal = AbortSignal.timeout(30_000);
+  const inspected = await inspect(`127.0.0.1:${stack.temporalPort}`, projects, {
+    limit: { signal, deadline: Date.now() + 30_000 },
+  });
+  if (inspected.length !== projects.length) throw new Refused("Cannot inspect workflows.");
+  for (const project of inspected) {
+    if (project.state === "missing_namespace" && neverStarted(project.projectId)) continue;
+    if (project.state !== "registered") throw new Refused(`Cannot inspect workflows for ${project.projectId}.`);
+    if (project.running.length) found.push(`${project.projectId} running workflows: ${project.running.length}`);
+  }
+  return found;
+}
+
 /** The operator needs the database even while the services are stopped or a project file is missing. */
 export async function runProject(
   args: readonly string[],
   at: Places,
   env: NodeJS.ProcessEnv,
   program = join(import.meta.dirname, "../../apps/api/src/main.ts"),
+  inspect?: typeof import("../../packages/platform/temporal/src/inspection.ts").inspectTemporal,
 ) {
   const recheck = args[0] === "recheck" && args.length === 3;
   const abandon = args[0] === "abandon" && args.length === 2;
@@ -1439,28 +1545,61 @@ export async function runProject(
     args[0] === "settings" &&
     args[1] === "add" &&
     (args.length === 5 || (args.length === 7 && args[5] === "--command-id"));
+  const archive = args[0] === "archive";
   if (
     !recheck &&
     !abandon &&
     !settings &&
     !add &&
+    !archive &&
     (args.length !== 1 || (args[0] !== "inventory" && args[0] !== "idle"))
   )
     throw new Error(
-      "Use factory.ts project inventory, idle, abandon <project UUID>, recheck <project UUID> <operation>, settings explain|history <project UUID> <settings key> or settings add <project UUID> policy.protected_paths <path> [--command-id <id>].",
+      "Use factory.ts project inventory, idle, abandon <project UUID>, archive <project UUID> [--command-id <id>], recheck <project UUID> <operation>, settings explain|history <project UUID> <settings key> or settings add <project UUID> policy.protected_paths <path> [--command-id <id>].",
     );
   const problem = folderProblem(at.home);
   if (problem) throw new Error(problem);
   const { FACTORY_TOKEN, ...stackEnv } = env;
   if (!FACTORY_TOKEN) throw new Error("Set FACTORY_TOKEN to the owner's terminal login.");
-  using _held = add ? await lockSettings(at) : undefined;
+  using _held = archive ? onlyStart(at) : add ? await lockSettings(at) : undefined;
+  if (archive) {
+    const found = await previousStart(at, stackEnv, "stopped");
+    if (found.length) throw new Refused(`Stop the factory before archiving. ${found.join("\n")}`);
+  }
   const choice = selected(at, stackEnv);
+  at = choice.at;
   const config = choice.config ?? (await compose(choice.env, "config", "--format", "json"));
   if (!config) throw new Error("Could not read the local stack's settings.");
   const stack = readStack(config);
+  if (archive) {
+    const projectId = args[1];
+    if (!validateProjectId(projectId) || !uuid(projectId)) throw new Refused("Use project archive <project UUID>.");
+    if (choice.pair) {
+      if (restartRequested(at, choice.pair)) throw new Refused("Resume the previous maintenance stop first.");
+      const running = stackState(config, await compose(choice.env, "ps", "--format", "json")) === "up";
+      verifiedStorage(at, config, choice.env, running ? "running" : "inspection");
+    }
+    const pending = await outsideWork(at, stack, [{ projectId }], inspect);
+    if (pending.length) throw new Refused(`Cannot archive with ${pending.join(", ")}.`);
+    // The process that writes the archive also holds the lock, even if the terminal disconnects.
+    const { archiveCommand } = await import("../../apps/api/src/bindings/project-archive.ts");
+    const { setupMessage } = await import("../../apps/api/src/bindings/projects.ts");
+    try {
+      console.log(
+        await archiveCommand(args.slice(1), {
+          ...databaseEnv(at, stack),
+          FACTORY_LOGIN_ROOT: at.logins,
+          FACTORY_TOKEN,
+        }),
+      );
+      return 0;
+    } catch (error) {
+      throw new Refused(setupMessage(error));
+    }
+  }
   if (recheck) {
     requireClear(at);
-    if (choice.config) verifiedStorage(choice.at, config, choice.env, "recheck");
+    if (choice.config) verifiedStorage(at, config, choice.env, "recheck");
   }
   const command = recheck ? [join(import.meta.dirname, "recheck.ts"), ...args.slice(1)] : [program, "project", ...args];
   const defaults =
