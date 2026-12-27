@@ -23,9 +23,10 @@ The host also removes those directories; the connector never does. On Linux the 
 
 - Every sandbox gets these mounts, derived from its scope below `<dataRoot>/projects/<projectId>/runs/<runId>`:
   - `workspace` at `/workspace`, read-only for `read_only_clone`, absent for `none`;
-  - `home/<assignmentId>` at `/home/sandbox`, a new and empty folder for each run;
+  - `home/<assignmentId>` at `/home/sandbox`, a new and empty folder for each run, replaced by a 16 MiB tmpfs with `temporaryHome: true`;
   - `skills` at `/etc/factory/skills`, read-only, when the specification lists skills. Each skill must match its digest and hold no writable file or link, before the create, before the start and after it. Anything else is refused with the rule `skills`.
 - PID 1 collects every process that lost its parent, so ended commands don't fill the process limit.
+- `runReproduction` runs one Node test with a fixed command in a new read-only sandbox on its own isolated network. The host checks the file and supplies a scanner. The assertion and outcome are a report by untrusted code. A red report may let the writer begin. Neither report replaces review of the whole diff or approval. The connector refuses excess output, uncertain memory kills and incomplete results. It reports failed cleanup separately.
 - `dockerRuntime(options)` returns the port's `ContainerRuntime`, or an error if the sandbox profile or an option is invalid.
   - `proxyContainerId` names the only container outside this connector that may join a sandbox network.
   - `LogOptions.since` is in Unix seconds.

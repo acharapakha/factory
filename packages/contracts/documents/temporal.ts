@@ -163,6 +163,7 @@ import type { PrepareCommitRequest } from "../generated/types/session/PrepareCom
 import type { ProvisionDisposition } from "../generated/types/session/ProvisionDisposition.ts";
 import type { QuotaPollRequest } from "../generated/types/session/QuotaPollRequest.ts";
 import type { ReadTurnRequest } from "../generated/types/session/ReadTurnRequest.ts";
+import type { ReproductionRequest } from "../generated/types/session/ReproductionRequest.ts";
 import type { RunCommandSignal } from "../generated/types/session/RunCommandSignal.ts";
 import type { RunFence } from "../generated/types/session/RunFence.ts";
 import type { RunOutcome } from "../generated/types/session/RunOutcome.ts";
@@ -181,6 +182,7 @@ import type { TurnAbandonRequest } from "../generated/types/session/TurnAbandonR
 import type { TurnExecution } from "../generated/types/session/TurnExecution.ts";
 import type { TurnExecutionResult } from "../generated/types/session/TurnExecutionResult.ts";
 import type { TurnReservationRequest } from "../generated/types/session/TurnReservationRequest.ts";
+import type { UntrustedReproduction } from "../generated/types/session/UntrustedReproduction.ts";
 import type { WorkerStatus } from "../generated/types/session/WorkerStatus.ts";
 import type { WorkerStatusRequest } from "../generated/types/session/WorkerStatusRequest.ts";
 import type { ItemExtensionReceipt } from "../generated/types/settings/ItemExtensionReceipt.ts";
@@ -290,6 +292,7 @@ export const activityNames = [
   "session.readTurn.v1",
   "session.recordAssembly.v1",
   "session.recordTransition.v1",
+  "session.reproduce.v1",
   "session.reserveTurn.v1",
   "session.runTurn.v1",
   "session.teardown.v1",
@@ -465,6 +468,7 @@ export const activities = {
     name: "session.recordTransition.v1",
     execution: "control",
   } as const,
+  "session.reproduce.v1": { kind: "activity", name: "session.reproduce.v1", execution: "host" } as const,
   "session.reserveTurn.v1": { kind: "activity", name: "session.reserveTurn.v1", execution: "control" } as const,
   "session.runTurn.v1": { kind: "activity", name: "session.runTurn.v1", execution: "host" } as const,
   "session.teardown.v1": { kind: "activity", name: "session.teardown.v1", execution: "host" } as const,
@@ -565,6 +569,7 @@ export interface AllActivities {
   readonly "session.readTurn.v1": (input: ReadTurnRequest) => Promise<CommittedTurn>;
   readonly "session.recordAssembly.v1": (input: AssemblyRequest) => Promise<AssemblyReceipt | AssemblyRefusal>;
   readonly "session.recordTransition.v1": (input: RunTransitionRequest) => Promise<RunTransitionReceipt>;
+  readonly "session.reproduce.v1": (input: ReproductionRequest) => Promise<UntrustedReproduction>;
   readonly "session.reserveTurn.v1": (input: TurnReservationRequest) => Promise<LogicalTurn>;
   readonly "session.runTurn.v1": (input: TurnExecution) => Promise<TurnExecutionResult>;
   readonly "session.teardown.v1": (input: TeardownRequest) => Promise<TeardownResult>;

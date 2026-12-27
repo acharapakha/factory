@@ -147,6 +147,8 @@ export interface SandboxCreateSpec {
   readonly profileClass: SandboxProfileClass;
   /** Pinned `@sha256:` image reference in production, or a tag matching an explicit `local_dev` trust policy. */
   readonly image: string;
+  /** Use a bounded in-memory home in place of the host folder. */
+  readonly temporaryHome?: true;
   /** Workspace mount policy; exact host paths are derived from the connector's data root and scope. */
   readonly workspace: "isolated_clone" | "read_only_clone" | "none";
   /** Mounted read-only at one path. The connector refuses a missing, extra, changed or writable one. */
@@ -619,6 +621,7 @@ const SANDBOX_SPEC_KEYS: ReadonlySet<string> = new Set([
   "profileClass",
   "image",
   "workspace",
+  "temporaryHome",
   "skills",
   "networkId",
   "env",
@@ -1877,6 +1880,8 @@ function checkSandboxSpec(spec: unknown, imagePolicy: unknown): ContainerRuntime
     return invalidSpec("profileClass", "must be a supported sandbox profile class");
   }
   const profileClass = spec.profileClass as SandboxProfileClass;
+  if (spec.temporaryHome !== undefined && spec.temporaryHome !== true)
+    return invalidSpec("temporaryHome", "expected true");
   if (spec.workspace !== "isolated_clone" && spec.workspace !== "read_only_clone" && spec.workspace !== "none") {
     return invalidSpec("workspace", "must be isolated_clone, read_only_clone or none");
   }

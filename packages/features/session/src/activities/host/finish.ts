@@ -4,6 +4,8 @@ import {
   type Digest,
   type TurnExecution,
   type TurnExecutionResult,
+  validateBugTest,
+  validateBugTriage,
   validateResearchBrief,
   validateResearchReport,
 } from "@acharapakha/factory-contracts";
@@ -81,15 +83,24 @@ async function keepResearch(host: SessionHostOptions, { content, receipt, output
     sourceRevision: content.workspace?.baseRevision,
     body: lastObject(last),
   };
-  const invalid = result.kind === "report" ? "invalid_report" : "invalid_brief";
+  const bug = result.kind === "triage" || result.kind === "test";
+  const invalid = bug ? "invalid_bug_result" : result.kind === "report" ? "invalid_report" : "invalid_brief";
   requireHost(
-    (validateResearchBrief(result) || validateResearchReport(result)) &&
+    (validateResearchBrief(result) ||
+      validateResearchReport(result) ||
+      validateBugTriage(result) ||
+      validateBugTest(result)) &&
       texts(result).every((s) => s.isWellFormed() && !s.includes("\0")),
     invalid,
   );
   const text = canonicalJson(JSON.parse(JSON.stringify(result)));
   requireHost(Buffer.byteLength(text) <= MAX_ANSWER_BYTES, invalid);
-  await scanned(output, result, result.kind === "report" ? "report_withheld" : "brief_withheld", true);
+  await scanned(
+    output,
+    result,
+    bug ? "bug_result_withheld" : result.kind === "report" ? "report_withheld" : "brief_withheld",
+    true,
+  );
   if (result.kind === "report") {
     // Read the pinned tree itself inside the sandbox. Never follow links or read an untracked file.
     const runner = commandRunner(box);

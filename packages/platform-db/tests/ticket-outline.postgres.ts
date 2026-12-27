@@ -315,6 +315,15 @@ test("failure, cancellation, lost workflow and rollback keep outlines atomic wit
     "report_withheld",
     "invalid_brief",
     "invalid_report",
+    "invalid_bug_result",
+    "bug_result_withheld",
+    "triage_duplicate",
+    "triage_feature_request",
+    "triage_insufficient_information",
+    "triage_non_bug",
+    "triage_systemic_cause",
+    "reproduction_refused",
+    "bug_shipping_unavailable",
     "runtime_revoked",
   ]) {
     const id = `item-${reasonRef}`;

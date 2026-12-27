@@ -6,7 +6,16 @@ owner: core
 imports: []
 machines: [ship_stage]
 tables:
-  owns: [item_links, items_projection, edge_counter_projection, stage_outputs, stage_turns, research_directions]
+  owns:
+    [
+      item_links,
+      items_projection,
+      edge_counter_projection,
+      stage_outputs,
+      stage_turns,
+      research_directions,
+      untrusted_reproductions,
+    ]
 external:
   - name: "@temporalio/activity"
     verdict: direct
@@ -67,6 +76,7 @@ workflow:
       - releases.checkMigration.v1
       - releases.resolveItemManifest.v1
       - releases.resolveRuntime.v1
+      - session.reproduce.v1
       - settings.snapshot.v1
     children:
       - humanDesk.HumanStepWorkflow.v1
@@ -174,6 +184,7 @@ workflow:
 - **A stage passes only on its assessment.** A stage whose tasks and ship operation succeeded is assessed by `pipeline.assessStage.v1`; pending evidence is asked for again, a finding is routed, and the delivery is recorded with the evidence of the last pass.
 - **A setup step is owed by the task, not its run.** It is asked for until a human ended the step or the desk refused it, also for a run that replaces a revoked one, and no result counts before.
 - **A wait that is over stays over.** A late request for a step already closed or withdrawn for that assignment starts none.
+- The unreleased bug route uses a read-only triage and reproducer. Only a red report from untrusted code on the sealed test allows the writer to start. No gate or delivery is available.
 - Research waits for a direction signal and checks the stored choice. A decline ends the item. Delivery requires the chosen brief and a verified report from the same route.
 - **Refused at the start:** a plan with gates, outputs or checkpoints that this workflow does not carry or record, a stage that would be repeated after its own failure, and a person's setup step in a stage that has a time limit or whose failure leads to another stage.
 

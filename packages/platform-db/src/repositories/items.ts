@@ -4,12 +4,14 @@ import {
   type ItemLink,
   type Labels,
   type TransitionRecordRequest,
+  type UntrustedReproduction,
   validateCohort,
   validateId,
   validateItemLink,
   validateSubmitDirection,
   validateTransitionRecordReceipt,
   validateTransitionRecordRequest,
+  validateUntrustedReproduction,
 } from "@acharapakha/factory-contracts";
 import { canonicalJson, digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
 import type { Result } from "@acharapakha/factory-contracts/kernel";
@@ -167,6 +169,24 @@ export const itemArea = (tx: Tx, project: string) => ({
     const route = prior?.route ?? [];
     const active = route.at(-1);
     let outputLabels: Labels | undefined;
+    if (prior?.workType === "bug" && (stageEvidence || toState === "delivered")) {
+      const [current] = await tx.query(researchResult, itemId, null);
+      const output = stageEvidence?.outputs[0];
+      if (
+        !current ||
+        fromState !== "running" ||
+        toState !== "running" ||
+        stageEvidence?.outputs.length !== 1 ||
+        stageEvidence.acceptedRevisionRef ||
+        output?.outputRef !== current.artifactId
+      )
+        invalid("Missing bug evidence");
+      if (stageEvidence.stageId === "reproduce" && output.outputId === "test") {
+        if (!(await untrustedRed(tx, itemId, current)) || !(await bugInput(tx, itemId, "reproduce")))
+          invalid("Missing untrusted red report or triage");
+      } else if (stageEvidence.stageId !== "triage" || output.outputId !== "triage") invalid("Unknown bug output");
+      outputLabels = current.labels;
+    }
     if (prior?.workType === "research" && (stageEvidence || toState === "delivered")) {
       const [decision] = await tx.query(direction, itemId);
       const [current] = await tx.query(researchResult, itemId, null);
@@ -310,6 +330,8 @@ const OUTLINE_REASONS = new Set([
   "approvals_exhausted",
   "base_moved",
   "brief_withheld",
+  "bug_result_withheld",
+  "bug_shipping_unavailable",
   "cancelled_after_merge",
   "cancelled_with_ship_operation_in_progress",
   "ci_check_missing",
@@ -327,6 +349,7 @@ const OUTLINE_REASONS = new Set([
   "host_unreadable",
   "inputs_unbound",
   "invalid_brief",
+  "invalid_bug_result",
   "invalid_report",
   "journal_unread",
   "local_fix",
@@ -349,6 +372,7 @@ const OUTLINE_REASONS = new Set([
   "remediation_closed",
   "remediation_unresolved",
   "report_withheld",
+  "reproduction_refused",
   "route_needs_a_choice",
   "run_end_unproven",
   "run_needs_another_provider",
@@ -364,6 +388,11 @@ const OUTLINE_REASONS = new Set([
   "successful_end_without_a_pass",
   "systemic_redesign",
   "task_failed_after_retries",
+  "triage_duplicate",
+  "triage_feature_request",
+  "triage_insufficient_information",
+  "triage_non_bug",
+  "triage_systemic_cause",
   "unclassified_finding",
   "unknown_frame",
   "unsupported_gate_kind",
@@ -578,4 +607,67 @@ export function submitDirection(ctx: ProjectContext, request: CommandRequest, ch
       },
     };
   });
+}
+
+/** The first answer wins, even when it refused the test. A replacement run cannot reuse the answer. */
+export function recordReproduction(
+  ctx: ProjectContext,
+  itemId: string,
+  traversalId: string,
+  input: UntrustedReproduction,
+) {
+  const report = structuredClone(input);
+  if (!validateUntrustedReproduction(report)) invalid("Invalid untrusted report");
+  return repository(ctx).run(async (tx) => {
+    await labelCursor(tx);
+    const [item] = await tx.query(sql.item, itemId);
+    const [current] = await tx.query(researchResult, itemId, null);
+    if (
+      item?.workType !== "bug" ||
+      !["running", "paused"].includes(item.status) ||
+      item.route.at(-1)?.stageId !== "reproduce" ||
+      current?.traversalId !== traversalId ||
+      current.resultDigest !== report.resultDigest ||
+      (report.outcome.variant === "red" && report.outcome.baseRevision !== (await intakeOf(tx, itemId))?.baseRevision)
+    )
+      stale("STALE_TRAVERSAL");
+    const [saved] = await tx.query(sql.reproduction, itemId, traversalId);
+    if (saved) return saved;
+    await tx.query(sql.saveReproduction, ctx.projectId, itemId, traversalId, JSON.stringify(report));
+    return report;
+  });
+}
+
+async function untrustedRed(tx: Tx, itemId: string, result: { traversalId: string; resultDigest: string }) {
+  const [report] = await tx.query(sql.reproduction, itemId, result.traversalId);
+  return report?.outcome.variant === "red" &&
+    report.resultDigest === result.resultDigest &&
+    report.outcome.baseRevision === (await intakeOf(tx, itemId))?.baseRevision
+    ? report.outcome
+    : null;
+}
+
+/** Only an active, completed producer whose output was recorded can supply the next session. */
+export async function bugInput(tx: Tx, itemId: string, stage: "reproduce" | "implement") {
+  const [item] = await tx.query(sql.item, itemId);
+  const outputId = stage === "reproduce" ? "triage" : "test";
+  const previous = item?.route.at(-2);
+  if (
+    item?.workType !== "bug" ||
+    item.route.at(-1)?.stageId !== stage ||
+    previous?.stageId !== (stage === "reproduce" ? "triage" : "reproduce")
+  )
+    return null;
+  const { traversalId } = previous;
+  const [stored] = await tx.query(researchResult, itemId, traversalId);
+  if (
+    !stored ||
+    !(await tx.query(sql.outputs, itemId)).some(
+      (o) => o.outputId === outputId && o.traversalId === traversalId && o.outputRef === stored.artifactId,
+    )
+  )
+    return null;
+  if (stage === "reproduce") return { ...stored, untrustedRed: null };
+  const red = await untrustedRed(tx, itemId, stored);
+  return red ? { ...stored, untrustedRed: red } : null;
 }

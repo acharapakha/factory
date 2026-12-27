@@ -258,7 +258,13 @@ export async function startRun(
 /** Complete a research turn with a stored artifact, as the checkpoint and run transition would. */
 export async function sealResearch(
   project: LiveProject,
-  result: { kind: "brief" | "report"; itemId: string; runId: string; resultDigest: Digest; size: number },
+  result: {
+    kind: "brief" | "report" | "triage" | "test";
+    itemId: string;
+    runId: string;
+    resultDigest: Digest;
+    size: number;
+  },
 ) {
   const { projectId, context, asOwner } = project;
   const { kind, itemId, runId, resultDigest, size } = result;

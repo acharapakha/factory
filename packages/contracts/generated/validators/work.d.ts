@@ -1,6 +1,8 @@
 import type { ErrorObject } from "ajv";
 import type { ArchitectureOutcome } from "../types/work/ArchitectureOutcome.ts";
 import type { ArchitectureOutcomeRef } from "../types/work/ArchitectureOutcomeRef.ts";
+import type { BugTest } from "../types/work/BugTest.ts";
+import type { BugTriage } from "../types/work/BugTriage.ts";
 import type { CancelWork } from "../types/work/CancelWork.ts";
 import type { Dissent } from "../types/work/Dissent.ts";
 import type { ItemLink } from "../types/work/ItemLink.ts";
@@ -36,6 +38,8 @@ interface Validator<T> {
 
 export declare const validateArchitectureOutcome: Validator<ArchitectureOutcome>;
 export declare const validateArchitectureOutcomeRef: Validator<ArchitectureOutcomeRef>;
+export declare const validateBugTest: Validator<BugTest>;
+export declare const validateBugTriage: Validator<BugTriage>;
 export declare const validateCancelWork: Validator<CancelWork>;
 export declare const validateDissent: Validator<Dissent>;
 export declare const validateItemLink: Validator<ItemLink>;

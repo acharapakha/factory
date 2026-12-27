@@ -894,6 +894,13 @@ test("only the verified owner can read a matching research artifact on the activ
     ]);
   await finish("completed");
   await checkpoint(digest("different"));
+  // A sealed bug result is private to the bug route, even when its file is unavailable.
+  const workType = (type: string) =>
+    asOwner("update public.items_projection set work_type=$2 where project_id=$1", [projectId, type]);
+  await workType("bug");
+  assert.deepEqual(await read(), { variant: "none" });
+  assert.deepEqual((await owner.getResearchResult(itemId)).result, { variant: "none" });
+  await workType("research");
   assert.deepEqual(await read(), { variant: "unavailable" });
   for (const summary of withheld) {
     await checkpoint(digest(briefOf(projectId, summary)));

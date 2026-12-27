@@ -847,6 +847,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   function withheld(reason: string | undefined) {
     if (reason === "brief_withheld")
       return ApplicationFailure.nonRetryable("The research brief did not pass the secret scan", reason);
+    if (reason === "invalid_bug_result" || reason === "bug_result_withheld")
+      return ApplicationFailure.nonRetryable("The bug result was invalid or withheld", reason);
     if (reason === "invalid_brief" || reason === "invalid_report" || reason === "report_withheld")
       return ApplicationFailure.nonRetryable("The research result was invalid or withheld", reason);
     if (reason !== PROTECTED_VALUE) return;

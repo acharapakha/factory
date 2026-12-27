@@ -38,7 +38,12 @@ import {
 import { validatePackManifest, validateWorkTypePackEntry } from "../generated/validators/packs.js";
 import { validateApprovalScope, validateApprovalStepScope } from "../generated/validators/security.js";
 import { validateLaunchContent, validateReviewAnswer, validateTurnContent } from "../generated/validators/session.js";
-import { validateResearchBrief, validateResearchReport } from "../generated/validators/work.js";
+import {
+  validateBugTest,
+  validateBugTriage,
+  validateResearchBrief,
+  validateResearchReport,
+} from "../generated/validators/work.js";
 import { canonicalJson, type JsonValue, plainJson, sortSet } from "./canonical.ts";
 import { checkRules } from "./rules.ts";
 import { declaredFiles, type PackFile } from "./rules-pack.ts";
@@ -103,11 +108,18 @@ export function verifyReviewAnswer({ workspace, review }: LaunchContent, answer:
 
 /** The exact canonical bytes the host seals. The worker and owner both check the stored file before use. */
 export function readResearchResult(bytes: Uint8Array, expected: Digest): ResearchBrief | ResearchReport | undefined {
+  const result = readStageResult(bytes, expected);
+  return result?.kind === "brief" || result?.kind === "report" ? result : undefined;
+}
+
+export function readStageResult(bytes: Uint8Array, expected: Digest) {
   if (bytes.length > 65_536 || digestBytes(bytes) !== expected) return undefined;
   try {
     const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
     const value = contentSnapshot(JSON.parse(text));
     if (!value || canonicalJson(value) !== text) return undefined;
+    if (validateBugTest(value) || validateBugTriage(value))
+      return Object.values(value.body).every((s) => s.isWellFormed() && !s.includes("\0")) ? value : undefined;
     if (validateResearchBrief(value)) {
       const { summary, questions, directions } = value.body;
       if (![summary, ...questions, ...directions].some((s) => s.includes("\0"))) return value;

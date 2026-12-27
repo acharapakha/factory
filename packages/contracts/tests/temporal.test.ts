@@ -896,6 +896,13 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "workflowEffectSeq",
   },
   {
+    id: "session.reproduce.v1",
+    kind: "activity",
+    execution: "host",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "none",
+  },
+  {
     id: "session.reserveTurn.v1",
     kind: "activity",
     execution: "control",

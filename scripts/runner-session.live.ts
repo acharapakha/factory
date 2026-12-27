@@ -1,4 +1,5 @@
 // Run with node --test scripts/runner-session.live.ts after building sandbox-base:local. It needs Docker.
+import "./runner-reproduction.live.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -13,7 +14,7 @@ import {
 } from "../apps/runner/src/bindings/runner.ts";
 import { openSessionHost } from "../apps/runner/src/bindings/session.ts";
 import { ACCOUNT, KEY, machine, PROJECT, runnerAnswers } from "../apps/runner/tests/machine.ts";
-import { fsArtifactStore } from "../packages/connectors/artifacts-fs/src/index.ts";
+import { fsArtifactStore, nodeArtifactFileSystem } from "../packages/connectors/artifacts-fs/src/index.ts";
 import { claudeRuntime } from "../packages/connectors/runtime-claude/src/index.ts";
 import { canonicalJson, digestBytes, type JsonValue } from "../packages/contracts/src/digest.ts";
 import {
@@ -48,6 +49,7 @@ async function run(
     release,
     research = false,
     report = false,
+    reproduce = false,
     version,
     programVersion,
     ...change
@@ -55,6 +57,7 @@ async function run(
     release?: string;
     research?: boolean;
     report?: boolean;
+    reproduce?: boolean;
     version?: string;
     programVersion?: string;
   } = {},
@@ -77,6 +80,11 @@ async function run(
   if (research) {
     writeFileSync(join(source, "notes"), "sample");
     git("add", "notes");
+    if (reproduce) {
+      mkdirSync(join(source, "tests"));
+      writeFileSync(join(source, "tests", "sum.mjs"), "export const total = a => a[0];");
+      git("add", "tests");
+    }
   }
   git("commit", "--quiet", "--allow-empty", "--message=initial");
 
@@ -96,7 +104,11 @@ async function run(
     skills: [],
     rules: "Use the tools.",
     ...(research && {
-      research: { kind: report ? ("report" as const) : ("brief" as const), itemId, traversalId: "traversal" },
+      research: {
+        kind: reproduce ? ("test" as const) : report ? ("report" as const) : ("brief" as const),
+        itemId,
+        traversalId: "traversal",
+      },
     }),
     workspace: { repository: "sample", baseRevision: git("rev-parse", "HEAD") },
   };
@@ -241,6 +253,47 @@ test("a research sandbox reads the pinned source on an internal network and seal
   const kept = await files.get(projectId, journal.resultDigest);
   assert.ok(kept.ok);
   assert.deepEqual(JSON.parse(Buffer.from(kept.value).toString()).body, body);
+});
+
+// The host must run the sealed bytes on the original commit after releasing the read-only agent.
+test("a sealed test yields an untrusted failure report only for its own traversal", async (t) => {
+  const path = "tests/sum.test.mjs";
+  const source =
+    'import { test } from "node:test"; import { total } from "./sum.mjs";\ntest("sum", t => t.assert.strictEqual(total([1, 2]), 3));';
+  const { calls, execution, host, hostId, projectId } = await run(t, JSON.stringify(JSON.stringify({ path, source })), {
+    research: true,
+    reproduce: true,
+  });
+  const result = await calls["session.runTurn.v1"](execution);
+  assert.equal(result.variant, "completed");
+  const { resultDigest } = JSON.parse(readFileSync(join(host, `${result.journalRef}.json`), "utf8"));
+  const {
+    fence,
+    logicalTurn: { assignmentId },
+  } = execution;
+  await calls["session.teardown.v1"]({ projectId, assignmentId, runId: fence.runId, sessionId: "session", fence });
+  const itemId = "item";
+  assert.ok(validateItemId(itemId) && validateDigest(resultDigest));
+  const request = { projectId, itemId, hostId, repository: "sample", traversalId: "traversal", resultDigest };
+  const reproduce = calls["session.reproduce.v1"];
+  assert.deepEqual((await reproduce({ ...request, traversalId: "old" })).outcome, {
+    variant: "refused",
+    reason: "invalid_test",
+  });
+  // An outage says nothing about the test. Retry the read before running untrusted code.
+  const failRead = async () => {
+    throw new Error("temporary");
+  };
+  const outage = t.mock.method(nodeArtifactFileSystem, "open", failRead);
+  assert.deepEqual((await reproduce(request)).outcome, { variant: "refused", reason: "unavailable" });
+  outage.mock.restore();
+  t.mock.method(nodeArtifactFileSystem, "open", failRead, { times: 1 });
+  const { outcome } = await reproduce(request);
+  assert.equal(outcome.variant, "red");
+  assert.deepEqual(
+    [outcome.path, outcome.name, outcome.line, outcome.testDigest],
+    [path, "sum", 2, digestBytes(Buffer.from(source))],
+  );
 });
 
 // The line must exist in the pinned file. A final newline does not add another line.

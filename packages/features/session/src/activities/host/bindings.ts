@@ -15,6 +15,7 @@ import type {
 } from "@acharapakha/factory-contracts";
 import type { AttachView } from "@acharapakha/factory-ports/attach-view";
 import type { ContainerRuntime } from "@acharapakha/factory-ports/container-runtime";
+import type { TestRunner } from "@acharapakha/factory-ports/test-runner";
 import type {
   SessionHandle,
   SessionProfile,
@@ -142,7 +143,11 @@ export interface SessionHostOptions {
     mirrorPath: string,
     summaryDigest: Digest,
   ): Promise<void>;
-  /** Keeps a checked review or research brief in the project's file store. The journal covers its digest. */
+  reproduction?: {
+    read(digest: Digest): Promise<Uint8Array | undefined>;
+    open(repository: string): Promise<TestRunner>;
+  };
+  /** Keeps a checked review or research result in the project's file store. The journal covers its digest. */
   keepArtifact(bytes: Uint8Array): Promise<void>;
   /** A live notice for the owner, separate from advice about the program. */
   progress(line: string): void;

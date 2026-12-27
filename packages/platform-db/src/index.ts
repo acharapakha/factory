@@ -65,6 +65,7 @@ export {
   readStageOutputs,
   readWork,
   recordItemTransition,
+  recordReproduction,
   submitDirection,
   takeStageTurn,
 } from "./repositories/items.ts";
