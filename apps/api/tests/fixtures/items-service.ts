@@ -4,7 +4,7 @@ import { type ClientPrincipal, validateProjectId } from "@acharapakha/factory-co
 import type { buildWorkItemStart, readQueue, readTicket } from "@acharapakha/factory-features/intake/api";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import type { ClientAuth } from "@acharapakha/factory-ports/client-auth";
-import { principal } from "./client-sessions.ts";
+import { chatOf, principal } from "./client-sessions.ts";
 
 const connectorInstanceId = "tracker:workspace-1";
 
@@ -24,6 +24,8 @@ export function clientAuth(projectId: string) {
         } as const;
         return { ok: true, value: { ...identity, actor, origin: "connector", verifiedOwnerChannel: false } };
       }
+      if (credential === "token-chat") return { ok: true, value: chatOf(owner) };
+      if (credential === "token-chat-of-member") return { ok: true, value: chatOf(principal(`member-${projectId}`)) };
       if (credential === "token-phone" && owner.verifiedOwnerChannel)
         return { ok: true, value: { ...owner, channel: "ios", clientId: "phone", sessionId: "mobile" } };
       if (credential === "token-unverified") {

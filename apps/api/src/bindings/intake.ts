@@ -25,7 +25,7 @@ import {
   WORK_TYPE_MISMATCH,
   WORK_TYPE_RELEASE_MISMATCH,
 } from "@acharapakha/factory-platform-db";
-import { commandRequest, openForOwner, type Repositories, readCommand, storeCommand } from "./commands.ts";
+import { commandRequest, openForOwnerOrChat, type Repositories, readCommand, storeCommand } from "./commands.ts";
 import { type Binding, OperationProblem } from "./http.ts";
 import type { ProjectReady } from "./readiness.ts";
 
@@ -96,7 +96,7 @@ export function intakeBindings({
     [
       "GetTicket",
       async (caller, _input, { projectId, id: key = "" }): Promise<TicketText | undefined> => {
-        const context = await openForOwner(db, caller, projectId);
+        const context = await openForOwnerOrChat(db, caller, projectId);
         if (!context) return undefined;
         const target = { projectId: context.projectId, key };
         const refuse = (reason: string): TicketText => ({ ...target, answer: { variant: "refusal", reason } });
@@ -114,7 +114,7 @@ export function intakeBindings({
     [
       "SubmitIntake",
       async (caller, input, { projectId }, _stepUp, check) => {
-        const context = await openForOwner(db, caller, projectId);
+        const context = await openForOwnerOrChat(db, caller, projectId);
         if (!context) return undefined;
         await check?.();
         const command = readCommand(input);

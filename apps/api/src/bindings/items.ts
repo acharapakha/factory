@@ -5,6 +5,7 @@ import type { HostQuestions } from "@acharapakha/factory-features/session/api";
 import { admissionBindings } from "./admission.ts";
 import { approvalBindings } from "./approvals.ts";
 import type { VisibleProjects } from "./capabilities.ts";
+import { chatReach } from "./chat-login.ts";
 import { commandBindings } from "./commands.ts";
 import { databaseLogin, openDatabase, StartError } from "./database.ts";
 import { intakeBindings } from "./intake.ts";
@@ -50,7 +51,8 @@ export async function openItems(
     passed.set(projectId, new Set(pins));
     return true;
   };
-  const { db: database, close } = await openDatabase(login, 8);
+  const { db: opened, close } = await openDatabase(login, 8);
+  const database = chatReach(opened, owner);
   // An update drains the listed projects. A grant elsewhere must never let a start bypass it.
   const db: Pick<typeof database, "resolveScope" | "listProjects"> = {
     async resolveScope(caller, ref, sponsor) {

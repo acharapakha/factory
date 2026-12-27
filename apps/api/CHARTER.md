@@ -104,11 +104,21 @@ Use a case-sensitive device name of 1–40 ASCII letters, digits, dots, undersco
 
 For an owner login, `--channel` accepts `api` (the default), `web`, `macos` or `ios`. For a delegated client, use `login create bot --via bridge` with the intermediary's identifier in the same format as a device name. Use only one of these options. Renewal preserves the original channel or delegation.
 
-`login list` returns JSON with device names, expiry in epoch milliseconds, revocation status and either the owner's `channel` or the intermediary's name in `via`.
+`login create chats --chats` makes the login for the chats of the owner. It needs the owner's own login in `FACTORY_TOKEN`. With another login in `FACTORY_TOKEN`, every command that creates or revokes a login or enrolls an authenticator is refused. This stops a program that uses its token by mistake. It is no barrier against one that can write the login folder itself.
+
+`login list` returns JSON with device names, expiry in epoch milliseconds, revocation status and either the owner's `channel` or the intermediary's name in `via`. A login for chats also has `chats`.
 
 The first creation initializes the store. A presented credential gets `login_unavailable` when the service cannot check the store within one second, including when the root or file is missing or unsafe. If the file goes missing after setup, restore it before issuing more logins.
 
 If a command crashes, first confirm that no login command is running. Then remove the empty lock folder with `rmdir "$FACTORY_LOGIN_ROOT/.writer"` and retry the command. If creation stopped before printing the credential, create the same device again to replace it.
+
+### Login for chats
+
+A chat may start a ticket (`SubmitIntake`) and read what the terminal program reads. `src/bindings/chat-login.ts` names each of these operations, and `src/bindings/http.ts` asks it before it reads the input. Everything else answers `access_denied`: an approval, a rejection, a remark, an answer or report in the owner's place, control over work, admission, settings and projects. An operation that is added later is refused too, and a test fails until somebody decides about it. `GetCapabilities` and `GetProjectCapabilities` list only what the caller may use.
+
+The list is not the only lock. The chat opens the owner's projects as a member under its own name, so each handler and the storage that ask for the owner in person refuse it. `openForOwnerOrChat` marks the handlers that a chat may use as well. The approvals give it no role, so neither passthrough nor a plain yes lets it answer one.
+
+The receipt of a start names the login in `via`, its ID in `actorId` and the owner, whose grant it used, in `onBehalfOf`. It has no owner channel. A withdrawn login is refused with its next request. A start that was already accepted for checking can still finish.
 
 ### Approvals
 
