@@ -531,7 +531,7 @@ test("a retry keeps every stored protection, and denies what the settings add an
   assert.ok(instance.ok);
   const additions: ["user" | "machine", string, Partial<SettingsValues>][] = [
     ["user", actor.actorId, { "session.tools": ["extra_tool"] }],
-    ["machine", "second-mac", { "machine.capabilities": ["gpu"] }],
+    ["machine", "second-mac", { "machine.capabilities": ["gpu"], "artifacts.root": data }],
   ];
   for (const [layer, subjectId, added] of additions) {
     const current = await readSettingsLayer(instance.value, { layer, subjectId });
@@ -563,6 +563,11 @@ test("a retry keeps every stored protection, and denies what the settings add an
   await setup.close();
   const machine = await setting(projectId, "explain", "machine.capabilities");
   assert.deepEqual(machine.contributors.at(-1), { layer: "machine", revision: 1, value: ["gpu"] });
+  // The machine masks a changed host default, even from the snapshot hash and provenance.
+  const masked = await setting(projectId, "explain", "artifacts.root", { FACTORY_DATA_ROOT: root });
+  assert.equal(masked.status, "cannot_reconstruct");
+  assert.equal(masked.value, data);
+  assert.equal(masked.overridden, undefined);
   const stored = async () => {
     const { db, scope } = await open("worker", projectId);
     assert.ok(scope.ok);
@@ -1734,7 +1739,7 @@ test("settings history lists only this key's additions and links terminal snapsh
 // A terminal addition has to survive the same setup file, including its generated denies and file-only protections.
 test("settings add confirms one new path and recovers its receipt after restart", async (t) => {
   const { projectId, write, run } = project("addition");
-  write("policy.protected_paths: [tools/old/**]");
+  write("policy.protected_paths: [tools/old/**]\n  project.parallelism.max_sessions: 1");
   await run();
   const { db, scope } = await open("worker", projectId);
   t.after(() => db.close());
@@ -1785,6 +1790,10 @@ test("settings add confirms one new path and recovers its receipt after restart"
     ...before.snapshot.values,
     [protectedPaths]: [...before.snapshot.values[protectedPaths], path].sort(),
   });
+  // Terminal snapshots have no setup activity recording the defaults.
+  const explanation = await setting(projectId, "explain", "project.parallelism.max_sessions");
+  assert.equal(explanation.contributors[0].layer, "installed_defaults");
+  assert.deepEqual(explanation.overridden, [explanation.contributors[0]]);
   const { changes } = await setting(projectId, "history");
   assert.partialDeepStrictEqual(changes[0], {
     source: "terminal",

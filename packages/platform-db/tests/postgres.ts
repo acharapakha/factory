@@ -6856,19 +6856,23 @@ test("a project change spends its proof, moves setup and settles one receipt tog
     effectiveFrom: now,
     values: { "policy.protected_paths": ["old"] },
   });
-  const initial = await recordSnapshot(
-    ctx,
-    {
-      ...identity("snapshot"),
-      user,
-      machineId: "local",
-      resolvedAt: now,
-      labels: clear,
-      provenanceRef: "project-setup",
-    },
-    { scope: { projectId }, applyPoint: "next_session" },
-    resolveTestSettings,
-  );
+  const host = { layer: "machine", subjectId: projectId } as const;
+  const snapshot = (machine?: SettingsLayerRevision) =>
+    recordSnapshot(
+      ctx,
+      {
+        ...identity("snapshot", machine?.revision ?? 0),
+        user,
+        machineId: host.subjectId,
+        ...(machine && { machine }),
+        resolvedAt: now,
+        labels: clear,
+        provenanceRef: "project-setup",
+      },
+      { scope: { projectId }, applyPoint: "next_session" },
+      resolveTestSettings,
+    );
+  const initial = await snapshot();
   const setup = {
     provider: "claude",
     profileId: "main",
@@ -6897,7 +6901,7 @@ test("a project change spends its proof, moves setup and settles one receipt tog
     tag: "verified",
     challenge: { challengeId: "first", aggregateDigest: digest([7, 1]), expiresAt: Date.now() + 300_000 },
   } as const;
-  const check: CheckProjectChange = ({ principal, projectVersion, layer, stored, request, now }) => {
+  const check = ({ principal, projectVersion, layer, stored, request, now }: Parameters<CheckProjectChange>[0]) => {
     assert.deepEqual(principal, client);
     assert.equal(stored.ownerLayer.subjectId, client.actor.actorId);
     assert.ok(now > 0);
@@ -6950,6 +6954,26 @@ test("a project change spends its proof, moves setup and settles one receipt tog
   await replaceOwner(4);
   await assert.rejects(commit(), { code: "stale_revision" });
   await replaceOwner(3);
+
+  // Even a check returning the expected digest cannot authorize a different target or a replacement list.
+  const invalid = { code: "invalid_request" };
+  await assert.rejects(directory.commitChange(ctx, { ...request, target: crypto.randomUUID() }, proof, check), invalid);
+  const missing = structuredClone(request);
+  Reflect.deleteProperty(missing.payload, "path");
+  await assert.rejects(
+    directory.commitChange(ctx, missing, proof, () => undefined),
+    invalid,
+  );
+  const incomplete = ["old", "new"];
+  incomplete.length = 3; // A hole cannot be stored as a path.
+  for (const paths of [["new"], ["old"], incomplete]) {
+    const replace: CheckProjectChange = () => ({
+      subjectDigest: proof.challenge.aggregateDigest,
+      subject: { patch: { "policy.protected_paths": paths } },
+      resolve: resolveTestSettings,
+    });
+    await assert.rejects(directory.commitChange(ctx, request, proof, replace), invalid);
+  }
 
   // Fail at COMMIT, after even the receipt has been settled.
   await owner.query(`create function public.reject_change() returns trigger language plpgsql
@@ -7008,6 +7032,30 @@ test("a project change spends its proof, moves setup and settles one receipt tog
   });
   assert.deepEqual((await readProjectSetup(ctx))?.snapshot, saved);
   assert.equal(await readReceipt(ctx, { commandId: "other" }), undefined);
+
+  // A machine edit between preview and commit invalidates both an absent and a pinned revision.
+  const shared = await db.resolveScope(client, "_instance");
+  assert.ok(shared.ok);
+  const edit = (expectedRevision: number) =>
+    recordSettingsLayer(shared.value, identity(projectId, expectedRevision), {
+      ...host,
+      expectedRevision,
+      values: { "machine.parallelism.max_sessions": expectedRevision + 1 },
+      effectiveFrom: now,
+    });
+  const attempt = { ...changed, commandId: "after-edit" };
+  const next = { ...reused, challenge: { ...reused.challenge, challengeId: "next" } };
+  await edit(0);
+  await assert.rejects(directory.commitChange(ctx, attempt, next, check), { code: "stale_revision" });
+  const machine = await readSettingsLayer(shared.value, host);
+  assert.ok(machine);
+  const pinned = await snapshot(machine);
+  await owner.query("update public.project_setups set snapshot=$1", [JSON.stringify(pinned)]);
+  await edit(1);
+  const unchanged = await counts();
+  const withMachine: CheckProjectChange = (input) => ({ ...check(input), machine });
+  await assert.rejects(directory.commitChange(ctx, attempt, next, withMachine), { code: "stale_revision" });
+  assert.deepEqual(await counts(), unchanged);
 
   await owner.query("update public.projects set lifecycle=4 where id=$1", [projectId]);
   assert.deepEqual(await directory.commitChange(ctx, request, expired, check), first);

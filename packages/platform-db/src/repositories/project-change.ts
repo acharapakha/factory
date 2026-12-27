@@ -15,10 +15,11 @@ import { clock } from "../statements/step-up.ts";
 import type { Tx } from "../transaction.ts";
 import type { ProjectTag } from "./projects.ts";
 import { type CommandRequest, disposeWithin } from "./receipts.ts";
-import { stale } from "./refusal.ts";
+import { invalid, stale } from "./refusal.ts";
 import {
   latest,
   lockSettings,
+  machinePointer,
   recordSettingsLayerWithin,
   recordSnapshotWithin,
   type SettingsLayerRevision,
@@ -73,6 +74,12 @@ export function applyChange(
   check: CheckProjectChange,
 ) {
   const { projectId } = ctx;
+  if (
+    request.operationName !== "add_protected_path" ||
+    request.target !== projectId ||
+    typeof request.payload?.path !== "string"
+  )
+    invalid("Invalid protected path request");
   return disposeWithin(tx, ctx, request, async (_, key) => {
     if (row.tag !== "active") throw new ProvisionError("not_available");
     if ((await tx.query(hasOpenItem))[0]) throw new ProvisionError("ticket_open");
@@ -85,6 +92,9 @@ export function applyChange(
     const layer = await latest(tx, projectId, { layer: "project", subjectId: projectId });
     const refs = snapshot.layerRevisionRefs;
     if (!layer || !pinned(refs.at(-1), layer) || !pinned(refs.at(-2), ownerLayer)) stale();
+    const pointer = await machinePointer(tx, machineId);
+    const machine = refs.length === 3 ? refs[0] : undefined;
+    if (machine?.revision !== pointer?.revision.toString() || machine?.digest !== pointer?.hash) stale();
 
     const [now] = await tx.query(clock);
     if (!now || proof.tag !== "verified") throw new StorageRefusal("step_up_required");
@@ -108,12 +118,13 @@ export function applyChange(
       }),
     );
     if (!checked || checked.subjectDigest !== aggregateDigest) stale();
-    // The snapshot writer also checks the machine against its live installation pointer.
     if (checked.machine ? refs.length !== 3 || !pinned(refs[0], checked.machine) : refs.length !== 2) stale();
 
     const at = new Date(now).toISOString();
-    if (request.operationName !== "add_protected_path") throw new ProvisionError("invalid");
-    const paths = checked.subject.patch["policy.protected_paths"];
+    const paths = checked.subject.patch?.["policy.protected_paths"];
+    const prior = layer.values["policy.protected_paths"] ?? [];
+    if (!Array.isArray(paths) || !paths.includes(request.payload.path) || !prior.every((path) => paths.includes(path)))
+      invalid("Invalid protected path addition");
     const revision = await recordSettingsLayerWithin(
       tx,
       projectId,

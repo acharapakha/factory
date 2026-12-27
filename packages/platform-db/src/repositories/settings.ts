@@ -101,8 +101,13 @@ export async function lockSettings(tx: Tx, project: string, machine?: string) {
   if (machine) await tx.query(sql.lockSettings, `machine:${machine}`);
 }
 
+export async function machinePointer(tx: Tx, machineId: string) {
+  return (await tx.query(sql.machinePointer, machineKey(machineId)))[0];
+}
+
 /** Write a validated layer change in the caller's transaction. */
 export async function recordSettingsLayerWithin(tx: Tx, project: string, change: LayerChange, writer: C.ActorRef) {
+  checkLayer(change.layer, change.values);
   await lockSettings(tx, project, change.layer === "machine" ? change.subjectId : undefined);
   const previous = await latest(tx, project, change);
   const revision = previous?.revision ?? 0;
@@ -244,7 +249,7 @@ export async function recordSnapshotWithin(
   resolve: ResolveSettings,
 ): Promise<C.SettingsSnapshotResult> {
   await lockSettings(tx, projectId, machineId);
-  const [pointer] = await tx.query(sql.machinePointer, machineKey(machineId));
+  const pointer = await machinePointer(tx, machineId);
   if (pointer && machine === null) invalid("this machine has settings the caller can't read");
   if (
     pointer?.revision !== machine?.revision ||

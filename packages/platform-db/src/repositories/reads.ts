@@ -1,10 +1,10 @@
-import { validateId, validateItemId } from "@acharapakha/factory-contracts";
+import { validateId, validateItemId, validateSettingsSnapshotResult } from "@acharapakha/factory-contracts";
 import type { ProjectContext } from "../bindings.ts";
 import { StorageRefusal } from "../errors.ts";
 import { read as approval } from "../statements/approvals.ts";
 import { lastReview, researchBrief, summary } from "../statements/assemblies.ts";
 import { agentSeconds, waitingForSlot } from "../statements/capacity.ts";
-import { head } from "../statements/core.ts";
+import { head, priorActivity } from "../statements/core.ts";
 import { bodiesOfItems, read as effect } from "../statements/effects.ts";
 import { startedItems } from "../statements/intakes.ts";
 import * as items from "../statements/items.ts";
@@ -53,6 +53,13 @@ export function reads(tx: Tx, projectId: string) {
     runResult: async (runId: string) => (await tx.query(runResult, known(runId)))[0] ?? null,
     stageOutputs: (itemId: string) => tx.query(items.outputs, known(itemId)),
     settingsLayer: async (source: Source) => (await latest(tx, projectId, source)) ?? null,
+    /** Which snapshot the activity recorded, without running it again. */
+    async settingsSnapshotId(workflowId: string, effectSeq: number) {
+      const [saved] = await tx.query(priorActivity, workflowId, effectSeq);
+      return saved?.operation === "settings.snapshot.v1" && validateSettingsSnapshotResult(saved.result)
+        ? saved.result.snapshotRef.id
+        : null;
+    },
     /** The settings last resolved for the project on this machine. */
     async settingsSnapshot(machineId: string) {
       const [snapshot] = await tx.query(lastSnapshot, known(machineId));

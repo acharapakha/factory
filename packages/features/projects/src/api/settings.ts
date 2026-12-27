@@ -20,6 +20,7 @@ import {
   diff,
   explain,
   type KeyPath,
+  type LayerContribution,
   type PackDefaultsInput,
   resolve,
   settingsApplyTransition,
@@ -35,6 +36,7 @@ import {
   readProjectSetup,
   readSettingsHistory,
   readSettingsLayer,
+  readTogether,
   replayCommand,
   StorageRefusal,
 } from "@acharapakha/factory-platform-db";
@@ -44,7 +46,7 @@ import type {
   ProjectChangeRequest,
 } from "@acharapakha/factory-platform-db/provision";
 import { machineDefaults } from "../release.ts";
-import { resolveSetup } from "../store.ts";
+import { resolveSetup, snapshotWorkflow } from "../store.ts";
 import { checkedProjectChange } from "./proof.ts";
 
 type Defaults = { image: string; dataRoot: string; pack: PackDefaultsInput };
@@ -91,13 +93,20 @@ export async function readProjectSetting(
     };
 
   const { resolved } = current;
+  // Built-in defaults come from this installation. Terminal changes have no setup activity at all.
+  const label = (entry: LayerContribution) =>
+    entry.layer === "defaults" ? { ...entry, layer: "installed_defaults" } : entry;
+  const describe = (path: KeyPath) => {
+    const result = explain(resolved, path);
+    return { ...result, contributors: result.contributors.map(label), overridden: result.overridden.map(label) };
+  };
   // A catalogue key with a parameter names the whole map. The domain explains one member at a time.
   if (template(key))
     return {
       key,
-      members: Object.keys(resolved.values[key]).map((member) => explain(resolved, { key, member } as KeyPath)),
+      members: Object.keys(resolved.values[key]).map((member) => describe({ key, member } as KeyPath)),
     };
-  return explain(resolved, { key } as KeyPath);
+  return describe({ key } as KeyPath);
 }
 
 function template(key: SettingsKey): key is TemplateSettingsKey {
@@ -132,6 +141,11 @@ async function reconstruct(
     ({ chain: [id] }) => id && profiles?.[id]?.provider === "codex",
   );
   const defaults = machineDefaults({ image, dataRoot, codex }, pack);
+  if (!latest && snapshot.snapshotRef.provenanceRef === "project-setup") {
+    const workflowId = snapshotWorkflow(machineId, defaults, project, owner, machine);
+    const id = await readTogether(ctx, (read) => read.settingsSnapshotId(workflowId, 0));
+    if (id !== snapshot.snapshotRef.id) return;
+  }
   return resolveSetup(snapshot, defaults, project, owner, machine);
 }
 

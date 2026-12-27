@@ -318,6 +318,25 @@ export function resolveSetup(
     return { resolved: result.value, defaults, layers, project, machine };
 }
 
+/** The setup activity ID pins the host and pack inputs, including values hidden by other layers. */
+export function snapshotWorkflow(
+  machineId: string,
+  defaults: ResolutionInputs,
+  layer: SettingsLayerRevision,
+  user: SettingsLayerRevision,
+  machine: SettingsLayerRevision | undefined,
+) {
+  const basis = digest(
+    json({
+      ...(machine && { machine: [machine.revision, machine.hash] }),
+      user: [user.revision, user.hash],
+      project: [layer.revision, layer.hash],
+      defaults,
+    }),
+  );
+  return `project-setup/snapshot/${machineId}/${basis.slice(7)}`;
+}
+
 async function recordSettings(
   { owner, machineId, defaults }: SetupInput,
   plan: Awaited<ReturnType<typeof planSettings>>,
@@ -338,18 +357,10 @@ async function recordSettings(
     resolveSetup(previous, defaults, layer, ownerLayer, machine)
   )
     return { snapshot: previous, ownerLayer };
-  const basis = digest(
-    json({
-      ...(machine && { machine: [machine.revision, machine.hash] }),
-      user: [user.revision, user.hash],
-      project: [layer.revision, layer.hash],
-      defaults,
-    }),
-  );
   const snapshot = await recordSnapshot(
     ctx,
     {
-      workflowId: `project-setup/snapshot/${machineId}/${basis.slice(7)}`,
+      workflowId: snapshotWorkflow(machineId, defaults, layer, user, machine),
       effectSeq: 0,
       machineId,
       resolvedAt: at,
