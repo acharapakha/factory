@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import type { TestContext } from "node:test";
+import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import type { RunCommandSignal, TurnExecution } from "@acharapakha/factory-contracts";
 import * as wire from "@acharapakha/factory-contracts";
 import {
   type AllActivities,
@@ -13,6 +16,7 @@ import type { RunInterval } from "@acharapakha/factory-features/session/workflow
 import { temporalLog } from "@acharapakha/factory-testkit/temporal-log";
 import { TestWorkflowEnvironment } from "@temporalio/testing";
 import { bundleWorkflowCode, Worker, type WorkerOptions, type WorkflowBundleWithSourceMap } from "@temporalio/worker";
+import { ApplicationFailure, CancelledFailure } from "@temporalio/workflow";
 
 export const at = "2026-01-01T00:00:00.000Z";
 const digest: wire.Digest = `sha256:${"a".repeat(64)}`;
@@ -406,4 +410,302 @@ export class Lab {
       await running;
     }
   }
+}
+
+export const lab = new Lab();
+
+/** For a run that continues as new: the test server can stop skipping time after that. */
+export async function ownLab(t: TestContext) {
+  const own = new Lab();
+  await own.open();
+  t.after(() => own.env.teardown());
+  return own;
+}
+
+export type Fixture = ReturnType<typeof fixture>;
+
+export type History = Awaited<ReturnType<ReturnType<Lab["handle"]>["fetchHistory"]>>;
+
+export const summarySchedules = ({ events }: History) =>
+  (events ?? []).filter(
+    (e) => e.activityTaskScheduledEventAttributes?.activityType?.name === "context.recordSummary.v1",
+  );
+
+export async function assertNoSummary(f: Fixture) {
+  assert.equal(summarySchedules(await lab.handle(f).fetchHistory()).length, 0);
+}
+
+export function command(f: Fixture, kind: RunCommandSignal["kind"]) {
+  return lab.handle(f).signal("session.runCommand.v1", { kind, projectId, commandKey: crypto.randomUUID() });
+}
+
+export const states = (f: Fixture) => f.transitions.map((i) => i.toState);
+
+export function keepWorking(f: Fixture, turnOutcome: "continue" | "approval_requested" = "continue") {
+  f.fakes["session.runTurn.v1"] = async (i) => completion(i, turnOutcome);
+  f.fakes["session.readTurn.v1"] = async (i) => ({
+    ...i,
+    turnOutcome,
+    ...(turnOutcome === "approval_requested" ? { approvalId: "approval-1" } : {}),
+    askIds: [],
+    failureObservations: [],
+    checkIns: [],
+  });
+}
+
+export function readyProfile(profileId: string = selected.profileId, providerAccountRef = "account", pollQuota = true) {
+  return {
+    variant: "ready",
+    profileId,
+    provider: selected.provider,
+    providerAccountRef,
+    adapterVersion: "v1",
+    cliVersion: "v1",
+    pollQuota,
+    cliDigest: turnContentDigest,
+    configDigest: turnContentDigest,
+  } as const;
+}
+
+export function pollable(f: Fixture) {
+  f.fakes["session.workerStatus.v1"] = async (input) => ({ ...input, profiles: [readyProfile()] });
+}
+
+export function roleRun(f: Fixture) {
+  const { provider, profileId, ...base } = f.start;
+  let checks = 0;
+  f.fakes["session.workerStatus.v1"] = async (input) => ({
+    ...input,
+    profiles: [{ ...readyProfile(profileId, "account", false), cliVersion: `v${++checks}` }],
+  });
+  return { start: { ...base, role: "lead" }, fakes: f.fakes };
+}
+
+export function askFirst(f: Fixture) {
+  f.fakes["session.runTurn.v1"] = async (i) =>
+    completion(i, i.logicalTurn.logicalTurnSeq === 1 ? "waiting_for" : "result");
+  f.fakes["session.readTurn.v1"] = async (i) => ({
+    ...i,
+    turnOutcome: i.logicalTurn.logicalTurnSeq === 1 ? "waiting_for" : "result",
+    askIds: i.logicalTurn.logicalTurnSeq === 1 ? ["ask"] : [],
+    failureObservations: [],
+    checkIns: [],
+    ...(i.logicalTurn.logicalTurnSeq === 2 ? { resultRef: "result" } : {}),
+  });
+}
+
+export function loseTurn(f: Fixture, sealed?: boolean, finishAt = 1) {
+  let lost: TurnExecution | undefined;
+  f.fakes["session.runTurn.v1"] = async (i) => {
+    f.executions.push(i);
+    if (lost) return completion(i, i.logicalTurn.logicalTurnSeq < finishAt ? "continue" : "result");
+    lost = i;
+    throw ApplicationFailure.nonRetryable("lost", "turn_lost", {
+      kind: "process_killed",
+      errorClass: "transient",
+      submissionPhase: "submitted",
+      reason: "lost",
+    });
+  };
+  f.fakes["session.readJournal.v1"] = async ({ projectId, runId, logicalTurn }) => {
+    assert.ok(lost);
+    if (sealed === undefined) return { variant: "missing", projectId, runId, logicalTurn };
+    const result = completion(lost);
+    return {
+      variant: "found",
+      projectId,
+      runId,
+      logicalTurn,
+      fence: lost.fence,
+      batchId: lost.batchId,
+      journalId: result.journalRef,
+      digest: result.journalDigest,
+      ...(sealed ? { phase: "completed", result } : { phase: "started", resumeRef: "native" }),
+    };
+  };
+}
+
+export function limitTurn(f: Fixture) {
+  f.fakes["session.runTurn.v1"] = async (i) => {
+    f.executions.push(i);
+    return f.executions.length === 1
+      ? { variant: "limit_hit", kind: "rate", logicalTurn: i.logicalTurn, fence: i.fence }
+      : completion(i);
+  };
+  f.fakes["usage.observe.v1"] = async () => ({ variant: "accepted", revision: 1 });
+}
+
+/** The first turn works until a journal read or a teardown ends it on the host. `begun` runs while it works. */
+export function endTurnByStop(f: Fixture, begun: () => Promise<void>, loss = "stopped") {
+  const ended = Promise.withResolvers<void>();
+  f.fakes["session.runTurn.v1"] = async (i) => {
+    f.executions.push(i);
+    if (f.executions.length > 1) return completion(i);
+    await begun();
+    await ended.promise;
+    throw ApplicationFailure.nonRetryable("the turn was stopped", "CANCELLED");
+  };
+  const teardown = f.fakes["session.teardown.v1"];
+  assert.ok(teardown);
+  f.fakes["session.teardown.v1"] = async (i) => {
+    ended.resolve();
+    return teardown(i);
+  };
+  f.fakes["session.readJournal.v1"] = async ({ projectId, runId, logicalTurn }) => {
+    const [first] = f.executions;
+    assert.ok(first);
+    ended.resolve();
+    const { journalRef: journalId, journalDigest: digest } = completion(first);
+    const { fence, batchId } = first;
+    return {
+      ...{ variant: "found", projectId, runId, logicalTurn, fence, batchId, journalId, digest, phase: "lost" },
+      loss: { kind: "runtime_error", errorClass: "fatal", submissionPhase: "unknown", reason: loss },
+    } as const;
+  };
+  return ended;
+}
+
+export function winner(f: Fixture, outcome: "continue" | "approval_requested" | "waiting_for" = "continue") {
+  f.fakes["session.abandonTurn.v1"] = async ({ logicalTurn }) => ({
+    variant: "already_committed",
+    logicalTurn,
+    checkpointId: "winner",
+  });
+  f.fakes["session.readTurn.v1"] = async (i) => ({
+    ...i,
+    checkIns: [],
+    failureObservations: [],
+    turnOutcome: i.checkpointId === "winner" ? outcome : "result",
+    ...(i.checkpointId === "winner" && outcome === "approval_requested" ? { approvalId: "approval-1" } : {}),
+    askIds: i.checkpointId === "winner" && outcome === "waiting_for" ? ["ask"] : [],
+    ...(i.logicalTurn.logicalTurnSeq > 1 ? { resultRef: "result" } : {}),
+  });
+}
+
+export function denyFirst(f: Fixture) {
+  const present = f.fakes["messaging.present.v1"];
+  assert.ok(present);
+  f.fakes["messaging.present.v1"] = async (i) =>
+    i.logicalTurn.logicalTurnSeq === 1 ? { variant: "nothing_presented", batchId: i.batchId, refused: [] } : present(i);
+}
+
+export function nonNative(f: Fixture) {
+  const provision = f.fakes["session.provision.v1"];
+  assert.ok(provision);
+  f.fakes["session.provision.v1"] = async (i) => ({ ...(await provision(i)), nativeResume: false });
+}
+
+/** A turn that works until the run asks for its journal, which then says how the turn ended. Gives what was asked. */
+export function cutOff(
+  f: Fixture,
+  journal: "shown" | "lost" | "started" | "missing" | "unreadable",
+  ends: () => Promise<void>,
+) {
+  const read = Promise.withResolvers<void>();
+  const asked: string[] = [];
+  f.fakes["session.runTurn.v1"] = async (i) => {
+    f.executions.push(i);
+    if (f.executions.length > 1) return completion(i);
+    await ends();
+    // A run that never asks ends its turn all the same, so the test fails and doesn't hang.
+    await Promise.race([read.promise, setTimeout(5_000, undefined, { ref: false })]);
+    throw new CancelledFailure("cut off");
+  };
+  f.fakes["session.readJournal.v1"] = async ({ projectId, runId, logicalTurn, originalAttemptId, fence }) => {
+    const [cut] = f.executions;
+    assert.ok(cut);
+    asked.push(f.abandonments.length ? "after the turn was given up" : "while control answers for it");
+    assert.deepEqual([originalAttemptId, fence], [cut.fence.attemptId, cut.fence]);
+    read.resolve();
+    if (journal === "unreadable") throw ApplicationFailure.nonRetryable("unreadable", "journal_unavailable");
+    if (journal === "missing") return { variant: "missing", projectId, runId, logicalTurn };
+    const { journalRef: journalId, journalDigest: digest } = completion(cut);
+    const { batchId } = cut;
+    const found = {
+      variant: "found",
+      projectId,
+      runId,
+      logicalTurn,
+      fence: cut.fence,
+      batchId,
+      journalId,
+      digest,
+    } as const;
+    if (journal === "started") return { ...found, phase: "started" };
+    const reason = journal === "shown" ? "protected_value_shown" : "interrupted";
+    const loss = { kind: "runtime_error", errorClass: "fatal", submissionPhase: "unknown", reason } as const;
+    return { ...found, phase: "lost", loss };
+  };
+  return asked;
+}
+
+/** Every fence that was stored. */
+export function fencesOf(f: Fixture) {
+  const stored: string[] = [];
+  const fence = f.fakes["session.fenceAttempt.v1"];
+  f.fakes["session.fenceAttempt.v1"] = async (i) => {
+    assert.ok(fence);
+    const next = await fence(i);
+    stored.push(i.variant);
+    return next;
+  };
+  return stored;
+}
+
+export const giveUp = (f: Fixture) =>
+  lab.handle(f).signal("session.runCommand.v1", { kind: "cancel", projectId, causeRef: "stage_time_over" });
+
+export function refuseHost(f: ReturnType<typeof fixture>) {
+  f.fakes["session.provision.v1"] = async () => {
+    throw ApplicationFailure.nonRetryable("host unavailable", "unavailable");
+  };
+}
+
+export function gate(f: Fixture, triggerId: string, action: "offer" | "release" | "advice") {
+  const base = { projectId, assignmentId: f.start.assignmentId, triggerId };
+  return lab
+    .handle(f)
+    .signal(
+      "session.checkInGate.v1",
+      action === "offer"
+        ? { ...base, variant: "offer", offerRef: `collect-${triggerId}`, collectUntil: "2099-01-01T00:00:00.000Z" }
+        : { ...base, variant: "release", ...(action === "advice" ? { advice: { switchApproach: true } } : {}) },
+    );
+}
+
+export function parent(count: number, on = lab) {
+  return on.env.client.workflow.start("Inbox", { workflowId: "wi/item", taskQueue: "control", args: [count] });
+}
+
+/**
+ * Waits for its messages. Do this while `lab.run` works: the inbox needs the run's worker. The server can give its first
+ * task to a worker that just stopped, and offers it again only after ten seconds. By then the run can be over.
+ */
+export async function received(inbox: Awaited<ReturnType<typeof parent>>) {
+  await inbox.result();
+}
+
+/** The run failed, and its first cause carries this code and message. */
+/** How a run ended whose lost turn left no journal, so that it can't show that work may go on without it. */
+export async function unproven(f: Fixture, during?: () => Promise<void>): Promise<unknown> {
+  let details: unknown[] = [];
+  await assert.rejects(lab.run(f, during), (error) => {
+    for (let e = error; e instanceof Error; e = e.cause)
+      if (e instanceof ApplicationFailure && e.type === "run_end_unproven") details = e.details ?? [];
+    return details.length === 1;
+  });
+  return details[0];
+}
+
+export function endedWith(type: string, message: RegExp, nonRetryable?: true) {
+  return (error: unknown) => {
+    assert.ok(error instanceof Error && error.name === "WorkflowFailedError", String(error));
+    let cause: unknown = error;
+    while (cause instanceof Error && cause.cause) cause = cause.cause;
+    assert.ok(cause instanceof ApplicationFailure, String(cause));
+    assert.equal(cause.type, type);
+    assert.match(cause.message, message);
+    if (nonRetryable) assert.equal(cause.nonRetryable, true);
+    return true;
+  };
 }
