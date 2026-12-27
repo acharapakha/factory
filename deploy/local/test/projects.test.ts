@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -14,10 +15,13 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
+import { databaseLogin } from "../../../apps/api/src/bindings/database.ts";
 import { readState, requestKey, requestPaths, store } from "../../../apps/api/src/bindings/project-requests.ts";
+import { runnerKey } from "../../../apps/api/src/bindings/scan.ts";
+import { readApprovalCode } from "../../../apps/api/src/bindings/step-up.ts";
 import { machineDefaults } from "../../../packages/features/projects/src/api/index.ts";
 import { loadPacks } from "../../../packages/platform/packs/src/index.ts";
-import { places, plan } from "../factory.ts";
+import { makeSecrets, places, plan, prepare, readProject, writePrivate } from "../factory.ts";
 import { ProjectConflict, projectFileProblem, readProjects } from "../projects.ts";
 
 const { common, presets } = await loadPacks();
@@ -43,6 +47,106 @@ function installation(t: TestContext) {
   };
   return { home, folder, write };
 }
+
+test("the API gets only its own secrets while project setup keeps the operator login", async (t) => {
+  const { home, write } = installation(t);
+  const at = places(home);
+  makeSecrets(at);
+  write("project.yaml", file(1));
+  const project = readProject(at);
+  assert.ok(!Array.isArray(project));
+  const passwords = { factory_app: "application", factory_migrator: "operator", factory_other: "unrelated" };
+  // An existing installation, including an authenticator even though merges accept a plain yes.
+  mkdirSync(join(at.secrets, "postgres"), { mode: 0o700 });
+  for (const [role, password] of Object.entries(passwords)) write(`secrets/postgres/${role}`, password);
+  mkdirSync(join(at.secrets, "stepup"), { mode: 0o700 });
+  const approval = join(at.secrets, "stepup/owner");
+  const enroll = (digit: string) =>
+    writePrivate(approval, JSON.stringify({ version: 1, seedHex: digit.repeat(40), recoveryHashes: ["0".repeat(64)] }));
+  enroll("1");
+  const stack = { database: "db", postgresPort: 5432, temporalPort: 7233, passwords };
+  prepare(at, stack);
+  const programs = plan(
+    at,
+    stack,
+    {
+      project,
+      build: "build",
+      linearPlugin: "/plugin",
+      dockerSocket: "/socket",
+      image: "image",
+      scanner: "/scanner",
+      claudeProgram: "/program",
+    },
+    { HOME: home, FACTORY_SECRETS_ROOT: at.secrets, FACTORY_TOKEN: "caller", PGPASSWORD: "ambient" },
+    { stackRuns: true, token: "setup", boardToken: "board" },
+  );
+  const setup = programs.find(({ name }) => name === "project setup")?.env;
+  assert.equal(setup?.FACTORY_TOKEN, "setup");
+  assert.equal(setup?.FACTORY_SECRETS_ROOT, at.secrets);
+  assert.equal(readFileSync(join(at.secrets, "postgres/factory_migrator"), "utf8"), passwords.factory_migrator);
+
+  const api = programs.find(({ name }) => name === "API");
+  assert.ok(api);
+  const { env } = api;
+  assert.deepEqual(api.command, [process.execPath, "apps/api/src/main.ts"]);
+  const root = env.FACTORY_SECRETS_ROOT;
+  assert.ok(root);
+  const files = () => readdirSync(root, { recursive: true }).sort();
+  const allowed = ["postgres", "postgres/factory_app", "runner", "runner/key"];
+  assert.deepEqual(files(), allowed);
+  assert.deepEqual(env, {
+    HOME: home,
+    PGHOST: "127.0.0.1",
+    PGDATABASE: "db",
+    PGPORT: "5432",
+    FACTORY_SECRETS_ROOT: join(home, "api-secrets"),
+    FACTORY_STEPUP_FILE: approval,
+    FACTORY_ACCOUNT_FILE: join(at.runner, "account"),
+    FACTORY_LOGIN_ROOT: at.logins,
+    FACTORY_DATA_ROOT: at.data,
+    FACTORY_PROJECT_REQUESTS: join(home, "project-requests"),
+    FACTORY_INSTANCE_ID: "local",
+    FACTORY_PROJECTS: project.projectId,
+    FACTORY_API_HOST: "127.0.0.1",
+    FACTORY_API_PORT: "8090",
+    FACTORY_MCP_PORT: "8091",
+    FACTORY_RUNNER_PORT: "8092",
+    FACTORY_APPROVAL_CODE: "false",
+    FACTORY_PASSTHROUGH: "false",
+    FACTORY_SCANNER: "/scanner",
+    FACTORY_CLAUDE_PROGRAM: "/program",
+    FACTORY_LINEAR_PLUGIN: "/plugin",
+  });
+  assert.equal((await databaseLogin(env)).password.revealText(), passwords.factory_app);
+  assert.ok((await runnerKey(env)) === readFileSync(join(at.runner, "key"), "utf8"));
+  assert.equal((await readApprovalCode(env))?.seed[0], 0x11);
+  enroll("2");
+  assert.equal((await readApprovalCode(env))?.seed[0], 0x22);
+
+  // A start interrupted with one file missing and the old key still in place.
+  rmSync(join(root, "postgres/factory_app"));
+  prepare(at, stack);
+  assert.deepEqual(files(), allowed);
+  assert.equal((await databaseLogin(env)).password.revealText(), passwords.factory_app);
+  assert.ok((await runnerKey(env)) === readFileSync(join(at.runner, "key"), "utf8"));
+});
+
+test("a stale credential or a link into the operator folder stops the start", (t) => {
+  const { home, write } = installation(t);
+  const at = places(home);
+  makeSecrets(at);
+  const start = () => prepare(at, { passwords: { factory_app: "application", factory_migrator: "operator" } });
+  start();
+  const folder = join(home, "api-secrets/postgres");
+  const extra = write("api-secrets/postgres/old", "unrelated");
+  assert.throws(start, /Unexpected entry/);
+  rmSync(extra);
+  renameSync(folder, join(home, "previous"));
+  symlinkSync(join(at.secrets, "postgres"), folder);
+  assert.throws(start, /real folder/);
+  assert.equal(readFileSync(join(at.secrets, "postgres/factory_app"), "utf8"), "application");
+});
 
 test("only the legacy file with an absent list inherits hosts", (t) => {
   const { home, folder, write } = installation(t);

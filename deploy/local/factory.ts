@@ -7,6 +7,7 @@ import {
   chmodSync,
   existsSync,
   globSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   readdirSync,
@@ -126,6 +127,7 @@ export function places(home = join(realpathSync(homedir()), ".factory")): Places
 const projectFile = ({ home }: Places) => join(home, "project.yaml");
 const requestFolder = ({ home }: Places) => join(home, "project-requests");
 const accountFile = ({ runner }: Places) => join(runner, "account");
+const apiSecrets = ({ home }: Places) => join(home, "api-secrets");
 const proxyIdFile = ({ home }: Places) => join(home, "proxy.id");
 
 /** What the project file says to the programs. Setup reads all of it and checks it. */
@@ -365,6 +367,9 @@ function programs(
           FACTORY_LOGIN_ROOT: logins,
           FACTORY_PROJECT_REQUESTS: requestFolder(at),
           ...database,
+          FACTORY_SECRETS_ROOT: apiSecrets(at),
+          // Enrollment replaces this file while the API is running.
+          FACTORY_STEPUP_FILE: approvalCodeFile(at),
           FACTORY_INSTANCE_ID: INSTANCE_ID,
           ...(projects.length && { FACTORY_PROJECTS: temporal(projects).FACTORY_PROJECTS }),
           ...(projects.length &&
@@ -671,6 +676,32 @@ function checkPassword(path: string, password: string): void {
   );
 }
 
+function privateFolder(path: string) {
+  if (!existsSync(path)) mkdirSync(path, { mode: 0o700 });
+  const problem = folderProblem(path);
+  if (problem) throw new Error(problem);
+}
+
+/** Under the start lock, before the API can run. Rebuild both hard links even after an interrupted start. */
+function prepareApiSecrets(at: Places) {
+  const root = apiSecrets(at);
+  const files = { postgres: "factory_app", runner: "key" };
+  privateFolder(root);
+  if (readdirSync(root).some((entry) => !Object.hasOwn(files, entry))) throw new Error(`Unexpected entry in ${root}`);
+  for (const [folder, name] of Object.entries(files)) {
+    const path = join(root, folder);
+    privateFolder(path);
+    if (readdirSync(path).some((entry) => entry !== name)) throw new Error(`Unexpected entry in ${path}`);
+    const source = join(at.secrets, folder, name);
+    const target = join(path, name);
+    rmSync(target, { force: true });
+    if (!existsSync(source)) continue;
+    const problem = fileProblem(source);
+    if (problem) throw new Error(problem);
+    linkSync(source, target);
+  }
+}
+
 /**
  * Puts what the programs read into place: the stack's database passwords, a new key between the runner and the API,
  * and the proxy's empty settings.
@@ -678,14 +709,11 @@ function checkPassword(path: string, password: string): void {
 export function prepare(at: Places, { passwords }: Pick<Stack, "passwords">): void {
   const { secrets, proxy, runner, data } = at;
   const folder = join(secrets, "postgres");
-  for (const path of [folder, join(secrets, "runner"), join(data, "artifacts"), requestFolder(at)]) {
-    if (!existsSync(path)) mkdirSync(path, { mode: 0o700 });
-    const problem = folderProblem(path);
-    if (problem !== undefined) throw new Error(problem);
-  }
+  for (const path of [folder, join(secrets, "runner"), join(data, "artifacts"), requestFolder(at)]) privateFolder(path);
   for (const [role, password] of Object.entries(passwords)) keepPassword(join(folder, role), password);
   const key = randomBytes(32).toString("base64url");
   for (const path of [join(secrets, "runner/key"), join(runner, "key")]) writePrivate(path, key);
+  prepareApiSecrets(at);
   // Docker refuses to start a container over the name file of an earlier one.
   rmSync(proxyIdFile(at), { force: true });
   // The proxy runs as another user in its container and must read this. It holds no secret.

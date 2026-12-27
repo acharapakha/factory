@@ -16,6 +16,8 @@ pnpm factory:secrets
 
 The last command makes the private folders in `~/.factory`. It worked when it prints `The secrets folder is …` and the list of your steps.
 
+At each start the launcher gives the API a private folder with just the application database password and the runner key. It points the API separately to the current authenticator file, device login records and provider account addresses. Project setup still gets the database password for creating projects. Programs running as the same macOS user can still read each other's files, including that password.
+
 ## 1. Name the provider accounts
 
 Write the e-mail address of the account that `claude` is logged in with. The factory never shows it, and no output of an agent may contain it.
