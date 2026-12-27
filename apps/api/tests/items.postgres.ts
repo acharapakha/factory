@@ -8,7 +8,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { type TestContext, test } from "node:test";
-import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { githubReadGuide } from "@acharapakha/factory-connectors/github";
@@ -31,8 +30,10 @@ import {
   fenceAttempt,
   hasOpenItems,
   type RelayTargets,
+  readAdmission,
   readItemIntake,
   readRunState,
+  readTogether,
   recordAdmission,
   recordCapacityPool,
   recordItemManifest,
@@ -41,6 +42,7 @@ import {
   recordRuntimeRelease,
   recordStageRuntime,
   recordTurnUsage,
+  recoverStageTurns,
   relayOnce,
   reserveTurn,
   revokeRuntimeRelease,
@@ -48,7 +50,8 @@ import {
 import { clean, now, openProject, startRun } from "@acharapakha/factory-platform-db/live-run";
 import { aFence, aLogicalTurn, aRelease, testRunRules } from "@acharapakha/factory-testkit";
 import { operatorClient } from "@acharapakha/factory-testkit/postgres";
-import { principal } from "./fixtures/client-sessions.ts";
+import { chatOf, principal } from "./fixtures/client-sessions.ts";
+import { callHandlers } from "./fixtures/handlers.ts";
 import { ownSpendOnly, workPages } from "./fixtures/read-pages.ts";
 import { boot, waiting } from "./fixtures/readiness.ts";
 
@@ -77,9 +80,11 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
     import { operatorClient } from "@acharapakha/factory-testkit/postgres";
     import { openRepositories } from "@acharapakha/factory-platform-db";
     import { admissionBindings } from "./src/bindings/admission.ts";
+    import { chatReach } from "./src/bindings/chat-login.ts";
     import { commandBindings } from "./src/bindings/commands.ts";
     import { startHttp } from "./src/bindings/http.ts";
     import { intakeBindings } from "./src/bindings/intake.ts";
+    import { servedProjects } from "./src/bindings/items.ts";
     import { projectReadiness } from "./src/bindings/readiness.ts";
     import { resultBindings } from "./src/bindings/result.ts";
     import { spendBindings } from "./src/bindings/spend.ts";
@@ -87,12 +92,15 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
     import { talkBindings } from "./src/bindings/talk.ts";
     import { ticketBindings } from "./src/bindings/tickets.ts";
     import { workBindings } from "./src/bindings/work.ts";
+    import { principal } from "./tests/fixtures/client-sessions.ts";
     import { clientAuth, itemSource } from "./tests/fixtures/items-service.ts";
     const { FACTORY_APP_PASSWORD, POSTGRES_PORT, PROJECT, WORK_TYPE } = process.env;
-    const db = openRepositories({
+    const database = chatReach(openRepositories({
       host: "127.0.0.1", port: Number(POSTGRES_PORT), database: "factory", max: 4,
       password: { revealText: () => FACTORY_APP_PASSWORD }, ready: { open: true },
-    });
+    }), async () => principal("owner-" + PROJECT).actor);
+    const { served, ready } = projectReadiness(process.env);
+    const db = servedProjects(database, served);
     const source = await itemSource(PROJECT, WORK_TYPE);
     let resultFault;
     process.on("message", (request) => {
@@ -131,7 +139,7 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
     }, [
       ...admissionBindings(db, "test"),
       ...intakeBindings({
-        db, servingBuild: "test", ready: projectReadiness(process.env), researchAvailable: true,
+        db, servingBuild: "test", ready, researchAvailable: true,
         // Simulate removing this setup before EX-10 returns to the preview binding.
         source: async () => source.asked.has("EX-10") ? undefined : source,
       }),
@@ -363,6 +371,9 @@ test("a private repository denial reaches the owner through steps and text statu
   assert.deepEqual((await owner.listHumanSteps({ itemId: other })).items, []);
   await assert.rejects(member.getHumanStepDetails(stepId), problem("access_denied"));
   await assert.rejects(member.getHumanStep(stepId), problem("access_denied"));
+  // A chat of the owner reads the owner's step, and the terminal offers it no report.
+  assert.match(await cli("chat", "steps", "show", stepId), /gh auth login/);
+  assert.doesNotMatch(await cli("chat", "steps", "show", stepId), /steps report/);
   await assert.rejects(member.listHumanSteps(), problem("access_denied"));
   assert.match(await cli("member", "status", itemId), /The ticket is accepted\./);
   assert.ok((await cli("owner", "steps", "list")).includes(`--project ${projectId} steps show ${stepId}`));
@@ -383,14 +394,9 @@ test("a private repository denial reaches the owner through steps and text statu
 test("only the current private readiness file permits a new start", async (t) => {
   const { env, publish } = boot(t);
   const { start, trackerReads, projectId, owner } = await setup(t, { env });
-  const refused = async (id: string) => {
-    assert.deepEqual((await start(id)).decline, {
-      code: "unroutable",
-      recovery: { variant: "ref", recoveryRef: "project_not_ready" },
-    });
-  };
+  const refused = (id: string) => assert.rejects(start(id), problem("access_denied"));
   await refused("missing");
-  assert.deepEqual((await owner.getTicket("EX-1")).answer, { variant: "refusal", reason: "project_not_ready" });
+  await assert.rejects(owner.getTicket("EX-1"), problem("access_denied"));
   publish([projectId], crypto.randomUUID());
   await refused("stale");
   publish([crypto.randomUUID()]);
@@ -401,6 +407,12 @@ test("only the current private readiness file permits a new start", async (t) =>
   publish([]);
   writeFileSync(env.FACTORY_READINESS_FILE, "{");
   await refused("invalid");
+  publish([], undefined, [projectId]);
+  assert.deepEqual((await owner.getTicket("EX-1")).answer, { variant: "refusal", reason: "project_not_ready" });
+  assert.deepEqual((await start("early")).decline, {
+    code: "unroutable",
+    recovery: { variant: "ref", recoveryRef: "project_not_ready" },
+  });
   assert.equal(await trackerReads(), 0);
   publish([projectId]);
   const receipt = await start("served");
@@ -539,6 +551,119 @@ test("a start records the verified channel with the original actor", async (t) =
     ),
     [{ actor: principal(`owner-${projectId}`).actor, channel: "ios", together: true }],
   );
+});
+
+// Why: the owner's grant is the authority, and the record must still say that a chat acted, on no verified channel.
+test("a chat of the owner starts a ticket in its own name and reads what the owner reads", async (t) => {
+  const { client, start, owner, asOwner, projectId } = await setup(t);
+  const chat = client("chat");
+  const receipt = await start("by-chat", "EX-1", "chat");
+  assert.equal(receipt.disposition, "applied");
+  assert.deepEqual(await start("by-chat", "EX-1", "chat"), receipt);
+  assert.deepEqual(
+    await asOwner(
+      `select r.receipt->'actor' as actor, c.channel from public.command_receipts r
+       left join public.command_channels c using (project_id,command_key) where r.command_id='by-chat'`,
+    ),
+    [{ actor: chatOf(principal(`owner-${projectId}`)).actor, channel: null }],
+  );
+  const id = receipt.resultingRef?.id;
+  const commandId = "by-chat";
+  assert.ok(validateItemId(id) && validateCommandId(commandId));
+  assert.deepEqual(await chat.getCommand(commandId), receipt);
+  // It is no command of the owner, and the owner's commands are none of its own.
+  await assert.rejects(owner.getCommand(commandId), problem("access_denied"));
+  for (const read of [
+    (who: typeof chat) => who.getWorkStatus(id),
+    (who: typeof chat) => who.listWork(),
+    (who: typeof chat) => who.getSpend(id, "own"),
+    (who: typeof chat) => who.getAdmission(),
+    (who: typeof chat) => who.getProjectSpend(),
+    (who: typeof chat) => who.getResult(id),
+    (who: typeof chat) => who.listHumanSteps(),
+  ]) {
+    const { asOf: _, ...seen } = { asOf: undefined, ...(await read(chat)) };
+    const { asOf: __, ...own } = { asOf: undefined, ...(await read(owner)) };
+    assert.deepEqual(seen, own, String(read));
+    // Acting for a member opens nothing: only the owner's own grant counts.
+    await assert.rejects(read(client("chat-of-member")), problem("access_denied"), String(read));
+  }
+  assert.equal((await chat.getTicket("EX-2")).answer.variant, "ticket");
+  await assert.rejects(start("by-other-chat", "EX-2", "chat-of-member"), problem("access_denied"));
+});
+
+// Why: the tracker can take a minute to answer. Whoever withdraws a login meanwhile must not find a ticket started.
+test("a login withdrawn while the tracker answers starts nothing", async (t) => {
+  const { start, asOwner, trackerReads } = await setup(t);
+  await assert.rejects(start("left", "EX-1", "leaving"), problem("unauthenticated"));
+  await assert.rejects(start("chat-left", "EX-2", "leaving-chat"), problem("unauthenticated"));
+  assert.equal(await trackerReads(), 2);
+  assert.deepEqual(await asOwner("select command_id from public.command_receipts"), []);
+  assert.deepEqual(await asOwner("select intake_id from public.intakes"), []);
+});
+
+// Why: the list of operations is one lock. With it open by mistake, each command must still ask for the owner in person.
+test("without the list, a chat's command on work, talk, steps or starts still finds no owner", async (t) => {
+  const project = await waitingStep(t);
+  const { projectId, stepId, report } = project;
+  const caller = principal(`owner-${projectId}`);
+  const research = await awaitingDirection(t, project);
+  const { itemId, runId } = await startRun(project, "writing", { writing: "b".repeat(40) });
+  const target = { variant: "run", runId };
+  const steer = { variant: "direct", text: "Do it", target, reviewedThrough: 0 };
+  const command = (commandId: string, payload: object) => ({
+    commandId,
+    schemaId: "urn:factory:test:Command:1",
+    expectedRevision: "0",
+    payload,
+  });
+  const direct = research.command("direct");
+  const calls: Record<string, readonly [id: string, input: object]> = {
+    CancelWork: [itemId, command("cancel", { target: { variant: "item" } })],
+    DrainAdmission: [itemId, { ...command("drain", { draining: true }), expectedRevision: undefined }],
+    HumanReport: [stepId, report("report", "2", "done")],
+    ResumeWork: [itemId, command("resume", { target })],
+    StopWork: [itemId, command("stop", { runId })],
+    SubmitDirection: [research.itemId, { ...direct, payload: { ...direct.payload, choice: "decline" } }],
+    SubmitSteer: [itemId, command("steer", steer)],
+  };
+  const call = (who: typeof caller) =>
+    callHandlers(
+      `import { admissionBindings } from "./src/bindings/admission.ts";
+       import { resultBindings } from "./src/bindings/result.ts";
+       import { stepBindings } from "./src/bindings/steps.ts";
+       import { talkBindings } from "./src/bindings/talk.ts";
+       import { workBindings } from "./src/bindings/work.ts";`,
+      `[admissionBindings(db, "test"), resultBindings(db, undefined), workBindings(db, "test"),
+        talkBindings(db, "test"), stepBindings(db, "test")].flat()`,
+      caller.actor,
+      Object.entries(calls).map(([operation, [id, input]]) => ({
+        caller: who,
+        operation,
+        input,
+        path: { projectId, id },
+      })),
+    );
+  const names = Object.keys(calls);
+  const stored = () => project.asOwner("select command_id from public.command_receipts order by 1");
+  const before = await stored();
+  // Each handler returned nothing: it found no owner.
+  assert.deepEqual(
+    await call(chatOf(caller)),
+    names.map(() => ({})),
+  );
+  assert.deepEqual(await stored(), before);
+  // The same input is good, so it was the caller that was refused.
+  const answers = (await call(caller)).map(({ value, code }, index) => [names[index], value?.disposition ?? code]);
+  assert.deepEqual(answers, [
+    ["CancelWork", "accepted"],
+    ["DrainAdmission", "applied"],
+    ["HumanReport", "applied"],
+    ["ResumeWork", "accepted"],
+    ["StopWork", "accepted"],
+    ["SubmitDirection", "applied"],
+    ["SubmitSteer", "applied"],
+  ]);
 });
 
 // Why: this is all the owner sees of a start. Two items for one ticket, or another tenant's item, must not come of it.
@@ -900,8 +1025,58 @@ for (const over of ["ends", "goes on to another stage"] as const)
       assert.deepEqual(await next(), { variant: "unavailable", reason: "no_slot", heldBy: ["run-one"] });
     }
     await (over === "ends" ? one.become("failed") : at("next-stage"));
+    if (over === "ends") {
+      await asOwner(
+        "insert into public.stage_turns values ($1,$2,'stage','agent',1,false,true,now(),'claim',now(),null)",
+        [projectId, one.itemId],
+      );
+      assert.deepEqual(await next(), { variant: "unavailable", reason: "no_slot", heldBy: ["run-one"] });
+      await asOwner("update public.stage_turns set active=false,released_at=now() where item_id=$1", [one.itemId]);
+    }
     assert.equal((await next()).variant, "granted");
   });
+
+// Why: a run stores its end before its host is clean. A parallel task of the item must not start beside what it left.
+test("a run that ended without giving its slot back keeps it also from the next run of its item", async (t) => {
+  const { open, slotOf, context, projectId, asOwner } = await slotProject(t);
+  const one = await open("one", "EX-1");
+  const admit = await one.ask(1);
+  const pool = { poolId: "pool", hostId: "host", profileId: "profile", provider: "local" };
+  await recordCapacityPool(context, { ...pool, providerAccountRef: "account", totalSlots: 1, updatedAt: now });
+  await one.become("running");
+  await asOwner("update public.items_projection set route=$3 where project_id=$1 and item_id=$2", [
+    projectId,
+    one.itemId,
+    JSON.stringify([{ stageId: "build", traversalId: "stage" }]),
+  ]);
+  await asOwner("insert into public.stage_turns values ($1,$2,'stage','agent',1,false,true,now(),'claim',now(),null)", [
+    projectId,
+    one.itemId,
+  ]);
+  assert.equal((await admit()).variant, "granted");
+  const again = await slotOf("again", 1);
+  const stageRuntimeRef = "stage-one";
+  await recordStageRuntime(
+    context,
+    {
+      projectId,
+      itemId: one.itemId,
+      traversalId: "stage",
+      itemManifestRef: "manifest-one",
+      workflowId: `run/${again.runId}`,
+      effectSeq: 1,
+      trigger: { variant: "provision_session", assignmentId: again.assignmentId, sessionId: again.attemptId },
+    },
+    { stageRuntimeRef, settingsSnapshotRef: "settings", pinnedAt: now },
+  );
+  const taken = { variant: "unavailable", reason: "no_slot", heldBy: ["run-one"] };
+  assert.deepEqual(await again.admit(), taken);
+  await asOwner(
+    `update public.run_fences set run_state='{"tag":"completed","runId":"run-one"}' where project_id=$1 and run_id='run-one'`,
+    [projectId],
+  );
+  assert.deepEqual(await again.admit(), taken);
+});
 
 const briefOf = (projectId: string, summary = "A question") => ({
   kind: "brief",
@@ -1004,6 +1179,56 @@ test("only the verified owner can read a matching research artifact on the activ
   assert.deepEqual(await read(), { variant: "none" });
 });
 
+// Why: runtime selection can be the only trace of a review that failed before assembly.
+test("status reports no review when selection never led to a session", async (t) => {
+  const project = await slotProject(t);
+  const { projectId, context, release, asOwner, owner, slotOf } = project;
+  const writer = await startRun(project, "writer");
+  const { itemId } = writer;
+  await manifestOf(project, release, itemId, "writer");
+  const { runId, assignmentId } = await slotOf("review", 1);
+  await recordStageRuntime(
+    context,
+    {
+      projectId,
+      itemId,
+      traversalId: "reading",
+      itemManifestRef: "manifest-writer",
+      workflowId: `run/${runId}`,
+      effectSeq: 1,
+      trigger: { variant: "provision_session", assignmentId, sessionId: "review" },
+    },
+    { stageRuntimeRef: "stage-review", settingsSnapshotRef: "settings", pinnedAt: now },
+  );
+  const headRevision = "a".repeat(40);
+  await asOwner("update public.runs set head_revision=$3 where project_id=$1 and run_id=$2", [
+    projectId,
+    writer.runId,
+    headRevision,
+  ]);
+  await asOwner(`update public.run_fences set run_state='{"tag":"completed"}' where project_id=$1 and run_id=$2`, [
+    projectId,
+    writer.runId,
+  ]);
+  await asOwner("insert into public.change_summaries values ($1,$2,$3,$4,'{}')", [
+    projectId,
+    itemId,
+    headRevision,
+    Buffer.alloc(32),
+  ]);
+  const route = [
+    { stageId: "implement", traversalId: "traversal-writer" },
+    { stageId: "review", traversalId: "reading" },
+    { stageId: "ship", traversalId: "shipping" },
+  ];
+  await asOwner("update public.items_projection set route=$3 where project_id=$1 and item_id=$2", [
+    projectId,
+    itemId,
+    JSON.stringify(route),
+  ]);
+  assert.deepEqual((await owner.getWorkReview(itemId)).review, { variant: "none" });
+});
+
 // Why: a reviewer that broke keeps its last state. The owner would wait for an answer that never comes.
 test("a review is under way only while its item is in that stage", async (t) => {
   const { owner, member, stranger, ...project } = await setup(t);
@@ -1082,11 +1307,97 @@ test("an answer is shown only if its run completed and the item went on from the
   await shows({ variant: "answered", runId, ...said });
   // The change was sent back. The next review ended before its session was put together, so no run of it is stored here.
   await goes(["implement", "two"], ["review", "again"], ["ship", "traversal-ship"]);
-  await shows(unanswered);
+  await shows({ variant: "none" });
   await goes(...first, ["ship", "traversal-ship"]);
   await ends("cancelled");
   await shows(unanswered);
 });
+
+// A reviewer may finish just before revocation. A failed replacement in the same pass must hide its vote.
+for (const revoked of [true, false])
+  test(`an unassembled replacement hides a completed review (revoked: ${revoked})`, async (t) => {
+    const project = await slotProject(t);
+    const { projectId, context, release, asOwner, slotOf } = project;
+    const headRevision = "a".repeat(40);
+    const { itemId, runId } = await startRun(project, "old", { reviews: headRevision });
+    await manifestOf(project, release, itemId, "old");
+    const traversalId = "traversal-old";
+    const review = {
+      schemaVersion: 1,
+      headRevision,
+      diffDigest: digest("diff"),
+      answer: "approve",
+      summary: "Read.",
+      reasons: [],
+      lookedAt: [],
+    };
+    await asOwner(
+      `update public.turns set reserved=false,checkpoint_id='done',command_digest=$3,checkpoint=$4
+    where project_id=$1 and run_id=$2`,
+      [projectId, runId, Buffer.alloc(32), { review }],
+    );
+    await asOwner(`update public.run_fences set run_state='{"tag":"completed"}' where project_id=$1 and run_id=$2`, [
+      projectId,
+      runId,
+    ]);
+    await asOwner(
+      `update public.session_assemblies set assembly=assembly || jsonb_build_object('runtimeManifestRef',$3::text)
+    where project_id=$1 and run_id=$2`,
+      [projectId, runId, release.manifest.manifestId],
+    );
+    const stored = () => readTogether(context, (read) => read.review(itemId));
+    assert.deepEqual((await stored())?.answer, review);
+    const replacement = await slotOf("new", 1);
+    for (const id of [runId, replacement.runId])
+      await recordStageRuntime(
+        context,
+        {
+          projectId,
+          itemId,
+          traversalId,
+          itemManifestRef: "manifest-old",
+          workflowId: `run/${id}`,
+          effectSeq: 1,
+          trigger: { variant: "provision_session", assignmentId: replacement.assignmentId, sessionId: id },
+        },
+        { stageRuntimeRef: "stage-review", settingsSnapshotRef: "settings", pinnedAt: now },
+      );
+    if (revoked) {
+      await revokeRuntimeRelease(
+        context,
+        { workflowId: "revoke", effectSeq: 0 },
+        { releaseId: release.releaseId, reason: "unsafe", revokedAt: now },
+      );
+      assert.equal(await stored(), null);
+    } else assert.equal(await readTogether(context, (read) => read.selectedRun(itemId, traversalId)), runId);
+    // Only the replacement recorded its first transition. An older selection with no position sorts last.
+    const causation = { variant: "root", correlationId: "root" } as const;
+    const id = replacement.runId;
+    await recordRunTransition(
+      context,
+      {
+        projectId,
+        runId: id,
+        workflowId: `run/${id}`,
+        effectSeq: 2,
+        causation,
+        fromState: "requested",
+        toState: "cancelled",
+      },
+      () => ({ event: { type: "run_cancelled" } as const }),
+      testRunRules,
+      {
+        eventId: "ends",
+        contexts: [{ kind: "run", id }],
+        labels: clean,
+        provenance: project.provenance("ends", clean),
+        causation,
+        servingBuild: "test",
+      },
+    );
+    assert.equal(await readTogether(context, (read) => read.selectedRun(itemId, traversalId)), id);
+    assert.equal(await stored(), null);
+  });
 
 // Why: a run that was killed keeps its request. The next item must not seem to wait because of it.
 test("a run that an ended item left behind doesn't count for the next item", async (t) => {
@@ -1393,8 +1704,8 @@ test("an unacknowledged start keeps the ticket until the owner can settle it", a
   assert.equal((await start("next", "EX-2")).resultingRef?.kind, "item");
 });
 
-// Why: one open item keeps every other out. The end must come with proof, and only then may the next one start.
-test("a cancel of an item whose workflow is gone frees the project once its run is gone, too", async (t) => {
+// A closed workflow and stopped run cannot prove whether the merge landed.
+test("a lost item waits for its runs to close and keeps the ticket until shipment settles", async (t) => {
   const project = await lostItem(t);
   const { id, relay, cancel, start, owner, context, projectId, asOwner } = project;
   const { fence } = await startRun(project, "lost", { item: id.slice("item-".length) });
@@ -1430,10 +1741,52 @@ test("a cancel of an item whose workflow is gone frees the project once its run 
   const run = await readRunState(context, fence.runId);
   // A late turn of the attempt finds the run stopped.
   assert.deepEqual([run?.state.tag, run?.reason, run?.active], ["cancelled", "stop", false]);
+  assert.equal(run?.turn, null);
   const tokens = await asOwner("select from public.run_tokens where run_id=$1 and revoked_at is null", [fence.runId]);
   assert.equal(tokens.length, 0);
-  assert.equal((await start("four", "EX-5")).resultingRef?.kind, "item");
+  assert.deepEqual((await readAdmission(context)).activeItemIds, [id]);
+  assert.equal((await start("four", "EX-5")).disposition, "declined");
+  assert.equal((await start("again")).resultingRef?.id, id);
 });
+
+// History can expire before cancellation or between the recorded end and cleanup.
+for (const expired of ["before", "after"] as const)
+  test(`history missing ${expired} cancellation needs one owner acceptance and a clean host`, async (t) => {
+    const project = await lostItem(t);
+    const { id, relay, cancel, context, projectId, asOwner, start } = project;
+    const { fence } = await startRun(project, "lost", { item: id.slice("item-".length) });
+    await asOwner(
+      "insert into public.stage_turns values ($1,$2,'traversal-lost','agent',1,false,true,now(),'claim',now(),null)",
+      [projectId, id],
+    );
+    const missing = async () => ({ state: "missing" }) as const;
+    const closed = async () => ({ state: "closed", runs: [fence.runId] }) as const;
+    await cancel("end", expired === "before" ? acceptMissing(id) : undefined);
+    assert.equal((await relay(expired === "before" ? missing : closed))?.state, "delivered");
+    const sweep = async (clean: boolean) => {
+      await recoverStageTurns(context, {
+        signal: new AbortController().signal,
+        inspect: missing,
+        clean: async () => clean,
+        probe: async () => assert.fail(),
+        report: () => {},
+      });
+      return hasOpenItems(context);
+    };
+    if (expired === "after") {
+      assert.equal(await sweep(true), true);
+      await cancel("ordinary");
+      assert.equal((await relay(missing))?.outcome, "workflow_missing");
+      assert.equal((await project.owner.getWorkProgress(id)).waitsFor?.kind, "workflow_missing");
+      await cancel("accept", acceptMissing(id));
+      assert.equal((await relay(missing))?.state, "delivered");
+      assert.equal((await project.owner.getWorkProgress(id)).waitsFor, undefined);
+    }
+    assert.equal(await sweep(false), true);
+    assert.deepEqual((await readAdmission(context)).activeItemIds, [id]);
+    assert.equal((await start("again")).resultingRef?.id, id);
+    assert.equal(await sweep(true), false);
+  });
 
 // The same missing answer follows a change of server, a wipe and normal expiry on the original server.
 test("a missing item stays open even when the last confirmed delivery predates retention", async (t) => {
@@ -1477,14 +1830,22 @@ test("a missing run needs its own proof even when the item workflow closed", asy
   await asOwner("update public.outbox set delivered_at=delivered_at-interval '8 days' where project_id=$1", [
     projectId,
   ]);
+  await asOwner("update public.run_fences set run_state='{}' where run_id=$1", [runId]);
   const missingRun: RelayTargets["inspect"] = async ({ kind }) =>
-    kind === "work_item" ? { state: "closed", runs: [] } : { state: "missing" };
+    kind === "work_item" ? { state: "closed", runs: [runId] } : { state: "missing" };
   await cancel("ordinary", acceptMissing("another-item"));
   assert.equal((await relay(missingRun))?.outcome, "workflow_missing");
   assert.equal((await owner.getWorkStatus(id)).status, "received");
-  assert.equal((await readRunState(context, runId))?.active, true);
   await cancel("accept", acceptMissing(id));
-  assert.equal((await relay(missingRun))?.state, "delivered");
+  // An open child still blocks recovery when the parent history is gone.
+  assert.equal((await relay(async ({ kind }) => ({ state: kind === "run" ? "open" : "missing" })))?.state, "pending");
+  await asOwner(`insert into public.items_projection values ($1,'other','task','running',0,'{}',null,'[]',1,'start')`, [
+    projectId,
+  ]);
+  const missing = async () => ({ state: "missing" }) as const;
+  assert.equal((await relay(missing))?.state, "pending");
+  await asOwner("update public.items_projection set status='closed' where item_id='other'");
+  assert.equal((await relay(missing))?.state, "delivered");
   assert.equal((await owner.getWorkReason(id)).endReason, "workflow_end_unproven");
   assert.equal((await readRunState(context, runId))?.state.tag, "cancelled");
 });
@@ -1908,22 +2269,28 @@ test("a waiting start checks readiness under the start lock", async (t) => {
 
 // Why: activation must wait for a start that already checked its release and is still storing the intake.
 test("release activation cannot overtake a start that checked its release", async (t) => {
-  const { context, start } = await setup(t);
+  const { context, projectId, start } = await setup(t);
   const operator = await operatorClient();
   try {
     await operator.query("begin");
-    await operator.query("lock table public.intakes in share mode");
+    await operator.query(`set local app.project_id='${projectId}'`);
+    // The same try of the ticket stops this start at its insert. A table lock would also stop those of other test files.
+    await operator.query(
+      `insert into public.intakes values
+       ($1,'held','tracker:workspace-1','id-EX-1',1,'held','task','{}','{}',null,null,now())`,
+      [projectId],
+    );
     const started = start("first");
     await waiting(operator, 1);
     const refused = assert.rejects(
       recordRuntimeRelease(context, { workflowId: "next-release", effectSeq: 0 }, aRelease({ releaseId: "second" })),
       /Changing the active release while items are open/,
     );
-    // Keep both promise rejections observable after releasing the test's table lock.
+    // Keep both promise rejections observable after releasing the start.
     const outcomes = Promise.all([started, refused]);
     void outcomes.catch(() => {});
     await waiting(operator, 2);
-    await operator.query("commit");
+    await operator.query("rollback");
     assert.equal((await outcomes)[0].disposition, "applied");
   } finally {
     await operator.end();
@@ -2043,11 +2410,8 @@ async function postedQuestion(t: TestContext, text: string, options: string[]) {
 test("the owner sees the writer's choices while idle and the selected option in order with remarks", async (t) => {
   const text = "Warn?\nYou\x1b[2J";
   const options = ["No", "Yes\u202e"];
-  const { owner, member, unverified, stranger, baseUrl, scope, read, asOwner, waitUntil } = await postedQuestion(
-    t,
-    text,
-    options,
-  );
+  const { client, owner, member, unverified, stranger, baseUrl, scope, read, asOwner, waitUntil } =
+    await postedQuestion(t, text, options);
   const { itemId, runId } = scope;
   for (const client of [member, unverified, stranger])
     await assert.rejects(client.getWriterConversation(itemId), problem("access_denied"));
@@ -2064,6 +2428,7 @@ test("the owner sees the writer's choices while idle and the selected option in 
     state: "open",
   };
   assert.deepEqual(await read(), { ...scope, revision: "1", reviewedThrough: 1, entries: [question] });
+  assert.deepEqual(await client("chat").getWriterConversation(itemId), await read());
   const state = await mkdtemp(join(tmpdir(), "factory-conversation-"));
   t.after(() => rm(state, { recursive: true, force: true }));
   const cli = (...args: string[]) => talkCli(baseUrl, state, ...args);
@@ -2102,7 +2467,7 @@ test("the owner sees the writer's choices while idle and the selected option in 
   );
   assert.doesNotMatch(cli("status", itemId), /talk item-writer/);
   // Fill the wire text limit. The answer cites an option without repeating its text.
-  const remaining = 65536 - Buffer.byteLength(options.join("") + "Keep it");
+  const remaining = 65536 - Buffer.byteLength(`${options.join("")}Keep it`);
   await asOwner("update public.messages set body=jsonb_set(body,'{body,value,data,text}',to_jsonb(repeat('x',$1)))", [
     remaining,
   ]);
@@ -2290,8 +2655,8 @@ test("research starts two read-only stages with a research objective", async (t)
   assert.equal(plans.match(/"provider":"claude"/g)?.length, 2);
 });
 
-async function awaitingDirection(t: TestContext) {
-  const project = await setup(t, { scan: true });
+async function awaitingDirection(t: TestContext, opened?: Awaited<ReturnType<typeof setup>>) {
+  const project = opened ?? (await setup(t, { scan: true }));
   const { projectId, asOwner, owner } = project;
   const { itemId } = await startRun(project, "brief");
   async function complete(stageId: string, result: ReturnType<typeof briefOf> | ReturnType<typeof reportOf>) {

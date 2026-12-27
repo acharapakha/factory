@@ -1,9 +1,10 @@
 // A restart uses only what a successful setup left behind. Inspection never dispatches work.
 import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { lstatSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { readState } from "../../apps/api/src/bindings/project-requests.ts";
 import type { ProjectId } from "../../packages/contracts/src/index.ts";
 import { CONTROL_QUEUE } from "../../packages/contracts/src/temporal.ts";
 import { EFFECT_OPERATION_FINAL } from "../../packages/domain/effects/src/machines/effect_operation.generated.ts";
@@ -94,7 +95,7 @@ function checkContainers(
 function volumes(
   config: Compose,
   env: NodeJS.ProcessEnv,
-  state: "save" | "running" | "down" | "inspection" | "postgres",
+  state: "save" | "running" | "down" | "inspection" | "postgres" | "recheck",
   cwd = directory,
 ) {
   function docker(...args: string[]) {
@@ -111,15 +112,21 @@ function volumes(
       throw new Error("Cannot verify the local stack.");
     }
   }
-  const names = Object.values(config.volumes).map(({ name }) => name);
   const postgres = config.volumes["postgres-data"]?.name;
   if (!postgres) throw new Error("No database volume in the local stack.");
+  const names = state === "recheck" ? [postgres] : Object.values(config.volumes).map(({ name }) => name);
   const found: { Name: string; CreatedAt: string; Labels: Record<string, string> }[] = JSON.parse(
     docker("volume", "inspect", ...names),
   );
   // A different Compose project can have the volume mounted even when our own stack is down.
   const mountedBy = docker("ps", "-q", "--no-trunc", "--filter", `volume=${postgres}`);
-  if (state === "running" || state === "inspection" || state === "postgres") {
+  if (state === "recheck") {
+    const id = docker("compose", "ps", "-q", "postgres");
+    if (!id) throw new Error("Postgres is down.");
+    const db: Container[] = JSON.parse(docker("inspect", "--type", "container", id));
+    const selected = db.filter((c) => c.Id === id);
+    checkContainers(config, selected, postgres, mountedBy, "postgres");
+  } else if (state === "running" || state === "inspection" || state === "postgres") {
     const ids = docker("compose", "ps", "-q").split(/\s+/).filter(Boolean);
     if (!ids.length) throw new Error("The local stack is down.");
     checkContainers(config, JSON.parse(docker("inspect", "--type", "container", ...ids)), postgres, mountedBy, state);
@@ -249,6 +256,51 @@ export function installation(
 type Inventory = Extract<Awaited<ReturnType<ReturnType<typeof migrationPlan>["inventory"]>>, { state: string }>;
 type Project = Inventory["projects"][number];
 
+export const finishAddition = "Start the factory once so it can finish or refuse the project request.";
+
+export function additionProblem(home: string) {
+  const folder = join(home, "project-requests");
+  try {
+    const info = lstatSync(folder, { throwIfNoEntry: false });
+    if (!info) return;
+    if (!info.isDirectory()) return `Cannot read project requests. ${finishAddition}`;
+    for (const name of readdirSync(folder)) {
+      if (!name.endsWith(".state.json")) continue;
+      const request = readState(join(folder, name));
+      if (!request || request.state === "setting_up" || request.state === "starting")
+        return `Unfinished project addition in ${name}. ${finishAddition}`;
+    }
+  } catch {
+    return `Cannot read project requests. ${finishAddition}`;
+  }
+}
+
+const workLists = [
+  "intakes",
+  "items",
+  "stepIds",
+  "runs",
+  "deliveries",
+  "turns",
+  "approvals",
+  "effects",
+  "endedItemIds",
+  "endedRunIds",
+  "endedStepIds",
+] as const;
+
+export function failedWithoutWork(
+  project: { lifecycle: string } & Partial<Record<(typeof workLists)[number], unknown>>,
+) {
+  return (
+    project.lifecycle === "provisioning_failed" &&
+    workLists.every((key) => {
+      const rows = project[key];
+      return Array.isArray(rows) && rows.length === 0;
+    })
+  );
+}
+
 function inventory(env: NodeJS.ProcessEnv): Promise<Inventory | string> {
   return new Promise((resolve) => {
     const options = { cwd: repository, env, timeout: 30_000, killSignal: "SIGKILL" as const, maxBuffer: 1 << 24 };
@@ -311,7 +363,8 @@ async function compare(snapshot: Inventory, address: string, projectId: string) 
   for (const [index, project] of current.entries()) {
     const routes = requests[index]?.routes ?? [];
     const { projectId: id, deliveries } = project;
-    if (configured.includes(id) && project.lifecycle !== "active") blocked.push(`${id} is ${project.lifecycle}`);
+    if (project.lifecycle === "provisioning") blocked.push(`${id} provisioning. ${finishAddition}`);
+    else if (configured.includes(id) && project.lifecycle !== "active") blocked.push(`${id} is ${project.lifecycle}`);
     for (const row of deliveries) {
       const delivery = `${id} ${row.kind} ${row.id} for ${row.target ?? "a wake"}`;
       if (row.state === "dead") owner.push(`${delivery} is dead`);
@@ -326,6 +379,7 @@ async function compare(snapshot: Inventory, address: string, projectId: string) 
     }
     // Inventory includes a final operation only for an unsettled step or an unreleased reservation.
     for (const { operationId, itemId, state, stepTags } of project.effects) {
+      if (state === "planned" && stepTags.length === 0) continue;
       const tags = stepTags.map((tag) => tag ?? "missing tag").join(", ");
       const pending = tags ? ` (pending steps or reservations: ${tags})` : "";
       const operation = `${id} operation ${operationId} is ${state}${pending}`;
@@ -354,7 +408,7 @@ async function compare(snapshot: Inventory, address: string, projectId: string) 
     }
     if (!result) continue;
     if (result.state === "missing_namespace") {
-      blocked.push(`${id} namespace ${result.namespace} is missing`);
+      if (!failedWithoutWork(project)) blocked.push(`${id} namespace ${result.namespace} is missing`);
       continue;
     }
     for (const { route, target, presence } of result.workflows) {
@@ -431,6 +485,12 @@ async function inspectWork(projectId: string, address: string, read: () => Promi
 }
 
 async function report(env: NodeJS.ProcessEnv) {
+  if (!env.FACTORY_SECRETS_ROOT) throw new Error("Missing factory secrets folder.");
+  const problem = additionProblem(dirname(env.FACTORY_SECRETS_ROOT));
+  if (problem) {
+    console.log(`Needs owner: ${problem}\nRecovery check: divergent.`);
+    return { state: "divergent", serve: false };
+  }
   console.log("Checking the database and Temporal.");
   const result = await inspectWork(env.FACTORY_PROJECTS ?? "", env.TEMPORAL_ADDRESS ?? "", () => inventory(env));
   for (const line of result.lines) console.log(line);
@@ -443,7 +503,7 @@ export function verifiedStorage(
   at: Places,
   config: string,
   env: NodeJS.ProcessEnv,
-  state: "running" | "down" | "inspection" | "postgres" | "report",
+  state: "running" | "down" | "inspection" | "postgres" | "report" | "recheck",
 ) {
   const saved = readRecord(join(at.home, "installation.json"));
   const resolved: Compose = JSON.parse(config);
@@ -451,12 +511,15 @@ export function verifiedStorage(
   if (
     saved.settings !== digest(config) ||
     !isDeepStrictEqual(
-      saved.volumes,
+      state === "recheck"
+        ? saved.volumes.filter((v) => v.name === resolved.volumes["postgres-data"]?.name)
+        : saved.volumes,
       volumes(resolved, env, state === "report" ? "running" : state, state === "report" ? directory : "deploy/local"),
     )
   )
     throw new Error("The stack differs from the last successful setup.");
-  if (state !== "report" && (!saved.projectFiles || saved.projectDigest !== digestFiles(saved.projectFiles)))
+  const checkFile = state !== "report" && state !== "recheck";
+  if (checkFile && (!saved.projectFiles || saved.projectDigest !== digestFiles(saved.projectFiles)))
     throw new Error("The project differs from the last successful setup.");
   return saved;
 }

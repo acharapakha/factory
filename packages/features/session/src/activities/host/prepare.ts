@@ -5,7 +5,6 @@ import type { AssemblyReceipt, Fence, ProvisionDisposition } from "@acharapakha/
 import { verifyLaunchContent } from "@acharapakha/factory-contracts/digest";
 import { isCurrent } from "@acharapakha/factory-domain/runs";
 import type { ContainerRuntimeResult } from "@acharapakha/factory-ports/container-runtime";
-import { RuntimeFault } from "@acharapakha/factory-ports/worker-runtime";
 import { validAddress } from "./accounts.ts";
 import type { SessionHostOptions } from "./bindings.ts";
 import { attemptPath, Resources } from "./cleanup.ts";
@@ -81,6 +80,11 @@ export async function prepare(
   const { scope, operationId } = resources;
   try {
     await resources.save();
+    // The token is not bound yet, but control can already tell if recovery stopped this attempt.
+    const token = randomBytes(32).toString("base64url");
+    const tokenHash = hash(token);
+    const bindingStatus = () => host.binding({ projectId, fence: { ...fence }, assemblyDigest, tokenHash });
+    requireHost((await bindingStatus()) !== "attempt_superseded", "attempt_superseded");
     await privateParent(join(root, "turns"));
     const network = made(
       host,
@@ -95,7 +99,10 @@ export async function prepare(
     });
     if (!prepared.ok) {
       // They are not this attempt's folders, so it doesn't remove them.
-      if (prepared.error.kind === "already_prepared") delete resources.plan.folders;
+      if (prepared.error.kind === "already_prepared") {
+        delete resources.plan.folders;
+        await resources.save();
+      }
       throw new Refusal(prepared.error.kind);
     }
     const folders = prepared.value;
@@ -120,8 +127,6 @@ export async function prepare(
     if (resources.plan.workspace === "isolated_clone") await author(box);
     resources.move("materialize");
     await resources.issued();
-    const token = randomBytes(32).toString("base64url");
-    const tokenHash = hash(token);
     resources.move("issue");
     const sink = host.output(structuredClone(receipt));
     /** Aborted once an output held a protected value. The agent has it, so the turn ends as failed for good. */
@@ -168,8 +173,6 @@ export async function prepare(
       "tools_failed",
     );
     resources.tools = tools;
-    const view = take(await host.view.start(receipt), "view_failed");
-    resources.view = view;
     const ready = {
       variant: "ready",
       fence,
@@ -185,7 +188,7 @@ export async function prepare(
     } satisfies ProvisionDisposition;
     async function bindingOf(presented: Fence) {
       requireHost(isCurrent(fence, presented), "attempt_superseded");
-      const status = await host.binding({ projectId, fence: { ...fence }, assemblyDigest, tokenHash });
+      const status = await bindingStatus();
       requireHost(status === "bound", status === "attempt_superseded" ? "attempt_superseded" : "token_unbound");
     }
     async function unchanged(signal: AbortSignal) {
@@ -202,7 +205,6 @@ export async function prepare(
       content,
       folders,
       output,
-      view,
       tools,
       exposed: exposed.signal,
       async bound(presented: Fence, signal: AbortSignal) {
@@ -211,8 +213,8 @@ export async function prepare(
           await unchanged(signal);
         } catch (error) {
           // A stopped version command gives no version. Only a cleanup failure outranks the stop.
-          if (error instanceof RuntimeFault && error.reason.endsWith("_left_behind"))
-            throw new RuntimeLoss(error.errorClass, error.reason);
+          const left = await resources.programFailed(error);
+          if (left) throw new RuntimeLoss(left.errorClass, left.reason);
           interrupted(signal);
           throw error;
         }

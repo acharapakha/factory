@@ -12,6 +12,7 @@ import type {
 } from "@acharapakha/factory-contracts";
 import type { ProjectId } from "@acharapakha/factory-contracts/kernel";
 import type { ActivityName } from "@acharapakha/factory-contracts/temporal";
+import type { WorkInterval } from "@acharapakha/factory-platform-db";
 import { ApplicationFailure } from "@temporalio/workflow";
 
 /** A whole Git commit ID made of one repeated character. */
@@ -134,6 +135,7 @@ export class World {
   /** The session of each start of an agent's sandbox. */
   readonly opened: string[] = [];
   readonly runs = new Map<string, RunRow>();
+  readonly intervals: WorkInterval[] = [];
   readonly turns: TurnRow[] = [];
   /** The request that holds the one slot. */
   slot: string | null = null;
@@ -248,11 +250,15 @@ export class World {
     return made?.journal?.head;
   }
 
+  lastTraversal(itemId: string): string | undefined {
+    return [...this.traversals].findLast(([, owner]) => owner === itemId)?.[0];
+  }
+
   /** The answer of a review, as the owner is shown it: its run completed, and the item has gone on from there. */
   answered(itemId: string): ReviewAnswer["answer"] | undefined {
     const given = this.turns.findLast(({ state, review }) => state === "committed" && review !== undefined);
     const run = this.runs.get(given?.fence.runId ?? "");
-    const last = [...this.traversals].findLast(([, owner]) => owner === itemId)?.[0];
+    const last = this.lastTraversal(itemId);
     return run?.state === "completed" && run.work?.traversalId !== last ? given?.review : undefined;
   }
 

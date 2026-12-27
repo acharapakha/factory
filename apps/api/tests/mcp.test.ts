@@ -251,6 +251,12 @@ test("the service stops unless the approval code is set up, or switched off on t
     /The database credential is not available/,
   );
   const rootProject = "22222222-bbbb-4222-8222-222222222222";
+  const runner = { FACTORY_APPROVAL_CODE: "false", FACTORY_PASSTHROUGH: project, FACTORY_RUNNER_PORT: "0" };
+  refused(runner, /FACTORY_SECRETS_ROOT\/runner\/key is not available/);
+  refused(
+    { ...runner, FACTORY_BOOT_ID: rootProject, FACTORY_READINESS_FILE: join(root, "ready") },
+    /FACTORY_SECRETS_ROOT\/runner\/key is not available/,
+  );
   for (const projects of [rootProject, `${project},${rootProject}`])
     refused(
       { FACTORY_APPROVAL_CODE: "false", FACTORY_PASSTHROUGH: project, FACTORY_PROJECTS: projects, PGHOST: "x" },

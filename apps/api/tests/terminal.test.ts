@@ -63,21 +63,25 @@ test("capabilities describe registration and hide inaccessible projects", async 
   assert.deepEqual((await alice.getProjectCapabilities()).operations, ["GetProjectCapabilities", "GetWorkStatus"]);
   assert.deepEqual((await client("synthetic-bob").getCapabilities()).authorizedChoices, []);
   const problems = [];
-  for (const [token, project] of [
-    ["synthetic-bob", "proj-1"],
-    ["synthetic-alice", "missing"],
+  for (const [token, path] of [
+    ["synthetic-bob", "proj-1/capabilities"],
+    ["synthetic-alice", "missing/capabilities"],
+    ["synthetic-alice", "proj-1/runs/run-1/activity"],
+    ["synthetic-alice", "proj-1/work/item-1/timing"],
   ] as const) {
-    const response = await fetch(`${baseUrl}/v1/projects/${project}/capabilities`, {
+    const response = await fetch(`${baseUrl}/v1/projects/${path}`, {
       headers: { authorization: `Bearer ${token}` },
     });
     assert.equal(response.status, 404);
+    assert.equal(response.headers.get("cache-control"), "no-store");
     const value: unknown = await response.json();
-    assert.ok(typeof value === "object" && value !== null && "correlationId" in value);
+    assert.ok(typeof value === "object" && value !== null && "correlationId" in value && "code" in value);
     const { correlationId, ...problem } = value;
     assert.equal(typeof correlationId, "string");
     problems.push(problem);
   }
-  assert.deepEqual(problems[0], problems[1]);
+  assert.equal(problems[0]?.code, "access_denied");
+  for (const problem of problems.slice(1)) assert.deepEqual(problem, problems[0]);
 });
 
 // A caller can bypass discovery and post directly. Refuse before reaching the write handler.

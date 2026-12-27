@@ -22,8 +22,18 @@ import {
   type Stack,
 } from "./factory.ts";
 import { directory } from "./launch.ts";
-import { offline, requireClear, selected } from "./maintenance.ts";
-import { verifiedStorage } from "./recovery.ts";
+import {
+  checkLauncher,
+  clearAdditionHold,
+  freezeUpdate,
+  offline,
+  onlyMaintenance,
+  projectFiles,
+  requireClear,
+  selected,
+  waitForAdditions,
+} from "./maintenance.ts";
+import { failedWithoutWork, finishAddition, verifiedStorage } from "./recovery.ts";
 
 const run = promisify(execFile);
 const hour = 3_600_000;
@@ -82,7 +92,7 @@ async function admission(owner: Owner, projects: readonly string[], draining: bo
 
 const outstanding = ["intakes", "items", "runs", "deliveries", "turns", "approvals", "effects"] as const;
 type Project = { projectId: ProjectId; lifecycle: string; effects: { state: string; stepTags: unknown[] }[] } & Record<
-  (typeof outstanding)[number],
+  (typeof outstanding)[number] | "stepIds" | "endedItemIds" | "endedRunIds" | "endedStepIds",
   unknown[]
 >;
 
@@ -106,7 +116,7 @@ export async function blockers(at: Places, stack: Stack, served: readonly string
   for (const project of current) {
     const { projectId } = project;
     if (!validateProjectId(projectId)) throw new Refused("Invalid project in the inventory.");
-    if (project.lifecycle === "provisioning") found.push(`${projectId} provisioning`);
+    if (project.lifecycle === "provisioning") throw new Refused(`${projectId} provisioning. ${finishAddition}`);
     for (const name of outstanding) {
       const rows = project[name];
       if (!Array.isArray(rows)) throw new Refused("The installed inventory is incomplete.");
@@ -118,7 +128,9 @@ export async function blockers(at: Places, stack: Stack, served: readonly string
       if (count) found.push(`${projectId} ${name}: ${count}`);
     }
   }
-  return found.length ? found : outsideWork(at, stack, current);
+  if (found.length) return found;
+  const failed = new Set(current.filter(failedWithoutWork).map((p) => p.projectId));
+  return outsideWork(at, stack, current, undefined, (id) => failed.has(id));
 }
 
 /** Leave the old build in charge, including on timeout. An explicit abort must not be undone by the next poll. */
@@ -159,9 +171,8 @@ export async function waitForUpdate(
 }
 
 /** The installed API can serve fewer projects than have files. Name them in FACTORY_PROJECTS then. */
-export async function servedProjects(at: Places, env: NodeJS.ProcessEnv) {
-  const local = (await localProjects(at, env)).map(({ projectId }) => projectId);
-  const projects = env.FACTORY_PROJECTS?.split(",").map((id) => id.trim()) ?? local;
+export function servedProjects(at: Places, env: NodeJS.ProcessEnv, local: readonly string[]) {
+  const projects = env.FACTORY_PROJECTS?.split(",").map((id) => id.trim()) ?? [...local];
   if (
     !(local.length
       ? projects.some((id) => local.includes(id))
@@ -179,7 +190,17 @@ async function main(env: NodeJS.ProcessEnv) {
     throw new Refused("Usage: update.ts drain|legacy|stopped [COMMAND [ARG...]]|abort");
   const home = places();
   if (command.length) return offline(home, env, command, "update");
-  const projects = await servedProjects(home, env);
+  using _command = onlyMaintenance(home);
+  using _held = action === "stopped" ? onlyStart(home) : undefined;
+  const until = Date.now() + hour;
+  if (action === "drain") requireClear(home);
+  const launcher = action === "drain" ? await waitForAdditions(home, "update", until) : undefined;
+  // An unfinished addition must not keep the owner from opening admission again.
+  const files =
+    action === "abort"
+      ? (await localProjects(home, env)).map(({ projectId }) => projectId)
+      : await projectFiles(home, env, action === "stopped");
+  const projects = servedProjects(home, env, files);
   let owner: Owner | undefined;
   const history: string[] = [];
   if (action === "abort" || action === "drain") {
@@ -209,10 +230,10 @@ async function main(env: NodeJS.ProcessEnv) {
       projects.filter((id) => !history.includes(id)),
     );
     requireClear(home);
+    clearAdditionHold(home);
     console.log("Admission is open.");
   };
   if (action === "abort" && owner && !history.length) return abort(owner);
-  using _held = action === "stopped" ? onlyStart(home) : undefined;
   const { at, env: chosen, config: managed } = selected(home, env, "deploy/local");
   if (action === "stopped") {
     const found = await previousStart(at, env, "stopped");
@@ -236,6 +257,7 @@ async function main(env: NodeJS.ProcessEnv) {
       throw new Refused("A project served only for history is not archived.");
     return abort(owner);
   }
+  if (action === "drain") freezeUpdate(home, files);
   await waitForUpdate(
     owner,
     projects.filter((id) => !history.includes(id)),
@@ -243,9 +265,10 @@ async function main(env: NodeJS.ProcessEnv) {
       if (managed) verifiedStorage(at, managed, settings, "running");
       return blockers(at, stack, projects, history);
     },
-    action === "stopped" ? 0 : hour,
+    action === "stopped" ? 0 : Math.max(0, until - Date.now()),
     home,
   );
+  if (launcher) await checkLauncher(home, launcher);
 }
 
 if (import.meta.main) {

@@ -8,6 +8,7 @@ import {
   readReceipt,
   StorageRefusal,
 } from "@acharapakha/factory-platform-db";
+import { isChat } from "./chat-login.ts";
 import { type Binding, OperationProblem } from "./http.ts";
 
 export type Repositories = Pick<ReturnType<typeof openRepositories>, "resolveScope">;
@@ -28,6 +29,10 @@ export async function openForOwner(...[db, caller, projectId]: Parameters<typeof
   const context = await open(db, caller, projectId);
   return context && isOwner(context) ? context : undefined;
 }
+
+/** As `openForOwner`, and also for a chat of the project's owner. Only what a chat may do asks for this one. */
+export const openForOwnerOrChat = (...[db, caller, projectId]: Parameters<typeof open>) =>
+  (isChat(caller) ? open : openForOwner)(db, caller, projectId);
 
 /** The parts of a command that the HTTP binding has already checked against its schema. */
 export function readCommand(input: unknown) {

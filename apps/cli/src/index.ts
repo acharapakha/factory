@@ -1,10 +1,9 @@
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 import { parseArgs } from "node:util";
+import { commandLine, PROGRAM, reasonText } from "@acharapakha/factory-contracts/words";
 import { InputCancelled, NoTerminal } from "./input-errors.ts";
 import { ticketPreviewRefusal } from "./preview-refusal.ts";
-import { commandLine, PROGRAM } from "./program.ts";
-import { reasonText } from "./reason-text.ts";
 import { refusalMessage } from "./refusal-message.ts";
 
 export { commandVerb, createCommands, environmentBinding } from "./commands.ts";
@@ -195,6 +194,9 @@ export function createRegistry(): { add(verb: Verb): void; run(argv: readonly st
         return EXIT[status];
       };
       if (broken !== undefined) return fail("refused", `a command could not be added: ${broken}`);
+      // parseArgs would keep the last one and drop the others, so the command could go to the wrong project.
+      if (tokens.filter((token) => token.kind === "option" && token.name === "project").length > 1)
+        return fail("usage", "Give --project only once.");
 
       // The verb is the first argument that is neither a global option nor the value of one.
       const at = tokens.find((token) => token.kind === "positional")?.index;

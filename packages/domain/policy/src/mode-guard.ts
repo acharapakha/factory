@@ -28,6 +28,7 @@ const GUARDED = [
   "packages/features/projects/src/switches.ts",
   "packages/connectors/github/src/changed-files.ts",
   "packages/platform-db/src/statements/project-active.ts",
+  "apps/api/src/bindings/chat-login.ts",
   "apps/api/src/bindings/program-reach.ts",
   "apps/api/src/bindings/readiness.ts",
   "apps/api/src/bindings/switches.ts",
@@ -49,9 +50,11 @@ const WATCHED = new Map([
       "isOwner",
       "isProjectActive",
       "methodOf",
+      "openToRead",
       "ownerScope",
       "programMay",
       "programMayWithdraw",
+      "readsFor",
       "roleOf",
       "roleOfCaller",
     ],
@@ -60,22 +63,28 @@ const WATCHED = new Map([
   ["packages/platform-db/src/directory.ts", ["active"]],
   [
     "packages/platform-db/src/repositories/approvals.ts",
-    ["approveWithoutOwner", "mayApprove", "nothingCritical", "ownerInput", "projectActive"],
+    ["approveWithoutOwner", "chatOf", "mayApprove", "nothingCritical", "ownerInput", "projectActive"],
   ],
   ["packages/platform-db/src/repositories/projects.ts", ["projectActive"]],
-  ["packages/platform-db/src/repositories/activity.ts", ["actsFor", "grantee", "isOwner", "sponsor"]],
+  ["packages/platform-db/src/statements/assemblies.ts", ["lastReview", "selectedRun"]],
+  ["packages/platform-db/src/repositories/activity.ts", ["actsFor", "chatOf", "grantee", "isOwner", "sponsor"]],
   ["packages/features/broker/src/activities/authority.ts", ["approverConfigured", "approverEligible"]],
   ["packages/features/broker/src/activities/dispatch.ts", ["approval_not_usable"]],
   ["packages/features/ship/src/activities/assess.ts", ["mark", "markEvidence", "markOf"]],
-  ["packages/features/ship/src/activities/bind.ts", ["critical", "markInputs", "ownerInput"]],
+  ["packages/features/ship/src/activities/bind.ts", ["critical", "markInputs", "ownerInput", "review", "reviewer"]],
   [
     "packages/features/ship/src/activities/store.ts",
-    ["critical", "ownerInput", "sentBack", "takenBack", "ticketNamed"],
+    ["critical", "ownerInput", "review", "reviewer", "sentBack", "takenBack", "ticketNamed"],
   ],
   ["packages/features/session/src/activities/host/push.ts", ["leadsToOne", "protectedPaths", "unnamed", "unsafeLink"]],
   ["packages/features/projects/src/api/index.ts", ["approvalCode", "criticalPathsOf", "passthrough", "passthroughOf"]],
   ["apps/api/src/bindings/approvals.ts", ["approvalCode", "owner", "passthrough", "ready"]],
-  ["apps/api/src/bindings/items.ts", ["approvalCode", "approving", "owner", "passthrough", "programReach", "ready"]],
+  ["apps/api/src/bindings/commands.ts", ["isChat", "openForOwnerOrChat"]],
+  ["apps/api/src/bindings/http.ts", ["mayCall"]],
+  [
+    "apps/api/src/bindings/items.ts",
+    ["approvalCode", "approving", "chatReach", "owner", "passthrough", "programReach", "ready", "served"],
+  ],
   ["apps/api/src/bindings/serve.ts", ["approvalCode", "approvalNeedsCode", "passthrough", "programsMayApprove"]],
   [
     "apps/worker/src/bindings/shipping.ts",
@@ -94,7 +103,16 @@ const WATCHED = new Map([
   ["apps/worker/src/bindings/worker.ts", ["criticalPaths", "passthrough", "programsMayApprove"]],
   [
     "deploy/local/launch.ts",
-    ["FACTORY_BOOT_ID", "FACTORY_READINESS_FILE", "approvalCode", "compatible", "passthrough", "publish", "ready"],
+    [
+      "FACTORY_BOOT_ID",
+      "FACTORY_READINESS_FILE",
+      "approvalCode",
+      "compatible",
+      "passthrough",
+      "publish",
+      "ready",
+      "served",
+    ],
   ],
   [
     "deploy/local/projects.ts",
@@ -119,7 +137,10 @@ const codeOf = (part: string) => (part.startsWith("/") ? " " : /^["'].* /.test(p
 function piecesWith(name: string, text = ""): string {
   const code = text.replace(NOTES, codeOf).replace(/\s+/g, " ");
   const named = new RegExp(`\\b${name}\\b`);
-  const pieces = code.split(/[;,{}]/).map((piece) => piece.trim());
+  // A statement's SQL and decoder both decide what counts, even when neither repeats its name.
+  const pieces = code
+    .split(name === "lastReview" || name === "selectedRun" ? /\bexport / : /[;,{}]/)
+    .map((piece) => piece.trim());
   return JSON.stringify(pieces.filter((piece) => named.test(piece)).sort());
 }
 const decisionsTouched = ({ path, before, after }: ChangedFile) =>

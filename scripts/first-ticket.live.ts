@@ -37,6 +37,7 @@ function codeOf(seed: Buffer): string {
 }
 
 /** When the worker is killed. After the push is the hardest moment: it went out, and nothing here knows. */
+// biome-ignore lint/suspicious/noUndeclaredEnvVars: This live proof runs directly.
 const moment = process.env.FIRST_TICKET_WORKER_DIES ?? "after the push";
 /**
  * With one of the moments a second agent reads the change before the owner is asked. It is the one with a join, because
@@ -63,6 +64,7 @@ async function machine(workType: string) {
   const docker = (...args: string[]) =>
     execFileSync("docker", args, { cwd: inRepository("deploy/local"), env, encoding: "utf8" });
   const image = docker("image", "inspect", "sandbox-base:local", "--format", "{{index .RepoDigests 0}}").trim();
+  // biome-ignore lint/suspicious/noUndeclaredEnvVars: This live proof uses the Docker endpoint of its caller.
   const dockerSocket = /^unix:\/\/(.*)$/.exec(process.env.DOCKER_HOST ?? "")?.[1] ?? "/var/run/docker.sock";
   const scanner = (await node("packages/platform/scan/scripts/fetch-gitleaks.ts")).trim();
   const project = readProject(at);
@@ -93,6 +95,7 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
   const output: string[] = [];
   const report = (line: string) => {
     output.push(line);
+    // biome-ignore lint/suspicious/noUndeclaredEnvVars: This live proof runs directly.
     if (process.env.FIRST_TICKET_LOG) console.error(`${new Date().toISOString()} ${line}`);
   };
   const started = new Set<string>();
@@ -239,7 +242,7 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
     assert.deepEqual(writes(), [], "something left before the approval");
     const { text: told } = await factory(["status", itemId]);
     if (reviewed) {
-      // What the reviewer answered is there in time, and its objection stops nothing.
+      // What the reviewer answered is there in time, and its objection doesn't keep the request from the owner.
       const review = { variant: "answered", answer: "ask_owner", summary: "It changes the greeting." };
       assert.partialDeepStrictEqual(waiting.review, review);
       assert.match(told, /unsure: "Is this the wanted greeting\?" in "greeting\.txt"/);
@@ -254,9 +257,10 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
   await assert.rejects(waitForUpdate(undefined, projects, inspect, 0), /approvals/);
   await assert.rejects(waitForUpdate(owner, projects, inspect, 0), new RegExp(itemId));
   assert.equal((await gate()).draining, true);
-  // Were every real change critical, nobody could ever approve for the owner.
+  // Were every real change critical, nobody could ever approve for the owner. A reviewer's objection is for them alone.
   const firstCard = await factory(["approve", firstId, "--full"]);
-  assert.match(firstCard.text, /No fixed rule calls this change critical/, firstCard.text);
+  const objection = /MAKE A CRITICAL CHANGE.*review_objection: The reviewer asks you to look at this change\./s;
+  assert.match(firstCard.text, reviewed ? objection : /No fixed rule calls this change critical/, firstCard.text);
   const back = await factory(["send-back", firstId, OWNERS_NOTE]);
   assert.equal(back.code, 0, back.text);
   // The next run gets the owner's words and goes on from the first change, or it would have nothing new to commit.
@@ -303,6 +307,7 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
     card = (await factory(["approve", nextId, "--full"])).text;
     assert.match(card, /The target branch "main" has moved\./);
     assert.match(card, /no second agent has read it/);
+    assert.match(card, objection, "the join hides what the reviewer said about the commit before it");
     // The join began no other review, and the owner must not take the one there was for one of this commit.
     const { text: joined } = await factory(["status", itemId]);
     const { review } = JSON.parse((await factory(["status", itemId, "--json"])).text);

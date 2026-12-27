@@ -22,6 +22,7 @@ import {
 import { digest } from "@acharapakha/factory-contracts/digest";
 import type { AssignmentId, CommandId, ItemId, ProjectId } from "@acharapakha/factory-contracts/kernel";
 import type { ActivityName } from "@acharapakha/factory-contracts/temporal";
+import { temporalLog } from "@acharapakha/factory-testkit/temporal-log";
 import { TestWorkflowEnvironment } from "@temporalio/testing";
 import { bundleWorkflowCode, Worker, type WorkflowBundleWithSourceMap } from "@temporalio/worker";
 import { ApplicationFailure } from "@temporalio/workflow";
@@ -294,6 +295,7 @@ export function healthy(): Fakes {
       stored.revision += 1;
       return { itemId, revision: stored.revision, recordedAt: AT };
     },
+    "pipeline.takeTurn.v1": async () => "granted",
     "pipeline.assessStage.v1": async ({ requestId, ...stageOf }) => ({
       variant: "passed",
       evidence: { ...stageOf, assessmentRef: `sa-${requestId}`, outputs: [], checkpoints: [] },
@@ -371,6 +373,7 @@ function bundle(): Promise<WorkflowBundleWithSourceMap> {
   // Every worker parses the bundle and its source map. A map without the sources' text takes half the time, and an
   // error still names its file and line.
   bundling ??= bundleWorkflowCode({
+    logger: temporalLog,
     workflowsPath: fileURLToPath(new URL("./test-workflows.ts", import.meta.url)),
     webpackConfigHook: (config) => ({ ...config, devtool: "inline-nosources-source-map" }),
   });

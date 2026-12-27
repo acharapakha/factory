@@ -206,6 +206,72 @@ describe("WorkItemWorkflow", () => {
       );
     });
 
+  // Why: a closed item gives its place to the next one, while the test's sandbox would still run on the host.
+  test("a cancelled bug closes only after its reproduction is over", async () => {
+    const { entry } = shippedType("bug");
+    const plan = (id: string) =>
+      stage({ taskId: id as AssignmentId, provider: "claude", profileId: "default", roleMode: "code" });
+    const started = Promise.withResolvers<void>();
+    const over = Promise.withResolvers<void>();
+    const host = await Worker.create({
+      connection: lab.env.nativeConnection,
+      taskQueue: "run.fixture",
+      activities: contractChecked({
+        "session.reproduce.v1": async ({ resultDigest }) => {
+          started.resolve();
+          await over.promise;
+          return { resultDigest, outcome: { variant: "refused", reason: "already_passes" } };
+        },
+      }),
+    });
+    await host.runUntil(() =>
+      lab.item(
+        {
+          workDefinition: entry.definition,
+          stagePlans: { triage: plan("triage"), reproduce: plan("test"), implement: stage(task("writer")) },
+        },
+        {
+          "pipeline.assessStage.v1": async ({ requestId, untrustedReproduction: _, ...scope }) =>
+            scope.stageId === "reproduce"
+              ? {
+                  variant: "pending",
+                  evidenceRef: "test",
+                  reproduction: {
+                    itemId: scope.itemId,
+                    projectId: scope.projectId,
+                    traversalId: scope.traversalId,
+                    hostId: "fixture",
+                    repository: "repo",
+                    resultDigest: DIGEST,
+                  },
+                }
+              : {
+                  variant: "passed",
+                  evidence: {
+                    ...scope,
+                    assessmentRef: requestId,
+                    outputs: [{ outputId: "triage", outputRef: requestId }],
+                    checkpoints: [],
+                  },
+                },
+        },
+        async (item) => {
+          try {
+            await started.promise;
+            await item.command({ variant: "cancel" });
+            await new Promise((resolve) => setTimeout(resolve, 1_000));
+            // Waiting for the result would let the server skip to the end of the activity's time.
+            const { status } = await lab.env.client.workflow.getHandle(`wi/${item.itemId}`).describe();
+            assert.equal(status.name, "RUNNING");
+          } finally {
+            over.resolve();
+          }
+          assert.equal((await item.result()).item.tag, "cancelled");
+        },
+      ),
+    );
+  });
+
   describe("intake", () => {
     // Why: a held record must not start work, and its next signal must be able to admit it.
     test("a held record waits for its next signal, then runs to the end", async () => {

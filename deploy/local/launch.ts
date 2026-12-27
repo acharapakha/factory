@@ -46,6 +46,13 @@ export function compatible(projects: readonly LocalProject[]) {
     throw new Error("Set passthrough: false in every project when starting several projects.");
 }
 
+/** What a line of the runner says about the program checks of a project. New tickets need confirmed ones. */
+export function checkReport(line: string, projectId: string): "confirmed" | "closed" | "waiting" | undefined {
+  if (line.startsWith(`API confirmed program checks for ${projectId}: `)) return "confirmed";
+  if (line.startsWith(`No program checks remain for ${projectId}.`)) return "closed";
+  if (line.startsWith(`Waiting for the API to confirm program checks for ${projectId}.`)) return "waiting";
+}
+
 /** Plan each stage from what actually started. The API can still answer the owner when no agent can work. */
 export function launch(
   home: string,
@@ -61,7 +68,8 @@ export function launch(
 ) {
   const bootId = randomUUID();
   const file = join(home, "readiness.json");
-  const publish = (ready: string[]) => write(file, JSON.stringify({ bootId, ready }));
+  let served: string[] = [];
+  const publish = (ready: string[]) => write(file, JSON.stringify({ bootId, served, ready }));
   const clear = () => publish([]);
   clear();
   const several = projects.length > 1;
@@ -108,6 +116,9 @@ export function launch(
     } else select(await directory(jobs.migration.env));
     for (const project of selected) project.checkFile();
     const recoveryOnly = satOut.includes("recovery check");
+    // A project stays readable even if its worker or runner subsequently stops.
+    served = selected.map((p) => p.projectId);
+    publish([]);
     const api = jobs.api(selected, recoveryOnly);
     const start = afterUpdate && selected.length ? [rehearse(jobs.close(selected))] : [];
     const history = archived.length ? { FACTORY_ARCHIVED_PROJECTS: archived.join(",") } : {};
@@ -115,7 +126,7 @@ export function launch(
       rehearse({ ...api, env: { ...api.env, ...history, FACTORY_BOOT_ID: bootId, FACTORY_READINESS_FILE: file } }),
     );
     if (!selected[0]) return start;
-    start.push(rehearse(jobs.board(selected[0])));
+    start.push(...jobs.board(selected[0]).map(rehearse));
     if (recoveryOnly) return start;
     const proxy = jobs.proxy;
     if (restored) {
@@ -128,6 +139,10 @@ export function launch(
 
   const withWorker = ({ ready }: StartupProgress) =>
     selected.filter((p) => ready.some((r) => r.name === name("worker", p)));
+  // For the startup message only. Intake checks the API's current passes on every new ticket.
+  const confirmed = new Set<string>();
+  const reported = new Set<string>();
+  let reportsChanged: (() => void) | undefined;
   const runnerFirst = restored && !several;
   const start =
     (role: "worker" | "runner"): ProgramStage =>
@@ -139,6 +154,16 @@ export function launch(
           rehearse({
             ...jobs[role](p),
             name: name(role, p),
+            ...(role === "runner" && {
+              onLine(line: string) {
+                const said = checkReport(line, p.projectId);
+                if (!said) return;
+                if (said === "confirmed") confirmed.add(p.projectId);
+                else if (said === "closed") confirmed.delete(p.projectId);
+                reported.add(p.projectId);
+                reportsChanged?.();
+              },
+            }),
             ...(several && { project: p.projectId }),
             maySitOut: several || (role === "runner" && restored) ? "continue" : true,
           }),
@@ -147,6 +172,8 @@ export function launch(
   const workers = start("worker");
   const runner = start("runner");
   let ready: string[] = [];
+  // Start the deadline when readiness is published. Only the startup message waits for it.
+  let firstReports = Promise.resolve();
   const admit: ProgramStage = (progress) => {
     ready = withWorker(progress)
       .filter((p) =>
@@ -156,6 +183,20 @@ export function launch(
       )
       .map((p) => p.projectId);
     publish(ready);
+    const allReported = () => ready.every((id) => reported.has(id));
+    if (!allReported()) {
+      firstReports = new Promise<void>((resolve) => {
+        const finish = () => {
+          clearTimeout(limit);
+          reportsChanged = undefined;
+          resolve();
+        };
+        const limit = setTimeout(finish, 1_000);
+        reportsChanged = () => {
+          if (allReported()) finish();
+        };
+      });
+    }
     return [];
   };
   // One gate covers the installation. If a project cannot serve yet, the owner reopens admission after the repair.
@@ -173,14 +214,18 @@ export function launch(
     selected = selected.filter((p) => p.projectId !== id);
     ready = ready.filter((other) => other !== id);
     publish(ready);
+    reportsChanged?.();
     // Exit 75 leaves a project selected for recovery, even when it cannot admit new work.
     return selected.length > 0;
   };
   const status = () => {
-    if (!several || ready.length === projects.length) return "The factory runs";
     const skipped = projects.map((p) => p.projectId).filter((id) => !ready.includes(id));
-    const message = ready.length ? "The factory runs" : "The factory runs for reads and recovery";
-    return `${message}. Projects not serving: ${skipped.join(", ")}`;
+    const waiting = ready.filter((id) => !confirmed.has(id));
+    let message = ready.length ? "The factory runs" : "The factory runs for reads and recovery";
+    if (skipped.length) message += `. Projects not serving: ${skipped.join(", ")}`;
+    if (waiting.length)
+      message += `. New tickets for ${waiting.join(", ")} are closed until the API confirms program checks`;
+    return message;
   };
   const programs = [
     ...(restored
@@ -196,6 +241,10 @@ export function launch(
     ...(runnerFirst ? [runner, workers] : [workers, runner]),
     admit,
     ...(afterUpdate ? [reopen] : []),
+    async () => {
+      await firstReports;
+      return [];
+    },
   ];
   return { programs, clear, onProjectFailure, status, apiOnly: () => !selected.length, reopened: () => reopened };
 }

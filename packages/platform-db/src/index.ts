@@ -8,7 +8,14 @@ export function readiness(role: Service) {
 export type { ProjectContext } from "./bindings.ts";
 export { ProvisionError, type RefusalCode, StorageError, StorageRefusal, TransactionError } from "./errors.ts";
 export { keepReady } from "./lasting.ts";
-export { isOwner, listPositions, openRepositories, readLedger, recordActivity } from "./repositories/activity.ts";
+export {
+  isOwner,
+  listPositions,
+  openRepositories,
+  readLedger,
+  readsAsOwner,
+  recordActivity,
+} from "./repositories/activity.ts";
 export {
   listApprovals,
   listOpenApprovals,
@@ -69,7 +76,14 @@ export {
   submitDirection,
   takeStageTurn,
 } from "./repositories/items.ts";
+export { recoverStageTurns } from "./repositories/lost-items.ts";
 export { readMailbox, readPresentation, redirectDelivery, scanMailbox } from "./repositories/mailbox.ts";
+export {
+  recordTurnTiming,
+  recordWorkInterval,
+  type TurnTiming,
+  type WorkInterval,
+} from "./repositories/observations.ts";
 export type { Intent } from "./repositories/outbox.ts";
 export {
   hasOpenItems,
@@ -121,6 +135,7 @@ export {
   recordItemText,
   recordRunEvidence,
   recordTurnObjective,
+  withheld,
 } from "./repositories/run-evidence.ts";
 export {
   abandonTurn,

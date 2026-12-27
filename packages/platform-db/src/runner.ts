@@ -4,7 +4,7 @@ import { Client, Pool } from "pg";
 import { checkCatalog, checkRoles } from "./catalog.ts";
 import { setupLock } from "./directory.ts";
 import { type Service, type Steps, services } from "./schema.ts";
-import { OPEN_WORK } from "./statements/releases.ts";
+import { needsBuild } from "./statements/releases.ts";
 
 interface Connection {
   readonly host: string;
@@ -211,7 +211,10 @@ async function copy(client: Client, sequence: number, step: Steps[number]) {
  * schema, so its tickets could never end.
  */
 async function neededBuild(client: Client): Promise<string | undefined> {
-  const known = await client.query("select relkind from pg_class where oid=to_regclass('public.project_setups')");
+  const known = await client.query(
+    `select to_regclass('public.stage_turns') is not null as turns, to_regclass('public.human_steps') is not null as humans
+     from pg_class where oid=to_regclass('public.project_setups')`,
+  );
   if (!known.rows.length) return undefined;
   const { rows } = await client.query("select id::text from public.projects order by id");
   for (const { id } of rows) {
@@ -219,7 +222,7 @@ async function neededBuild(client: Client): Promise<string | undefined> {
     const needed = await client.query(
       `select c->>'version' as build from public.active_release a
         join public.runtime_releases r on r.release_id=a.release_id, jsonb_array_elements(r.manifest->'components') c
-        where c->>'kind'='workflow_build' and exists(${OPEN_WORK})`,
+        where c->>'kind'='workflow_build' and (${needsBuild(known.rows[0]?.turns === true, known.rows[0]?.humans === true)})`,
     );
     if (needed.rows[0]) return String(needed.rows[0].build);
   }

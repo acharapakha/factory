@@ -6,7 +6,7 @@
   "type": "module",
   "description": "Every feature, one folder each, with its workflow, control, host and API parts.",
   "ci": {
-    "testShards": 3
+    "testShards": 4
   },
   "exports": {
     "./accounting/activities": "./accounting/src/activities/index.ts",

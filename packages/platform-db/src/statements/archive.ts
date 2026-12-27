@@ -59,13 +59,15 @@ const workKinds = ["item", "intake", "run", "dispatch", "wake", "turn", "human_s
 const kinds = [...workKinds, "approval", "invocation", "operation", "binding"] as const;
 
 /**
+ * An ended item blocks only while its stage may still have a host to clean. The operations below prove its shipment.
  * A tracker update that needs the owner is never sent again, and its ticket may be gone. It must not block for good.
  * Run after locking the project. Only connector bindings live outside its tenant scope.
  */
 export const blockers = declare<[], { kind: (typeof kinds)[number]; id: string }>(
   "private",
   `select case when intake_id is null then 'item' else 'intake' end as kind,coalesce(intake_id,item_id) as id
-     from (${OPEN_WORK}) work
+     from (${OPEN_WORK}) work where intake_id is not null or status not in ('failed','closed','cancelled')
+       or item_id in (select item_id from public.stage_turns where active)
    union all select 'run',run_id from (${runs}) r
    union all select case when kind=1 then 'dispatch' else 'wake' end,id::text from (${deliveries}) d
    union all select 'turn',run_id from (${turns}) t

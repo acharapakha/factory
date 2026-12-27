@@ -3,11 +3,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { FAMILIES, reasonText } from "../apps/cli/src/reason-text.ts";
 import { workText } from "../apps/cli/src/status-text.ts";
-import { filesNamed, warningsIn } from "../apps/web/src/page/card-lines.ts";
 import { itemOf, viewOf } from "../apps/web/src/page/view.ts";
 import { openApproval, sampleBoard } from "../apps/web/tests/examples.ts";
+import { FAMILIES, filesNamed, reasonText, warningsIn } from "../packages/contracts/src/words/index.ts";
 import { NOW, statusCases, statusFacts } from "./apple-words.ts";
 
 const read = (path: string) => readFileSync(join(import.meta.dirname, "..", path), "utf8");
@@ -134,6 +133,9 @@ const LINES: readonly (readonly [source: string | null, example: string, place: 
   ],
   ["Critical or not: unknown, because the factory has no judgment that belongs to this approval.", "", "box"],
   ["No second agent checked this change. Only you and the repository's checks stand before the merge.", "", "box"],
+  ["No valid review of this change is available. Only you can approve it.", "", "box"],
+  ["The reviewer raised an objection. Read it in the item's status before approving.", "", "box"],
+  ["A second agent reviewed this change and raised no objection. That does not approve it.", "", "box"],
 ];
 
 // Why: whoever decides reads the box and may skip the rest. A warning that is only in the long text is easily missed.
@@ -212,7 +214,7 @@ test("a stage can have any name", () => {
   assert.ok(says?.includes('the step "constructor"'), says);
 });
 
-// Why: even with identical files the two clients could pass different facts or clocks to the selector.
+// Why: even with shared words the two clients could pass different facts or clocks to the selector.
 test("the board and terminal tell the same status for the same item and inbox", () => {
   const board = sampleBoard();
   const [row] = board.items;

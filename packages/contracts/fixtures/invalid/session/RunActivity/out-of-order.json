@@ -1,0 +1,35 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "runId": "run-1",
+    "attemptId": "attempt-1",
+    "generation": 1,
+    "phase": "in_turn",
+    "turn": 1,
+    "role": "reviewer",
+    "startedAt": "2026-01-02T03:04:05.000Z",
+    "asOf": "2026-01-02T03:04:44.000Z",
+    "freshness": "running",
+    "rows": [
+      {
+        "sequence": 4,
+        "elapsedMs": 0,
+        "phase": "turn",
+        "tool": null,
+        "status": "working",
+        "callCount": 0,
+        "call": null
+      },
+      {
+        "sequence": 3,
+        "elapsedMs": 3200,
+        "phase": "tool",
+        "tool": "read_file",
+        "status": "finished",
+        "callCount": 1,
+        "call": 1
+      }
+    ]
+  },
+  "rejectedBy": "run-activity"
+}

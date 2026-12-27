@@ -1,10 +1,9 @@
 import { createHash } from "node:crypto";
 import { ApiError, type CallOptions } from "@acharapakha/factory-contracts/sdk";
+import { changeText, commandLine, PROGRAM } from "@acharapakha/factory-contracts/words";
 import type { Approval } from "./approval-card.ts";
-import { changeText } from "./change-text.ts";
 import type { Client, createCommands } from "./commands.ts";
 import type { Verb } from "./index.ts";
-import { commandLine, PROGRAM } from "./program.ts";
 import { ID } from "./receipt-store.ts";
 
 /** The read of the change itself. A server that keeps no changes doesn't offer it. */

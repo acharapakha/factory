@@ -12,32 +12,46 @@ import {
   readPresentation,
   readRunEvidence,
   readRunSettings,
+  readRunState,
   readSettingsLayer,
   readTurnOrigin,
+  recordTurnTiming,
   recordTurnUsage,
   StorageRefusal,
 } from "@acharapakha/factory-platform-db";
 import { ask, HOST_KEY, HOST_PATH, type HostQuestions, MAX_BYTES, readJson } from "../questions.ts";
+import { type activityBuffer, isCurrent } from "./activity.ts";
 
 export { type HostQuestions, profileCheck, type StoredPolicy } from "../questions.ts";
+export { activityBuffer, readRunActivity } from "./activity.ts";
 export { projectSpend } from "./spend.ts";
 
 export interface HostStoreOptions {
   readonly db: Pick<ReturnType<typeof openRepositories>, "resolveScope">;
+  readonly activity?: ReturnType<typeof activityBuffer>;
+  readonly observations?: HostStoreOptions["db"];
   /** The service identity that opens a project. */
   readonly principal: ActorRef;
   /** The runner's project. A question about another one is refused. */
   readonly projectId: string;
+  readonly checked?: HostQuestions["checked"];
 }
 
 /**
  * Answers the session host's questions from PostgreSQL. Each answer about a turn first checks that the attempt that
- * asks is still the live one, and nothing is remembered between two. Only `used` writes.
+ * asks is still the live one. Observations can use their own pool, so a slow write cannot queue ahead of that check.
  */
-export function hostStore({ db, principal, projectId: served }: HostStoreOptions): HostQuestions {
-  async function scopeOf(projectId: string) {
+export function hostStore({
+  db,
+  principal,
+  projectId: served,
+  checked,
+  activity,
+  observations = db,
+}: HostStoreOptions): HostQuestions {
+  async function scopeOf(projectId: string, store = db) {
     if (projectId !== served) throw new StorageRefusal("scope_mismatch");
-    const scope = await db.resolveScope(principal, projectId);
+    const scope = await store.resolveScope(principal, projectId);
     if (!scope.ok) throw new StorageRefusal("scope_mismatch");
     return scope.value;
   }
@@ -70,8 +84,28 @@ export function hostStore({ db, principal, projectId: served }: HostStoreOptions
       const { staged } = await readMailbox(await scopeOf(logicalTurn.projectId), { logicalTurn, fence });
       return staged.map(({ requestIdentity }) => requestIdentity);
     },
+    ...(checked && {
+      async checked(question) {
+        await scopeOf(question.projectId);
+        return checked(question);
+      },
+    }),
     ended: async ({ projectId, runIds }) => readEndedRuns(await scopeOf(projectId), runIds),
     open: async ({ projectId }) => hasOpenItems(await scopeOf(projectId)),
+    ...(activity && {
+      async activity(update) {
+        const received = performance.now();
+        const scope = await scopeOf(update.logicalTurn.projectId, observations);
+        if (!isCurrent(await readRunState(scope, update.fence.runId), update))
+          throw new StorageRefusal("attempt_superseded");
+        activity.publish(update, received);
+        return true;
+      },
+    }),
+    async timing(sample) {
+      await recordTurnTiming(await scopeOf(sample.logicalTurn.projectId, observations), sample);
+      return true;
+    },
     async used(usage) {
       await recordTurnUsage(await scopeOf(served), usage);
       return true;
@@ -92,36 +126,37 @@ function isHostMap(
 /**
  * Serves the questions on IPv4 loopback to the one caller that knows `key`. When a map of projects is given, each
  * project is answered under `/host/v1/projects/<projectId>/<question>`, and the unprefixed `/host/v1/<question>`
- * path stays open only when a single project is served. A refusal carries a code of the store or nothing: a database
- * message can quote stored values.
+ * path stays open only when a single project is served. A map supplier is called once per question.
+ * A refusal carries a code of the store or nothing, since a database message can quote stored values.
  */
 export async function serveHostQuestions(
-  hosts: HostQuestions | ReadonlyMap<string, HostQuestions>,
+  hosts: HostQuestions | ReadonlyMap<string, HostQuestions> | (() => ReadonlyMap<string, HostQuestions>),
   key: string,
   port = 0,
   limits = LIMITS,
 ) {
   if (!HOST_KEY.test(key)) throw new Error("The runner's key is not valid");
   const expected = Buffer.from(digestBytes(Buffer.from(key)));
-  let byProject: Map<string, HostQuestions> | undefined;
-  let single: { host: HostQuestions; projectId?: string } | undefined;
-  if (isHostMap(hosts)) {
+  let projects: (() => ReadonlyMap<string, HostQuestions>) | undefined;
+  let single: HostQuestions | undefined;
+  if (typeof hosts === "function") projects = hosts;
+  else if (isHostMap(hosts)) {
     if (hosts.size === 0) throw new Error("At least one project is required");
-    byProject = new Map();
-    for (const [projectId, store] of hosts.entries()) {
+    const fixed = new Map(hosts);
+    for (const projectId of fixed.keys())
       if (!validateProjectId(projectId)) throw new Error("The runner's project ID is not valid");
-      byProject.set(projectId, store);
-    }
-    if (byProject.size === 1) {
-      const [first] = byProject;
-      if (first) single = { projectId: first[0], host: first[1] };
-    }
-  } else {
-    single = { host: hosts };
-  }
+    projects = () => fixed;
+  } else single = hosts;
 
   function route(path: string): { host: HostQuestions; projectId?: string; question: string } | undefined {
-    if (!path.includes("/")) return single && path ? { ...single, question: path } : undefined;
+    if (!path) return undefined;
+    const byProject = projects?.();
+    if (!path.includes("/")) {
+      if (single) return { host: single, question: path };
+      if (byProject?.size !== 1) return undefined;
+      const [first] = byProject;
+      return first && validateProjectId(first[0]) ? { projectId: first[0], host: first[1], question: path } : undefined;
+    }
     if (!byProject) return undefined;
     const parts = path.split("/");
     if (parts.length !== 3 || parts[0] !== "projects") return undefined;
@@ -149,10 +184,11 @@ export async function serveHostQuestions(
     const presented = /^Bearer (\S+)$/.exec(headers.authorization ?? "")?.[1] ?? "";
     if (!timingSafeEqual(Buffer.from(digestBytes(Buffer.from(presented))), expected)) return reply(401);
     if (request.method !== "POST" || !request.url?.startsWith(HOST_PATH)) return reply(404);
+    if (Number(headers["content-length"]) > MAX_BYTES) return reply(413);
+    const body = await readJson(request);
     const target = route(request.url.slice(HOST_PATH.length));
     if (!target) return reply(404);
-    if (Number(headers["content-length"]) > MAX_BYTES) return reply(413);
-    const answer = ask(target.host, target.question, await readJson(request), target.projectId);
+    const answer = ask(target.host, target.question, body, target.projectId);
     if (!answer) return reply(400);
     const late = Promise.withResolvers<never>();
     const timer = setTimeout(() => late.reject(new Error("The store did not answer in time")), limits.answer);

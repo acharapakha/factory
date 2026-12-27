@@ -31,6 +31,7 @@ import { Connection } from "@temporalio/client";
 import { StartError } from "./database.ts";
 import { operatorError } from "./logins.ts";
 import { addPath } from "./project-add.ts";
+import { type Discovery, findProject, findUsage } from "./project-find.ts";
 import {
   type Env,
   openProjectDatabase,
@@ -236,8 +237,8 @@ async function setUp(file: string, env: Env, { namespace, copy, mergeRule, track
   const pack = { common: packs.common, presets };
   const { project, tracker: linear, pins, required } = readProject(text, machineDefaults(machine, pack), packs, env);
   // Only projects choosing Codex need different defaults. These values identify stored snapshots.
-  const codex = Object.values(project.bindings).some(
-    ({ chain: [id] }) => id && project.profiles[id]?.provider === "codex",
+  const codex = Object.values(project.bindings).some(({ chain }) =>
+    chain.some((id) => project.profiles[id]?.provider === "codex"),
   );
   const defaults = machineDefaults({ ...machine, codex }, pack);
   const addresses = await accountEmails(accountFile, required);
@@ -308,11 +309,12 @@ const fileProblems: Record<string, string> = {
   duplicate_profile: "This ID already names the primary profile.",
   invalid_model_class: "Choose a model class used by a role in the installed packs.",
   model_class_mismatch: "The profile's model class doesn't match this role.",
+  repeated_profile: "The chain names a profile more than once.",
   unknown_profile: "The chain names an unknown profile.",
-  one_profile: "Choose exactly one profile for this role.",
+  one_profile: "Choose at least one profile for this role.",
   inactive_role: "This work type does not use this role. Remove the reference to the inactive role.",
-  missing_lead_binding: "Choose one profile for lead.",
-  missing_validator_binding: "Choose one profile for validator.",
+  missing_lead_binding: "Choose at least one profile for lead.",
+  missing_validator_binding: "Choose at least one profile for validator.",
   unsatisfiable_diversity: "These roles must use different providers.",
   self_distinction: "A role cannot require a different provider from itself.",
   reserved_review_profile: "This name is taken by the generated review profile. Remove the additional profile.",
@@ -451,9 +453,10 @@ export function setupMessage(error: unknown): string {
 export async function projectCommand(
   args: readonly string[],
   env: Env = process.env,
-  outside: Partial<Outside> = {},
+  outside: Partial<Outside & Discovery> = {},
 ): Promise<string> {
   const [verb, file] = args;
+  if (verb === "find") return findProject(args.slice(1), env, readProjectFile, outside);
   if (verb === "settings") return (file === "add" ? addPath : projectSettings)(args.slice(1), env);
   if ((verb === "inventory" || verb === "idle") && args.length === 1) return projectOperator(verb, env);
   if (verb === "archive")
@@ -461,7 +464,7 @@ export async function projectCommand(
   if (verb === "delete") throw new SetupProblem("Deleting a project isn't supported.");
   if ((verb !== "setup" && verb !== "check") || !file || args.length !== 2)
     throw new SetupProblem(
-      `Use: project setup <file>, project check <file>, project inventory, project idle or ${settingsUsage}`,
+      `Use: project setup <file>, project check <file>, ${findUsage}, project inventory, project idle or ${settingsUsage}`,
     );
   if (verb === "check") {
     const { common, presets, roles, workTypes } = await loadPacks();

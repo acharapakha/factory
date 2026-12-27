@@ -21,10 +21,11 @@ Implements the `work-source` port without a Linear app or key. Each call starts 
 
 - **Owns:** the agent's command line and environment, the gate in front of its calls, the check of its event stream, strict decoding of Linear's tool results, the limits to one workspace and its teams, and the confirmation of writes.
 - **Does not own:** any login. It never reads, stores or passes a token. The agent finds its own login through the home folder.
-- **May import:** its own port, the quota reset bound from `contracts`, `platform-host-program`, `marked` and Node's built-in modules.
+- **May import:** its own port, the quota reset bound and project identifier validator from `contracts`, `platform-host-program`, `marked` and Node's built-in modules.
 
 ## Interface
 
+- `findLinearTeam(query, options)` checks the login's workspace with `GetCurrentUser` and searches it with up to five `ListTeams` calls before a team allowlist exists. A complete search must identify exactly one team by key or name for setup. A search that is still incomplete after five calls is settled only by an exact key, which one more call looks up. Otherwise it is ambiguous and returns every team it saw.
 - `linearAgentWorkSource(options)` returns a `WorkSource` with `dispose()`, which kills running agents and waits for them.
   - `organization` is the workspace ID and its name in Linear's web addresses. Every ticket must carry that name in its address. `health()` also checks the ID. For another workspace its reason is `other_organization:<ID>:<name>` of the login's own one, because Linear shows that ID nowhere.
   - `agent` names the Claude Code executable and the plugin that carries the Linear integration: its folder, its name and the name of the server in it. A Linear integration that is not in a plugin is not supported yet.

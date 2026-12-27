@@ -1,5 +1,6 @@
 // Linear work-source connector that works through a short-lived headless agent with the owner's integration.
 
+import { validateId } from "@acharapakha/factory-contracts";
 import type {
   QueueReader,
   WorkSource,
@@ -10,13 +11,16 @@ import type {
 import { type AgentSettings, type Arguments, linearAgent, type linearAgentCalls } from "./agent.ts";
 import {
   category,
+  decodeFoundTeams,
   decodeMembers,
+  decodeTeamSearch,
   decodeTeamStates,
   decodeTeams,
   decodeUser,
   ID,
   MEMBER_FIELDS,
   TEAM_FIELDS,
+  TEAM_SEARCH_FIELDS,
   TEAM_STATE_FIELDS,
   USER_FIELDS,
 } from "./answers.ts";
@@ -78,6 +82,108 @@ const DECLARATIONS: readonly WorkSourceEffectDeclaration[] = [
   declare("work_source_comment", "find_comment_by_marker", ["body"]),
   declare("work_source_create_relation", "find_blocking_relation", []),
 ];
+
+const teamName = (name: string) =>
+  name.trim() === name && /^[^\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]{1,100}$/u.test(name);
+const TEAM_PAGE_SIZE = 50;
+const MAX_TEAM_PAGES = 5;
+
+/** Discover a workspace before there is a project or a team allowlist. No ticket reads are available here. */
+export async function findLinearTeam(
+  query: string,
+  { agent: settings, run = runAgentProcess }: Pick<LinearAgentOptions, "agent" | "run">,
+) {
+  const failed = { ok: false, code: "linear_login" } as const;
+  query = query.normalize("NFC");
+  if (!teamName(query) || !ID.test(settings.plugin) || !ID.test(settings.server)) return failed;
+  const agent = linearAgent({ ...settings }, 60_000, Date.now, run);
+  try {
+    const { organization } = decodeUser(await agent.read("GetCurrentUser", { select: USER_FIELDS }));
+    if (
+      !ID.test(organization.id) ||
+      !ID.test(organization.slug) ||
+      !validateId(`linear:agent:${organization.id}:${organization.slug}`)
+    )
+      return failed;
+    const candidates = new Map<string, { id: string; key: string; name: string }>();
+    const keys = new Set<string>();
+    const add = ({ id, key, name, url }: { id: string; key: string; name: string; url: string }) => {
+      const address = URL.parse(url);
+      const [, slug, section, urlKey] = address?.pathname.split("/") ?? [];
+      if (
+        address?.origin !== "https://linear.app" ||
+        slug !== organization.slug ||
+        section !== "team" ||
+        urlKey?.toLowerCase() !== key.toLowerCase() ||
+        !ID.test(key) ||
+        !validateId(id) ||
+        !teamName(name) ||
+        candidates.has(id) ||
+        keys.has(key)
+      )
+        return false;
+      keys.add(key);
+      candidates.set(id, { id, key, name });
+      return true;
+    };
+    let offset = 0;
+    let totalCount: number | undefined;
+    let hasMore = true;
+    for (let pages = 0; hasMore && pages < MAX_TEAM_PAGES; pages += 1) {
+      const { page, teams } = decodeTeamSearch(
+        await agent.read("ListTeams", {
+          query,
+          ...(offset > 0 && { limit: TEAM_PAGE_SIZE, skip: offset }),
+          select: TEAM_SEARCH_FIELDS,
+        }),
+      );
+      if (page.offset !== offset || page.count > TEAM_PAGE_SIZE || (page.hasMore && page.count === 0)) return failed;
+      offset += page.count;
+      hasMore = page.hasMore;
+      totalCount ??= page.totalCount;
+      if (
+        totalCount !== undefined &&
+        ((page.totalCount !== undefined && page.totalCount !== totalCount) ||
+          (hasMore ? offset >= totalCount : offset !== totalCount))
+      )
+        return failed;
+      if (!teams.every(add)) return failed;
+    }
+    const wanted = query.toLowerCase();
+    // Of more teams than are read here, only an exact key still names one.
+    let byKey = false;
+    if (hasMore && ID.test(query)) {
+      const answer = await agent.read("RetrieveEntities", {
+        entities: [{ type: "Team", id: query }],
+        selectByType: { Team: TEAM_SEARCH_FIELDS },
+      });
+      const [team, ...others] = decodeFoundTeams(answer);
+      if (team) {
+        const seen = candidates.get(team.id);
+        const same = seen ? seen.key === team.key && seen.name === team.name : add(team);
+        if (others.length > 0 || team.key.toLowerCase() !== wanted || !same) return failed;
+        byKey = true;
+      }
+    }
+    const teams = [...candidates.values()];
+    const isMatch = ({ key, name }: (typeof teams)[number]) =>
+      key.toLowerCase() === wanted || name.normalize("NFC").toLowerCase() === wanted;
+    const matches = teams.filter(isMatch);
+    const [team] = matches;
+    if ((!hasMore || byKey) && team && matches.length === 1) return { ok: true, organization, team } as const;
+    // An unfinished search cannot rule out a second match, so it offers every team it saw.
+    const offered = hasMore ? [...matches, ...teams.filter((team) => !isMatch(team))] : team ? matches : teams;
+    return {
+      ok: false,
+      code: team || hasMore ? "team_ambiguous" : "team_not_found",
+      matches: offered.map(({ key, name }) => ({ key, name })),
+    } as const;
+  } catch {
+    return failed;
+  } finally {
+    await agent.dispose();
+  }
+}
 
 /** Creates a work source bound to one workspace and its allowed teams. */
 export function linearAgentWorkSource(

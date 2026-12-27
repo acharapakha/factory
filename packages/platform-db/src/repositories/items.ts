@@ -16,6 +16,7 @@ import {
 import { canonicalJson, digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
 import type { Result } from "@acharapakha/factory-contracts/kernel";
 import type { ProjectContext } from "../bindings.ts";
+import { openOfItem } from "../statements/approvals.ts";
 import { direction, researchResult, saveDirection } from "../statements/assemblies.ts";
 import * as steps from "../statements/human-steps.ts";
 import { dismissObserved } from "../statements/intakes.ts";
@@ -65,7 +66,7 @@ export async function listStageTurns(ctx: ProjectContext, kind: sql.TurnKind) {
   return repository(ctx).run((tx) => tx.query(sql.stageTurns, kind));
 }
 
-/** Only this traversal is exclusive. The pool decides how many runs can work at once. */
+/** Claims follow queue order. Pools govern parallel agent runs, but deliveries are exclusive. */
 export async function takeStageTurn(
   ctx: ProjectContext,
   { itemId, traversalId, claimId }: { itemId: string; traversalId: string; claimId: string },
@@ -78,6 +79,9 @@ export async function takeStageTurn(
       stale("STALE_TRAVERSAL");
     if (turn.claimId !== null) return turn.claimId === claimId ? "granted" : "waiting";
     if (turn.status !== "running") return "waiting";
+    const queue = await tx.query(sql.stageTurns, turn.kind);
+    if (queue.find((entry) => !entry.held)?.itemId !== itemId) return "waiting";
+    if ((await tx.query(sql.blockedTurn, turn.kind))[0]) return "waiting";
     if (!(await tx.query(sql.claimStageTurn, itemId, traversalId, claimId))[0]) stale("STALE_TRAVERSAL");
     return "granted";
   });
@@ -273,14 +277,15 @@ export const itemArea = (tx: Tx, project: string) => ({
       endReason,
       request.ciWaitUntil ?? null,
     );
-    if (enter || isOutcome(toState) || toState === "closed") {
+    if (enter) {
+      if (active && (await tx.query(sql.pendingShipment, itemId)).length) stale("SHIPMENT_PENDING");
       const [previous] = active ? await tx.query(sql.releaseStageTurn, itemId, active.traversalId) : [];
-      if (enter && turnKind) {
-        // Both owner and automatic returns cross the same boundary, regardless of the stage names.
+      if (previous === "delivery" && (await tx.query(openOfItem, itemId)).length) stale("APPROVAL_PENDING");
+      if (turnKind) {
         const returned = previous === "delivery" && turnKind === "agent";
         await tx.query(sql.queueStageTurn, project, itemId, enter.traversalId, turnKind, returned);
       }
-    }
+    } else if (active && (isOutcome(toState) || toState === "closed")) await tx.query(sql.releaseFinished, itemId);
     // Also used by lost-item cancellation. A late fetch cannot reopen a stopped intake.
     if (fromState === "received" && (toState === "stopping" || toState === "failed"))
       await tx.query(dismissObserved, itemId, toState === "stopping" ? "item_cancelled" : "workflow_failed");
@@ -561,6 +566,8 @@ export async function chosenBrief(tx: Tx, itemId: string) {
 /** Check the same visit under the transition lock. The signal carries no authority or research text. */
 export function submitDirection(ctx: ProjectContext, request: CommandRequest, choices: number) {
   const { projectId } = ctx;
+  const { owner, ownerChannel } = repository(ctx);
+  if (!owner || !ownerChannel) invalid("Owner login required");
   const { target: itemId, payload, preconditions } = structuredClone(request);
   if (
     !validateSubmitDirection(payload) ||

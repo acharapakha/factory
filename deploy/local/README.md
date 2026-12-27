@@ -62,7 +62,7 @@ Startup prints the names and UUIDs. Use `--project <UUID>` in the terminal. The 
 pnpm factory:up
 ```
 
-It worked when it prints:
+With a board, a successful start looks like this:
 
 ```text
 The factory runs. API: http://127.0.0.1:8090. Stop it with Ctrl-C.
@@ -78,7 +78,7 @@ You approve a merge with a plain yes. That is what the line `approvalCode: false
 With a 6-digit code from an authenticator app, on your phone or on this computer, such as Google Authenticator or Apple's Passwords, a stolen login alone can't merge anything. Write `approvalCode: true` into `~/.factory/project.yaml` and set the code up. **Run this yourself, in your own terminal.** Its output is secret: don't let an agent run it or read it.
 
 ```sh
-FACTORY_SECRETS_ROOT="$HOME/.factory/secrets" node apps/api/src/main.ts stepup enroll
+FACTORY_LOGIN_ROOT="$HOME/.factory/logins" FACTORY_SECRETS_ROOT="$HOME/.factory/secrets" node apps/api/src/main.ts stepup enroll
 ```
 
 The screen leads you through it:
@@ -204,6 +204,8 @@ If the check fails, keep the old build running. Even on success, check outstandi
 
 Keep the installed checkout as your working directory. Use the same environment as at startup and an owner login in `FACTORY_TOKEN`. The update commands cover the projects in `FACTORY_PROJECTS`, defaulting to the project files. If the running API serves fewer projects than have files, such as after suspending one, the command names the served ones and how to continue. A start ignores this variable: it serves the project files.
 
+The drain waits for project additions to finish and saves the project IDs in `project-requests/hold.json`. Both forms of `stopped` check that set. It has no expiry. Repeat the drain to replace it after a timeout or a change to the files. An abort, reopening admission after an update or a completed factory start clears it, unless another maintenance command runs at that moment. If an addition was interrupted, start the factory once so it can finish or refuse the request before updating, backing up or checking recovery.
+
 1. After checking the candidate, run `node "$candidate/deploy/local/update.ts" drain`. The owner must see every configured project. Each project's admission read must confirm that new starts are closed. Existing work can continue. If a project's revision changes during inspection, the command checks all work again. If admission is open, it stops. It waits up to an hour for project setup, open items, deliveries, approvals, effects, runs, turns, host cleanup and running workflows. A timeout leaves the old build running and starts closed.
 2. For the first update from a build with inventory but no admission commands, use `legacy` in place of `drain`. Start no tickets during this update. A build without inventory can't be checked this way: first update it to one that has the command and adds no migration steps. Never use this as a fallback for an unavailable admission read.
 3. Stop the verified old launcher. With only its stack running, repeat the check with `stopped`. It checks the start lock, recorded processes, API, tools and runner ports, and proxy before looking for late work. If work remains, restart the old build. Stop the stack and take a verified backup before expansion.
@@ -217,7 +219,7 @@ From the installed checkout, after a successful setup and with the launcher and 
 
 The private `maintenance/selection.json` in the factory home selects the data folder and doubles as the Compose override for the external Postgres volume. Keep the whole maintenance folder outside backups of project data. An unfinished switch, a missing register, a different incident generation or an open incident blocks managed starts and copies. Use the launcher for a managed stack. Direct `stack:*` commands do not select the pair or take the start lock.
 
-- Run `node deploy/local/maintenance.ts backup COMMAND [ARG...]` with a clean checkout. If the launcher is running, the helper checks for work before requesting a temporary stop. It takes the start lock, checks again with only Postgres and Temporal running, stops the stack and runs the command under the lock. A busy or unreadable installation skips the command.
+- Run `node deploy/local/maintenance.ts backup COMMAND [ARG...]` with a clean checkout. If the launcher is running, the helper defers backup during a project addition, checks for work before requesting a temporary stop and checks the project set again after the stop. It takes the start lock, checks again with only Postgres and Temporal running, stops the stack and runs the command under the lock. A busy or unreadable installation skips the command.
 - After every attempt, including a failure, run `node deploy/local/factory.ts resume --maintenance`. This starts the original installation only if a temporary restart is pending. If the launcher crashed or could not cancel the restart, check the installation before resuming manually. An ordinary successful resume also clears the request. To leave a temporarily stopped installation off, run `node deploy/local/maintenance.ts stop`.
 - For a managed update, keep the drain and verified launcher stop above. Use `node deploy/local/update.ts stopped COMMAND [ARG...]` in the installed checkout for the final inspection and offline work. It holds the same lock through the command. Without `init`, `stopped` still checks for work but refuses a command. Start with `--after-update` only after that command returns.
 
@@ -251,11 +253,11 @@ After a crash of `pnpm factory:up` itself, the parts it started can live on. The
 
 ## Start a ticket
 
-In a second terminal, make a login for the command line once, then use it:
+In a second terminal, make a login for the command line once, then use it. The same command renews it after 30 days:
 
 ```sh
 export FACTORY_API_URL=http://127.0.0.1:8090
-export FACTORY_TOKEN="$(FACTORY_LOGIN_ROOT="$HOME/.factory/logins" node apps/api/src/main.ts login create terminal)"
+export FACTORY_TOKEN="$(FACTORY_TOKEN= FACTORY_LOGIN_ROOT="$HOME/.factory/logins" node apps/api/src/main.ts login create terminal)"
 node apps/cli/src/main.ts --project <projectId> start <ticket>
 ```
 
@@ -302,7 +304,32 @@ Both commands name the kinds of work still open. These can be intakes, items, ru
 
 `idle` exits with 0 for idle, 2 for open work and 1 if it could not complete the check. **Neither command closes admission.** Close admission before checking for an update. A new ticket can otherwise start as soon as its project has been checked.
 
+An ended item with a retained stage turn still counts as work. If its workflow disappeared before recording the end, cancel the item first. The worker checks outstanding operations once a minute. If it reports that an operation needs the owner, check the change on the code host. To accept a matching result or abandon the remaining unsent steps after proof, use your owner login and the IDs from the recovery report.
+
+```sh
+node deploy/local/factory.ts project recheck PROJECT OPERATION
+```
+
+This checks GitHub again for uncertain writes and prior absences. Later edits to verified steps do not block settlement. It sends no writes to the code host. A missing reply or conflicting result leaves the turn held. Only a matching result or authoritative absence can settle an uncertain call. After `settled`, the worker checks workflow closure and host cleanup before releasing the turn.
+
+If Temporal history is missing, check the server and namespace and restore history if possible. If you accept that missing workflows could still run and publish, use the current item revision and the exact reason below. Replace both occurrences of ITEM. This also works after the item has ended. Known open workflows, a busy host and unsettled shipments still prevent release.
+
+```sh
+node apps/cli/src/main.ts --project PROJECT cancel ITEM "End ITEM even though its workflows may still run and publish" --revision REVISION
+```
+
 ## See the board
+
+The board is optional. Startup works offline and uses the installed board. If none is installed it uses `apps/web` while that folder is part of the checkout. If the board is missing or fails a check, the factory says why and runs without it. You can still work in the terminal.
+
+After `pnpm factory:secrets`, install the latest release or choose a version to go back to.
+
+```sh
+pnpm factory:board install
+pnpm factory:board install 1.0.0
+```
+
+The installer checks the download against the SHA-256 published by GitHub for `acharapakha/factory-web`. It keeps each release under `~/.factory/clients/web/<version>` and switches the `current` link only after all checks pass. Installing the same version again repairs a damaged board. The new board starts the next time you start the factory. Sign-ins stay in `~/.factory/board`.
 
 Open `http://factory.localhost:8093`. It shows what waits for your approval, what needs you for something else, what is under way and what has ended. It asks again every five seconds while you look at it, and says so when it doesn't know. Open a card to see the exact change, and the agent time and tokens so far. It only shows: you approve in the terminal, with the command that stands below the change.
 
@@ -320,11 +347,35 @@ FACTORY_LOGIN_ROOT="$HOME/.factory/logins" node apps/api/src/main.ts login revok
 
 Earlier versions used the login `web` on the `api` channel for the board. On startup the factory revokes that login once and prints a line when it does. A login named `web` on another channel stays active.
 
+### Testing a board build
+
+Set `FACTORY_BOARD_APP` to a trusted build folder for both `pnpm factory:up` and `pnpm factory:board`. This overrides the installation and runs local code with the board login. Use it only for development or tests.
+
+Release `v1.0.0`, for example, supplies `factory-web-1.0.0.tgz`, a gzip-compressed ustar archive with ordinary files and directories only. At its root are `main.js`, `page/` and `factory-client.json`.
+
+```json
+{ "client": "web", "version": "1.0.0", "start": 1, "contract": "1.0.0", "program": "main.js" }
+```
+
+`contract` is the minimum client contract version, with the same major as the factory. With `start` set to 1 the launcher runs `node main.js` with `FACTORY_API_URL`, `FACTORY_TOKEN`, `FACTORY_PROJECT`, `FACTORY_BOARD_PORT` and `FACTORY_BOARD_ROOT`. The board prints a line beginning with `Board ready: ` and stops on SIGINT or SIGTERM. `node main.js code` needs only the port and root and prints a sign-in code.
+
 ## Device logins
 
 For a separate owner login, run `login create desk --channel macos` or `login create phone --channel ios` with the same login root and API program as above. The board uses `--channel web`. A new owner login defaults to `api`. You can also specify `--channel api`. Keep the printed credential private.
 
 `login list` shows the channel or the delegated program. Creating the same device again replaces its credential and preserves its channel or delegation. Use a new name to change either. Only programs use `--via`.
+
+## A login for your chats
+
+With this login an agent in any chat can start a ticket, ask for another project and read what the command line reads. It can't approve, reject, send back, remark, answer, cancel, or change a setting. What it starts is recorded under the login's name. Make it once, in the terminal that has your own `FACTORY_TOKEN`:
+
+```sh
+FACTORY_LOGIN_ROOT="$HOME/.factory/logins" node apps/api/src/main.ts login create chats --chats
+```
+
+Give the printed credential to the chat's tools as their `FACTORY_TOKEN`, never yours, and set `FACTORY_STATE_DIR` there to a private folder of its own. It lasts 30 days, and the same command replaces it. To end it at once, run `login revoke chats` the same way. An agent that runs as your user can also read your files, so keep your own login where chats don't look.
+
+An earlier version of the factory can't read any login once this one exists, and revoking it isn't enough, because its entry stays in the file. To keep a way back, run `cp -p "$HOME/.factory/logins/logins" "$HOME/.factory/logins/.before-chats"` before you make it, and put that copy back over `logins` with the factory stopped before you start the earlier version: logins made or renewed since then are gone, and those revoked since then work again, so revoke them once more.
 
 ## Good to know
 
@@ -334,4 +385,4 @@ For a separate owner login, run `login create desk --channel macos` or `login cr
 - Each project runs with one repository, a worker and a runner. If either process fails, its partner stops. Other projects keep running.
 - Finished turns leave files in `~/.factory/data`. Only the Git copies of ended tickets are removed.
 
-`scripts/factory-up.live.ts` proves this page from an empty home, with stand-ins for Claude, GitHub and Linear.
+`scripts/factory-up.live.ts` proves this page from an empty home, and `scripts/factory-up-tickets.live.ts` with open tickets, with stand-ins for Claude, GitHub and Linear.

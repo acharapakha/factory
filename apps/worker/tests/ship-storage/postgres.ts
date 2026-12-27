@@ -31,6 +31,7 @@ import {
   brokerStore,
   readFailedMerge,
   readShipment,
+  recoverShipment,
 } from "@acharapakha/factory-features/broker/activities";
 import {
   type AutomaticFinding,
@@ -54,12 +55,16 @@ import {
 import {
   acceptCommand,
   keepShipRecord,
+  listStageTurns,
   openRepositories,
   readApproval,
   readTogether,
   recordApproval,
   recordSnapshot,
+  recoverStageTurns,
+  takeStageTurn,
 } from "@acharapakha/factory-platform-db";
+import { startRun } from "@acharapakha/factory-platform-db/live-run";
 import { approvalPolicy, resolveTestSettings } from "@acharapakha/factory-testkit";
 import { operatorClient } from "@acharapakha/factory-testkit/postgres";
 
@@ -333,6 +338,13 @@ async function asOperator(text: string, values: readonly unknown[]) {
 before(async () => {
   for (const table of ["items_projection", "change_summaries"])
     for (const itemId of [
+      "item-not-started",
+      "item-no-turn",
+      "item-resumed",
+      "item-spend-limit",
+      "item-spend-unknown",
+      "item-objection",
+      "item-favourable",
       "red",
       "returned",
       "twice",
@@ -367,6 +379,15 @@ before(async () => {
       "ci-private",
       "pushed",
       "lost-merge",
+      "recheck-merge",
+      "absent-merge",
+      "recover-merge",
+      "waiting-merge",
+      "planned-only",
+      "early-absence",
+      "refused-write",
+      "refused-last",
+      "first-owner",
     ])
       await asOperator(
         `insert into public.${table} select (jsonb_populate_record(t, jsonb_build_object('item_id', $1::text))).* from public.${table} t where item_id='shipped'`,
@@ -481,6 +502,9 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
         destination: "inside",
         title: "Title",
         body: "Body",
+        ...(itemId.startsWith("item-") && {
+          published: { commits: [{ id: tip.head, message: "Change" }], ticketNamed: [] },
+        }),
         requiredChecks: ["test"],
         labels,
         provenanceDigest: digest("origin"),
@@ -502,7 +526,7 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
       return answer;
     },
   };
-  const broker = brokerActivities({
+  const probes = {
     store,
     host,
     connectorInstanceId: "host",
@@ -514,6 +538,9 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
         return time;
       },
     },
+  };
+  const broker = brokerActivities({
+    ...probes,
     audience: () => "project",
     runner: () => ({ listedRunner: true, probeCurrent: false, destinationsInside: true }),
   });
@@ -601,6 +628,7 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
   return {
     ...{
       appear,
+      db,
       landPush,
       after,
       approvalId,
@@ -609,6 +637,7 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
       atDesk,
       broker,
       brokerStore: stored,
+      recover: (ctx = service) => recoverShipment({ ...probes, context: ctx }, operationId),
       desk,
       dispatch,
       gate,
@@ -620,6 +649,40 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
 }
 
 const refused = (...details: string[]) => ({ code: "invalid_request", nonRetryable: true, details });
+
+// These claims must run before the other tests leave unrelated operations in this project.
+test("an abandoned merge needs matching evidence or authoritative absence", abandonedMerge);
+
+test("a failed delivery with an unused approval gives the turn back when the approval closes", async (t) => {
+  const item = "planned-only";
+  const f = await factory(t, item);
+  await f.approve();
+  await asOperator(
+    `insert into public.stage_turns
+    select $1,$2,'pass','delivery',coalesce(max(sequence),0)+1,false,true,now(),'claim',now(),null from public.stage_turns`,
+    [projectId, item],
+  );
+  const pipeline = pipelineActivities({
+    context: f.service,
+    producer: control,
+    servingBuild: "test",
+    closeApprovals: (id) => closeItemApprovals(f.service, id),
+  });
+  await pipeline["pipeline.recordTransition.v1"]({
+    projectId: f.service.projectId,
+    itemId: f.request.itemId,
+    workflowId: `wi/${item}`,
+    effectSeq: 1,
+    fromState: "running",
+    toState: "failed",
+    expectedRevision: 1,
+    causation: { variant: "root", correlationId: "failed" },
+  });
+  assert.equal(
+    (await listStageTurns(f.service, "delivery")).some((t) => t.itemId === item),
+    false,
+  );
+});
 
 // Each activity commits on its own, so only the stored rows carry the approval, its uses and the proof to the end.
 test("an approved change ships through the broker and the gate on PostgreSQL", async (t) => {
@@ -758,6 +821,7 @@ async function cancel(
   });
   const { state } = (await readApproval(service, approvalId)) ?? {};
   assert.ok(state?.tag === "voided" && state.cause === cause);
+  return { pipeline, commandKey, itemId };
 }
 
 async function shipToMerge(f: Awaited<ReturnType<typeof factory>>) {
@@ -854,6 +918,191 @@ test("a merge is not sent after the end that is stored with its item", async (t)
   await wait(2, new Date(Date.now() + 3_600_000).toISOString());
   assert.equal((await f.dispatch("merge")).receiptState, "observed");
 });
+
+// A worker may take over proof for an ended ticket, but it cannot decide for the owner or dispatch another merge.
+async function abandonedMerge(t: TestContext) {
+  for (const item of ["recheck-merge", "absent-merge", "early-absence", "first-owner", "recover-merge"]) {
+    const f = await factory(t, item, merged);
+    const queue = (id: string) =>
+      asOperator(
+        `insert into public.stage_turns
+      select $1,$2,'pass','delivery',coalesce(max(sequence),0)+1,false,true,now(),null,null,null from public.stage_turns`,
+        [projectId, id],
+      );
+    const claim = (itemId: string) => takeStageTurn(f.service, { itemId, traversalId: "pass", claimId: "ship" });
+    await queue(item);
+    assert.equal(await claim(item), "granted");
+    await shipToMerge(f);
+    assert.equal((await f.dispatch("merge")).receiptState, "uncertain");
+    await assert.rejects(f.recover(), /item_not_ended/);
+    if (item === "recover-merge") {
+      await queue("waiting-merge");
+      assert.equal(await claim("waiting-merge"), "waiting");
+    }
+    const { pipeline, commandKey, itemId } = await cancel(f, item);
+    await pipeline["pipeline.recordTransition.v1"]({
+      projectId: f.service.projectId,
+      itemId,
+      workflowId: `wi/${item}`,
+      effectSeq: 2,
+      fromState: "stopping",
+      toState: "cancelled",
+      expectedRevision: 2,
+      commandKey,
+    });
+    const sweep = () =>
+      recoverStageTurns(f.service, {
+        signal: new AbortController().signal,
+        inspect: async (w) =>
+          w.kind === "work_item" && w.itemId === "waiting-merge" ? { state: "open" } : { state: "closed", runs: [] },
+        report: (line) => assert.fail(line),
+        clean: async () => assert.fail("delivery does not occupy a host"),
+        probe: async (id) => {
+          assert.equal(id, f.operationId);
+          await f.recover();
+        },
+      });
+    const held = async () => (await listStageTurns(f.service, "delivery")).some((t) => t.itemId === item && t.held);
+    assert.ok(await held());
+    const match = f.host.probeMerge;
+    const absent = item !== "recover-merge" && item !== "recheck-merge";
+    if (item === "early-absence" || item === "first-owner") {
+      f.after.waited = 6 * MINUTE;
+      if (item === "early-absence") {
+        f.host.probeMerge = unmerged;
+        assert.equal(await f.recover(), "needs_owner");
+        // A late match contradicts the earlier absence.
+        f.host.probeMerge = match;
+        assert.equal(await f.recover(f.desk), "needs_owner");
+        // Also when the connector no longer takes an absence as proof.
+        const { manifest } = f.host;
+        f.host.manifest = () => manifest().map((effect) => ({ ...effect, absenceAuthoritativeAfter: "never" }));
+        assert.equal(await f.recover(f.desk), "needs_owner");
+        f.host.manifest = manifest;
+      }
+      f.host.probeMerge = unmerged;
+      const spies = (["probeRef", "probePr"] as const).map((name) => t.mock.method(f.host, name));
+      assert.equal(await f.recover(f.desk), "settled");
+      for (const spy of spies) assert.equal(spy.mock.callCount(), 0);
+    } else if (item !== "recover-merge") {
+      f.host.probeMerge = async () => {
+        throw new Error("offline");
+      };
+      await sweep();
+      assert.ok(await held());
+      f.after.waited = 2 * 60 * 60_000;
+      assert.equal(await f.recover(), "needs_owner");
+      assert.equal(await f.recover(f.desk), "needs_owner");
+      f.host.probeMerge = absent ? unmerged : match;
+      assert.equal(await f.recover(), "needs_owner");
+      assert.equal(await f.recover(f.desk), "settled");
+    }
+    if (item === "recover-merge") assert.equal(await claim("waiting-merge"), "waiting");
+    await sweep();
+    assert.equal(await held(), false);
+    if (item === "recover-merge") assert.equal(await claim("waiting-merge"), "granted");
+    assert.equal(await f.recover(), "settled");
+    assert.equal((await f.operation()).state, absent ? "abandoned" : "complete");
+    const uses = await asOperator(
+      "select state from public.step_invocations where operation_id=$1 and step_id='merge'",
+      [f.operationId],
+    );
+    assert.deepEqual(uses, [{ state: absent ? "released" : "consumed" }]);
+    assert.deepEqual(f.sent, ["push", "pr", "merge"]);
+  }
+}
+
+// Why: an update of a pull request can't be proved absent. After a refusal the ended ticket would keep its turn for ever.
+test("the owner can end a ticket whose last write was refused and can't be proved absent", async (t) => {
+  const item = "refused-write";
+  const f = await factory(t, item);
+  await f.approve();
+  await f.dispatch("push");
+  await f.probe("push", "observed");
+  const { manifest } = f.host;
+  f.host.manifest = () => manifest().map((effect) => ({ ...effect, absenceAuthoritativeAfter: "never" }));
+  f.host.openPr = async () => ({
+    ok: false,
+    error: { kind: "precondition_failed", expected: "open", actual: "closed" },
+  });
+  assert.equal((await f.dispatch("pr")).receiptState, "denied");
+  const { pipeline, commandKey, itemId } = await cancel(f, item);
+  await pipeline["pipeline.recordTransition.v1"]({
+    projectId: f.service.projectId,
+    itemId,
+    workflowId: `wi/${item}`,
+    effectSeq: 2,
+    fromState: "stopping",
+    toState: "cancelled",
+    expectedRevision: 2,
+    commandKey,
+  });
+  assert.equal(await f.recover(), "needs_owner");
+  assert.equal(await f.recover(f.desk), "settled");
+  assert.deepEqual(f.sent, ["push"]);
+});
+
+// Why: two calls got no answer and were judged absent. The refusal of the third says nothing about them.
+test("a refused last attempt does not hide an earlier merge that landed late", async (t) => {
+  const f = await factory(t, "refused-last", merged);
+  await shipToMerge(f);
+  const { probeMerge, mergePr } = f.host;
+  f.host.probeMerge = unmerged;
+  const calls: Parameters<typeof mergePr>[0][] = [];
+  f.host.mergePr = async (input) => {
+    calls.push(input);
+    throw new Error("connection reset");
+  };
+  for (const _ of [1, 2]) {
+    assert.equal((await f.dispatch("merge")).receiptState, "uncertain");
+    f.after.waited += 6 * MINUTE;
+    const { operationId, proposal } = f;
+    await f.broker["effect.probe.v1"]({ operationId, stepId: "merge", scope: proposal.scope, from: "reconciling" });
+  }
+  f.host.mergePr = async () => ({
+    ok: false,
+    error: { kind: "precondition_failed", expected: "open", actual: "closed" },
+  });
+  assert.equal((await f.dispatch("merge")).receiptState, "denied");
+  const { pipeline, commandKey, itemId } = await cancel(f, "refused-last");
+  await pipeline["pipeline.recordTransition.v1"]({
+    projectId: f.service.projectId,
+    itemId,
+    workflowId: "wi/refused-last",
+    effectSeq: 2,
+    fromState: "stopping",
+    toState: "cancelled",
+    expectedRevision: 2,
+    commandKey,
+  });
+  f.host.probeMerge = async () => {
+    throw new Error("offline");
+  };
+  assert.equal(await f.recover(f.desk), "needs_owner");
+  // The first call lands now, so the owner's answer records the merge.
+  const [first] = calls;
+  assert.ok(first);
+  await assert.rejects(mergePr(first), /connection reset/);
+  f.host.probeMerge = probeMerge;
+  assert.equal(await f.recover(f.desk), "settled");
+  const steps = await asOperator(
+    "select receipt->>'tag' as tag from public.steps where operation_id=$1 and step_id='merge'",
+    [f.operationId],
+  );
+  assert.deepEqual(steps, [{ tag: "verified" }]);
+});
+
+// A moved base or closed pull request conflicts with the approval but proves the merge absent.
+const unmerged = async () =>
+  ({
+    ok: true,
+    result: {
+      variant: "present_conflicting",
+      targetId: "org/repo#7",
+      evidence: { probe: "pr_merged_at_sha", merged: false, prNumber: 7, observedAtMs: at },
+      difference: { summary: "closed", mismatches: [{ field: "merged", expected: "true", actual: "false" }] },
+    },
+  }) as const;
 
 test("after a push, only a merge that may have landed keeps a failed ticket out of To Do", async (t) => {
   const pushed = await factory(t, "pushed");
@@ -1184,7 +1433,14 @@ test("a joined change is stored once with its summary, needs a new approval and 
   const twice = { ...request, requestId: "join-twice", number: 2 };
   const heads = ["8".repeat(40), "9".repeat(40)];
   const waiting = heads.map((each) => joined(each));
-  f.joins.outcome = () => waiting.shift() ?? assert.fail("a third join");
+  // Neither join ends before both have begun. A later one would find the first one stored and make none.
+  const bothBegan = Promise.withResolvers<void>();
+  f.joins.outcome = async () => {
+    const made = waiting.shift() ?? assert.fail("a third join");
+    if (!waiting.length) bothBegan.resolve();
+    await bothBegan.promise;
+    return made;
+  };
   const [one, other] = await Promise.all([twice, twice].map((each) => f.gate["gate.joinBase.v1"](each)));
   assert.deepEqual(one, other);
   assert.ok(one?.variant === "joined");
@@ -1476,6 +1732,162 @@ function asking(f: Awaited<ReturnType<typeof factory>>) {
     };
   };
 }
+
+// Why: the same decision has to reach the owner and refuse the delegated login, even on an otherwise ordinary change.
+for (const [name, reason] of [
+  ["not-started", /reviewer could not start/],
+  ["no-turn", /reviewer could not start/],
+  ["resumed", /reviewer could not start/],
+  ["spend-limit", /spending limit stopped the review/],
+  ["spend-unknown", /review stopped because usage is unknown/],
+  ["objection", /reviewer raised an objection/],
+  ["favourable", /raised no objection/],
+] as const)
+  test(`the approval covers the review of this change: ${name}`, async (t) => {
+    const itemId = `item-${name}`;
+    const f = await factory(t, itemId);
+    const diffDigest = digestBytes(Buffer.from("diff"));
+    if (name !== "not-started") {
+      const { runId, logicalTurn, replace } = await startRun(
+        { projectId: f.service.projectId, context: f.service, asOwner: asOperator },
+        name,
+        { reviews: head, diffDigest },
+      );
+      if (name === "no-turn") {
+        await asOperator("delete from public.turn_reservations where project_id=$1 and assignment_id=$2", [
+          f.service.projectId,
+          name,
+        ]);
+        await asOperator("delete from public.turns where run_id=$1", [runId]);
+      } else if (name === "spend-limit" || name === "spend-unknown" || name === "resumed") {
+        await asOperator(
+          `insert into public.turn_meter select project_id,run_id,generation,attempt_id,$2,snapshot_id,now(),$3,null
+           from public.session_assemblies where run_id=$1`,
+          [runId, logicalTurn.logicalTurnSeq, name === "resumed" ? "spend_limit" : name.replace("-", "_")],
+        );
+        if (name === "resumed") await replace();
+        // Closing advances the fence even when there was no later attempt.
+        await asOperator("update public.run_fences set generation=generation+1,attempt_id=null where run_id=$1", [
+          runId,
+        ]);
+      } else {
+        const objection = name === "objection";
+        const review = {
+          schemaVersion: 1,
+          headRevision: head,
+          diffDigest,
+          answer: objection ? "ask_owner" : "approve",
+          summary: "Read.",
+          reasons: objection ? [{ code: "unsure", text: "Check it.", paths: [] }] : [],
+          lookedAt: [],
+        };
+        await asOperator(
+          `update public.turns set reserved=false,checkpoint_id='checkpoint-'||run_id,command_digest=$2,checkpoint=$3
+          where run_id=$1`,
+          [runId, Buffer.alloc(32), { review }],
+        );
+      }
+      await asOperator("update public.run_fences set run_state=$2 where run_id=$1", [
+        runId,
+        { tag: name === "objection" || name === "favourable" ? "completed" : "failed" },
+      ]);
+    }
+    const route = (pass: string) =>
+      asOperator("update public.items_projection set route=$2 where item_id=$1", [
+        itemId,
+        JSON.stringify([
+          { stageId: "review", traversalId: `traversal-${name}` },
+          { stageId: "ship", traversalId: pass },
+        ]),
+      ]);
+    await route("pass");
+    const assess = asking(f);
+    const approval = await assess(f.tip);
+    await approval.ask();
+    const api = approvalApi({
+      resolve: (principal, ref) =>
+        ref === "_instance"
+          ? Promise.resolve({ ok: true, value: f.desk })
+          : f.db.resolveScope(principal, ref, owner.actor),
+      owner: owner.actor,
+      passthrough: true,
+      approvalCode: () => false,
+      stepUp: async () => null,
+      servingBuild: "test",
+    });
+    const projectId = f.service.projectId;
+    const person = { principal: owner, projectId };
+    const principal: ClientPrincipal = {
+      kind: "client",
+      actor: { instanceId: "local", actorId: "helper", kind: "client", via: "helper", onBehalfOf: owner.actor.actorId },
+      origin: "connector",
+      verifiedOwnerChannel: false,
+      principalScopeId: "helper",
+      accountId: "account",
+      sessionId: "session",
+      clientId: "helper",
+    };
+    const program = { principal, projectId };
+    const card = await api.get(person, approval.id);
+    assert.ok(card.ok);
+    assert.match(card.value.consequences.approve, reason);
+    assert.equal(card.value.actions.length, 2);
+    const delegated = await api.get(program, approval.id);
+    assert.ok(delegated.ok);
+    assert.equal(delegated.value.actions.length, name === "favourable" ? 1 : 0);
+    const commandId = `decision-${name}`;
+    assert.ok(validateCommandId(commandId));
+    const decision = {
+      commandId,
+      schemaId: "urn:factory:human-desk:SubmitApprovalDecision:1",
+      payload: { expectedDigest: card.value.scope.scopeDigest, decision: "approve" as const },
+    };
+    if (name !== "favourable")
+      assert.deepEqual(await api.decide(program, approval.id, decision), { ok: false, error: "access_denied" });
+    // Neither a join within this pass nor a different pass can keep using the open approval.
+    const joins = name === "favourable" || name === "objection" || name === "spend-limit";
+    if (joins) {
+      await keepShipRecord(f.service, "joined", itemId, async () => ({
+        subjectId: itemId,
+        body: {
+          request: { traversalId: "pass", number: 1 },
+          result: { variant: "joined", headRevision: merged, baseRevision: base },
+          joined: { from: head, previousBase: base, baseRevision: base, headRevision: merged },
+        },
+      }));
+    } else await route("another");
+    if (name === "favourable")
+      assert.deepEqual(await api.decide(program, approval.id, decision), { ok: false, error: "stale_revision" });
+    const stale = await api.get(person, approval.id);
+    assert.ok(stale.ok);
+    assert.deepEqual(stale.value.actions, []);
+    assert.deepEqual(await api.decide(person, approval.id, decision, { challengeId: "unused", proof: "yes" }), {
+      ok: false,
+      error: "stale_revision",
+    });
+    if (joins) {
+      const tip = { head: merged, base };
+      await summaryOn(itemId, tip);
+      const next = await assess(tip, approval.id);
+      await next.ask();
+      const joined = await api.get(person, next.id);
+      assert.ok(joined.ok);
+      assert.equal(joined.value.actions.length, 2);
+      assert.equal(
+        joined.value.bundle.items.some(({ ref }) => ref.kind === "agent_review"),
+        false,
+      );
+      assert.match(
+        joined.value.consequences.approve,
+        name === "favourable" ? /joined with the target branch after its review/ : reason,
+      );
+      const payload = { ...decision.payload, expectedDigest: joined.value.scope.scopeDigest };
+      assert.deepEqual(await api.decide(program, next.id, { ...decision, payload }), {
+        ok: false,
+        error: "access_denied",
+      });
+    }
+  });
 
 // Why: a revoked runtime makes the workflow forget an open approval, and main can go to another commit and back. The owner
 // must never find two questions about one ticket, and an answer to the old one must not count.

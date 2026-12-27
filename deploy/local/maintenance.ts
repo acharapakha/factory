@@ -3,16 +3,18 @@ import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, unwatchFile, watchFile, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as pause } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { checkRegister, type Register } from "../../apps/api/src/bindings/incident-case.ts";
+import { isProjectAdditions, type ProjectRequestHold, readHold } from "../../apps/api/src/bindings/project-requests.ts";
 import {
   databaseEnv,
   fileProblem,
   folderProblem,
   liveLauncher,
+  localProjects,
   onlyStart,
   type Places,
   places,
@@ -24,12 +26,107 @@ import {
   writePrivate,
 } from "./factory.ts";
 import { directory as projectDirectory } from "./launch.ts";
-import { inspectionPhases, resumeCommand, verifiedStorage } from "./recovery.ts";
+import { additionProblem, inspectionPhases, resumeCommand, verifiedStorage } from "./recovery.ts";
 
 const directory = (at: Places) => join(at.home, "maintenance");
 const present = (path: string) => lstatSync(path, { throwIfNoEntry: false }) !== undefined;
 const pending = (at: Places) => join(directory(at), "resume");
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
+const holdFile = (at: Places) => join(at.home, "project-requests", "hold.json");
+type Launcher = Parameters<typeof liveLauncher>[0] & { readonly maintenance?: string };
+const recordedLauncher = (at: Places) => (present(at.running) ? read<readonly Launcher[]>(at.running)[0] : undefined);
+
+// The command owns the lock until exit. Only a drained update leaves the queue closed between commands.
+export function onlyMaintenance(at: Places) {
+  const problem = folderProblem(at.home);
+  if (problem) throw new Refused(problem);
+  // The launcher's look at the lock takes it for a moment. That is no other command.
+  const lock = new DatabaseSync(join(at.home, "additions.lock"), { timeout: 1000 });
+  try {
+    lock.exec("BEGIN EXCLUSIVE");
+    return lock;
+  } catch {
+    lock.close();
+    throw new Refused("Another maintenance command is running or the lock is unavailable.");
+  }
+}
+
+function frozen(file: string) {
+  const hold = readHold(file);
+  return hold?.kind === "update" && hold.projects ? hold : undefined;
+}
+
+/** The launcher echoes the command's unique token only while the system lock is held. */
+export function readAdditionHold(file: string) {
+  const home = dirname(dirname(file));
+  const lock = join(home, "additions.lock");
+  const command = join(home, "additions.json");
+  if (present(lock) && present(command)) {
+    try {
+      using probe = new DatabaseSync(lock, { readOnly: true });
+      probe.exec("PRAGMA schema_version");
+    } catch (error) {
+      // SQLITE_BUSY means the exclusive transaction still owns the file.
+      if (!(error instanceof Error && "errcode" in error && error.errcode === 5)) throw error;
+      return read<ProjectRequestHold>(command);
+    }
+  }
+  return frozen(file);
+}
+
+export async function checkLauncher(at: Places, launcher: Launcher) {
+  if (!isDeepStrictEqual(launcher, recordedLauncher(at))) throw new Refused("The running launcher changed.");
+  if (!(await liveLauncher(launcher)))
+    throw new Refused("Cannot identify the running launcher. Start or stop the factory cleanly before maintenance.");
+}
+
+export async function waitForAdditions(at: Places, kind: ProjectRequestHold["kind"], until: number) {
+  const launcher = recordedLauncher(at);
+  if (!launcher) return;
+  const since = randomUUID();
+  writePrivate(join(at.home, "additions.json"), JSON.stringify({ kind, since }));
+  const readiness = join(at.home, "readiness.json");
+  let first = true;
+  for (;;) {
+    requireClear(at);
+    await checkLauncher(at, launcher);
+    const { additions, ready } = read<{ additions?: unknown; ready?: unknown }>(readiness);
+    if (first && additions === undefined && Array.isArray(ready)) return launcher; // A launcher from before project additions.
+    first = false;
+    if (!isProjectAdditions(additions)) throw new Refused("Invalid project additions in launcher readiness.");
+    if (!additions.open && (additions.because === "restart_needed" || additions.holdSince === since)) {
+      if (!additions.busy) return launcher;
+      if (kind === "backup") throw new Refused("Backup deferred: a project addition is running.");
+    }
+    const remaining = until - Date.now();
+    if (remaining <= 0) throw new Refused("Timed out waiting for the project additions queue.");
+    await pause(Math.min(250, remaining));
+  }
+}
+
+export function freezeUpdate(at: Places, projects: readonly string[]) {
+  const file = holdFile(at);
+  mkdirSync(dirname(file), { mode: 0o700, recursive: true });
+  readHold(file); // Check the private folder before replacing a previous drain.
+  writePrivate(file, JSON.stringify({ kind: "update", since: new Date().toISOString(), projects }));
+}
+
+export function clearAdditionHold(at: Places) {
+  const file = holdFile(at);
+  if (readHold(file)) rmSync(file);
+}
+
+export async function projectFiles(at: Places, env: NodeJS.ProcessEnv, stopped = false) {
+  const problem = additionProblem(at.home);
+  if (problem) throw new Refused(problem);
+  const projects = (await localProjects(at, env)).map(({ projectId }) => projectId);
+  if (!projects.every((id) => uuid.test(id)) || new Set(projects).size !== projects.length)
+    throw new Refused("Invalid project IDs in the maintenance set.");
+  const hold = stopped && frozen(holdFile(at));
+  if (hold && !isDeepStrictEqual(hold.projects?.toSorted(), projects.toSorted()))
+    throw new Refused("The project files differ from the frozen update set. Run drain again before updating.");
+  return projects;
+}
 
 type Pair = {
   installation: string;
@@ -92,7 +189,7 @@ export function registerPath(at: Places) {
   return join(root, "register.json");
 }
 
-export function incidentClear(at: Places) {
+function incidentClear(at: Places) {
   try {
     const path = registerPath(at);
     if (!present(directory(at)) && !present(path)) return true;
@@ -249,8 +346,8 @@ export function restartRequested(at: Places, pair: Pair) {
   return true;
 }
 
-async function pauseRunning(at: Places, pair: Pair, id: string) {
-  if (!uuid.test(id)) throw new Refused("Cannot identify the running launcher.");
+async function pauseRunning(at: Places, pair: Pair, id: string | undefined) {
+  if (!id || !uuid.test(id)) throw new Refused("Cannot identify the running launcher.");
   const request = join(directory(at), id);
   if (present(pending(at))) throw new Refused("A maintenance stop is already pending.");
   writeFileSync(request, JSON.stringify(pair), { flag: "wx", mode: 0o600, flush: true });
@@ -326,17 +423,24 @@ async function runLocked(
 export async function offline(home: Places, input: NodeJS.ProcessEnv, command: string[], kind: "backup" | "update") {
   const { FACTORY_TOKEN: _token, ...settings } = input;
   const backup = kind === "backup";
+  using _command = onlyMaintenance(home);
   const { at, env, config, volume, pair } = selected(home, settings, "deploy/local");
   if (!pair || !config || !volume) throw new Refused("No managed installation.");
   if (backup && present(pending(at))) throw new Refused("Resume the previous maintenance stop first.");
+  const launcher = backup ? await waitForAdditions(at, "backup", Date.now() + 5000) : undefined;
+  using _offline = launcher ? undefined : onlyStart(at);
   const { blockers, servedProjects, waitForUpdate } = await import("./update.ts");
-  const projects = await servedProjects(at, env);
+  const files = await projectFiles(at, env, !backup);
+  const projects = servedProjects(at, env, files);
   const stack = readStack(config);
   const idle = async () => {
     const found = await blockers(at, stack, projects);
     if (found.length) throw new Refused(`Backup deferred: ${found.join(", ")}.`);
   };
+  const running = launcher && verifiedStorage(at, config, env, "running");
   const verify = async (saved: ReturnType<typeof verifiedStorage>) => {
+    if (running && (running.projectId !== saved.projectId || running.projectDigest !== saved.projectDigest))
+      throw new Refused("The project selection changed during backup.");
     const build = await readBuild(env);
     if (
       !build ||
@@ -346,15 +450,16 @@ export async function offline(home: Places, input: NodeJS.ProcessEnv, command: s
     )
       throw new Refused("Backup requires the clean checkout of the last successful setup.");
   };
-  const known = backup && present(at.running) ? JSON.parse(readFileSync(at.running, "utf8")) : [];
-  if (known.length) {
-    if (!(await liveLauncher(known[0]))) throw new Refused("Cannot identify the running launcher.");
-    await verify(verifiedStorage(at, config, env, "running"));
+  if (running) {
+    await verify(running);
     await idle();
+    requireClear(at);
   }
-  using _lock = known.length ? await pauseRunning(at, pair, known[0].maintenance) : onlyStart(at);
+  using _lock = launcher ? await pauseRunning(at, pair, launcher.maintenance) : undefined;
   await runLocked(at, env, command, volume, async () => {
     await stopped(at, env);
+    if (launcher && !isDeepStrictEqual(files.toSorted(), (await projectFiles(at, env)).toSorted()))
+      throw new Refused("The project files changed during backup.");
     if (selected(home, settings, "deploy/local").config !== config) throw new Refused("The installation changed.");
     const inspect = backup ? idle : () => waitForUpdate(undefined, projects, () => blockers(at, stack, projects), 0);
     await inspectOffline(at, env, config, inspect, backup ? verify : undefined);

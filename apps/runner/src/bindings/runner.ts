@@ -278,11 +278,12 @@ const calls = Object.keys(declared)
   .filter((name) => declared[name].execution === "host");
 
 /** One unversioned host worker per recovered project on `run.<hostId>`, with no workflows. */
-export async function hostRegistrations(
+async function hostRegistrations(
   config: RunnerShellConfig,
   settings: Hosts,
   report: (line: string) => void,
-  checks?: CheckReports,
+  checks: CheckReports,
+  lifetime: AsyncDisposableStack,
 ) {
   const registrations = [];
   let failure: string | undefined;
@@ -291,7 +292,7 @@ export async function hostRegistrations(
     try {
       const host = "projects" in settings ? settings.projects.get(projectId) : settings;
       if (!host) throw new Error("Missing project host settings");
-      const activities = await openSessionHost(host, projectId, config.hostId, report, checks);
+      const activities = await openSessionHost(host, projectId, config.hostId, report, checks, lifetime);
       registrations.push({
         role: "host",
         projectId,
@@ -321,23 +322,25 @@ export async function runRunner(
   settings: Hosts,
   report: (line: string) => void,
   ready: (line: string) => void,
-  workers = runWorkers,
 ) {
-  // Allow each additional host three more minutes to check its programs.
-  const deadline = performance.now() + 300_000 + 180_000 * (config.projectIds.length - 1);
+  await using lifetime = new AsyncDisposableStack();
   const checks = await checkReports(settings.live, config.projectIds, report);
-  const clear = () => Promise.all(Array.from(checks.values(), (check) => check.clear()));
-  let stopped = false;
+  let stopping: Promise<unknown> | undefined;
+  const stop = () => (stopping ??= Promise.all(Array.from(checks.values(), (check) => check.stop())));
   try {
-    await clear();
-    const registrations = await hostRegistrations(config, settings, report, checks);
+    const registrations = await hostRegistrations(config, settings, report, checks, lifetime);
     const served = registrations.map(({ projectId }) => projectId);
-    await workers(config.temporalAddress, { namespaceMode: config.namespaceMode, registrations }, async () => {
-      await Promise.all(served.map((id) => checks.get(id)?.publish(deadline)));
-      if (!stopped) ready(`Runner ready for ${served.join(", ")} on host ${config.hostId}`);
+    // The SDK starts draining on the signal. Withdraw now, even while open work is finishing.
+    process.once("SIGINT", stop);
+    process.once("SIGTERM", stop);
+    await runWorkers(config.temporalAddress, { namespaceMode: config.namespaceMode, registrations }, () => {
+      if (stopping) return;
+      ready(`Runner ready for ${served.join(", ")} on host ${config.hostId}`);
+      for (const id of served) checks.get(id)?.connect();
     });
   } finally {
-    stopped = true;
-    await clear();
+    process.off("SIGINT", stop);
+    process.off("SIGTERM", stop);
+    await stop();
   }
 }

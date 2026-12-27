@@ -62,6 +62,7 @@ Owns the process of the control worker: its settings, its connections, and the b
 | `FACTORY_APPROVAL_CODE`                                                  | Must be `false` when `FACTORY_PASSTHROUGH` names the project                                                                        |
 
 - `src/bindings/service.ts` puts everything together. `serve(config, report, outside)` takes another code host for a test on this machine.
+- While serving the project, the worker inspects stage turns once a minute independently of the relay. It uses workflow history, checks the host marker and asks the broker to probe outstanding operations. It reports lost items for owner cancellation and retries failed inspections.
 - `src/bindings/activities.ts` lists the control activities, and every activity the workflows call on this queue. **While a called activity has no entry, the worker refuses to start** and names it, because its caller would wait for ever. `tests/activities.test.ts` compares the list with the features' charters. The worker serves the GitHub read step. It judges local reports. Migrations get a final refusal.
 - `src/bindings/check-log.ts` binds the scanner to GitHub on github.com. Each read needs the private addresses for all providers in the release. A failed scan or unreadable file withholds the extract. A finding is always untrusted and is sensitive unless both the broker and the fresh read prove the repository public.
 - `src/bindings/ci-return.ts` matches the denied merge to the completed writer before reading the log and again under lock. Only the scanned extract goes in the project file store. The desk registers it with its labels when the return commits.
@@ -88,7 +89,7 @@ After a worker was killed, what it was doing is given to the next one a minute l
 - No setting names the required checks. The merge needs every check to be green, and at least one.
 - Nobody says who belongs to the project or which runners are closed, so the broker takes neither as safe.
 - An open item stays with the build it started on.
-- Nothing revokes a release or starts a successor. A run that names such a cause is refused.
+- Nothing revokes a release or starts a successor to a stopped run. The item can replace a run that safely gave up its role after a limit or outage.
 - A run that waits for a slot doesn't show in the item's status. A run that ends at a plan limit nobody can read counts as a failed one, so its item ends as `task_failed_after_retries`. Only the run's history in Temporal names `quota_unreadable`.
 
 ## State

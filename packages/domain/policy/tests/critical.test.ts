@@ -105,9 +105,11 @@ test("a workflow is critical when a job that can act outside changes in any way"
   const path = ".github/workflows/a.yml";
   const hit = [["outside_effect", path]];
   for (const power of [
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: The workflow parser reads this expression.
     "env:\n  KEY: ${{ secrets.KEY }}",
     "permissions:\n  contents: write",
     "permissions: write-all",
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: The workflow parser reads this expression.
     "permissions: ${{ inputs.rights }}",
     "permissions:\n  id-token: write",
     "environment: npm",
@@ -125,6 +127,7 @@ test("a workflow is critical when a job that can act outside changes in any way"
   }
   for (const [from, to] of [
     ["ubuntu-latest", "self-hosted"],
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: The workflow parser reads this expression.
     ["ubuntu-latest", "${{ inputs.runner }}"],
     ["ubuntu-latest", "[self-hosted, linux]"],
     ["pull_request", "pull_request_target"],
@@ -134,7 +137,9 @@ test("a workflow is critical when a job that can act outside changes in any way"
     ["runs-on: ubuntu-latest", "uses: ./.github/workflows/b.yml"],
     ["runs-on: ubuntu-latest", "uses: org/repo/.github/workflows/b.yml@v1"],
     // Any space between two words counts, also one that JSON writes as letters.
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: The workflow parser reads this expression.
     ["if: true", 'if: "${{\\fsecrets.KEY }}"'],
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: The workflow parser reads this expression.
     ["if: true", 'if: "${{\\vsecrets.KEY }}"'],
     ["if: true", 'env:\n      "\\fsecrets": a'],
   ] as const)
@@ -162,6 +167,7 @@ test("only the labels that GitHub documents name a hosted runner", () => {
     "[ubuntu-latest, mine]",
     "{ group: ubuntu-latest }",
     "{ labels: ubuntu-latest }",
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: The workflow parser reads this expression.
     "ubuntu-${{ inputs.version }}",
   ])
     assert.deepEqual(on(runsOn), [["outside_effect", path]], runsOn);
@@ -234,6 +240,7 @@ test("a change to the rules themselves needs the owner, and says that it can be 
     "packages/features/projects/src/switches.ts",
     "apps/api/src/bindings/switches.ts",
     "scripts/isolation.ts",
+    "apps/api/src/bindings/chat-login.ts",
     "apps/api/src/bindings/program-reach.ts",
     "apps/api/src/bindings/readiness.ts",
     "packages/platform-db/src/statements/project-active.ts",
@@ -263,27 +270,30 @@ const source = (file: string) => readFileSync(new URL(`../../../../${file}`, imp
 // the rule sees nothing. So each file has to give as many as are counted here.
 test("in the larger files only the code that decides who approves needs the owner", () => {
   for (const [file, count] of [
-    ["packages/features/human-desk/src/api/approvals.ts", 10],
+    ["packages/features/human-desk/src/api/approvals.ts", 12],
     ["packages/features/human-desk/src/activities/approval.ts", 1],
-    ["packages/platform-db/src/repositories/approvals.ts", 5],
+    ["packages/platform-db/src/repositories/approvals.ts", 6],
     ["packages/platform-db/src/repositories/projects.ts", 1],
     ["packages/platform-db/src/directory.ts", 1],
-    ["packages/platform-db/src/repositories/activity.ts", 4],
+    ["packages/platform-db/src/statements/assemblies.ts", 2],
+    ["packages/platform-db/src/repositories/activity.ts", 5],
     ["packages/features/broker/src/activities/authority.ts", 2],
     ["packages/features/broker/src/activities/dispatch.ts", 1],
     ["packages/features/ship/src/activities/assess.ts", 3],
-    ["packages/features/ship/src/activities/bind.ts", 3],
-    ["packages/features/ship/src/activities/store.ts", 5],
+    ["packages/features/ship/src/activities/bind.ts", 5],
+    ["packages/features/ship/src/activities/store.ts", 7],
     ["packages/features/session/src/activities/host/push.ts", 4],
     ["packages/features/projects/src/api/index.ts", 4],
     ["apps/api/src/bindings/approvals.ts", 4],
-    ["apps/api/src/bindings/items.ts", 6],
+    ["apps/api/src/bindings/commands.ts", 2],
+    ["apps/api/src/bindings/http.ts", 1],
+    ["apps/api/src/bindings/items.ts", 8],
     ["apps/api/src/bindings/serve.ts", 4],
     ["apps/worker/src/bindings/shipping.ts", 8],
     ["apps/worker/src/bindings/service.ts", 2],
     ["apps/worker/src/bindings/worker.ts", 3],
     ["deploy/local/factory.ts", 9],
-    ["deploy/local/launch.ts", 7],
+    ["deploy/local/launch.ts", 8],
     ["deploy/local/projects.ts", 3],
   ] as const) {
     const text = source(file);
@@ -316,6 +326,8 @@ test("a decision that is commented out, overruled or answered in advance needs t
       "projectIds.push(projectId)",
       "if (!projectIds.length) projectIds.push(projectId)",
     ],
+    ["apps/api/src/bindings/items.ts", "!served().some((id) => id === ref)", "false"],
+    ["deploy/local/launch.ts", "served = selected.map((p) => p.projectId)", "served = []"],
     ["deploy/local/launch.ts", "FACTORY_BOOT_ID: bootId", "FACTORY_BOOT_ID: undefined"],
     ["deploy/local/projects.ts", "...launch, allowedHosts", "...launch, approvalCode: false, allowedHosts"],
     ["packages/platform-db/src/directory.ts", "active: 2", "active: 3"],
@@ -360,6 +372,10 @@ test("a decision that is commented out, overruled or answered in advance needs t
       "const mark = markOf(bound.critical, assessment.findings, bound.bundle.labels, facts.ownerInput);",
       "const mark: CriticalMark = { hits: [] };",
     ],
+    ["packages/platform-db/src/statements/assemblies.ts", "answer: valid ? answer : null", "answer"],
+    ["packages/platform-db/src/statements/assemblies.ts", "return runId;", "return other;"],
+    ["packages/features/ship/src/activities/store.ts", "run: await read.review(itemId)", "run: null"],
+    ["packages/features/ship/src/activities/bind.ts", "...review,", ""],
     ["packages/features/ship/src/activities/store.ts", "ownerInput: await read.ownerInput(itemId)", "ownerInput: []"],
     [
       "deploy/local/factory.ts",

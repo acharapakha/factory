@@ -1,6 +1,7 @@
 import { type RunId, validateId, validateRunId } from "@acharapakha/factory-contracts";
 import { declare } from "./declare.ts";
 import { MAY_HAVE_APPLIED } from "./effects.ts";
+import { OPEN_WORK } from "./releases.ts";
 
 /** A refusal belongs to the revision that was cancelled, including zero before the first transition. */
 export const missingWorkflows = declare<[readonly string[]], string>(
@@ -8,32 +9,48 @@ export const missingWorkflows = declare<[readonly string[]], string>(
   `select distinct o.target_ref from public.outbox o
  left join public.items_projection i on (i.project_id,i.item_id)=(o.project_id,o.target_ref)
  where o.kind=1 and o.target_ref=any($1::varchar[]) and o.state=3 and o.delivery_outcome='workflow_missing'
-   and o.payload->>'expectedRevision'=coalesce(i.revision,0)::text`,
+   and o.payload->>'expectedRevision'=coalesce(i.revision,0)::text
+   and not exists(select from public.outbox a
+     where (a.project_id,a.kind,a.target_ref,a.contract)=(o.project_id,1,o.target_ref,o.contract)
+       and a.state=2 and a.delivery_outcome='applied' and a.payload->>'variant'='cancel'
+       and a.payload->>'runId' is null and a.payload->>'expectedRevision'=i.revision::text)`,
   ({ target_ref: id }) => {
     if (!validateId(id)) throw new Error("Invalid stored item");
     return id;
   },
 );
 
-/**
- * The runs of the item, and those that its workflow names. A run is linked to its item only once its first session is
- * assembled, so an unfinished one without an item counts for this one.
- */
-export const itemRuns = declare<[string, readonly string[]], { runId: RunId; unfinished: boolean }>(
+export const otherWork = declare<[string], boolean>(
+  "callback",
+  `select from (${OPEN_WORK}) w where item_id<>$1 limit 1`,
+  () => true,
+);
+
+// Runtime selection links a run to its item even before its first assembly.
+export const itemRuns = declare<
+  [string, readonly string[]],
+  { runId: RunId; unfinished: boolean; unidentified: boolean; foreign: boolean }
+>(
   "callback",
   `with stored as (
-  select f.run_id,r.item_id,f.run_state->>'tag' not in ('completed','failed','superseded','cancelled') as unfinished
+  select f.run_id,coalesce(r.item_id,(
+    select p.item_id from public.activity_results a
+    join public.stage_runtime_pins p on p.stage_runtime_ref=a.result->>'stageRuntimeRef'
+    where a.workflow_id='run/'||f.run_id and a.operation='releases.resolveRuntime.v1'
+    order by a.effect_seq desc limit 1)) as item_id,
+    coalesce(f.run_state->>'tag','') not in ('completed','failed','superseded','cancelled') as unfinished
   from public.run_fences f left join public.runs r using(project_id,run_id)
  ), wanted as (
-  select run_id,unfinished from stored
+  select run_id,unfinished,item_id<>$1 as other_item,
+    item_id is null and not (run_id=any($2::varchar[])) as unidentified from stored
    where item_id=$1::varchar or (item_id is null and unfinished) or run_id=any($2::varchar[])
   union all
-  select n.run_id,false from unnest($2::varchar[]) n(run_id) where not exists(select from stored s where s.run_id=n.run_id)
+  select distinct n.run_id,false,false,false from unnest($2::varchar[]) n(run_id) where not exists(select from stored s where s.run_id=n.run_id)
  )
- select run_id,unfinished from wanted order by run_id collate "C"`,
-  ({ run_id: runId, unfinished }) => {
+ select * from wanted order by run_id collate "C"`,
+  ({ run_id: runId, unfinished, unidentified, other_item }) => {
     if (!validateRunId(runId)) throw new Error("Invalid stored run");
-    return { runId, unfinished: unfinished === true };
+    return { runId, unfinished: !!unfinished, unidentified: !!unidentified, foreign: other_item === true };
   },
 );
 /** An approval that opens for the item holds its row for share, so none can open after this. Never waits for a lock. */
@@ -54,4 +71,11 @@ export const sentOperation = declare<[string], string>(
     if (!validateId(unsettled)) throw new Error("Invalid stored effect");
     return unsettled;
   },
+);
+
+// A terminated child may have left its last logical turn reserved. The caller holds its fence.
+export const abandonReserved = declare<[string], void>(
+  "callback",
+  "update public.turns set reserved=false,abandon_reason='stop_or_cancel' where run_id=$1 and reserved",
+  () => {},
 );

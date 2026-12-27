@@ -104,6 +104,7 @@ test("no package entry opens a transaction", () => {
     "readTurnSources",
     "readWork",
     "readiness",
+    "readsAsOwner",
     "reconcileTrackerUpdates",
     "recordActivity",
     "recordAdmission",
@@ -125,7 +126,10 @@ test("no package entry opens a transaction", () => {
     "recordStageRuntime",
     "recordTranscript",
     "recordTurnObjective",
+    "recordTurnTiming",
     "recordTurnUsage",
+    "recordWorkInterval",
+    "recoverStageTurns",
     "redirectDelivery",
     "relayOnce",
     "releaseCapacitySlot",
@@ -139,6 +143,7 @@ test("no package entry opens a transaction", () => {
     "submitHumanReport",
     "submitIntake",
     "takeStageTurn",
+    "withheld",
     "writerTalk",
   ]);
   assert.deepEqual(Object.keys(migrate), ["migrationPlan"]);

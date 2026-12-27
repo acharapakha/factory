@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { ApiError, type StepUpOptions } from "@acharapakha/factory-contracts/sdk";
+import { commandLine, missingWorkflowCommand, PROGRAM } from "@acharapakha/factory-contracts/words";
 import { approvalCard } from "./approval-card.ts";
 import type { Client, createCommands } from "./commands.ts";
 import { criticalOf, criticalRefusal } from "./critical.ts";
@@ -8,7 +9,6 @@ import type { Outcome, Verb } from "./index.ts";
 import { startVerb } from "./intake.ts";
 import { listVerb } from "./list-verb.ts";
 import { itemOfApproval, openApprovals } from "./open-approvals.ts";
-import { commandLine, missingWorkflowCommand, PROGRAM } from "./program.ts";
 import { ID } from "./receipt-store.ts";
 import { directionVerb, resultVerb } from "./result.ts";
 import type { Review } from "./review-text.ts";
@@ -376,6 +376,14 @@ function readStatus(
       }
     }
     const open = (await openApprovals(scope, call))(id);
+    // The approval's mark names a spending refusal. The review alone only says that no answer counted.
+    let reviewReason: string | undefined;
+    const pending = open?.[0];
+    if (!json && pending && review.review?.variant === "unanswered" && operations.includes("GetApprovalMark")) {
+      const mark = await client.getApprovalMark(pending.approvalId, call).catch(() => null);
+      if (mark?.state === "critical" && mark.scopeDigest === pending.scopeDigest)
+        reviewReason = mark.mark?.hits.find((hit) => hit.rule === "missing_review")?.reason;
+    }
     const returns = await returnsOf(scope, open?.map(({ approvalId }) => approvalId) ?? [], call);
     const approvals = open?.map((one) => ({ ...one, returns: returns.get(one.approvalId) })) ?? null;
     const usage = operations.includes("GetSpend") ? await usageOf(client, id, call) : null;
@@ -412,6 +420,7 @@ function readStatus(
           reason,
           progress,
           review,
+          reviewReason,
           approvals,
           usage,
           readable: operations.includes(READ_CHANGE),

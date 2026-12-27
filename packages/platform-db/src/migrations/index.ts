@@ -22,7 +22,7 @@ import { remarks } from "./remarks.ts";
 import { reproductions } from "./reproductions.ts";
 import { research } from "./research.ts";
 import { runEnd } from "./run-end.ts";
-import { runEvidence } from "./run-evidence.ts";
+import { evidenceInputs, runEvidence } from "./run-evidence.ts";
 import { runOrder } from "./run-order.ts";
 import { runs } from "./runs.ts";
 import { settings } from "./settings.ts";
@@ -34,6 +34,7 @@ import { talk } from "./talk.ts";
 import { trackerUpdates } from "./tracker-updates.ts";
 import { turnMeter } from "./turn-meter.ts";
 import { turnUsage } from "./turn-usage.ts";
+import { watchTiming } from "./watch-timing.ts";
 
 export const migrations: readonly Expansion[] = [
   platform,
@@ -71,4 +72,6 @@ export const migrations: readonly Expansion[] = [
   research,
   reproductions,
   projectChanges,
+  evidenceInputs,
+  watchTiming,
 ];

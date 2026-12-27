@@ -7,14 +7,18 @@ import {
   validateProjectId,
 } from "@acharapakha/factory-contracts";
 import type { ActivityName } from "@acharapakha/factory-contracts/temporal";
+import { workflowTiming } from "@acharapakha/factory-features/pipeline/activities";
+import type { RunTimingSinks } from "@acharapakha/factory-features/session/workflows";
 import {
   assertNamespaceMode,
   bundleWorkflows,
+  type InjectedSinks,
   NAMESPACE_MODE_PER_PROJECT,
   projectNamespace,
   type SupportedNamespaceMode,
   type WorkerRegistration,
 } from "@acharapakha/factory-platform/temporal";
+import type { ProjectContext } from "@acharapakha/factory-platform-db";
 import { programsMayApprove } from "./critical.ts";
 import type { DatabasePlace } from "./database.ts";
 
@@ -103,9 +107,11 @@ export function parseWorkerConfig(env: Env): WorkerConfig {
 /** Bundles the feature workflows and registers the project's control worker, pinned to its build. */
 export async function controlRegistrations(
   { projectId, buildId }: Pick<WorkerConfig, "projectId" | "buildId">,
+  context: ProjectContext,
   activities: readonly ImplementedActivity[],
   calls: readonly ActivityName[],
 ): Promise<WorkerRegistration[]> {
   const workflowBundle = await bundleWorkflows(fileURLToPath(new URL("./workflows.ts", import.meta.url)));
-  return [{ role: "control", projectId, workflowBundle, activities, calls, buildId }];
+  const sinks = workflowTiming(context, projectNamespace(projectId)) satisfies InjectedSinks<RunTimingSinks>;
+  return [{ role: "control", projectId, workflowBundle, activities, calls, buildId, sinks }];
 }

@@ -205,9 +205,12 @@ export async function checkRunTokenBinding(
   if (!C.validateBindRunTokenRequest(request) || request.projectId !== ctx.projectId) invalid("token binding");
   const { fence, tokenHash } = request;
   return repository(ctx).run(async (tx) => {
-    if (!(await isLive(tx, fence))) return "attempt_superseded";
+    const live = await isLive(tx, fence);
+    if (!live) return "attempt_superseded";
     const [found] = await tx.query(sql.lookupToken, bytes(tokenHash));
-    return matches(found, request) ? "bound" : "unbound";
+    if (matches(found, request)) return "bound";
+    // An ended run can't bind any more, also when its fence could not be stopped.
+    return live.ended ? "attempt_superseded" : "unbound";
   });
 }
 function matches(found: sql.RunToken | undefined, { projectId, fence, assemblyDigest }: C.BindRunTokenRequest) {
@@ -288,7 +291,7 @@ export async function saveChangeSummary(tx: Tx, project: string, lineage: C.Fenc
     !content.workspace ||
     content.workspace.repository !== summary.repository ||
     content.workspace.baseRevision !== summary.baseRevision ||
-    (await tx.query(sql.activeItem, request.itemId, request.traversalId))[0] === undefined
+    !(await tx.query(sql.summaryItem, request.itemId, request.traversalId))[0]
   )
     stale("STALE_BASE");
   await insertChangeSummary(tx, project, request.itemId, summary);

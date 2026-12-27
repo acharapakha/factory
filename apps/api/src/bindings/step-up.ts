@@ -71,7 +71,7 @@ const errorMessages: Record<StepUpSetupErrorCode, string> = {
   cancelled: "Approval code setup cancelled. Nothing was changed.",
   not_enrolled: "Approval code is not set up.",
   invalid_command:
-    'Invalid step-up command. Use: FACTORY_SECRETS_ROOT="$HOME/.factory/secrets" node apps/api/src/main.ts stepup enroll',
+    'Invalid step-up command. Use: FACTORY_LOGIN_ROOT="$HOME/.factory/logins" FACTORY_SECRETS_ROOT="$HOME/.factory/secrets" node apps/api/src/main.ts stepup enroll',
 };
 
 const REPLACES = `Your approval code is already set up. Going on replaces it:

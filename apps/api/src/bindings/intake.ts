@@ -11,6 +11,7 @@ import {
 } from "@acharapakha/factory-contracts";
 import type { Digest } from "@acharapakha/factory-contracts/digest";
 import { buildWorkItemStart, chooseWorkType, readTicket } from "@acharapakha/factory-features/intake/api";
+import { checkActiveBindings } from "@acharapakha/factory-features/projects/api";
 import { profileCheck } from "@acharapakha/factory-features/session/api";
 import {
   declineCommand,
@@ -25,7 +26,7 @@ import {
   WORK_TYPE_MISMATCH,
   WORK_TYPE_RELEASE_MISMATCH,
 } from "@acharapakha/factory-platform-db";
-import { commandRequest, openForOwner, type Repositories, readCommand, storeCommand } from "./commands.ts";
+import { commandRequest, openForOwnerOrChat, type Repositories, readCommand, storeCommand } from "./commands.ts";
 import { type Binding, OperationProblem } from "./http.ts";
 import type { ProjectReady } from "./readiness.ts";
 
@@ -44,7 +45,7 @@ interface Options {
   readonly ready: ProjectReady;
   readonly researchAvailable?: boolean;
   readonly db: Repositories;
-  readonly passed?: ReadonlyMap<ProjectId, ReadonlySet<Digest>>;
+  readonly passed?: (projectId: ProjectId) => ReadonlySet<Digest> | undefined;
   readonly servingBuild: string;
   /** What was set up for this project, or undefined while nothing is. */
   readonly source: (context: ProjectContext) => Promise<IntakeSource | undefined>;
@@ -63,24 +64,40 @@ function refusal(reason: string, code: ProblemCode = "invalid_request"): NonNull
 /** Only new work needs a pass. A duplicate still names its original item after a runner restart. */
 function checkStart(
   start: ReturnType<typeof buildWorkItemStart>,
+  choices: IntakeSource["project"]["choices"],
+  workType: WorkTypePackEntry,
   manifest: RuntimeManifest,
   passed: ReadonlySet<Digest> | undefined,
 ): ReturnType<typeof buildWorkItemStart> {
   if (!start.ok) return start;
-  for (const { provider, profileId } of Object.values(start.value.stagePlans).flatMap(({ tasks }) => tasks)) {
+  function refusalFor(profileId: string, provider: string | undefined) {
     const pinned = manifest.profiles.find((p) => p.profileId === profileId && p.provider === provider);
-    if (!pinned) return { ok: false, error: `profile_missing:${profileId}` };
+    if (!pinned) return `profile_missing:${profileId}`;
     const { adapter, cli } = pinned;
     const check = profileCheck(profileId, {
-      provider,
+      provider: pinned.provider,
       adapterVersion: adapter.version,
       configDigest: adapter.digest,
       cliVersion: cli.version,
       cliDigest: cli.digest,
     });
-    if (!passed?.has(check)) return { ok: false, error: `profile_not_checked:${profileId}` };
+    if (!passed?.has(check)) return `profile_not_checked:${profileId}`;
   }
-  return start;
+  const roles = [];
+  for (const { stageId, primaryRole } of workType.stageBindings) {
+    const tasks = start.value.stagePlans[stageId]?.tasks ?? [];
+    if (choices && primaryRole !== "researcher") {
+      if (tasks.length) roles.push(primaryRole);
+      continue;
+    }
+    // Research and a project without choices have no binding. Their tasks name the project's own profile.
+    for (const task of tasks) {
+      const error = "profileId" in task && refusalFor(task.profileId, task.provider);
+      if (error) return { ok: false, error };
+    }
+  }
+  const error = choices && checkActiveBindings(choices, roles, refusalFor);
+  return error ? { ok: false, error } : start;
 }
 
 /** Starts a ticket. The receipt is stored with the start, and the relay hands the start to the workflow. */
@@ -96,7 +113,7 @@ export function intakeBindings({
     [
       "GetTicket",
       async (caller, _input, { projectId, id: key = "" }): Promise<TicketText | undefined> => {
-        const context = await openForOwner(db, caller, projectId);
+        const context = await openForOwnerOrChat(db, caller, projectId);
         if (!context) return undefined;
         const target = { projectId: context.projectId, key };
         const refuse = (reason: string): TicketText => ({ ...target, answer: { variant: "refusal", reason } });
@@ -113,8 +130,8 @@ export function intakeBindings({
     ],
     [
       "SubmitIntake",
-      async (caller, input, { projectId }, _stepUp, check) => {
-        const context = await openForOwner(db, caller, projectId);
+      async (caller, input, { projectId }, _stepUp, check, _cleanResult, checkLogin) => {
+        const context = await openForOwnerOrChat(db, caller, projectId);
         if (!context) return undefined;
         await check?.();
         const command = readCommand(input);
@@ -185,6 +202,8 @@ export function intakeBindings({
           return decline("ticket_changed", "stale_revision");
         const { connectorInstanceId, id, identifier, objective, title, teamId, stateId } = ticket.value;
         const selectedType = chosen.value.definition.typeId;
+        // The tracker can take a minute to answer. A login that ended meanwhile starts nothing.
+        await checkLogin?.();
         return store(
           submitIntake(
             context,
@@ -205,7 +224,9 @@ export function intakeBindings({
                 ticket.value,
                 tryNumber,
               );
-              return project.choices ? checkStart(start, release.manifest, passed?.get(context.projectId)) : start;
+              return project.choices || passed
+                ? checkStart(start, project.choices, chosen.value, release.manifest, passed?.(context.projectId))
+                : start;
             },
             (reason) => refusal(reason, reason === "ticket_changed" ? "stale_revision" : "invalid_request"),
             () => ready(context.projectId),

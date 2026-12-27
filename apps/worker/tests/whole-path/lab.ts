@@ -20,6 +20,7 @@ import {
 } from "@acharapakha/factory-contracts";
 import type { ItemId, ProjectId, RunId } from "@acharapakha/factory-contracts/kernel";
 import { activities, activityNames } from "@acharapakha/factory-contracts/temporal";
+import { workflowTiming } from "@acharapakha/factory-features/pipeline/activities";
 import type { WorkItemResult, WorkItemStart } from "@acharapakha/factory-features/pipeline/workflows";
 import {
   buildRoute,
@@ -28,8 +29,10 @@ import {
   createWorkers,
   dispatchSink,
   type ProjectTemporalClient,
+  projectNamespace,
   type StartedWorkflow,
 } from "@acharapakha/factory-platform/temporal";
+import "@acharapakha/factory-testkit/temporal-log";
 import { TestWorkflowEnvironment, TimeSkippingWorkflowClient } from "@temporalio/testing";
 import { ApplicationFailure } from "@temporalio/workflow";
 import { parse } from "yaml";
@@ -144,10 +147,13 @@ export class Lab {
     const world = new World(projectId);
     const bound = bindTable(table, world);
     const on = (role: "control" | "host") => bound.filter(({ name }) => activities[name].execution === role);
+    const sinks = workflowTiming({ projectId }, projectNamespace(projectId), async (_, interval) => {
+      world.intervals.push(interval);
+    });
     const workers = await createWorkers({
       connection: this.#env.nativeConnection,
       registrations: [
-        { role: "control", projectId, workflowBundle: this.#bundle, activities: on("control") },
+        { role: "control", projectId, workflowBundle: this.#bundle, activities: on("control"), sinks },
         { role: "host", projectId, hostId: HOST, activities: on("host") },
       ],
     });
