@@ -118,7 +118,9 @@ public actor StandInSource: FactorySource {
   public nonisolated func changes() -> AsyncStream<Void> {
     let (stream, continuation) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
     let id = UUID()
-    continuation.onTermination = { _ in Task { await self.forget(id) } }
+    // As from a real factory. Without it every page turns old after a minute, though the factory is there.
+    let ticking = Task { while (try? await Task.sleep(for: .seconds(5))) != nil { continuation.yield() } }
+    continuation.onTermination = { _ in ticking.cancel(); Task { await self.forget(id) } }
     Task { await self.add(id, continuation) }
     return stream
   }

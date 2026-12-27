@@ -167,8 +167,11 @@
                 source.boardProblem = .gone
                 await desk.refresh()
                 source.boardProblem = nil
+                return
               }
             }
+            // As from a real factory. A slow machine needs more than a minute for a test, and by then the page would be old.
+            while (try? await Task.sleep(for: .seconds(5))) != nil { source.emitChange() }
           }
           .onChange(of: phase) {
             guard phase == .background, let source = desk.source as? RecordingSource,
