@@ -110,7 +110,11 @@ export async function findLinearTeam(
     let hasMore = true;
     for (let pages = 0; hasMore && pages < MAX_TEAM_PAGES; pages += 1) {
       const { page, teams } = decodeTeamSearch(
-        await agent.read("ListTeams", { query, limit: TEAM_PAGE_SIZE, offset, select: TEAM_SEARCH_FIELDS }),
+        await agent.read("ListTeams", {
+          query,
+          ...(offset > 0 && { limit: TEAM_PAGE_SIZE, offset }),
+          select: TEAM_SEARCH_FIELDS,
+        }),
       );
       if (page.offset !== offset || page.count > TEAM_PAGE_SIZE || (page.hasMore && page.count === 0)) return failed;
       offset += page.count;
