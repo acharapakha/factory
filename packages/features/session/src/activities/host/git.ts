@@ -126,6 +126,26 @@ export function mirror(cwd: string, length: number) {
     return size;
   }
 
+  async function commitsBetween(base: string, head: string) {
+    const lines = text(await git(["rev-list", "--parents", `${base}..${head}`, "--"])).trim();
+    requireValid(lines);
+    return lines.split("\n").map((line) => {
+      const [id, parent, ...rest] = line.split(" ");
+      requireValid(objectId(id, length) && objectId(parent, length) && rest.every((p) => objectId(p, length)));
+      return { id, parent, parents: [parent, ...rest] };
+    });
+  }
+
+  async function isAncestor(ancestor: string, descendant: string) {
+    try {
+      if (text(await git(["cat-file", "-t", ancestor])) !== "commit\n") return false;
+      await git(["merge-base", "--is-ancestor", ancestor, descendant]);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async function fetch(runPath: string, base: string, head: string) {
     requireValid((await lstat(runPath)).isDirectory());
     await init();
@@ -133,31 +153,28 @@ export function mirror(cwd: string, length: number) {
     await git(["fsck", "--strict", "--full", "--no-dangling", head]);
     for (const revision of [base, head]) requireValid(text(await git(["cat-file", "-t", revision])) === "commit\n");
     await git(["merge-base", "--is-ancestor", base, head]);
-    const lines = text(await git(["rev-list", "--parents", `${base}..${head}`, "--"])).trim();
-    requireValid(lines);
-    return lines.split("\n").map((line) => {
-      const [id, parent, ...rest] = line.split(" ");
-      requireValid(objectId(id, length) && objectId(parent, length) && rest.every((p) => objectId(p, length)));
-      return { id, parent };
-    });
+    return commitsBetween(base, head);
   }
 
   // A diff omits empty subtrees. Ask Git for the empty tree ID in this mirror's object format.
   let emptyTree: string | undefined;
-  async function treeNames(id: string) {
+  async function tree(id: string) {
     emptyTree ??= text(await git(["hash-object", "-t", "tree", "--stdin"])).trim();
     // --format quotes unusual names even with -z. Raw entries separate the header and path with a tab.
     const entries = await git(["ls-tree", "-r", "-t", "-z", id]);
     const names: string[] = [];
+    const symlinks = new Set<string>();
     for (let start = 0; start < entries.length; ) {
       const end = entries.indexOf(0, start);
       const tab = entries.indexOf(9, start);
       requireValid(tab > start + length && end > tab + 1 && entries.toString("ascii", tab - length, tab) !== emptyTree);
       // Decode each path separately so retaining one name cannot pin the whole listing.
-      names.push(text(entries.subarray(tab + 1, end)));
+      const path = text(entries.subarray(tab + 1, end));
+      names.push(path);
+      if (entries.toString("ascii", start, start + 7) === "120000 ") symlinks.add(path);
       start = end + 1;
     }
-    return names;
+    return { names, symlinks };
   }
 
   const diff = ["diff", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none"];
@@ -267,7 +284,9 @@ export function mirror(cwd: string, length: number) {
     treeOf,
     commitOn,
     fetch,
-    treeNames,
+    commitsBetween,
+    isAncestor,
+    tree,
     changes,
     patchId,
     ancestry,

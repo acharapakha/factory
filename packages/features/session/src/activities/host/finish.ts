@@ -16,7 +16,7 @@ import { head } from "./materialize.ts";
 import { mirrorPath } from "./mirrors.ts";
 import type { Prepared } from "./prepare.ts";
 import { hash, Refusal, requireHost, take } from "./private.ts";
-import { checkPush } from "./push.ts";
+import { checkPush, type PushInput } from "./push.ts";
 import { scan, withhold } from "./scan.ts";
 import { commandRunner } from "./workspace-tools/container.ts";
 
@@ -128,6 +128,34 @@ async function keepResearch(host: SessionHostOptions, { content, receipt, output
   return hash(text);
 }
 
+const MAX_HELPER_REPORT_BYTES = 16_384;
+const TRUNCATED_SUFFIX = "\n[truncated]";
+
+function boundHelperReport(raw: string, requireText: boolean): string {
+  const trimmed = raw.trim();
+  requireHost(
+    trimmed.isWellFormed() && !trimmed.includes("\0") && (!requireText || trimmed.length > 0),
+    "invalid_report",
+  );
+  if (Buffer.byteLength(trimmed, "utf8") <= MAX_HELPER_REPORT_BYTES) return trimmed;
+  const budget = MAX_HELPER_REPORT_BYTES - Buffer.byteLength(TRUNCATED_SUFFIX, "utf8");
+  let used = 0;
+  let end = 0;
+  for (const ch of trimmed) {
+    const size = Buffer.byteLength(ch, "utf8");
+    if (used + size > budget) break;
+    used += size;
+    end += ch.length;
+  }
+  return `${trimmed.slice(0, end)}${TRUNCATED_SUFFIX}`;
+}
+
+async function scanHelperReport({ output }: Prepared, lastMessage: string, requireText: boolean) {
+  const report = boundHelperReport(lastMessage, requireText);
+  await scanned(output, { report }, "report_withheld", true);
+  return report;
+}
+
 async function keepAnswer(host: SessionHostOptions, { content, output }: Prepared, lastMessage: string) {
   const value = lastObject(lastMessage);
   const answer = verifyReviewAnswer(content, value);
@@ -141,7 +169,14 @@ async function keepAnswer(host: SessionHostOptions, { content, output }: Prepare
   return hash(text);
 }
 
-async function freeze(host: SessionHostOptions, p: Prepared, request: TurnExecution, id: string, revision: string) {
+async function freeze(
+  host: SessionHostOptions,
+  p: Prepared,
+  request: TurnExecution,
+  id: string,
+  revision: string,
+  scope?: PushInput["scope"],
+) {
   const { resources, content, folders } = p;
   requireHost(
     content.workspace && folders.workspace && resources.plan.workspace === "isolated_clone",
@@ -165,6 +200,7 @@ async function freeze(host: SessionHostOptions, p: Prepared, request: TurnExecut
       sourceBranch: "work",
       runPath: folders.workspace,
       mirrorPath: unsealed(host.root, id),
+      ...(scope && { scope }),
     },
   );
   if (!checked.ok) throw new Refusal(checked.error.kind);
@@ -194,15 +230,35 @@ export async function finish(
     await resources.closeTools();
     requireHost(!resources.errors.length, "tools_close_failed");
   }
+  const isHelper = content.delegation?.variant === "helper";
+  const delegating = final && !isHelper && (facts?.stagedRequests.length ?? 0) > 0;
   let wipCommit: string | undefined;
   let summaryDigest: Digest | undefined;
   let answerDigest: Digest | undefined;
   let resultDigest: Digest | undefined;
+  let reportDigest: Digest | undefined;
+  let helperReport: string | undefined;
+  let helperStartHead: string | undefined;
   if (content.workspace) {
-    const { baseRevision: base, start } = content.workspace;
+    const { baseRevision: base, start, continueFrom } = content.workspace;
     const revision = await head(box, base);
-    // What an earlier attempt committed is not the work of this one.
-    if (revision !== base && revision !== start?.headRevision) {
+    if (isHelper) {
+      helperStartHead =
+        content.delegation?.variant === "helper"
+          ? (content.delegation.startHead ?? (continueFrom ?? start)?.headRevision ?? base)
+          : undefined;
+      if (revision !== helperStartHead) {
+        requireHost(resources.plan.workspace === "isolated_clone", "validator_changed");
+        wipCommit = revision;
+      }
+    } else if (delegating) {
+      const startHead = (continueFrom ?? start)?.headRevision ?? base;
+      if (revision !== base && revision !== startHead) {
+        requireHost(resources.plan.workspace === "isolated_clone", "validator_changed");
+        wipCommit = revision;
+      }
+    } else if (revision !== base && revision !== start?.headRevision) {
+      // What an earlier pass committed is not the work of this one; an in-pass continueFrom may be adopted unchanged.
       requireHost(resources.plan.workspace === "isolated_clone", "validator_changed");
       wipCommit = revision;
     } else if (final && resources.plan.workspace === "isolated_clone") host.report("no_commit");
@@ -211,7 +267,18 @@ export async function finish(
     if (content.research) resultDigest = await keepResearch(host, p, lastMessage);
     const stopped = take(await host.containers.stop(box.containerId, box.scope, { timeoutMs: 0 }), "stop_failed");
     requireHost(stopped.exitCode !== null, "stop_unconfirmed");
-    if (wipCommit) summaryDigest = await freeze(host, p, request, journalId, wipCommit);
+    if (isHelper) helperReport = await scanHelperReport(p, lastMessage, !wipCommit);
+    if (wipCommit)
+      summaryDigest = await freeze(
+        host,
+        p,
+        request,
+        journalId,
+        wipCommit,
+        isHelper && helperStartHead && content.delegation?.variant === "helper"
+          ? { startHead: helperStartHead, allowedPaths: content.delegation.allowedPaths }
+          : undefined,
+      );
     if (content.review) answerDigest = await keepAnswer(host, p, lastMessage);
   }
   const common = { logicalTurn, fence, ...(wipCommit && { wipCommit }), ...(quota && { quotaObservation: quota }) };
@@ -239,5 +306,9 @@ export async function finish(
     };
   }
   await scanned(output, result, "result_withheld");
-  return { result, sealed: { summaryDigest, answerDigest, resultDigest }, final };
+  if (helperReport !== undefined) {
+    await host.keepArtifact(Buffer.from(helperReport, "utf8"));
+    reportDigest = hash(helperReport);
+  }
+  return { result, sealed: { summaryDigest, answerDigest, resultDigest, reportDigest }, final };
 }

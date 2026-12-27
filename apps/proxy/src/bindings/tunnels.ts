@@ -30,6 +30,8 @@ export interface ProxyOptions {
   readonly host: string;
   readonly port: number;
   readonly log: (entry: Entry) => void;
+  /** Own addresses where no run can arrive. A connection to one is closed at once and takes no place. */
+  readonly closedAddresses?: readonly string[];
   readonly resolve?: (host: string) => Promise<readonly string[]>;
   readonly dial?: (address: string) => Socket;
   /** How long a connection may take until it is open. */
@@ -277,7 +279,7 @@ export async function startProxy(options: ProxyOptions) {
   const connections = new Map<string, number>();
   server.on("connection", (socket) => {
     const address = socket.localAddress;
-    if (!address) return socket.destroy();
+    if (!address || options.closedAddresses?.includes(address)) return socket.destroy();
     const count = connections.get(address) ?? 0;
     if (count >= maxPerRun) {
       socket.pause();

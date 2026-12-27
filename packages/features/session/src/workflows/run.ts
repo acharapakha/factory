@@ -119,6 +119,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         "roleMode",
         "purpose",
         "predecessor",
+        "delegation",
         "stageRuntime",
       ) &&
       closed(
@@ -162,7 +163,19 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         (start.predecessor &&
           closed(start.predecessor, "runId", "reason") &&
           id(start.predecessor.runId) &&
-          ["redirect", "failover", "revoke", "resume"].includes(start.predecessor.reason))),
+          ["redirect", "failover", "revoke", "resume"].includes(start.predecessor.reason))) &&
+      (start.delegation === undefined ||
+        (start.delegation &&
+          start.purpose === "standard" &&
+          id(start.delegation.parentRunId) &&
+          start.delegation.parentRunId !== start.runId &&
+          (start.delegation.variant === "helper"
+            ? closed(start.delegation, "variant", "parentRunId", "partIndex") &&
+              Number.isSafeInteger(start.delegation.partIndex) &&
+              start.delegation.partIndex >= 0 &&
+              start.delegation.partIndex <= 63
+            : (start.delegation.variant === "closing" || start.delegation.variant === "alone") &&
+              closed(start.delegation, "variant", "parentRunId")))),
   );
   const { projectId, itemId, traversalId, assignmentId, runId, stageRuntime } = start;
   const workflowId = `run/${runId}`;
@@ -688,6 +701,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       selectionRevision: resolution.selectionRevision,
       sessionId,
       ...(resume ? { resumeFromDigest: resume.assemblyDigest } : {}),
+      ...(start.delegation ? { delegation: start.delegation } : {}),
     });
     if ("refused" in receipt)
       return receipt.errors.some((e) => e.variant === "auth_isolation_unsupported")
@@ -988,6 +1002,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   }
 
   function withheld(reason: string | undefined) {
+    if (reason === "out_of_scope" && start.delegation?.variant === "helper")
+      return ApplicationFailure.nonRetryable("The helper wrote outside its declared paths", reason);
     if (reason === "brief_withheld")
       return ApplicationFailure.nonRetryable("The research brief did not pass the secret scan", reason);
     if (reason === "invalid_bug_result" || reason === "bug_result_withheld")

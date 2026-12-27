@@ -33,6 +33,7 @@ import { Connection } from "@temporalio/client";
 import { StartError } from "./database.ts";
 import { operatorError } from "./logins.ts";
 import { addPath } from "./project-add.ts";
+import { controlProject } from "./project-control.ts";
 import { type Discovery, findProject, findUsage } from "./project-find.ts";
 import {
   abandonProject,
@@ -482,6 +483,7 @@ export async function projectCommand(
   outside: Partial<Outside & Discovery> = {},
 ): Promise<string> {
   const [verb, file] = args;
+  if (verb === "control" && file && args.length === 2) return controlProject(file, env);
   if (verb === "find") return findProject(args.slice(1), env, readProjectFile, outside);
   if (verb === "settings") return (file === "add" ? addPath : projectSettings)(args.slice(1), env);
   if ((verb === "inventory" || verb === "idle") && args.length === 1) return projectOperator(verb, env);

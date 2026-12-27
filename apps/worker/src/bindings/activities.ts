@@ -104,7 +104,7 @@ function journalFiles({ dataRoot, projectId, files }: ControlOptions): JournalFi
       const found = await files.get(projectId, digest);
       if (found.ok) return found.value;
       if (found.error.kind === "not_found") return undefined;
-      if (found.error.kind === "digest_mismatch") return new Uint8Array();
+      if (found.error.kind === "digest_mismatch") return new Uint8Array([0]);
       throw new Error("The result file cannot be read");
     },
   };
@@ -163,12 +163,20 @@ export function controlActivities(options: ControlOptions): readonly Implemented
       packs: loaded,
       catalogue,
       servedTools: SERVED_TOOLS,
+      delegationRole: async (request) =>
+        request.delegation?.variant === "helper"
+          ? "helper"
+          : request.delegation?.variant === "alone"
+            ? "alone"
+            : "writer",
       snapshot,
       workspace: (scope) =>
         readTogether(context, async (read) => {
           const { repository, baseRevision } = (await read.intake(scope.itemId)) ?? {};
           if (!repository || !baseRevision) return undefined;
-          const start = await resolver.earlier(scope, read);
+          const start = scope.delegation
+            ? await read.runStart(scope.delegation.parentRunId)
+            : await resolver.earlier(scope, read);
           const continueFrom = await read.continuation(scope.runId);
           return { repository, baseRevision, ...(start && { start }), ...(continueFrom && { continueFrom }) };
         }),

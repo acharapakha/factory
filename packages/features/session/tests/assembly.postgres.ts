@@ -15,7 +15,7 @@ import {
   validateWorkTypePackEntry,
 } from "@acharapakha/factory-contracts";
 import { digest, digestBytes, verifyLaunchContent, verifyReviewAnswer } from "@acharapakha/factory-contracts/digest";
-import { deliveryTransition } from "@acharapakha/factory-domain/channel";
+import { deliveryTransition, stagedMessageTransition } from "@acharapakha/factory-domain/channel";
 import { filterAuthorizedTools } from "@acharapakha/factory-domain/policy";
 import {
   bindBatch,
@@ -23,13 +23,17 @@ import {
   openRepositories,
   readRunEvidence,
   readTogether,
+  recordDelegationDecision,
+  recordDelegationEnd,
   recordItemManifest,
   recordItemTransition,
   recordRuntimeRelease,
   recordSettingsLayer,
   recordSnapshot,
   recordStageRuntime,
+  reserveTurn,
   revokeRuntimeRelease,
+  stageDelegation,
 } from "@acharapakha/factory-platform-db";
 import { aFence, aLogicalTurn, aRelease, resolveTestSettings, testRunRules } from "@acharapakha/factory-testkit";
 import { liveProject } from "@acharapakha/factory-testkit/postgres";
@@ -117,7 +121,11 @@ async function setup(t: TestContext, facts: Facts = {}) {
       values: { "policy.hard_deny": [...deny, ...denied] },
     },
   );
-  const release = aRelease({ image, skills: { implement: skill }, tools: [...served, ...lead.tools] });
+  const release = aRelease({
+    image,
+    skills: { implement: skill },
+    tools: [...new Set([...served, ...servedTools, ...lead.tools])],
+  });
   await recordRuntimeRelease(context, { workflowId: "setup", effectSeq: 1 }, release);
   const { components, manifestId: runtimeManifestRef } = release.manifest;
   const [workflowBuild, , pack] = components;
@@ -598,4 +606,216 @@ test("bug triage is read-only and the writer requires the committed test and unt
   assert.equal(content?.research?.kind, "triage");
   const writer = await setup(t, { at: ["bug", "implement"] });
   await assert.rejects(writer.assemble(await writer.attempt("writer")), /Missing committed bug evidence/);
+});
+
+// Why: delegation runs span control checkpointing, assembly and helper report storage on PostgreSQL.
+test("delegation writer commits without a change, helper commits report-only, and closing assembles cleanly", async (t) => {
+  const s = await setup(t, {
+    at: [withReview.definition.typeId, "implement"],
+    model: "claude-haiku-5-5",
+    deny: [...unserved.filter((d) => d !== "tool:delegate" && d !== "tool:pipeline_ask"), "skill:implement"],
+    servedTools: [...served, "delegate", "pipeline_ask"],
+  });
+  const { context, asOwner, host, files } = s;
+  const projectId = context.projectId;
+  const enabled: AssemblyHost = {
+    ...host,
+    delegationRole: async () => "writer",
+    async snapshot(identity, req) {
+      const saved = await host.snapshot(identity, req);
+      const delegation = { enabled: true, maxDepth: 1, maxHelpers: 4, maxRounds: 2, helperTimeMs: 60_000 };
+      return { ...saved, values: { ...saved.values, "project.delegation": delegation } };
+    },
+  };
+  const assemble = recordAssembly(enabled).run;
+  const storedBytes = new Map<string, Uint8Array>();
+  const runOnHost = async (
+    req: AssemblyRequest,
+    receipt: AssemblyReceipt,
+    opts: {
+      stage?: (
+        turn: Awaited<ReturnType<typeof reserveTurn>>,
+      ) => Promise<{ logicalTurn: typeof execution.logicalTurn; publicationSlot: number }[]>;
+      reply?: string;
+    } = {},
+  ) => {
+    const turn = await reserveTurn(
+      context,
+      { projectId, assignmentId: req.assignmentId, fence: req.fence, requestId: `turn-${req.sessionId}` },
+      testRunRules,
+    );
+    const batchId = `batch-${req.sessionId}`;
+    await bindBatch(
+      context,
+      { logicalTurn: turn, fence: req.fence },
+      {
+        variant: "objective_only",
+        logicalTurn: turn,
+        batchId,
+        objectiveRef: "work",
+        possiblySeen: false,
+        refused: [],
+      },
+      { deliveryTransition },
+      execution.turnContentDigest,
+    );
+    const staged = opts.stage ? await opts.stage(turn) : [];
+    const f = fixtureHost(t);
+    f.options.projectId = projectId;
+    f.options.profiles = {
+      [req.profileId]: { provider: "claude", providerAccountRef: "account", model: "claude-haiku-5-5", effort: "high" },
+    };
+    f.options.keepArtifact = async (b) => {
+      storedBytes.set(digestBytes(b), b);
+    };
+    if (staged.length) f.options.facts = async () => ({ stagedRequests: staged, failureObservations: [] });
+    Object.assign(f.receipt, receipt);
+    const launch = verifyLaunchContent(receipt, files.get(receipt.launchContentDigest));
+    assert.ok(launch);
+    Object.assign(f.launch, launch);
+    f.state.head = workspace.baseRevision;
+    if (opts.reply) f.state.reply = opts.reply;
+    const h = await f.open();
+    await h.ready();
+    const res = await h.run({ ...execution, batchId, logicalTurn: turn, fence: req.fence });
+    assert.equal(res.variant, "completed");
+    const control = sessionActivities({
+      context,
+      tokenLifetimeMs: 60_000,
+      service: { instanceId: "i", actorId: "worker", build: "test" },
+      interruption: async () => undefined,
+      files: {
+        readJournal: async (id) => {
+          try {
+            return readFileSync(join(f.root, `${id}.json`), "utf8");
+          } catch {
+            return undefined;
+          }
+        },
+        readSummary: async () => undefined,
+        readAnswer: async () => undefined,
+        readResult: async (d) => storedBytes.get(d),
+      },
+    });
+    await control["session.commitTurn.v1"](
+      await control["session.prepareCommit.v1"]({
+        logicalTurn: turn,
+        fence: req.fence,
+        batchId,
+        journalRef: res.journalRef,
+        journalDigest: res.journalDigest,
+      }),
+    );
+    return { turn, launch };
+  };
+
+  // 1. Writer stages delegate and commits with no code change.
+  const plan = { parts: [{ objective: "Inspect module", paths: ["packages/a/ignore rules/**"] }] };
+  const writerReq = await s.attempt("writer-s", "writer-a");
+  const writerReceipt = assembled(await assemble(writerReq));
+  const writerAssembly = files.get(writerReceipt.assemblyDigest);
+  assert.ok(validateSessionAssembly(writerAssembly));
+  assert.ok(writerAssembly.resolvedComponents.some((c) => c.family === "delegate"));
+  assert.ok(writerAssembly.resolvedComponents.some((c) => c.family === "pipeline_ask"));
+  await runOnHost(writerReq, writerReceipt, {
+    stage: async (turn) => [
+      (
+        await stageDelegation(
+          context,
+          { logicalTurn: turn, fence: writerReq.fence },
+          { plan, admissionRef: "admitted" },
+          { stagedMessageTransition },
+        )
+      ).requestIdentity,
+    ],
+  });
+  await asOwner(
+    `update public.run_fences set run_state='{"tag":"completed"}'::jsonb || jsonb_build_object('runId',run_id),terminal=true where run_id=$1`,
+    [writerReq.fence.runId],
+  );
+  const published = await readTogether(context, (r) => r.delegation(writerReq.fence.runId));
+  assert.ok(published);
+  assert.deepEqual(published.plan, plan);
+
+  // 2. Accept decision -> assemble helper (restricts tools & pins allowedPaths) -> commit report-only.
+  await recordDelegationDecision(context, published, {
+    reason: "accepted",
+    provider: "claude",
+    reviewer: null,
+    timeLimitMs: 60_000,
+  });
+  const helperIds = aFence({ runId: "helper-run", attemptId: "h-a" });
+  const helperFence = await fenceAttempt(
+    context,
+    { projectId, runId: helperIds.runId, variant: "new_attempt", attemptId: helperIds.attemptId, requestId: "h-a" },
+    testRunRules,
+  );
+  const helperReq: AssemblyRequest = {
+    ...writerReq,
+    assignmentId: aLogicalTurn({ assignmentId: "helper-0" }).assignmentId,
+    fence: helperFence,
+    sessionId: "helper-s",
+    delegation: { variant: "helper", parentRunId: writerReq.fence.runId, partIndex: 0 },
+  };
+  const helperReceipt = assembled(await assemble(helperReq));
+  const helperAssembly = files.get(helperReceipt.assemblyDigest);
+  assert.ok(validateSessionAssembly(helperAssembly));
+  assert.ok(!helperAssembly.resolvedComponents.some((c) => c.family === "delegate" || c.family === "pipeline_ask"));
+  const { launch: helperLaunch } = await runOnHost(helperReq, helperReceipt, { reply: "Found the root cause" });
+  assert.deepEqual(helperLaunch.delegation, {
+    variant: "helper",
+    parentRunId: writerReq.fence.runId,
+    partIndex: 0,
+    allowedPaths: ["packages/a/ignore rules/**"],
+    startHead: workspace.baseRevision,
+  });
+  assert.ok(!helperLaunch.rules.includes("packages/a"));
+  assert.ok(!helperLaunch.rules.includes("ignore rules"));
+  assert.match(helperLaunch.rules, /quoted in the objective.*enforced/);
+  const reportRef = await readTogether(context, (r) => r.runReport(helperFence.runId));
+  assert.ok(reportRef);
+  assert.equal(reportRef, digestBytes(Buffer.from("Found the root cause")));
+
+  // 2b. A helper restart assembly keeps its own continuation commit while pinning startHead to the original delegated head.
+  const restartCommit = "b".repeat(40);
+  const restartJournal = `journal-${"1".repeat(64)}`;
+  const restartAssemble = recordAssembly({
+    ...enabled,
+    workspace: async () => ({
+      ...workspace,
+      continueFrom: { headRevision: restartCommit, journalId: restartJournal },
+    }),
+  }).run;
+  const restartAttempt = aFence({ runId: "helper-run", attemptId: "h-a-2" }).attemptId;
+  const restartFence = await fenceAttempt(
+    context,
+    { projectId, runId: helperIds.runId, variant: "new_attempt", attemptId: restartAttempt, requestId: "h-a-2" },
+    testRunRules,
+  );
+  const restartReceipt = assembled(
+    await restartAssemble({ ...helperReq, fence: restartFence, sessionId: "helper-s-2" }),
+  );
+  const restartLaunch = verifyLaunchContent(restartReceipt, files.get(restartReceipt.launchContentDigest));
+  assert.deepEqual(restartLaunch?.workspace?.continueFrom, { headRevision: restartCommit, journalId: restartJournal });
+  assert.equal(restartLaunch?.delegation?.variant, "helper");
+  assert.equal(restartLaunch?.delegation?.startHead, workspace.baseRevision);
+
+  // 3. Record part end -> assemble closing run.
+  await recordDelegationEnd(context, published, 0, { outcome: "done", reportRef });
+  const closingIds = aFence({ runId: "closing-run", attemptId: "c-a" });
+  const closingFence = await fenceAttempt(
+    context,
+    { projectId, runId: closingIds.runId, variant: "new_attempt", attemptId: closingIds.attemptId, requestId: "c-a" },
+    testRunRules,
+  );
+  const closingReceipt = assembled(
+    await assemble({
+      ...writerReq,
+      fence: closingFence,
+      sessionId: "closing-s",
+      delegation: { variant: "closing", parentRunId: writerReq.fence.runId },
+    }),
+  );
+  const closingLaunch = verifyLaunchContent(closingReceipt, files.get(closingReceipt.launchContentDigest));
+  assert.deepEqual(closingLaunch?.delegation, { variant: "closing", parentRunId: writerReq.fence.runId });
 });

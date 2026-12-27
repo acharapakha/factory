@@ -1122,8 +1122,15 @@ test("the runner gets no secret, every address is loopback and no port is used t
     programs.map(({ name }) => name),
     ["local stack", "database migration", "project setup", "API", "board", "proxy", "worker", "runner"],
   );
-  const ready = programs.find(({ name }) => name === "proxy")?.ready;
-  assert.ok(ready);
+  const { ready, command } = programs.find(({ name }) => name === "proxy") ?? {};
+  assert.ok(ready && command);
+  // On Linux the sandbox's user may write in the runs' workspaces. A proxy that was broken into must not.
+  const profile = JSON.parse(
+    readFileSync(new URL("../../../images/sandbox-base/profile.json", import.meta.url), "utf8"),
+  );
+  const user = command[command.indexOf("--user") + 1] ?? "";
+  assert.match(user, /^[1-9]\d*:[1-9]\d*$/);
+  assert.notEqual(user, profile.user);
   assert.ok(!ready.test('{"settings":"refused","runs":0,"closed":0}'));
   assert.ok(!ready.test('{"settings":"applied","runs":0,"closed":0}'));
   assert.ok(ready.test('{"settings":"applied","runs":0,"closed":0,"ready":true}'));
@@ -1468,7 +1475,7 @@ test("stopped refuses a held start lock, surviving process, busy port or leftove
 });
 
 // Why: even a project with no work can still be setting up. A large Compose file must reach inventory too.
-test("stopped reports provisioning from the installed inventory with a large stack configuration", async (t) => {
+test("stopped reports provisioning and the work of a stopped project from the installed inventory with a large stack configuration", async (t) => {
   const { user, stopped } = installedUpdate(t);
   writeFileSync(join(user, "config"), config + " ".repeat(1 << 20));
   mkdirSync(join(user, "apps/migrate/src"), { recursive: true });
@@ -1483,9 +1490,16 @@ test("stopped reports provisioning from the installed inventory with a large sta
     approvals: [],
     effects: [],
   };
-  const inventory = { state: "complete", projects: [project] };
-  writeFileSync(join(user, "apps/migrate/src/main.ts"), `console.log(JSON.stringify(${JSON.stringify(inventory)}))`);
-  assert.match(stopped(await freePorts(4)), new RegExp(`${PROJECT} provisioning`));
+  const inventory = (changes: object) => {
+    const report = { state: "complete", projects: [{ ...project, ...changes }] };
+    writeFileSync(join(user, "apps/migrate/src/main.ts"), `console.log(JSON.stringify(${JSON.stringify(report)}))`);
+  };
+  const port = await freePorts(4);
+  inventory({});
+  assert.match(stopped(port), new RegExp(`${PROJECT} provisioning`));
+  // Nothing ends the work of a stopped project, so the answer names the way out.
+  inventory({ lifecycle: "suspended", deliveries: [{}] });
+  assert.match(stopped(port), new RegExp(`${PROJECT} is stopped.*deliveries: 1. Start it: project start ${PROJECT}`));
 });
 
 // Why: even a build without admission can have a pending delivery after its last visible ticket ended.
