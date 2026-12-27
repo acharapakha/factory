@@ -1,17 +1,21 @@
 import { validateId } from "@acharapakha/factory-contracts";
 import { live } from "../directory.ts";
 import { declare } from "./declare.ts";
+import { HANDLED } from "./effects.ts";
 import { approvals, deliveries, humanSteps, runs, turns } from "./projects.ts";
 import { OPEN_WORK } from "./releases.ts";
 
 // A verified call can still have applied=unknown. Otherwise require proof of no effect,
 // including for steps that were in flight when the operation ended. A late success
 // stays on the broker attempt even when a probe had already released the invocation.
+// The owner can have dealt with a found push by hand. Only their stored answer proves that, whatever the push did.
 // A recheck that finds the write leaves the receipt as it is, so also look at what was seen last.
 const settled = `case
   when o.state='planned' then s.receipt @> '{"tag":"proposed","attempts":0,"applied":"not_applied"}'
   when s.receipt->>'tag'='verified' then s.receipt->>'how' in ('probe','owner_adopted')
   when o.state='complete' then false
+  when s.${HANDLED} then o.body->'pushAnswer'->>'answer'='by-hand'
+    and s.receipt->>'decisionRef'=o.body->'pushAnswer'->>'decisionRef'
   else s.receipt->>'applied'='not_applied' and not calls.succeeded and not seen.present and (
     s.receipt->>'tag' in ('proposed','authorized','denied')
     or (s.receipt->>'tag' in ('needs_owner','abandoned')
