@@ -67,9 +67,9 @@ struct TicketDetailView: View {
       if queue.state.isFresh { StaleBanner(state: board.state, isAsking: board.isAsking) { await board.refresh() } }
 
       if let ticket {
-        let queued = BoardQueueState(ticket, isCurrent: queue.state.isFresh && board.state.isFresh)
-        let isStarted = startedItem != nil || ticket.isStarted
-        FactoryStateChip(isStarted ? "Started" : queued.word, tone: isStarted ? .active : queued.tone)
+        if let card = BoardProjection.ticket(ticket.key, board: board.state, queue: queue.state) {
+          FactoryStateChip(card.stateWord, tone: card.tone)
+        } else if startedItem != nil || ticket.isStarted { FactoryStateChip("Started", tone: .active) }
         Text(verbatim: ticket.title).factoryFont(.h2).foregroundStyle(theme.heading).fixedSize(horizontal: false, vertical: true)
 
         FactoryCard {

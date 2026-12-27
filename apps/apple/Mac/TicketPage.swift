@@ -1,3 +1,4 @@
+import FactoryBoard
 import FactoryModel
 import FactoryTheme
 import SwiftUI
@@ -19,7 +20,12 @@ struct TicketPage: View {
       let hold = desk.core.startHold(of: key)
       VStack(alignment: .leading, spacing: FactorySpacing.sm) {
         HStack(spacing: FactorySpacing.md) {
-          if desk.listed(key) != nil { FactoryStateChip(hold.word, tone: hold == nil ? .success : .neutral) }
+          let card = BoardProjection.ticket(key, board: desk.board.state, queue: desk.queue.state)
+          if let card, card.stateWord == BoardQueueState.look.word {
+            FactoryStateChip(card.stateWord, tone: card.tone)
+          } else if desk.listed(key) != nil {
+            FactoryStateChip(hold.word, tone: hold == nil ? .success : .neutral)
+          }
           Text(verbatim: key.rawValue).factoryFont(.detail).foregroundStyle(theme.textSecondary)
         }
         Text(verbatim: ticket.title).factoryFont(.h2).foregroundStyle(theme.textStrong)
@@ -78,8 +84,8 @@ extension StartHold? {
   var word: String {
     switch self {
     case nil: "Ready"
-    case .openWork: "Waits"
-    case .waitsFor: "Held up"
+    case .openWork: "Ready, but not now"
+    case .waitsFor: "Waiting"
     case .started: "Started"
     case .notCurrent, .trackerSilent, .notListed: "Not certain"
     }

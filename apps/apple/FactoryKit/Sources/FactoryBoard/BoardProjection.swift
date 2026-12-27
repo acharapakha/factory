@@ -13,17 +13,10 @@ public enum BoardColumn: Int, CaseIterable, Hashable, Sendable {
 public enum BoardQueueState: String, Hashable, Codable, Sendable {
   case ready, wasReady = "was_ready", waiting, look
   public var word: String {
-    switch self { case .ready: "Ready"; case .wasReady: "Was ready"; case .waiting: "Waiting"; case .look: "Somebody should look" }
+    switch self { case .ready: "Ready"; case .wasReady: "Was ready"; case .waiting: "Waiting"; case .look: "Needs a look" }
   }
   public var tone: FactoryTone {
     switch self { case .ready: .success; case .wasReady: .neutral; case .waiting: .info; case .look: .attention }
-  }
-
-  /// The word for one ticket on a page of its own. A circle of tickets is known only to the whole board.
-  public init(_ ticket: TicketQueue.Ticket, isCurrent: Bool) {
-    let open = ticket.dependsOn.filter { $0.state != .known(.closed) }
-    self = if ticket.isReady != open.isEmpty || open.contains(where: { $0.state != .known(.open) }) { .look }
-      else if ticket.isReady { isCurrent ? .ready : .wasReady } else { .waiting }
   }
 }
 
@@ -162,6 +155,17 @@ public struct BoardProjection: Equatable, Sendable {
     return trackerOrigins[source]?.name ?? source
   }
 
+  /// The card of one ticket exactly as the board shows it, for a page of its own. Nil when the factory's work stands there.
+  public static func ticket(
+    _ key: TicketKey, board: ScreenState<Board>, queue: ScreenState<TicketQueue>, now: Date = Date()
+  ) -> BoardCard? {
+    guard let card = make(board: board, queue: queue, now: now).cardsByID[key] else { return nil }
+    return switch card.kind {
+    case .queue, .trackerInProgress: card
+    case .work, .approval: nil
+    }
+  }
+
   private static func capitalized(_ name: String) -> String { name.prefix(1).uppercased() + name.dropFirst() }
 
   public static func validatedURL(_ url: URL?, source: String?) -> URL? {
@@ -266,10 +270,10 @@ public struct BoardProjection: Equatable, Sendable {
       // One card for the item and what it asks. Several requests are listed on the item's page.
       let request = item.approvals.first
       let mark = isStuck ? nil : item.approvals.lazy.compactMap(\.critical.warning).first
-      let ticketNote = qt.map { ticket in
+      let ticketNote = qt.flatMap { ticket -> String? in
         if let title = item.title, title != ticket.title { return "The ticket with this key has a different title." }
-        if deps?.needsLook == true { return "The ticket with this key needs attention." }
-        return "The ticket with this key is in progress."
+        // That work on it is under way says the card itself.
+        return deps?.needsLook == true ? "The ticket with this key needs attention." : nil
       }
       let needsPerson = request != nil || needed.contains(item.id)
       let tone: FactoryTone = isStuck || mark != nil ? .danger

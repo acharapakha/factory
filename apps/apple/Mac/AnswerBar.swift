@@ -150,6 +150,9 @@ struct AnswerBar: View {
   private var confirming: Confirmation? {
     desk.core.confirmation?.subject == place ? desk.core.confirmation : nil
   }
+  private var approves: Bool {
+    confirming.map { $0.what == .command(.approve) } ?? answer.offers.contains(.command(.approve))
+  }
   private func asking(_ what: Confirmation.What) -> Asking {
     switch what {
     case .command(let kind): Asking(kind, canTakeBack: command.offers(.withdraw))
@@ -165,7 +168,10 @@ struct AnswerBar: View {
       }
       // Never in the part that scrolls: in large words nobody would find it there.
       if confirming != nil && desk.core.confirmationStatus == .checking {
-        Words(Answer.checking.title, .detail, tone: .attention)
+        Words(desk.whyChecking(), .detail, tone: .attention)
+      }
+      if approves && desk.hasUnreadChange(place) {
+        Words("You have not opened the change yet.", .detail, tone: .attention)
       }
       input.layoutPriority(1)
       ViewThatFits(in: .horizontal) {
@@ -198,6 +204,9 @@ struct AnswerBar: View {
       } else {
         heading(answer.title, answer.tone)
         Words(answer.text)
+        if answer.offers.contains(.understood) {
+          Words("OK puts this message away. Close leaves the page, and the message stays at the side.", .detail)
+        }
       }
     }
   }

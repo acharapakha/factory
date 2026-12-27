@@ -394,6 +394,7 @@
       await source.set { $0.isOffline = true }
       await desk.board.refresh()
       #expect(desk.core.offers(.item("item-35")).isEmpty)
+      #expect(desk.whyChecking().contains("can't be reached"))
       #expect(try await !keys.tryKey("\r", .command))
       #expect(desk.core.confirmation == sheet && desk.core.note == nil)
       await source.set { $0.isOffline = false }
@@ -684,25 +685,102 @@
       // Leave one started ticket without an item.
       await source.set { $0.edit = { if $0.ticket == "LIB-40" { $0.ticket = "LIB-70" } } }
       let desk = await made(source)
-      let model = BoardModel()
-      let keys = try await Keys(BoardPage(desk: desk, model: model))
+      let keys = try await Keys(BoardPage(desk: desk))
       defer { keys.window.close() }
       func choose(_ key: TicketKey, opens place: Desk.Place) async throws {
         desk.page = .board
-        model.choose(key)
-        try await Self.until { desk.page == .needsYou }
-        #expect(desk.place == place)
+        desk.openCard(key)
+        #expect(desk.page == .needsYou && desk.place == place)
       }
-      try await Self.until { model.scene?.cells["LIB-51"] != nil }
+      try await Self.until { desk.boardPlace.picture?.cells["LIB-51"] != nil }
       try await choose("LIB-38", opens: .item("item-38"))
       try await choose("LIB-41", opens: .approval("approval-41"))
 
-      keys.window.setContentSize(Self.smallest)
-      keys.window.layoutIfNeeded()
-      try await Self.until { model.scene == nil }
       try await choose("LIB-51", opens: .ticket("LIB-51"))
       try await choose("LIB-40", opens: .ticket("LIB-40"))
       #expect(await source.calls == [.board: 1, .queue: 1])
+    }
+
+    /// What a key does that is no shortcut: it goes to what has the focus.
+    private func strike(_ key: Int, _ code: UInt16, in window: NSWindow) throws {
+      let sign = String(try #require(UnicodeScalar(key)))
+      let event = try #require(
+        NSEvent.keyEvent(
+          with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+          context: nil, characters: sign, charactersIgnoringModifiers: sign, isARepeat: false, keyCode: code))
+      window.sendEvent(event)
+    }
+
+    /// In a wide window, which shows the picture, and in a narrow one, which shows the list.
+    @Test(arguments: [CGSize(width: 1_180, height: 600), CGSize(width: 900, height: 600)])
+    func theArrowsChooseACardReturnOpensItAndClosingComesBackToIt(_ size: CGSize) async throws {
+      let desk = await made(.everyday)
+      desk.page = .board
+      let keys = try await Keys(desk, size: size)
+      defer { keys.window.close() }
+      let place = desk.boardPlace
+      try await Self.until { place.picture?.rows.isEmpty == false }
+      let order = try #require(place.model.scene?.displayedOrder)
+      func walk(to key: TicketKey, isUp: Bool = false) async throws {
+        try await Self.until {
+          if place.model.selection != key {
+            try strike(isUp ? NSUpArrowFunctionKey : NSDownArrowFunctionKey, isUp ? 126 : 125, in: keys.window)
+          }
+          return place.model.selection == key
+        }
+      }
+      // Down to the end of the first column, which is longer than the window.
+      for key in order.prefix(7) { try await walk(to: key) }
+      #expect(desk.page == .board && desk.place == nil)
+      let isPicture = size.width > 1_000
+      if isPicture { try await Self.until { place.top > 0 } }
+      // One step up needs no scrolling, so the place is not only what the card would ask for.
+      try await walk(to: order[5], isUp: true)
+      let top = place.top
+
+      try strike(13, 36, in: keys.window)
+      try await Self.until { desk.place != nil }
+      #expect(desk.page == .needsYou)
+      try await keys.press("\u{1b}")
+      #expect(desk.page == .board && desk.place == nil && place.model.selection == order[5])
+      if isPicture { try await Self.until { place.top == top } }
+      // The keys work at once, from the same card on.
+      try await walk(to: order[6])
+    }
+
+    @Test func closingLeadsToThePageAnEntryWasOpenedFrom() async throws {
+      let desk = await made(.everyday)
+      desk.open(.item("item-38"), from: .needsYou)
+      desk.leave()
+      #expect(desk.page == .needsYou)
+      desk.open(.item("item-41"), from: .board)
+      // A link on the page of an entry is no new beginning.
+      desk.open(.approval("approval-41"))
+      desk.leave()
+      #expect(desk.page == .board && desk.place == nil)
+    }
+
+    @Test func aColumnWithoutACardIsOnlyCounted() async throws {
+      let desk = await made(.everyday)
+      await desk.queue.refresh()
+      let projection = BoardProjection.make(board: desk.board.state, queue: desk.queue.state, now: .now)
+      let picture = BoardPicture(projection, width: 1_140, scale: 1)
+      #expect(picture.columns == [.needsYou, .inProgress, .ready, .waiting])
+      #expect(picture.elsewhere.contains("Waiting further: 0"))
+      #expect(picture.size.width <= 1_140 && picture.cells.count == projection.cardsByID.count)
+    }
+
+    @Test func theBarSaysThatTheChangeWasNotOpenedUntilItWas() async throws {
+      let desk = await made(.everyday)
+      let place = Desk.Place.approval(try await opened(desk).id)
+      #expect(desk.hasUnreadChange(place))
+      let keys = try await Keys(desk)
+      defer { keys.window.close() }
+      try await keys.press("d", .command)
+      #expect(!desk.hasUnreadChange(place))
+      desk.leave()
+      _ = try await opened(desk)
+      #expect(!desk.hasUnreadChange(place))
     }
 
     @Test func theStoredChangeScrollsOnItsOwnAboveTheAnswer() async throws {

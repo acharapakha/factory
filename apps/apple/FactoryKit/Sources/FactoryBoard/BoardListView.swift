@@ -142,7 +142,7 @@ struct BoardSummaryStrip: View {
         VStack(alignment: .leading, spacing: FactorySpacing.xs) { chips(singleLine: false) }
       }
       if let hold = projection.startHold {
-        Text(verbatim: "Nothing can be started now. \(hold)").factoryFont(.detail).foregroundStyle(theme.text)
+        Text(verbatim: "No ready ticket can be started now. \(hold)").factoryFont(.detail).foregroundStyle(theme.text)
           .fixedSize(horizontal: false, vertical: true)
       }
     }

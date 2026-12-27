@@ -9,8 +9,8 @@ func headline(_ state: ScreenState<Board>) -> String {
     if case .failed = state { return "No answer" }
     return "Asking the factory"
   }
-  let count = board.approvals.count + board.needsYou.count
-  if count > 0 {
+  if !board.approvals.isEmpty || !board.needsYou.isEmpty {
+    let count = board.needsYouCount
     return state.isFresh ? "\(count) \(count == 1 ? "needs" : "need") you" : "\(count) needed you"
   }
   if !board.knowsAllApprovals { return "Unknown whether you are needed" }
@@ -41,7 +41,7 @@ struct QueueList: View {
         selection: Binding {
           desk.place
         } set: {
-          if let next = $0 { desk.open(next) }
+          if let next = $0 { desk.open(next, from: desk.page) }
         }
       ) {
         let sent = desk.sent

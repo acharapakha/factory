@@ -2,6 +2,7 @@ import CoreGraphics
 import FactoryModel
 import Foundation
 import Observation
+import SwiftUI
 
 public struct BoardCell: Hashable, Sendable {
   public let column, row: Int
@@ -12,6 +13,13 @@ public struct BoardGeometry: Equatable, Sendable {
   public let columnWidth, cardHeight, rowGap, gutterWidth, rightGutter: CGFloat
   public static let columnCount = BoardColumn.allCases.count
   public static let minimumPictureWidth: CGFloat = 1040
+
+  /// Whether the list serves better than the picture: in a narrow window, at the largest text and with VoiceOver.
+  public static func shouldUseList(
+    voiceOverEnabled: Bool, dynamicTypeSize: DynamicTypeSize, availableWidth: CGFloat
+  ) -> Bool {
+    voiceOverEnabled || dynamicTypeSize.isAccessibilitySize || (availableWidth > 0 && availableWidth < minimumPictureWidth)
+  }
 
   public init(columnWidth: CGFloat = 200, cardHeight: CGFloat = 116, rowGap: CGFloat = 16, gutterWidth: CGFloat = 28, rightGutter: CGFloat = 28) {
     self.columnWidth = columnWidth; self.cardHeight = cardHeight; self.rowGap = rowGap; self.gutterWidth = gutterWidth; self.rightGutter = rightGutter

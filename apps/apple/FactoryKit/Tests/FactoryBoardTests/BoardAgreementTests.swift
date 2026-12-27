@@ -205,8 +205,7 @@ struct BoardAgreementTests {
     #expect(id == rec.id && work.title == (title ?? "Untitled"))
     #expect(p.cardsByID.count == 2 && p.readyCount == 0 && p.phase == .content)
     #expect(work.url == link && work.blockers.map(\.key) == ["NEW-1"])
-    #expect(work.accessibilityDescription.contains("The ticket with this key"))
-    #expect(work.accessibilityDescription.contains("different title") == (title == "Original"))
+    #expect(work.ticketNote == (title == "Original" ? "The ticket with this key has a different title." : nil))
     #expect(p.edges == [BoardEdge(from: "NEW-1", to: "OLD-1", isTrouble: false)])
   }
 
@@ -263,7 +262,12 @@ struct BoardAgreementTests {
     #expect(p.cardsByID.count == 3 && p.cardsByID["TK-1"]?.stateWord == board.items.first?.status.attention.word)
     #expect(p.cardsByID["TK-1"]?.ticketNote == "The ticket with this key needs attention.")
     #expect(p.cardsByID["TK-1"]?.accessibilityDescription.contains("These tickets wait for each other") == true)
-    #expect(p.cardsByID["TK-2"]?.stateWord == "Somebody should look" && p.cardsByID["TK-3"]?.stateWord == "Somebody should look")
+    #expect(p.cardsByID["TK-2"]?.stateWord == "Needs a look" && p.cardsByID["TK-3"]?.stateWord == "Needs a look")
+    // The ticket's own page says the same, also about a circle, which one ticket alone doesn't show.
+    for key: TicketKey in ["TK-2", "TK-3"] {
+      let card = BoardProjection.ticket(key, board: .fresh(board, readAt: now), queue: .fresh(q, readAt: now), now: now)
+      #expect(card == p.cardsByID[key])
+    }
   }
 
   /// Why: advancing the clock past 60s on unchanged .fresh states must degrade readiness, item promises, and notices.

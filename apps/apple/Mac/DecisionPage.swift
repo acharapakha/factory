@@ -21,11 +21,15 @@ struct DecisionPage: View {
       VStack(spacing: 0) {
         if case .shown(let change) = card?.change {
           HStack {
-            Button(showsChange ? "Show request" : "Show change") { showsChange.toggle() }
-              .buttonStyle(DeskButton()).keyboardShortcut("d")
+            Button(showsChange ? "Show request" : "Show change") {
+              showsChange.toggle()
+              desk.hasReadChange(of: approval)
+            }
+            .buttonStyle(DeskButton()).keyboardShortcut("d")
             Words("Commit \(change.commit.prefix(12))", .codeSmall)
           }
           .padding(.vertical, FactorySpacing.sm)
+          .asColumn()
         }
         if showsChange, case .shown(let change) = card?.change {
           DiffView(bytes: change.bytes)
@@ -115,7 +119,7 @@ private struct ChecksCard: View {
       }
       Words("This app can't show yet which checks have run and how they ended.", .detail)
       ForEach(card.evidence, id: \.self) { evidence in
-        FactoryKeyValueRow(evidence.name, value: String(evidence.digest.rawValue.prefix(19)), monospacedValue: true)
+        FactoryKeyValueRow(evidence.label, value: String(evidence.digest.rawValue.prefix(19)), monospacedValue: true)
       }
     }
   }

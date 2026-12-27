@@ -133,10 +133,10 @@ struct BoardLayoutTests {
     let base = BoardGeometry.forWidth(1280, scale: DynamicTypeSize.large.factoryScaleFactor)
     let xxxLarge = BoardGeometry.forWidth(1280, scale: DynamicTypeSize.xxxLarge.factoryScaleFactor)
     #expect(xxxLarge.cardHeight > base.cardHeight && xxxLarge.rowGap > base.rowGap)
-    #expect(!MacBoardView.shouldUseList(voiceOverEnabled: false, dynamicTypeSize: .xxxLarge, availableWidth: 1280))
-    #expect(MacBoardView.shouldUseList(voiceOverEnabled: false, dynamicTypeSize: .accessibility1, availableWidth: 1280))
-    #expect(MacBoardView.shouldUseList(voiceOverEnabled: true, dynamicTypeSize: .large, availableWidth: 1280))
-    #expect(MacBoardView.shouldUseList(voiceOverEnabled: false, dynamicTypeSize: .large, availableWidth: 900))
+    #expect(!BoardGeometry.shouldUseList(voiceOverEnabled: false, dynamicTypeSize: .xxxLarge, availableWidth: 1280))
+    #expect(BoardGeometry.shouldUseList(voiceOverEnabled: false, dynamicTypeSize: .accessibility1, availableWidth: 1280))
+    #expect(BoardGeometry.shouldUseList(voiceOverEnabled: true, dynamicTypeSize: .large, availableWidth: 1280))
+    #expect(BoardGeometry.shouldUseList(voiceOverEnabled: false, dynamicTypeSize: .large, availableWidth: 900))
   }
 
   /// Why: dependency lines must stay inside gutters/gaps and never merge unrelated dependencies onto one segment.
