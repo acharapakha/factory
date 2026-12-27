@@ -1,7 +1,7 @@
 // Projects that are asked for while the factory runs: the real launcher, queue and files, with small programs in place
 // of the real ones. The API's part is its own handlers over HTTP, with a stand-in for the database.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -111,6 +111,12 @@ async function until(done: () => boolean, what: () => string) {
 }
 
 async function factory(t: TestContext) {
+  const launchers: ChildProcess[] = [];
+  // Before the home, which removes its folder and with it the list of the running programs.
+  t.after(async () => {
+    for (const child of launchers) child.kill("SIGKILL");
+    await clean();
+  });
   const home = recoveryHome(t);
   const { at, root, env, put, putJson, projectFile } = home;
   // These tests run beside the ones of the recovery.
@@ -160,10 +166,10 @@ fi`;
         }
     await pause(100);
   }
-  t.after(clean);
 
   async function launch(verb = "up") {
     const child = spawn(process.execPath, [join(root, "deploy/local/factory.ts"), verb], { cwd: root, env });
+    launchers.push(child);
     let text = "";
     for (const stream of [child.stdout, child.stderr])
       stream.on("data", (chunk) => {
