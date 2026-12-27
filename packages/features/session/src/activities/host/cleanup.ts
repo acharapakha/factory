@@ -8,18 +8,19 @@ import {
 } from "@acharapakha/factory-domain/runs";
 import type { ViewHandle } from "@acharapakha/factory-ports/attach-view";
 import type { NetworkHandle, SandboxCreateSpec } from "@acharapakha/factory-ports/container-runtime";
+import { RuntimeFault } from "@acharapakha/factory-ports/worker-runtime";
 import type { SessionHostOptions } from "./bindings.ts";
 import { hash, read, replace, requireHost, take } from "./private.ts";
 import { publish } from "./proxy.ts";
 import { EMPTY_FOLDERS } from "./workspace-tools/empty.ts";
 import { emptyRunFolders, type WorkspaceToolsServer } from "./workspace-tools/index.ts";
 
-function leftBehind(reason: unknown) {
+export function leftBehind(reason: unknown) {
   return reason === "process_left_behind" || reason === "run_folder_left_behind" || reason === "run_left_behind";
 }
 
 interface Plan {
-  /** A failed start gave us no handle to retry. An inventory cannot prove this resource gone. */
+  /** Only a successful close or an owner check can clear this. */
   leftBehind?: string;
   receipt: AssemblyReceipt;
   workspace: SandboxCreateSpec["workspace"];
@@ -40,7 +41,7 @@ export class Resources {
   containerId?: string;
   tools?: WorkspaceToolsServer;
   /** A disk inventory cannot tell whether these handles are still open in this worker. */
-  local: { view?: ViewHandle; closeProgram?: () => Promise<void> } = {};
+  local: { view?: ViewHandle; closeProgram?: () => Promise<void>; unsaved?: string } = {};
   state: SessionPreparationTag = "preparing";
   readonly errors: string[] = [];
   constructor(host: SessionHostOptions, plan: Plan) {
@@ -72,8 +73,9 @@ export class Resources {
   issued() {
     return replace(attemptPath(this.host.root, this.plan.receipt), "issued");
   }
-  save(plan = this.plan) {
-    return replace(join(this.host.root, "active.json"), JSON.stringify(plan));
+  async save(plan = this.plan) {
+    await replace(join(this.host.root, "active.json"), JSON.stringify(plan));
+    delete this.local.unsaved;
   }
   async folders(state: NonNullable<Plan["folders"]>) {
     await this.save({ ...this.plan, folders: state });
@@ -104,32 +106,38 @@ export class Resources {
       clearTimeout(warning);
     }
   }
-  async startFailed(reason: string) {
-    if (!leftBehind(reason)) return;
-    this.plan.leftBehind = reason;
+  async programFailed(error: unknown) {
+    if (!(error instanceof RuntimeFault && leftBehind(error.reason))) return;
+    if (this.plan.leftBehind === error.reason && !this.local.unsaved) return error;
+    this.plan.leftBehind = error.reason;
+    this.local.unsaved = error.reason;
     await this.step("cleanup_marker_failed", () => this.save());
+    return error;
   }
   async closeProgram() {
-    const reason = this.plan.leftBehind;
-    if (reason) {
-      this.errors.push(reason);
-      this.#report(
-        reason,
-        "The program failed to clean up before start. Check the host before clearing its cleanup marker.",
-      );
-    }
     const close = this.local.closeProgram;
     if (close)
       await this.step("handle_close_failed", async () => {
-        await close();
+        try {
+          await close();
+        } catch (error) {
+          if ((await this.programFailed(error))?.requiresHostCheck) delete this.local.closeProgram;
+          throw error;
+        }
+        // Keep the idempotent close until a restart can see its success too.
+        if (this.plan.leftBehind) {
+          delete this.plan.leftBehind;
+          delete this.local.unsaved;
+          await this.save();
+        }
         delete this.local.closeProgram;
       });
-  }
-  async retryWithoutMarker() {
-    if (this.local.closeProgram || this.local.view)
-      this.#report("cleanup_marker_missing", "The cleanup marker is gone. Retrying open handles on this worker.");
-    await this.closeProgram();
-    await this.closeView();
+    const reason = this.plan.leftBehind;
+    if (reason && !close) {
+      if (this.local.unsaved) await this.step("cleanup_marker_failed", () => this.save());
+      this.errors.push(reason);
+      this.#report(reason, "Check the host before clearing its cleanup marker.");
+    }
   }
   async closeView() {
     const { view } = this.local;
@@ -148,10 +156,12 @@ export class Resources {
       delete this.tools;
     }
   }
-  async cleanup(restarting = false) {
+  async cleanup(recovery?: "disk" | "memory") {
     const { host, scope, plan } = this;
     const { containers, root } = host;
     this.move("cleanup");
+    if (recovery === "memory" && (this.local.closeProgram || this.local.view))
+      this.#report("cleanup_marker_missing", "The cleanup marker is gone. Retrying cleanup on this worker.");
     await this.closeProgram();
     await this.closeTools();
     // A failed create may have reached the engine. A restarted worker has no handles.
@@ -172,7 +182,7 @@ export class Resources {
       });
     // The folders can hold what only the sandbox user can delete. Its container needs a network, and something else may
     // have removed the run's own one since the crash. Only an inventory that was read can say so.
-    if (restarting && !this.network && plan.folders === "made" && !this.errors.includes("inventory_failed"))
+    if (recovery && !this.network && plan.folders === "made" && !this.errors.includes("inventory_failed"))
       await this.step("network_failed", async () => {
         const owner = { kind: "sandbox-network", projectId: scope.projectId, runId: scope.runId } as const;
         const made = await containers.createNetwork({ operationId: this.operationId, scope: owner });
@@ -185,7 +195,7 @@ export class Resources {
       });
     /** The agent may have used the folders. They stay "made" until they are empty. */
     const uncertain = this.errors.includes("inventory_failed") || this.errors.includes("container_remove_failed");
-    const used = plan.folders === "made" && (containerId !== undefined || restarting || uncertain);
+    const used = plan.folders === "made" && (containerId !== undefined || recovery || uncertain);
     if (network && used && !uncertain)
       await this.step("empty_folders_failed", async () => {
         take(await emptyRunFolders(containers, { ...this.base, networkId: network.id }), "empty_failed");
@@ -256,9 +266,10 @@ export async function recover(host: SessionHostOptions, pending?: Resources) {
   const resources = new Resources(host, plan);
   if (pending) {
     resources.local = pending.local;
-    if (pending.plan.leftBehind) resources.plan.leftBehind = pending.plan.leftBehind;
+    // The owner can clear a saved warning. A write that never succeeded needs another try.
+    if (data === undefined) delete plan.leftBehind;
+    if (pending.local.unsaved) plan.leftBehind = pending.local.unsaved;
   }
-  if (data === undefined) await resources.retryWithoutMarker();
-  else await resources.cleanup(true);
+  await resources.cleanup(data === undefined ? "memory" : "disk");
   requireHost(!resources.errors.length, "cleanup_failed");
 }

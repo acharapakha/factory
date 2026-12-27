@@ -3,6 +3,7 @@ kind: feature
 name: session
 purpose: Run agent sessions, record their turns once, and check complete output and proposed pushes on the host before release.
 owner: core
+imports: [platform-host-program] # Tests exercise the same turn handle as the connectors.
 tables:
   owns:
     [

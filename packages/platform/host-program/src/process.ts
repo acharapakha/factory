@@ -186,7 +186,8 @@ export async function launch(command: Omit<Command, "input"> & { readonly input:
       quiet = reading ? quiet + WATCH_MS : 0;
     }
     if (stdout.destroyed || stdout.readableEnded) return;
-    held = true;
+    // A group still being cleared by the watcher can hold the pipe itself. A later stop can check it again.
+    held = !handedOff || !signalGroup(id, 0);
     stdout.destroy();
     stderr?.destroy();
   };

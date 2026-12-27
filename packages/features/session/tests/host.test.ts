@@ -17,6 +17,7 @@ import { setImmediate, setTimeout } from "node:timers/promises";
 import { validateAssemblyReceipt, validateFence, validateJournalRequest } from "@acharapakha/factory-contracts";
 import { canonicalJson } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
+import { createRunFolder, faultsOf, HostProblem, openTurn } from "@acharapakha/factory-platform/host-program";
 import { RuntimeFault } from "@acharapakha/factory-ports/worker-runtime";
 import { aRelease } from "@acharapakha/factory-testkit";
 import { ApplicationFailure, CancelledFailure } from "@temporalio/activity";
@@ -425,7 +426,101 @@ test("a folder left by start blocks teardown and recovery even after restart", a
   await assert.rejects(host.end(), { type: "cleanup_failed" });
   await assert.rejects(f.open(), { type: "host_recovery_failed" });
   assert.equal(f.errors.at(-1), "run_folder_left_behind");
+  rmSync(join(f.root, "active.json"));
+  assert.equal((await host.end()).disposition, "absent");
 });
+
+// A repeat provision runs the version command again, without a turn handle.
+test("a failed version cleanup stays pending until the owner can clear a saved marker", async (t) => {
+  const f = fixtureHost(t);
+  const host = await f.open();
+  await host.ready();
+  f.state.pinsFault = new RuntimeFault("fatal", "process_left_behind");
+  const marker = join(f.root, "active.json");
+  chmodSync(f.root, 0o500);
+  try {
+    assert.equal((await host.calls["session.provision.v1"](f.receipt)).variant, "provision_failed");
+    await assert.rejects(host.end(), { type: "cleanup_failed" });
+  } finally {
+    chmodSync(f.root, 0o700);
+  }
+  rmSync(marker);
+  await assert.rejects(host.end(), { type: "cleanup_failed" });
+  await assert.rejects(f.open(), { type: "host_recovery_failed" });
+  rmSync(marker);
+  assert.equal((await host.end()).disposition, "absent");
+});
+
+// Both providers return a handle before preparing the program.
+function failingTurn(
+  f: ReturnType<typeof fixtureHost>,
+  prepare: Parameters<typeof openTurn<never, never>>[0]["prepare"],
+) {
+  const { createRuntime } = f.options;
+  const handle = openTurn<never, never>({ prepare, format: () => "", read: () => assert.fail("program started") });
+  f.options.createRuntime = (options) => ({
+    ...createRuntime(options),
+    start: async () => faultsOf(RuntimeFault).handle(handle),
+  });
+}
+
+// A version process is outside the turn's group. Repeating close cannot check it.
+test("the owner can clear what a short command left during a turn", async (t) => {
+  const f = fixtureHost(t);
+  failingTurn(f, async () => {
+    throw new HostProblem("fatal", "process_left_behind");
+  });
+  const host = await f.open();
+  await host.ready();
+  await assert.rejects(host.run(execution), lost("process_left_behind"));
+  await assert.rejects(f.open(), { type: "host_recovery_failed" });
+  rmSync(join(f.root, "active.json"));
+  assert.equal((await host.end()).disposition, "absent");
+});
+
+for (const interruption of ["none", "stop", "deadline"])
+  test(`a folder left during turn preparation survives restart (${interruption})`, async (t) => {
+    const f = fixtureHost(t);
+    const parent = join(f.root, "program");
+    const path = join(parent, "turn");
+    mkdirSync(parent, { mode: 0o700 });
+    const activity = new MockActivityEnvironment({
+      startToCloseTimeoutMs: interruption === "deadline" ? 15_500 : 60_000,
+    });
+    failingTurn(f, async (signal, keep) => {
+      keep(await createRunFolder(path, {}));
+      chmodSync(parent, 0o500);
+      if (interruption === "stop") activity.cancel("CANCELLED");
+      if (interruption !== "none" && !signal.aborted)
+        await new Promise<void>((done) => signal.addEventListener("abort", () => done()));
+      throw new HostProblem("transient", "preparation_ended");
+    });
+    const host = await f.open();
+    await host.ready();
+    try {
+      await assert.rejects(activity.run(host.run, execution), lost("run_folder_left_behind"));
+      const journal = await host.calls["session.readJournal.v1"](lookup);
+      assert.ok(journal.variant === "found" && journal.loss?.errorClass === "fatal");
+      assert.equal(journal.loss.reason, "run_folder_left_behind");
+      assert.ok(existsSync(path));
+      await assert.rejects(f.open(), { type: "host_recovery_failed" });
+    } finally {
+      chmodSync(parent, 0o700);
+    }
+    if (interruption === "none") {
+      // The folder goes, but the first attempt to clear the warning cannot reach disk.
+      chmodSync(f.root, 0o500);
+      try {
+        await assert.rejects(host.end(), { type: "cleanup_failed" });
+        assert.ok(!existsSync(path));
+      } finally {
+        chmodSync(f.root, 0o700);
+      }
+    }
+    assert.equal((await host.end()).disposition, "absent");
+    assert.ok(!existsSync(path));
+    await f.open();
+  });
 
 // Neither a stale attempt nor an uncommitted token may reach the program.
 test("binding, generation and presentation are checked before start", async (t) => {
@@ -1476,6 +1571,32 @@ function engine(f: ReturnType<typeof fixtureHost>) {
   } satisfies Partial<typeof containers>);
   return live;
 }
+
+test("losing the marker after failed removal still requires the whole inventory cleanup", async (t) => {
+  const f = proxyHost(t, "", "172.19.0.2", ["registry.npmjs.org"]);
+  const file = join(f.root, "settings.json");
+  f.options.proxy = { containerId: "proxy", settingsFile: file };
+  const live = engine(f);
+  const host = await f.open();
+  await host.ready();
+  const { remove } = f.options.containers;
+  f.options.containers.remove = async () => err({ kind: "unavailable", reason: "busy" });
+  chmodSync(f.root, 0o500);
+  try {
+    await assert.rejects(host.end(), { type: "cleanup_failed" });
+    assert.ok(readFileSync(file, "utf8").includes(proxyEntry(f).tokenSha256));
+  } finally {
+    chmodSync(f.root, 0o700);
+  }
+  rmSync(join(f.root, "active.json"));
+  await assert.rejects(host.end(), { type: "cleanup_failed" });
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { version: 1, runs: [] });
+  f.options.containers.remove = remove;
+  f.steps.length = 0;
+  assert.equal((await host.end()).disposition, "absent");
+  assert.deepEqual(f.steps, ["remove-sandbox", "empty", "remove-empty", "disconnect", "network", "workspace"]);
+  assert.deepEqual(live, { network: "", container: "" });
+});
 
 // Emptying needs the run's network and its folders. Without one of them, no later try could empty what is left.
 test("a failed emptying can be repeated", async (t) => {

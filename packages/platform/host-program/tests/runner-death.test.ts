@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { launch } from "@acharapakha/factory-platform/host-program";
+import { launch, openTurn } from "@acharapakha/factory-platform/host-program";
 
 function alive(id: number) {
   try {
@@ -188,4 +188,40 @@ test("a later stop can confirm the group disappeared after the leader exited", a
   }
   await delay(100);
   await running.stop();
+});
+
+// Let both the group deadline and the output deadline pass before Node sees the pipe close.
+test("a slow group holding output can still be closed after the watcher takes over", async (t) => {
+  const command = { path: "/bin/sh", args: ["-c", "/bin/sleep 2 &"], env: {}, cwd: "/" };
+  // Deliver real signals, but keep reporting the group present through the first close.
+  const { kill } = process;
+  const group = t.mock.method(
+    process,
+    "kill",
+    (id: number, signal?: NodeJS.Signals | number) => signal === 0 || kill(id, signal),
+  );
+  let now = Date.now();
+  const clock = t.mock.method(Date, "now", () => (now += 6000));
+  const handle = openTurn({
+    prepare: async () => ({ command, program: null }),
+    format: () => "",
+    async *read({ running }) {
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      await assert.rejects(running.ended, { reason: "process_left_behind" });
+      clock.mock.restore();
+      for (let i = 0; i < 100; i++) {
+        t.mock.timers.tick(100);
+        await Promise.resolve();
+      }
+      t.mock.timers.reset();
+      yield* running.output;
+      return { type: "turn.completed", stopReason: "end" } as const;
+    },
+  });
+  const events = handle.turn({ sequence: 1, batch: "", objective: { text: "go" }, messages: [], possiblySeen: false });
+  assert.deepEqual((await events.next()).value, { type: "error", errorClass: "fatal", detail: "process_left_behind" });
+  await assert.rejects(handle.close(), { reason: "process_left_behind" });
+  group.mock.restore();
+  await delay(100);
+  await handle.close();
 });

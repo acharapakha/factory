@@ -6,7 +6,7 @@ import {
   type HostSessionTag,
   hostSessionStep,
 } from "./machines/host_session.generated.ts";
-import { type ErrorClass, HostProblem, isLeftBehind, OutputProblem } from "./problem.ts";
+import { type ErrorClass, HostProblem, isLeftBehind, OutputProblem, Untracked } from "./problem.ts";
 import { type Command, launch, type Running, settles } from "./process.ts";
 import { type RunFolder, removeFolder } from "./settings.ts";
 
@@ -139,7 +139,7 @@ class Turn<P, E> {
   #folder: RunFolder | undefined;
   #stopped: Stop | undefined;
   #nothingLeft: Promise<void> | undefined;
-  /** What a short question to the program left before the start. */
+  /** What a short question or an escaped process left outside this handle's reach. */
   #left: HostProblem | undefined;
   readonly #preparing = new AbortController();
   /** Starts with the result: whether the program then ended by itself. If not, it is stopped. */
@@ -194,7 +194,7 @@ class Turn<P, E> {
         }
       if (left.length > 1) throw new HostProblem("fatal", "run_left_behind");
       if (left.length > 0) throw left[0];
-      if (this.#left) throw this.#left;
+      if (this.#left) throw new Untracked(this.#left.errorClass, this.#left.reason);
     })().catch((error: unknown) => {
       this.#nothingLeft = undefined;
       throw error;

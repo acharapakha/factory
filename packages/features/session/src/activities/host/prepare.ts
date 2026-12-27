@@ -5,7 +5,6 @@ import type { AssemblyReceipt, Fence, ProvisionDisposition } from "@acharapakha/
 import { verifyLaunchContent } from "@acharapakha/factory-contracts/digest";
 import { isCurrent } from "@acharapakha/factory-domain/runs";
 import type { ContainerRuntimeResult } from "@acharapakha/factory-ports/container-runtime";
-import { RuntimeFault } from "@acharapakha/factory-ports/worker-runtime";
 import { validAddress } from "./accounts.ts";
 import type { SessionHostOptions } from "./bindings.ts";
 import { attemptPath, Resources } from "./cleanup.ts";
@@ -214,10 +213,8 @@ export async function prepare(
           await unchanged(signal);
         } catch (error) {
           // A stopped version command gives no version. Only a cleanup failure outranks the stop.
-          if (error instanceof RuntimeFault && error.reason.endsWith("_left_behind")) {
-            await resources.startFailed(error.reason);
-            throw new RuntimeLoss(error.errorClass, error.reason);
-          }
+          const left = await resources.programFailed(error);
+          if (left) throw new RuntimeLoss(left.errorClass, left.reason);
           interrupted(signal);
           throw error;
         }

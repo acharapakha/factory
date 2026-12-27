@@ -104,6 +104,7 @@ export async function createSessionHost(options: SessionHostOptions) {
       active = await prepare(host, profiles, receipt);
       return active.ready;
     } catch (error) {
+      if (active && (await active.resources.programFailed(error))) await cleanup(active);
       return failed(error);
     }
   }
