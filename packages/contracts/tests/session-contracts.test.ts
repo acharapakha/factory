@@ -190,6 +190,18 @@ for (const [name, input, result, change] of [
     { projectId: "other", logicalTurn: { ...turn, projectId: "other" } },
   ],
   [
+    "session.meterTurn.v1",
+    fixture("session/TurnMeterRequest/basic"),
+    fixture("session/TurnMeterResult/basic"),
+    { fence },
+  ],
+  [
+    "session.meterTurn.v1",
+    fixture("session/TurnMeterRequest/basic"),
+    fixture("session/TurnMeterResult/basic"),
+    { logicalTurn: { ...turn, logicalTurnSeq: 8 } },
+  ],
+  [
     "session.prepareCommit.v1",
     fixture("session/PrepareCommitRequest/basic"),
     fixture("messaging/TurnCommit/sealed"),

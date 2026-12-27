@@ -452,6 +452,12 @@ const facts: CriticalGateFacts = {
   answered: [],
 };
 
+// A missing price can stop only the reviewer. The owner sees that cause on the approval, not a terminal failure.
+test("a review skipped for unknown spending explains which limits work without prices", () => {
+  const [hit] = criticalFindings({ ...facts, findings: [finding("O9", "abstention", "spend_unknown")] });
+  assert.match(hit?.reason ?? "", /Claude.*token limit/);
+});
+
 // Why: these findings stand on every change today, so counting them would make every change critical.
 test("the usual findings of the gate are not critical, and every other open one is", () => {
   const said = (more: Partial<CriticalGateFacts>) =>

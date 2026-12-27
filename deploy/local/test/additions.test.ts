@@ -216,14 +216,14 @@ const stopped = { state: "down", log: "destination" };
 // The closed queue says that a restart is needed.
 const retry = {
   state: "setting_up",
-  steps: ["setup", "inventory", "place compare"],
+  steps: ["checkSet", "setup", "inventory", "place compare"],
 };
 const create = { state: "ready", steps: commit.slice(1) };
 const observe = { state: "ready", steps: recover };
 const failed = refused("storage_root");
 const unclaimed = refused("checking");
 // The last launcher may have ended before the setup began. If this one leaves no row either, it has failed.
-const begun = { ...unclaimed, steps: ["setup", "inventory", "place compare"] };
+const begun = { ...unclaimed, steps: ["checkSet", "setup", "inventory", "place compare"] };
 // A setup left in provisioning would hold up updates and recovery.
 const givenUp = { ...unclaimed, steps: ["abandon"] };
 const takenAndGivenUp = { ...taken, steps: ["abandon"] };
@@ -626,6 +626,20 @@ for (const [index, step] of stages.entries()) {
     assert.equal(r.state()?.state, index < 2 ? "checking" : index < 4 ? "setting_up" : "starting");
   });
 }
+
+test("a stop during the look before a repeated setup leaves the request for the next start", async (t) => {
+  const f = fixture(t);
+  const r = await f.request({}, settingUp);
+  f.rows.set(projectId, { lifecycle: "provisioning" });
+  const stop = new AbortController();
+  f.effects.checkSet = async () => {
+    stop.abort();
+    return { step: "checking", code: "repository_in_use" };
+  };
+  await f.boot(stop).poll();
+  assert.deepEqual(r.state(), settingUp);
+  assert.ok(!f.trace.includes("setup") && !f.trace.includes("abandon"));
+});
 
 test("requests run by age, and a hold waits for the current request while closing the queue", async (t) => {
   const f = fixture(t);

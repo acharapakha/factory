@@ -660,6 +660,49 @@ suite("projects that are asked for later", { concurrency: 4 }, () => {
     await up.stop();
   });
 
+  // Why: a setup that is repeated opens the project. Two would then work on one repository.
+  for (const began of [true, false])
+    test(`a repository taken while the launcher was away is refused, ${began ? "with" : "without"} a row of its own`, async (t) => {
+      const { put, putJson, lines, rows, claims, clean, launch, ask, remove } = await factory(t);
+      for (const name of ["unfinished-setup", "crash-setup"]) put(name, "");
+      const up = await launch();
+      const request = await ask();
+      await until(up.ended, up.text);
+      assert.equal(request.read()?.state, "setting_up");
+      await clean();
+      remove("unfinished-setup");
+      const left = rows().filter(({ projectId }) => began || projectId === PROJECT);
+      putJson("rows", [...left, { projectId: id(5), lifecycle: "active", claims: claims(2) }]);
+      const next = await launch();
+      const { problem, projectId } = await request.to("refused", next.text);
+      assert.equal(problem?.code, "repository_in_use");
+      assert.equal(lines("setups").length, 1);
+      const own = rows().find((row) => row.projectId === projectId);
+      assert.equal(own?.lifecycle, began ? "provisioning_failed" : undefined);
+      await next.stop();
+    });
+
+  // Why: the name belongs to project.yaml. In provisioning it would hold up every update and backup, and no start could finish it.
+  test("an interrupted setup whose name was taken meanwhile is given up", async (t) => {
+    const { at, put, rows, clean, launch, ask, remove } = await factory(t);
+    const own = join(at.home, "project.yaml");
+    const named = join(at.home, "projects/first.yaml");
+    mkdirSync(join(at.home, "projects"), { mode: 0o700 });
+    renameSync(own, named);
+    for (const name of ["unfinished-setup", "crash-setup"]) put(name, "");
+    const up = await launch();
+    const request = await ask("factory");
+    await until(up.ended, up.text);
+    await clean();
+    remove("unfinished-setup");
+    renameSync(named, own);
+    const next = await launch();
+    const { problem, projectId } = await request.to("refused", next.text);
+    assert.equal(problem?.code, "name_in_use");
+    assert.equal(rows().find((row) => row.projectId === projectId)?.lifecycle, "provisioning_failed");
+    await next.stop();
+  });
+
   // Why: "ready" tells the owner that tickets can start, and the API takes none before the checks are confirmed.
   for (const checks of ["no-checks", "silent-checks"])
     test(`a project with ${checks} is down, and its programs are gone`, async (t) => {

@@ -303,6 +303,8 @@ async function setUp(file: string, env: Env, { namespace, copy, mergeRule, track
 }
 
 const fileProblems: Record<string, string> = {
+  expected_positive_usd: "Set the spending limit to an amount in USD greater than zero.",
+  expected_positive_fraction: "Set each spending warning to a number greater than zero.",
   project_secrets:
     "configuration.connectors names a secret-store. The agent's container can't get project secrets yet, so remove it.",
   invalid_profile: "Check the profile name, provider, model, effort and model class.",

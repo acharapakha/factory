@@ -1,0 +1,17 @@
+id: session.meterTurn.v1
+kind: activity
+execution: control
+owner: session
+callers:
+  - session.RunWorkflow
+input: urn:factory:session:TurnMeterRequest:1
+output: urn:factory:session:TurnMeterResult:1
+identity: logicalTurnAndFence
+authority: activeAttempt
+evidence: []
+failures:
+  - invalid_request
+  - attempt_superseded
+  - IDEMPOTENCY_CONFLICT
+lifecycle: draft
+version: 1.0.0

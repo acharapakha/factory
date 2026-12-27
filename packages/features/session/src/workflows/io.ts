@@ -97,6 +97,9 @@ export function declaredCalls(count: () => void) {
     bindRunToken: activity("session.bindRunToken.v1", (i) => callActivity("session.bindRunToken.v1", write, i)),
     commitTurn: activity("session.commitTurn.v1", (i) => callActivity("session.commitTurn.v1", write, i)),
     fenceAttempt: activity("session.fenceAttempt.v1", (i) => callActivity("session.fenceAttempt.v1", write, i)),
+    meterTurn: activity("session.meterTurn.v1", (i) =>
+      callActivity("session.meterTurn.v1", { ...boundedWrite, retry: { ...write.retry, maximumAttempts: 3 } }, i),
+    ),
     workerStatus: (hostId: string) =>
       activity("session.workerStatus.v1", (i) =>
         callActivity(
