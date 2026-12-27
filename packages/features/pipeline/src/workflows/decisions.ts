@@ -40,7 +40,28 @@ import type { Approval, MigrationTarget, ShipPhase, StagePlan, TaskPlan, WorkIte
 export function planProblem(def: ValidWorkType, plans: Readonly<Record<string, StagePlan>>): string | null {
   const { stages, requiredOutputs, humanCheckpoints, completionPredicates } = def.definition;
   const research = def.definition.typeId === "research";
-  if (research) {
+  const bug = def.definition.typeId === "bug";
+  if (bug) {
+    const { initialStage, edges, permittedEffectClasses } = def.definition;
+    const goesTo = (from: string, next: string) =>
+      edges.some(
+        (e) => e.from === from && e.onOutcome === "passed" && e.to.variant === "stage" && e.to.stageId === next,
+      );
+    if (
+      initialStage !== "triage" ||
+      stages.length !== 3 ||
+      edges.length !== 3 ||
+      !goesTo("triage", "reproduce") ||
+      !goesTo("reproduce", "implement") ||
+      !edges.some((e) => e.from === "implement" && e.onOutcome === "passed" && e.to.variant === "terminate") ||
+      permittedEffectClasses.length ||
+      humanCheckpoints.length ||
+      requiredOutputs.length !== 2 ||
+      !requiredOutputs.some((o) => o.stageId === "triage" && o.outputId === "triage") ||
+      !requiredOutputs.some((o) => o.stageId === "reproduce" && o.outputId === "test")
+    )
+      return "unsupported bug route";
+  } else if (research) {
     if (
       def.definition.permittedEffectClasses.length ||
       stages.length !== 2 ||
@@ -60,13 +81,14 @@ export function planProblem(def: ValidWorkType, plans: Readonly<Record<string, S
     const plan = Object.hasOwn(plans, stageId) ? plans[stageId] : undefined;
     if (plan === undefined) return `stage ${stageId} has no plan`;
     if (
-      research &&
+      (research || (bug && stageId !== "implement")) &&
       (plan.gates.length ||
         plan.tasks.length !== 1 ||
         plan.tasks[0]?.roleMode !== "code" ||
         plan.tasks[0].provider !== "claude")
     )
       return "research requires a single read-only code researcher";
+    if (bug && (plan.gates.length || plan.tasks.length !== 1)) return "bug stages require one task and no gates";
     const unsupported = plan.gates.filter((gate) => gate !== "ship_gate");
     if (unsupported.length > 0)
       return `stage ${stageId} needs gates this workflow does not carry: ${unsupported.join(", ")}`;

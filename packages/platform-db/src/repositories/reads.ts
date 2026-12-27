@@ -15,7 +15,7 @@ import * as ship from "../statements/ship.ts";
 import type { Tx } from "../transaction.ts";
 import { page, repository } from "./activity.ts";
 import { intakeOf, ticketsAtWork } from "./intakes.ts";
-import { chosenBrief, workOf, worksOf } from "./items.ts";
+import { bugInput, chosenBrief, workOf, worksOf } from "./items.ts";
 import { invalid } from "./refusal.ts";
 import { latest, type Source, snapshotId } from "./settings.ts";
 
@@ -28,6 +28,7 @@ export function reads(tx: Tx, projectId: string) {
     if (!validateId(id)) invalid("Invalid ID");
     return id;
   };
+  const stageResult = async (itemId: string) => (await tx.query(researchResult, known(itemId), null))[0] ?? null;
   return Object.freeze({
     item: async (itemId: string) => (await tx.query(items.item, known(itemId)))[0] ?? null,
     /** The ticket of an item and where its work starts from. */
@@ -63,7 +64,11 @@ export function reads(tx: Tx, projectId: string) {
       if (!validateItemId(itemId)) invalid("Invalid ID");
       return (await tx.query(summary, itemId, known(headRevision)))[0] ?? null;
     },
-    researchBrief: async (itemId: string) => (await tx.query(researchResult, known(itemId), null))[0] ?? null,
+    bugInput: (itemId: string, stage: "reproduce" | "implement") => bugInput(tx, known(itemId), stage),
+    untrustedReproduction: async (itemId: string, traversalId: string) =>
+      (await tx.query(items.reproduction, known(itemId), known(traversalId)))[0] ?? null,
+    stageResult,
+    researchBrief: stageResult,
     direction: async (itemId: string) => (await tx.query(direction, known(itemId)))[0] ?? null,
     chosenBrief: (itemId: string) => chosenBrief(tx, known(itemId)),
     /** The last review of the item's finished change, if one has started. */

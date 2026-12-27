@@ -100,6 +100,7 @@ test("no package entry opens a transaction", () => {
     "recordItemManifest",
     "recordItemText",
     "recordItemTransition",
+    "recordReproduction",
     "recordRunEvidence",
     "recordRunTransition",
     "recordRuntimeRelease",
@@ -118,6 +119,7 @@ test("no package entry opens a transaction", () => {
     "scanMailbox",
     "stageMessage",
     "stepUpStore",
+    "submitDirection",
     "submitIntake",
   ]);
   assert.deepEqual(Object.keys(migrate), ["migrationPlan"]);

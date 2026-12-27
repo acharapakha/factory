@@ -7,8 +7,9 @@ import {
   implementActivity,
   type ProvisionDisposition,
   type TurnExecution,
+  validateUntrustedReproduction,
 } from "@acharapakha/factory-contracts";
-import { verifyTurnContent } from "@acharapakha/factory-contracts/digest";
+import { digestBytes, readStageResult, verifyTurnContent } from "@acharapakha/factory-contracts/digest";
 import { isCurrent } from "@acharapakha/factory-domain/runs";
 import { asyncLocalStorage, CancelledFailure } from "@temporalio/activity";
 import type { SessionHostOptions } from "./bindings.ts";
@@ -198,6 +199,40 @@ export async function createSessionHost(options: SessionHostOptions) {
     }
   }
   const activities = [
+    implementActivity("session.reproduce.v1", (request) =>
+      serial(async () => {
+        const { projectId, hostId, itemId, traversalId, resultDigest, repository } = request;
+        if (host.projectId !== projectId || host.hostId !== hostId) throw failure("access_denied");
+        const context = asyncLocalStorage.getStore();
+        const heartbeat = context && setInterval(() => context.heartbeat(), 5000);
+        const unavailable = { resultDigest, outcome: { variant: "refused", reason: "unavailable" } } as const;
+        try {
+          if (!host.reproduction || active) return unavailable;
+          const file = await host.reproduction.read(resultDigest);
+          const test = file && readStageResult(file, resultDigest);
+          if (
+            test?.kind !== "test" ||
+            test.projectId !== projectId ||
+            test.itemId !== itemId ||
+            test.traversalId !== traversalId
+          )
+            return { resultDigest, outcome: { variant: "refused", reason: "invalid_test" } } as const;
+          const runner = await host.reproduction.open((await host.repository(repository)).path);
+          const bytes = Buffer.from(test.body.source);
+          const { kind: variant, ...details } = await runner.red(
+            test.sourceRevision,
+            { path: test.body.path, bytes, digest: digestBytes(bytes) },
+            context?.cancellationSignal,
+          );
+          const report = { resultDigest, outcome: { variant, ...details } };
+          return validateUntrustedReproduction(report) ? report : unavailable;
+        } catch {
+          return unavailable;
+        } finally {
+          clearInterval(heartbeat);
+        }
+      }),
+    ),
     implementActivity("session.probe.v1", (request) =>
       serial(async () => {
         const { requestId, projectId, profileId, probeGeneration } = request;

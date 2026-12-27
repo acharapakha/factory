@@ -1,0 +1,13 @@
+id: session.reproduce.v1
+kind: activity
+execution: host
+owner: session
+callers: [pipeline.WorkItemWorkflow]
+input: urn:factory:session:ReproductionRequest:1
+output: urn:factory:session:UntrustedReproduction:1
+identity: none
+authority: workflowControl
+evidence: [UntrustedReproduction]
+failures: [invalid_request, access_denied]
+lifecycle: draft
+version: 1.0.0

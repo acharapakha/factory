@@ -317,6 +317,10 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
     validateInput: (v) => contractErrors(["urn:factory:session:RunTransitionRequest:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:session:RunTransitionReceipt:1"], v),
   },
+  "session.reproduce.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:session:ReproductionRequest:1"], v),
+    validateOutput: (v) => contractResultErrors(["urn:factory:session:UntrustedReproduction:1"], v),
+  },
   "session.reserveTurn.v1": {
     validateInput: (v) => contractErrors(["urn:factory:session:TurnReservationRequest:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:common:LogicalTurn:1"], v),

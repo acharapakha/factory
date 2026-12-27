@@ -461,7 +461,14 @@ export class ItemRun {
     const own = task && "runId" in task && task.runId === runId ? task : undefined;
     // The owner has to find out how the value got there, so the item says it. `follow` has noted it.
     if (endedBy(error, SHOWN)) return;
-    for (const reason of ["brief_withheld", "report_withheld", "invalid_brief", "invalid_report"] as const)
+    for (const reason of [
+      "brief_withheld",
+      "report_withheld",
+      "invalid_brief",
+      "invalid_report",
+      "invalid_bug_result",
+      "bug_result_withheld",
+    ] as const)
       if (endedBy(error, reason)) return this.#endsWith(reason);
     if (endedBy(error, "journal_unread")) return this.#endsWith("journal_unread");
     if (own && !this.#mayFail()) {

@@ -18,7 +18,7 @@ export interface LaunchContent {
    * Read only the intake revision, with no network or factory tools. The host supplies the identity.
    */
   research?: {
-    kind: "brief" | "report";
+    kind: "brief" | "report" | "triage" | "test";
     itemId: ItemId;
     traversalId: Id;
   };

@@ -21,7 +21,7 @@ import {
 } from "@acharapakha/factory-features/session/activities/host";
 import { MIN_VALUE_BYTES, openScanner } from "@acharapakha/factory-platform/scan";
 import type { HostSettings } from "./runner.ts";
-import { recoverReproductions } from "./test-runner.ts";
+import { openTestRunner, recoverReproductions } from "./test-runner.ts";
 
 const SERVED_TOOLS = ["evidence_read", "get_work_context", "pipeline_read", "record_evidence"];
 
@@ -246,6 +246,20 @@ export async function openSessionHost(
       await put(diff);
     },
     keepArtifact: put,
+    reproduction: {
+      async read(digest) {
+        const found = await files.get(projectId, digest);
+        return found.ok ? found.value : undefined;
+      },
+      open: (repository) =>
+        openTestRunner({
+          ...settings,
+          projectId,
+          hostId,
+          repository,
+          protectedValues: [key, ...accounts.value, ...(tokenDigest ? [tokenDigest] : [])].map((s) => Buffer.from(s)),
+        }),
+    },
     progress: report,
     report(code, next) {
       if (next) advice?.push(next);

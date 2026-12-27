@@ -1,0 +1,15 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:ReproductionRequest:1
+title: ReproductionRequest
+$comment: "lifecycle: draft."
+description: Run the one test sealed for this traversal on its original revision.
+type: object
+additionalProperties: false
+required: [projectId, itemId, traversalId, hostId, repository, resultDigest]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  traversalId: { $ref: "urn:factory:common:Id:1" }
+  hostId: { $ref: "urn:factory:common:Id:1" }
+  repository: { type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" }
+  resultDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }

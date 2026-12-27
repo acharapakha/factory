@@ -11,13 +11,14 @@ import {
   type StageRequest,
   type TransitionRecordRequest,
 } from "@acharapakha/factory-contracts";
-import { readResearchResult } from "@acharapakha/factory-contracts/digest";
+import { digestBytes, readResearchResult, readStageResult } from "@acharapakha/factory-contracts/digest";
 import {
   type ProjectContext,
   readReceipt,
   readTogether,
   readWork,
   recordItemTransition,
+  recordReproduction,
   StorageError,
 } from "@acharapakha/factory-platform-db";
 import { ApplicationFailure } from "@temporalio/activity";
@@ -37,6 +38,7 @@ export interface PipelineOptions {
   readonly closeApprovals: (itemId: ItemId) => Promise<void>;
   /** Whether this revision is stored as accepted for the traversal. Without it no shipped stage passes. */
   readonly isAccepted?: (request: StageRequest & { readonly acceptedRevisionRef: string }) => Promise<boolean>;
+  readonly hostId?: string;
   readonly readResult?: (digest: Digest) => Promise<Uint8Array | undefined>;
   /** Whether the agents of this stage change the repository. Those of a review don't. Default: they do. */
   readonly writes?: (workType: string | null | undefined, stageId: string) => boolean;
@@ -70,6 +72,7 @@ export function pipelineActivities({
   servingBuild,
   closeApprovals,
   isAccepted,
+  hostId,
   readResult,
   writes = () => true,
 }: PipelineOptions) {
@@ -129,14 +132,68 @@ export function pipelineActivities({
       outputs: [],
       checkpoints: [],
     };
+    const reject = (reasonRef: string): StageAssessment => ({
+      variant: "finding",
+      kind: "rejected",
+      findingId: requestId,
+      reasonRef,
+    });
+    if (work.item?.workType === "bug") {
+      const { repository, baseRevision } = work.intake ?? {};
+      if (!baseRevision || !repository || acceptedRevisionRef) return reject("invalid_bug_result");
+      if (stageId === "implement") {
+        const last = work.runs.at(-1);
+        return reject(
+          last?.phase === "completed" && last.headRevision ? "bug_shipping_unavailable" : NO_CHANGE_SUMMARY,
+        );
+      }
+      const { stored, previous, saved } = await readTogether(context, async (read) => ({
+        stored: await read.stageResult(itemId),
+        previous: stageId === "reproduce" && (await read.bugInput(itemId, "reproduce")),
+        saved: await read.untrustedReproduction(itemId, traversalId),
+      }));
+      if (stored?.traversalId !== traversalId) return reject("invalid_bug_result");
+      const { artifactId, runId, resultDigest } = stored;
+      const bytes = await readResult?.(resultDigest);
+      const result = bytes && readStageResult(bytes, resultDigest);
+      if (
+        !result ||
+        result.runId !== runId ||
+        result.itemId !== itemId ||
+        result.traversalId !== traversalId ||
+        result.projectId !== projectId ||
+        result.sourceRevision !== baseRevision
+      )
+        return reject("invalid_bug_result");
+      if (stageId === "triage" && result.kind === "triage") {
+        if (result.body.verdict !== "bug") return reject(`triage_${result.body.verdict}`);
+      } else if (stageId === "reproduce" && result.kind === "test" && previous && hostId) {
+        const answer = saved ?? request.untrustedReproduction;
+        if (!answer)
+          return {
+            variant: "pending",
+            evidenceRef: artifactId,
+            reproduction: { projectId, itemId, traversalId, resultDigest, hostId, repository },
+          };
+        const { outcome } = answer;
+        if (
+          answer.resultDigest !== resultDigest ||
+          (outcome.variant === "red" &&
+            (outcome.baseRevision !== baseRevision ||
+              outcome.path !== result.body.path ||
+              outcome.testDigest !== digestBytes(Buffer.from(result.body.source))))
+        )
+          return reject("invalid_bug_result");
+        const kept = saved ?? (await recordReproduction(context, itemId, traversalId, answer));
+        if (kept.outcome.variant !== "red" || kept.resultDigest !== resultDigest) return reject("reproduction_refused");
+      } else return reject("invalid_bug_result");
+      return {
+        variant: "passed",
+        evidence: { ...evidence, outputs: [{ outputId: result.kind, outputRef: artifactId }] },
+      };
+    }
     if (work.item?.workType === "research") {
       const first = stageId === "brief";
-      const reject = (reasonRef: string): StageAssessment => ({
-        variant: "finding",
-        kind: "rejected",
-        findingId: requestId,
-        reasonRef,
-      });
       const { stored, direction, chosen } = await readTogether(context, async (read) => ({
         stored: await read.researchBrief(itemId),
         direction: await read.direction(itemId),

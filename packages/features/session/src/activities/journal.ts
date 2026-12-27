@@ -15,7 +15,7 @@ import {
   validateReviewAnswer,
   validateTurnExecution,
 } from "@acharapakha/factory-contracts";
-import { digest, type JsonValue, readResearchResult } from "@acharapakha/factory-contracts/digest";
+import { digest, type JsonValue, readStageResult } from "@acharapakha/factory-contracts/digest";
 import { Context } from "@temporalio/activity";
 import { refuse } from "./failures.ts";
 
@@ -137,7 +137,7 @@ export async function readSealed(files: JournalFiles, logicalTurn: LogicalTurn, 
 export async function readResearch(files: JournalFiles, { resultDigest }: Sealed) {
   if (!resultDigest) return undefined;
   const bytes = await awaited("result_not_found", () => files.readResult(resultDigest));
-  const result = readResearchResult(bytes, resultDigest);
+  const result = readStageResult(bytes, resultDigest);
   if (!result) refuse("IDEMPOTENCY_CONFLICT", "The result differs from the sealed one");
   return { result, resultDigest };
 }

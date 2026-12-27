@@ -32,7 +32,7 @@ properties:
     additionalProperties: false
     required: [kind, itemId, traversalId]
     properties:
-      kind: { type: string, enum: [brief, report] }
+      kind: { type: string, enum: [brief, report, triage, test] }
       itemId: { $ref: "urn:factory:common:ItemId:1" }
       traversalId: { $ref: "urn:factory:common:Id:1" }
   review:

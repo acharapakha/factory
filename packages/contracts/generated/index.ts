@@ -359,6 +359,7 @@ export type { PrepareCommitRequest } from "./types/session/PrepareCommitRequest.
 export type { ProvisionDisposition } from "./types/session/ProvisionDisposition.ts";
 export type { QuotaPollRequest } from "./types/session/QuotaPollRequest.ts";
 export type { ReadTurnRequest } from "./types/session/ReadTurnRequest.ts";
+export type { ReproductionRequest } from "./types/session/ReproductionRequest.ts";
 export type { ReviewAnswer } from "./types/session/ReviewAnswer.ts";
 export type { RunCommandSignal } from "./types/session/RunCommandSignal.ts";
 export type { RunFence } from "./types/session/RunFence.ts";
@@ -381,6 +382,7 @@ export type { TurnExecution } from "./types/session/TurnExecution.ts";
 export type { TurnExecutionResult } from "./types/session/TurnExecutionResult.ts";
 export type { TurnLoss } from "./types/session/TurnLoss.ts";
 export type { TurnReservationRequest } from "./types/session/TurnReservationRequest.ts";
+export type { UntrustedReproduction } from "./types/session/UntrustedReproduction.ts";
 export type { EffectiveSettings } from "./types/settings/EffectiveSettings.ts";
 export type { EnrollmentCheck } from "./types/settings/EnrollmentCheck.ts";
 export type { EnrollmentControl } from "./types/settings/EnrollmentControl.ts";
@@ -481,6 +483,8 @@ export type { UsageEntry } from "./types/usage/UsageEntry.ts";
 export type { UsageQuantity } from "./types/usage/UsageQuantity.ts";
 export type { ArchitectureOutcome } from "./types/work/ArchitectureOutcome.ts";
 export type { ArchitectureOutcomeRef } from "./types/work/ArchitectureOutcomeRef.ts";
+export type { BugTest } from "./types/work/BugTest.ts";
+export type { BugTriage } from "./types/work/BugTriage.ts";
 export type { CancelWork } from "./types/work/CancelWork.ts";
 export type { Dissent } from "./types/work/Dissent.ts";
 export type { ItemLink } from "./types/work/ItemLink.ts";
@@ -911,6 +915,7 @@ export {
   validateProvisionDisposition,
   validateQuotaPollRequest,
   validateReadTurnRequest,
+  validateReproductionRequest,
   validateReviewAnswer,
   validateRunCommandSignal,
   validateRunFence,
@@ -933,6 +938,7 @@ export {
   validateTurnExecutionResult,
   validateTurnLoss,
   validateTurnReservationRequest,
+  validateUntrustedReproduction,
 } from "./validators/session.js";
 export {
   validateEnrollmentCheck,
@@ -1049,6 +1055,8 @@ export {
 export {
   validateArchitectureOutcome,
   validateArchitectureOutcomeRef,
+  validateBugTest,
+  validateBugTriage,
   validateCancelWork,
   validateDissent,
   validateItemLink,

@@ -82,6 +82,7 @@ tables:
   items_projection: { owner: pipeline, scope: tenant }
   item_links: { owner: pipeline, scope: tenant }
   edge_counter_projection: { owner: pipeline, scope: tenant }
+  untrusted_reproductions: { owner: pipeline, scope: tenant }
   research_directions: { owner: pipeline, scope: tenant }
   stage_outputs: { owner: pipeline, scope: tenant }
   citations: { owner: human-desk, scope: tenant }

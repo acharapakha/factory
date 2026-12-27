@@ -4,12 +4,14 @@ import {
   type ItemLink,
   type ItemState,
   type RunId,
+  type UntrustedReproduction,
   validateAssignmentId,
   validateCohort,
   validateId,
   validateItemLink,
   validateItemState,
   validateRunId,
+  validateUntrustedReproduction,
 } from "@acharapakha/factory-contracts";
 import { counter } from "./core.ts";
 import { declare } from "./declare.ts";
@@ -261,5 +263,19 @@ export const earlierPass = declare<[item: string, assignment: string, traversal:
   ({ traversal_id: traversalId }) => {
     if (!validateId(traversalId)) throw new Error("Invalid stored run");
     return traversalId;
+  },
+);
+
+export const saveReproduction = declare<[string, string, string, string], void>(
+  "callback",
+  "insert into public.untrusted_reproductions values ($1,$2,$3,$4)",
+  () => {},
+);
+export const reproduction = declare<[string, string], UntrustedReproduction>(
+  "callback",
+  "select report from public.untrusted_reproductions where item_id=$1 and traversal_id=$2",
+  ({ report }) => {
+    if (!validateUntrustedReproduction(report)) throw new Error("Invalid untrusted reproduction report");
+    return report;
   },
 );

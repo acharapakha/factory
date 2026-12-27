@@ -220,7 +220,7 @@ interface Checkpoint {
   summary?: C.ChangeSummary;
   /** What a review answered. It has to be about the change that its run was started for. */
   review?: C.ReviewAnswer;
-  research?: { result: C.ResearchBrief | C.ResearchReport; resultDigest: C.Digest };
+  research?: { result: C.ResearchBrief | C.ResearchReport | C.BugTriage | C.BugTest; resultDigest: C.Digest };
   labels: C.Labels;
   publication?: {
     pipelineId: string;
@@ -277,7 +277,10 @@ function validate(command: C.TurnCommit, data: Checkpoint) {
       data.review ||
       summary ||
       c.turnOutcome !== "result" ||
-      (!C.validateResearchBrief(brief) && !C.validateResearchReport(brief)) ||
+      (!C.validateResearchBrief(brief) &&
+        !C.validateResearchReport(brief) &&
+        !C.validateBugTriage(brief) &&
+        !C.validateBugTest(brief)) ||
       brief.projectId !== c.logicalTurn.projectId ||
       brief.runId !== command.fence.runId ||
       digest(json(brief)) !== resultDigest

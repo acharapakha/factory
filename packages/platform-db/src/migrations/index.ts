@@ -14,6 +14,7 @@ import { platform } from "./platform.ts";
 import { projects } from "./projects.ts";
 import { relay } from "./relay.ts";
 import { releases } from "./releases.ts";
+import { reproductions } from "./reproductions.ts";
 import { research } from "./research.ts";
 import { runEnd } from "./run-end.ts";
 import { runEvidence } from "./run-evidence.ts";
@@ -49,4 +50,5 @@ export const migrations: readonly Expansion[] = [
   turnUsage,
   commandChannels,
   research,
+  reproductions,
 ];

@@ -2962,6 +2962,42 @@
    "text": "The agent met a value that must stay secret, such as a login or the address of your account. The output was withheld, and the work was stopped. Find out how the value got into the repository or the commands before you start the ticket again. (protected_value_shown)"
   },
   {
+   "code": "invalid_bug_result",
+   "text": "The triage finding or test is missing, invalid or from another run. (invalid_bug_result)"
+  },
+  {
+   "code": "bug_result_withheld",
+   "text": "The secret scan withheld the triage finding or test. (bug_result_withheld)"
+  },
+  {
+   "code": "triage_duplicate",
+   "text": "The triage agent reported a duplicate. (triage_duplicate)"
+  },
+  {
+   "code": "triage_feature_request",
+   "text": "The triage agent classified this as a feature request. (triage_feature_request)"
+  },
+  {
+   "code": "triage_insufficient_information",
+   "text": "The triage agent needs more information. (triage_insufficient_information)"
+  },
+  {
+   "code": "triage_non_bug",
+   "text": "The triage agent found no bug. (triage_non_bug)"
+  },
+  {
+   "code": "triage_systemic_cause",
+   "text": "The triage agent found a systemic cause that needs separate work. (triage_systemic_cause)"
+  },
+  {
+   "code": "reproduction_refused",
+   "text": "The test did not yield a usable failure report from untrusted code. Check the finding before retrying. (reproduction_refused)"
+  },
+  {
+   "code": "bug_shipping_unavailable",
+   "text": "The writer finished. Shipping bug fixes is unavailable. (bug_shipping_unavailable)"
+  },
+  {
    "code": "invalid_brief",
    "text": "The research brief is missing or invalid. (invalid_brief)"
   },

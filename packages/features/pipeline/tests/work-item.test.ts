@@ -15,9 +15,10 @@ import type {
 } from "@acharapakha/factory-contracts";
 import type { RunId } from "@acharapakha/factory-contracts/kernel";
 import { activityInfo } from "@temporalio/activity";
+import { Worker } from "@temporalio/worker";
 import { ApplicationFailure } from "@temporalio/workflow";
 import { WORK_ITEM_CURSOR_QUERY, type WorkflowCursor, type WorkItemSnapshot } from "../src/workflows/index.ts";
-import type { Fakes } from "./contract-checks.ts";
+import { contractChecked, type Fakes } from "./contract-checks.ts";
 import {
   ANOTHER_RUNTIME,
   AT,
@@ -107,6 +108,97 @@ describe("WorkItemWorkflow", () => {
       },
     );
   });
+
+  // The host runs between two assessments. Only its matching report may open the writer stage.
+  for (const end of ["non_bug", "refused", "red"] as const)
+    test(`bug route ends after ${end} without shipping`, async () => {
+      const { entry } = shippedType("bug");
+      const plan = (id: string) => stage({ ...task(id), provider: "claude", roleMode: "code" });
+      let calls = 0;
+      const host = await Worker.create({
+        connection: lab.env.nativeConnection,
+        taskQueue: "run.fixture",
+        activities: contractChecked({
+          "session.reproduce.v1": async ({ resultDigest }) => {
+            calls++;
+            return {
+              resultDigest,
+              outcome:
+                end === "red"
+                  ? {
+                      variant: "red",
+                      name: "sum",
+                      path: "tests/sum.test.mjs",
+                      baseRevision: "a".repeat(40),
+                      line: 2,
+                      column: 3,
+                      testDigest: DIGEST,
+                      runnerDigest: DIGEST,
+                    }
+                  : { variant: "refused", reason: "already_passes" },
+            };
+          },
+        }),
+      });
+      await host.runUntil(() =>
+        lab.item(
+          {
+            workDefinition: entry.definition,
+            stagePlans: { triage: plan("triage"), reproduce: plan("test"), implement: stage(task("writer")) },
+          },
+          {
+            "pipeline.assessStage.v1": async ({ requestId, untrustedReproduction, ...scope }) => {
+              const reject = (reasonRef: string) =>
+                ({ variant: "finding", findingId: requestId, kind: "rejected", reasonRef }) as const;
+              if (end === "non_bug") return reject("triage_non_bug");
+              if (scope.stageId === "implement") return reject("bug_shipping_unavailable");
+              if (scope.stageId === "reproduce") {
+                if (!untrustedReproduction)
+                  return {
+                    variant: "pending",
+                    evidenceRef: "test",
+                    reproduction: {
+                      itemId: scope.itemId,
+                      projectId: scope.projectId,
+                      traversalId: scope.traversalId,
+                      hostId: "fixture",
+                      repository: "repo",
+                      resultDigest: DIGEST,
+                    },
+                  };
+                if (untrustedReproduction.outcome.variant !== "red") return reject("reproduction_refused");
+              }
+              return {
+                variant: "passed",
+                evidence: {
+                  ...scope,
+                  assessmentRef: requestId,
+                  outputs: [{ outputId: scope.stageId === "triage" ? "triage" : "test", outputRef: requestId }],
+                  checkpoints: [],
+                },
+              };
+            },
+          },
+          async (item) => {
+            assert.equal((await item.result()).item.tag, "failed");
+            assert.equal(calls, end === "non_bug" ? 0 : 1);
+            assert.deepEqual(
+              (await item.runStarts()).map((r) => r.assignmentId),
+              ["triage", "test", "writer"].slice(0, end === "non_bug" ? 1 : end === "refused" ? 2 : 3),
+            );
+            assert.equal(item.inputs("gate.planShip.v1").length, 0);
+            assert.equal(
+              records(item).at(-1)?.reasonRef,
+              end === "non_bug"
+                ? "triage_non_bug"
+                : end === "refused"
+                  ? "reproduction_refused"
+                  : "bug_shipping_unavailable",
+            );
+          },
+        ),
+      );
+    });
 
   describe("intake", () => {
     // Why: a held record must not start work, and its next signal must be able to admit it.
