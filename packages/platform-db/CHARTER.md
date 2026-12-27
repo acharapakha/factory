@@ -225,6 +225,12 @@ A final refusal is a `StorageRefusal`. Its `code` is `invalid_request`, `attempt
 
 Commits and run transitions join the labels of the run, its assignment and its item under the label lock. They raise the labels and the provenance labels of each fact, so give each fact its own provenance ID. A caller can add labels but never lower them. Launch content, message bodies and change summaries are read only through their views.
 
+`recordTurnTiming(ctx, sample)` checks the project, assignment and full attempt fence against the stored turn's
+lineage. A sample can arrive after the turn closes. An attempt that only adopted a sealed journal cannot report a
+sample. `recordWorkInterval(ctx, observation)` stores a closed workflow interval under its item and traversal, keyed
+by its execution, approval or poll. Both keep the first measurements in UTC milliseconds and mark conflicts and
+invalid clock order incomplete. They store only factory identities, fixed kinds, counts and times.
+
 #### Delegation storage
 
 A pause keeps the current traversal. Finished turns, delegation decisions, part ends and the stage final can still be recorded while paused. A new write for a traversal the item has left gets `stale_revision`.
@@ -232,11 +238,6 @@ A pause keeps the current traversal. Finished turns, delegation decisions, part 
 - `stageDelegation(ctx, request, { plan, admissionRef }, channel)` shares the message slots and returns a staged request. One plan fits a logical turn. A lone surrogate in its text gets a final `invalid_request`. A repeat with the same digest gets its slot back. Include its identity in the sealed completion and checkpoint command to select it. Only a writer's effective result publishes it. A continuation, including one caused by an owner remark, abandons it.
 - In `readTogether`, `delegation(runId)` returns the published plan with its identity, digest, starting head, checkpoint labels, decision and ordered ends. Treat the words as untrusted. The workflow supplies the decision and ends after the writer completes. Pass the read's `runId`, `identity` and `inputDigest` as `request` to `recordDelegationDecision(ctx, request, decision)` and `recordDelegationEnd(ctx, request, index, end)`. Repeats return the first decision. A different end for the same zero-based index conflicts.
 - `recordStageFinal(ctx, { itemId, traversalId, runId, headRevision, journalId }, { joinLabels })` selects one completed change of the active pass. Under the label lock the first call joins the summary and result labels of all completed runs of this pass into that change, including published plans. The workflow chooses the closing writer. A checkpoint that delegated cannot be the final. `stageFinal(itemId, traversalId)` in `readTogether` reads that choice even after a return.
-`recordTurnTiming(ctx, sample)` checks the project, assignment and full attempt fence against the stored turn's
-lineage. A sample can arrive after the turn closes. An attempt that only adopted a sealed journal cannot report a
-sample. `recordWorkInterval(ctx, observation)` stores a closed workflow interval under its item and traversal, keyed
-by its execution, approval or poll. Both keep the first measurements in UTC milliseconds and mark conflicts and
-invalid clock order incomplete. They store only factory identities, fixed kinds, counts and times.
 
 #### Lock order
 

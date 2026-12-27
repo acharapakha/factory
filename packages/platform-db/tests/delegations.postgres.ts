@@ -321,6 +321,29 @@ test("the final change carries the labels of completed helpers and a plan withou
   assert.deepEqual(await read(), after);
 });
 
+// Why: the owner approves these labels. The function runs with the rights of its owner, so it can't rely on its callers.
+test("the labels of a change stay as they are once its ticket left the pass or ended", async (t) => {
+  const project = await openProject(t);
+  const only = await writer(project, "only");
+  await only.commit([], true);
+  await only.complete();
+  const { itemId, traversalId } = only.final;
+  const raised = async (name: string) => {
+    const labels = JSON.stringify(rules.joinLabels(untrusted("first"), untrusted(name)));
+    const args = [itemId, headRevision, traversalId, Buffer.alloc(32), labels];
+    const [row] = await project.asOwner("select public.raise_summary_labels($1,$2,$3,$4,$5) as raised", args);
+    return row?.raised;
+  };
+  assert.equal(await raised("first"), true);
+  await project.asOwner("update public.items_projection set status='delivered'");
+  assert.equal(await raised("closed"), false);
+  await project.asOwner(
+    `update public.items_projection set status='running',route='[{"stageId":"review","traversalId":"next"}]'`,
+  );
+  assert.equal(await raised("left"), false);
+  assert.deepEqual((await db.readChangeSummary(project.context, itemId, headRevision))?.labels, untrusted("first"));
+});
+
 test("a later traversal or a late checkpoint cannot relabel a stored change", async (t) => {
   const project = await openProject(t);
   const { context: ctx } = project;

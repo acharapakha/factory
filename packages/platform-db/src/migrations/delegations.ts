@@ -17,13 +17,15 @@ begin
 end;`;
 const args = "text, bigint, bigint";
 
-// Only the labels and their covering digest can change, while this pass alone owns the head.
+// Only the labels and their covering digest can change, while the item is in this pass and it alone owns the head.
 const raiseArgs = "text, text, text, bytea, jsonb";
 const raise = `
 declare
  p uuid := current_setting('app.project_id')::uuid;
 begin
- if not exists(select from public.runs where project_id=p and item_id=$1 and head_revision=$2 and traversal_id=$3)
+ if not exists(select from public.items_projection where project_id=p and item_id=$1
+  and status in ('running','stopping','paused') and route->-1->>'traversalId'=$3)
+ or not exists(select from public.runs where project_id=p and item_id=$1 and head_revision=$2 and traversal_id=$3)
  or exists(select from public.runs where project_id=p and item_id=$1 and head_revision=$2 and traversal_id<>$3)
  or exists(select from public.stage_finals where project_id=p and item_id=$1 and (head_revision=$2 or traversal_id=$3))
  then return false; end if;
