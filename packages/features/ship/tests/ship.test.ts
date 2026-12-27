@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { test } from "node:test";
 import {
   ActivityContractError,
@@ -1120,6 +1121,29 @@ test("an earlier no is passed on, and a mark that can't be trusted leaves it unk
   ])
     assert.equal(await lost, "unknown");
   assert.equal(await takenBack({ approval: async () => null, shipRecords: async () => [] }, "gone"), "unknown");
+});
+
+// Why: the pipeline gives up a join that it doesn't hear for 30 seconds, and a large repository takes minutes.
+test("a join that takes long shows every ten seconds that it is alive", async (t) => {
+  const store = new Store();
+  const began = Promise.withResolvers<void>();
+  const end = Promise.withResolvers<void>();
+  store.join = async () => {
+    began.resolve();
+    await end.promise;
+    return { variant: "unmoved" };
+  };
+  const activity = new MockActivityEnvironment({}, { logger: temporalLog });
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const answer = activity.run(() => store.run["gate.joinBase.v1"]({ ...stage, number: 1 }));
+  await began.promise;
+  for (let beat = 0; beat < 3; beat += 1) {
+    const heard = once(activity, "heartbeat", { signal: AbortSignal.timeout(1000) });
+    t.mock.timers.tick(10_000);
+    await heard;
+  }
+  end.resolve();
+  assert.deepEqual(await answer, { variant: "unmoved" });
 });
 
 // Why: a ticket can pass the ship stage more than once. A join of an earlier pass is of work that was done again since.

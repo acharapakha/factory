@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import type { ApprovalScope, ReleaseRevoked } from "@acharapakha/factory-contracts";
-import { type GateHost, type ShipStore, shipActivities } from "@acharapakha/factory-features/ship/activities";
+import { heartbeat } from "@temporalio/activity";
 import { ApplicationFailure } from "@temporalio/workflow";
 import { approvalPending, approve, codeHost, restless } from "./code-host.ts";
 import type { Fakes } from "./contract-checks.ts";
@@ -151,17 +151,17 @@ describe("a target branch that moved before the push", () => {
       let attempt = 0;
       const dead = Promise.withResolvers<{ variant: "unmoved" }>();
       const joined = Promise.withResolvers<"joined">();
-      const join: ShipStore["join"] = async () => {
+      const { host, fakes } = restless(1, "gate", async () => {
+        attempt += 1;
+        // A dead worker sends no heartbeat and never answers.
+        if (attempt < tries) return dead.promise;
+        // The ship gate's own tests hold it to this pace.
+        const beats = setInterval(heartbeat, 10_000);
         await delay(takes);
+        clearInterval(beats);
         joined.resolve("joined");
         host.base = 2;
         return { variant: "joined", headRevision: revisionOf("op-key-1.2"), baseRevision: "2".repeat(40) };
-      };
-      const gate = shipActivities({ join } as ShipStore, {} as GateHost);
-      const { host, fakes } = restless(1, "gate", (request) => {
-        attempt += 1;
-        // A dead worker sends no heartbeat and never answers.
-        return attempt < tries ? dead.promise : gate["gate.joinBase.v1"](request);
       });
       await lab.item(given, fakes, async (item) => {
         try {
