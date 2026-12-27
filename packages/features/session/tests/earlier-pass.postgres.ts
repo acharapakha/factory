@@ -61,7 +61,7 @@ test("a later pass finds the last change that its assignment finished", async (t
   assert.deepEqual(await labels("5".repeat(40)), [untrusted("fresh")]);
   // A start whose sources can't be read must stop the change, not ship without them.
   await (await pass("unknown")).end("completed", "7".repeat(40), "8".repeat(40));
-  await assert.rejects(labels("7".repeat(40)), /Invalid earlier change labels/);
+  await assert.rejects(labels("7".repeat(40)), { code: "rejected" });
   // Another assignment of the ticket has no change of its own to go on with.
   assert.equal(await (await pass("review", "review")).earlier(), null);
 });
