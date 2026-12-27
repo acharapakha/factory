@@ -1,0 +1,78 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:projects:InstanceProjects:1
+title: InstanceProjects
+$comment: "lifecycle: draft."
+description: Projects and requests to add projects on this instance.
+type: object
+additionalProperties: false
+required: [acceptsProjects, projects]
+properties:
+  acceptsProjects: { type: boolean }
+  closedBecause:
+    description: The reason additions are closed when acceptsProjects is false.
+    type: string
+    enum: [maintenance, restart_needed, launcher_gone]
+  projects:
+    type: array
+    items:
+      type: object
+      additionalProperties: false
+      required: [name, state]
+      properties:
+        name: { $ref: "urn:factory:projects:ProjectName:1" }
+        projectId: { $ref: "urn:factory:common:ProjectId:1" }
+        requestId:
+          description: The client-generated request ID, visible only to the caller who submitted it.
+          type: string
+          format: uuid
+        # These are the submitted values, even when discovery returns another spelling.
+        repository: { $ref: "urn:factory:projects:ProjectRepository:1" }
+        linearTeam: { $ref: "urn:factory:projects:ProjectTeamName:1" }
+        state: { $ref: "urn:factory:projects:InstanceProjectState:1" }
+        since: { $ref: "urn:factory:common:Instant:1" }
+        found:
+          type: object
+          additionalProperties: false
+          required:
+            [repository, account, baseBranch, team, profile, model, effort, workType, allowedHosts, skippedPaths]
+          properties:
+            repository: { $ref: "urn:factory:projects:ProjectRepository:1" }
+            account: { type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$" }
+            baseBranch: { $ref: "urn:factory:tools:GitBranchName:1" }
+            team: { $ref: "urn:factory:projects:ProjectTeamMatch:1" }
+            profile: { $ref: "urn:factory:common:Id:1" }
+            model: { $ref: "urn:factory:common:Id:1" }
+            effort: { $ref: "urn:factory:common:Id:1" }
+            workType: { $ref: "urn:factory:common:Id:1" }
+            allowedHosts: { type: array, maxItems: 0, items: { type: string } }
+            skippedPaths:
+              description: Protective path patterns from the source project that were omitted.
+              type: array
+              items: { type: string, maxLength: 1024, pattern: '^(?!\s{1,1024}$)[^\p{Cc}\p{Cs}\p{Zl}\p{Zp}]{1,1024}$' }
+        problem:
+          type: object
+          additionalProperties: false
+          required: [step, code]
+          properties:
+            step:
+              description: Checking, or the setup step where the problem occurred.
+              type: string
+              enum:
+                [
+                  checking,
+                  temporal_route,
+                  nats_account,
+                  storage_root,
+                  knowledge_index,
+                  repository_copy,
+                  ticket_tracker,
+                  settings,
+                  runtime_release,
+                  capacity,
+                  access,
+                ]
+            code: { $ref: "urn:factory:projects:ProjectRequestProblemCode:1" }
+            subject: { $ref: "urn:factory:projects:ProjectName:1" }
+            matches:
+              type: array
+              items: { $ref: "urn:factory:projects:ProjectTeamMatch:1" }
