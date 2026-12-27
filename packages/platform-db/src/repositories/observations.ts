@@ -133,7 +133,7 @@ export async function recordWorkInterval(ctx: ProjectContext, observation: WorkI
     if (!(await tx.query(sql.intervalItem, itemId))[0]) invalid("work interval");
     if (attempt) {
       const [assignment] = await tx.query(sql.intervalAttempt, ...attempt, itemId, traversalId);
-      if (assignment === undefined) superseded();
+      if (assignment === undefined || (kind !== "slot" && !assignment)) superseded();
       if (turn && (!assignment || !(await tx.query(sql.executedTurn, attempt[0], assignment, ...turn))[0]))
         superseded();
     }

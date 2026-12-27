@@ -6,7 +6,7 @@ import { type TestContext, test } from "node:test";
 import { parseHostSettings, parseRunnerConfig } from "../apps/runner/src/bindings/runner.ts";
 import { runnerTracing } from "../apps/runner/src/bindings/tracing.ts";
 import { ACCOUNT, KEY, machine } from "../apps/runner/tests/machine.ts";
-import { validateFence } from "../packages/contracts/src/index.ts";
+import { validateFence, validateLogicalTurn } from "../packages/contracts/src/index.ts";
 import { execution, fixtureHost, raw, teardown, text } from "../packages/features/session/tests/host-fixture.ts";
 
 async function collector(t: TestContext) {
@@ -78,7 +78,7 @@ test("a failed scanner or trace startup loses only the observation", async (t) =
 // A syntactically valid identity can still contain a protected value. Release immediately after ending the span.
 test("redaction precedes release and an unrecognized Codex model never leaves the runner", async (t) => {
   const { requests, settings } = await collector(t);
-  const account = Buffer.from(ACCOUNT).toString("hex");
+  const account = Buffer.from(ACCOUNT.toUpperCase()).toString("hex");
   const attempt = "protected-attempt";
   {
     await using lifetime = new AsyncDisposableStack();
@@ -97,4 +97,22 @@ test("redaction precedes release and an unrecognized Codex model never leaves th
   assert.equal(bytes.match(/session\.turn/g)?.length, 2, bytes);
   for (const value of ["unknown", "openai", "gpt-6-luna", "[REDACTED:TELEMETRY]"]) assert.ok(bytes.includes(value));
   for (const value of [KEY, account, attempt, "PrivateCustomerName"]) assert.ok(!bytes.includes(value));
+});
+
+// A registration fault in one project says nothing about a turn still running in another.
+test("a trace worker failure exports only turns that have already ended", async (t) => {
+  const { requests, settings } = await collector(t);
+  {
+    await using lifetime = new AsyncDisposableStack();
+    const { tracing } = runnerTracing(settings, lifetime)(KEY, [ACCOUNT]);
+    assert.ok(tracing);
+    tracing.start(execution, "claude", "opus")(false);
+    const logicalTurn = { ...execution.logicalTurn, projectId: "still-running" };
+    assert.ok(validateLogicalTurn(logicalTurn));
+    tracing.start({ ...execution, logicalTurn }, "claude", "sonnet");
+    tracing.protect("short");
+  }
+  const bytes = requests.join("");
+  assert.match(bytes, /opus/);
+  assert.doesNotMatch(bytes, /still-running/);
 });

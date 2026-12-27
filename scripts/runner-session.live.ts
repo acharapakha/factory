@@ -5,6 +5,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, write
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
+import type { Worker } from "node:worker_threads";
 import {
   hostRegistrations,
   parseHostSettings,
@@ -406,13 +407,31 @@ test("only the host that could not recover is left out of the runner", async (t)
   writeFileSync(join(root, "active.json"), "{");
   const config = parseRunnerConfig({ ...env, FACTORY_PROJECTS: `${PROJECT},${second}` });
   const reports: string[] = [];
-  const registrations = await hostRegistrations(config, parseHostSettings(env), (line) => reports.push(line));
+  const observers: Worker[] = [];
+  const track = (worker: Worker) => observers.push(worker);
+  process.on("worker", track);
+  t.after(() => {
+    process.off("worker", track);
+  });
+  await using lifetime = new AsyncDisposableStack();
+  const registrations = await hostRegistrations(
+    config,
+    parseHostSettings(env),
+    (line) => reports.push(line),
+    undefined,
+    lifetime,
+  );
   assert.deepEqual(
     registrations.map(({ projectId }) => projectId),
     [second],
   );
   const warning = reports.find((line) => line.includes(PROJECT));
   assert.match(warning ?? "", /stop the factory and start it again/i);
+  const [skipped, serving] = observers;
+  assert.equal(skipped?.threadId, -1);
+  assert.ok(serving && serving.threadId !== -1);
+  await lifetime.disposeAsync();
+  assert.equal(serving.threadId, -1);
 });
 
 // Why: another project's API can accept the same attempt numbers. Its acknowledgement would erase our checkpoint.

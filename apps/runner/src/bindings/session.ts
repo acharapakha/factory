@@ -106,12 +106,9 @@ export async function checkReports(
 
 export type CheckReports = Awaited<ReturnType<typeof checkReports>>;
 
-function observe(url: string, key: string, projectId: ProjectId, lifetime?: AsyncDisposableStack) {
+function observe(url: string, key: string, projectId: ProjectId, opening: AsyncDisposableStack) {
   try {
-    const observer = new Worker(new URL("./observer.ts", import.meta.url));
-    lifetime?.defer(async () => {
-      await observer.terminate();
-    });
+    const observer = opening.use(new Worker(new URL("./observer.ts", import.meta.url)));
     observer.postMessage({ url, key, projectId });
     return { observer };
   } catch {
@@ -185,6 +182,7 @@ export async function openSessionHost(
   );
   // When no program passes, the last line must also tell the owner what to do.
   let advice: string[] | undefined = [];
+  await using opening = new AsyncDisposableStack();
   const host = await createSessionHost({
     root,
     hostId,
@@ -241,7 +239,7 @@ export async function openSessionHost(
       },
       contain: async (reason) => report(`Output of run ${runId} was withheld: ${reason}`),
     }),
-    ...observe(live.url, key, projectId, lifetime),
+    ...observe(live.url, key, projectId, opening),
     ...tracing?.(key, accounts.value),
     used: answers.used,
     async facts(execution) {
@@ -309,5 +307,7 @@ export async function openSessionHost(
     void tidy();
     void host.retryUsage();
   }, 3_600_000).unref();
+  const observer = opening.move();
+  lifetime?.use(observer);
   return host.activities;
 }

@@ -17,9 +17,12 @@ async function serve(port: NonNullable<typeof parentPort>) {
   const messages = on(port, "message");
   const options: TraceMessage | undefined = (await messages.next()).value?.[0];
   if (options?.kind !== "open") return;
-  const scanner = await openScanner({ binaryPath: options.scanner, limits: { timeoutMs: 1_000 } });
+  const scanner = await openScanner({ binaryPath: options.scanner, limits: { timeoutMs: 4_000 } });
   if (!scanner.ok) return;
-  using _permanent = protect(0, options.values);
+  using permanent = protect(0, [options.key]);
+  for (const [index, address] of options.accounts.entries()) {
+    permanent.defer(registerExactRedactionToken(`account-${index}`, { asciiCaseInsensitive: address }));
+  }
   const telemetry = initTelemetry({
     serviceName: "runner",
     servingBuild: options.build,
@@ -29,6 +32,8 @@ async function serve(port: NonNullable<typeof parentPort>) {
     metrics: { mode: "disabled" },
     logs: { mode: "disabled" },
     scanner: scanner.value,
+    // The full scan also verifies the executable before starting it.
+    scanTimeoutMs: 5_000,
   });
   if (!telemetry.ok) return;
   const tokens = new Map<number, DisposableStack>();
@@ -37,7 +42,10 @@ async function serve(port: NonNullable<typeof parentPort>) {
     port.postMessage("ready");
     for await (const [message] of messages) {
       const event: TraceMessage = message;
-      if (event.kind === "close") break;
+      if (event.kind === "close") {
+        for (const end of spans.values()) await end(true);
+        break;
+      }
       if (event.kind === "protect") tokens.set(event.id, protect(event.id, event.values));
       if (event.kind === "release") {
         tokens.get(event.id)?.dispose();
@@ -60,7 +68,6 @@ async function serve(port: NonNullable<typeof parentPort>) {
       port.postMessage("received");
     }
   } finally {
-    for (const end of spans.values()) await end(true);
     for (const held of tokens.values()) held.dispose();
     await telemetry.value.shutdown();
   }

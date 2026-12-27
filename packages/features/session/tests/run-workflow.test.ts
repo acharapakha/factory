@@ -12,7 +12,17 @@ import type {
 import { Context } from "@temporalio/activity";
 import { Worker } from "@temporalio/worker";
 import { ApplicationFailure, CancelledFailure } from "@temporalio/workflow";
-import { at, completion, exhausted, fixture, Lab, projectId, selected, turnContentDigest } from "./harness.ts";
+import {
+  at,
+  completion,
+  exhausted,
+  fixture,
+  Lab,
+  projectId,
+  selected,
+  timingSink,
+  turnContentDigest,
+} from "./harness.ts";
 
 const lab = new Lab();
 before(() => lab.open());
@@ -65,6 +75,74 @@ test("runs on the granted host and returns the committed result", async () => {
   }
   assert.equal(f.executions[0]?.turnContentDigest, turnContentDigest);
   assert.equal(f.commits[0]?.journalRef, "journal");
+});
+
+// Why: the first wait precedes assembly. One grant may take many polls, and each new request has its own clock.
+test("times the whole slot wait before assembly and each grant only once", async () => {
+  const f = fixture();
+  const grant = f.fakes["scheduling.admit.v1"];
+  assert.ok(grant);
+  let polls = 0;
+  f.fakes["scheduling.admit.v1"] = async (input) =>
+    ++polls <= 2 ? { variant: "unavailable", reason: "no_slot" } : grant(input);
+  const assemble = f.fakes["session.recordAssembly.v1"];
+  assert.ok(assemble);
+  let beforeAssembly = 0;
+  f.fakes["session.recordAssembly.v1"] = async (input) => {
+    beforeAssembly = f.intervals.length;
+    return assemble(input);
+  };
+  await lab.run(f);
+  assert.equal(beforeAssembly, 1);
+  assert.deepEqual(
+    f.intervals.map((i) => i.kind),
+    ["slot", "preparation", "slot", "run_turn"],
+  );
+  const [first] = f.intervals;
+  assert.ok(first && first.endMs - first.startMs >= 10_000);
+  assert.deepEqual(
+    f.intervals.filter((i) => i.kind === "slot").map((i) => i.requestId),
+    f.releases.map((r) => r.requestId),
+  );
+  for (const [index, interval] of f.intervals.entries()) {
+    assert.ok(interval.startMs >= (f.intervals[index - 1]?.endMs ?? 0) && interval.endMs >= interval.startMs);
+    assert.partialDeepStrictEqual(interval, {
+      projectId,
+      itemId: f.start.itemId,
+      traversalId: f.start.traversalId,
+      fence: f.executions[0]?.fence,
+    });
+  }
+});
+
+// Why: Temporal can repeat a task after calling a sink. The start and identity must survive that retry.
+test("a failed workflow task reports the same slot again without a second execution", async () => {
+  const f = fixture();
+  let failed = false;
+  f.hooks.dataConverter = {
+    payloadCodecs: [
+      {
+        async decode(payloads) {
+          return payloads;
+        },
+        async encode(payloads) {
+          // Fail once when sending the transition just after the first grant to Temporal.
+          if (!failed && payloads.some((p) => Buffer.from(p.data ?? []).includes('"toState":"provisioning"'))) {
+            failed = true;
+            throw new Error("repeat the task");
+          }
+          return payloads;
+        },
+      },
+    ],
+  };
+  const { histories } = await lab.run(f);
+  assert.ok(histories[0]?.events?.some((e) => e.workflowTaskFailedEventAttributes));
+  const [first, retry] = f.intervals;
+  assert.ok(first?.kind === "slot" && retry?.kind === "slot");
+  // The new task may end later. Storage treats that difference as a conflict.
+  assert.deepEqual(retry, { ...first, endMs: retry.endMs });
+  assert.equal(f.executions.length, 1);
 });
 
 // Why: even a retry after an uncertain commit must settle before cancellation.
@@ -214,6 +292,14 @@ for (const sealed of [true, false]) {
       await lab.run(f);
       const [lost, again] = f.executions;
       assert.equal(f.executions.length, sealed ? 1 : 2);
+      assert.deepEqual(
+        f.intervals.filter((i) => i.kind === "run_turn").map((i) => [i.fence, i.logicalTurnSeq]),
+        f.executions.map((i) => [i.fence, i.logicalTurn.logicalTurnSeq]),
+      );
+      assert.deepEqual(
+        f.intervals.filter((i) => i.kind === "preparation").map((i) => i.fence),
+        f.executions.map((i) => i.fence),
+      );
       assert.equal(f.abandonments[0]?.event, sealed ? undefined : "fresh_rehydration");
       assert.equal(again?.possiblySeen, sealed ? undefined : true);
       assert.equal(f.commits[0]?.logicalTurn.logicalTurnSeq, sealed ? 1 : 2);
@@ -341,6 +427,7 @@ test("stop during admission withdraws the request and a later cancel is final", 
   assert.equal((await lab.run(f)).result.variant, "cancelled");
   assert.equal(f.releases[1]?.reservationIds, undefined);
   assert.ok(f.releases[1]?.requestId);
+  assert.partialDeepStrictEqual(f.intervals.at(-1), { kind: "slot", requestId: f.releases[1].requestId });
   assert.equal(f.executions.length, 0);
 });
 
@@ -436,6 +523,11 @@ test("host isolation failure is final and never binds a token", async () => {
     cause: "auth_isolation_unsupported",
   });
   assert.equal(bound, false);
+  assert.deepEqual(
+    f.intervals.map((i) => i.kind),
+    ["slot", "preparation"],
+  );
+  assert.deepEqual(f.intervals[1]?.fence, f.releases[0]?.fence);
   assert.equal(f.releases.length, 1);
 });
 
@@ -2514,7 +2606,7 @@ function recording(name: string) {
 // Why: before the bounded wait, a timeout went straight to failover. That decision must still replay.
 test("replays a journal timeout recorded before bounded recovery", async () => {
   const events = recording("run-before-bounded-recovery");
-  await Worker.runReplayHistory({ workflowBundle: lab.bundle }, { events }, "run/unreachable");
+  await Worker.runReplayHistory({ workflowBundle: lab.bundle, sinks: timingSink([]) }, { events }, "run/unreachable");
 });
 
 // Why: runs already executing or closing when the worker updates have no summary-isolation patch marker and must replay.
@@ -2547,7 +2639,7 @@ test("replays a recorded history from before summary isolation, both mid-run and
     },
   };
   await Worker.runReplayHistory(
-    { workflowBundle: lab.bundle },
+    { workflowBundle: lab.bundle, sinks: timingSink([]) },
     {
       events: [
         ...pending,
@@ -2577,5 +2669,9 @@ test("replays a recorded history from before summary isolation, both mid-run and
   );
 
   for (const slice of [openAt("session.runTurn.v1"), openAt("context.recordSummary.v1"), events])
-    await Worker.runReplayHistory({ workflowBundle: lab.bundle }, { events: slice }, "run/recorded");
+    await Worker.runReplayHistory(
+      { workflowBundle: lab.bundle, sinks: timingSink([]) },
+      { events: slice },
+      "run/recorded",
+    );
 });

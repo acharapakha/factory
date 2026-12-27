@@ -20,10 +20,10 @@ import {
   StorageRefusal,
 } from "@acharapakha/factory-platform-db";
 import { ask, HOST_KEY, HOST_PATH, type HostQuestions, MAX_BYTES, readJson } from "../questions.ts";
-import { type activityBuffer, requireCurrent } from "./activity.ts";
+import { type activityBuffer, isCurrent } from "./activity.ts";
 
 export { type HostQuestions, profileCheck, type StoredPolicy } from "../questions.ts";
-export { activityBuffer } from "./activity.ts";
+export { activityBuffer, readRunActivity } from "./activity.ts";
 
 export interface HostStoreOptions {
   readonly db: Pick<ReturnType<typeof openRepositories>, "resolveScope">;
@@ -84,7 +84,8 @@ export function hostStore({
       async activity(update) {
         const received = performance.now();
         const scope = await scopeOf(update.logicalTurn.projectId, observations);
-        requireCurrent(await readRunState(scope, update.fence.runId), update);
+        if (!isCurrent(await readRunState(scope, update.fence.runId), update))
+          throw new StorageRefusal("attempt_superseded");
         activity.publish(update, received);
         return true;
       },

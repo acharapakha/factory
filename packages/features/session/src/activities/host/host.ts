@@ -108,6 +108,7 @@ export async function createSessionHost(options: SessionHostOptions) {
     /** The program may have got the turn. */
     let started = false;
     let owned = false;
+    let endTrace: ((failed: boolean) => void) | undefined;
     const context = asyncLocalStorage.getStore();
     const heartbeat = context && setInterval(() => context.heartbeat(), 5_000);
     async function sealed() {
@@ -157,15 +158,10 @@ export async function createSessionHost(options: SessionHostOptions) {
       if (p.resources.state === "binding_token") p.resources.move("bound");
       p.resources.move("start");
       const usage = attemptUsage(host, request, record.journalId, send);
-      const endTrace = p.resources.trace((tracing) =>
+      endTrace = p.resources.trace((tracing) =>
         tracing.start({ logicalTurn: { ...logicalTurn }, fence: { ...fence } }, p.receipt.provider, p.content.model),
       );
-      let events: Awaited<ReturnType<typeof execute>> | undefined;
-      try {
-        events = await execute(host, p, request, text, signal, usage, observe);
-      } finally {
-        p.resources.trace(() => endTrace?.(events === undefined));
-      }
+      const events = await execute(host, p, request, text, signal, usage, observe);
       // A call can outlive the program that made it, and what its output shows decides about the turn.
       await p.tools.endCalls();
       interrupted(signal);
@@ -173,6 +169,8 @@ export async function createSessionHost(options: SessionHostOptions) {
       interrupted(signal);
       if (files.summaryDigest) await keepMirror(root, record.journalId);
       await record.write(result.variant, { result, ...resumable(p) }, files);
+      p.resources.trace(() => endTrace?.(false));
+      endTrace = undefined;
       started = false;
       end.resolve();
       // What fails here is reported, and the next provision or teardown tries again.
@@ -180,6 +178,7 @@ export async function createSessionHost(options: SessionHostOptions) {
       else p.resources.move("finish");
       return result;
     } catch (error) {
+      p?.resources.trace(() => endTrace?.(true));
       if (owned && p) await p.tools.endCalls();
       let loss = lossOf(error, started);
       const stopped = loss.reason === "stopped";

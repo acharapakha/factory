@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { globSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { Worker } from "node:worker_threads";
 import type { TurnObservation } from "../src/activities/host/index.ts";
@@ -219,7 +221,24 @@ test("a failed launch holds the run token, digest and proxy token until the span
   assert.equal(held.size, 0);
 });
 
-test("a throwing trace cannot retry execution or interfere with cleanup", async (t) => {
+test("a failure while finishing the turn ends its trace once before releasing redactions", async (t) => {
+  const f = fixtureHost(t);
+  const calls: string[] = [];
+  f.options.facts = async () => {
+    calls.push("finish");
+    throw new Error(raw);
+  };
+  f.options.tracing = {
+    protect: () => () => calls.push("release"),
+    start: () => (failed) => calls.push(failed ? "failed" : "success"),
+  };
+  const host = await f.open();
+  await host.ready();
+  await assert.rejects(host.run(execution), { type: "turn_lost" });
+  assert.deepEqual(calls, ["finish", "failed", "release"]);
+});
+
+test("a throwing trace sees the sealed turn and cannot retry execution or interfere with cleanup", async (t) => {
   const f = fixtureHost(t);
   const calls: string[] = [];
   function fail(step: string) {
@@ -228,12 +247,16 @@ test("a throwing trace cannot retry execution or interfere with cleanup", async 
   }
   f.options.tracing = {
     protect: () => () => fail("release"),
-    start: () => () => fail("end"),
+    start: () => (failed) => {
+      const [journal] = globSync(join(f.root, "journal-*.json"));
+      assert.ok(journal);
+      fail(failed ? "failed" : JSON.parse(readFileSync(journal, "utf8")).record.phase);
+    },
   };
   const host = await f.open();
   await host.ready();
   assert.equal((await host.run(execution)).variant, "completed");
-  assert.deepEqual(calls, ["end", "release"]);
+  assert.deepEqual(calls, ["completed", "release"]);
   assert.equal(f.inputs.length, 1);
   assert.ok(f.steps.includes("workspace"));
 });
