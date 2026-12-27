@@ -16,7 +16,7 @@ import {
 import { type ApprovalApiDeps, type ApprovalProblem, approvalApi } from "@acharapakha/factory-features/human-desk/api";
 import { type openRepositories, stepUpStore } from "@acharapakha/factory-platform-db";
 import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
-import { type Binding, OperationProblem } from "./http.ts";
+import { type Binding, type CheckCommand, OperationProblem } from "./http.ts";
 import type { StepUpCredentials } from "./step-up.ts";
 
 export interface ApprovalOptions {
@@ -41,7 +41,7 @@ async function send<T>(answer: Promise<Answer<T>>): Promise<T> {
   return result.value;
 }
 
-function command<T>(input: unknown, valid: (payload: unknown) => payload is T) {
+function command<T>(input: unknown, valid: (payload: unknown) => payload is T, check: CheckCommand | undefined) {
   if (
     typeof input !== "object" ||
     input === null ||
@@ -57,7 +57,13 @@ function command<T>(input: unknown, valid: (payload: unknown) => payload is T) {
     !(expectedRevision === undefined || validateId(expectedRevision))
   )
     throw new OperationProblem("invalid_request");
-  return { commandId, schemaId, payload, ...(expectedRevision === undefined ? {} : { expectedRevision }) };
+  return {
+    commandId,
+    schemaId,
+    payload,
+    ...(check && { check }),
+    ...(expectedRevision === undefined ? {} : { expectedRevision }),
+  };
 }
 
 export function approvalBindings({
@@ -108,12 +114,12 @@ export function approvalBindings({
     ],
     [
       "IssueApprovalChallenge",
-      (principal, input, params) =>
+      (principal, input, params, _stepUp, check) =>
         send(
           api.issueChallenge(
             caller(principal, params),
             params.id ?? "",
-            command(input, validateIssueApprovalChallenge),
+            command(input, validateIssueApprovalChallenge, check),
           ),
         ),
     ],
@@ -132,25 +138,25 @@ export function approvalBindings({
     ],
     [
       "SendBackApproval",
-      (principal, input, params) =>
-        send(api.sendBack(caller(principal, params), params.id ?? "", command(input, validateSendBackApproval))),
+      (principal, input, params, _stepUp, check) =>
+        send(api.sendBack(caller(principal, params), params.id ?? "", command(input, validateSendBackApproval, check))),
     ],
     [
       "SubmitApprovalDecision",
-      (principal, input, params, stepUp) =>
+      (principal, input, params, stepUp, check) =>
         send(
           api.decide(
             caller(principal, params),
             params.id ?? "",
-            command(input, validateSubmitApprovalDecision),
+            command(input, validateSubmitApprovalDecision, check),
             stepUp,
           ),
         ),
     ],
     [
       "WithdrawApproval",
-      (principal, input, params) =>
-        send(api.withdraw(caller(principal, params), params.id ?? "", command(input, validateWithdrawApproval))),
+      (principal, input, params, _stepUp, check) =>
+        send(api.withdraw(caller(principal, params), params.id ?? "", command(input, validateWithdrawApproval, check))),
     ],
   ];
 }

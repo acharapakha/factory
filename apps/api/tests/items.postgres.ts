@@ -33,7 +33,7 @@ import { aFence, aLogicalTurn, aRelease, testRunRules } from "@acharapakha/facto
 import { principal } from "./fixtures/client-sessions.ts";
 import { ownSpendOnly, workPages } from "./fixtures/read-pages.ts";
 
-async function setup(t: TestContext) {
+async function setup(t: TestContext, scan = false) {
   const project = await openProject(t);
   const { projectId, asOwner } = project;
   for (const [who, right] of [
@@ -62,7 +62,14 @@ async function setup(t: TestContext) {
       password: { revealText: () => FACTORY_APP_PASSWORD }, ready: { open: true },
     });
     const source = itemSource(PROJECT);
-    const server = await startHttp({ host: "127.0.0.1", port: 0, clientAuth: clientAuth(PROJECT) }, [
+    const checks = ${scan} && {protectedValues:["protected-command"], scanner:{
+      async scan(bytes) {
+        return Buffer.from(bytes).toString().split("\\n").includes("pause")
+          ? {ok:false,error:{kind:"timeout",limitMs:10}}
+          : {ok:true,value:[]};
+      }
+    }};
+    const server = await startHttp({ host: "127.0.0.1", port: 0, clientAuth: clientAuth(PROJECT), checks }, [
       ...intakeBindings({ db, servingBuild: "test", source: async () => source }),
       ...workBindings(db, "test"),
       ...spendBindings(db),
@@ -100,6 +107,29 @@ async function setup(t: TestContext) {
   return { ...project, owner: client("owner"), member: client("member"), stranger: client("stranger"), start };
 }
 const problem = (code: string) => (error: unknown) => error instanceof ApiError && error.problem.code === code;
+
+// Why: an identifier still needs the exact check. A timeout on a reason must leave the command retryable.
+test("exact checks cover identifiers and a pattern scan timeout can be retried", async (t) => {
+  const { start, owner } = await setup(t, true);
+  await assert.rejects(start("protected-command"), problem("quarantined"));
+  await assert.rejects(start("token-owner"), problem("quarantined"));
+  const id = (await start("first")).resultingRef?.id;
+  assert.ok(validateItemId(id));
+  const commandId = "retry";
+  assert.ok(validateCommandId(commandId));
+  const cancel = (reason?: string) =>
+    owner.cancelWork(id, {
+      commandId,
+      schemaId: "urn:factory:work:CancelWork:1",
+      expectedRevision: "0",
+      payload: { target: { variant: "item" }, ...(reason && { reason }) },
+    });
+  await assert.rejects(
+    cancel("pause"),
+    (error) => error instanceof ApiError && error.problem.code === "scan_timeout" && error.problem.retryable,
+  );
+  assert.equal((await cancel()).disposition, "accepted");
+});
 
 // Knowing the owner's identity is insufficient. A retry from another device must leave the first writer on record.
 test("a start records the verified channel with the original actor", async (t) => {
