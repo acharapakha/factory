@@ -122,6 +122,7 @@ export async function createSessionHost(options: SessionHostOptions) {
     /** The program may have got the turn. */
     let started = false;
     let owned = false;
+    let endTrace: ((failed: boolean) => void) | undefined;
     async function sealed() {
       // A record without a result, or one that can't be read, doesn't show that nothing was sent.
       started = true;
@@ -161,6 +162,9 @@ export async function createSessionHost(options: SessionHostOptions) {
       await p.bound(fence, signal);
       if (p.resources.state === "binding_token") p.resources.move("bound");
       p.resources.move("start");
+      endTrace = p.resources.trace((tracing) =>
+        tracing.start({ logicalTurn: { ...logicalTurn }, fence: { ...fence } }, p.receipt.provider, p.content.model),
+      );
       const events = await execute(host, p, request, text, signal, usage, observe);
       // A call can outlive the program that made it, and what its output shows decides about the turn.
       await p.tools.endCalls();
@@ -169,6 +173,8 @@ export async function createSessionHost(options: SessionHostOptions) {
       interrupted(signal);
       if (files.summaryDigest) await keepMirror(root, record.journalId);
       await record.write(result.variant, { result, ...resumable(p) }, files);
+      p.resources.trace(() => endTrace?.(false));
+      endTrace = undefined;
       started = false;
       end.resolve();
       // What fails here is reported, and the next provision or teardown tries again.
@@ -176,6 +182,7 @@ export async function createSessionHost(options: SessionHostOptions) {
       else p.resources.move("finish");
       return result;
     } catch (error) {
+      p?.resources.trace(() => endTrace?.(true));
       if (owned && p) await p.tools.endCalls();
       let loss = lossOf(error, started);
       const stopped = loss.reason === "stopped";

@@ -85,6 +85,7 @@ export interface Stack {
   readonly database: string;
   readonly postgresPort: number;
   readonly temporalPort: number;
+  readonly tracesPort?: number;
   readonly passwords: Readonly<Record<string, string>>;
 }
 
@@ -361,6 +362,11 @@ export function plan(
         ...temporal,
         ...pick(env, ["FACTORY_ALLOWED_HOSTS"]),
         FACTORY_HOST_ID: own.host,
+        ...(env.FACTORY_TELEMETRY === "true" &&
+          stack.tracesPort && {
+            FACTORY_WORKFLOW_BUILD: machine.build,
+            FACTORY_OTLP_TRACES_URL: `http://${LOOPBACK}:${stack.tracesPort}/v1/traces`,
+          }),
         FACTORY_PROFILE_ID: profileId,
         ...(Object.keys(extraProfiles).length > 0 && { FACTORY_PROFILES: JSON.stringify(extraProfiles) }),
         ...(needsCodex && codexEnv),
@@ -615,10 +621,12 @@ export function readStack(config: string): Stack {
   const { services } = JSON.parse(config);
   const port = (service: string) => Number(services[service].ports[0].published);
   const roles: Env = services["postgres-bootstrap"].environment;
+  const tracesPort = services.jaeger?.ports?.find(({ target }: { target: number }) => target === 4318)?.published;
   return {
     database: services.postgres.environment.POSTGRES_DB,
     postgresPort: port("postgres"),
     temporalPort: port("temporal"),
+    ...(tracesPort && { tracesPort: Number(tracesPort) }),
     passwords: Object.fromEntries(
       Object.entries(roles).flatMap(([name, password]) => {
         const role = ROLE.exec(name)?.[1]?.toLowerCase();
