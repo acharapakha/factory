@@ -81,12 +81,15 @@ export function projectFileProblem(error: unknown, destination: string) {
   return "project_files_invalid";
 }
 
+/** A file that isn't at its place yet: of a new project, or the next version of a file that is there. */
+export type Draft = { readonly file: string } & ({ readonly name: string } | { readonly replaces: string });
+
 /** Read the legacy project first, then the named project files in filename order. */
 export function readProjects(
   home: string,
   defaults: Parameters<typeof parseProjectFileWithLaunch>[1],
   legacyAllowedHosts = "",
-  draft?: { file: string; name: string },
+  draft?: Draft,
 ) {
   privateFolder(home);
   const legacy = join(home, "project.yaml");
@@ -100,14 +103,15 @@ export function readProjects(
   }
 
   // Check every file, including those skipped at startup. The draft already counts against legacy permissions.
-  if (draft && !validateProjectName(draft.name)) throw new Error("Invalid project name.");
-  const destination = draft && join(folder, `${draft.name}.yaml`);
-  if (draft && destination) {
-    const prior = files.find(({ label }) => label.toLowerCase() === draft.name);
+  const name = draft && "name" in draft ? draft.name : undefined;
+  if (name !== undefined && !validateProjectName(name)) throw new Error("Invalid project name.");
+  const destination = draft && ("replaces" in draft ? draft.replaces : join(folder, `${draft.name}.yaml`));
+  if (draft && destination && name !== undefined) {
+    const prior = files.find(({ label }) => label.toLowerCase() === name);
     if (prior) throw new ProjectConflict("name", draft.file, prior.file);
     if (lstatSync(destination, { throwIfNoEntry: false })) throw new ProjectConflict("name", draft.file, destination);
     const next = files.findIndex(({ file }) => file !== legacy && file > destination);
-    files.splice(next < 0 ? files.length : next, 0, { file: destination, label: draft.name });
+    files.splice(next < 0 ? files.length : next, 0, { file: destination, label: name });
   }
 
   const ids = new Map<string, string>();

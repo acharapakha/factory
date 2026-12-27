@@ -63,6 +63,7 @@ export function recoveryHome(t: TestContext) {
     "projects.ts",
     "additions.ts",
     "addition-effects.ts",
+    "changes.ts",
   ])
     copyFileSync(join(import.meta.dirname, "..", name), file(`deploy/local/${name}`));
   for (const path of [

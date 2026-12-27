@@ -2566,6 +2566,100 @@ criticalPaths: ["**/keys/**", "local/**"]
   assert.ok(!existsSync(changed.draft));
 });
 
+/** The launcher's edit of a project's file: the request, the copy of the file as it is, and what comes back. */
+async function edit(first: string, change: Record<string, unknown>, ...taken: string[]) {
+  const login = await deviceLogins(logins, fileSecretStore).clientAuth(token).authenticate();
+  assert.ok(login.ok);
+  const projectId = crypto.randomUUID();
+  const { actor, principalScopeId } = login.value;
+  const identity = { instanceId: actor.instanceId, principalScopeId, requestId: crypto.randomUUID() };
+  const request = {
+    ...identity,
+    name: "docs",
+    change: { projectId, ...change },
+    since: new Date().toISOString(),
+  };
+  const path = join(root, digest(identity).slice(7));
+  const [file, earlier, draft] = [`${path}.request.json`, `${path}.earlier.yaml`, `${path}.draft.yaml`];
+  writeFileSync(file, JSON.stringify(request), { mode: 0o600 });
+  writeFileSync(earlier, readFileSync(first), { mode: 0o600 });
+  const result = await start(["edit", file, ...taken]).ended;
+  assert.ok(result.ok, result.output);
+  return { draft, earlier, answer: JSON.parse(readFileSync(`${path}.found.json`, "utf8")) };
+}
+
+// Why: a project keeps its profile name after its first ticket, and that name can be another project's too. Setup must
+// take the new profiles then, and it must be able to go back: the launcher does that whenever a change fails.
+test("a changed project gets its own model beside a shared profile name, and can go back", async () => {
+  const { projectId, file, write, run } = project("edited");
+  write("project.parallelism.max_sessions: 2", "ticket_with_review");
+  withTracker(file, "linear:agent:org:example");
+  await run();
+  const item = (id: string, status: string) =>
+    within(
+      projectId,
+      `insert into public.items_projection values ('${projectId}','${id}','ticket_with_review','${status}',0,'{"variant":"stable"}','manifest','[]',1,'origin')`,
+    );
+  await item("done", "closed");
+  const { draft, earlier, answer } = await edit(file, { linearTeams: ["Docs"], model: "claude-test-2" }, "main");
+  const own = `p-${projectId.slice(0, 8)}`;
+  assert.deepEqual(answer, { ok: true, ownProfile: own });
+  assert.equal(readFileSync(earlier, "utf8"), readFileSync(file, "utf8"));
+  const stored = async () => {
+    const { db, scope } = await open("worker", projectId);
+    try {
+      assert.ok(scope.ok);
+      const setup = await readProjectSetup(scope.value);
+      const values = setup?.snapshot?.values;
+      const lead = values?.["project.bindings.{role}"].lead?.chain[0] ?? "";
+      return [lead, values?.["user.model_profiles.{id}"][lead]?.model, setup?.setup.allowedTeamIds];
+    } finally {
+      await db.close();
+    }
+  };
+  const before = await stored();
+  for (const [path, expected] of [
+    [draft, [own, "claude-test-2", ["new-team"]]],
+    [earlier, before],
+    [draft, [own, "claude-test-2", ["new-team"]]],
+  ] as const) {
+    const { ok, output } = await start(["setup", path]).ended;
+    assert.ok(ok, output);
+    assert.deepEqual(await stored(), expected);
+  }
+
+  const inventory = async () => {
+    const { ok, output } = await start(["inventory", projectId]).ended;
+    assert.ok(ok, output);
+    const { projects }: { projects: { projectId: string; ticket?: string }[] } = JSON.parse(output);
+    return projects.find((p) => p.projectId === projectId);
+  };
+  assert.equal((await inventory())?.ticket, undefined);
+  await item("open", "running");
+  assert.equal((await inventory())?.ticket, "open");
+  const { ok, output } = await start(["setup", earlier]).ended;
+  assert.ok(!ok && output.includes("still open"), output);
+  await within(projectId, "update public.items_projection set status='closed'");
+});
+
+test("an edit refuses what the file can't hold and a team of another organization", async () => {
+  const { file, write } = project("not-edited");
+  withTracker(file, "linear:agent:other:elsewhere");
+  for (const [change, code] of [
+    [{ linearTeams: ["Docs"] }, "team_not_found"],
+    [{ effort: "HIGH" }, "setup_failed"],
+    [{ workType: "research" }, "setup_failed"],
+  ] as const) {
+    const refused = await edit(file, change);
+    assert.deepEqual(refused.answer, { ok: false, code });
+    assert.ok(!existsSync(refused.draft));
+  }
+  const bindings = { lead: { chain: ["main"] }, validator: { chain: ["second"] } };
+  write(`"project.bindings.{role}": ${JSON.stringify(bindings)}`, "ticket_with_review");
+  appendFileSync(file, "profiles:\n  second: { provider: claude, model: test, effort: high, modelClass: review }\n");
+  assert.deepEqual((await edit(file, { model: "claude-test-2" })).answer, { ok: false, code: "custom_profiles" });
+});
+
 test("a completed lookup survives a pool close failure", async () => {
   const { file, run } = project("close");
   await run();

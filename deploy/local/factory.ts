@@ -49,7 +49,7 @@ import {
   updateSet,
   watchIncident,
 } from "./maintenance.ts";
-import { readProjects } from "./projects.ts";
+import { type Draft, readProjects } from "./projects.ts";
 import { installation, localReport, verifiedStorage } from "./recovery.ts";
 import { type Program, type Projects, supervise } from "./supervisor.ts";
 
@@ -361,6 +361,12 @@ function programs(
       ...setup(first),
       name: "project find",
       command: [node, "apps/api/src/main.ts", "project", "find", request, first.file, projectId],
+      withinMs: 300_000,
+    }),
+    edit: (project: Project, request: string, taken: readonly string[]): Program => ({
+      ...setup(project),
+      name: "project edit",
+      command: [node, "apps/api/src/main.ts", "project", "edit", request, ...taken],
       withinMs: 300_000,
     }),
     api: (projects: readonly Project[], recoveryOnly = false): Program => {
@@ -930,7 +936,7 @@ type Found =
   | { readonly missing: string[] };
 
 /** Every project file as the programs need it. A draft counts as if it stood at its place already. */
-async function readLocal(at: Places, env: NodeJS.ProcessEnv, draft?: { file: string; name: string }) {
+async function readLocal(at: Places, env: NodeJS.ProcessEnv, draft?: Draft) {
   const defaults = machineDefaults({ image: "none", dataRoot: "/" }, await loadPacks());
   const { projects, notices } = readProjects(at.home, defaults, env.FACTORY_ALLOWED_HOSTS, draft);
   return {

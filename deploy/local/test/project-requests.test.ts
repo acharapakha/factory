@@ -26,6 +26,7 @@ import {
   requestPaths,
   store,
 } from "../../../apps/api/src/bindings/project-requests.ts";
+import { validateProjectId } from "../../../packages/contracts/src/index.ts";
 
 const request: ProjectRequest = {
   instanceId: "local",
@@ -241,7 +242,7 @@ test("request records validate discovery inputs independently of the API", (t) =
 test("discovery survives setup, startup and changes in readiness", (t) => {
   const file = requestPaths(directory(t), requestKey(request)).state;
   for (const state of ["setting_up", "starting", "ready", "down"]) {
-    const value = { state, projectId, since: request.since, draftDigest: `sha256:${"f".repeat(64)}`, found };
+    const value: object = { state, projectId, since: request.since, draftDigest: `sha256:${"f".repeat(64)}`, found };
     record(file, value);
     assert.deepEqual(readState(file), value);
   }
@@ -354,10 +355,37 @@ test("GitHub clone and browser addresses give the same project name", (t) => {
   for (const suffix of ["/", ".git", ".git/", ".GIT/"]) {
     const repository = `https://github.com/octo-cat/docs${suffix}`;
     assert.equal(nameOf(repository), "docs");
-    const input = { ...request, repository };
+    const input: ProjectRequest = { ...request, repository };
     record(file, input);
     assert.deepEqual(readRequest(file), input);
   }
   assert.equal(nameOf(`octo/${"a".repeat(100)}.git/`), "a".repeat(64));
   assert.equal(nameOf(`octo/${"a".repeat(101)}.git/`), undefined);
+});
+
+test("a change is kept like a request to add a project, and must name something to change", async (t) => {
+  const folder = directory(t);
+  assert.ok(validateProjectId(projectId));
+  const { repository: _repository, linearTeam: _team, ...identity } = request;
+  const change: ProjectRequest = { ...identity, change: { projectId, linearTeams: ["Docs", "Web"], effort: "low" } };
+  assert.equal((await store(folder, change)).status, "stored");
+  assert.equal((await store(folder, { ...change, since: new Date().toISOString() })).status, "existing");
+  assert.equal((await store(folder, { ...change, change: { projectId, effort: "high" } })).status, "conflict");
+  assert.equal((await store(folder, request)).status, "conflict");
+  for (const wrong of [
+    {},
+    { linearTeams: [] },
+    { linearTeams: ["Docs", "Docs"] },
+    { model: "two words" },
+    { effort: "low", allowedHosts: ["example.org"] },
+    { effort: "low", passthrough: true },
+  ]) {
+    const input: unknown = {
+      ...change,
+      requestId: "00000000-0000-4000-8000-000000000009",
+      change: { projectId, ...wrong },
+    };
+    // @ts-expect-error The queue checks for itself what the API hands on.
+    await assert.rejects(store(folder, input), /Invalid project request/, JSON.stringify(wrong));
+  }
 });

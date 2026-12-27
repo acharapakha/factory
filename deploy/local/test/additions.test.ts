@@ -904,3 +904,153 @@ test("a failed expiry does not reject the poll or prevent the next addition", as
   assert.ok(f.messages.some((line) => line.includes(r.paths.draft)));
   assert.equal(next.state()?.state, "ready");
 });
+
+/** A change in the queue, with effects that only leave a trace. */
+async function changing(t: TestContext, state?: ProjectRequestState) {
+  assert.ok(validateProjectId(projectId));
+  const f = fixture(t);
+  const digests = { draftDigest, earlierDigest: digestBytes(Buffer.from("earlier")) };
+  const facts = {
+    file: "earlier" as "earlier" | "changed" | "edited",
+    setupFails: false,
+    restoreFails: false,
+    silent: false,
+  };
+  const problem = setupFailed("repository_copy");
+  f.effects.change = {
+    async prepare() {
+      f.trace.push("prepare");
+      return digests;
+    },
+    release: () => true,
+    async setup() {
+      f.trace.push("setup");
+      return facts.setupFails ? problem : "active";
+    },
+    async place() {
+      f.trace.push("place");
+      facts.file = "changed";
+      return "placed";
+    },
+    file: () => facts.file,
+    async restore() {
+      f.trace.push("restore");
+      if (facts.restoreFails) throw new Error("GitHub is away.");
+      return undefined;
+    },
+    async start(_work, mode) {
+      f.trace.push(`start ${mode}`);
+      return "ready";
+    },
+    leave: () => void f.trace.push("leave"),
+    publish() {
+      if (facts.silent) throw new Error("The disk is full.");
+      f.trace.push("publish");
+    },
+  };
+  const ask = async (requestId: string, later = 0) => {
+    const request: ProjectRequest = {
+      instanceId,
+      principalScopeId: "owner",
+      requestId,
+      name: "docs",
+      change: { projectId, effort: "low" },
+      since: new Date(Date.parse(since) + later).toISOString(),
+    };
+    const paths = requestPaths(f.folder, requestKey(request));
+    await store(f.folder, request);
+    for (const file of [paths.draft, paths.earlier]) f.put(file, "text");
+    return { paths, state: () => readState(paths.state) };
+  };
+  const first = await ask(projectId);
+  if (state) f.put(first.paths.state, JSON.stringify({ ...state, ...digests }));
+  return { ...f, facts, problem, first, ask };
+}
+
+// Why: a second change would start from settings that aren't in force, and take the first one's way back.
+test("a later change of a project waits until the earlier one is over", async (t) => {
+  const { boot, facts, first, ask, trace, problem, advance, request } = await changing(t);
+  Object.assign(facts, { setupFails: true, restoreFails: true });
+  const second = await ask("00000000-0000-4000-8000-000000000002", 1);
+  const other = await request({ requestId: "00000000-0000-4000-8000-000000000003", name: "other" });
+  const queue = boot();
+  await queue.poll();
+  assert.deepEqual([first.state()?.state, first.state()?.restoring], ["setting_up", true]);
+  await queue.poll();
+  assert.equal(other.state()?.state, "ready");
+  await queue.poll();
+  assert.equal(second.state(), undefined);
+  assert.deepEqual(queue.status(), { open: true });
+  Object.assign(facts, { setupFails: false, restoreFails: false });
+  trace.length = 0;
+  advance(60_000);
+  await queue.poll();
+  assert.deepEqual(first.state()?.problem, problem);
+  await queue.poll();
+  assert.equal(second.state()?.state, "ready");
+  assert.deepEqual(trace, ["restore", "start fresh", "publish", "prepare", "setup", "place", "start fresh", "publish"]);
+});
+
+// Why: the API reads what the launcher published. Without it, nobody could start a ticket in a project that is "ready".
+test("a change isn't over before the API can know what runs", async (t) => {
+  const { boot, facts, first, trace, advance } = await changing(t);
+  facts.silent = true;
+  const queue = boot();
+  await queue.poll();
+  assert.equal(first.state()?.state, "starting");
+  facts.silent = false;
+  trace.length = 0;
+  advance(60_000);
+  await queue.poll();
+  assert.equal(first.state()?.state, "ready");
+  assert.deepEqual(trace, ["start fresh", "publish"]);
+});
+
+// Why: the copy holds the owner's file. A client may use an ID again once its refusal is forgotten.
+test("a change that uses the ID of an expired one leaves no copy behind either", async (t) => {
+  const { boot, facts, first, ask, advance } = await changing(t);
+  facts.setupFails = true;
+  const queue = boot();
+  await queue.poll();
+  assert.equal(first.state()?.state, "refused");
+  advance(7 * 24 * 60 * 60_000);
+  await queue.poll();
+  assert.equal(first.state(), undefined);
+  const again = await ask(projectId);
+  await queue.poll();
+  assert.equal(again.state()?.state, "refused");
+  for (const file of [again.paths.draft, again.paths.earlier])
+    assert.throws(() => readFileSync(file), { code: "ENOENT" });
+});
+
+// Why: the next full start has put one of the two versions in force already. Only the file says which one.
+for (const [title, state, file, expected, trace] of [
+  [
+    "before the file is replaced",
+    settingUp,
+    "earlier",
+    "ready",
+    ["prepare", "setup", "place", "start fresh", "publish"],
+  ],
+  ["after it", settingUp, "changed", "ready", ["start recover", "publish"]],
+  ["while it starts", { ...settingUp, state: "starting" }, "changed", "ready", ["start recover", "publish"]],
+  [
+    "on the way back",
+    { ...settingUp, restoring: true, problem: setupFailed("storage_root") },
+    "earlier",
+    "refused",
+    ["leave"],
+  ],
+  ["at the very end", { ...settingUp, state: "ready" }, "changed", "ready", []],
+] as const)
+  test(`a change that a crash left ${title} ends as ${expected} without its two versions`, async (t) => {
+    const { found: _found, ...rest } = state;
+    const f = await changing(t, rest);
+    f.facts.file = file;
+    const queue = f.boot();
+    await queue.poll();
+    assert.equal(f.first.state()?.state, expected);
+    assert.deepEqual(f.trace, trace);
+    for (const file of [f.first.paths.draft, f.first.paths.earlier])
+      assert.throws(() => readFileSync(file), { code: "ENOENT" });
+  });
