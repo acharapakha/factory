@@ -1,0 +1,8 @@
+{"type":"thread.started","thread_id":"{{session}}"}
+{"type":"turn.started"}
+{"type":"item.started","item":{"id":"item_0","type":"tool_call","tool":"exec"}}
+{"type":"item.started","item":{"id":"item_1","type":"mcp_tool_call","server":"factory","tool":"record_evidence","arguments":{"note":"x"},"result":null,"error":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_1","type":"mcp_tool_call","server":"factory","tool":"record_evidence","arguments":{"note":"x"},"result":{"content":[{"type":"text","text":"The word is heron."}],"structured_content":null},"error":null,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_0","type":"tool_call","tool":"exec"}}
+{"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":"heron","phase":"final_answer"}}
+{"type":"turn.completed","usage":{"input_tokens":4899,"cached_input_tokens":2392,"cache_write_input_tokens":0,"output_tokens":74,"reasoning_output_tokens":0}}
