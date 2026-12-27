@@ -1,6 +1,7 @@
 import { isAbsolute, join } from "node:path";
 import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
-import type { ProjectId } from "@acharapakha/factory-contracts";
+import { formats, type ProjectId, validateProjectId } from "@acharapakha/factory-contracts";
+import { admissionBindings } from "./admission.ts";
 import { approvalBindings } from "./approvals.ts";
 import type { VisibleProjects } from "./capabilities.ts";
 import { commandBindings } from "./commands.ts";
@@ -31,14 +32,28 @@ export async function openItems(
   const owner = await logins.owner().catch(() => {
     throw new StartError("The logins in FACTORY_LOGIN_ROOT can't be read");
   });
+  const project = env.FACTORY_PROJECTS?.trim();
+  if (!validateProjectId(project) || !formats.uuid(project))
+    throw new StartError("FACTORY_PROJECTS must name the one project served by the API");
   const data = env.FACTORY_DATA_ROOT;
   if (data !== undefined && !isAbsolute(data)) throw new StartError("FACTORY_DATA_ROOT must be an absolute folder.");
   const checks = await openChecks(env);
   const source = await projectSource(tracker);
-  const { db, close } = await openDatabase(login, 8);
+  const { db: database, close } = await openDatabase(login, 8);
+  // A grant on another project must never let a start bypass this project's drain.
+  const db: Pick<typeof database, "resolveScope" | "listProjects"> = {
+    async resolveScope(caller, ref, sponsor) {
+      if (ref !== project) return { ok: false, error: "not_found" };
+      return database.resolveScope(caller, ref, sponsor);
+    },
+    async listProjects(caller) {
+      return (await database.listProjects(caller)).filter((id) => id === project);
+    },
+  };
   // Only approvals and a program's own receipts go through this.
   const approving = programReach(db, owner, passthrough);
   const bindings = [
+    ...admissionBindings(db, servingBuild),
     ...intakeBindings({ db, servingBuild, source }),
     ...workBindings(db, servingBuild),
     ...spendBindings(db),

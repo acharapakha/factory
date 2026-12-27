@@ -37,6 +37,7 @@ async function setup(t: TestContext, settings: (projectId: string) => Readonly<R
   const env = {
     ...process.env,
     FACTORY_API_PORT: "0",
+    FACTORY_PROJECTS: project.projectId,
     FACTORY_LOGIN_ROOT: logins,
     FACTORY_SECRETS_ROOT: home,
     FACTORY_SCANNER: scanner.stdout.trim(),
@@ -117,6 +118,43 @@ const seedItem = (context: Parameters<typeof submitIntake>[0], itemId: string) =
     () => ({ ok: true, value: { itemId } }),
     () => ({ code: "invalid_request", recovery: { variant: "none" } }),
   );
+
+// Why: a second grant must not let a caller start work outside the project being drained.
+test("the API hides and refuses a granted project outside FACTORY_PROJECTS", async (t) => {
+  const { grant, owner, stop } = await setup(t, () => ({ FACTORY_PROJECTS: crypto.randomUUID() }));
+  await grant(1);
+  assert.deepEqual((await owner.getCapabilities()).authorizedChoices, []);
+  const denied = (error: unknown) => error instanceof ApiError && error.problem.code === "access_denied";
+  await assert.rejects(owner.getAdmission(), denied);
+  const commandId = "elsewhere";
+  assert.ok(validateCommandId(commandId));
+  await assert.rejects(
+    owner.submitIntake({ commandId, schemaId: "urn:factory:intake:SubmitIntake:1", payload: { ticketRef: "EX-1" } }),
+    denied,
+  );
+  assert.deepEqual(await stop(), [0, null]);
+});
+
+// Why: the owner needs the current state after a lost reply. A receipt can predate an abort.
+test("the terminal drains, reads and reopens without changing the manual policy", async (t) => {
+  const { grant, projectId, factory, stop } = await setup(t);
+  await grant(1);
+  const read = async () => {
+    const { code, output } = await factory("admission", "status", "--json");
+    assert.equal(code, 0, output);
+    return JSON.parse(output);
+  };
+  const drain = () => factory("admission", "drain", "--command-id", "close", "--json");
+  const closed = await drain();
+  assert.equal(closed.code, 0, closed.output);
+  const initial = { projectId, mode: "manual", maxOpen: 1, activeItemIds: [] };
+  assert.deepEqual(await read(), { ...initial, draining: true, revision: 1 });
+  assert.match((await factory("admission")).output, /Draining.*New starts are closed/);
+  assert.equal((await factory("admission", "abort")).code, 0);
+  assert.deepEqual(await drain(), closed);
+  assert.deepEqual(await read(), { ...initial, draining: false, revision: 2 });
+  assert.deepEqual(await stop(), [0, null]);
+});
 
 // Why: everything else tests parts. Here one missing connection, such as the list of projects, leaves the owner with a
 // service that starts and refuses each command.

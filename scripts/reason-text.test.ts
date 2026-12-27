@@ -43,6 +43,13 @@ test("a program that doesn't fit gets the advice for what was seen", () => {
     assert.match(reasonText(`program_mismatch:${detail}`), advice);
 });
 
+// Why: the owner can still finish open work while new starts are closed.
+test("a drain refusal explains what can continue on both clients", () => {
+  const words = reasonText("admission_draining");
+  assert.match(words, /New starts are closed.*Existing work continues/);
+  assert.equal(boardReasonText("admission_draining"), words);
+});
+
 // Why: a refused work-type selection must explain why the start was declined and name any open item under another type.
 test("every work-type refusal has words for the owner", () => {
   for (const code of ["review_weakened", "unsupported_work_type"]) assert.notEqual(reasonText(code), code);

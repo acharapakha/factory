@@ -180,6 +180,10 @@ export const REASONS = new Map<string, string>([
   ["project_not_set_up", "This project is not set up for tickets."],
   ["closed_ticket", "The ticket is closed or archived."],
   ["outside_project", "The ticket belongs to a team outside this project."],
+  [
+    "admission_draining",
+    "New starts are closed while the factory drains. Existing work continues. Try again when starts reopen.",
+  ],
   ["not_found", "The tracker has no such ticket."],
   ["ticket_too_large", "The ticket and its comments are too long."],
   [

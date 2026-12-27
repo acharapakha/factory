@@ -63,6 +63,7 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
   // The operations are the app's own, so they run as in the service: in their own process.
   const code = `
     import { openRepositories } from "@acharapakha/factory-platform-db";
+    import { admissionBindings } from "./src/bindings/admission.ts";
     import { commandBindings } from "./src/bindings/commands.ts";
     import { startHttp } from "./src/bindings/http.ts";
     import { intakeBindings } from "./src/bindings/intake.ts";
@@ -85,6 +86,7 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
       }
     }};
     const server = await startHttp({ host: "127.0.0.1", port: 0, clientAuth: clientAuth(PROJECT), checks }, [
+      ...admissionBindings(db, "test"),
       ...intakeBindings({ db, servingBuild: "test", source: async () => source }),
       ...workBindings(db, "test"),
       ...spendBindings(db),
@@ -133,12 +135,56 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
     release,
     owner: client("owner"),
     member: client("member"),
+    unverified: client("unverified"),
     stranger: client("stranger"),
     start,
     trackerReads,
   };
 }
 const problem = (code: string) => (error: unknown) => error instanceof ApiError && error.problem.code === code;
+
+// Why: a drain must account for starts beyond the first page, even while the relay still has them all.
+test("only the owner can drain and reopen admission, and a replay cannot close it again", async (t) => {
+  const { projectId, owner, member, unverified, stranger, start, asOwner } = await setup(t, { scan: true });
+  const change = (client: typeof owner, id: string, draining: boolean, expectedRevision?: string) => {
+    assert.ok(validateCommandId(id));
+    return client.drainAdmission({
+      commandId: id,
+      schemaId: "urn:factory:intake:DrainAdmission:1",
+      payload: { draining },
+      ...(expectedRevision !== undefined && { expectedRevision }),
+    });
+  };
+  await assert.rejects(stranger.getAdmission(), problem("access_denied"));
+  await assert.rejects(change(member, "close", true), problem("access_denied"));
+  await assert.rejects(change(unverified, "close", true), problem("access_denied"));
+  await assert.rejects(change(owner, "protected-command", true), problem("quarantined"));
+  await assert.rejects(change(owner, "close", true, "0"), problem("invalid_request"));
+
+  await asOwner(
+    "insert into public.admission_policy (project_id,mode,max_open,revision,draining) values ($1,'manual',30,1,false)",
+    [projectId],
+  );
+  const ids: string[] = [];
+  for (let i = 0; i < 30; i++) {
+    const item = (await start(`start-${i}`, `EX-${100 + i}`)).resultingRef;
+    assert.ok(item?.kind === "item");
+    ids.push(item.id);
+  }
+  const receipt = await change(owner, "close", true);
+  assert.equal(receipt.resultingRef?.revision, "2");
+  assert.deepEqual(await owner.getCommand("close"), receipt);
+  await assert.rejects(change(owner, "close", false), problem("IDEMPOTENCY_CONFLICT"));
+  const admission = await member.getAdmission();
+  assert.deepEqual(admission.activeItemIds.toSorted(), ids.toSorted());
+  const policy = { projectId, mode: "manual", maxOpen: 30, activeItemIds: admission.activeItemIds };
+  assert.deepEqual(admission, { ...policy, draining: true, revision: 2 });
+  assert.deepEqual((await start("later")).decline?.recovery, { variant: "ref", recoveryRef: "admission_draining" });
+  await assert.rejects(change(member, "abort", false), problem("access_denied"));
+  await change(owner, "abort", false);
+  assert.deepEqual(await change(owner, "close", true), receipt);
+  assert.deepEqual(await owner.getAdmission(), { ...policy, draining: false, revision: 3 });
+});
 
 // Why: an identifier still needs the exact check. A timeout on a reason must leave the command retryable.
 test("exact checks cover identifiers and a pattern scan timeout can be retried", async (t) => {

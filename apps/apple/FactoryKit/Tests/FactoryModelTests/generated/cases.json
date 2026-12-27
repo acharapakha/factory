@@ -3124,6 +3124,10 @@
    "text": "The ticket belongs to a team outside this project. (outside_project)"
   },
   {
+   "code": "admission_draining",
+   "text": "New starts are closed while the factory drains. Existing work continues. Try again when starts reopen. (admission_draining)"
+  },
+  {
    "code": "not_found",
    "text": "The tracker has no such ticket. (not_found)"
   },

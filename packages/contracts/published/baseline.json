@@ -3,9 +3,9 @@
   "compat": "compat/v1/openapi.compat.v1.json",
   "http": ["http/v1/openapi.public.v1.json", "http/v1/openapi.instance.v1.json"],
   "files": {
-    "http/v1/openapi.public.v1.json": "sha256:a57455c807d61e9d6816f89f38ad4c7eb6ed9712c9e1b3d777ca56215423efbb",
+    "http/v1/openapi.public.v1.json": "sha256:09efcf28a0b3daabb5f4db4b55c91c1d1b06cb7334dd5f116637eaf1b88ef347",
     "http/v1/openapi.instance.v1.json": "sha256:0482ed9d99c5b54130c75256dc0e0c117639330bf1a7e0124fcf4958d892e531",
-    "compat/v1/openapi.compat.v1.json": "sha256:efa063b3ae8fbf748eade0d99bac782dd54a42fe83d9046a7646acea5faa8c6f"
+    "compat/v1/openapi.compat.v1.json": "sha256:bb56443da3298891a07ef731f1915cf9bc0b623cc37599c16e31ee6a1125d979"
   },
   "families": {
     "attach/v1": {
@@ -6630,6 +6630,45 @@
             "additionalProperties": false,
             "properties": { "refresh": { "type": "string", "enum": ["when_old", "now"] } }
           }
+        },
+        "urn:factory:intake:Admission:1": {
+          "name": "Admission",
+          "digest": "sha256:a8a640e58e407fe77d1af894b4b10c1a2ddd1391d61526be0da10b598558efbc",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:factory:intake:Admission:1",
+            "title": "Admission",
+            "description": "The project's admission policy and all occupied places in one snapshot. While draining, new starts are closed. The revision changes with the policy or drain setting, independently of the items.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["projectId", "mode", "maxOpen", "revision", "draining", "activeItemIds"],
+            "properties": {
+              "projectId": { "$ref": "urn:factory:common:ProjectId:1" },
+              "mode": { "type": "string", "enum": ["manual", "auto"] },
+              "maxOpen": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
+              "revision": { "type": "integer", "minimum": 0, "maximum": 2147483647 },
+              "draining": { "type": "boolean" },
+              "activeItemIds": {
+                "description": "Every open item, including starts awaiting delivery. An empty list alone cannot establish that the service can shut down.",
+                "type": "array",
+                "items": { "$ref": "urn:factory:common:ItemId:1" }
+              }
+            }
+          }
+        },
+        "urn:factory:intake:DrainAdmission:1": {
+          "name": "DrainAdmission",
+          "digest": "sha256:3610c6278a75216e86305f74ffc3b769725d6c039b9e4f9ad852188f9bcd544c",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:factory:intake:DrainAdmission:1",
+            "title": "DrainAdmission",
+            "description": "Close new starts with true or reopen with false. Existing work, mode and limit stay as they were.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["draining"],
+            "properties": { "draining": { "type": "boolean" } }
+          }
         }
       },
       "declarations": {},
@@ -6826,7 +6865,21 @@
             }
           }
         ],
-        "urn:factory:intake:TicketQueueInput:1": [{ "name": "now", "value": { "refresh": "now" } }]
+        "urn:factory:intake:TicketQueueInput:1": [{ "name": "now", "value": { "refresh": "now" } }],
+        "urn:factory:intake:Admission:1": [
+          {
+            "name": "draining",
+            "value": {
+              "projectId": "proj-1",
+              "mode": "manual",
+              "maxOpen": 1,
+              "revision": 1,
+              "draining": true,
+              "activeItemIds": ["item-one"]
+            }
+          }
+        ],
+        "urn:factory:intake:DrainAdmission:1": [{ "name": "abort", "value": { "draining": false } }]
       }
     },
     "inventory/v1": {
