@@ -595,10 +595,10 @@ test("an interrupted setup can be given up, and one that was active before still
     return output;
   };
   const inventory = async () => {
-    const { projects }: { projects: { projectId: string; [key: string]: unknown }[] } = JSON.parse(
-      await command("inventory"),
-    );
-    const { version: _, ...row } = projects.find((each) => each.projectId === projectId) ?? {};
+    const { projects }: { projects: { projectId: string; version: number }[] } = JSON.parse(await command("inventory"));
+    const found = projects.find((each) => each.projectId === projectId);
+    assert.ok(found);
+    const { version: _, ...row } = found;
     return row;
   };
   await refused({ fail: "copy" });
