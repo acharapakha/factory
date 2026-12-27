@@ -78,7 +78,7 @@ Open tickets can only go on with the build they started on. For another build th
 
 A lost database is tried again. After a minute the worker ends with that reason. After any failure the cleanup gets five seconds, because a database that hangs would hold the reason back. Delivery of stored requests pauses meanwhile.
 
-After a worker was killed, what it was doing is given to the next one a minute later, because nothing tells the server earlier. A write to the code host is then looked for. One that is proved never to have left is sent again about five minutes after its first dispatch, under the same approval. One that was answered as done is never sent again. **Limit:** the status doesn't show that wait.
+When a worker dies during dispatch, Temporal retries the same request after 30 seconds without a heartbeat and the retry delay. A write to the code host is then looked for. One that is proved never to have left is sent again about five minutes after its first dispatch, under the same approval. One that was answered as done is never sent again. **Limit:** the status doesn't show that wait.
 
 ## Limits of this version
 
