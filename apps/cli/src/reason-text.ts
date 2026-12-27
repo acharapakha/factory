@@ -7,7 +7,7 @@ const NOT_AS_CHECKED =
   "again: it checks the program and says how to go on. Then start the ticket again.";
 
 /** What a stored reason means for the owner. The code itself is always shown with it. */
-const REASONS = new Map<string, string>([
+export const REASONS = new Map<string, string>([
   // Why an item ended.
   ["ci_wait_exhausted", "The time for the checks and the merge was over. Nothing was merged."],
   ["ci_never_started", "No check ever appeared for this commit. Nothing was merged. Does the repository run CI?"],
@@ -92,6 +92,10 @@ const REASONS = new Map<string, string>([
   [
     "protected_value_shown",
     "The agent met a value that must stay secret, such as a login or the address of your account. The output was withheld, and the work was stopped. Find out how the value got into the repository or the commands before you start the ticket again.",
+  ],
+  [
+    "journal_unread",
+    "After five minutes the factory still could not read how the agent's last turn ended. Check the runner and the agent's work before you start the ticket again.",
   ],
   [
     "run_end_unproven",
@@ -188,7 +192,7 @@ const REASONS = new Map<string, string>([
 ]);
 
 /** What is said when only the beginning of a code is known. */
-const FAMILIES = [
+export const FAMILIES = [
   ["dispatch_", "The factory does not know whether a step of shipping was sent. Check the repository."],
   ["operation_", "A step of shipping was refused, or its result could not be proved. Check the repository."],
   ["ship_plan_", "The plan for shipping was not usable."],

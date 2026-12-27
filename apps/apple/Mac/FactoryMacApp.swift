@@ -1,0 +1,59 @@
+import FactoryModel
+import FactoryStandIn
+import SwiftUI
+
+@main
+struct FactoryMacApp: App {
+  /// The only place that knows which factory the screens show.
+  private let source: any FactorySource = StandInSource(.fromLaunch)
+
+  var body: some Scene {
+    WindowGroup {
+      BoardScreen(source: source)
+    }
+    .defaultSize(width: 900, height: 600)
+  }
+}
+
+/// The first screen, to build on. It shows the list and lets one item be chosen.
+struct BoardScreen: View {
+  @State private var board: ScreenController<Board>
+  @State private var chosen: ItemID?
+
+  init(source: any FactorySource) {
+    _board = State(initialValue: .board(source))
+  }
+
+  var body: some View {
+    NavigationSplitView {
+      switch board.state {
+      case .loading: ProgressView("Asking the factory")
+      case .failed(let problem):
+        ContentUnavailableView("No answer", systemImage: "wifi.slash", description: Text(problem.text))
+      case .fresh(let shown, _), .stale(let shown, _, _):
+        List(shown.items, selection: $chosen) { item in
+          VStack(alignment: .leading) {
+            Text("\(item.status.attention.mark) \(item.ticket.rawValue)").font(.headline)
+            Text(item.title ?? "No title").lineLimit(2)
+          }
+        }
+        .opacity(board.state.isFresh ? 1 : 0.6)
+      }
+    } detail: {
+      if let item = board.state.value?.item(chosen) {
+        VStack(alignment: .leading, spacing: 12) {
+          Text(item.title ?? "No title").font(.title2)
+          if let note = board.state.staleNote { Label(note, systemImage: "clock.badge.exclamationmark") }
+          let status = item.status(in: board.state)
+          Text(status.now)
+          Text("Next: \(status.next)").foregroundStyle(.secondary)
+        }
+        .padding()
+        .frame(maxWidth: 640, maxHeight: .infinity, alignment: .topLeading)
+      } else {
+        ContentUnavailableView("Choose an item", systemImage: "list.bullet")
+      }
+    }
+    .task { await board.run() }
+  }
+}

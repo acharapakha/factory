@@ -85,7 +85,7 @@ test("a review reads the sealed copy, without a network, a tool of the factory o
   const answerDigest = hash(f.kept[0] ?? "");
   assert.ok(journal.includes(answerDigest));
   writeFileSync(file, journal.replace(answerDigest, hash("other")));
-  await assert.rejects(a.read(), { type: "journal_unavailable" });
+  await assert.rejects(a.read(), { type: "journal_invalid" });
 });
 
 // Why: the count of the keys must not take a quotation mark, a colon or a brace inside a text for a key.

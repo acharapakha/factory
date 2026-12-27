@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import type { ApprovalDetail, Board, Change, OpenApproval } from "../reads.ts";
-import { filesNamed, warningsIn } from "./card-lines.ts";
+import { fileCountPoint, warningsIn } from "./card-lines.ts";
 import { approveCommand, commandFor } from "./commands.ts";
 import { type Asked, approvalKey, type Used } from "./controller.ts";
 import { type DiffLine, readDiff } from "./diff.ts";
@@ -47,11 +47,8 @@ const Lines = ({ rows, parts }: { readonly rows: readonly Row[]; readonly parts?
 function OpenPoints({ detail: { would, critical, change } }: { readonly detail: ApprovalDetail }) {
   const warns = warningsIn(would, critical.state === "critical");
   const points = would.filter((_, index) => warns[index]);
-  const named = filesNamed(would);
-  if (change.state === "shown" && named !== change.fileCount)
-    points.push(
-      `The request ${named === undefined ? "doesn't say how many files it changes" : `speaks of ${named} changed files`}, and the change has ${change.fileCount}. Don't approve it before you know why.`,
-    );
+  const count = change.state === "shown" ? fileCountPoint(would, change.fileCount) : undefined;
+  if (count) points.push(count);
   if (points.length === 0) return null;
   return (
     <div className="warn">
@@ -303,7 +300,7 @@ interface Props {
 }
 /** One item and its approval. The board says what still waits, and a request is shown only as long as it does. */
 export function ItemPage({ itemId, board, approvals: askedByKey, usage, fresh, now }: Props) {
-  const { card, step, mergedAs, open } = itemOf(board, itemId, now);
+  const { card, step, cancel, mergedAs, open } = itemOf(board, itemId, now);
   const { approvals, allApprovals, projectId } = board;
   const name = card?.ticket ?? itemId;
   const heading = useRef<HTMLHeadingElement>(null);
@@ -361,14 +358,14 @@ export function ItemPage({ itemId, board, approvals: askedByKey, usage, fresh, n
                 <Command command={commandFor(projectId, "resume", itemId)} label="Copy the command" />
               </>
             )}
-            {card.way && fresh && (
+            {cancel && fresh && (
               <>
                 <p>
                   {card.way === "resume"
                     ? "To end the item instead, at once and for good:"
                     : "To request cancellation, run this in the factory's repository."}
                 </p>
-                <Line command={commandFor(projectId, "cancel", itemId)} />
+                <Line command={cancel} />
               </>
             )}
             <div className="times">
