@@ -197,6 +197,8 @@ A session host has no database. `./api` exports `hostStore({ db, principal, proj
 
 ### Host activities
 
+`turnObservation(tools, startedAtMs, now)` maps one execution's runtime events to activity rows. Give it the full tool names enabled for that launch, the UTC start in milliseconds and a monotonic reading. Pass each event and a new reading to `observe`, and call `interrupt(now)` if the stream stops early. Only known, enabled tools get a name. Calls are numbered within the turn. The final update measures the interval from session start, counting overlapping tools once. Missing starts, unmatched calls and interruptions leave the measurement incomplete.
+
 `await createSessionHost(options)` opens one worker slot for one project, profile and account. Pass its `activities` to `registerActivities`. Use a dedicated private root on persistent local storage, outside every container mount. Only one worker owns that root and writes the proxy settings. Supply the same data root to the workspace and container connectors.
 
 - Supply `createRuntime: options => claudeRuntime({ ...options, program })` and bare gateway tool names. The host adds the five sandbox tools. Use `await host.pins()` to build the probe request before admitting work. A higher probe generation withdraws the previous pass. The request ID identifies the evidence. A restart needs a new check. Quota polling returns unavailable without starting a program.
