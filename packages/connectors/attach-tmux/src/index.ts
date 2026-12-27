@@ -44,6 +44,12 @@ const settings = [
   ["unbind-key", "-a"],
   ["unbind-key", "-an"],
   ["bind-key", "-T", "prefix", "d", "detach-client"],
+  [
+    "set-option",
+    "-g",
+    "status-format[0]",
+    "#{?#{||:#{m:tmux*,#{client_termname}},#{m:screen*,#{client_termname}}},Detach: Ctrl-B Ctrl-B d (default outer prefix),Detach: Ctrl-B d}",
+  ],
 ].flatMap((command) => [";", ...command]);
 const uid = process.geteuid?.();
 
@@ -99,6 +105,14 @@ function safe(storage: Storage, hasClients = false) {
     if (hasClients && mode === 0o700) chmodSync(path, 0o600);
     else if (mode !== 0o600) return false;
     return true;
+  } catch {
+    return false;
+  }
+}
+
+function missingSocket(path: string) {
+  try {
+    return fs.lstatSync(path, { throwIfNoEntry: false }) === undefined;
   } catch {
     return false;
   }
@@ -197,7 +211,6 @@ function running(pid: number) {
 
 // A foreground server gives us a child we can wait for even if its socket is replaced.
 function startServer(dir: string, path: string, failed: () => void) {
-  const hint = process.env.TMUX ? "Detach: Ctrl-B Ctrl-B d (default outer prefix)" : "Detach: Ctrl-B d";
   const child = spawn("tmux", ["-D", "-f", "/dev/null", "-S", path], { cwd: dir, env, stdio: "ignore" });
   child.on("error", failed);
   const exited = new Promise<void>((resolve) => {
@@ -245,11 +258,6 @@ function startServer(dir: string, path: string, failed: () => void) {
           process.execPath,
           join(import.meta.dirname, "renderer.ts"),
           ...settings,
-          ";",
-          "set-option",
-          "-g",
-          "status-format[0]",
-          hint,
         ],
         { cwd: dir, env, timeout },
       );
@@ -266,6 +274,20 @@ function startServer(dir: string, path: string, failed: () => void) {
       throw error;
     }
     return storage;
+  }
+
+  async function probe(signal: AbortSignal) {
+    try {
+      const { stdout } = await run("tmux", ["-N", "-S", path, "list-panes", "-t", "view", "-F", "#{pid}"], {
+        env,
+        timeout,
+        signal,
+        killSignal: "SIGKILL",
+      });
+      return stdout.trim() === String(child.pid);
+    } catch {
+      return false;
+    }
   }
 
   async function stop() {
@@ -288,7 +310,7 @@ function startServer(dir: string, path: string, failed: () => void) {
     const limit = Date.now() + timeout;
     while (renderer && running(renderer) && Date.now() < limit) await delay(10);
   }
-  return { startPane, stop, exited };
+  return { startPane, stop, exited, probe };
 }
 
 async function launch(root: string) {
@@ -330,7 +352,7 @@ async function launch(root: string) {
     const stream = await ready;
     if (!stream || stream.destroyed || !safe(storage)) throw new Error("renderer failed");
     void tmux.exited.then(() => stream.destroy());
-    return { storage, feed: stream, shutdown };
+    return { storage, feed: stream, shutdown, probe: tmux.probe };
   } catch (error) {
     await shutdown();
     throw error;
@@ -345,7 +367,8 @@ interface Session<T> {
   write: (line: string) => void;
   watchers: Set<Viewer>;
   shutdown: () => Promise<void>;
-  lost: boolean;
+  probe: (signal: AbortSignal) => Promise<boolean>;
+  lost: AbortSignal;
 }
 
 export function tmuxAttachView<T, G>({
@@ -372,19 +395,21 @@ export function tmuxAttachView<T, G>({
     if (!safeRoot(root)) return unsafe();
     try {
       const snapshot = structuredClone(target);
-      const { storage, feed, shutdown } = await launch(root);
+      const { storage, feed, shutdown, probe } = await launch(root);
       const handle = Object.freeze({ id: randomUUID() });
+      const loss = new AbortController();
       const session: Session<T> = {
         target: snapshot,
         storage,
         write: writer(feed),
         watchers: new Set(),
         shutdown,
-        lost: false,
+        probe,
+        lost: loss.signal,
       };
       views.set(handle, session);
       feed.on("close", () => {
-        session.lost = true;
+        loss.abort();
         for (const viewer of session.watchers) clients.get(viewer)?.("lost");
       });
       return ok(handle);
@@ -396,7 +421,7 @@ export function tmuxAttachView<T, G>({
   async function open(handle: ViewHandle, grant: G, terminal: ViewerTerminal): Promise<AttachViewResult<Viewer>> {
     const session = views.get(handle);
     if (!session) return unknownView();
-    if (session.lost) return unavailable();
+    if (session.lost.aborted) return unavailable();
     const fd = terminal?.fd;
     const term = terminal?.term;
     if (
@@ -463,18 +488,22 @@ export function tmuxAttachView<T, G>({
       stopWaiting();
       try {
         const privateSocket = safe(storage, true);
-        if (!attached || ending || session.lost) return;
-        // On pane loss tmux may close clients first. Give the original server and feed time to report their exit.
-        await delay(100);
+        if (!attached || ending || session.lost.aborted) return;
+        const deadline = performance.now() + timeout;
+        // tmux can close clients and unlink its socket before Node sees the renderer or server exit.
+        if (privateSocket ? !(await session.probe(session.lost)) : missingSocket(storage.path)) {
+          await delay(Math.max(0, deadline - performance.now()), undefined, { signal: session.lost }).catch(() => {});
+        }
+        if (session.lost.aborted) return;
         const live = privateSocket && (await renewal) !== false;
-        if (session.lost) return;
+        if (session.lost.aborted) return;
         if (!privateSocket || !safe(storage, true)) {
           ending = "revoked";
           for (const other of watchers) clients.get(other)?.("revoked");
         } else if (!live) ending = "revoked";
       } finally {
         watchers.delete(viewer);
-        resolve(ending ?? (session.lost ? "lost" : "detached"));
+        resolve(ending ?? (session.lost.aborted ? "lost" : "detached"));
       }
     });
     async function renew() {
@@ -540,7 +569,7 @@ export function tmuxAttachView<T, G>({
     append(handle, row) {
       const session = views.get(handle);
       if (!session) return unknownView();
-      if (session.lost) return unavailable();
+      if (session.lost.aborted) return unavailable();
       const line = format(row);
       if (!line) return fail({ kind: "invalid_row" });
       session.write(line);

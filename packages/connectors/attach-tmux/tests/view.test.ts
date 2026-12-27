@@ -171,12 +171,46 @@ test("a change to socket permissions ends access", async (t) => {
 });
 
 // Why: renderer loss must close viewers, fail further appends and require a clean start.
-test("losing the pane makes the view unavailable", async (t) => {
+test("losing the pane makes the view unavailable even when loss is reported late", { timeout: 5000 }, async (t) => {
+  const reportLoss = Promise.withResolvers<void>();
+  t.after(() => reportLoss.resolve());
   const { root, view, start, watch } = fixture(t);
+  let holdLoss = false;
+  const clientClosed = Promise.withResolvers<void>();
+  const childEmit = ChildProcess.prototype.emit;
+  t.mock.method(ChildProcess.prototype, "emit", function (this: ChildProcess, event: string, ...args: unknown[]) {
+    if (holdLoss && event === "close") {
+      if (this.spawnargs.includes("-D")) {
+        void reportLoss.promise.then(() => childEmit.call(this, event, ...args));
+        return true;
+      }
+      if (this.spawnargs.includes("attach-session")) clientClosed.resolve();
+    }
+    return childEmit.call(this, event, ...args);
+  });
+  const serverEmit = Server.prototype.emit;
+  t.mock.method(Server.prototype, "emit", function (this: Server, event: string, ...args: unknown[]) {
+    if (event === "connection" && args[0] instanceof Socket) {
+      const feed = args[0];
+      const emit = feed.emit;
+      t.mock.method(feed, "emit", (event: string, ...args: unknown[]) => {
+        if (holdLoss && event === "close") {
+          void reportLoss.promise.then(() => emit.call(feed, event, ...args));
+          return true;
+        }
+        return emit.call(feed, event, ...args);
+      });
+    }
+    return serverEmit.call(this, event, ...args);
+  });
   const handle = await start();
   const viewer = value(await view.open(handle, "grant", (await watch()).terminal));
   const second = value(await view.open(handle, "grant", (await watch()).terminal));
+  holdLoss = true;
   inspect(socket(root), "kill-pane");
+  await clientClosed.promise;
+  await delay(250);
+  reportLoss.resolve();
   assert.equal(await Promise.race([viewer.ended, delay(3000, "pending", { ref: false })]), "lost");
   assert.equal(await Promise.race([second.ended, delay(3000, "pending", { ref: false })]), "lost");
   const result = view.append(handle, { phase: "late" });
@@ -221,9 +255,11 @@ test("Ctrl-B d detaches only the viewer that typed it while plain keys and paste
   await shown(one, (screen) => screen.includes("still-attached"));
   assert.equal(await Promise.race([first.ended, delay(100, "pending", { ref: false })]), "pending");
   // A failed session query during detach must not freeze the other viewer.
-  failCommand(t, "has-session", () => true);
+  let probeFailed = false;
+  failCommand(t, "list-panes", () => (probeFailed = true));
   await one.type("\x02d");
   assert.equal(await Promise.race([first.ended, delay(3000, "pending", { ref: false })]), "detached");
+  assert.ok(probeFailed);
   await shown(one, (screen) => !screen.includes("before-detach"));
   assert.equal(lstatSync(path).mode & 0o7777, 0o600);
   value(view.append(handle, { phase: "after-detach" }));
@@ -237,8 +273,12 @@ test("Ctrl-B d detaches only the viewer that typed it while plain keys and paste
 });
 
 // Why: the outer tmux consumes the first prefix. Following the hint must leave that client attached.
-test("inside tmux the hint forwards the prefix to the viewer", async (t) => {
+test("nested and standalone viewers see their own detach hints", async (t) => {
+  t.mock.property(process, "env", { ...process.env, TMUX: "" });
   const { root, view, start, watch } = fixture(t);
+  const handle = await start();
+  const standalone = await watch();
+  const direct = value(await view.open(handle, "grant", standalone.terminal));
   const watching = await watch();
   const { fd } = watching.terminal;
   const outer = join(root, "outer");
@@ -251,14 +291,14 @@ test("inside tmux the hint forwards the prefix to the viewer", async (t) => {
   let pane: number | undefined;
   try {
     pane = openSync(tty, "r+");
-    const pid = inspect(outer, "display-message", "-p", "#{pid}");
-    t.mock.property(process, "env", { ...process.env, TMUX: `${outer},${pid},0` });
-    const handle = await start();
     const viewer = value(await view.open(handle, "grant", { fd: pane, term: "tmux-256color" }));
     await shown(watching, (screen) => screen.includes("Detach: Ctrl-B Ctrl-B d"));
+    await shown(standalone, (screen) => screen.includes("Detach: Ctrl-B d"));
     await watching.type("\x02\x02d");
     assert.equal(await Promise.race([viewer.ended, delay(3000, "pending", { ref: false })]), "detached");
     assert.equal(inspect(outer, "list-sessions", "-F", "#{session_attached}"), "1");
+    await standalone.type("\x02d");
+    assert.equal(await Promise.race([direct.ended, delay(3000, "pending", { ref: false })]), "detached");
   } finally {
     if (pane !== undefined) closeSync(pane);
     inspect(outer, "kill-server");
