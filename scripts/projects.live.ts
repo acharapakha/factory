@@ -13,8 +13,10 @@ import { createInterface } from "node:readline";
 import { type TestContext, test } from "node:test";
 import { setTimeout } from "node:timers/promises";
 import { promisify } from "node:util";
+import { refusalMessage } from "../apps/cli/src/refusal-message.ts";
 import { toolClient } from "../apps/cli/tests/tool-client.ts";
 import { seedRepository } from "../apps/worker/tests/stand-ins/code-host.ts";
+import { addresses } from "../deploy/local/factory.ts";
 import {
   codeOf,
   emptyHome,
@@ -27,14 +29,42 @@ import {
 } from "./first-ticket-machine.ts";
 
 const run = promisify(execFile);
-const only = (part: string) => ({
-  // biome-ignore lint/suspicious/noUndeclaredEnvVars: This live test starts outside Turborepo.
-  skip: ![undefined, "", part].includes(process.env.PROJECTS_PART),
-  timeout: 1_100_000,
+const parts = ["beside", "crash", "update"] as const;
+// biome-ignore lint/suspicious/noUndeclaredEnvVars: This live test starts outside Turborepo.
+const chosen = process.env.PROJECTS_PART || undefined;
+assert.ok(chosen === undefined || parts.some((part) => part === chosen), `PROJECTS_PART names no part: ${chosen}`);
+const only = (part: (typeof parts)[number]) => ({
+  skip: chosen !== undefined && chosen !== part,
+  // A CI job has 20 minutes, and some of them go to the images. The test has to end first, to say what it saw.
+  timeout: 840_000,
 });
+
+/** Sends it a signal, unless it has ended. */
+function signal(pid: number, name: NodeJS.Signals | 0) {
+  try {
+    return process.kill(pid, name);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ESRCH") return false;
+    throw error;
+  }
+}
 const widget = { owner: "octo", name: "widget", defaultBranch: "main" };
 const docs = { ...widget, name: "docs" };
 const site = { ...widget, name: "site" };
+
+/** Ends what the last start in this home wrote down, and only that. */
+async function endPrograms({ at, env }: Pick<Awaited<ReturnType<typeof emptyHome>>, "at" | "env">) {
+  if (!existsSync(at.running)) return;
+  const left: { pid: number }[] = JSON.parse(readFileSync(at.running, "utf8"));
+  if (left.length === 0) return;
+  const ended = () => left.every(({ pid }) => !signal(pid, 0)) || undefined;
+  for (const { pid } of left) signal(pid, "SIGTERM");
+  await until("the end of the programs", 30_000, ended).catch(() => {
+    for (const { pid } of left) signal(pid, "SIGKILL");
+  });
+  const { stdout } = await run("docker", ["ps", "-aq", "--filter", `name=^${addresses(env).proxy}$`], { env });
+  if (stdout.trim()) await run("docker", ["rm", "--force", stdout.trim()], { env });
+}
 
 /** A home with one project, a repository and a ticket for a second one, and a login for a chat. */
 async function machine(t: TestContext) {
@@ -43,6 +73,8 @@ async function machine(t: TestContext) {
   t.after(async () => {
     // The factory first: it needs its database and Temporal to end in order.
     for (const stop of stops) await stop();
+    // A killed launcher leaves its programs and the proxy's container. The next start would have named them.
+    await endPrograms({ at, env });
     await run(inRepository("deploy/local/stack.sh"), ["reset"], { env, cwd: repository, maxBuffer: 1e8 });
   });
   const node = async (args: string[], more: Record<string, string> = {}) =>
@@ -268,9 +300,25 @@ test(
     ];
     const chat = home.terminal(home.chat, "chat-terminal");
     await deliver(t, home, both, async (project, request) => {
-      // The login that added the project decides nothing in it.
+      // The login that added the project decides nothing in it. The API refuses it before it reads what was sent.
+      for (const step of ["challenges", "responses"]) {
+        const answer = async (login: string) => {
+          const response = await fetch(
+            `http://127.0.0.1:${home.env.FACTORY_PORT}/v1/projects/${project}/approvals/${request}/${step}`,
+            {
+              method: "POST",
+              headers: { authorization: `Bearer ${login}`, "content-type": "application/json" },
+              body: "{}",
+            },
+          );
+          return (await response.json()).code;
+        };
+        assert.equal(await answer(home.owner), "invalid_request");
+        assert.equal(await answer(home.chat), "access_denied");
+      }
       const refused = await chat(["--project", project, "approve", request], codeOf(secret));
-      assert.notEqual(refused.code, 0, refused.text);
+      assert.equal(refused.code, 1, refused.text);
+      assert.ok(refused.text.includes(refusalMessage("operation_unavailable")), refused.text);
     });
     for (const { folder } of both) {
       const { stdout } = await run("git", ["-C", join(folder, "repository.git"), "show", "main:greeting.txt"]);
@@ -318,21 +366,13 @@ test("a request goes on after the launcher dies in each of its steps", only("cra
       const processes = /Stop it with: kill ([\d ]+)/.exec(told)?.[1]?.trim().split(" ") ?? [];
       const container = /docker rm -f (\S+)/.exec(told)?.[1];
       assert.ok(processes.length > 0 || container || /uses port/.test(told), told);
-      for (const pid of processes) process.kill(Number(pid));
+      for (const pid of processes) signal(Number(pid), "SIGTERM");
       // The old proxy takes its container with it. Only one that is left alone has to be removed.
       if (container && processes.length === 0) await run("docker", ["rm", "-f", container], { env: home.env });
       await until(
         "the end of the old programs",
         60_000,
-        () =>
-          processes.every((pid) => {
-            try {
-              process.kill(Number(pid), 0);
-              return false;
-            } catch {
-              return true;
-            }
-          }) || undefined,
+        () => processes.every((pid) => !signal(Number(pid), 0)) || undefined,
       );
     }
     throw new Error(`The factory doesn't start again.\n${last(said)}`);
@@ -351,9 +391,9 @@ test("a request goes on after the launcher dies in each of its steps", only("cra
   const ids = new Set<string>();
   for (const next of [...others, undefined]) {
     const died = await Promise.race([factory.closed, setTimeout(240_000, undefined, { ref: false })]);
-    assert.ok(died, `the launcher never came to its next step: ${JSON.stringify((await tool.call("projects")).json)}`);
-    const [, signal] = died;
-    assert.equal(signal, "SIGKILL", last(said));
+    if (!died) assert.fail(`the launcher never came to its next step: ${last(said)}`);
+    const [, by] = died;
+    assert.equal(by, "SIGKILL", last(said));
     assert.ok(!existsSync(dying), "the launcher did not die where it should");
     for (const name of readdirSync(join(at.home, "project-requests")).filter((name) => name.endsWith(".state.json")))
       ids.add(JSON.parse(readFileSync(join(at.home, "project-requests", name), "utf8")).projectId);
@@ -385,11 +425,15 @@ async function savedCopy({ user, at, env }: Machine) {
   const { name, services, volumes } = JSON.parse(stdout);
   const volume: string = volumes["postgres-data"].name;
   const inVolume = (command: string) =>
-    run("docker", [
-      ...["run", "--rm", "--network", "none", "--user", "0", "--entrypoint", "sh"],
-      ...["--volume", `${volume}:/volume`, "--volume", `${user}:/user`, "--tmpfs", "/var/lib/postgresql"],
-      ...[services.postgres.image, "-c", command],
-    ]);
+    run(
+      "docker",
+      [
+        ...["run", "--rm", "--network", "none", "--user", "0", "--entrypoint", "sh"],
+        ...["--volume", `${volume}:/volume`, "--volume", `${user}:/user`, "--tmpfs", "/var/lib/postgresql"],
+        ...[services.postgres.image, "-c", command],
+      ],
+      { env },
+    );
   const home = join(user, "home.tar");
   await inVolume("tar -cf /user/database.tar -C /volume .");
   await run("tar", ["-cf", home, "-C", user, basename(at.home)]);
@@ -403,7 +447,7 @@ async function savedCopy({ user, at, env }: Machine) {
       assert.ok(!existsSync(at.home));
       await run("tar", ["-xpf", home, "-C", user]);
       const labels = [`com.docker.compose.project=${name}`, "com.docker.compose.volume=postgres-data"];
-      await run("docker", ["volume", "create", ...labels.flatMap((label) => ["--label", label]), volume]);
+      await run("docker", ["volume", "create", ...labels.flatMap((label) => ["--label", label]), volume], { env });
       await inVolume("tar -xpf /user/database.tar -C /volume");
     },
   };
