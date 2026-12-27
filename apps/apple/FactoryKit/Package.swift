@@ -36,7 +36,7 @@ let package = Package(
     .testTarget(name: "FactoryDiffTests", dependencies: ["FactoryDiff"]),
     .testTarget(
       name: "FactoryBoardTests",
-      dependencies: ["FactoryBoard", "FactoryModel", "FactoryTheme", "FactoryAPI"],
+      dependencies: ["FactoryBoard", "FactoryModel", "FactoryTheme", "FactoryAPI", "FactoryStandIn"],
       resources: [.copy("Fixtures")],
       swiftSettings: [.define("RELEASE_BUILD", .when(configuration: .release))]
     ),

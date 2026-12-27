@@ -25,10 +25,12 @@ public struct FactoryCard<Content: View>: View {
         self.content = content()
     }
 
-    /// Accessible description announced for a toned card, or `nil` for a plain card.
+    /// What VoiceOver says for the mark of a toned card. `nil` for a plain card, and for an empty `toneLabel`: that is for a
+    /// card whose own words say the state already.
     public var resolvedToneAccessibilityLabel: String? {
         guard let tone else { return nil }
-        return toneLabel ?? tone.accessibilityLabel
+        let label = toneLabel ?? tone.accessibilityLabel
+        return label.isEmpty ? nil : label
     }
 
     public var body: some View {

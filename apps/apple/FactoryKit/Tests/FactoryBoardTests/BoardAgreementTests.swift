@@ -1,5 +1,8 @@
 import FactoryBoard
 import FactoryModel
+#if DEBUG
+  import FactoryStandIn
+#endif
 import Foundation
 import Testing
 
@@ -148,7 +151,7 @@ struct BoardAgreementTests {
     #expect(noTrackerProj.phase == .noTracker)
 
     let unansweredProj = BoardProjection.make(board: .fresh(b, readAt: now), queue: .fresh(Self.queue(at: nil, source: "linear"), readAt: now), now: now)
-    #expect(unansweredProj.inProgressText == "unknown" && unansweredProj.countText(for: .inProgress) == "unknown")
+    #expect(unansweredProj.countText(for: .inProgress) == "unknown")
     #expect(unansweredProj.phase == .content && unansweredProj.notices.contains { $0.id == "answer-missing" && $0.message.contains("Linear") })
   }
 
@@ -207,8 +210,27 @@ struct BoardAgreementTests {
     #expect(p.edges == [BoardEdge(from: "NEW-1", to: "OLD-1", isTrouble: false)])
   }
 
-  /// Every request has its own destination, including two for one item.
-  @Test func matchedApprovalsKeepTheirUrgencyAndDestinations() {
+#if DEBUG
+  /// Why: an approval that stood on a card beside its item was read as two things to do, and no two screens counted alike.
+  @Test func anItemAndItsRequestAreOneCardAndEachScreenCountsTheSame() async throws {
+    let now = Self.refNow
+    let source = StandInSource(.everyday, pace: 0, now: { now })
+    let (b, q) = (try await source.board(), try await source.queue(.whenOld))
+    for state in [ScreenState.fresh(b, readAt: now), .stale(b, readAt: now - 90, problem: .offline)] {
+      let p = BoardProjection.make(board: state, queue: .fresh(q, readAt: now), now: now)
+      let cards = p.columns[BoardColumn.needsYou.rawValue]
+      #expect(b.needsYouCount == 7 && cards.count == 7 && p.countText(for: .needsYou) == "7")
+      #expect(Set(p.cardsByID.values.map(\.title)).count == p.cardsByID.count)
+      let critical = try #require(p.cardsByID["LIB-41"])
+      #expect(critical.stateWord == "Critical" && critical.tone == .danger && critical.kind == .approval(b.approvals[0]))
+      #expect(p.cardsByID["LIB-42"]?.stateWord == "Needs you" && p.cardsByID["LIB-42"]?.kind == .approval(b.approvals[1]))
+      #expect((p.startHold != nil) == state.isFresh)
+    }
+  }
+#endif
+
+  /// Two requests of one item lead to its page, where both are listed, and the critical one gives the card its look.
+  @Test func severalRequestsOfOneItemShareItsCard() {
     let now = Self.refNow
     let rec = ItemRecord(id: "item-1", ticket: "TK-1", title: "Work", startedAt: now, facts: ItemFacts(state: .known(.running)))
     let first = ApprovalSummary(id: "appr-1", item: rec.id, title: "Publish", askedAt: now, critical: .critical([]), digest: "d", isDecidable: true)
@@ -216,10 +238,10 @@ struct BoardAgreementTests {
     let b = Self.board(records: [rec], approvals: [last, first])
     let p = BoardProjection.make(board: .fresh(b, readAt: now), queue: .fresh(Self.queue(), readAt: now), now: now)
     let cards = p.columns[BoardColumn.needsYou.rawValue]
-    #expect(cards.prefix(2).map(\.kind) == [.approval(first), .approval(last)])
-    #expect(cards.prefix(2).map(\.title) == ["Publish", "Read"])
-    #expect(p.cardsByID["appr-1"]?.accessibilityDescription.contains("Critical") == true)
-    #expect(p.cardsByID["appr-2"]?.accessibilityDescription.contains("Not critical") == true)
+    #expect(cards.map(\.id) == ["TK-1"] && cards.count == b.needsYouCount)
+    guard case .work(let id, _, _) = cards.first?.kind else { Issue.record("Expected the item"); return }
+    #expect(id == rec.id && b.item(id)?.approvals == [first, last])
+    #expect(cards.first?.stateWord == "Critical" && cards.first?.tone == .danger)
   }
 
   /// A started ticket may still need a person, whether or not its factory work is on this page.
@@ -268,7 +290,7 @@ struct BoardAgreementTests {
     #expect(BoardProjection.make(board: .loading, queue: .loading, now: now).phase == .loading)
     if case .failed = BoardProjection.make(board: .failed(.offline), queue: .failed(.offline), now: now).phase {} else { Issue.record("Expected failed") }
     let incomplete = BoardProjection.make(board: .fresh(b, readAt: now), queue: .fresh(Self.queue(complete: false), readAt: now), now: now)
-    #expect(incomplete.inProgressText == "0+" && incomplete.countText(for: .inProgress) == "0+")
+    #expect(incomplete.countText(for: .inProgress) == "0+")
     #expect(incomplete.phase == .content && incomplete.notices.contains { $0.id == "answer-incomplete" })
     let partial = BoardProjection.make(board: .fresh(Self.board(approvals: nil, knowsAll: false), readAt: now), queue: .fresh(q, readAt: now), now: now)
     #expect(partial.phase == .content && partial.notices.contains { $0.id == "approvals-incomplete" })

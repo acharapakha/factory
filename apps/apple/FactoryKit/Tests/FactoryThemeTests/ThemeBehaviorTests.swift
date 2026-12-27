@@ -146,6 +146,7 @@ struct ThemeBehaviorTests {
 
         let plainCard = FactoryCard { Text("Plain") }
         #expect(plainCard.resolvedToneAccessibilityLabel == nil)
+        #expect(FactoryCard(tone: .danger, toneLabel: "") { Text("Stuck") }.resolvedToneAccessibilityLabel == nil)
 
         let dangerCard = FactoryCard(tone: .danger) { Text("3 checks") }
         let successCard = FactoryCard(tone: .success) { Text("3 checks") }

@@ -25,6 +25,11 @@ public struct Board: Hashable, Sendable {
   public var nobodyIsNeeded: Bool {
     knowsAllApprovals && approvals.isEmpty && needsYou.isEmpty && unknown.isEmpty
   }
+  /// How many things need the owner. Every screen shows this number. Two requests about one item are one thing.
+  public var needsYouCount: Int {
+    let items = Set(approvals.compactMap(\.item))
+    return items.count + approvals.count { $0.item == nil } + needsYou.count + unknown.count
+  }
   public func item(_ id: ItemID?) -> WorkItem? { items.first { $0.id == id } }
 
   /// The items after whose end the factory lets another ticket start. It has at most one of a project open at a time.

@@ -111,6 +111,11 @@ public struct ApprovalCard: Identifiable, Hashable, Sendable {
   public let evidence: [Evidence]
   public let change: ChangeAnswer
 
+  /// What the factory itself says about the checks: which must pass, and how they stand now.
+  public var checks: [Line] {
+    let own = CardLines.own(in: lines.map(\.text))
+    return lines.suffix(own.count).filter { $0.text.hasPrefix("Checks before the merge: ") || $0.text.hasPrefix("Checks now: ") }
+  }
   public var warnings: [Line] { lines.filter(\.isWarning) }
   /// What stands beside the last yes, for the page above can be scrolled anywhere: what speaks against it, and then what
   /// is done, where, how and after which checks.
@@ -179,11 +184,13 @@ enum CardLines {
     pattern.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) != nil
   }
 
-  /// Text from outside stands in quotation marks or below the line it belongs to, so none of it can begin such a list. The
-  /// last one counts all the same.
+  /// The factory's own lines, below the start of its list of steps. Text from outside stands in quotation marks or below
+  /// the line it belongs to, so none of it can begin such a list. The last one counts all the same.
+  static func own(in lines: [String]) -> ArraySlice<String> {
+    lines.lastIndex(of: "Do these steps, each at most once:").map { lines[$0...].dropFirst() } ?? []
+  }
   static func operations(in lines: [String]) -> [String] {
-    guard let start = lines.lastIndex(of: "Do these steps, each at most once:") else { return [] }
-    let own = lines[start...].dropFirst()
+    let own = own(in: lines)
     let steps = own.prefix { $0.contains(/^[0-9]+\.\s/) }
     return steps.isEmpty ? [] : steps + own.filter { $0.hasPrefix("Checks before the merge: ") }
   }

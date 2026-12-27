@@ -113,6 +113,7 @@ struct Fixtures {
       "2. Open a pull request into \"main\".",
       "3. Merge it into \"main\" at \(Self.base) (method: squash).",
       "Checks before the merge: these must pass: \"unit\", \"map\". Every check that the target branch requires must be there.",
+      "Checks now: passed.",
     ]
     if isCritical {
       would.insert("MAKE A CRITICAL CHANGE. Fixed rules say so:", at: 0)
@@ -142,7 +143,7 @@ struct Fixtures {
       ],
       evidence: [
         .init(name: "diff: change", digest: digest),
-        .init(name: "check_result: critical", digest: "sha256:\(String(repeating: "0c", count: 32))"),
+        .init(name: "critical_mark: mark-\(number)", digest: "sha256:\(String(repeating: "0c", count: 32))"),
       ],
       change: shown)
   }

@@ -92,7 +92,7 @@ public struct DiffView: View {
   }
 
   private var field: some View {
-    TextField("Find in the change", text: $query)
+    TextField("Find in the change", text: $query, prompt: Text("Find in the change").foregroundStyle(theme.textSecondary))
       .textFieldStyle(.roundedBorder).autocorrectionDisabled().focused($isWriting)
       .onSubmit { controller.step(1) }.frame(minHeight: FactoryMetrics.controlMin)
   }

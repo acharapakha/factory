@@ -141,6 +141,10 @@ struct BoardSummaryStrip: View {
         HStack(spacing: FactorySpacing.md) { chips(singleLine: true) }
         VStack(alignment: .leading, spacing: FactorySpacing.xs) { chips(singleLine: false) }
       }
+      if let hold = projection.startHold {
+        Text(verbatim: "Nothing can be started now. \(hold)").factoryFont(.detail).foregroundStyle(theme.text)
+          .fixedSize(horizontal: false, vertical: true)
+      }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
   }
@@ -151,7 +155,7 @@ struct BoardSummaryStrip: View {
       if projection.isCurrent { FactoryStateChip("Ready: \(projection.readyCount)\(more)", tone: .success) }
       else if projection.wasReadyCount > 0 { FactoryStateChip("Were ready: \(projection.wasReadyCount)\(more)", tone: .neutral) }
       FactoryStateChip("Waiting: \(projection.waitingCount)\(more)", tone: .info)
-      FactoryStateChip("In progress: \(projection.inProgressText)", tone: .active)
+      FactoryStateChip("In progress: \(projection.countText(for: .inProgress))", tone: .active)
       if projection.backlogCount > 0 || !projection.isBacklogComplete {
         FactoryStateChip("Backlog: \(projection.backlogCount)\(projection.isBacklogComplete ? "" : "+")", tone: .neutral)
       }

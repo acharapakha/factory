@@ -135,6 +135,19 @@ extension FactoryCommand.Action {
   }
 }
 
+extension ApprovalCard.Evidence {
+  /// What it is, in words. It is a record and not a result: nothing here says that a check has passed.
+  public var label: String {
+    let kind = name.split(separator: ":").first.map(String.init) ?? name
+    return switch kind {
+    case "diff": "The change"
+    case "critical_mark": "Record of the critical check"
+    case "check_result": "Record of a check"
+    default: kind.prefix(1).uppercased() + kind.dropFirst().replacing("_", with: " ")
+    }
+  }
+}
+
 extension ApprovalCard.Step {
   /// The words for a code of an action or of a condition. An unknown one stays as it is.
   public static func words(_ code: String) -> String {

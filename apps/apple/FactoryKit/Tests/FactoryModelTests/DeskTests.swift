@@ -155,9 +155,11 @@ private let item = FactoryDesk.Subject.item("item-35")
   #expect(await !desk.carryOut(sheet.id, "Reason"))
   #expect(await source.sent.isEmpty)
   #expect(desk.confirmation == sheet && desk.note == nil)
+  // Why: "checking" without an end told nobody that the connection was gone.
+  #expect(desk.checkingProblem?.contains(SourceProblem.offline.textOnce) == true)
   await source.failCard(nil)
   await approval.card.refresh()
-  #expect(desk.isConfirmationValid && desk.confirmation == sheet)
+  #expect(desk.checkingProblem == nil && desk.isConfirmationValid && desk.confirmation == sheet)
 
   await source.failCard(.offline)
   await approval.card.refresh()

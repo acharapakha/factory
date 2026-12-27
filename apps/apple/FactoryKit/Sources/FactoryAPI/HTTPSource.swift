@@ -170,7 +170,10 @@ public actor HTTPSource: FactorySource {
               .joined(separator: ", ")
           })
       },
-      evidence: view.bundle.items.map { .init(name: "\($0.variant.word): \($0.ref.id)", digest: Digest($0.digest)) },
+      evidence: view.bundle.items.map { 
+        .init(
+          name: "\($0.ref.kind == "critical_mark" ? $0.ref.kind : $0.variant.word): \($0.ref.id)", digest: Digest($0.digest))
+      },
       change: change, isWithdrawable: view.actions.contains { $0.operationId.word == "WithdrawApproval" })
   }
 

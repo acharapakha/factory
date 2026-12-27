@@ -695,7 +695,7 @@
       }
       try await Self.until { model.scene?.cells["LIB-51"] != nil }
       try await choose("LIB-38", opens: .item("item-38"))
-      try await choose("approval-41", opens: .approval("approval-41"))
+      try await choose("LIB-41", opens: .approval("approval-41"))
 
       keys.window.setContentSize(Self.smallest)
       keys.window.layoutIfNeeded()

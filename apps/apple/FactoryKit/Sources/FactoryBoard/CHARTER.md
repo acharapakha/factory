@@ -8,6 +8,8 @@ Depends only on `FactoryModel`, `FactoryTheme`, and Apple system frameworks (`Fo
 
 One evaluator (`BoardProjection.make`) decides readiness, contradictory answer fallback to unknown/look, active work and unmatched approval inclusion, dependencies for all visible tickets, circle membership, direct holds-up counts, tracker link validation, backlog counts, and clock-derived stale/incomplete notices for both views and tests, matching `apps/web/src/page/queue-rules.ts` and `Queue.tsx` against `Tests/FactoryBoardTests/Fixtures/board-cases.json`.
 
+An item and what it asks for are one card, under the ticket's key. With one request the card leads to it, with several or a stuck item to the item. A request whose item is not shown has a card of its own. The summary and the headers count these cards, and `Board.needsYouCount` is the same number for every other screen.
+
 ## Host app wiring
 
 A host app runs `ScreenController.board(source)` and `ScreenController.queue(source)` together, keeps `@State private var boardModel = BoardModel()`, and supplies a periodic clock `now: Date`:

@@ -44,6 +44,14 @@ public enum ScreenState<Value: Sendable>: Sendable {
     case .loading, .failed: nil
     }
   }
+  /// Why there is nothing newer, when the last question failed.
+  var problem: SourceProblem? {
+    switch self {
+    case .stale(_, _, let problem): problem
+    case .failed(let problem): problem
+    case .loading, .fresh: nil
+    }
+  }
   /// When the shown answer was asked for.
   var readAt: Date? {
     switch self {

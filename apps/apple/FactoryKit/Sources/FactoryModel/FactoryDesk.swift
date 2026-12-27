@@ -255,6 +255,20 @@ public final class FactoryDesk {
     return close("The factory no longer accepts this command from here.")
   }
 
+  /// Why a confirmation that is being checked can't go on: the last question failed. Nil while an answer is on its way.
+  public var checkingProblem: String? {
+    guard confirmationStatus == .checking, let subject = confirmation?.subject else { return nil }
+    let problem: SourceProblem?
+    switch subject {
+    case .approval(let id): problem = approvals[id]?.card.state.problem ?? board.state.problem
+    case .item: problem = board.state.problem
+    case .ticket(let key):
+      problem = queue.state.problem ?? board.state.problem
+      if problem == nil, let hold = startHold(of: key), case .trackerSilent = hold { return "\(hold.text) Nothing was sent." }
+    }
+    return problem.map { "\($0.text) Nothing was sent." }
+  }
+
   public var isConfirmationValid: Bool { confirmation.map { facts($0.what, $0.subject) == $0.facts } ?? true }
 
   public func checkConfirmation() {
