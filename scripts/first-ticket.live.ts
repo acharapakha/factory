@@ -9,25 +9,22 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { moveBranch, SETTLE_TIME_MS, seedRepository } from "../apps/worker/tests/stand-ins/code-host.ts";
-import { type Machine, plan, prepare, readProject, readStack, startLogins } from "../deploy/local/factory.ts";
+import { moveBranch, SETTLE_TIME_MS } from "../apps/worker/tests/stand-ins/code-host.ts";
+import { plan, prepare, startLogins } from "../deploy/local/factory.ts";
 import { type Program, supervise } from "../deploy/local/supervisor.ts";
 import { blockers, waitForUpdate } from "../deploy/local/update.ts";
 import {
   ACCOUNT,
   codeOf,
-  emptyHome,
-  inRepository,
-  installClaude,
+  machine,
   OWNERS_NOTE,
-  ownerSteps,
   ownersTerminal,
-  repository,
+  repo,
+  testPrograms,
   until,
 } from "./first-ticket-machine.ts";
 
 const run = promisify(execFile);
-const repo = { owner: "octo", name: "widget", defaultBranch: "main" };
 
 /** When the worker is killed. After the push is the hardest moment: it went out, and nothing here knows. */
 // biome-ignore lint/suspicious/noUndeclaredEnvVars: This live proof runs directly.
@@ -37,44 +34,6 @@ const moment = process.env.FIRST_TICKET_WORKER_DIES ?? "after the push";
  * only there does the owner approve another commit than the one that was read. The rest stays the same.
  */
 const reviewed = moment === "during the join";
-
-/** A machine with the owner's three steps done, and the outside world in a folder. */
-async function machine(workType: string) {
-  const { user, env, outside, at } = await emptyHome();
-  const node = async (...args: string[]) =>
-    (await run(process.execPath, args, { cwd: repository, env: { ...env, FACTORY_LOGIN_ROOT: at.logins } })).stdout;
-  await node("deploy/local/factory.ts", "secrets");
-  const { secret, account, approvalCode, project: writeProject } = ownerSteps(at);
-  account();
-  approvalCode();
-  writeProject(true, workType);
-
-  await seedRepository({ folder: outside, repo }, { "greeting.txt": "Hello\n" }, "sha1");
-  const ticket = { identifier: "EX-1", teamId: "team-1", title: "Greet the world", description: "Say hello to all." };
-  writeFileSync(join(outside, "tickets.json"), JSON.stringify([ticket]));
-
-  const { claude, turns, tokens, faults } = installClaude(user);
-  const docker = (...args: string[]) =>
-    execFileSync("docker", args, { cwd: inRepository("deploy/local"), env, encoding: "utf8" });
-  const image = docker("image", "inspect", "sandbox-base:local", "--format", "{{index .RepoDigests 0}}").trim();
-  // biome-ignore lint/suspicious/noUndeclaredEnvVars: This live proof uses the Docker endpoint of its caller.
-  const dockerSocket = /^unix:\/\/(.*)$/.exec(process.env.DOCKER_HOST ?? "")?.[1] ?? "/var/run/docker.sock";
-  const scanner = (await node("packages/platform/scan/scripts/fetch-gitleaks.ts")).trim();
-  const project = readProject(at);
-  assert.ok(!Array.isArray(project), String(project));
-  const facts: Machine = {
-    project,
-    build: "build-1",
-    linearPlugin: "/none",
-    dockerSocket,
-    image,
-    scanner,
-    claudeProgram: claude,
-  };
-  const stack = readStack(docker("compose", "config", "--format", "json"));
-  const token = (await node("apps/api/src/main.ts", "login", "create", "desk")).trim();
-  return { user, at, env, outside, turns, tokens, faults, secret, facts, stack, project, token };
-}
 
 // Why: every part is tested alone. Only this shows that what one program writes is what the next one reads, that the
 // owner's three steps are enough for a merge, and that a killed program costs neither the work nor a second push.
@@ -107,12 +66,6 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
   await shell(local, local.command);
   report("The stack runs");
 
-  const entry = inRepository("scripts/first-ticket-program.ts");
-  const standIns: Record<string, readonly [string, ...string[]]> = {
-    "project setup": [process.execPath, entry, "setup", project.file],
-    API: [process.execPath, entry, "api"],
-    worker: [process.execPath, entry, "worker"],
-  };
   assert.deepEqual(
     rest.map(({ name }) => name),
     ["database migration", "project setup", "API", "board", "proxy", "worker", "runner"],
@@ -123,23 +76,7 @@ test("a ticket is worked on, sent back, corrected, approved and merged once, tho
     keys.push(readFileSync(join(at.runner, "key"), "utf8"));
     const issued = await startLogins(at, env, report);
     logins.push(issued.token, issued.boardToken);
-    const programs = plan(at, stack, facts, env, { stackRuns: true, afterUpdate: !!update, ...issued }).map(
-      (program) => ({
-        ...program,
-        command:
-          update === "partial" && program.name === "runner"
-            ? ([process.execPath, "-e", "process.exit(75)"] as const)
-            : (standIns[program.name] ?? program.command),
-        env: {
-          ...program.env,
-          ...(program.name in standIns && { FIRST_TICKET_OUTSIDE: outside }),
-          ...(program.name === "runner" && {
-            FACTORY_TEST_STAND_INS: "allowed",
-            FACTORY_CLAUDE_PROGRAM: facts.claudeProgram,
-          }),
-        },
-      }),
-    );
+    const programs = testPrograms({ at, stack, facts, env, outside, issued, update });
     const stop = new AbortController();
     const ready = Promise.withResolvers<void>();
     const pids = new Map<string, number>();
