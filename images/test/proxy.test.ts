@@ -197,16 +197,21 @@ test("no other host, no direct connection and no outside name", async () => {
   assert.equal(await asked(one, at, one.token, registry, "example.com"), "closed");
   const refusal = JSON.stringify({ host: registry, sent: 0, received: 0, answer: "wrong_greeting" });
   assert.ok(docker("logs", proxyId).slice(before.length).split("\n").includes(refusal));
-  const direct = `const dns = require("dns").promises; const net = require("net");
-    const reach = (host) => new Promise((done) => net.connect({ host, port: 443, timeout: 3000 })
-      .on("connect", () => done("connected")).on("error", () => done("no")).on("timeout", () => done("no")));
-    (async () => console.log(await reach("1.1.1.1"), await reach("${registry}"),
-      await dns.lookup("${registry}").catch(() => "no"), await dns.resolve("example.com").catch(() => "no")))()`;
-  assert.equal((await one.inside("node", "-e", direct)).out.trim(), "no no no no");
-  // The resolver does answer for a neighbour, so it refuses the outside names and isn't just silent.
+  const direct = `const net = require("net");
+    const reach = (host) => new Promise((done) => {
+      const socket = net.connect({ host, port: 443, timeout: 3000 });
+      const end = (answer) => { socket.destroy(); done(answer); };
+      socket.on("connect", () => end("connected")).on("error", () => end("no")).on("timeout", () => end("no"));
+    });
+    (async () => console.log(await reach("1.1.1.1"), await reach("${registry}")))()`;
+  assert.equal((await one.inside("node", "-e", direct)).out.trim(), "no no");
+  // The same resolver answers for a neighbour and refuses the outside names. /etc/hosts has no say in these questions.
   const proxyName = docker("inspect", "--format", "{{.Name}}", proxyId).slice(1);
-  const neighbour = `require("dns").promises.lookup("${proxyName}").then((a) => console.log(a.address), (e) => console.log(e.code))`;
-  assert.equal((await one.inside("node", "-e", neighbour)).out.trim(), at);
+  const resolve = `const { resolve4 } = require("dns").promises;
+    (async () => { for (const name of process.argv.slice(1))
+      console.log(await resolve4(name).then(String, (error) => error.code)); })()`;
+  const answers = await one.inside("node", "-e", resolve, proxyName, registry, "example.com");
+  assert.deepEqual(answers.out.trim().split("\n"), [at, "ESERVFAIL", "ESERVFAIL"]);
 });
 
 // Why: the networks and tokens are all that separates two runs at the one proxy they share.
