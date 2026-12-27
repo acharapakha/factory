@@ -1,0 +1,116 @@
+import Foundation
+import Observation
+
+/// One request that the owner reads and decides. It is bound to the digest that was opened: a decision is never made
+/// about another one.
+@MainActor @Observable
+public final class ApprovalController {
+  public enum Standing: Hashable, Sendable {
+    case loading
+    case failed(SourceProblem)
+    /// It waits, and what is on the screen is what a decision would be about.
+    case open
+    /// Shown, but nothing can be decided at the moment.
+    case notNow(Hold)
+    /// The same request asks for something else now. The owner has to open it anew.
+    case changed
+    /// Somebody or something else has closed it.
+    case closedElsewhere
+    /// A command about it was sent from here, and its end is not known. This says more than any request that is gone or
+    /// looks closed, for that may be the command's own doing.
+    case unsettled
+    /// Decided here.
+    case decided
+  }
+  public enum Hold: Hashable, Sendable {
+    /// The answer is old.
+    case stale
+    /// The factory takes no decision on it now.
+    case notDecidable
+    /// This app can't send a decision yet. The terminal can.
+    case notFromHere
+  }
+
+  public let id: ApprovalID
+  public let digest: Digest
+  public let card: ScreenController<ApprovalCard>
+  public let command: CommandController
+  /// How the factory wants the approval confirmed. Nil until `prepare`.
+  public private(set) var question: ApprovalQuestion?
+  /// Why `prepare` got no question.
+  public private(set) var questionProblem: SourceProblem?
+
+  @ObservationIgnored private let board: ScreenController<Board>
+  @ObservationIgnored private let source: any FactorySource
+
+  /// `board` is the one that the request was opened from. It has to go on running: a decision needs it, too.
+  public init(_ approval: ApprovalSummary, board: ScreenController<Board>, _ source: any FactorySource) {
+    id = approval.id
+    digest = approval.digest
+    self.board = board
+    self.source = source
+    card = .approval(approval.id, source)
+    command = CommandController(source)
+  }
+
+  /// A view starts it with `.task`.
+  public func run() async {
+    async let settling: Void = command.run()
+    await card.run()
+    await settling
+  }
+
+  /// It is worked out anew for each question, with the time of that moment. So what a button showed is checked again
+  /// right before anything is sent.
+  public var standing: Standing {
+    Self.standing(
+      of: id, digest: digest, command: command.state, board: board.state, card: card.state, takes: source.takesCommands,
+      at: card.now())
+  }
+  /// The one place that says whether a decision may be offered: the board, the card and the clock have to agree.
+  static func standing(
+    of id: ApprovalID, digest: Digest, command: CommandState, board: ScreenState<Board>,
+    card: ScreenState<ApprovalCard>, takes: Bool, at now: Date
+  ) -> Standing {
+    if command.isUnsettled { return .unsettled }
+    if case .done = command { return .decided }
+    guard let shown = card.value else {
+      if case .failed(let problem) = card { return problem == .gone ? .closedElsewhere : .failed(problem) }
+      return .loading
+    }
+    let listed = board.value?.approvals.first { $0.id == id }
+    if shown.digest != digest || (listed.map { $0.digest != digest } ?? false) { return .changed }
+    if !shown.isPending { return .closedElsewhere }
+    if !card.isFresh(at: now) || !board.isFresh(at: now) { return .notNow(.stale) }
+    guard let listed, listed.isDecidable, shown.isDecidable else { return .notNow(.notDecidable) }
+    return takes ? .open : .notNow(.notFromHere)
+  }
+  public var canReject: Bool { standing == .open && command.state == .ready }
+  /// Nobody approves a change that can't be read.
+  public var canApprove: Bool {
+    if canReject, case .shown = card.state.value?.change { true } else { false }
+  }
+
+  /// Asks how the approval has to be confirmed. The screen then asks the owner for that.
+  public func prepare() async {
+    guard canApprove else { return }
+    questionProblem = nil
+    do throws(SourceProblem) {
+      question = try await source.question(for: id, digest: digest)
+    } catch {
+      questionProblem = error
+    }
+  }
+  /// The owner has confirmed exactly this digest. Without a question, or without the code it asks for, nothing is sent.
+  public func approve(code: String? = nil) async {
+    guard canApprove, let question, (question == .code) == (code != nil) else { return }
+    self.question = nil
+    await command.send(.approve(id, digest: digest, code: code))
+    await card.refresh()
+  }
+  public func reject(reason: String) async {
+    guard canReject else { return }
+    await command.send(.reject(id, digest: digest, reason: reason))
+    await card.refresh()
+  }
+}

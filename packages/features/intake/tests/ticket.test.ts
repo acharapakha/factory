@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { validateProjectId, type WorkTypePackEntry } from "@acharapakha/factory-contracts";
 import type { WorkSourceIssue, WorkSourceIssueRef } from "@acharapakha/factory-ports/work-source";
-import { buildWorkItemStart, readTicket } from "../src/api/index.ts";
+import { buildWorkItemStart, chooseWorkType, readTicket } from "../src/api/index.ts";
 import { entry, project } from "./project.ts";
 
 const { projectId } = project;
@@ -255,6 +255,24 @@ test("give each try a stable item ID", async () => {
   assert.deepEqual(buildWorkItemStart(project, entry, ticket.value, 2), next);
   for (const n of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1])
     assert(!buildWorkItemStart(project, entry, ticket.value, n).ok);
+});
+
+test("refuse a selected type outside the supported list, even if it is in the pack", () => {
+  assert.deepEqual(chooseWorkType("ticket_with_review", [entry], entry.definition.typeId), {
+    ok: false,
+    error: "unsupported_work_type",
+  });
+});
+
+test("refuse a project type outside the supported list, even with a supported selection", () => {
+  const ticket: WorkTypePackEntry = {
+    ...entry,
+    definition: { ...entry.definition, typeId: "ticket_without_validation" },
+  };
+  assert.deepEqual(chooseWorkType(entry.definition.typeId, [entry, ticket], ticket.definition.typeId), {
+    ok: false,
+    error: "unsupported_work_type",
+  });
 });
 
 test("owner ticket reads accept startable states without checking blockers", async () => {

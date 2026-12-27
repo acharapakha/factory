@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
-import { ChildProcess, execFileSync } from "node:child_process";
+import { ChildProcess, execFileSync, spawn } from "node:child_process";
 import { subscribe, unsubscribe } from "node:diagnostics_channel";
-import {
+import { once } from "node:events";
+import fs, {
   chmodSync,
+  closeSync,
   existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   realpathSync,
   renameSync,
@@ -91,7 +94,10 @@ test("hostile config is ignored and the only client and pane are read-only", asy
   t.after(() => rmSync(home, { recursive: true, force: true }));
   mkdirSync(join(home, "tmux"));
   for (const name of [".tmux.conf", "tmux/tmux.conf"])
-    writeFileSync(join(home, name), `run-shell "touch ${marker}"\nset -g status on\nbind-key -n x new-window\n`);
+    writeFileSync(
+      join(home, name),
+      `run-shell "touch ${marker}"\nset -g status on\nset -g prefix C-a\nbind-key -n x new-window\n`,
+    );
   const original = process.env;
   process.env = {
     ...original,
@@ -114,7 +120,13 @@ test("hostile config is ignored and the only client and pane are read-only", asy
   assert.match(inspect(path, "list-clients", "-F", "#{client_flags}"), /read-only/);
   assert.equal(inspect(path, "list-panes", "-a", "-F", "#{pane_current_command}"), "node");
   assert.doesNotMatch(inspect(path, "show-environment", "-g"), /VIEW_CANARY/);
-  assert.doesNotMatch(inspect(path, "list-keys"), /-T (root|prefix)\s/);
+  assert.equal(inspect(path, "show-options", "-gv", "prefix"), "C-b");
+  assert.equal(inspect(path, "show-options", "-gv", "prefix2"), "None");
+  const keys = inspect(path, "list-keys")
+    .split("\n")
+    .filter((line) => /-T (root|prefix)\s/.test(line));
+  assert.equal(keys.length, 1);
+  assert.match(keys[0] ?? "", /^bind-key\s+-T prefix\s+d\s+detach-client$/);
   assert.equal(inspect(path, "show-options", "-gwv", "remain-on-exit"), "off");
   await view.close(viewer);
   await view.stop(handle);
@@ -159,12 +171,48 @@ test("a change to socket permissions ends access", async (t) => {
 });
 
 // Why: renderer loss must close viewers, fail further appends and require a clean start.
-test("losing the pane makes the view unavailable", async (t) => {
+test("losing the pane makes the view unavailable even when loss is reported late", { timeout: 5000 }, async (t) => {
+  const reportLoss = Promise.withResolvers<void>();
+  t.after(() => reportLoss.resolve());
   const { root, view, start, watch } = fixture(t);
+  let holdLoss = false;
+  const clientClosed = Promise.withResolvers<void>();
+  const childEmit = ChildProcess.prototype.emit;
+  t.mock.method(ChildProcess.prototype, "emit", function (this: ChildProcess, event: string, ...args: unknown[]) {
+    if (holdLoss && event === "close") {
+      if (this.spawnargs.includes("-D")) {
+        void reportLoss.promise.then(() => childEmit.call(this, event, ...args));
+        return true;
+      }
+      if (this.spawnargs.includes("attach-session")) clientClosed.resolve();
+    }
+    return childEmit.call(this, event, ...args);
+  });
+  const serverEmit = Server.prototype.emit;
+  t.mock.method(Server.prototype, "emit", function (this: Server, event: string, ...args: unknown[]) {
+    if (event === "connection" && args[0] instanceof Socket) {
+      const feed = args[0];
+      const emit = feed.emit;
+      t.mock.method(feed, "emit", (event: string, ...args: unknown[]) => {
+        if (holdLoss && event === "close") {
+          void reportLoss.promise.then(() => emit.call(feed, event, ...args));
+          return true;
+        }
+        return emit.call(feed, event, ...args);
+      });
+    }
+    return serverEmit.call(this, event, ...args);
+  });
   const handle = await start();
   const viewer = value(await view.open(handle, "grant", (await watch()).terminal));
+  const second = value(await view.open(handle, "grant", (await watch()).terminal));
+  holdLoss = true;
   inspect(socket(root), "kill-pane");
+  await clientClosed.promise;
+  await delay(250);
+  reportLoss.resolve();
   assert.equal(await Promise.race([viewer.ended, delay(3000, "pending", { ref: false })]), "lost");
+  assert.equal(await Promise.race([second.ended, delay(3000, "pending", { ref: false })]), "lost");
   const result = view.append(handle, { phase: "late" });
   assert.equal(result.ok ? "appended" : result.error.kind, "unavailable");
 });
@@ -177,6 +225,174 @@ test("an insecure root is unavailable before launch", async (t) => {
   const result = await view.start("run");
   assert.equal(result.ok ? "started" : result.error.kind, "unsafe");
   assert.deepEqual(readdirSync(root), []);
+});
+
+async function shown(watching: Awaited<ReturnType<typeof terminal>>, check: (screen: string) => boolean) {
+  const deadline = Date.now() + 3000;
+  for (;;) {
+    const screen = await watching.screen();
+    if (check(screen)) return screen;
+    if (Date.now() > deadline) assert.fail(screen);
+    await delay(20);
+  }
+}
+
+// Why: Ctrl-B d lets one person leave a read-only terminal without affecting other viewers or enabling other keys.
+test("Ctrl-B d detaches only the viewer that typed it while plain keys and paste stay inert", async (t) => {
+  t.mock.property(process, "env", { ...process.env, TMUX: "" });
+  const { root, view, start, watch } = fixture(t);
+  const handle = await start();
+  const path = socket(root);
+  const one = await watch();
+  const two = await watch();
+  const first = value(await view.open(handle, "grant", one.terminal));
+  const second = value(await view.open(handle, "grant", two.terminal));
+  value(view.append(handle, { phase: "before-detach" }));
+  assert.match(await shown(one, (screen) => screen.includes("before-detach")), /Detach: Ctrl-B d/);
+  await shown(two, (screen) => screen.includes("before-detach"));
+  for (const keys of ["d", "\x02x", "\x02D", "\x02\x02", "\x1b[200~\x02d\x1b[201~"]) await one.type(keys);
+  value(view.append(handle, { phase: "still-attached" }));
+  await shown(one, (screen) => screen.includes("still-attached"));
+  assert.equal(await Promise.race([first.ended, delay(100, "pending", { ref: false })]), "pending");
+  // A failed session query during detach must not freeze the other viewer.
+  let probeFailed = false;
+  failCommand(t, "list-panes", () => (probeFailed = true));
+  await one.type("\x02d");
+  assert.equal(await Promise.race([first.ended, delay(3000, "pending", { ref: false })]), "detached");
+  assert.ok(probeFailed);
+  await shown(one, (screen) => !screen.includes("before-detach"));
+  assert.equal(lstatSync(path).mode & 0o7777, 0o600);
+  value(view.append(handle, { phase: "after-detach" }));
+  await shown(two, (screen) => screen.includes("after-detach"));
+  assert.equal(await Promise.race([second.ended, delay(100, "pending", { ref: false })]), "pending");
+  assert.doesNotMatch(await one.screen(), /after-detach/);
+  const reopened = value(await view.open(handle, "grant", one.terminal));
+  await shown(one, (screen) => screen.includes("after-detach"));
+  await view.close(reopened);
+  await view.close(second);
+});
+
+// Why: the outer tmux consumes the first prefix. Following the hint must leave that client attached.
+test("nested and standalone viewers see their own detach hints", async (t) => {
+  t.mock.property(process, "env", { ...process.env, TMUX: "" });
+  const { root, view, start, watch } = fixture(t);
+  const handle = await start();
+  const standalone = await watch();
+  const direct = value(await view.open(handle, "grant", standalone.terminal));
+  const watching = await watch();
+  const { fd } = watching.terminal;
+  const outer = join(root, "outer");
+  const tty = inspect(outer, "new-session", "-d", "-P", "-F", "#{pane_tty}", "/bin/sleep", "30");
+  const client = spawn("tmux", ["-N", "-S", outer, "attach-session"], {
+    env: { PATH: process.env.PATH, HOME: "/dev/null", TERM: watching.terminal.term },
+    stdio: [fd, fd, "ignore"],
+  });
+  const closed = once(client, "close");
+  let pane: number | undefined;
+  try {
+    pane = openSync(tty, "r+");
+    const viewer = value(await view.open(handle, "grant", { fd: pane, term: "tmux-256color" }));
+    await shown(watching, (screen) => screen.includes("Detach: Ctrl-B Ctrl-B d"));
+    await shown(standalone, (screen) => screen.includes("Detach: Ctrl-B d"));
+    await watching.type("\x02\x02d");
+    assert.equal(await Promise.race([viewer.ended, delay(3000, "pending", { ref: false })]), "detached");
+    assert.equal(inspect(outer, "list-sessions", "-F", "#{session_attached}"), "1");
+    await standalone.type("\x02d");
+    assert.equal(await Promise.race([direct.ended, delay(3000, "pending", { ref: false })]), "detached");
+  } finally {
+    if (pane !== undefined) closeSync(pane);
+    inspect(outer, "kill-server");
+    await closed;
+  }
+});
+
+// Why: a missing socket revokes access, but restoring the original socket permits a fresh grant.
+test("detaching with a renamed socket preserves the renderer", async (t) => {
+  const { root, view, start, watch } = fixture(t);
+  const handle = await start();
+  const one = await watch();
+  const first = value(await view.open(handle, "grant", one.terminal));
+  const path = socket(root);
+  renameSync(path, `${path}.old`);
+  await one.type("\x02d");
+  assert.equal(await first.ended, "revoked");
+  renameSync(`${path}.old`, path);
+  value(view.append(handle, { phase: "available-again" }));
+  value(await view.open(handle, "grant", one.terminal));
+  await shown(one, (screen) => screen.includes("available-again"));
+});
+
+// Why: a client exit cannot erase a denial from an outstanding renewal.
+test("detaching during renewal waits for the grant decision", async (t) => {
+  const checking = Promise.withResolvers<void>();
+  const decision = Promise.withResolvers<boolean>();
+  let renew = false;
+  const { view, start, watch } = fixture(t, async () => {
+    if (!renew) return true;
+    checking.resolve();
+    return decision.promise;
+  });
+  const one = await watch();
+  const viewer = value(await view.open(await start(), "grant", one.terminal));
+  renew = true;
+  await checking.promise;
+  await one.type("\x02d");
+  assert.equal(await Promise.race([viewer.ended, delay(150, "pending")]), "pending");
+  decision.resolve(false);
+  assert.equal(await viewer.ended, "revoked");
+});
+
+// Why: a failed socket inspection must still settle the viewer so stop can finish.
+test("an inspection error on detach revokes the viewer and permits shutdown", async (t) => {
+  const { root, view, start, watch } = fixture(t);
+  const handle = await start();
+  const one = await watch();
+  const viewer = value(await view.open(handle, "grant", one.terminal));
+  const path = socket(root);
+  const stat = fs.lstatSync;
+  t.mock.method(fs, "lstatSync", (file: fs.PathLike, options?: fs.StatOptions) => {
+    if (file === path) throw new Error("inspection failed");
+    return stat(file, options);
+  });
+  await one.type("\x02d");
+  assert.equal(await Promise.race([viewer.ended, delay(3000, "pending", { ref: false })]), "revoked");
+  await view.stop(handle);
+});
+
+// Why: detaching after a socket swap must revoke the tampered view without touching the sibling server.
+test("detaching with Ctrl-B d after socket replacement revokes the view and leaves the other server alone", async (t) => {
+  let swapped = false;
+  const { root, view, start, watch } = fixture(t, async () => {
+    if (swapped) await delay(900, undefined, { ref: false });
+    return true;
+  });
+  const other = fixture(t);
+  const handle = await start();
+  const sibling = await other.start();
+  value(view.append(handle, { phase: "own-row" }));
+  value(other.view.append(sibling, { phase: "only-sibling" }));
+  const one = await watch();
+  const two = await watch();
+  const foreignWatch = await other.watch();
+  const first = value(await view.open(handle, "grant", one.terminal));
+  const second = value(await view.open(handle, "grant", two.terminal));
+  const foreignViewer = value(await other.view.open(sibling, "grant", foreignWatch.terminal));
+  await shown(one, (screen) => screen.includes("own-row"));
+  await shown(foreignWatch, (screen) => screen.includes("only-sibling"));
+  const path = socket(root);
+  const foreign = socket(other.root);
+  swapped = true;
+  renameSync(path, `${path}.old`);
+  symlinkSync(foreign, path);
+  await one.type("\x02d");
+  assert.equal(await Promise.race([first.ended, delay(800, "pending", { ref: false })]), "revoked");
+  assert.equal(await Promise.race([second.ended, delay(800, "pending", { ref: false })]), "revoked");
+  swapped = false;
+  const retry = await view.open(handle, "grant", one.terminal);
+  assert.equal(retry.ok ? "opened" : retry.error.kind, "unsafe");
+  assert.equal(inspect(foreign, "list-sessions", "-F", "#{session_attached}"), "1");
+  assert.equal(await Promise.race([foreignViewer.ended, delay(100, "pending", { ref: false })]), "pending");
+  assert.doesNotMatch(await one.screen(), /only-sibling/);
 });
 
 // Why: the owner can disconnect independently of a run or a grant. A fresh open must still work.

@@ -78,12 +78,15 @@ export const lockStarts = declare<[string], void>(
 
 interface LatestTry extends Intake {
   readonly status: ItemState | null;
-  /** The relay gave the start up, so the item's workflow never ran. */
+  /** The relay knows the start never arrived. */
   readonly undelivered: boolean;
 }
-const latest = `select i.${columns.replaceAll(",", ",i.")},p.status,
- exists(select from public.outbox o where o.project_id=i.project_id and o.kind=1 and o.state=3
-  and o.target_ref=i.item_id and o.dedupe_key=i.intake_id) as undelivered
+// A dead first claim was refused or expired before sending. Later claims need proof
+// that no earlier send could have lost its reply.
+export const UNDELIVERED = `exists(select from public.outbox o where o.project_id=i.project_id and o.kind=1
+  and o.target_ref=i.item_id and o.dedupe_key=i.intake_id and o.state=3
+  and (o.attempt_count=1 or o.delivery_outcome='never_sent'))`;
+const latest = `select i.${columns.replaceAll(",", ",i.")},p.status,${UNDELIVERED} as undelivered
  from public.intakes i left join public.items_projection p on (p.project_id,p.item_id)=(i.project_id,i.item_id)
  where i.try_number is not null and`;
 function decodeTry(row: Readonly<Record<string, unknown>>): LatestTry {

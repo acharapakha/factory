@@ -19,7 +19,7 @@ import type { Tx } from "../transaction.ts";
 import { publishEntries, repository } from "./activity.ts";
 import { saveApproval } from "./approvals.ts";
 import { labelCursor } from "./evidence.ts";
-import { intakeOf } from "./intakes.ts";
+import { intakeOf, over } from "./intakes.ts";
 import { itemArea, transitionEntries } from "./items.ts";
 
 export const WORKFLOW_GONE = "workflow_gone";
@@ -43,13 +43,12 @@ interface LostItem {
   readonly runs: readonly RunId[];
 }
 
-const ENDED: readonly ItemState[] = ["closed", "failed", "cancelled"];
-
 async function openItem(tx: Tx, itemId: string) {
   const [stored] = await tx.query(storedItem, itemId);
-  if (!stored && !(await intakeOf(tx, itemId))) return undefined;
-  const { status, revision } = stored ?? { status: "received" as const, revision: 0 };
-  return ENDED.includes(status) ? undefined : { status, revision };
+  if (stored) return over(stored) ? undefined : { status: stored.status, revision: stored.revision };
+  const intake = await intakeOf(tx, itemId);
+  if (!intake || over({ ...intake, status: null })) return undefined;
+  return { status: "received" as const, revision: 0 };
 }
 
 const unfinishedOf = (runs: readonly ReturnType<typeof sql.itemRuns.decode>[]) =>
