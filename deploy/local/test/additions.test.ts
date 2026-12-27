@@ -474,8 +474,9 @@ test("an active project without its file keeps its repository and team", async (
   assert.equal(next.state()?.projectId, projectId);
   assert.equal(next.state()?.state, "ready");
   assert.deepEqual([...f.rows.keys()], [projectId]);
-  // One project is one row in the owner's list.
+  // One project is one row in the owner's list, and a refused request says that the log knows why.
   assert.equal(prior.state()?.state, "refused");
+  assert.ok(f.messages.some((line) => line.includes(prior.paths.request) && line.includes("took over")));
 });
 
 // Why: maintenance takes a queue that isn't busy for idle and freezes the set of projects.

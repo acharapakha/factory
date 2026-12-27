@@ -216,7 +216,9 @@ export function additions({
     for (const other of entries()) {
       const { state, paths } = other;
       if (!state || paths.state === entry.paths.state || state.projectId !== entry.state?.projectId) continue;
-      if (state.state !== "refused") save(other, { problem: checkFailed, ...state, state: "refused", since: time() });
+      if (state.state === "refused") continue;
+      reportOnce(`A later request took over project ${state.projectId} of ${other.paths.request}.`);
+      save(other, { problem: checkFailed, ...state, state: "refused", since: time() });
     }
   }
 
