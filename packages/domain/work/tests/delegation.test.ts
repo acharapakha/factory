@@ -1,11 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import {
-  validateDelegateInput,
-  validateDelegationSettings,
-  validateSettingsPatchForProject,
-  validateToolInput,
-} from "@acharapakha/factory-contracts";
+import { validateDelegateInput, validateDelegationSettings, validateToolInput } from "@acharapakha/factory-contracts";
 import { type DelegationEvent, type DelegationState, delegationDefaults, delegationTransition } from "../src/index.ts";
 import { assignmentId, projectId, turnSeq } from "./ids.ts";
 import { readPack } from "./pack.ts";
@@ -73,7 +68,6 @@ test("the delegation tool has a closed input and the project setting stays off a
     helperTimeMs: 1800000,
   });
   assert.equal(validateDelegationSettings({ ...settings, helperTimeMs: 0 }), false);
-  assert.equal(validateSettingsPatchForProject({ "project.delegation": settings }), false);
   const { plan } = request();
   assert.ok(validateDelegateInput(plan));
   assert.ok(validateToolInput("delegate", plan).ok);

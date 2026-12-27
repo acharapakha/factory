@@ -263,11 +263,7 @@ async function selectRuntime(
       settingsSnapshotRef: settings.snapshotRef.id,
       compatibilityEvidenceRef,
     };
-    const values = settings.values;
-    const delegation = "project.delegation" in values ? values["project.delegation"] : undefined;
-    const helpersEnabled =
-      !!delegation && typeof delegation === "object" && "enabled" in delegation && delegation.enabled === true;
-    return { runtime, tag, helpersEnabled };
+    return { runtime, tag, helpersEnabled: selected.helpers === true };
   }
 }
 

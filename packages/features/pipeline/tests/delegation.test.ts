@@ -5,7 +5,7 @@ import { aFence } from "@acharapakha/factory-testkit";
 import { ApplicationFailure } from "@temporalio/workflow";
 import { readHelperResult } from "../src/activities/index.ts";
 import type { Fakes } from "./contract-checks.ts";
-import { ANOTHER_RUNTIME, AT, DIGEST, type Item, Lab, PROJECT, SETTINGS, stage, task, withHelpers } from "./harness.ts";
+import { ANOTHER_RUNTIME, AT, DIGEST, type Item, Lab, PROJECT, stage, task } from "./harness.ts";
 
 let lab: Lab;
 before(async () => {
@@ -245,9 +245,11 @@ test("replay without a helper marker starts no implementation timer", async () =
     const history = await lab.env.client.workflow.getHandle(`wi/${item.itemId}`).fetchHistory();
     const payload = history.events
       ?.map((e) => e.activityTaskCompletedEventAttributes?.result?.payloads?.[0])
-      .find((p) => p?.data && Buffer.from(p.data).toString().includes("snapshotHash"));
+      .find((p) => p?.data && Buffer.from(p.data).toString().includes("stageRuntimeRef"));
     assert.ok(payload);
-    payload.data = Buffer.from(JSON.stringify(withHelpers(SETTINGS)));
+    const resolved = JSON.parse(Buffer.from(payload.data ?? []).toString());
+    assert.equal(resolved.variant, "resolved");
+    payload.data = Buffer.from(JSON.stringify({ ...resolved, helpers: true }));
     await lab.replay(history);
   });
 });

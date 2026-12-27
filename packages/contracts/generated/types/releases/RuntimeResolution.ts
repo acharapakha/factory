@@ -10,6 +10,10 @@ export type RuntimeResolution =
       runtimeManifestRef: Id;
       compatibilityEvidenceRef: Id;
       selectionRevision: number;
+      /**
+       * The writer of this project may ask for helpers. Absent means no.
+       */
+      helpers?: true;
     }
   | {
       variant: "unavailable";

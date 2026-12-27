@@ -30,6 +30,7 @@ const ALLOWED_ENV: ReadonlySet<string> = new Set([
   "FACTORY_AGY_PROGRAM",
   "FACTORY_DATA_ROOT",
   "FACTORY_DOCKER_SOCKET",
+  "FACTORY_HELPERS",
   "FACTORY_HOST_ID",
   "FACTORY_MCP_URL",
   "FACTORY_NAMESPACE_MODE",
@@ -82,6 +83,7 @@ export interface HostSettings {
   readonly image: string;
   readonly scanner: string;
   readonly traces?: { build: string; url: string };
+  readonly helpers: boolean;
   readonly profileId: string;
   readonly profiles: SettingsValues["user.model_profiles.{id}"];
   readonly codexProgram?: string;
@@ -179,6 +181,7 @@ export function parseHostSettings(env: Readonly<Record<string, string | undefine
     image,
     scanner: path("FACTORY_SCANNER"),
     ...(build && url && port && Number(port) <= 65535 && { traces: { build, url } }),
+    helpers: env.FACTORY_HELPERS === "on",
     profileId,
     profiles,
     claude: { program: claudeProgram(env), model, effort },

@@ -5,7 +5,7 @@ import { validateCommonPackDefaults, validatePolicyPreset } from "@acharapakha/f
 import { digest } from "@acharapakha/factory-contracts/digest";
 import type { ResolutionInputs } from "@acharapakha/factory-domain/settings";
 import { parse } from "yaml";
-import { parseProjectFile, SERVED_TOOLS } from "../src/api/index.ts";
+import { parseProjectFile, SERVED_TOOLS, servedTools } from "../src/api/index.ts";
 
 function fixture<T>(path: string, check: (input: unknown) => input is T) {
   const input: unknown = parse(readFileSync(new URL(`../../../packs/pack-core/${path}.yaml`, import.meta.url), "utf8"));
@@ -66,11 +66,14 @@ test("projects keep the tool digest they had before delegation", () => {
   );
 });
 
-// A staged plan needs both a checkpoint and a workflow that can act on it.
-test("project setup refuses delegation before a ticket can start", () => {
-  assert.deepEqual(parseProjectFile(`${file}\n  project.delegation: { enabled: true }`, defaults), {
+// Why: a chat, a service and the API write settings. Only the owner's own line in this file may switch helpers on.
+test("helpers are a launch switch, not a setting", () => {
+  assert.deepEqual(servedTools(true), ["delegate", ...SERVED_TOOLS]);
+  assert.deepEqual(servedTools(false), SERVED_TOOLS);
+  assert.equal(parseProjectFile(`${file}\n  project.delegation: { enabled: true }`, defaults).ok, false);
+  assert.deepEqual(parseProjectFile(`${file}\nhelpers: 1`, defaults), {
     ok: false,
-    error: { code: "delegation_unavailable", line: 19 },
+    error: { code: "invalid_helpers", line: 19 },
   });
 });
 
@@ -83,6 +86,7 @@ test("setup checks the launch switches without storing them", () => {
     'criticalPaths: ["infra/**"]',
     "allowedHosts: [registry.npmjs.org]",
     "passthrough: false",
+    "helpers: true",
     "approvalCode: false\npassthrough: true",
   ])
     assert.deepEqual(parseProjectFile(`${file}\n${line}`, defaults), without);

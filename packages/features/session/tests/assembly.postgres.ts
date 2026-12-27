@@ -622,11 +622,7 @@ test("delegation writer commits without a change, helper commits report-only, an
   const enabled: AssemblyHost = {
     ...host,
     delegationRole: async () => "writer",
-    async snapshot(identity, req) {
-      const saved = await host.snapshot(identity, req);
-      const delegation = { enabled: true, maxDepth: 1, maxHelpers: 4, maxRounds: 2, helperTimeMs: 60_000 };
-      return { ...saved, values: { ...saved.values, "project.delegation": delegation } };
-    },
+    helpers: true,
   };
   const assemble = recordAssembly(enabled).run;
   const storedBytes = new Map<string, Uint8Array>();

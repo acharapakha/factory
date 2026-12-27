@@ -26,7 +26,7 @@ import {
 import { intakeActivities } from "@acharapakha/factory-features/intake/activities";
 import { messagingActivities } from "@acharapakha/factory-features/messaging/activities";
 import { pipelineActivities, readInterruption } from "@acharapakha/factory-features/pipeline/activities";
-import { SERVED_TOOLS } from "@acharapakha/factory-features/projects/api";
+import { servedTools } from "@acharapakha/factory-features/projects/api";
 import { promotionActivities } from "@acharapakha/factory-features/promotion/activities";
 import { ingestJournalActivity } from "@acharapakha/factory-features/recovery/activities";
 import { releaseLeasesActivity } from "@acharapakha/factory-features/resources/activities";
@@ -64,6 +64,7 @@ export interface ControlOptions extends Omit<ShippingOptions, "workTypes" | "wri
   readonly brokerContext: ProjectContext;
   readonly reader: StepOptions["reader"];
   readonly build: string;
+  readonly helpers?: boolean;
   readonly packs: Packs;
   readonly defaults: Parameters<typeof takeSnapshot>[0]["defaults"];
   readonly files: ArtifactStore;
@@ -128,6 +129,7 @@ const listed = (handlers: Handlers) => activityNames.flatMap((name) => handlerOf
 /** Every control activity of one project, bound to its storage, its files and its code host. */
 export function controlActivities(options: ControlOptions): readonly ImplementedActivity[] {
   const { context, brokerContext, machineId, build, packs, defaults, files, host, repository, service } = options;
+  const { helpers = false } = options;
   const { catalogue, common, roles, workTypes, shippedPacks } = packs;
   const settings = { context, machineId, workTypes, defaults };
   const snapshot: AssemblyHost["snapshot"] = (identity, request) => takeSnapshot(settings, identity, request);
@@ -149,7 +151,7 @@ export function controlActivities(options: ControlOptions): readonly Implemented
     ...unsupported,
     ...stepActivities(options),
     ...listed(settingsActivities(settings)),
-    ...listed(promotionActivities({ context, workTypes: packs.packedWorkTypes, snapshot })),
+    ...listed(promotionActivities({ context, workTypes: packs.packedWorkTypes, snapshot, helpers })),
     ...listed(
       schedulingActivities({
         context,
@@ -163,7 +165,8 @@ export function controlActivities(options: ControlOptions): readonly Implemented
       context,
       packs: loaded,
       catalogue,
-      servedTools: SERVED_TOOLS,
+      servedTools: servedTools(helpers),
+      helpers,
       delegationRole: async (request) =>
         request.delegation?.variant === "helper"
           ? "helper"
@@ -199,6 +202,7 @@ export function controlActivities(options: ControlOptions): readonly Implemented
       pipelineActivities({
         joinLabels,
         context,
+        helpers,
         hostId: machineId,
         producer: service,
         servingBuild: build,
