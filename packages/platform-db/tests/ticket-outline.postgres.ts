@@ -309,6 +309,19 @@ test("failure, cancellation, lost workflow and rollback keep outlines atomic wit
   assert.equal((await readItem(ctx, "item-ci"))?.endReason, "ci_failed:check-name:more");
   assert.equal((await readItem(ctx, "item-early"))?.endReason, "unlisted_reason");
 
+  for (const reasonRef of [
+    "direction_declined",
+    "brief_withheld",
+    "report_withheld",
+    "invalid_brief",
+    "invalid_report",
+    "runtime_revoked",
+  ]) {
+    const id = `item-${reasonRef}`;
+    await move(id, 1, { fromState: "received", toState: "failed", reasonRef });
+    assert.deepEqual(await outlinesFor(id), [`Failed. Reason: ${reasonRef}.`]);
+  }
+
   await move("item-cancel", 1, {
     fromState: "received",
     toState: "running",

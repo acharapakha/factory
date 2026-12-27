@@ -115,7 +115,8 @@ async function assess(
         return { ...exit, evidence: assessment.evidence };
       case "pending":
         if (state.workDefinition.typeId === "research") {
-          await run.waitUntil(() => run.directionVisit === traversalId);
+          // The relay can give up on the signal after the owner has already answered.
+          await run.waitUntil(() => run.directionVisit === traversalId, 10 * 60_000);
           run.directionVisit = null;
         } else await (shipped ? run.settle : run.waitUntil).call(run, () => false, reconcileBackoffMs(misses));
         break;

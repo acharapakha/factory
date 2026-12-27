@@ -18,6 +18,7 @@ import {
   fenceAttempt,
   openRepositories,
   type ProjectContext,
+  recordActivity,
   recordAssembly,
   recordCitation,
   recordSnapshot,
@@ -239,6 +240,48 @@ export async function startRun(
   const resume = (current: typeof fence) =>
     recordAssembly(context, { ...request, fence: current, resumeFromDigest: assemblyDigest }, data);
   return { itemId, assignmentId, runId, fence, receipt, assembly, content, token, issue, logicalTurn, replace, resume };
+}
+
+/** Complete a research turn with a stored artifact, as the checkpoint and run transition would. */
+export async function sealResearch(
+  project: LiveProject,
+  result: { kind: "brief" | "report"; itemId: string; runId: string; resultDigest: Digest; size: number },
+) {
+  const { projectId, context, asOwner } = project;
+  const { kind, itemId, runId, resultDigest, size } = result;
+  const artifactId = `checkpoint-${runId}`;
+  const labels = untrusted(runId);
+  await recordActivity(
+    context,
+    { workflowId: artifactId, effectSeq: 1, operation: "save", input: {} },
+    async (ops) => ({
+      result: true,
+      artifacts: [
+        {
+          artifactId,
+          mediaKind: `research_${kind}`,
+          digest: resultDigest,
+          storageRef: resultDigest,
+          size,
+          labels,
+          contexts: [{ kind: "item", id: itemId }],
+          aggregate: { kind: "item", id: itemId },
+          inputs: [],
+          labelCursor: await ops.labelCursor(),
+          provenance: project.provenance(artifactId, labels),
+        },
+      ],
+    }),
+  );
+  await asOwner(
+    "update public.turns set reserved=false,checkpoint_id=$3,command_digest=$4,checkpoint=$5 where project_id=$1 and run_id=$2",
+    [projectId, runId, artifactId, Buffer.alloc(32), JSON.stringify({ resultDigest, disposition: { labels } })],
+  );
+  await asOwner(`update public.run_fences set run_state='{"tag":"completed"}' where project_id=$1 and run_id=$2`, [
+    projectId,
+    runId,
+  ]);
+  return { artifactId, labels };
 }
 
 function snapshot(context: ProjectContext, name: string, machineId: string) {
