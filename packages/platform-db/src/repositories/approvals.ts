@@ -6,6 +6,7 @@ import type { ProjectContext } from "../bindings.ts";
 import { type RefusalCode, StorageRefusal, TransactionError } from "../errors.ts";
 import * as sql from "../statements/approvals.ts";
 import * as effects from "../statements/effects.ts";
+import { releaseFinished } from "../statements/items.ts";
 import { type AutomaticReturnRecord, type SentBack, save } from "../statements/ship.ts";
 import { clock } from "../statements/step-up.ts";
 import { principalKey, type Tx } from "../transaction.ts";
@@ -423,7 +424,10 @@ export async function saveApproval(
   // A use is not an answer. A run that waits has no receiver for its answer yet.
   if (waiter.kind !== "item" || state.tag === "pending" || state.tag === "consumed") return;
   // The item ended first, and an ended item takes no signals.
-  if (state.tag === "voided" && state.cause === "item_cancelled") return;
+  if (state.tag === "voided" && state.cause === "item_cancelled") {
+    await tx.query(releaseFinished, waiter.itemId);
+    return;
+  }
   await enqueueIntent(tx, project, {
     kind: "dispatch",
     target: waiter.itemId,

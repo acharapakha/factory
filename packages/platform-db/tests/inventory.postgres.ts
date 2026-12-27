@@ -35,6 +35,9 @@ test("operator inventory waits for starts and checks every stored project", asyn
       for (const id of [active, evaluation]) {
         await db.query(`set app.project_id='${id}'`);
         await db.query("delete from public.run_fences where run_id='new'");
+        await db.query("delete from public.outbox");
+        await db.query("delete from public.command_receipts");
+        await db.query("delete from public.items_projection");
         await db.query("delete from public.intakes where intake_id='fresh'");
       }
       await db.query("delete from public.project_grants where principal_id=$1", [key]);
@@ -115,6 +118,24 @@ test("operator inventory waits for starts and checks every stored project", asyn
 
   await db.query(`update public.intakes set record='{"disposition":"dismissed"}'`);
   assert.deepEqual(await directory.inventory(owner), { ...empty, projects });
+  // A dead dispatch still needs attention unless the exact start, receipt or target accounts for it.
+  await db.query(
+    `insert into public.command_receipts values
+    ($1,'owner','cancel',$1,sha256('cancel'::bytea),'{"disposition":"declined"}')`,
+    [active],
+  );
+  await db.query(
+    `insert into public.outbox(project_id,id,kind,dedupe_key,target_ref,contract,payload,state,created_at,next_try,attempt_count,delivery_outcome,receipt_key,preconditions)
+    values ($1,gen_random_uuid(),1,'fresh','ticket','urn:factory:pipeline:BoundIntakeSignal:1','{}',3,now(),now(),2,'never_sent',null,null),
+           ($1,gen_random_uuid(),1,$1::uuid::text,'ticket','urn:factory:pipeline:OwnerCommand:1','{"variant":"cancel"}',3,now(),now(),1,'workflow_missing',$1,'{}'),
+           ($1,gen_random_uuid(),1,'result','other','urn:factory:pipeline:PipelineApprovalResolved:1','{}',3,now(),now(),1,'target_not_found',null,null)`,
+    [active],
+  );
+  assert.deepEqual((await directory.inventory(owner)).openKinds, ["deliveries"]);
+  await db.query(`insert into public.items_projection values ($1,'other','task','failed',0,'{}',null,'[]',1,'end')`, [
+    active,
+  ]);
+  assert.equal((await directory.inventory(owner)).idle, true);
   await db.query(`set app.project_id='${evaluation}'`);
   // An evaluation can have a run before there is an item or even an intake.
   await db.query(

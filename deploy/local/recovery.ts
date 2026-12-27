@@ -308,6 +308,7 @@ async function compare(snapshot: Inventory, address: string, projectId: string) 
     }
     // Inventory includes a final operation only for an unsettled step or an unreleased reservation.
     for (const { operationId, itemId, state, stepTags } of project.effects) {
+      if (state === "planned" && stepTags.length === 0) continue;
       const tags = stepTags.map((tag) => tag ?? "missing tag").join(", ");
       const pending = tags ? ` (pending steps or reservations: ${tags})` : "";
       const operation = `${id} operation ${operationId} is ${state}${pending}`;

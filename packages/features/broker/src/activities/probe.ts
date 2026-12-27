@@ -152,8 +152,9 @@ async function settle(tx: BrokerTransaction, op: BrokerOperation, stepId: string
  */
 function settleTime(deps: Probes, op: BrokerOperation, stepId: string, state: StepState) {
   if (
-    (state.tag !== "reconciling" && state.tag !== "needs_owner") ||
-    state.invocation !== "reserved" ||
+    state.tag === "verified" ||
+    state.tag === "observed" ||
+    ("invocation" in state && state.invocation === "consumed") ||
     answered(op, stepId)
   )
     return { absenceAuthoritativeAfter: "never" };
@@ -193,12 +194,7 @@ export async function probe(deps: BrokerDependencies, input: StepProbeRequest): 
   });
 }
 
-async function readProbe(
-  deps: Probes,
-  op: BrokerOperation,
-  stepId: string,
-  current: Extract<StepState, { tag: "observed" | "reconciling" | "needs_owner" }>,
-) {
+async function readProbe(deps: Probes, op: BrokerOperation, stepId: string, current: StepState) {
   // The whole read has to come after the settle time. What appears while it runs may be missing from it.
   const at = deps.clock.now();
   const lastDispatchAt = required(current.lastDispatchAt, "missing_dispatch_time");
@@ -244,16 +240,30 @@ async function checkStep(
     if (input.from === "observed") await verify(tx, op, previous);
     return { result: previous.result };
   }
+  const current = beginProbe(op, stepId);
+  if (current.tag !== "observed" && current.tag !== "reconciling") throw new Refusal("step_not_dispatched");
+  return recordProbe(deps, tx, op, await readProbe(deps, op, stepId, current), input.from === "observed");
+}
+
+function beginProbe(op: BrokerOperation, stepId: string) {
+  const state = receipt(op, stepId);
   // The writer may have died before recording either success or ambiguity.
   if (state.tag === "dispatching") move(op, stepId, { type: "call_ambiguous" });
   if (receipt(op, stepId).tag === "uncertain") move(op, stepId, { type: "reconcile_started" });
-  const current = receipt(op, stepId);
-  if (current.tag !== "observed" && current.tag !== "reconciling") throw new Refusal("step_not_dispatched");
-  const { observation, at, type, settlesAt } = await readProbe(deps, op, stepId, current);
-  const { result } = observation;
+  return receipt(op, stepId);
+}
+
+async function recordProbe(
+  deps: Probes,
+  tx: BrokerTransaction,
+  op: BrokerOperation,
+  { observation, at, type, settlesAt }: Awaited<ReturnType<typeof readProbe>>,
+  verifyMatch: boolean,
+) {
+  const { result, stepId } = observation;
   if (type === "probe_present_matching") {
     // An observed dispatch can also be a lost reply. Prove and consume it in the same transaction.
-    if (input.from === "observed") await verify(tx, op, observation);
+    if (verifyMatch) await verify(tx, op, observation);
   } else if (type === "probe_present_conflicting") move(op, stepId, { type });
   else {
     if (type === "probe_absent_authoritative") await settle(tx, op, stepId, false);
@@ -286,26 +296,33 @@ export function reconcile(deps: BrokerDependencies, input: StepReconciliation) {
 export async function recoverShipment(deps: Probes & { context: ProjectContext }, operationId: string) {
   return recoveryStore(deps.context).transaction(operationId, async (tx) => {
     const op = required(tx.operation, "unknown_operation");
-    const pending = op.plan.steps.find(({ receipt: r }) =>
-      ["dispatching", "observed", "uncertain", "reconciling"].includes(r.tag),
-    );
-    // As for a lost reply, verify and settle a matching probe under the same lock.
-    if (pending) {
-      await checkStep(deps, { operationId, stepId: pending.stepKey, scope: op.proposal.scope, from: "observed" }, tx);
-      if (receipt(op, pending.stepKey).tag === "needs_owner") return "needs_owner";
-    }
     const owner = tx.verifiedOwner;
     const decisionRef = randomUUID();
+    // A cached match or absence can predate a late write. Read the whole operation before deciding.
+    const probes = [];
     for (const { stepKey, receipt: state } of op.plan.steps) {
+      if (!state.attempts) continue;
+      if (!owner && !["dispatching", "observed", "uncertain", "reconciling"].includes(state.tag)) continue;
+      probes.push(await readProbe(deps, op, stepKey, beginProbe(op, stepKey)));
+    }
+    if (
+      owner &&
+      probes.some(({ type, observation }) => {
+        if (type === "probe_absent_authoritative") return false;
+        // A late match contradicts a prior release. Abandoning would record that write as absent.
+        const { tag } = receipt(op, observation.stepId);
+        return type !== "probe_present_matching" || tag === "proposed" || tag === "denied";
+      })
+    )
+      return "needs_owner";
+    for (const probe of probes) {
+      const { observation, type } = probe;
+      const stepKey = observation.stepId;
+      const current = receipt(op, stepKey);
+      if (current.tag === "observed" || current.tag === "reconciling") await recordProbe(deps, tx, op, probe, true);
+      const state = receipt(op, stepKey);
       if (state.tag !== "needs_owner") continue;
       if (!owner) return "needs_owner";
-      if (state.applied === "not_applied" && state.invocation === "released") {
-        move(op, stepKey, { type: "owner_abandon", decisionRef });
-        op.resolution = { owner, decisionRef };
-        continue;
-      }
-      const { type, observation } = await readProbe(deps, op, stepKey, state);
-      if (type !== "probe_present_matching" && type !== "probe_absent_authoritative") return "needs_owner";
       const matched = type === "probe_present_matching";
       if (state.invocation === "reserved") await settle(tx, op, stepKey, matched);
       move(
@@ -315,6 +332,7 @@ export async function recoverShipment(deps: Probes & { context: ProjectContext }
       );
       op.resolution = { owner, decisionRef, evidenceRef: observation.ref };
     }
+    if (op.plan.steps.some(({ receipt }) => receipt.tag === "needs_owner")) return "needs_owner";
     if (partialState(op.plan.steps).unresolved.length) return "pending";
     // A verified push can leave a partial operation when the item ends before the merge.
     if (op.plan.tag === "in_progress") {
@@ -327,7 +345,7 @@ export async function recoverShipment(deps: Probes & { context: ProjectContext }
       const end = operationTransition(op.plan, { type: "owner_resolved", decision: "abandon", decisionRef });
       if (!end.ok) throw new Refusal("invalid_transition");
       op.plan = end.value.state;
-      op.resolution ??= { owner, decisionRef };
+      op.resolution = { owner, decisionRef, evidenceRef: required(probes.at(-1), "no_probe").observation.ref };
     }
     return "settled";
   });

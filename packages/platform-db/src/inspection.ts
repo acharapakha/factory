@@ -18,7 +18,7 @@ async function readProject(client: Client, projectId: string) {
   const scope = await client.query("select current_setting('app.project_id') as id");
   if (scope.rows[0]?.id !== projectId) throw new Error("Project scope unavailable");
 
-  const work = await client.query(`${sql.inventoryWork} order by item_id`);
+  const work = await client.query(`${sql.OPEN_WORK} order by item_id`);
   // Temporal can still be finishing a workflow after its last database write.
   const ended = await client.query(`select item_id as id, true as item from public.items_projection
     where status in ('failed','closed','cancelled')

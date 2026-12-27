@@ -74,7 +74,8 @@ const isRef = (value: object): value is Ref => validateContract("urn:factory:com
 export const over = (item: ReturnType<typeof sql.latestTry.decode> | { status: ItemState }) =>
   item.status === null ? item.record.disposition === "dismissed" || item.undelivered : ended.includes(item.status);
 
-const activeTries = async (query: Tx["query"]) => (await query(sql.openTries)).filter((found) => !over(found));
+const activeTries = async (query: Tx["query"]) =>
+  (await query(sql.openTries)).filter((found) => found.status !== null || !over(found));
 
 /** The oldest ticket at work in this project, if there is one. */
 export const openTicket = async (query: Tx["query"]) => (await activeTries(query))[0];
@@ -175,11 +176,11 @@ export async function submitIntake(
         return { variant: "declined", decline: refuse(WORK_TYPE_RELEASE_MISMATCH) };
     }
     const [last] = await tx.query(sql.latestTry, connectorInstanceId, sourceObjectId);
-    const running = last !== undefined && !over(last);
+    const active = await activeTries(tx.query);
+    const running = last !== undefined && active.some(({ itemId }) => itemId === last.itemId);
     if (running && last.workType !== workType)
       return { variant: "declined", decline: refuse(`${WORK_TYPE_MISMATCH}:${last.itemId}`) };
     if (!running) {
-      const active = await activeTries(tx.query);
       if (active[0] && active.length >= maxOpen)
         return { variant: "declined", decline: refuse(`${OPEN_ITEM}:${active[0].itemId}`) };
       if (last) {

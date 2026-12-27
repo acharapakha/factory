@@ -386,6 +386,7 @@ async function inventoryProof(t: TestContext) {
   await owner.query(
     `insert into public.items_projection values
        ($1,'ticket','task','closed',0,'{}',null,'[]',8,'end'),
+       ($1,'turn','task','closed',0,'{}',null,'[]',8,'end'),
        ($1,'active','task','delivered',0,'{}',null,'[]',4,'merged')`,
     [b],
   );
@@ -471,15 +472,6 @@ async function inventoryProof(t: TestContext) {
     runs: [],
     deliveries: [
       { id: a, kind: "dispatch", state: "pending", target: "ticket", contract: start, code: null, outcome: null },
-      {
-        id: b,
-        kind: "dispatch",
-        state: "dead",
-        target: "lost",
-        contract: start,
-        code: null,
-        outcome: "retry_exhausted",
-      },
       { id: c, kind: "wake", state: "pending", target: null, contract: null, code: null, outcome: null },
     ],
     turns: [],
@@ -490,11 +482,14 @@ async function inventoryProof(t: TestContext) {
     projectId: b,
     lifecycle: "suspended",
     intakes: [],
-    endedItemIds: ["ticket"],
+    endedItemIds: ["ticket", "turn"],
     endedRunIds: ["over"],
     stepIds: ["open"],
     endedStepIds: ["ended"],
-    items: [{ itemId: "active", status: "delivered", revision: 4 }],
+    items: [
+      { itemId: "active", status: "delivered", revision: 4 },
+      { itemId: "ticket", status: "closed", revision: 8 },
+    ],
     runs: [
       { runId: "new", itemId: null, phase: "requested", revision: 0 },
       { runId: "run", itemId: "ticket", phase: "recovering", revision: 3 },
@@ -526,14 +521,14 @@ async function inventoryProof(t: TestContext) {
 
   // Even an ended item can retain a turn. Check the installed inventory used after the API stops.
   await owner.query(
-    "insert into public.stage_turns values ($1,'ticket','ship','delivery',1,false,true,now(),'claim',now(),null)",
+    "insert into public.stage_turns values ($1,'turn','ship','delivery',1,false,true,now(),'claim',now(),null)",
     [b],
   );
   const retained = await installed.inventory(config);
   assert.ok(typeof retained === "object" && retained.state === "complete");
   assert.deepEqual(retained.projects[1]?.items, [
     ...suspended.items,
-    { itemId: "ticket", status: "closed", revision: 8 },
+    { itemId: "turn", status: "closed", revision: 8 },
   ]);
   await owner.query("update public.stage_turns set active=false,released_at=now()");
 
@@ -586,7 +581,7 @@ async function inventoryProof(t: TestContext) {
   assert.deepEqual(await inspect(), report);
   assert.match(wire.sent, /begin isolation level repeatable read read only/);
   const setup = { ...pending, projectId: c, lifecycle: "provisioning", intakes: [], deliveries: [] };
-  suspended.items.push({ itemId: "later", status: "delivered", revision: 1 });
+  suspended.items.splice(1, 0, { itemId: "later", status: "delivered", revision: 1 });
   assert.deepEqual(await installed.inventory(config), { state: "complete", projects: [pending, suspended, setup] });
 
   const partial = {
@@ -1768,6 +1763,9 @@ test("a ticket has one item at work, and a new try after its end", async (t) => 
   };
   assert.equal((await relayOnce(control, target))?.state, "dead");
   assert.equal((await readWork(control, "item-ticket-2-1"))?.intake?.undelivered, true);
+  // Earlier starts are still pending in this fixture. Only the dead first send is accounted for.
+  assert.equal(await session.hasOpenItems(control), true);
+  await owner.query("update public.outbox set state=2 where kind=1 and state=1");
   assert.equal(await session.hasOpenItems(control), false);
   assert.deepEqual((await session.readAdmission(control)).activeItemIds, []);
   assert.deepEqual(item(await start("Eight", "ticket-2")), ["applied", "item", "item-ticket-2-2"]);
@@ -6409,7 +6407,8 @@ test("stage turns grant one claimant per traversal, including across retries and
   const { ctx, other, owner } = project;
   const a = stageItem(project, "a");
   const b = stageItem(project, "b");
-  await Promise.all([a.enter(1, "first", "agent"), b.enter(1, "first", "agent")]);
+  await a.enter(1, "first", "agent");
+  await b.enter(1, "first", "agent");
   assert.deepEqual(
     await raceWrites(
       owner,
@@ -6446,13 +6445,15 @@ test("stage turns hand off atomically and queue returns before new work in arriv
   await assert.rejects(a.take("first", "one"), /stale_revision/);
   assert.deepEqual(await listStageTurns(ctx, "agent"), []);
   await b.enter(1, "other", "delivery");
-  assert.deepEqual(await Promise.all([a.take("second", "one"), b.take("other", "two")]), ["granted", "granted"]);
+  assert.equal(await a.take("second", "one"), "granted");
+  assert.equal(await b.take("other", "two"), "waiting");
   assert.equal(await b.take("other", "one"), "waiting");
   await fresh.enter(1, "new", "agent");
   // The edge is checked after the handoff. Its refusal must roll both writes back.
   await assert.rejects(a.enter(3, "again", "agent", 0), /Invalid edge/);
   assert.equal(await a.take("second", "one"), "granted");
   await a.enter(3, "again", "agent", 1);
+  assert.equal(await b.take("other", "two"), "granted");
   await b.enter(2, "retry", "agent");
   assert.deepEqual(await listStageTurns(ctx, "delivery"), []);
   assert.deepEqual(await listStageTurns(ctx, "agent"), [
@@ -6465,6 +6466,23 @@ test("stage turns hand off atomically and queue returns before new work in arriv
   await a.enter(3, "again", "agent", 1);
   assert.equal(await a.take("again", "one"), "waiting");
   assert.equal(await a.take("again", "two"), "granted");
+  assert.equal(await fresh.take("new", "three"), "waiting");
+  assert.equal(await b.take("retry", "two"), "granted");
+  assert.equal(await fresh.take("new", "three"), "granted");
+});
+
+// A waiter cannot jump a return by polling first. A paused return must not stall the queue.
+test("stage turns grant the oldest runnable return before fresh work", async (t) => {
+  const project = await freshProjects(t, "priority");
+  const fresh = stageItem(project, "fresh");
+  const back = stageItem(project, "back");
+  await fresh.enter(1, "new", "agent");
+  await back.enter(1, "ship", "delivery");
+  await back.take("ship", "one");
+  await back.enter(2, "fix", "agent");
+  assert.equal(await fresh.take("new", "two"), "waiting");
+  await back.move(3, "running", "paused");
+  assert.equal(await fresh.take("new", "two"), "granted");
 });
 
 // A stage without a turn ends the previous claim. Closing a delivery must preserve its release time.
@@ -6524,6 +6542,48 @@ test("stage turns stay held through stopping and release once on cancellation", 
   assert.deepEqual(await cancel(), await cancel());
   assert.deepEqual(await listStageTurns(project.ctx, "delivery"), []);
   await assert.rejects(a.take("last", "one"), /stale_revision/);
+});
+
+// Failure and cancellation can both precede cleanup on the host.
+for (const outcome of ["failed", "cancelled"] as const)
+  test(`a terminal claim waits for the host after the item is ${outcome}`, async (t) => {
+    const project = await freshProjects(t, outcome);
+    const item = stageItem(project, "ticket");
+    await item.enter(1, "work", "agent");
+    await item.take("work", "one");
+    if (outcome === "cancelled") {
+      await item.move(2, "running", "stopping");
+      await item.move(3, "stopping", outcome);
+    } else await item.move(2, "running", outcome);
+    assert.equal((await listStageTurns(project.ctx, "agent")).length, 1);
+    assert.equal(await session.hasOpenItems(project.ctx), true);
+    const next = stageItem(project, "next");
+    await next.enter(1, "work", "agent");
+    assert.equal(await next.take("work", "two"), "waiting");
+  });
+
+// An operation can outlast the stage that sent it.
+test("a pending shipment without a delivery turn still holds the build and the next delivery", async (t) => {
+  const project = await freshProjects(t, "shipment");
+  const { ctx, owner } = project;
+  const old = stageItem(project, "old");
+  await old.enter(1, "publish", "delivery");
+  await old.take("publish", "one");
+  await owner.query(`set app.project_id='${ctx.projectId}'`);
+  await owner.query(
+    `insert into public.operations values
+    ($1,'ship','ship','digest','{"scope":{"itemId":"old"}}','needs_owner','digest','{}')`,
+    [ctx.projectId],
+  );
+  await assert.rejects(old.enter(2, "fix", "agent"), /stale_revision/);
+  await old.move(2, "running", "failed");
+  assert.equal((await listStageTurns(ctx, "delivery")).length, 1);
+  // Even if the queue entry is lost, the operation alone is enough.
+  await owner.query("update public.stage_turns set active=false,released_at=now()");
+  assert.equal(await session.hasOpenItems(ctx), true);
+  const next = stageItem(project, "next");
+  await next.enter(1, "send", "delivery");
+  assert.equal(await next.take("send", "one"), "waiting");
 });
 
 // A closed parent is insufficient. Neither an unrelated fence nor an owner decision can stand in for its children.

@@ -90,7 +90,7 @@ export function registerPath(at: Places) {
   return join(root, "register.json");
 }
 
-export function incidentClear(at: Places) {
+function incidentClear(at: Places) {
   try {
     const path = registerPath(at);
     if (!present(directory(at)) && !present(path)) return true;

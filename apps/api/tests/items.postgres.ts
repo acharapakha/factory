@@ -30,6 +30,7 @@ import {
   fenceAttempt,
   hasOpenItems,
   type RelayTargets,
+  readAdmission,
   readItemIntake,
   readRunState,
   recordAdmission,
@@ -40,6 +41,7 @@ import {
   recordRuntimeRelease,
   recordStageRuntime,
   recordTurnUsage,
+  recoverStageTurns,
   relayOnce,
   reserveTurn,
   revokeRuntimeRelease,
@@ -820,6 +822,14 @@ for (const over of ["ends", "goes on to another stage"] as const)
       assert.deepEqual(await next(), { variant: "unavailable", reason: "no_slot", heldBy: ["run-one"] });
     }
     await (over === "ends" ? one.become("failed") : at("next-stage"));
+    if (over === "ends") {
+      await asOwner(
+        "insert into public.stage_turns values ($1,$2,'stage','agent',1,false,true,now(),'claim',now(),null)",
+        [projectId, one.itemId],
+      );
+      assert.deepEqual(await next(), { variant: "unavailable", reason: "no_slot", heldBy: ["run-one"] });
+      await asOwner("update public.stage_turns set active=false,released_at=now() where item_id=$1", [one.itemId]);
+    }
     assert.equal((await next()).variant, "granted");
   });
 
@@ -1288,8 +1298,8 @@ test("an unacknowledged start keeps the ticket until the owner can settle it", a
   assert.equal((await start("next", "EX-2")).resultingRef?.kind, "item");
 });
 
-// Why: one open item keeps every other out. The end must come with proof, and only then may the next one start.
-test("a cancel of an item whose workflow is gone frees the project once its run is gone, too", async (t) => {
+// A closed workflow and stopped run cannot prove whether the merge landed.
+test("a lost item waits for its runs to close and keeps the ticket until shipment settles", async (t) => {
   const project = await lostItem(t);
   const { id, relay, cancel, start, owner, context, projectId, asOwner } = project;
   const { fence } = await startRun(project, "lost", { item: id.slice("item-".length) });
@@ -1328,8 +1338,45 @@ test("a cancel of an item whose workflow is gone frees the project once its run 
   assert.equal(run?.turn, null);
   const tokens = await asOwner("select from public.run_tokens where run_id=$1 and revoked_at is null", [fence.runId]);
   assert.equal(tokens.length, 0);
-  assert.equal((await start("four", "EX-5")).resultingRef?.kind, "item");
+  assert.deepEqual((await readAdmission(context)).activeItemIds, [id]);
+  assert.equal((await start("four", "EX-5")).disposition, "declined");
+  assert.equal((await start("again")).resultingRef?.id, id);
 });
+
+// History can expire before cancellation or between the recorded end and cleanup.
+for (const expired of ["before", "after"] as const)
+  test(`history missing ${expired} cancellation needs one owner acceptance and a clean host`, async (t) => {
+    const project = await lostItem(t);
+    const { id, relay, cancel, context, projectId, asOwner, start } = project;
+    const { fence } = await startRun(project, "lost", { item: id.slice("item-".length) });
+    await asOwner(
+      "insert into public.stage_turns values ($1,$2,'traversal-lost','agent',1,false,true,now(),'claim',now(),null)",
+      [projectId, id],
+    );
+    const missing = async () => ({ state: "missing" }) as const;
+    const closed = async () => ({ state: "closed", runs: [fence.runId] }) as const;
+    await cancel("end", expired === "before" ? acceptMissing(id) : undefined);
+    assert.equal((await relay(expired === "before" ? missing : closed))?.state, "delivered");
+    const sweep = async (clean: boolean) => {
+      await recoverStageTurns(context, {
+        signal: new AbortController().signal,
+        inspect: missing,
+        clean: async () => clean,
+        probe: async () => assert.fail(),
+        report: () => {},
+      });
+      return hasOpenItems(context);
+    };
+    if (expired === "after") {
+      assert.equal(await sweep(true), true);
+      await cancel("accept", acceptMissing(id));
+      assert.equal((await relay(missing))?.state, "delivered");
+    }
+    assert.equal(await sweep(false), true);
+    assert.deepEqual((await readAdmission(context)).activeItemIds, [id]);
+    assert.equal((await start("again")).resultingRef?.id, id);
+    assert.equal(await sweep(true), false);
+  });
 
 // The same missing answer follows a change of server, a wipe and normal expiry on the original server.
 test("a missing item stays open even when the last confirmed delivery predates retention", async (t) => {

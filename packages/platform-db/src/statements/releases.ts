@@ -10,6 +10,7 @@ import {
 import { counter } from "./core.ts";
 import { declare } from "./declare.ts";
 import { UNDELIVERED } from "./intakes.ts";
+import { deliveries, retained } from "./work.ts";
 
 export const active = declare<[], { releaseId: string; revision: number }>(
   "callback",
@@ -21,13 +22,18 @@ export const active = declare<[], { releaseId: string; revision: number }>(
 );
 
 /** Started tickets whose workflow still runs or is about to. Only the build they started on can end them. */
-export const OPEN_WORK = `select item_id,status,revision,null as intake_id
+const openWork = (turns: boolean) => `select item_id,status,revision,null as intake_id
  from public.items_projection where status not in ('failed','closed','cancelled')
+  or item_id in (${retained(turns)})
  union all select i.item_id,null,null,i.intake_id from public.intakes i
  where i.try_number is not null and i.record->>'disposition'<>'dismissed'
   and not exists(select from public.items_projection p where p.item_id=i.item_id)
   and not ${UNDELIVERED}`;
-export const hasOpenItem = declare<[], boolean>("callback", `select from (${OPEN_WORK}) as open limit 1`, () => true);
+export const OPEN_WORK = openWork(true);
+// An undelivered workflow message still needs a compatible receiver, even without an item row.
+export const needsBuild = (turns: boolean) =>
+  `exists(${openWork(turns)}) or exists(select from (${deliveries}) d where kind=1)`;
+export const hasOpenItem = declare<[], boolean>("callback", `select where ${needsBuild(true)}`, () => true);
 
 export const insertRelease = declare<[string, string, string, string, string, string], boolean>(
   "callback",

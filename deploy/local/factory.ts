@@ -26,7 +26,7 @@ import { mapping, readProjectYaml } from "../../packages/features/projects/src/p
 import { criticalPathsOf, passthroughOf } from "../../packages/features/projects/src/switches.ts";
 import { parseAccountEmails } from "../../packages/features/session/src/activities/host/accounts.ts";
 import { acceptPause, cancelResume, requireClear, restartRequested, selected, watchIncident } from "./maintenance.ts";
-import { installation, localReport, startup } from "./recovery.ts";
+import { installation, localReport, startup, verifiedStorage } from "./recovery.ts";
 import { type Program, supervise } from "./supervisor.ts";
 
 const REPOSITORY = realpathSync(join(import.meta.dirname, "../.."));
@@ -1047,10 +1047,14 @@ export async function runProject(
   if (problem) throw new Error(problem);
   const { FACTORY_TOKEN, ...stackEnv } = env;
   if (!FACTORY_TOKEN) throw new Error("Set FACTORY_TOKEN to the owner's terminal login.");
-  const config = await compose(selected(at, stackEnv).env, "config", "--format", "json");
+  const choice = selected(at, stackEnv);
+  const config = choice.config ?? (await compose(choice.env, "config", "--format", "json"));
   if (!config) throw new Error("Could not read the local stack's settings.");
   const stack = readStack(config);
-  if (recheck) requireClear(at);
+  if (recheck) {
+    requireClear(at);
+    if (choice.config) verifiedStorage(choice.at, config, choice.env, "running");
+  }
   const command = recheck ? [join(import.meta.dirname, "recheck.ts"), ...args.slice(1)] : [program, "project", ...args];
   const result = spawnSync(process.execPath, command, {
     stdio: "inherit",

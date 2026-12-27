@@ -75,7 +75,12 @@ export async function confirmLost(
   inspect: Inspect,
 ): Promise<LostItem | "uncertain" | "not_lost" | typeof WORKFLOW_MISSING> {
   const { run } = repository(ctx);
-  const item = await run((tx) => openItem(tx, itemId));
+  const item = await run(async (tx) => {
+    const open = await openItem(tx, itemId);
+    if (open || !acceptMissing) return open;
+    // The owner can also accept expiry after a terminal transition, without changing its outcome.
+    return (await tx.query(activeTurns)).find((turn) => turn.itemId === itemId);
+  });
   if (!item) return "not_lost";
   return confirmClosed(ctx, { itemId, ...item }, acceptMissing, inspect);
 }
@@ -175,7 +180,9 @@ export async function recoverStageTurns(
     if (options.signal.aborted) break;
     const { itemId, traversalId } = turn;
     try {
-      const confirmed = await confirmClosed(ctx, turn, false, options.inspect);
+      const accepted =
+        turn.endReason?.split(":")[0] === WORKFLOW_END_UNPROVEN || turn.acceptedReason === acceptMissingReason(itemId);
+      const confirmed = await confirmClosed(ctx, turn, accepted, options.inspect);
       if (confirmed === "uncertain") continue;
       if (confirmed === WORKFLOW_MISSING) {
         options.report(`Cannot confirm workflow closure for ${itemId}`);
@@ -217,9 +224,11 @@ export async function endLost(
   commandKey: string,
 ) {
   const { projectId } = ctx;
-  // As when its workflow ends it: nothing approved can be used any more, and no run holds a slot or a token.
+  // Stop further use of approvals and run tokens. A retained claim still holds its slot.
   for (const { scope } of open) await saveApproval(tx, projectId, { tag: "voided", scope, cause: "item_cancelled" });
   await stopRuns(tx, unfinished, fences);
+  // An acceptance after the end is recorded by the applied command at this revision.
+  if (over({ status })) return;
   const [operationId] = await tx.query(sql.sentOperation, itemId);
   const reason = unproven ? WORKFLOW_END_UNPROVEN : operationId === undefined ? WORKFLOW_GONE : GONE_WHILE_SHIPPING;
   if (!validateItemId(itemId)) throw new Error("Invalid lost item");

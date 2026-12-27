@@ -48,7 +48,7 @@ waits for, after a failed check also until when. It reads the broker's own calls
 - `effect.probe.v1` checks the recorded target. A matching observation verifies a reported success.
 - `effect.reconcile.v1` verifies an uncertain call using the broker's own matching probe evidence.
   The workflow cannot make an owner decision.
-- For an ended item, `recoverShipment` checks the stored target without sending another write. It returns `pending`, `needs_owner` or `settled`. A verified owner can adopt a matching result or abandon the rest of the operation once no step is uncertain. Only authoritative absence can release a reserved use. The operation records the owner and decision with the new evidence reference when a fresh check was needed.
+- For an ended item, `recoverShipment` checks the stored target without sending another write. It returns `pending`, `needs_owner` or `settled`. A verified owner can adopt a matching result or abandon the rest of the operation once no step is uncertain. Only authoritative absence can release a reserved use. An owner check reads every sent step anew. A decision cites fresh evidence and records the owner.
 
 ## State
 

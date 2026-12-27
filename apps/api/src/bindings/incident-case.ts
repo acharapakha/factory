@@ -2,7 +2,7 @@
 import { formats, validateDigest } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 
-export type Detection = {
+type Detection = {
   detectionId: string;
   projectId: string;
   entryIds: string[];

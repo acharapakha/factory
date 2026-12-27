@@ -10,6 +10,8 @@ interface Core {
   readonly stepKey: StepKey;
   /** Dispatch attempts so far; counted at `dispatch_started`. One that proved never to have left is taken back. */
   readonly attempts: number;
+  /** Keep the time for a fresh owner probe even after a release or verification. */
+  readonly lastDispatchAt?: Instant;
   /**
    * What the step's attempts may have done to the external system. It becomes `unknown` once a call succeeded
    * or was ambiguous, and stays so through retries, owner decisions and cancels; only an authoritative absence
@@ -42,7 +44,6 @@ export type StepState =
   | ({ readonly tag: "verified"; readonly how: "owner_adopted"; readonly decisionRef: Id } & Core)
   | ({
       readonly tag: "needs_owner";
-      readonly lastDispatchAt?: Instant;
       readonly cause: OwnerCause;
       readonly invocation: Invocation;
     } & Core)
@@ -89,7 +90,12 @@ export type StepEvent =
   | { readonly type: "owner_retry"; readonly decisionRef: Id }
   | { readonly type: "owner_abandon"; readonly decisionRef: Id; readonly absenceProved?: true };
 
-const core = ({ stepKey, attempts, applied }: Core): Core => ({ stepKey, attempts, applied });
+const core = ({ stepKey, attempts, applied, lastDispatchAt }: Core): Core => ({
+  stepKey,
+  attempts,
+  applied,
+  ...(lastDispatchAt !== undefined && { lastDispatchAt }),
+});
 const dispatched = ({ stepKey, attempts, applied, lastDispatchAt }: Dispatched): Dispatched => ({
   stepKey,
   attempts,
@@ -194,7 +200,7 @@ const build: Builders<StepState, StepEvent, EffectsEffect, EffectStepTransitionI
       tag: "needs_owner",
       cause: "absent_past_budget",
       invocation: s.invocation === "reserved" ? "released" : "consumed",
-      ...core(s),
+      ...dispatched(s),
       applied: "not_applied",
     },
     effects: s.invocation === "reserved" ? [{ type: "release_authority", stepKey: s.stepKey }] : none,

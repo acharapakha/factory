@@ -375,6 +375,10 @@ before(async () => {
       "absent-merge",
       "recover-merge",
       "waiting-merge",
+      "planned-only",
+      "early-absence",
+      "late-absence",
+      "first-owner",
     ])
       await asOperator(
         `insert into public.${table} select (jsonb_populate_record(t, jsonb_build_object('item_id', $1::text))).* from public.${table} t where item_id='shipped'`,
@@ -633,6 +637,40 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string, looku
 
 const refused = (...details: string[]) => ({ code: "invalid_request", nonRetryable: true, details });
 
+// These claims must run before the other tests leave unrelated operations in this project.
+test("an abandoned merge needs matching evidence or authoritative absence", abandonedMerge);
+
+test("a failed delivery with an unused approval gives the turn back when the approval closes", async (t) => {
+  const item = "planned-only";
+  const f = await factory(t, item);
+  await f.approve();
+  await asOperator(
+    `insert into public.stage_turns
+    select $1,$2,'pass','delivery',coalesce(max(sequence),0)+1,false,true,now(),'claim',now(),null from public.stage_turns`,
+    [projectId, item],
+  );
+  const pipeline = pipelineActivities({
+    context: f.service,
+    producer: control,
+    servingBuild: "test",
+    closeApprovals: (id) => closeItemApprovals(f.service, id),
+  });
+  await pipeline["pipeline.recordTransition.v1"]({
+    projectId: f.service.projectId,
+    itemId: f.request.itemId,
+    workflowId: `wi/${item}`,
+    effectSeq: 1,
+    fromState: "running",
+    toState: "failed",
+    expectedRevision: 1,
+    causation: { variant: "root", correlationId: "failed" },
+  });
+  assert.equal(
+    (await listStageTurns(f.service, "delivery")).some((t) => t.itemId === item),
+    false,
+  );
+});
+
 // Each activity commits on its own, so only the stored rows carry the approval, its uses and the proof to the end.
 test("an approved change ships through the broker and the gate on PostgreSQL", async (t) => {
   const f = await factory(t, "shipped");
@@ -869,8 +907,8 @@ test("a merge is not sent after the end that is stored with its item", async (t)
 });
 
 // A worker may take over proof for an ended ticket, but it cannot decide for the owner or dispatch another merge.
-test("an abandoned merge needs matching evidence or authoritative absence", async (t) => {
-  for (const item of ["recover-merge", "recheck-merge", "absent-merge"]) {
+async function abandonedMerge(t: TestContext) {
+  for (const item of ["recheck-merge", "absent-merge", "recover-merge"]) {
     const f = await factory(t, item, merged);
     const queue = (id: string) =>
       asOperator(
@@ -951,7 +989,50 @@ test("an abandoned merge needs matching evidence or authoritative absence", asyn
     assert.deepEqual(uses, [{ state: item === "absent-merge" ? "released" : "consumed" }]);
     assert.deepEqual(f.sent, ["push", "pr", "merge"]);
   }
-});
+}
+
+// A prior absence or verification is no evidence about what the host shows at the owner's check.
+for (const item of ["early-absence", "late-absence", "first-owner"])
+  test(`owner rechecks every sent step with fresh evidence (${item})`, async (t) => {
+    const f = await factory(t, item, merged);
+    await shipToMerge(f);
+    assert.equal((await f.dispatch("merge")).receiptState, "uncertain");
+    await asOperator("update public.items_projection set status='failed' where item_id=$1", [item]);
+    f.after.waited = (item === "early-absence" ? 6 : 121) * MINUTE;
+    const match = f.host.probeMerge;
+    f.host.probeMerge = async () => ({
+      ok: true,
+      result: {
+        variant: "absent",
+        authoritative: true,
+        observedAt: at,
+        evidence: { probe: "pr_merged_at_sha", observedAtMs: at },
+      },
+    });
+    if (item !== "first-owner") assert.equal(await f.recover(), "needs_owner");
+    if (item === "early-absence") {
+      const absent = f.host.probeMerge;
+      f.host.probeMerge = match;
+      assert.equal(await f.recover(f.desk), "needs_owner");
+      f.host.probeMerge = absent;
+    }
+    const calls = ["probeRef", "probePr", "probeMerge"] as const;
+    const spies = calls.map((name) => t.mock.method(f.host, name));
+    if (item !== "first-owner") {
+      spies[0]?.mock.mockImplementationOnce(async () => {
+        throw new Error("offline");
+      });
+      assert.equal(await f.recover(f.desk), "needs_owner");
+      for (const spy of spies) spy.mock.resetCalls();
+    }
+    assert.equal(await f.recover(f.desk), "settled");
+    assert.deepEqual(
+      spies.map((spy) => spy.mock.callCount()),
+      [1, 1, 1],
+    );
+    assert.deepEqual(f.sent, ["push", "pr", "merge"]);
+    assert.equal((await f.operation()).state, "abandoned");
+  });
 
 test("after a push, only a merge that may have landed keeps a failed ticket out of To Do", async (t) => {
   const pushed = await factory(t, "pushed");

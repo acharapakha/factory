@@ -19,7 +19,13 @@ const failOnce = [
 // a fresh final check; the third must go to the owner, or a rejected call is retried forever.
 test("a definite failure retries within three attempts and goes to the owner on the third", () => {
   const second = step(fresh, [...failOnce, ...failOnce]);
-  assert.deepEqual(second.state, { tag: "proposed", stepKey: "push", attempts: 2, applied: "not_applied" });
+  assert.deepEqual(second.state, {
+    tag: "proposed",
+    stepKey: "push",
+    attempts: 2,
+    lastDispatchAt: T0,
+    applied: "not_applied",
+  });
   // Each rejected call gives its reserved invocation back, or the retry's final check would find none left.
   assert.deepEqual(second.effects.at(-1), { type: "release_authority", stepKey: "push" });
   assert.equal(DEFAULT_BUDGET.dispatchAttempts, 3);
@@ -28,6 +34,7 @@ test("a definite failure retries within three attempts and goes to the owner on 
     tag: "needs_owner",
     stepKey: "push",
     attempts: 3,
+    lastDispatchAt: T0,
     cause: "retry_budget_spent",
     invocation: "released",
     applied: "not_applied",
@@ -38,7 +45,13 @@ test("a definite failure retries within three attempts and goes to the owner on 
 test("a call that never left spends no attempt", () => {
   const unsent = [...failOnce.slice(0, 2), { type: "call_never_left" }] as const;
   const { state, effects } = step(fresh, [...failOnce, ...unsent, ...unsent, ...unsent]);
-  assert.deepEqual(state, { tag: "proposed", stepKey: "push", attempts: 1, applied: "not_applied" });
+  assert.deepEqual(state, {
+    tag: "proposed",
+    stepKey: "push",
+    attempts: 1,
+    lastDispatchAt: T0,
+    applied: "not_applied",
+  });
   assert.deepEqual(effects.at(-1), { type: "release_authority", stepKey: "push" });
 });
 
@@ -91,6 +104,7 @@ test("a conflicting target goes to the owner, who may adopt it", () => {
     tag: "verified",
     how: "owner_adopted",
     decisionRef: "decision-1",
+    lastDispatchAt: T0,
     stepKey: "push",
     attempts: 1,
     applied: "unknown",
@@ -128,6 +142,7 @@ test("an authoritative absence past either budget goes to the owner, never to an
   for (const run of [step(reconcilingAt(3), [absentAt(MINUTE)]), step(reconcilingAt(1), [absentAt(2 * HOUR)])]) {
     assert.ok(run.state.tag === "needs_owner");
     assert.equal(run.state.cause, "absent_past_budget");
+    assert.equal(run.state.lastDispatchAt, T0);
     assert.deepEqual(run.effects, [{ type: "release_authority", stepKey: "push" }]);
   }
 });
