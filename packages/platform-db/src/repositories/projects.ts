@@ -20,6 +20,11 @@ import { openTicket } from "./intakes.ts";
 
 export type { OwnerLayer, ProjectSetup, StoredSetup } from "../statements/projects.ts";
 
+/** An owner can still open a suspended or archived project for its history. */
+export function isProjectActive(ctx: ProjectContext): Promise<boolean> {
+  return repository(ctx).run(async (tx) => (await tx.query(sql.projectActive))[0] === true);
+}
+
 /** What the operator set up for this project. Undefined for a project that was made another way. */
 export async function readProjectSetup(ctx: ProjectContext): Promise<sql.StoredSetup | undefined> {
   return repository(ctx).run(async (tx) => (await tx.query(sql.readSetup))[0]);

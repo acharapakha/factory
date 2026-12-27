@@ -59,6 +59,7 @@ export { readMailbox, readPresentation, redirectDelivery, scanMailbox } from "./
 export type { Intent } from "./repositories/outbox.ts";
 export {
   hasOpenItems,
+  isProjectActive,
   type OwnerLayer,
   type ProjectClaim,
   type ProjectDirectory,

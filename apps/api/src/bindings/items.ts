@@ -9,6 +9,7 @@ import { intakeBindings } from "./intake.ts";
 import { logins } from "./logins.ts";
 import { programReach } from "./program-reach.ts";
 import { type OpenTracker, projectSource } from "./project-source.ts";
+import { projectReadiness } from "./readiness.ts";
 import { openChecks } from "./scan.ts";
 import { spendBindings } from "./spend.ts";
 import { readApprovalCode } from "./step-up.ts";
@@ -27,6 +28,7 @@ export async function openItems(
   { approvalCode, passthrough }: { readonly approvalCode: boolean; readonly passthrough: ProjectId | undefined },
 ) {
   if (env.PGHOST === undefined) return undefined;
+  const ready = projectReadiness(env, passthrough);
   const login = await databaseLogin(env);
   const owner = await logins.owner().catch(() => {
     throw new StartError("The logins in FACTORY_LOGIN_ROOT can't be read");
@@ -37,9 +39,9 @@ export async function openItems(
   const source = await projectSource(tracker);
   const { db, close } = await openDatabase(login, 8);
   // Only approvals and a program's own receipts go through this.
-  const approving = programReach(db, owner, passthrough);
+  const approving = programReach(db, owner, passthrough, ready);
   const bindings = [
-    ...intakeBindings({ db, servingBuild, source }),
+    ...intakeBindings({ db, servingBuild, source, ready }),
     ...workBindings(db, servingBuild),
     ...spendBindings(db),
     ...commandBindings(approving),
@@ -50,6 +52,7 @@ export async function openItems(
           repositories: approving,
           owner,
           approvalCode,
+          ready,
           passthrough: passthrough !== undefined,
           credentials: () => readApprovalCode(env),
           files: data === undefined ? undefined : fsArtifactStore({ root: join(data, "artifacts") }),

@@ -201,6 +201,12 @@ test("the service stops unless the approval code is set up, or switched off on t
     { FACTORY_APPROVAL_CODE: "false", FACTORY_PASSTHROUGH: project, PGHOST: "x" },
     /The database credential is not available/,
   );
+  const rootProject = "22222222-bbbb-4222-8222-222222222222";
+  for (const projects of [rootProject, `${project},${rootProject}`])
+    refused(
+      { FACTORY_APPROVAL_CODE: "false", FACTORY_PASSTHROUGH: project, FACTORY_PROJECTS: projects, PGHOST: "x" },
+      /FACTORY_PASSTHROUGH needs exactly its own project/,
+    );
   // Switched off it asks for no such file and goes on to the next thing.
   refused({ FACTORY_APPROVAL_CODE: "false", PGHOST: "x" }, /The database credential is not available/);
 });

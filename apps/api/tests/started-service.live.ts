@@ -17,6 +17,7 @@ import { digest } from "@acharapakha/factory-contracts/digest";
 import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
 import { submitIntake } from "@acharapakha/factory-platform-db";
 import { clean, openProject } from "@acharapakha/factory-platform-db/live-run";
+import { boot } from "./fixtures/readiness.ts";
 
 const file = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 const run = promisify(execFile);
@@ -37,6 +38,7 @@ async function setup(t: TestContext, settings: (projectId: string) => Readonly<R
   const env = {
     ...process.env,
     FACTORY_API_PORT: "0",
+    FACTORY_PROJECTS: project.projectId,
     FACTORY_LOGIN_ROOT: logins,
     FACTORY_SECRETS_ROOT: home,
     FACTORY_SCANNER: scanner.stdout.trim(),
@@ -154,6 +156,17 @@ test("the owner starts, sees and cancels work through the terminal program", asy
     [projectId, itemId],
   );
   assert.deepEqual(waiting, [{ variant: "cancel" }, { variant: null }]);
+  assert.deepEqual(await stop(), [0, null]);
+});
+
+// A running API can still be waiting for this project's worker and runner.
+test("a missing readiness file explains the refused start in the terminal", async (t) => {
+  const { env } = boot(t);
+  const { factory, grant, stop } = await setup(t, () => env);
+  await grant(1);
+  const result = await factory("start", "EX-1", "--command-id", "early");
+  assert.equal(result.code, 1);
+  assert.match(result.output, /worker and runner.*\(project_not_ready\)/);
   assert.deepEqual(await stop(), [0, null]);
 });
 

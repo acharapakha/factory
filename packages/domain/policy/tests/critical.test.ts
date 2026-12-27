@@ -235,6 +235,7 @@ test("a change to the rules themselves needs the owner, and says that it can be 
     "apps/api/src/bindings/switches.ts",
     "scripts/isolation.ts",
     "apps/api/src/bindings/program-reach.ts",
+    "apps/api/src/bindings/readiness.ts",
     "packages/domain/decisions/src/assess-gate.ts",
     "packages/features/ship/src/activities/mark.ts",
     "packages/features/broker/src/activities/ticket-named.ts",
@@ -259,7 +260,7 @@ const source = (file: string) => readFileSync(new URL(`../../../../${file}`, imp
 // the rule sees nothing. So each file has to give as many as are counted here.
 test("in the larger files only the code that decides who approves needs the owner", () => {
   for (const [file, count] of [
-    ["packages/features/human-desk/src/api/approvals.ts", 7],
+    ["packages/features/human-desk/src/api/approvals.ts", 8],
     ["packages/platform-db/src/repositories/approvals.ts", 3],
     ["packages/platform-db/src/repositories/activity.ts", 4],
     ["packages/features/broker/src/activities/authority.ts", 2],
@@ -270,7 +271,7 @@ test("in the larger files only the code that decides who approves needs the owne
     ["packages/features/session/src/activities/host/push.ts", 4],
     ["packages/features/projects/src/api/index.ts", 4],
     ["apps/api/src/bindings/approvals.ts", 3],
-    ["apps/api/src/bindings/items.ts", 5],
+    ["apps/api/src/bindings/items.ts", 6],
     ["apps/api/src/bindings/serve.ts", 4],
     ["apps/worker/src/bindings/shipping.ts", 6],
     ["apps/worker/src/bindings/service.ts", 2],

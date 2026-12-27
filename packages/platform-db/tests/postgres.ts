@@ -1354,6 +1354,14 @@ test("a ticket has one item at work, and a new try after its end", async (t) => 
     (await owner.query("select target_ref as target,receipt_key,preconditions from public.outbox order by created_at"))
       .rows;
 
+  // The context was active when the caller opened it. Suspension before the write must still win.
+  await owner.query("update public.projects set lifecycle=3 where id=$1", [project]);
+  assert.deepEqual((await start("Suspended")).decline, {
+    code: "unroutable",
+    recovery: { variant: "ref", recoveryRef: "project_not_ready" },
+  });
+  await owner.query("update public.projects set lifecycle=2 where id=$1", [project]);
+
   const [one, two] = await Promise.all([start("One"), start("Two")]);
   assert.deepEqual([item(one), item(two)].sort(), [
     ["applied", "item", "item-ticket-1-1"],

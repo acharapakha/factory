@@ -31,6 +31,7 @@ import { err, ok, type Result } from "@acharapakha/factory-contracts/kernel";
 import { cite } from "@acharapakha/factory-domain/ledger";
 import {
   isOwner,
+  isProjectActive,
   listApprovals,
   type ProjectContext,
   readApproval,
@@ -39,6 +40,7 @@ import {
   recordApproval,
   replayCommand,
   StorageError,
+  StorageRefusal,
 } from "@acharapakha/factory-platform-db";
 import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
 import type { StepUp } from "@acharapakha/factory-ports/step-up";
@@ -52,6 +54,7 @@ import { programMay, programMayWithdraw, type Role, roleOf } from "./who-approve
 export type ApprovalProblem =
   | "invalid_request"
   | "access_denied"
+  | "approval_code_required"
   | "IDEMPOTENCY_CONFLICT"
   | "stale_revision"
   | "cursor_expired"
@@ -66,7 +69,7 @@ export interface ApprovalApiDeps {
   /** Whether a program with a login of its own may approve what no rule calls critical. */
   readonly passthrough: boolean;
   /** False when the owner confirms the merge of a change with a plain yes. Everything else still needs a code. */
-  readonly approvalCode: boolean;
+  approvalCode(projectId: ProjectId): boolean;
   /** The check of that person's answers, on their own scope. Null while a code is needed and none is set up. */
   stepUp(owner: ProjectContext, method: ApprovalQuestion["method"]): Promise<StepUp | null>;
   /** Holds the exact change of each approval, by its digest. Without it no change can be read. */
@@ -272,8 +275,10 @@ export function approvalApi(deps: ApprovalApiDeps) {
       : null;
   }
 
-  const methodOf = ({ state }: StoredApproval): ApprovalQuestion["method"] =>
-    !deps.approvalCode && state.scope.kind === "gate" ? "yes" : "totp";
+  async function methodOf(ctx: ProjectContext, { state }: StoredApproval): Promise<ApprovalQuestion["method"]> {
+    if (state.scope.kind !== "gate" || deps.approvalCode(ctx.projectId)) return "totp";
+    return (await isProjectActive(ctx)) ? "yes" : "totp";
+  }
 
   /** The session's own challenge and how it is answered. */
   async function question(caller: Caller, approvalId: string): Promise<ApprovalQuestion | null> {
@@ -286,7 +291,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
       projectId: caller.projectId,
       approvalId,
       challengeId,
-      method: methodOf(found.stored),
+      method: await methodOf(found.ctx, found.stored),
       expiresAt: iso(expiresAt),
       state: closed ? "cancelled" : state,
     };
@@ -478,8 +483,8 @@ export function approvalApi(deps: ApprovalApiDeps) {
         const earlier = await replayCommand(ctx, request);
         if (earlier) return ok(earlier);
         if (stale(stored, command) || !(await card(ctx, stored)).shown) return err("stale_revision");
-        const stepUp = await deps.stepUp(owner, methodOf(stored));
-        if (!stepUp) return err("access_denied");
+        const stepUp = await deps.stepUp(owner, await methodOf(ctx, stored));
+        if (!stepUp) return err("approval_code_required");
         const { expectedDigest } = command.payload;
         const challenge = await stepUp.challenge(approvalId, expectedDigest, caller.principal.sessionId);
         if (!challenge.ok)
@@ -564,8 +569,10 @@ export function approvalApi(deps: ApprovalApiDeps) {
           // Checked before the code, so a code typed for another session's challenge isn't spent.
           const issued = await readApprovalChallenge(ctx, approvalId, principal);
           if (issued?.state !== "issued" || issued.challengeId !== code.challengeId) return unless("access_denied");
-          const stepUp = await deps.stepUp(owner, methodOf(stored));
-          if (!stepUp) return err("access_denied");
+          const method = await methodOf(ctx, stored);
+          if (method === "totp" && code.proof === "yes") return err("approval_code_required");
+          const stepUp = await deps.stepUp(owner, method);
+          if (!stepUp) return err("approval_code_required");
           evidence = await stepUp.verify(issued.challengeId, code.proof, expectedDigest);
           if (!evidence.ok) {
             const { kind } = evidence.error;
@@ -594,6 +601,9 @@ export function approvalApi(deps: ApprovalApiDeps) {
             const state = owner
               ? await area.decide(response, true, proof)
               : await area.approveWithoutOwner(response, programMay);
+            // The project may have stopped serving while this answer waited for the approval lock.
+            if ((!owner || proof?.method === "yes") && deps.approvalCode(ctx.projectId))
+              throw new StorageRefusal("step_up_required");
             await area.apply(request, resultingRef);
             const fact = approvalFact({
               approvalId,

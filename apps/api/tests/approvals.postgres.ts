@@ -41,6 +41,7 @@ import { openProject, startRun } from "@acharapakha/factory-platform-db/live-run
 import { aProjectPair } from "@acharapakha/factory-testkit";
 import { Client } from "pg";
 import { inboxPages } from "./fixtures/read-pages.ts";
+import { boot, waiting } from "./fixtures/readiness.ts";
 
 const INSTANCE = "00000000-0000-4000-8000-000000000000";
 const pair = aProjectPair();
@@ -134,6 +135,7 @@ const SERVICE = `
   import { approvalBindings } from "./src/bindings/approvals.ts";
   import { commandBindings } from "./src/bindings/commands.ts";
   import { OperationProblem, startHttp } from "./src/bindings/http.ts";
+  import { projectReadiness } from "./src/bindings/readiness.ts";
   import { programReach } from "./src/bindings/program-reach.ts";
   import { workBindings } from "./src/bindings/work.ts";
   import { clientAuth as fileLogins } from "./src/bindings/logins.ts";
@@ -142,13 +144,15 @@ const SERVICE = `
       ...address, password: { revealText: () => password }, max: 8, ready: { open: true },
     });
     // As src/bindings/items.ts does it: only approvals and receipts open the project with the mode on for a program.
-    const approving = programReach(repositories, owner, passthrough);
+    const ready = projectReadiness(process.env, passthrough);
+    const approving = programReach(repositories, owner, passthrough, ready);
     const bindings = [...approvalBindings({
       repositories: approving,
       owner,
+      ready,
       approvalCode,
       passthrough: passthrough !== undefined,
-      credentials: async () => approvalCode && ({ seed: Buffer.from(seed, "hex"), recoveryHashes }),
+      credentials: async () => ({ seed: Buffer.from(seed, "hex"), recoveryHashes }),
       files: fsArtifactStore({ root: fileRoot }),
       servingBuild: "build",
     }), ...commandBindings(approving), ...workBindings(repositories, "build")].map(([id, handler]) => [id, async (...call) => {
@@ -179,7 +183,8 @@ async function open(
     approvalCode = true,
     passthrough,
     scan = false,
-  }: { scan?: boolean; approvalCode?: boolean; passthrough?: string | undefined } = {},
+    env: settings,
+  }: { env?: NodeJS.ProcessEnv; scan?: boolean; approvalCode?: boolean; passthrough?: string | undefined } = {},
 ) {
   const address = { host: "127.0.0.1", port: Number(env("POSTGRES_PORT")), database: "factory" };
   const admin = new Client({ ...address, user: "factory", password: env("POSTGRES_PASSWORD") });
@@ -219,7 +224,7 @@ async function open(
   const files = fsArtifactStore({ root: fileRoot });
   const child = spawn(process.execPath, ["--input-type=module", "--eval", SERVICE], {
     cwd: new URL("../", import.meta.url),
-    env: { FACTORY_LOGIN_ROOT: loginRoot },
+    env: { FACTORY_LOGIN_ROOT: loginRoot, FACTORY_PROJECTS: passthrough ?? p1, ...settings },
     stdio: ["ignore", "pipe", "pipe", "ipc"],
   });
   const closed = once(child, "close");
@@ -1054,6 +1059,66 @@ test("what a reviewer said changes nothing about who may approve", async (t) => 
       else await decide(asked, { token: "program" });
       assert.equal(await state(asked), rule === "harmless" ? "approved" : "pending");
     }
+});
+
+// A challenge issued before shutdown must not let a plain yes or a program through after it.
+test("a project that loses readiness needs the owner's code even for a pending question", async (t) => {
+  const { env, publish } = boot(t);
+  publish([p1]);
+  const { as, ask, challenge, decide, state } = await open(t, { approvalCode: false, passthrough: p1, env });
+  const asked = await ask("lost-ready", false, ["test"], undefined, harmless);
+  const challengeId = await challenge(asked);
+  const program = as("program");
+  await program.getApproval(asked.approvalId);
+  publish([]);
+  await assert.rejects(program.getApproval(asked.approvalId), refused("access_denied"));
+  await assert.rejects(decide(asked, { token: "program" }), refused("access_denied"));
+  assert.equal((await as("owner").getApprovalQuestion(asked.approvalId)).method, "totp");
+  await assert.rejects(
+    decide(asked, { stepUp: { challengeId, proof: "yes" } }),
+    (error) =>
+      error instanceof ApiError && error.problem.code === "access_denied" && /approval code/.test(error.problem.title),
+  );
+  assert.equal(await state(asked), "pending");
+  await decide(asked, { stepUp: { challengeId, proof: recoveryCode() } });
+  assert.equal(await state(asked), "approved");
+});
+
+// A decision can wait on storage long after its caller and proof were checked.
+test("a waiting approval cannot use a yes or a program after readiness is lost", async (t) => {
+  const { env, publish } = boot(t);
+  const { admin, ask, challenge, decide, state } = await open(t, { approvalCode: false, passthrough: p1, env });
+  for (const token of ["owner", "program"]) {
+    publish([p1]);
+    const asked = await ask(`waiting-${token}`, false, ["test"], undefined, harmless);
+    const how = token === "program" ? { token } : { stepUp: { challengeId: await challenge(asked), proof: "yes" } };
+    await admin.query("begin");
+    await admin.query("select 1 from public.approvals where approval_id=$1 for update", [asked.approvalId]);
+    const pending = decide(asked, how).catch((error: unknown) => error);
+    try {
+      await waiting(admin, 1);
+      publish([]);
+    } finally {
+      await admin.query("commit");
+    }
+    assert.ok(refused("access_denied")(await pending));
+    assert.equal(await state(asked), "pending");
+  }
+});
+
+// The owner still sees this project's history, but only another project has a file.
+test("an unconfigured project cannot inherit plain confirmation from the configured one", async (t) => {
+  const { ask, as } = await open(t, { approvalCode: false, env: { FACTORY_PROJECTS: p2 } });
+  const { approvalId, scopeDigest } = await ask("no-file");
+  const owner = as("owner");
+  const commandId = randomUUID();
+  assert.ok(validateCommandId(commandId));
+  await owner.issueApprovalChallenge(approvalId, {
+    commandId,
+    schemaId: "urn:factory:human-desk:IssueApprovalChallenge:1",
+    payload: { expectedDigest: scopeDigest },
+  });
+  assert.equal((await owner.getApprovalQuestion(approvalId)).method, "totp");
 });
 
 // Why: the owner turns the mode off to be asked again. A login that was issued before must then open nothing.

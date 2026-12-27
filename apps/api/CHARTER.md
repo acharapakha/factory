@@ -45,6 +45,10 @@ The HTTP binding accepts an injected request-bound client authenticator. Without
 
 ### Items
 
+A new start and a ticket preview require an active project that is ready. Set `FACTORY_PROJECTS` to the configured project UUIDs, `FACTORY_BOOT_ID` to a fresh UUID and `FACTORY_READINESS_FILE` to an absolute path. The supervisor atomically replaces this private file with `{"bootId":"<uuid>","ready":["<project uuid>"]}`. Start with an empty list and clear it before stopping. Missing, stale or unreadable files admit nothing. Without either boot setting the existing single project is ready. The standalone service can also name that single project through `FACTORY_PASSTHROUGH` alone.
+
+A repeat gets its receipt even after admission closes. A new start checks before asking the tracker and under the start lock. An unready project declines with `unroutable` and `project_not_ready`. Inactive projects return HTTP `unroutable` without writing. History, cancellation and commands to recover receipts stay available.
+
 Set `PGHOST` to serve items. Then `PGHOST`, `PGPORT`, `PGDATABASE` and `FACTORY_SECRETS_ROOT` must name a working database, as for the factory tools, or the process does not start. Without `PGHOST` these operations are refused.
 
 Serving items also requires the scanner, runner key and all account addresses listed under Factory tools, even when the tool server is off. After authorizing the target and before writing, the handler calls the request's check. The whole command and path parameters are checked against the protected values, the caller's bearer and its digest. The pattern scanner checks command IDs, reasons, notes, and the run IDs and revisions queued for work control. A refusal gives `quarantined` with advice on rewriting the text. A timeout gives retryable `scan_timeout`. Neither stores a receipt. A closed connection cancels the scan.
@@ -101,11 +105,11 @@ If a command crashes, first confirm that no login command is running. Then remov
 
 ### Approvals
 
-`approvalBindings({ repositories, owner, approvalCode, passthrough, credentials, files, servingBuild })` binds `GetApproval`, `GetInbox`, `IssueApprovalChallenge`, `GetApprovalChallenge`, `GetApprovalMark`, `GetApprovalQuestion`, `GetApprovalReturns`, `SendBackApproval`, `SubmitApprovalDecision` and `WithdrawApproval`. `owner` is the person with the first login. The terminal's `approve` and `reject` also need `GetCommand` from `commandBindings`. The service binds them once the installation has a login. `packages/platform-db/tests/postgres.sh` proves them on PostgreSQL, also from the terminal program, with a secret made for the test.
+`approvalBindings({ repositories, owner, approvalCode, ready, passthrough, credentials, files, servingBuild })` binds `GetApproval`, `GetInbox`, `IssueApprovalChallenge`, `GetApprovalChallenge`, `GetApprovalMark`, `GetApprovalQuestion`, `GetApprovalReturns`, `SendBackApproval`, `SubmitApprovalDecision` and `WithdrawApproval`. `owner` is the person with the first login. The terminal's `approve` and `reject` also need `GetCommand` from `commandBindings`. The service binds them once the installation has a login. `packages/platform-db/tests/postgres.sh` proves them on PostgreSQL, also from the terminal program, with a secret made for the test.
 
 `FACTORY_DATA_ROOT` names the folder where the runner keeps the exact changes. With it the service also binds `GetEntryEvidence`, which gives whoever may read the card the change an approval is bound to before anything is pushed. Without it that operation is not offered. The service only reads there.
 
-`FACTORY_APPROVAL_CODE` says whether approving a merge needs a code. The local launcher takes it from the project file.
+`FACTORY_APPROVAL_CODE` says whether approving a merge needs a code. The local launcher takes it from the project file. Plain confirmation and program access apply only to active, ready projects. Recovery elsewhere requires the owner's code even when a challenge was issued while the project was ready. With several configured projects the service refuses passthrough.
 
 | Value   | Meaning                                                                                                                                                                                                  |
 | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

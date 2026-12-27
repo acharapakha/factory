@@ -11,6 +11,7 @@ import type { Digest } from "@acharapakha/factory-contracts/digest";
 import { buildWorkItemStart, chooseWorkType, readTicket } from "@acharapakha/factory-features/intake/api";
 import {
   declineCommand,
+  isProjectActive,
   type ProjectContext,
   readOpenIntake,
   readRuntimeRelease,
@@ -21,6 +22,7 @@ import {
 } from "@acharapakha/factory-platform-db";
 import { commandRequest, openForOwner, type Repositories, readCommand, storeCommand } from "./commands.ts";
 import { type Binding, OperationProblem } from "./http.ts";
+import type { ProjectReady } from "./readiness.ts";
 
 export interface IntakeSource {
   /** Reads this project's tracker, and no other. */
@@ -34,6 +36,7 @@ export interface IntakeSource {
   readonly setupDigest?: string;
 }
 interface Options {
+  readonly ready: ProjectReady;
   readonly db: Repositories;
   readonly servingBuild: string;
   /** What was set up for this project, or undefined while nothing is. */
@@ -51,7 +54,7 @@ function refusal(reason: string, code: ProblemCode = "invalid_request"): NonNull
 }
 
 /** Starts a ticket. The receipt is stored with the start, and the relay hands the start to the workflow. */
-export function intakeBindings({ db, servingBuild, source }: Options): readonly Binding[] {
+export function intakeBindings({ db, servingBuild, source, ready }: Options): readonly Binding[] {
   return [
     [
       "GetTicket",
@@ -60,6 +63,7 @@ export function intakeBindings({ db, servingBuild, source }: Options): readonly 
         if (!context) return undefined;
         const target = { projectId: context.projectId, key };
         const refuse = (reason: string): TicketText => ({ ...target, answer: { variant: "refusal", reason } });
+        if (!(await isProjectActive(context)) || !ready(context.projectId)) return refuse("project_not_ready");
         const setup = await source(context);
         if (!setup) return refuse("project_not_set_up");
         const ticket = await readTicket(setup.reader, setup.project, key);
@@ -89,6 +93,9 @@ export function intakeBindings({ db, servingBuild, source }: Options): readonly 
         // A repeat must not depend on the tracker, or on what the ticket says by now.
         const earlier = await storeCommand(replayCommand(context, request).then((receipt) => receipt ?? null));
         if (earlier) return earlier;
+        // An archived project is read-only, even for a refusal.
+        if (!(await isProjectActive(context))) throw new OperationProblem("unroutable");
+        if (!ready(context.projectId)) return decline("project_not_ready", "unroutable");
         const setup = await source(context);
         if (!setup) return decline("project_not_set_up", "unroutable");
         const { reader, project, setupDigest, shippedPacks } = setup;
@@ -147,6 +154,7 @@ export function intakeBindings({ db, servingBuild, source }: Options): readonly 
             (tryNumber) =>
               buildWorkItemStart({ ...project, workType: selectedType }, chosen.value, ticket.value, tryNumber),
             refusal,
+            () => ready(context.projectId),
           ),
         );
       },

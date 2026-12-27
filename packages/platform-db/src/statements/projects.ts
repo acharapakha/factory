@@ -88,6 +88,13 @@ function stored(row: Readonly<Record<string, unknown>>): StoredSetup {
     ownerLayer: ownerLayer ?? undefined,
   };
 }
+/** The authority check holds this row for share until commit. */
+export const projectActive = declare<[], boolean>(
+  "callback",
+  "select lifecycle from public.projects where id=current_setting('app.project_id')::uuid",
+  (row) => row.lifecycle === lifecycle.active,
+);
+
 export const readSetup = declare<[], StoredSetup>("callback", read, stored);
 
 // Both inventories start with the whole directory, even when setup never finished.
