@@ -73,8 +73,26 @@ export function checkedLayer({ layer, subjectId }: Source, row: sql.StoredLayer)
   if (!C.validateDigest(hash) || digest(values as JsonValue) !== hash) invalid("Invalid layer hash");
   return { layer, subjectId, values, revision, hash };
 }
-export function readSettingsLayer(ctx: ProjectContext, source: Source) {
-  return repository(ctx).run((tx) => latest(tx, ctx.projectId, source));
+export async function readSettingsLayer(ctx: ProjectContext, source: Source, revision?: number) {
+  if (revision === undefined) return repository(ctx).run((tx) => latest(tx, ctx.projectId, source));
+  const { layer, subjectId } = source;
+  if (
+    !Number.isSafeInteger(revision) ||
+    revision < 1 ||
+    !C.validateId(subjectId) ||
+    (layer !== "project" && layer !== "machine") ||
+    (layer === "machine") !== (ctx.projectId === instanceProject)
+  )
+    invalid("Invalid settings revision");
+  return repository(ctx).run(async (tx) => {
+    const [row] = await tx.query(layer === "project" ? sql.projectRevision : sql.machineRevision, subjectId, revision);
+    return row && checkedLayer({ layer, subjectId }, row);
+  });
+}
+
+export function readSettingsHistory(ctx: ProjectContext, key: C.SettingsKey) {
+  if (!C.validateSettingsKey(key) || ctx.projectId === instanceProject) invalid("Invalid project setting");
+  return repository(ctx).run((tx) => tx.query(sql.projectHistory, ctx.projectId, key));
 }
 type LayerChange = Source & { expectedRevision: number; values: Partial<C.SettingsValues>; effectiveFrom: string };
 

@@ -35,6 +35,7 @@ import {
   openProjectDatabase,
   ownerLogin,
   projectOperator,
+  projectSettings,
   SetupProblem,
   setting,
 } from "./project-operator.ts";
@@ -446,11 +447,14 @@ export async function projectCommand(
   outside: Partial<Outside> = {},
 ): Promise<string> {
   const [verb, file] = args;
+  if (verb === "settings") return projectSettings(args.slice(1), env);
   if ((verb === "inventory" || verb === "idle") && args.length === 1) return projectOperator(verb, env);
   if (verb === "archive" || verb === "delete")
     throw new SetupProblem("Archiving or deleting a project isn't supported yet.");
   if ((verb !== "setup" && verb !== "check") || !file || args.length !== 2)
-    throw new SetupProblem("Use: project setup <file>, project check <file>, project inventory or project idle");
+    throw new SetupProblem(
+      "Use: project setup <file>, project check <file>, project inventory, project idle or project settings explain|history <project UUID> <settings key>",
+    );
   if (verb === "check") {
     const { common, presets, roles, workTypes } = await loadPacks();
     // The machine's own values don't decide whether the file is well formed.

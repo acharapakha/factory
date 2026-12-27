@@ -81,6 +81,7 @@ test("no package entry opens a transaction", () => {
     "readRunTransition",
     "readRuntimeProfile",
     "readRuntimeRelease",
+    "readSettingsHistory",
     "readSettingsLayer",
     "readStageOutputs",
     "readStageRuntime",

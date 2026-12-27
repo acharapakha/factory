@@ -1,6 +1,10 @@
 import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
+import { validateSettingsKey } from "@acharapakha/factory-contracts";
+import { readProjectSetting } from "@acharapakha/factory-features/projects/api";
+import { loadPacks } from "@acharapakha/factory-platform/packs";
 import { ProvisionError, readiness } from "@acharapakha/factory-platform-db";
 import { openDirectory } from "@acharapakha/factory-platform-db/provision";
+import { databaseLogin, openDatabase } from "./database.ts";
 import { clientAuth, logins } from "./logins.ts";
 
 /**
@@ -71,4 +75,34 @@ export async function projectOperator(verb: "inventory" | "idle", env: Env): Pro
   const warning = "This check closes nothing. Close admission separately before relying on the result.";
   if (!result.idle) throw new WorkOpen(`Work is still open (${result.openKinds.join(", ")}). ${warning}`);
   return `The factory was idle at the time of the check. ${warning}`;
+}
+
+async function installedDefaults(env: Env) {
+  const image = env.FACTORY_SANDBOX_IMAGE?.trim();
+  const dataRoot = env.FACTORY_DATA_ROOT?.trim();
+  if (!image || !dataRoot) return;
+  const packs = await loadPacks().catch(() => undefined);
+  if (packs) return { image, dataRoot, pack: { common: packs.common, presets: packs.presets } };
+}
+
+export async function projectSettings(args: readonly string[], env: Env): Promise<string> {
+  const [verb, projectId, key] = args;
+  if (args.length !== 3 || (verb !== "explain" && verb !== "history") || !projectId || !validateSettingsKey(key))
+    throw new SetupProblem("Use project settings explain|history <project UUID> <settings key>.");
+
+  const owner = await ownerLogin(env);
+  await using closing = new AsyncDisposableStack();
+  const { db, close } = await openDatabase(await databaseLogin(env), 1);
+  closing.defer(() => close().catch(() => {}));
+  const result = await readProjectSetting(
+    db,
+    owner,
+    projectId,
+    key,
+    verb === "history" ? { verb } : { verb, defaults: await installedDefaults(env) },
+  ).catch((error: unknown) => {
+    if (error instanceof ProvisionError) throw error;
+    throw new SetupProblem("Could not read the project's settings. Check the database and try again.");
+  });
+  return JSON.stringify(result, null, 2);
 }
