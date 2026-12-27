@@ -96,10 +96,13 @@ const endOf = (ciWaitUntil: string | null, wait: StoredWait | undefined) =>
 interface Outside {
   readonly change: ReturnType<typeof readChange> | undefined;
   readonly waitsForSlot: boolean;
+  readonly workflowMissing: boolean;
 }
 async function outsideOf(read: Reads, itemIds: readonly ItemId[]): Promise<(itemId: ItemId) => Outside> {
   const [effects, waiting] = [await read.itemEffects(itemIds), await read.waitingForSlot(itemIds)];
+  const missing = await read.missingWorkflows(itemIds);
   return (itemId) => ({
+    workflowMissing: missing.has(itemId),
     change: effects.has(itemId) ? readChange(effects.get(itemId)) : undefined,
     waitsForSlot: waiting.has(itemId),
   });
@@ -123,11 +126,12 @@ function progressOf(
   { projectId }: ProjectContext,
   itemId: ItemId,
   { item, runs }: Work,
-  { change, waitsForSlot }: Outside,
+  { change, waitsForSlot, workflowMissing }: Outside,
 ): WorkProgress {
   const { pullRequest, wait } = change ?? { pullRequest: { variant: "none" } as const };
-  const waitsFor =
-    !item || OVER.includes(item.status)
+  const waitsFor = workflowMissing
+    ? { kind: "workflow_missing" }
+    : !item || OVER.includes(item.status)
       ? undefined
       : // The runs of a cancelled item are being stopped, so none of them waits to start.
         item.status !== "stopping" && waitsForSlot

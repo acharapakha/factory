@@ -10,16 +10,19 @@ const args = process.argv.slice(2);
 const command = args.length === 1 ? args[0] : undefined;
 
 try {
-  if (args.length && command !== "verify" && command !== "inventory")
-    throw new Reason("Expected no arguments, verify or inventory.");
+  if (
+    args.length > 1 ||
+    (command !== undefined && command !== "verify" && command !== "inventory" && command !== "check")
+  )
+    throw new Reason("Expected no arguments, verify, inventory or check.");
   const root = process.env.FACTORY_SECRETS_ROOT ?? "";
   if (!isAbsolute(root)) throw new Reason(unusableRoot);
   const store = fileSecretStore({ root });
   if ((await store.health()).status !== "ok") throw new Reason(unusableRoot);
   let unusableRole: string | undefined;
   const plan = migrationPlan();
-  const check = command === "inventory" ? plan.inventory : command === "verify" ? plan.verify : plan.run;
-  const outcome = await check({
+  const execute = command === undefined ? plan.run : plan[command];
+  const outcome = await execute({
     host: process.env.PGHOST ?? "",
     database: process.env.PGDATABASE ?? "",
     port: Number(process.env.PGPORT ?? 5432),
@@ -37,10 +40,12 @@ try {
   if (unusableRole) throw new Reason(`No usable password for ${unusableRole} in FACTORY_SECRETS_ROOT.`);
   if (outcome === "unreachable") throw new Reason("The database at PGHOST and PGPORT can't be reached.");
   if (outcome === "refused login") throw new Reason("The database refused the password of factory_migrator.");
-  if (outcome === "expand") throw new Reason("The database schema is older than this build.");
-  if (command === "inventory" && outcome === "RECOVERY_PLAN_REQUIRED")
+  if (command !== "check" && outcome === "expand") throw new Reason("The database schema is older than this build.");
+  if ((command === "inventory" || command === "check") && outcome === "RECOVERY_PLAN_REQUIRED")
     throw new Reason("The database schema is newer than this build.");
-  if (typeof outcome === "object" && "state" in outcome) {
+  if (command === "check" && (outcome === "ready" || outcome === "expand")) {
+    process.stdout.write(`${outcome}\n`);
+  } else if (typeof outcome === "object" && "state" in outcome) {
     process.stdout.write(`${JSON.stringify(outcome)}\n`);
     if (outcome.state !== "complete") process.exitCode = 1;
   } else if (typeof outcome === "object")
@@ -60,7 +65,9 @@ try {
       ? "Database inventory stopped."
       : command === "verify"
         ? "Database verification stopped."
-        : "Migration stopped.";
+        : command === "check"
+          ? "Database check stopped."
+          : "Migration stopped.";
   process.stderr.write(`${stopped}${error instanceof Reason ? ` ${error.message}` : ""}\n`);
   process.exitCode = 1;
 }

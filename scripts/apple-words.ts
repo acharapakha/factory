@@ -1,6 +1,7 @@
 // The apps for Mac and iPhone say what the terminal says. This writes the terminal's own words as Swift, and cases that
 // the Swift code has to answer like the terminal. The terminal's code is asked, never copied.
 import { changeText } from "../apps/cli/src/change-text.ts";
+import { missingWorkflowCommand } from "../apps/cli/src/program.ts";
 import { FAMILIES, REASONS, reasonText } from "../apps/cli/src/reason-text.ts";
 import { workText } from "../apps/cli/src/status-text.ts";
 import { span } from "../apps/cli/src/usage-text.ts";
@@ -142,6 +143,8 @@ function situations(): Map<string, Case> {
     all.set(name, waiting);
     all.set(`${name}.until`, { ...waiting, waitUntil: SOON });
   };
+  all.set("workflowMissing", { ...running, waitsFor: { kind: "workflow_missing" } });
+  all.set("delivered.unproven", { status: "closed", endReason: "workflow_end_unproven", openApprovals: 0 });
   all.set("slot", { ...running, waitsFor: { kind: "run_slot" } });
   waits("checkFailed", "checks", "ci_failed");
   waits("checkFailed.named", "checks", "ci_failed:{names}");
@@ -276,7 +279,11 @@ const pattern = ({ source, flags }: RegExp) => {
 const NOBODY = " Nobody has to do anything now.";
 /** A sentence with a name in the place of each value. */
 function template(text: string): string {
-  return text.replaceAll(NOBODY, "{nobody}").replaceAll(minute(SOON), "{until}").replaceAll(minute(OVER), "{until}");
+  return text
+    .replaceAll(reasonText("workflow_end_unproven"), "{reason}")
+    .replaceAll(NOBODY, "{nobody}")
+    .replaceAll(minute(SOON), "{until}")
+    .replaceAll(minute(OVER), "{until}");
 }
 
 export function wordsSwift(): string {
@@ -299,6 +306,7 @@ enum Words {
     let next: String
     var offers: Set<ItemAction> = []
   }
+  static let missingWorkflowCommand = ${literal(missingWorkflowCommand("{project}", "{item}", "{revision}"))}
   /// Stands for \`{nobody}\` when the inbox was read in full and holds nothing for the item.
   static let nobody = ${literal(NOBODY)}
   static let sentences: [String: Sentence] = [

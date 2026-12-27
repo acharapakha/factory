@@ -12,6 +12,7 @@ extension ItemRecord {
     self.init(
       id: ItemID(item.status.itemId), ticket: TicketKey(item.ticket.key), title: item.ticket.title.map(written),
       startedAt: item.startedAt, facts: ItemFacts(item))
+    revision = item.status.revision
   }
 }
 

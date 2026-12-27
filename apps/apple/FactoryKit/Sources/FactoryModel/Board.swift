@@ -45,7 +45,14 @@ public struct Board: Hashable, Sendable {
     let items = records.map { record in
       let own = byItem[record.id] ?? []
       let count = own.isEmpty && !known ? nil : own.count
-      let status = ItemStatus(record.facts, openApprovals: count, askedAt: own.map(\.askedAt).min(), at: asOf)
+      var status = ItemStatus(record.facts, openApprovals: count, askedAt: own.map(\.askedAt).min(), at: asOf)
+      if record.facts.waitsFor?.kind.word == "workflow_missing", let revision = record.revision {
+        let ids = ["project": project, "item": record.id.rawValue, "revision": revision]
+        // Each value is going straight into a shell command.
+        if ids.values.allSatisfy({ $0.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}/) != nil }) {
+          status.recoveryCommand = ItemStatus.fill(Words.missingWorkflowCommand, ids)
+        }
+      }
       return WorkItem(record: record, status: status, approvals: own)
     }
     self.items = items
