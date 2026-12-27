@@ -444,6 +444,7 @@ export function instanceProjects({
         const own = entry.request.principalScopeId === caller.principalScopeId;
         if (own || visible.includes(entry.request.change.projectId)) projects.push(changeRow(caller, entry, visible));
       }
+    const closed = new Set<Row>();
     if (db)
       for (const project of projects) {
         if (!project.projectId || !current.served.includes(project.projectId)) continue;
@@ -454,7 +455,12 @@ export function instanceProjects({
           .catch((error: unknown) => {
             if (!changing(projectId)) throw error;
           });
-        if (!status && changing(projectId)) continue;
+        const going = status ? undefined : changing(projectId);
+        if (going) {
+          // Closed since the list began. From now on only the one who asked for the change may see it.
+          if (going.request.principalScopeId !== caller.principalScopeId) closed.add(project);
+          continue;
+        }
         if (!status) throw unavailable();
         project.revision = status.revision;
         if (status.suspended) {
@@ -467,7 +473,7 @@ export function instanceProjects({
     return {
       acceptsProjects: because === undefined,
       ...(because && { closedBecause: because }),
-      projects,
+      projects: projects.filter((project) => !closed.has(project)),
     };
   };
 
