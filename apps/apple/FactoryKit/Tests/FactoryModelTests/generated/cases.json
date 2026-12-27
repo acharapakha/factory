@@ -2895,7 +2895,7 @@
   },
   {
    "code": "base_moved_after_push",
-   "text": "The target branch moved after the first push. The factory left the pull request unchanged. Review it before starting the ticket again. (base_moved_after_push)"
+   "text": "The target branch moved after a push. Nothing was merged. Review the pull request before starting the ticket again. (base_moved_after_push)"
   },
   {
    "code": "base_clash",

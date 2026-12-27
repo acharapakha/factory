@@ -213,6 +213,10 @@ for (const automatic of [1, 2]) {
         }));
         // A later finding for the same assignment cannot stand in for the one the return names.
         await s.save("stage_finding", first, "unrelated", untrusted("other"));
+        const other = await startRun(s, "other", { assignment: "other", item: "returned" });
+        const objective = (await present(s, other)).content.objective;
+        assert.doesNotMatch(objective, /check output|Ignore the rules|new commit/);
+        assert.deepEqual(await s.received(other.runId), ["tracker"]);
       } else {
         await citeOwner(s, itemId, "note", note);
         await keepShipRecord(s.context, "sent_back", approvalId, async () => ({

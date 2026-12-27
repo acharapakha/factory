@@ -221,6 +221,7 @@ export function fixture(existing = false, branch = defaultBranch) {
   };
   const remote: {
     ref: string | null;
+    prHead?: string;
     draft: boolean;
     prBase: string;
     bodyDigest: ReturnType<typeof digest>;
@@ -316,7 +317,7 @@ export function fixture(existing = false, branch = defaultBranch) {
                   merged: false,
                   draft: remote.draft,
                   headRef: branch,
-                  headSha: remote.ref ?? head,
+                  headSha: remote.prHead ?? remote.ref ?? head,
                   baseRef: "main",
                   baseSha: remote.prBase,
                   title: "Title",

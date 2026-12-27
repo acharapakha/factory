@@ -28,11 +28,14 @@ export function returnReason({ evidence, earlierPasses, returns, reviewing }: Tu
     return { finding, pushed: checks.length > 0, failedCheck: false };
   }
 
-  if (extra < 0 || !last.automatic) return null;
+  if (!last.automatic) return null;
   const { itemId, assignmentId, number, artifactId, digest } = last.automatic;
-  if (itemId !== run.itemId || assignmentId !== run.assignmentId || number !== last.number) return null;
-  const finding = findings.find((a) => a.id === artifactId && a.digest === digest);
-  if (!finding) return null;
+  if (itemId !== run.itemId || number !== last.number) return null;
+  const finding = artifacts.find((a) => a.id === artifactId && a.digest === digest);
+  if (finding?.mediaKind !== "stage_finding" || finding.sourceObjectId !== assignmentId) return null;
+  if (assignmentId !== run.assignmentId)
+    return { finding: extra > 0 ? ordinary.at(-1) : undefined, pushed: false, failedCheck: false };
+  if (extra < 0) return null;
   const { labels, provenanceRef } = finding;
   if (
     !labels.untrusted ||

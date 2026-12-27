@@ -72,6 +72,14 @@ test("a second pass updates the numbered PR under its previous digest", async ()
     throw new Error("must update the previous PR");
   };
   await f.send("push");
+  f.remote.prHead = old;
+  assert.partialDeepStrictEqual(await f.dispatch(f.request("pr")), {
+    receiptState: "proposed",
+    recoveryRef: "host_unreadable",
+  });
+  assert.equal(f.store.grant?.state.tag, "approved");
+  assert.equal(f.sends.length, 1);
+  f.remote.prHead = head;
   await f.send("pr");
   const [push, pr] = f.sends;
   assert.ok(push && "expectedOldSha" in push && push.expectedOldSha === old);
@@ -82,6 +90,20 @@ test("a second pass updates the numbered PR under its previous digest", async ()
       pr.expectedPreviousRepresentationDigest === previous,
   );
   assert.equal(f.store.op.verifiedPrNumber, 7);
+});
+
+test("a lagging pull request cannot hide a moved branch or an edit", async () => {
+  for (const change of [{ ref: base }, { bodyDigest: digest("edited") }]) {
+    const f = fixture(true);
+    await f.ready();
+    await f.send("push");
+    f.remote.prHead = old;
+    assert.equal((await f.dispatch(f.request("pr"))).receiptState, "proposed");
+    Object.assign(f.remote, change);
+    assert.equal((await f.dispatch(f.request("pr"))).receiptState, "denied");
+    assert.equal(f.store.grant?.state.tag, "voided");
+    assert.equal(f.sends.length, 1);
+  }
 });
 
 // A change since the failed check must not become the text a new approval lets the worker overwrite.

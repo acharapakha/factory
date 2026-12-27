@@ -96,7 +96,7 @@ export const REASONS = new Map<string, string>([
   ],
   [
     "base_moved_after_push",
-    "The target branch moved after the first push. The factory left the pull request unchanged. Review it before starting the ticket again.",
+    "The target branch moved after a push. Nothing was merged. Review the pull request before starting the ticket again.",
   ],
   [
     "base_clash",

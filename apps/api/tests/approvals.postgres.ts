@@ -2025,11 +2025,12 @@ test("status links the pull request and names what the item waits for and the me
   );
   await record({ redSince: new Date(Date.now() + 45 * 60_000).toISOString() });
   assert.equal(await end(), ownEnd);
-  // The worker is off, so nobody records the end.
+  // The rerun window is over, but the worker can still be sending the change back.
   await record({ redSince: new Date(Date.now() - 40 * 60_000).toISOString() });
+  assert.equal(await end(), ownEnd);
+  assert.equal((await as("owner").getWorkProgress(asked.itemId)).waitsFor, undefined);
   const late = await status();
-  assert.match(late, /^The time to wait .* was over at /m);
-  assert.doesNotMatch(late, /A check on the pull request failed/);
+  assert.doesNotMatch(late, /The time to wait .* was over at |A check on the pull request failed/);
   // A new run is on, so the item's own end counts again.
   await record({ attempts: [attempt({ answer: { receiptState: "proposed" } })] });
   assert.equal(await end(), ownEnd);
