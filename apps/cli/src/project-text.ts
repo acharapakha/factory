@@ -10,6 +10,8 @@ function problemText({ name, repository, linearTeam }: Row, { code, step, subjec
   const team = JSON.stringify(linearTeam ?? "");
   const teams = matches.slice(0, TEAMS).map((match) => `${match.key} (${JSON.stringify(match.name)})`);
   if (matches.length > TEAMS) teams.push(`and ${matches.length - TEAMS} more`);
+  // Without a name it is a project that this login may not see.
+  const other = subject === undefined ? "another project" : `the project ${subject}`;
   switch (code) {
     case "repository_not_found":
       return `GitHub shows no repository ${repository} to the factory's login. Check the address. If it is right, the login has no access to it.`;
@@ -26,9 +28,9 @@ function problemText({ name, repository, linearTeam }: Row, { code, step, subjec
     case "team_ambiguous":
       return `${team} does not name exactly one Linear team. Ask again with the key of the right one: ${teams.join(", ")}.`;
     case "team_in_use":
-      return `The Linear team ${team} already belongs to the project ${subject}. A team can have one project only.`;
+      return `The Linear team ${team} already belongs to ${other}. A team can have one project only.`;
     case "repository_in_use":
-      return `The repository ${repository} already belongs to the project ${subject}.`;
+      return `The repository ${repository} already belongs to ${other}.`;
     case "name_in_use":
       return `The name ${subject ?? name} is already taken. Ask again with another name.`;
     case "too_many_projects":

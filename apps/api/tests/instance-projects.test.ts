@@ -324,6 +324,22 @@ test("a project the caller can't open isn't named", async (t) => {
   assert.deepEqual(row(await as("owner").listInstanceProjects(), "docs"), []);
 });
 
+test("a refusal names the project in the way only to a login that can open it", async (t) => {
+  for (const [hidden, subject] of [
+    ["", "docs"],
+    [second, undefined],
+  ] as const) {
+    const { ask, as, publish, progress } = await setup(t, { HIDDEN: hidden });
+    publish({ open: true }, { served: [first, second] });
+    await ask("chat", { name: "site" });
+    const problem = { step: "checking", code: "repository_in_use", subject: "docs" };
+    progress("site", { projectId: randomUUID(), state: "refused", problem });
+    const [refused] = row(await as("chat").listInstanceProjects(), "site");
+    assert.equal(refused?.problem?.code, "repository_in_use");
+    assert.equal(refused?.problem?.subject, subject);
+  }
+});
+
 // Why: clients refuse a whole list for one bad row, so one odd file would hide every project.
 test("the list stays readable when files and launcher disagree", async (t) => {
   const { ask, as, publish, progress, folder } = await setup(t);

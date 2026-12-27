@@ -104,8 +104,12 @@ function joined(
   return [...served.map((id) => ({ id, entry: holders.get(id) })), ...others];
 }
 
-const problemOf = ({ matches, ...problem }: ProjectRequestProblem): NonNullable<Row["problem"]> => ({
+const problemOf = (
+  { matches, subject, ...problem }: ProjectRequestProblem,
+  named: (project: string) => boolean,
+): NonNullable<Row["problem"]> => ({
   ...problem,
+  ...(subject !== undefined && named(subject) && { subject }),
   ...(matches && { matches: [...matches] }),
 });
 
@@ -196,10 +200,13 @@ export function instanceProjects({
     });
   };
 
-  function rowOf(caller: ClientPrincipal, entry: Entry, publication: Publication): Row {
+  function rowOf(caller: ClientPrincipal, entry: Entry, publication: Publication, visible: readonly ProjectId[]): Row {
     const { request, state } = entry;
     const current = stateOf(entry, publication);
     const { found, problem } = state ?? {};
+    // A refusal names another project only to a login that can open it. The name asked for is the caller's own word.
+    const named = (project: string) =>
+      project === request.name || visible.some((id) => publication.names[id] === project);
     return {
       name: request.name,
       repository: request.repository,
@@ -210,7 +217,7 @@ export function instanceProjects({
       state: current,
       ...(state?.state === current && { since: state.since }),
       ...(found && { found: { ...found, allowedHosts: [], skippedPaths: [...found.skippedPaths] } }),
-      ...(problem && state?.state === current && { problem: problemOf(problem) }),
+      ...(problem && state?.state === current && { problem: problemOf(problem, named) }),
     };
   }
 
@@ -229,7 +236,7 @@ export function instanceProjects({
     // The chats act for the owner, who therefore sees what each of them asked for. A chat sees only its own requests.
     const shown = ({ request }: Entry) => !isChat(caller) || request.principalScopeId === caller.principalScopeId;
     const projects = joined(entries, current.served).flatMap(({ id, entry }): Row[] => {
-      const asked = entry && shown(entry) ? rowOf(caller, entry, current) : undefined;
+      const asked = entry && shown(entry) ? rowOf(caller, entry, current, visible) : undefined;
       if (id === undefined) return asked ? [asked] : [];
       if (!visible.includes(id)) return [];
       const state = entry ? stateOf(entry, current) : current.ready.includes(id) ? "ready" : "down";

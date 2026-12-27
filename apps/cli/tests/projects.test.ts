@@ -164,6 +164,8 @@ test("every reason has a sentence of its own that names what it is about", async
       { step: "checking", code: "team_not_found", ...(matches && { matches }) },
       /"Docs"\. Similar.*T9 \("Team"\), and 2 more/,
     ],
+    [{ step: "checking", code: "team_in_use" }, /"Docs" already belongs to another project\./],
+    [{ step: "checking", code: "repository_in_use" }, /octo\/docs already belongs to another project\.$/],
     [{ step: "checking", code: "team_in_use", subject: "site" as NonNullable<Problem["subject"]> }, /"Docs".*site/],
     [
       { step: "checking", code: "repository_in_use", subject: "site" as NonNullable<Problem["subject"]> },

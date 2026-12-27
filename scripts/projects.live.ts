@@ -5,8 +5,9 @@
 
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { type TestContext, test } from "node:test";
@@ -33,6 +34,7 @@ const only = (part: string) => ({
 });
 const widget = { owner: "octo", name: "widget", defaultBranch: "main" };
 const docs = { ...widget, name: "docs" };
+const site = { ...widget, name: "site" };
 
 /** A home with one project, a repository and a ticket for a second one, and a login for a chat. */
 async function machine(t: TestContext) {
@@ -61,7 +63,8 @@ async function machine(t: TestContext) {
   writeFileSync(join(plugin, ".mcp.json"), JSON.stringify({ mcpServers: servers }, null, 2));
 
   await seedRepository({ folder: outside, repo: widget }, { "greeting.txt": "Hello\n" }, "sha1");
-  await seedRepository({ folder: join(outside, docs.name), repo: docs }, { "greeting.txt": "Hello\n" }, "sha1");
+  for (const repo of [docs, site])
+    await seedRepository({ folder: join(outside, repo.name), repo }, { "greeting.txt": "Hello\n" }, "sha1");
   const ticket = { title: "Greet the world", description: "Say hello to all." };
   const tickets = [
     { ...ticket, identifier: "EX-1", teamId: "team-1" },
@@ -189,6 +192,16 @@ test(
     assert.equal(again.isError, true, JSON.stringify(again.json));
     assert.match(again.json.message, /already belongs to the project docs\./);
 
+    // A file of the owner counts from the next start. Until then the chat can't see that project, so it isn't named.
+    const own = join(at.home, "projects/private-plans.yaml");
+    const third = file.replace(first, randomUUID()).replace("octo:widget", "octo:site").replace("team-1", "team-3");
+    writeFileSync(own, third, { mode: 0o600 });
+    const hidden = await tool.call("project_add", { repository: "octo/site", team: "Documents" });
+    rmSync(own);
+    assert.equal(hidden.isError, true, JSON.stringify(hidden.json));
+    assert.match(hidden.json.message, /^The repository octo\/site already belongs to another project\.$/);
+    assert.doesNotMatch(JSON.stringify([hidden.json, (await tool.call("projects")).json]), /private-plans/);
+
     const terminal = home.terminal(home.owner, "owner-terminal");
     const chat = home.terminal(home.chat, "chat-terminal");
     const status = async (project: string, item: string) => {
@@ -250,7 +263,7 @@ test(
       `${projectId} ${state}`.trim(),
     );
     // The refused requests stay in the list with their reasons.
-    const expected = [`${first} ready`, `${second} ready`, "refused", "refused", "refused"];
+    const expected = [`${first} ready`, `${second} ready`, ...Array(4).fill("refused")];
     assert.deepEqual(states.sort(), expected.sort());
     next.child.kill("SIGINT");
     assert.deepEqual(await next.closed, [0, null], last(said));
