@@ -167,6 +167,15 @@ function actionsOf({ state, startedSteps }: StoredApproval, shown: boolean, may:
   return state.tag === "approved" && startedSteps.length === 0 ? [WITHDRAW] : [];
 }
 
+const UNSHOWN_TITLES = {
+  pending: "This change cannot be shown",
+  approved: "Approval granted",
+  denied: "Approval denied",
+  expired: "Approval expired",
+  voided: "Approval voided",
+  consumed: "Approval used",
+} satisfies Record<ApprovalView["state"], string>;
+
 function viewOf(projectId: ProjectId, stored: StoredApproval, shown: Card, may: May): ApprovalView {
   const { state, bundle, previousApprovalId, successorApprovalId, approver } = stored;
   const startedSteps = [...stored.startedSteps];
@@ -178,7 +187,10 @@ function viewOf(projectId: ProjectId, stored: StoredApproval, shown: Card, may: 
     expectedDigest: scope.scopeDigest,
     stepUpRequired: operationId !== WITHDRAW,
   });
-  const title = shown.shown ? shown.title : "This change cannot be shown";
+  // The card needs a running or paused item, even after the decision has been recorded.
+  const fallback =
+    state.tag === "voided" && state.cause === "revoked" ? "Approval withdrawn" : UNSHOWN_TITLES[state.tag];
+  const title = shown.shown ? shown.title : fallback;
   const alone = approver?.via !== undefined && state.tag !== "pending";
   const assessment = bundle.items.find(({ ref }) => ref.kind === "gate_assessment")?.ref.provenanceRef;
   return {

@@ -751,6 +751,7 @@ test("the inbox and the card show what an approval would push and merge", async 
     asked.operation.operationId,
   ]);
   const moved = await as("owner").getApproval(asked.approvalId);
+  assert.equal(moved.title, "This change cannot be shown");
   assert.deepEqual(moved.actions, []);
   assert.match(moved.consequences.approve, /^Approving is not possible/);
   await assert.rejects(decide(asked, { stepUp }), refused("stale_revision"));
@@ -762,6 +763,39 @@ test("the inbox and the card show what an approval would push and merge", async 
   const input = { ...forged.input, approvalScope: { ...altered, scopeDigest: approvalScopeDigest(altered) } };
   await assert.rejects(activity.run(input), { code: "invalid_request", nonRetryable: true });
   await assert.rejects(activity.run({ ...input, authorizationRef: "unknown" }), { code: "invalid_request" });
+});
+
+test("a used approval has an outcome title after the work closes", async (t) => {
+  const { admin, as, ask, challenge, decide, terminal } = await open(t, { approvalCode: false });
+  const asked = await ask("used-title");
+  const { approvalId, itemId } = asked;
+  const owner = as("owner");
+  await decide(asked, { stepUp: { challengeId: await challenge(asked), proof: "yes" } });
+  // The broker has used the approval. The card still has all the facts it had before.
+  await admin.query("update public.approvals set state='consumed' where project_id=$1 and approval_id=$2", [
+    p1,
+    approvalId,
+  ]);
+  assert.equal((await owner.getApproval(approvalId)).title, "Fix the retry");
+  await admin.query("update public.items_projection set status='closed' where project_id=$1 and item_id=$2", [
+    p1,
+    itemId,
+  ]);
+
+  const view = await owner.getApproval(approvalId);
+  const { entries } = await owner.getInbox({ state: "all" });
+  const inbox = entries.find(({ entryId }) => entryId === approvalId)?.body.value;
+  assert.ok(inbox?.variant === "inline" && inbox.data.variant === "approval");
+  const status = await terminal(["status", itemId]);
+  assert.equal(status.status, 0, status.text);
+  assert.deepEqual(
+    {
+      card: view.title,
+      inbox: inbox.data.view.title,
+      status: status.text.split("\n").find((line) => line.startsWith("Approved: ")),
+    },
+    { card: "Approval used", inbox: "Approval used", status: `Approved: ${approvalId} "Approval used"` },
+  );
 });
 
 // Why: an agent may approve what is not critical, so it must hear exactly what the owner's approval covers, and a mark
