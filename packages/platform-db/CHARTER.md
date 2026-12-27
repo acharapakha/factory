@@ -119,6 +119,7 @@ The machine definitions live in `machines/` and their generated tables live in `
 ### Human steps
 
 - `recordHumanStep` gives the desk the same replay and ledger transaction for one item and its single waiter. A step pins the owner's grant key, target, instructions and schedule. Lock it before adding observations and notices, recording progress, withdrawing or closing.
+- `ownerStep` reads a step by its stored owner grant, optionally by item or step ID. The first transition that stops a start dismisses an observed intake. The terminal transaction also closes an orphaned admission waiter, including when the item workflow was lost.
 - `readHumanStep` checks the scope and reads the schedule and last check before a call to the code host. No transaction waits on that call.
 
 ### Approvals, invocations and step-up

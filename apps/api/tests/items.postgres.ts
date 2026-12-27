@@ -1,19 +1,25 @@
 // Items over HTTP on PostgreSQL. Run by packages/platform-db/tests/postgres.sh.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
 import { type TestContext, test } from "node:test";
 import { setTimeout } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { githubReadGuide } from "@acharapakha/factory-connectors/github";
 import {
   type ItemId,
+  registerActivities,
   type TransitionRecordRequest,
+  validateAssignmentId,
   validateCommandId,
   validateItemId,
   validateRunId,
 } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
+import { stepActivities } from "@acharapakha/factory-features/human-desk/activities";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import {
   admitCapacitySlot,
@@ -67,6 +73,7 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
     import { startHttp } from "./src/bindings/http.ts";
     import { intakeBindings } from "./src/bindings/intake.ts";
     import { spendBindings } from "./src/bindings/spend.ts";
+    import {stepBindings} from "./src/bindings/steps.ts";
     import { ticketBindings } from "./src/bindings/tickets.ts";
     import { workBindings } from "./src/bindings/work.ts";
     import { clientAuth, itemSource } from "./tests/fixtures/items-service.ts";
@@ -84,10 +91,11 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
           : {ok:true,value:[]};
       }
     }};
-    const server = await startHttp({ host: "127.0.0.1", port: 0, clientAuth: clientAuth(PROJECT), checks }, [
+    const server = await startHttp({ host: "127.0.0.1", port: 0, clientAuth: clientAuth(PROJECT), visibleProjects: () => [{projectId:PROJECT,name:"shop"}], checks }, [
       ...intakeBindings({ db, servingBuild: "test", source: async () => source }),
       ...workBindings(db, "test"),
       ...spendBindings(db),
+      ...stepBindings(db),
       ...commandBindings(db),
       ...ticketBindings(db, async () => source),
     ]);
@@ -131,6 +139,7 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
   return {
     ...project,
     release,
+    baseUrl: `http://127.0.0.1:${port}`,
     owner: client("owner"),
     member: client("member"),
     stranger: client("stranger"),
@@ -139,6 +148,99 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
   };
 }
 const problem = (code: string) => (error: unknown) => error instanceof ApiError && error.problem.code === code;
+
+// Only the assignee may read the stored guide. The terminal must give a way forward while no task exists.
+test("a private repository denial reaches the owner through steps and text status", async (t) => {
+  const { start, owner, member, projectId, context, asOwner, actor, baseUrl } = await setup(t);
+  const itemId = (await start("first")).resultingRef?.id;
+  assert.ok(validateItemId(itemId));
+  const instance = "00000000-0000-4000-8000-000000000000";
+  const key = digest({ ...principal(`owner-${projectId}`).actor }).slice(7);
+  await asOwner("insert into public.projects values ($1,3,2,1) on conflict do nothing", [instance]);
+  await asOwner("insert into public.project_grants values (decode($1,'hex'),$2,1,1,1)", [key, instance]);
+  const guide = githubReadGuide(
+    { hostname: "github.com", account: "reader", repo: { owner: "example", name: "shop" } },
+    {
+      exec: async () => "test",
+      transport: async ({ url }) =>
+        url.endsWith("/user") ? Response.json({ login: "reader" }) : new Response(null, { status: 404 }),
+    },
+  );
+  assert.ok(guide);
+  const desk = registerActivities(
+    stepActivities({
+      context,
+      service: actor,
+      build: "test",
+      scanner: { scan: async () => ({ ok: true, value: [] }) },
+      reader: { ...guide, ownerId: "owner", repoId: "repo-1", setupDigest: digest(["setup"]), reminders: ["1h"] },
+    }),
+  );
+  const assignmentId = "waiting";
+  const commandId = "access";
+  assert.ok(validateAssignmentId(assignmentId) && validateCommandId(commandId));
+  const scope = { projectId, itemId, assignmentId };
+  const created = await desk["humanDesk.requestStep.v1"]({
+    commandId,
+    scope,
+    assignmentId,
+    origin: {
+      variant: "missing_credential",
+      bindingRef: "github_read",
+      effectClass: "repository_read",
+      reason: "binding_failing",
+    },
+  });
+  assert.ok("stepId" in created);
+  const { stepId } = created;
+  const observation = await desk["humanDesk.observeStep.v1"]({ scope, stepId, observationSeq: 1 });
+  await desk["humanDesk.notifyStep.v1"]({ scope, stepId, notice: "instructions", noticeSeq: 1, observation });
+  await desk["humanDesk.progressStep.v1"]({
+    scope,
+    stepId,
+    workflowId: `hs/${stepId}`,
+    effectSeq: 1,
+    state: "with_human",
+    nextCheckAt: now,
+  });
+  const view = await owner.getHumanStepDetails(stepId);
+  assert.deepEqual(view.view, await owner.getHumanStep(stepId));
+  assert.deepEqual([view.revision, view.latestNotice?.notice, view.view.nextCheckAt], ["2", "instructions", now]);
+  assert.deepEqual(
+    (await owner.listHumanSteps({ itemId })).items.map((s) => s.stepId),
+    [stepId],
+  );
+  const other = "another";
+  assert.ok(validateItemId(other));
+  assert.deepEqual((await owner.listHumanSteps({ itemId: other })).items, []);
+  await assert.rejects(member.getHumanStepDetails(stepId), problem("access_denied"));
+  await assert.rejects(member.getHumanStep(stepId), problem("access_denied"));
+  await assert.rejects(member.listHumanSteps(), problem("access_denied"));
+  const cli = async (...args: string[]) =>
+    (
+      await promisify(execFile)(
+        process.execPath,
+        [fileURLToPath(new URL("../../cli/src/main.ts", import.meta.url)), "--project", projectId, ...args],
+        {
+          env: {
+            FACTORY_API_URL: baseUrl,
+            FACTORY_TOKEN: "token-owner",
+            FACTORY_STATE_DIR: process.env.FACTORY_SECRETS_ROOT,
+          },
+          timeout: 10000,
+        },
+      )
+    ).stdout;
+  assert.ok((await cli("steps", "list")).includes(`--project ${projectId} steps show ${stepId}`));
+  for (const text of [await cli("steps", "show", stepId), await cli("status", itemId)]) {
+    assert.match(text, /gh auth login --hostname github.com --web/);
+    assert.match(text, /missing or inaccessible/);
+    assert.match(text, /No reply is needed/);
+    assert.ok(text.includes(`--project ${projectId} cancel ${itemId}`));
+    assert.doesNotMatch(text, /steps report|check that the factory's worker runs/);
+  }
+  assert.doesNotMatch(await cli("status", itemId, "--json"), /github|human_step|gh auth/i);
+});
 
 // Why: an identifier still needs the exact check. A timeout on a reason must leave the command retryable.
 test("exact checks cover identifiers and a pattern scan timeout can be retried", async (t) => {

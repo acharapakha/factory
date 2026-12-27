@@ -12,6 +12,8 @@ import {
 import { canonicalJson, digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
 import type { Result } from "@acharapakha/factory-contracts/kernel";
 import type { ProjectContext } from "../bindings.ts";
+import * as steps from "../statements/human-steps.ts";
+import { dismissObserved } from "../statements/intakes.ts";
 import * as sql from "../statements/items.ts";
 import { item as storedManifest } from "../statements/releases.ts";
 import type { Tx } from "../transaction.ts";
@@ -192,6 +194,16 @@ export const itemArea = (tx: Tx, project: string) => ({
       endReason,
       request.ciWaitUntil ?? null,
     );
+    // Also used by lost-item cancellation. A late fetch cannot reopen a stopped intake.
+    if (fromState === "received" && (toState === "stopping" || toState === "failed"))
+      await tx.query(dismissObserved, itemId, toState === "stopping" ? "item_cancelled" : "workflow_failed");
+    if ((fromState === "received" || fromState === "stopping") && (toState === "failed" || toState === "cancelled")) {
+      const [stepId] = await tx.query(steps.orphan, itemId);
+      if (stepId) {
+        const outcome = { variant: "cancelled", stepId, reason: "item_cancelled" };
+        await tx.query(steps.close, stepId, outcome.variant, JSON.stringify(outcome));
+      }
+    }
     for (const link of change.links ?? [])
       await tx.query(sql.link, project, link.sourceItemId, itemId, link.kind, link.evidenceRef);
     if (edge) {

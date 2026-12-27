@@ -46,6 +46,7 @@ test("no package entry opens a transaction", () => {
     "listPositions",
     "listRelayProblems",
     "openRepositories",
+    "ownerStep",
     "pollRelay",
     "presentObjective",
     "readActiveRelease",

@@ -13,6 +13,7 @@ import { ID } from "./receipt-store.ts";
 import type { Review } from "./review-text.ts";
 import { returnsOf, sendBackVerb } from "./send-back.ts";
 import { type Progress, type Reason, type Usage, workText } from "./status-text.ts";
+import { stepsVerb, stepText } from "./steps.ts";
 import { withdrawVerb } from "./withdraw.ts";
 
 type Commands = ReturnType<typeof createCommands>;
@@ -306,7 +307,7 @@ function resumeVerb(commands: Commands): Verb {
   };
 }
 
-function readStatus(commands: Commands, project: string | undefined, id: string): Promise<Outcome> {
+function readStatus(commands: Commands, project: string | undefined, id: string, json = false): Promise<Outcome> {
   return commands.read(project, ["GetWorkStatus"], async (scope, call) => {
     const { client, operations } = scope;
     let work = await client.getWorkStatus(id, call);
@@ -330,6 +331,23 @@ function readStatus(commands: Commands, project: string | undefined, id: string)
         // A start that is refused has no transition, so its revision stays and only the status changes.
         if (work.revision === before.revision && work.status === before.status && until === reason.ciWaitUntil) break;
         if (tries === 3) return { status: "refused", code: "request_failed" };
+      }
+    }
+    let step: string | undefined;
+    if (
+      !json &&
+      work.status === "received" &&
+      operations.includes("ListHumanSteps") &&
+      operations.includes("GetHumanStepDetails")
+    ) {
+      try {
+        const [waiting] = (await client.listHumanSteps({ itemId: work.itemId }, call)).items;
+        if (waiting) {
+          const details = await client.getHumanStepDetails(waiting.stepId, call);
+          if (details.view.waiters.items.some((w) => w.itemId === id && !w.endedAs)) step = stepText(details);
+        }
+      } catch {
+        step = "The factory could not check for a step that needs you.";
       }
     }
     const open = (await openApprovals(scope, call))(id);
@@ -356,13 +374,14 @@ function readStatus(commands: Commands, project: string | undefined, id: string)
       text: [
         workText({
           work,
+          step,
           reason,
           progress,
           review,
           approvals,
           usage,
           readable: operations.includes(READ_CHANGE),
-          project,
+          project: step ? scope.project : project,
         }),
         ...givenLines,
       ].join("\n"),
@@ -432,14 +451,15 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
   return [
     startVerb(commands),
     listVerb(commands),
+    stepsVerb(commands),
     {
       name: "status",
       summary: "Show progress on <item>.",
-      run: async ({ args, project }) => {
+      run: async ({ args, project, options }) => {
         const [id] = args;
         if (args.length !== 1 || id === undefined || !ID.test(id))
           return { status: "usage", message: `use ${PROGRAM} status <item>` };
-        return readStatus(commands, project, id);
+        return readStatus(commands, project, id, options.json === true);
       },
     },
     stopVerb(commands),

@@ -1273,6 +1273,7 @@ const schema44 = {
     "GetEffectiveSettings",
     "GetEntryEvidence",
     "GetHumanStep",
+    "GetHumanStepDetails",
     "GetInbox",
     "GetInboxEntry",
     "GetLeaseQueuePosition",

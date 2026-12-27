@@ -49,6 +49,7 @@ export const TABLE: readonly Line[] = [
   offThePath("gate.joinBase.v1"),
   offThePath("effect.reconcile.v1"),
   offThePath("humanDesk.requestStep.v1"),
+  offThePath("intake.dismissAdmission.v1"),
   offThePath("releases.checkMigration.v1"),
 
   // Called by both.

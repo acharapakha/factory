@@ -116,6 +116,7 @@ export type { HumanReportRequest } from "./types/human-desk/HumanReportRequest.t
 export type { HumanStepCancelledSignal } from "./types/human-desk/HumanStepCancelledSignal.ts";
 export type { HumanStepCancelRequest } from "./types/human-desk/HumanStepCancelRequest.ts";
 export type { HumanStepClosedSignal } from "./types/human-desk/HumanStepClosedSignal.ts";
+export type { HumanStepDetails } from "./types/human-desk/HumanStepDetails.ts";
 export type { HumanStepList } from "./types/human-desk/HumanStepList.ts";
 export type { HumanStepListInput } from "./types/human-desk/HumanStepListInput.ts";
 export type { HumanStepObservationRequest } from "./types/human-desk/HumanStepObservationRequest.ts";
@@ -152,6 +153,7 @@ export type { VerifiedHumanOutcome } from "./types/human-desk/VerifiedHumanOutco
 export type { WithdrawApproval } from "./types/human-desk/WithdrawApproval.ts";
 export type { WithdrawWaiterResult } from "./types/human-desk/WithdrawWaiterResult.ts";
 export type { AdmissionAssessment } from "./types/intake/AdmissionAssessment.ts";
+export type { AdmissionDismissal } from "./types/intake/AdmissionDismissal.ts";
 export type { AdmissionResult } from "./types/intake/AdmissionResult.ts";
 export type { IngressResult } from "./types/intake/IngressResult.ts";
 export type { IntakeRecord } from "./types/intake/IntakeRecord.ts";
@@ -634,6 +636,7 @@ export {
   validateHumanStepCancelledSignal,
   validateHumanStepCancelRequest,
   validateHumanStepClosedSignal,
+  validateHumanStepDetails,
   validateHumanStepList,
   validateHumanStepListInput,
   validateHumanStepObservationRequest,
@@ -672,6 +675,7 @@ export {
 } from "./validators/human-desk.js";
 export {
   validateAdmissionAssessment,
+  validateAdmissionDismissal,
   validateAdmissionResult,
   validateIngressResult,
   validateIntakeRecord,

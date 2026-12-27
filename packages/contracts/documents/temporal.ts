@@ -44,6 +44,7 @@ import type { StepProgress } from "../generated/types/human-desk/StepProgress.ts
 import type { VerifiedHumanOutcome } from "../generated/types/human-desk/VerifiedHumanOutcome.ts";
 import type { WithdrawWaiterResult } from "../generated/types/human-desk/WithdrawWaiterResult.ts";
 import type { AdmissionAssessment } from "../generated/types/intake/AdmissionAssessment.ts";
+import type { AdmissionDismissal } from "../generated/types/intake/AdmissionDismissal.ts";
 import type { AdmissionResult } from "../generated/types/intake/AdmissionResult.ts";
 import type { IntakeRef } from "../generated/types/intake/IntakeRef.ts";
 import type { LinkedIntakeRequest } from "../generated/types/intake/LinkedIntakeRequest.ts";
@@ -227,6 +228,7 @@ export const activityNames = [
   "humanDesk.requestStep.v1",
   "humanDesk.withdrawWaiter.v1",
   "intake.admitLinked.v1",
+  "intake.dismissAdmission.v1",
   "intake.prepareAdmission.v1",
   "knowledge.recordAdr.v1",
   "lease.acquire.v1",
@@ -334,6 +336,7 @@ export const activities = {
     execution: "control",
   } as const,
   "intake.admitLinked.v1": { kind: "activity", name: "intake.admitLinked.v1", execution: "control" } as const,
+  "intake.dismissAdmission.v1": { kind: "activity", name: "intake.dismissAdmission.v1", execution: "control" } as const,
   "intake.prepareAdmission.v1": { kind: "activity", name: "intake.prepareAdmission.v1", execution: "control" } as const,
   "knowledge.recordAdr.v1": { kind: "activity", name: "knowledge.recordAdr.v1", execution: "control" } as const,
   "lease.acquire.v1": { kind: "activity", name: "lease.acquire.v1", execution: "control" } as const,
@@ -490,6 +493,7 @@ export interface AllActivities {
   readonly "humanDesk.requestStep.v1": (input: HumanStepRequest) => Promise<HumanStepRef | HumanStepRefusal>;
   readonly "humanDesk.withdrawWaiter.v1": (input: HumanStepWithdrawnSignal) => Promise<WithdrawWaiterResult>;
   readonly "intake.admitLinked.v1": (input: LinkedIntakeRequest) => Promise<AdmissionResult>;
+  readonly "intake.dismissAdmission.v1": (input: AdmissionDismissal) => Promise<AdmissionAssessment>;
   readonly "intake.prepareAdmission.v1": (input: IntakeRef) => Promise<AdmissionAssessment>;
   readonly "knowledge.recordAdr.v1": (input: OutcomeInputs) => Promise<ArchitectureOutcomeRef>;
   readonly "lease.acquire.v1": (input: LeaseRequest) => Promise<LeaseDisposition>;

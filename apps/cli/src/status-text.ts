@@ -19,6 +19,7 @@ export interface OpenApproval {
   readonly returns?: Returns | undefined;
 }
 interface Facts {
+  readonly step?: string | undefined;
   readonly work: Work;
   readonly reason: Partial<Reason>;
   /** Empty for a server from before this read. */
@@ -251,6 +252,8 @@ function openTold(facts: Facts): Told {
   const { status } = facts.work;
   switch (status) {
     case "received":
+      if (facts.step) return ["The ticket is waiting to start.", facts.step];
+      return beginning(facts, nobody);
     case "triaging":
     case "ready":
       return beginning(facts, nobody);

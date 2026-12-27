@@ -27,6 +27,7 @@ enum:
   - GetEffectiveSettings
   - GetEntryEvidence
   - GetHumanStep
+  - GetHumanStepDetails
   - GetInbox
   - GetInboxEntry
   - GetLeaseQueuePosition

@@ -12,6 +12,7 @@ import {
 import { digest } from "@acharapakha/factory-contracts/digest";
 import type { ProjectContext } from "../bindings.ts";
 import * as approvals from "../statements/approvals.ts";
+import { ofItem } from "../statements/human-steps.ts";
 import { item as storedItem } from "../statements/items.ts";
 import * as sql from "../statements/lost-items.ts";
 import * as runs from "../statements/runs.ts";
@@ -29,7 +30,9 @@ export const GONE_WHILE_SHIPPING = "workflow_gone_while_shipping";
 export const WORKFLOW_MISSING = "workflow_missing";
 
 export type WorkflowTarget =
-  { readonly kind: "work_item"; readonly itemId: string } | { readonly kind: "run"; readonly runId: string };
+  | { readonly kind: "work_item"; readonly itemId: string }
+  | { readonly kind: "human_step"; readonly stepId: string }
+  | { readonly kind: "run"; readonly runId: string };
 /** What the workflow server says. `runs` are those that a closed item started. Reject when it can't be asked. */
 export type WorkflowPresence =
   { readonly state: "open" | "missing" } | { readonly state: "closed"; readonly runs: readonly string[] };
@@ -77,6 +80,9 @@ export async function confirmLost(
   if (found.state === "open") return "uncertain";
   if (found.state === "missing" && !quiet) return WORKFLOW_MISSING;
   // Read after the item's workflow has closed: from then on it starts no run.
+  // Admission children terminate with their parent. Wait for the server to carry that out before freeing the item.
+  const [stepId] = await run((tx) => tx.query(ofItem, itemId));
+  if (stepId && (await inspect({ kind: "human_step", stepId })).state === "open") return "uncertain";
   const started = found.state === "closed" ? found.runs : [];
   const known = await run((tx) => tx.query(sql.itemRuns, itemId, started));
   // Also those that stored their end, because a run stores it before it has cleaned up its host.

@@ -95,6 +95,8 @@ delivery and the closing transaction, including late reports and waiter notifica
 It keeps observations, wait deadlines and notices on the desk. A stored withdrawal reserves
 cancellation. Reports, owner declines and shared waiters have no local entry yet.
 
+`listHumanSteps` and `getHumanStep` from `./api` read the assignee’s open step and the stored guide, latest observation and notice. A direct read can also name a closed step.
+
 The `./workflows` entry exposes `humanDesk.HumanStepWorkflow.v1` for one `HumanStepStart`
 at `hs/<stepId>`. It returns the committed `VerifiedHumanOutcome`. Only a met external
 observation can prove completion. An owner decline or the final withdrawal cancels the step.

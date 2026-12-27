@@ -142,3 +142,18 @@ export const settleIntake = declare<[string, string, string | null, string | nul
   "update public.intakes set record=$2,repository=$3,base_revision=$4 where intake_id=$1",
   () => {},
 );
+
+// Before the first item row exists, its intake serializes step creation with stopping the item.
+export const lockOrigin = declare<[string], void>(
+  "callback",
+  "select intake_id from public.intakes where item_id=$1 and try_number is not null for update",
+  () => {},
+);
+
+// The same first-answer rule as recordAdmission. An item can stop before its first assessment returns.
+export const dismissObserved = declare<[string, string], void>(
+  "callback",
+  `update public.intakes set record=record || jsonb_build_object('disposition','dismissed','rejectionRef',$2::text)
+   where item_id=$1 and try_number is not null and record->>'disposition'='observed'`,
+  () => {},
+);

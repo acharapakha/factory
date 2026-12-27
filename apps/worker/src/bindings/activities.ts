@@ -225,6 +225,7 @@ export const calledActivities: readonly ActivityName[] = [
   "humanDesk.recordStep.v1",
   "humanDesk.requestStep.v1",
   "humanDesk.withdrawWaiter.v1",
+  "intake.dismissAdmission.v1",
   "intake.prepareAdmission.v1",
   "lease.release.v1",
   "messaging.bindBatch.v1",

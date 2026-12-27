@@ -83,6 +83,47 @@ describe("WorkItemWorkflow", () => {
       );
     });
 
+    const blocked = async () => ({ variant: "held", reasonRef: "repository_read" }) as const;
+    const plan = { stagePlans: { build: stage(task("t1")) } };
+
+    // The desk can have stored the step even though its reply is still on the way.
+    test("cancel during creation drains the late step without starting a task", { timeout: 30000 }, async () => {
+      const release = Promise.withResolvers<void>();
+      const stepId = "late-access";
+      await lab.item(
+        plan,
+        {
+          "intake.prepareAdmission.v1": blocked,
+          "humanDesk.requestStep.v1": async () => {
+            await release.promise;
+            return { stepId, state: "preparing" };
+          },
+        },
+        async (item) => {
+          await item.called("humanDesk.requestStep.v1");
+          try {
+            await item.command({ variant: "cancel", reasonRef: "owner_cancelled" });
+            assert.equal((await item.state()).item.tag, "stopping");
+          } finally {
+            release.resolve();
+          }
+          assert.equal((await item.result()).item.tag, "cancelled");
+          await item.withdrawn(stepId);
+          assert.equal(item.inputs("releases.resolveItemManifest.v1").length, 0);
+        },
+      );
+    });
+
+    test("a refused setup dismisses the intake even without an item transition", { timeout: 30000 }, async () => {
+      await lab.item(plan, { "intake.prepareAdmission.v1": blocked }, async (item) => {
+        assert.equal((await item.result()).intake.tag, "dismissed");
+        assert.deepEqual(item.inputs("intake.dismissAdmission.v1"), [
+          { projectId: PROJECT, intakeId: "intake-1", reason: "access_step_refused" },
+        ]);
+        assert.deepEqual(records(item), []);
+      });
+    });
+
     // Why: intake owns the depth decision; the workflow must report it and start nothing.
     test("a refusal for depth is assessed and starts nothing", async () => {
       const refused = async () => ({ variant: "refused_depth", reasonRef: "depth", triggerId: "due-1" }) as const;

@@ -48,6 +48,12 @@ export function targetField(path: string, schema: JsonObject): string | undefine
     const field = properties[key];
     return required.includes(key) && isObject(field) && field.$ref === "urn:factory:common:Id:1";
   };
+  if (path.endsWith("/human-steps/{id}/details")) {
+    const view = properties.view;
+    return required.includes("view") && isObject(view) && view.$ref === "urn:factory:human-desk:HumanStepView:1"
+      ? "view.stepId"
+      : undefined;
+  }
   if (path.endsWith("/approvals/{id}")) {
     const scope = properties.scope;
     return required.includes("scope") && isObject(scope) && scope.$ref === "urn:factory:security:ApprovalScope:1"

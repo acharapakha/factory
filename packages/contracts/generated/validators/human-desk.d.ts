@@ -33,6 +33,7 @@ import type { HumanReportRequest } from "../types/human-desk/HumanReportRequest.
 import type { HumanStepCancelledSignal } from "../types/human-desk/HumanStepCancelledSignal.ts";
 import type { HumanStepCancelRequest } from "../types/human-desk/HumanStepCancelRequest.ts";
 import type { HumanStepClosedSignal } from "../types/human-desk/HumanStepClosedSignal.ts";
+import type { HumanStepDetails } from "../types/human-desk/HumanStepDetails.ts";
 import type { HumanStepList } from "../types/human-desk/HumanStepList.ts";
 import type { HumanStepListInput } from "../types/human-desk/HumanStepListInput.ts";
 import type { HumanStepObservationRequest } from "../types/human-desk/HumanStepObservationRequest.ts";
@@ -109,6 +110,7 @@ export declare const validateHumanReportRequest: Validator<HumanReportRequest>;
 export declare const validateHumanStepCancelRequest: Validator<HumanStepCancelRequest>;
 export declare const validateHumanStepCancelledSignal: Validator<HumanStepCancelledSignal>;
 export declare const validateHumanStepClosedSignal: Validator<HumanStepClosedSignal>;
+export declare const validateHumanStepDetails: Validator<HumanStepDetails>;
 export declare const validateHumanStepList: Validator<HumanStepList>;
 export declare const validateHumanStepListInput: Validator<HumanStepListInput>;
 export declare const validateHumanStepObservationRequest: Validator<HumanStepObservationRequest>;

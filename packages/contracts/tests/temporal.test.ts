@@ -309,6 +309,13 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "requestIdentity",
   },
   {
+    id: "intake.dismissAdmission.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "commandId",
+  },
+  {
     id: "intake.prepareAdmission.v1",
     kind: "activity",
     execution: "control",

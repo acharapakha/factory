@@ -325,6 +325,14 @@ export const operations = [
     input: null,
   },
   {
+    operationId: "GetHumanStepDetails",
+    method: "GET",
+    path: "/v1/projects/{projectId}/human-steps/{id}/details",
+    scope: "project",
+    status: 200,
+    input: null,
+  },
+  {
     operationId: "GetInbox",
     method: "GET",
     path: "/v1/projects/{projectId}/inbox",
@@ -556,6 +564,7 @@ export const operations = [
       kind: "fields",
       schemaId: "urn:factory:human-desk:HumanStepListInput:1",
       fields: [
+        { name: "itemId", in: "query", integer: false },
         { name: "state", in: "query", integer: false },
         { name: "limit", in: "query", integer: true },
         { name: "cursor", in: "query", integer: false },

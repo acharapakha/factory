@@ -17,6 +17,7 @@ import type {
   RunOutcome,
   StageEvidence,
   TransitionRecordRequest,
+  VerifiedHumanOutcome,
 } from "@acharapakha/factory-contracts";
 import type { AssignmentId, CommandId, Result, RunId } from "@acharapakha/factory-contracts/kernel";
 import {
@@ -605,6 +606,55 @@ export class ItemRun {
     // The desk's own answer, unlike a late signal, makes the task a waiter again.
     this.#forget(assignmentId, stepId);
     await this.openHumanStep(stepId, assignmentId);
+  }
+
+  /** Admission owns this child alone. Its result, never the closing signal, lets the same intake try again. */
+  async restoreAccess(intakeId: Id) {
+    const { projectId, itemId } = this.state;
+    const assignmentId = intakeId as AssignmentId;
+    const scope = { projectId, itemId, assignmentId };
+    const answer = await this.finish(
+      this.call.requestHumanStep({
+        scope,
+        assignmentId,
+        commandId: intakeId as CommandId,
+        origin: {
+          variant: "missing_credential",
+          bindingRef: "github_read",
+          effectClass: "repository_read",
+          reason: "binding_failing",
+        },
+      }),
+    );
+    if ("refused" in answer) {
+      this.state.lastRefusal = answer;
+      await this.waitUntil(() => true);
+      return "access_step_refused";
+    }
+
+    // Even a late answer owns a waiter. Start it before observing a cancel so we can withdraw and drain it.
+    const { stepId } = answer;
+    this.state.effectSeq += 1;
+    const child = await this.finish(
+      startChild("humanDesk.HumanStepWorkflow.v1", {
+        workflowId: `hs/${stepId}`,
+        workflowIdReusePolicy: WorkflowIdReusePolicy.REJECT_DUPLICATE,
+        parentClosePolicy: ParentClosePolicy.TERMINATE,
+        args: [{ stepId, scope }],
+      }),
+    );
+    const result = child.result() as Promise<VerifiedHumanOutcome>;
+    try {
+      const outcome = await this.during(result);
+      return outcome.variant === "done" && outcome.stepId === stepId ? "done" : "access_step_cancelled";
+    } catch (error) {
+      if (error instanceof ItemEnded) {
+        await this.#withdraw(stepId, assignmentId);
+        // A failed child leaves its row to the transaction that ends the item.
+        await this.finish(result.catch(() => {}));
+      }
+      throw error;
+    }
   }
 
   /** A task waits for a step: the step's workflow runs (this item may be its second waiter) and the task waits. */

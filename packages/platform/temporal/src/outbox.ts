@@ -108,7 +108,9 @@ function decode(client: ProjectTemporalClient, row: StoredDispatch): DispatchInt
 }
 
 type LostTarget =
-  { readonly kind: "work_item"; readonly itemId: string } | { readonly kind: "run"; readonly runId: string };
+  | { readonly kind: "work_item"; readonly itemId: string }
+  | { readonly kind: "human_step"; readonly stepId: string }
+  | { readonly kind: "run"; readonly runId: string };
 const RUN = "run/";
 
 const invalid = "invalid_dispatch_contract";

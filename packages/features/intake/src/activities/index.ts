@@ -25,8 +25,8 @@ export interface IntakeOptions {
   readonly producer: ActorRef;
   readonly files: Pick<ArtifactStore, "put">;
   /**
-   * Fetches the project's repository and answers with its head. An error refuses the start for good. It throws for
-   * a failure that is worth another try. It never answers with a revision from before the call.
+   * Fetches the project's repository and answers with its head. An access error holds the start.
+   * Other errors refuse it. A thrown failure is tried again. A prior revision is never returned.
    */
   readonly updateSource: () => Promise<Result<{ readonly repository: string; readonly baseRevision: string }, string>>;
 }
@@ -107,12 +107,20 @@ export function intakeActivities({ context, producer, files, updateSource }: Int
     const source = await update();
     const dismiss = async (reason: string) =>
       answer(await recordAdmission(context, intakeId, { variant: "dismissed", reason }));
-    if (!source.ok) return dismiss(SOURCE_UPDATE_FAILED);
+    if (!source.ok) {
+      if (source.error === "auth_failed" || source.error === "permission_denied")
+        return { variant: "held", reasonRef: "repository_read" };
+      return dismiss(SOURCE_UPDATE_FAILED);
+    }
     if (!(await storeObjective(intake))) return dismiss(TICKET_NOT_STORED);
     return answer(await recordAdmission(context, intakeId, { variant: "admitted", ...source.value }));
   }
 
   return registerActivities([
+    implementActivity("intake.dismissAdmission.v1", async ({ projectId, intakeId, reason }) => {
+      if (projectId !== context.projectId) throw refuse("the intake belongs to another project");
+      return answer(await recordAdmission(context, intakeId, { variant: "dismissed", reason }));
+    }),
     implementActivity("intake.prepareAdmission.v1", async ({ projectId, intakeId }) => {
       if (projectId !== context.projectId) throw refuse("the intake belongs to another project");
       const activity = asyncLocalStorage.getStore();

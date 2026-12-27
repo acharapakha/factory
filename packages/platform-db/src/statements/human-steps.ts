@@ -118,3 +118,49 @@ export const close = declare<[string, string, string], void>(
   "update public.human_steps set state=$2, waiter=$2, progress=null, outcome=$3, revision=revision+1 where step_id=$1",
   () => {},
 );
+
+export const ofItem = declare<[string], string>(
+  "callback",
+  "select step_id from public.human_steps where item_id=$1",
+  ({ step_id }) => String(step_id),
+);
+
+// The child normally closes its own step. Only a terminal item transaction may close an orphan.
+// It already holds the label lock, so retry instead of waiting behind a concurrent closing fact.
+export const orphan = declare<[string], string>(
+  "callback",
+  "select step_id from public.human_steps where item_id=$1 and outcome is null for update nowait",
+  ({ step_id }) => String(step_id),
+);
+
+// One open item per project and one step per item. A direct lookup also sees closed steps.
+export const forOwner = declare<[string, string | null, string | null], Record<string, unknown>>(
+  "callback",
+  `select h.step_id,h.item_id,h.assignment_id,h.setup,h.state,h.waiter,h.revision,h.progress->>'nextCheckAt' as next,
+      h.outcome->>'reason' as reason,
+      (select observation from public.step_observations where step_id=h.step_id order by sequence desc limit 1) as latest,
+      (select jsonb_build_object('notice',notice->>'notice','sentAt',notice->>'sentAt')
+       from public.step_notices where step_id=h.step_id order by sequence desc limit 1) as notice
+    from public.human_steps h
+    where owner_key=decode($1,'hex') and ($3::text is null or item_id=$3)
+      and (step_id=$2 or ($2::text is null and waiter='waiting'))`,
+  ({ step_id, item_id, assignment_id, setup, state, waiter, revision, next, reason, latest, notice }) => {
+    if (!setup || typeof setup !== "object") throw new Error("Missing step setup");
+    const { recipe, instructions, createdAt } = setup as Record<string, unknown>;
+    return {
+      stepId: step_id,
+      revision: String(revision),
+      state,
+      recipe,
+      instructions,
+      createdAt,
+      ...(next !== null && { nextCheckAt: next }),
+      ...(latest !== null && { lastObservation: latest }),
+      ...(notice !== null && { latestNotice: notice }),
+      ...(reason !== null && { closedReason: reason }),
+      waiters: {
+        items: [{ itemId: item_id, assignmentId: assignment_id, ...(waiter !== "waiting" && { endedAs: waiter }) }],
+      },
+    };
+  },
+);

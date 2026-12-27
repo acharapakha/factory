@@ -71,6 +71,7 @@ import {
   validateDeskPage,
   validateDiscardDraft,
   validateHumanReportRequest,
+  validateHumanStepDetails,
   validateHumanStepList,
   validateHumanStepListInput,
   validateHumanStepView,
@@ -843,6 +844,18 @@ export function createClient(options: ClientOptions) {
         (result) => result.stepId === id,
         undefined,
         { schemaId: "urn:factory:human-desk:HumanStepView:1" },
+      );
+    },
+    async getHumanStepDetails(id: string, call?: CallOptions) {
+      return request(
+        `/v1/projects/${segment(projectId)}/human-steps/${segment(id)}/details`,
+        "GET",
+        200,
+        validateHumanStepDetails,
+        call,
+        (result) => result.view.stepId === id,
+        undefined,
+        { schemaId: "urn:factory:human-desk:HumanStepDetails:1" },
       );
     },
     async humanReport(

@@ -104,6 +104,10 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
     validateInput: (v) => contractErrors(["urn:factory:intake:LinkedIntakeRequest:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:intake:AdmissionResult:1"], v),
   },
+  "intake.dismissAdmission.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:intake:AdmissionDismissal:1"], v),
+    validateOutput: (v) => contractResultErrors(["urn:factory:intake:AdmissionAssessment:1"], v),
+  },
   "intake.prepareAdmission.v1": {
     validateInput: (v) => contractErrors(["urn:factory:intake:IntakeRef:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:intake:AdmissionAssessment:1"], v),

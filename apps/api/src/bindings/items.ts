@@ -12,6 +12,7 @@ import { type OpenTracker, projectSource } from "./project-source.ts";
 import { openChecks } from "./scan.ts";
 import { spendBindings } from "./spend.ts";
 import { readApprovalCode } from "./step-up.ts";
+import { stepBindings } from "./steps.ts";
 import { ticketBindings } from "./tickets.ts";
 import { workBindings } from "./work.ts";
 
@@ -42,6 +43,7 @@ export async function openItems(
     ...intakeBindings({ db, servingBuild, source }),
     ...workBindings(db, servingBuild),
     ...spendBindings(db),
+    ...stepBindings(db),
     ...commandBindings(approving),
     ...ticketBindings(db, source),
     // Before the first login there is nobody who could approve.

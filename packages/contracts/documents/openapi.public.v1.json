@@ -3854,6 +3854,12 @@
             "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
           },
           {
+            "name": "itemId",
+            "in": "query",
+            "required": false,
+            "schema": { "$ref": "#/components/schemas/HumanStepListInput_v1/properties/itemId" }
+          },
+          {
             "name": "state",
             "in": "query",
             "required": false,
@@ -3988,6 +3994,117 @@
           "200": {
             "description": "OK",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/HumanStepView_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "project_required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE, login_unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["owner"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "project_required",
+          "login_unavailable"
+        ]
+      }
+    },
+    "/v1/projects/{projectId}/human-steps/{id}/details": {
+      "get": {
+        "operationId": "GetHumanStepDetails",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          { "name": "id", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/HumanStepDetails_v1" } } }
           },
           "400": {
             "description": "invalid_request, unsupported_version",
@@ -8749,6 +8866,30 @@
           "output": { "type": "string", "minLength": 1, "maxLength": 65536 }
         }
       },
+      "HumanStepDetails_v1": {
+        "title": "HumanStepDetails",
+        "$comment": "lifecycle: draft.",
+        "description": "The assignee's view and its revision and latest notice, read together.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["view", "revision"],
+        "properties": {
+          "view": { "$ref": "#/components/schemas/HumanStepView_v1" },
+          "revision": { "$ref": "#/components/schemas/Id_v1" },
+          "latestNotice": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["notice", "sentAt"],
+            "properties": {
+              "notice": {
+                "type": "string",
+                "enum": ["instructions", "reminder", "diagnosis", "verification_delayed", "outcome"]
+              },
+              "sentAt": { "$ref": "#/components/schemas/Instant_v1" }
+            }
+          }
+        }
+      },
       "HumanStepList_v1": {
         "title": "HumanStepList",
         "$comment": "lifecycle: draft. The owning feature sets the final fields before it moves to published.",
@@ -8773,6 +8914,7 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "itemId": { "$ref": "#/components/schemas/ItemId_v1" },
           "state": { "type": "string", "enum": ["open"] },
           "limit": { "type": "integer", "minimum": 1, "maximum": 100 },
           "cursor": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,512}$" }
@@ -9472,6 +9614,7 @@
           "GetEffectiveSettings",
           "GetEntryEvidence",
           "GetHumanStep",
+          "GetHumanStepDetails",
           "GetInbox",
           "GetInboxEntry",
           "GetLeaseQueuePosition",
