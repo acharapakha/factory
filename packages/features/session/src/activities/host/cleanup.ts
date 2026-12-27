@@ -6,13 +6,16 @@ import {
   type SessionPreparationTag,
   sessionPreparationStep,
 } from "@acharapakha/factory-domain/runs";
-import type { NetworkHandle, SandboxCreateSpec } from "@acharapakha/factory-ports/container-runtime";
+import type { NetworkHandle, ProviderKind, SandboxCreateSpec } from "@acharapakha/factory-ports/container-runtime";
 import { RuntimeFault } from "@acharapakha/factory-ports/worker-runtime";
 import type { SessionHostOptions } from "./bindings.ts";
 import { hash, read, replace, requireHost, take } from "./private.ts";
 import { publish } from "./proxy.ts";
 import { EMPTY_FOLDERS } from "./workspace-tools/empty.ts";
 import { emptyRunFolders, type WorkspaceToolsServer } from "./workspace-tools/index.ts";
+
+const PROVIDERS: readonly string[] = ["claude", "codex", "agy"] satisfies ProviderKind[];
+export const isHostProvider = (provider: string): provider is ProviderKind => PROVIDERS.includes(provider);
 
 /** A reproduction has no session. The runner keeps a file for each in a folder with this name and the host's ID. */
 export const REPRODUCTIONS = "reproductions-";
@@ -90,7 +93,7 @@ export class Resources {
   get base() {
     const { scope, operationId, plan } = this;
     const { provider } = plan.receipt;
-    requireHost(provider === "claude" || provider === "codex", "provider_unsupported");
+    requireHost(isHostProvider(provider), "provider_unsupported");
     return {
       operationId,
       scope,

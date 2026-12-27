@@ -62,6 +62,8 @@ export interface ConformanceRuntime<V extends RuntimeValues> {
   readonly spec: SessionSpec<V>;
   /** False when the runtime advertises and enforces that it cannot resume. */
   readonly resumes?: false;
+  /** True when the runtime completes a turn only after an answer that follows the last call. `completed` then ends in one. */
+  readonly answersLast?: true;
   /** A reference for `resume`; for a resumable runtime, `wrong_session` names a different one. */
   readonly ref: V["sessionRef"];
   /** A valid input for one turn. */
@@ -245,13 +247,14 @@ export function workerRuntimeCases<V extends RuntimeValues>(
     define(
       "a turn yields session.started, its events in order and exactly one terminal event",
       "the host folds events in order and acts on the one terminal event",
-      async ({ runtime, spec, input, play }) => {
+      async ({ runtime, spec, input, play, answersLast }) => {
         play("completed");
         const handle = await runtime.start(spec);
         const events = wellFormed(await settle(handle.turn(input)), false);
+        const last = answersLast ? ["assistant.text"] : [];
         assert.deepEqual(
           events.map((event) => event.type),
-          ["session.started", "assistant.text", "tool.requested", "tool.completed", "usage", "turn.completed"],
+          ["session.started", "assistant.text", "tool.requested", "tool.completed", ...last, "usage", "turn.completed"],
         );
         await handle.close();
       },

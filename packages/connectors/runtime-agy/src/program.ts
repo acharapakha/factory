@@ -12,6 +12,7 @@ import {
   HostProblem,
   type Program as InstalledProgram,
   isFields,
+  isLeftBehind,
   programReader as readerOf,
   removeFolder,
   runBriefly,
@@ -24,6 +25,14 @@ export interface Program extends InstalledProgram {
 }
 
 const VERSION = /^(\d+\.\d+\.\d+)$/;
+/** Older ones can delete the login of the whole Mac when two of them renew it at once. */
+const OLDEST = "1.6.1";
+function checkAge(version: string | undefined): string | undefined {
+  if (version !== undefined && version.localeCompare(OLDEST, "en", { numeric: true }) < 0)
+    throw new HostProblem("adapter_incompatible", "program_too_old");
+  return version;
+}
+
 /** More than a launcher needs, and far less than the program. */
 const LAUNCHER_BYTES = 4096;
 const LAUNCHED = /\bexec "(\/[^"$`\\]+)"/;
@@ -45,7 +54,7 @@ async function filesDigest(path: string, signal?: AbortSignal): Promise<Digest> 
 export const confirmProgram = (program: Program, signal: AbortSignal) => confirm(program, filesDigest, signal);
 
 /** What the program prints for a short command in a folder of its own. `home` is empty when nobody gives one. */
-async function ask(
+export async function ask(
   path: string,
   args: readonly string[],
   timeoutMs: number,
@@ -70,7 +79,7 @@ export const programReader = (
   readerOf(launcher, {
     files,
     digest: filesDigest,
-    version: async (path, signal) => versionOf(await ask(path, ["--version"], timeoutMs, signal), VERSION),
+    version: async (path, signal) => checkAge(versionOf(await ask(path, ["--version"], timeoutMs, signal), VERSION)),
     complete: async (program) => Object.freeze({ ...program, configDigest: settings.digest }),
   });
 
@@ -80,44 +89,62 @@ const missing = (path: string): Promise<boolean> =>
     (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT",
   );
 
-/** True when the list is of the known form and no plugin brings a hook or a tool server. */
-function harmless(list: string | undefined): boolean {
+const NO_SERVERS = "No MCP servers configured.";
+const SERVERS_HEAD = /^NAME +TYPE +STATUS +COMMAND\/URL$/;
+/** Whether the user has a tool server. Undefined: this isn't the program's list. A row can hold a secret. */
+function serversRun(list: string | undefined, known: string | undefined): boolean | undefined {
+  const [head = "", ...rows] = list?.trim().split("\n") ?? [];
+  if (head === NO_SERVERS && rows.length === 0) return false;
+  const named = known === undefined ? rows.length > 0 : rows.some((row) => row.startsWith(`${known} `));
+  return SERVERS_HEAD.test(head) && named ? true : undefined;
+}
+
+/** Whether a plugin brings a hook or a tool server. Undefined: the list isn't of the known form. */
+function pluginsRun(list: string | undefined): boolean | undefined {
   let plugins: unknown;
   try {
     plugins = JSON.parse(list ?? "");
   } catch {
-    return false;
+    return;
   }
+  if (!Array.isArray(plugins) || !plugins.every(isFields)) return;
   const none = (value: unknown) => value === undefined || (Array.isArray(value) && value.length === 0);
-  return (
-    Array.isArray(plugins) &&
-    plugins.every((plugin) => isFields(plugin) && none(plugin.hooks) && none(plugin.mcpServers))
-  );
+  return plugins.some((plugin) => !none(plugin.hooks) || !none(plugin.mcpServers));
 }
 
 export const userHome = () => process.env.HOME ?? homedir();
 
 /**
  * The program runs hooks and tool servers of its user in every session, and no setting stops that. So a user who has
- * any gets no session. What a file holds is never kept: it is looked for by name, or the program is asked.
+ * any gets no session. What a file holds is never kept: it is looked for by name, or the program is asked. The check
+ * names the server that it planted: a list without that one shows nothing.
  */
 export async function checkUserPrograms(
   { path }: Pick<Program, "path">,
   home: string,
   timeoutMs: number,
   signal: AbortSignal,
+  known?: string,
 ): Promise<void> {
   const config = join(home, ".gemini", "config");
   if (!(await missing(join(config, "hooks.json")))) throw new HostProblem("fatal", "user_hooks_present");
   // Its plugins run, but the program doesn't list them.
   if (!(await missing(join(config, "plugins.json")))) throw new HostProblem("fatal", "user_plugins_present");
-  const [servers, plugins] = await Promise.all([
+  const asked = await Promise.allSettled([
     ask(path, ["mcp", "list"], timeoutMs, signal, home),
     ask(path, ["plugin", "list", "--json"], timeoutMs, signal, home),
   ]);
+  // Both have ended by now. What one of them left behind matters most.
+  const problems = asked.flatMap((one) => (one.status === "rejected" ? [one.reason] : []));
+  if (problems.length > 0) throw problems.find(isLeftBehind) ?? problems[0];
   signal.throwIfAborted();
-  if (servers?.trim() !== "No MCP servers configured.") throw new HostProblem("fatal", "user_tool_servers_present");
-  if (!harmless(plugins)) throw new HostProblem("fatal", "user_plugins_present");
+  const [list, plugins] = asked.map((one) => (one.status === "fulfilled" ? one.value : undefined));
+  const servers = serversRun(list, known);
+  const run = pluginsRun(plugins);
+  // No answer is no refusal of something found. The check has to tell the two apart.
+  if (servers === undefined || run === undefined) throw new HostProblem("transient", "user_programs_unknown");
+  if (servers) throw new HostProblem("fatal", "user_tool_servers_present");
+  if (run) throw new HostProblem("fatal", "user_plugins_present");
 }
 
 /** In a repository the program also reads the folders above its own. */

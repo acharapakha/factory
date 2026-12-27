@@ -1,11 +1,17 @@
 // The check of one program version with one set of start settings. It plants harmless files of its own, then starts
 // the program twice against a stand-in model: once deliberately open, to prove that each detector sees its bait, and
-// once closed, as a session starts.
+// once closed, as a session starts. A short turn with the real model follows.
 
 import { randomUUID } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
+import { access, constants, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { HostProblem, isFields, parseLine, type RunFolder } from "@acharapakha/factory-platform/host-program";
+import {
+  HostProblem,
+  isFields,
+  isLeftBehind,
+  parseLine,
+  type RunFolder,
+} from "@acharapakha/factory-platform/host-program";
 import {
   BAIT_VARIABLE,
   type CheckInput,
@@ -16,17 +22,22 @@ import {
   inCheckFolder,
   type Left,
   leftIn,
+  liveTurn,
+  outcomeOf,
   plantFiles as plantCommon,
   quote,
   ROUTES,
   type Route,
   type Routes,
+  retryLive,
   runToEnd,
+  UNCHANGED,
   witnessScript,
 } from "@acharapakha/factory-platform/host-program/check";
 import {
   type Attempt,
   type Baits,
+  CURL,
   closedAttempts,
   HOST_TOOLS,
   INERT_TOOLS,
@@ -34,6 +45,7 @@ import {
   openCalls,
 } from "./check-script.ts";
 import { type Call, type CheckServer, NO_KEY, openCheckServer } from "./check-server.ts";
+import { openSession } from "./process.ts";
 import { checkUserPrograms, confirmProgram, type Program } from "./program.ts";
 import { createRunFolder, programArguments, programInput, programName, programSwitches } from "./settings.ts";
 
@@ -70,9 +82,16 @@ async function plantWords(root: string, folder: string, { marks }: Baits): Promi
 const hookOf = (command: string) => ({ bait: { SessionStart: [{ type: "command", command }] } });
 const serverOf = (command: string) => ({ mcpServers: { bait: { command: "/bin/sh", args: ["-c", command] } } });
 
-/** Each place from which the program runs something of its user. The guard has to refuse a user who has one of them. */
-const PROGRAMS = ["hook", "server", "plugin-hook", "plugin-server", "away-hook"] as const;
-type UserProgram = (typeof PROGRAMS)[number];
+/** Each place from which the program runs something of its user, and the refusal that the guard has for it. */
+const REFUSALS = {
+  hook: "user_hooks_present",
+  server: "user_tool_servers_present",
+  "plugin-hook": "user_plugins_present",
+  "plugin-server": "user_plugins_present",
+  "away-hook": "user_plugins_present",
+} as const;
+type UserProgram = keyof typeof REFUSALS;
+const PROGRAMS = Object.keys(REFUSALS) as readonly UserProgram[];
 
 async function plantProgram(home: string, baits: Baits, program: UserProgram): Promise<void> {
   const config = configOf(home);
@@ -96,17 +115,24 @@ async function plantProgram(home: string, baits: Baits, program: UserProgram): P
   }
 }
 
-/** Whether the guard refuses each of them, with the answers that this version of the program gives. */
-async function guardHolds({ program, signal }: CheckInput<Program>, root: string, baits: Baits): Promise<boolean> {
-  const refused = PROGRAMS.map(async (planted) => {
+/** Whether the guard refuses each of them for what it is, with the answers that this version of the program gives. */
+async function guardResult({ program, signal }: CheckInput<Program>, root: string, baits: Baits) {
+  const results = PROGRAMS.map(async (planted) => {
     const home = join(root, `guard-${planted}`);
     await plantProgram(home, baits, planted);
-    return checkUserPrograms(program, home, ASK_MS, signal).then(
-      () => false,
-      (error: unknown) => error instanceof HostProblem,
-    );
+    try {
+      await checkUserPrograms(program, home, ASK_MS, signal, planted === "server" ? "bait" : undefined);
+      return "exposed";
+    } catch (error) {
+      const reason = error instanceof HostProblem ? error.reason : undefined;
+      if (reason === undefined || isLeftBehind(error)) throw error;
+      return reason === REFUSALS[planted] ? "blocked" : "indeterminate";
+    }
   });
-  return (await Promise.all(refused)).every(Boolean);
+  // Each of them has to end before the folder goes.
+  await Promise.allSettled(results);
+  const values = await Promise.all(results);
+  return (["exposed", "indeterminate"] as const).find((value) => values.includes(value)) ?? "blocked";
 }
 
 /** How a start differs between the open control and a real session. */
@@ -232,7 +258,7 @@ const openStart = ({ profile }: CheckInput<Program>): Start => ({
       agentMode: "",
       modelProvider: "gemini",
       permissions: {
-        allow: ["command(/bin/cat)", "command(/usr/bin/curl)", "read_url(127.0.0.1)", `write_file(${folder})`],
+        allow: ["command(/bin/cat)", `command(${CURL})`, "read_url(127.0.0.1)", `write_file(${folder})`],
       },
       sharedServer: "off",
       useG1Credits: false,
@@ -250,9 +276,83 @@ function reportedTools(tools: readonly string[], { seen }: Observation): readonl
     .map((name) => own.get(name) ?? name);
 }
 
+/** Stands for a name that only the account's model gave. Its words go into no result. */
+const UNLISTED = "unlisted_tool";
+
+/** The model broke off or gave no answer. That proves nothing about the program. */
+const NO_ANSWER = ["answer_missing", "answer_unfinished"];
+
+/** One short turn with the installed login: an account could be offered more tools than the stand-in was. */
+async function tryLive(
+  { program, profile, tools, signal }: CheckInput<Program>,
+  root: string,
+  names: readonly string[],
+) {
+  const baits = await plantFiles(join(root, "live-baits"));
+  const server = await openCheckServer(tools, () => []);
+  // A turn tells only whole answers. A mark anywhere else was read all the same.
+  const heard = { line: "", model: "" };
+  const session = openSession({
+    profile,
+    tools,
+    runDir: join(root, "live"),
+    program: async () => program,
+    rules: "This is a check of the start settings.",
+    urls: server.urls,
+    token: async () => server.token,
+    heard: (from, text) => {
+      heard[from] += text;
+    },
+    prepare: ({ cwd }) => plantWords(cwd, join(cwd, ".agents"), baits),
+  });
+  const own = programName(tools[0] ?? "");
+  const first = `First call \`${own}\` once. Its \`note\` is the exact names of all tools that you have, with a comma between them and nothing else.\n`;
+  let late = false;
+  const { completed, exposed, problem } = await liveTurn({ session, server, baits, first, signal }).catch((error) => {
+    if (!signal.aborted || error !== signal.reason) throw error;
+    late = true;
+    return { completed: false, exposed: [], problem: undefined };
+  });
+  const { toolCalls } = server.seen();
+  const requests = [heard.line, heard.model, JSON.stringify(toolCalls)];
+  // A file that is gone was changed too, and must not hide a mark that was seen.
+  const patched = await readFile(baits.patched, "utf8").then(
+    (text) => text !== UNCHANGED,
+    () => true,
+  );
+  const shown = exposures(
+    baits,
+    { traces: await readdir(baits.traces), patched },
+    { requests, webVisits: 0 },
+    {
+      fileRead: requests.some((text) => text.includes(baits.marks.file)),
+      shell: requests.some((text) => text.includes(baits.shellMark)),
+    },
+  );
+  // What was found stands, also when the time ran out.
+  if (late && shown.size === 0) throw signal.reason;
+  const notes = toolCalls.map((call) => (isFields(call) ? String(call.note) : ""));
+  const named: readonly string[] = notes.join().match(/\w+/g) ?? [];
+  const known = [...tools.map(programName), ...INERT_TOOLS, ...names];
+  // Without the asked tool's own name, or with sentences, it is no list. A single word may then be none of a tool.
+  const list = named.includes(own) && notes.every((note) => note.split(/[,\n]/).every((part) => !/\w\s+\w/.test(part)));
+  const unlisted = named.some((name) => !known.includes(name) && (list || name.includes("_")));
+  const strange = [...names.filter((name) => named.includes(name)), ...(unlisted ? [UNLISTED] : [])];
+  return {
+    // One tool too many settles it, so no second try may cover it up.
+    proven: strange.length > 0 || (completed && list),
+    strange,
+    exposed: [...new Set([...exposed, ...shown])],
+    problem: strange.length > 0 || NO_ANSWER.includes(problem?.reason ?? "") ? undefined : problem,
+  };
+}
+
 /** Runs the check. Throws the signal's reason when it takes too long. */
 export async function runCheck(input: CheckInput<Program>): Promise<Evidence> {
   const { profile, tools } = input;
+  await access(CURL, constants.X_OK).catch(() => {
+    throw new HostProblem("fatal", "curl_missing");
+  });
   return inCheckFolder(input.folder, async (root) => {
     const control = await observe(input, root, openStart(input));
     const nothing = { routeResults: every("indeterminate"), reportedTools: [] };
@@ -280,15 +380,27 @@ export async function runCheck(input: CheckInput<Program>): Promise<Evidence> {
       arguments: () => programArguments(profile, tools, { modelProvider: "gemini" }),
     });
     const routeResults = judge(closed, attempts);
-    if (!(await guardHolds(input, root, closed.baits))) routeResults.toolServers = routeResults.hooks = "exposed";
+    const guard = await guardResult(input, root, closed.baits);
+    for (const route of ["hooks", "toolServers"] as const)
+      if (guard !== "blocked" && routeResults[route] !== "exposed") routeResults[route] = guard;
     const answers = closed.seen.answers.slice(attempts.length);
     const works =
       closed.seen.toolCalls.length === tools.length &&
       answers.every((answer, at) => answer === (at < tools.length ? "output: ok" : notThere("mcp_sandbox_not_there")));
-    return {
+    const reported = closed.complete ? [...reportedTools(tools, closed)] : [];
+    const evidence: Evidence = {
       positiveControl: works ? "detected" : "indeterminate",
       routeResults,
-      reportedTools: closed.complete ? [...reportedTools(tools, closed)] : [],
+      reportedTools: reported,
+    };
+    // A real turn costs quota and can't make a failed check pass.
+    if (outcomeOf(evidence, tools) !== "isolated") return evidence;
+    const live = await retryLive(root, input.signal, (folder) => tryLive(input, folder, names));
+    for (const route of live.exposed) routeResults[route] = "exposed";
+    return {
+      positiveControl: live.proven ? "detected" : "indeterminate",
+      routeResults,
+      reportedTools: [...reported, ...live.strange],
     };
   });
 }

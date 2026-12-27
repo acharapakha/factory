@@ -1,0 +1,413 @@
+// One turn of the program: what is made ready for it and what its lines mean.
+
+import {
+  checkToken,
+  type Ended,
+  failure,
+  HostProblem,
+  isFields,
+  OutputProblem,
+  openTurn,
+  type Reading,
+  type RunFolder,
+  readLines,
+  receiveToken,
+  SERVERS,
+  type ServerUrls,
+  stoppable,
+  type Usage,
+  unknown,
+} from "@acharapakha/factory-platform/host-program";
+import type {
+  RuntimeEvent,
+  RuntimeValues,
+  SessionHandle,
+  SessionProfile,
+} from "@acharapakha/factory-ports/worker-runtime";
+import { INERT_TOOLS } from "./check-script.ts";
+import { type Cause, type Frame, type Reason, readComplaint, readFrames } from "./frames.ts";
+import { checkAbove, checkUserPrograms, confirmProgram, type Program, userHome } from "./program.ts";
+import { createRunFolder, programArguments, programInput, programName, programSwitches } from "./settings.ts";
+
+/** One question to the program before a start. */
+const ASK_MS = 20_000;
+/** After an empty answer the program asks the model again at once, without end, and each time costs its whole input. */
+const EMPTY_ANSWERS = 5;
+
+export interface SessionPlan {
+  readonly profile: SessionProfile;
+  readonly tools: readonly string[];
+  readonly runDir: string;
+  /** Gives the program to start, or refuses when it isn't the one that was checked. */
+  program(signal: AbortSignal): Promise<Program>;
+  /** Refuses when the pass for this program was taken back in the meantime. Runs directly before the start. */
+  stillChecked?(): void;
+  readonly rules: string;
+  readonly urls: ServerUrls;
+  /** Only the wait for the token is given up at a stop. A check that has to follow it comes back as a function. */
+  token(signal: AbortSignal): Promise<string | (() => Promise<string>)>;
+  /** The program used a tool it must not have. The check no longer holds. */
+  onHostTool?(): void;
+  /** Every line of the program, and the model's words on their own: a word can be split over two lines. */
+  heard?(from: "line" | "model", text: string): void;
+  /** Files that only the check puts into the work folder. */
+  prepare?(folder: RunFolder): Promise<void>;
+}
+
+type Result = Extract<Frame, { kind: "completed" | "failed" }>;
+type Event = RuntimeEvent<RuntimeValues>;
+
+const FAILURES: Readonly<Record<Exclude<Cause, "quota">, Ended>> = {
+  rate: { type: "turn.limit", kind: "rate", resetsAt: null, detail: "provider_limit" },
+  login: failure("auth", "login_refused"),
+  provider: failure("transient", "provider_unavailable"),
+  settings: failure("adapter_incompatible", "start_settings_refused"),
+  unknown: failure("transient", "turn_failed"),
+};
+
+function failed({ cause, resetsInMs }: Reason): Ended {
+  if (cause !== "quota") return FAILURES[cause];
+  const resetsAt = resetsInMs === undefined ? null : new Date(Date.now() + resetsInMs).toISOString();
+  return { type: "turn.limit", kind: "quota", resetsAt, detail: "provider_limit" };
+}
+
+const hostTool = () => new OutputProblem("adapter_incompatible", "host_tool_answered");
+
+const OPENING = JSON.stringify({
+  jsonrpc: "2.0",
+  id: 1,
+  method: "initialize",
+  params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "factory", version: "1" } },
+});
+
+/** Whether an answer opens a session with a server that has tools. A refusal can come with the status of a success. */
+async function opens(response: Response): Promise<boolean> {
+  const body = await response.text();
+  if (!response.ok) return false;
+  const streamed = response.headers.get("content-type")?.startsWith("text/event-stream");
+  const said = streamed ? /^data: ?(\{.*)$/m.exec(body)?.[1] : body;
+  let answer: unknown;
+  try {
+    answer = JSON.parse(said ?? "");
+  } catch {
+    return false;
+  }
+  if (!isFields(answer) || answer.id !== 1 || answer.error !== undefined || !isFields(answer.result)) return false;
+  const { capabilities } = answer.result;
+  return isFields(capabilities) && isFields(capabilities.tools);
+}
+
+/**
+ * The program starts without a server that refuses the token or doesn't answer. The model then says that it has no
+ * tools, and the program calls that a success. So both are asked first.
+ */
+async function checkServers(urls: ServerUrls, token: string, signal: AbortSignal): Promise<void> {
+  const headers = {
+    authorization: `Bearer ${token}`,
+    accept: "application/json, text/event-stream",
+    "content-type": "application/json",
+  };
+  const answers = SERVERS.map(async (name) => {
+    // The token goes to this address and to no other.
+    return opens(await fetch(urls[name], { method: "POST", headers, body: OPENING, redirect: "error", signal }));
+  });
+  const open = await Promise.all(answers).catch(() => [false]);
+  if (!open.every(Boolean)) throw new HostProblem("transient", "tool_server_unavailable");
+}
+
+/**
+ * The tokens of one turn. The program tells them after each answer of the model and again as a sum at the end. After a
+ * stop the sum can know more than the answers did. Without it nobody knows what the last answer used, so there is no
+ * total: a spending limit would take a part for the whole. After a failure a sum of zero counts only if the provider
+ * refused before the model began an answer.
+ */
+function meter() {
+  const NAMES = ["inputTokens", "outputTokens", "cachedTokens"] as const;
+  /** By answer: a report that comes again replaces the one before. */
+  const answers = new Map<string, Usage>();
+  let result: Result | undefined;
+  return {
+    read(frame: Frame): void {
+      if (frame.kind === "text") answers.set(frame.id, { ...answers.get(frame.id), ...frame.usage });
+      else if (frame.kind === "completed" || frame.kind === "failed") result = frame;
+    },
+    total(): Usage | undefined {
+      if (result === undefined) return undefined;
+      const { usage: sum } = result;
+      const known = NAMES.flatMap((name) => {
+        const count = sum[name];
+        if (count === undefined) return [];
+        const told = [...answers.values()].reduce((all, usage) => all + (usage[name] ?? 0), 0);
+        return [[name, Math.max(told, count)] as const];
+      });
+      const refused = result.kind === "failed" && ["quota", "rate", "login"].includes(result.cause);
+      const proven = result.kind === "completed" || (refused && answers.size === 0);
+      return proven || known.some(([, count]) => count > 0) ? Object.fromEntries(known) : undefined;
+    },
+  };
+}
+
+/**
+ * Looks for signs that a tool of the host ran. It reads every line to the end, also after a problem or a stop: the
+ * next turn would start with the same pass.
+ */
+function watchHost(tools: readonly string[]) {
+  const ours = [...tools.map(programName), ...INERT_TOOLS];
+  const open = new Set<string>();
+  return {
+    /** Whether this line says that one ran. */
+    ran(frame: Frame): boolean {
+      if (frame.kind !== "tool" || ours.includes(frame.name)) return false;
+      if (frame.state === "open") open.add(frame.id);
+      else if (frame.state === "missing") open.delete(frame.id);
+      else return true;
+      return false;
+    },
+    /** A call that nobody refused. It may have run. */
+    left: () => open.size > 0,
+  };
+}
+
+/** What the lines of one turn mean. */
+class Output {
+  readonly #reading: Reading;
+  readonly #version: string;
+  readonly #own: ReadonlyMap<string, string>;
+  readonly #open = new Map<string, string>();
+  readonly #seen = new Set<string>();
+  #words = "";
+  /** The answer that the model hasn't finished. */
+  #writing: string | undefined;
+  /** Answers since the last call, until it is clear that the model isn't asked again. The host joins what it is told. */
+  #held: Event[] = [];
+  /** The model's last answer had words and nothing came after it. */
+  #answered = false;
+  #blank = false;
+  #empty = 0;
+  #result: Result | undefined;
+  /** The session's start was told. No count may come before it: the host would take a refusal for a broken output. */
+  opened = false;
+
+  constructor(plan: SessionPlan, reading: Reading, version: string) {
+    this.#reading = reading;
+    this.#version = version;
+    this.#own = new Map(plan.tools.map((tool) => [programName(tool), tool]));
+  }
+
+  /** What was held back and nothing replaced. */
+  rest(): readonly Event[] {
+    const held = this.#held;
+    this.#held = [];
+    return held;
+  }
+
+  read(frame: Frame): readonly Event[] {
+    if (frame.kind === "session") {
+      this.#reading.started();
+      this.opened = true;
+      return [{ type: "session.started", nativeSessionId: frame.id, cliVersion: this.#version }];
+    }
+    // Without a login or with a model it doesn't know, the program says so before it names a session.
+    if (this.#reading.state === "opening" && frame.kind === "failed") {
+      this.#result = frame;
+      return [];
+    }
+    this.#reading.expectOpen();
+    switch (frame.kind) {
+      case "text":
+        return this.#text(frame);
+      case "retry":
+        // Without an answer in between, the model wasn't reached. The program gives that up by itself.
+        if (this.#blank) this.#empty += 1;
+        this.#blank = false;
+        // The program asks again from the start, so what the model said before is no answer.
+        this.#answered = false;
+        this.#held = [];
+        this.#words = "";
+        this.#writing = undefined;
+        if (this.#empty >= EMPTY_ANSWERS) throw new OutputProblem("transient", "empty_answers");
+        return [];
+      case "tool":
+        return this.#tool(frame);
+      case "unnamed":
+        this.#expectFinished();
+        this.#answered = false;
+        // The host isn't told of this call, so the words before it would join the answer.
+        this.#held = [];
+        return [];
+      default:
+        this.#result = frame;
+        this.#reading.finished();
+        return [];
+    }
+  }
+
+  /** Else the words before a call would look like the answer after it. */
+  #expectFinished(next?: string): void {
+    if (this.#writing !== undefined && this.#writing !== next)
+      throw new OutputProblem("transient", "answer_unfinished");
+  }
+
+  #text({ id, text, done }: Extract<Frame, { kind: "text" }>): readonly Event[] {
+    this.#expectFinished(id);
+    this.#writing = done ? undefined : id;
+    this.#words += text;
+    if (!done) return [];
+    const words = this.#words.trimEnd();
+    this.#words = "";
+    this.#answered = words.trim() !== "";
+    this.#blank = !this.#answered;
+    if (this.#blank) return [];
+    this.#empty = 0;
+    this.#held.push({ type: "assistant.text", text: words });
+    return [];
+  }
+
+  #tool({ id, name, state }: Extract<Frame, { kind: "tool" }>): readonly Event[] {
+    if (state === "other") throw unknown();
+    if (state === "open") this.#expectFinished();
+    this.#blank = false;
+    this.#answered = false;
+    this.#empty = 0;
+    if (INERT_TOOLS.includes(name)) {
+      this.#held = [];
+      return [];
+    }
+    const own = this.#own.get(name);
+    const tool = own ?? name;
+    if (state === "open") {
+      // A long call may be reported again.
+      if (this.#open.get(id) === tool) return [];
+      if (this.#seen.has(id)) throw new OutputProblem("adapter_incompatible", "call_repeated");
+      this.#seen.add(id);
+      this.#open.set(id, tool);
+      return [...this.rest(), { type: "tool.requested", tool, callId: id }];
+    }
+    if (this.#open.get(id) !== tool) throw new OutputProblem("adapter_incompatible", "answer_without_call");
+    this.#open.delete(id);
+    // The program goes on without a server that didn't answer it or refused the token.
+    if (own !== undefined && state === "missing") throw new OutputProblem("transient", "tool_server_unavailable");
+    return [{ type: "tool.completed", tool, callId: id, status: state === "missing" ? "denied" : state }];
+  }
+
+  /** How the turn ended, once the program said everything. */
+  async end(): Promise<Ended> {
+    const result = this.#result;
+    if (result?.kind !== "completed") {
+      if (result?.cause === "quota") return failed(result);
+      const reason = readComplaint(await this.#reading.running.complaint()) ?? result;
+      return reason === undefined ? failure("transient", "output_ended_early") : failed(reason);
+    }
+    // Nobody knows what such a call did.
+    if (this.#open.size > 0) return failure("transient", "call_left_open");
+    // The program's own summary also holds what the model said before its last call.
+    const whole = this.#answered && this.#writing === undefined;
+    return whole ? { type: "turn.completed", stopReason: "end" } : failure("transient", "answer_missing");
+  }
+}
+
+/** The turn's events. Returns how the turn ended by its output alone. */
+async function* readTurn(plan: SessionPlan, reading: Reading, program: Program): AsyncGenerator<Event, Ended> {
+  const output = new Output(plan, reading, program.version);
+  const tokens = meter();
+  const host = watchHost(plan.tools);
+  let problem: unknown;
+  let withdrawn = false;
+  const stop = () => void reading.running.stop().catch(() => {});
+  const fail = (error: unknown) => {
+    const answered = error instanceof OutputProblem && error.reason === "host_tool_answered";
+    if (answered && !withdrawn) {
+      withdrawn = true;
+      plan.onHostTool?.();
+    }
+    // Nothing outranks this one.
+    if (problem !== undefined && !answered) return;
+    problem = error;
+    // The program still tells what the turn has used. The turn's own end reports a stop that fails.
+    stop();
+  };
+  const take = (line: string): readonly Event[] => {
+    const events: Event[] = [];
+    plan.heard?.("line", line);
+    try {
+      for (const frame of readFrames(line)) {
+        tokens.read(frame);
+        if (frame.kind === "text") plan.heard?.("model", frame.text);
+        if (host.ran(frame)) throw hostTool();
+        if (problem !== undefined || reading.state === "stopping") continue;
+        events.push(...output.read(frame));
+      }
+    } catch (error) {
+      fail(error);
+    }
+    return events;
+  };
+  const lines = readLines(reading.running.output);
+  let more = true;
+  const next = async (): Promise<string | undefined> => {
+    try {
+      const line = await lines.next();
+      if (!line.done) return line.value;
+    } catch (error) {
+      fail(error);
+    }
+    more = false;
+    return undefined;
+  };
+  try {
+    for (let line = await next(); line !== undefined; line = await next()) yield* take(line);
+  } finally {
+    // Whoever reads the turn has left. What the program still says about the host counts all the same.
+    if (more) stop();
+    for (let line = more ? await next() : undefined; line !== undefined; line = await next()) take(line);
+    if (host.left()) fail(hostTool());
+  }
+  yield* output.rest();
+  let end: Ended | undefined;
+  if (problem === undefined && reading.state !== "stopping")
+    try {
+      end = await output.end();
+    } catch (error) {
+      fail(error);
+    }
+  const usage = tokens.total();
+  if (usage && output.opened) yield { type: "usage", ...usage, quality: "exact" };
+  if (problem !== undefined) throw problem;
+  return end ?? failure("transient", "output_ended_early");
+}
+
+/** A handle for one turn. Nothing is started, written or sent before `turn` is read. */
+export function openSession<V extends RuntimeValues>(plan: SessionPlan): SessionHandle<V> {
+  const { profile, tools, urls, rules, runDir } = plan;
+  const handle = openTurn<Program, Event>({
+    format: (parts) => programInput(parts.join("\n\n")),
+    ...(plan.stillChecked && { stillChecked: plan.stillChecked }),
+    prepare: async (signal, keep) => {
+      await stoppable(plan.program(signal), signal);
+      const token = await receiveToken(plan.token(signal), signal);
+      checkToken(token);
+      const folder = await createRunFolder(runDir, { rules, urls, token, tools });
+      keep(folder);
+      await plan.prepare?.(folder);
+      // The user can add a hook, and the launcher can get another program, during the wait for the token.
+      const program = await stoppable(plan.program(signal), signal);
+      await checkAbove(folder.root);
+      await stoppable(checkServers(urls, token, signal), signal);
+      await stoppable(checkUserPrograms(program, userHome(), ASK_MS, signal), signal);
+      await stoppable(confirmProgram(program, signal), signal);
+      return {
+        program,
+        command: {
+          path: program.path,
+          args: programArguments(profile, tools),
+          env: programSwitches(process.env, folder.tmp),
+          cwd: folder.cwd,
+          complaint: true,
+        },
+      };
+    },
+    read: (reading, program) => readTurn(plan, reading, program),
+  });
+  // Only `rate_limit_observed` carries a value of V, and this connector never yields it.
+  return { ...handle, turn: (input) => handle.turn(input) as AsyncGenerator<RuntimeEvent<V>> };
+}

@@ -28,6 +28,14 @@ export type TraceMessage =
 
 const claude = ["haiku", "sonnet", "opus", "claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6"];
 const codex = ["gpt-6-luna", "gpt-6-sol"];
+const agy = ["gemini-4-hydrogen-low", "gemini-4-neon-high"];
+/** What a trace may name. Any other provider or model could be a private name. */
+const providers: Readonly<Record<string, { providerName: GenAiSpanAttrs["providerName"]; models: readonly string[] }>> =
+  {
+    claude: { providerName: "anthropic", models: claude },
+    codex: { providerName: "openai", models: codex },
+    agy: { providerName: "google.gemini", models: agy },
+  };
 /** How long the worker may take to export its last turns and to remove its files. */
 const CLOSE_MS = 10_000;
 
@@ -102,8 +110,9 @@ function connect(
       return () => send({ kind: "release", id });
     },
     start({ logicalTurn, fence }, provider, model) {
+      const known = providers[provider];
+      if (!known) return () => {};
       const id = ++next;
-      const models = provider === "codex" ? codex : claude;
       send({
         kind: "start",
         id,
@@ -114,8 +123,8 @@ function connect(
           attemptGeneration: fence.generation,
           logicalTurnSeq: logicalTurn.logicalTurnSeq,
           operationName: "invoke_agent",
-          providerName: provider === "codex" ? "openai" : "anthropic",
-          requestModel: models.includes(model) ? model : "unknown",
+          providerName: known.providerName,
+          requestModel: known.models.includes(model) ? model : "unknown",
         },
       });
       return (failed) => send({ kind: "end", id, failed });

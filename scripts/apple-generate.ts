@@ -36,7 +36,7 @@ export function writeApps(folder: string): void {
   put("FactoryKit/Tests/FactoryModelTests/generated/cases.json", wordCases());
   put(
     "FactoryKit/Tests/FactoryBoardTests/Fixtures/board-cases.json",
-    readFileSync(join(ROOT, "apps/web/tests/board-cases.json"), "utf8"),
+    readFileSync(join(ROOT, "packages/contracts/fixtures/clients/board-cases.json"), "utf8"),
   );
   rmSync(join(folder, "contract/examples"), { recursive: true, force: true });
   for (const shape of EXAMPLES)
