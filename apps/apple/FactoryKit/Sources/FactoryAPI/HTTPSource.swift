@@ -21,6 +21,10 @@ public actor HTTPSource: FactorySource {
   var confirmations: [ApprovalID: Confirmation] = [:]
   /// Commands that were sent and are not answered yet.
   var underWay: Set<FactoryCommand.ID> = []
+  /// Told of a command that is refused because of a note that this login can't settle any more.
+  let onStuck: @Sendable (FactoryCommand) -> Void
+  /// Commands that have ended, until the owner has seen it.
+  var ended: [FactoryCommand.ID: CommandAnswer] = [:]
   /// When a receipt was last asked for, by a screen or by the session.
   var asked: [FactoryCommand.ID: ContinuousClock.Instant] = [:]
   /// The mark of a request belongs to its exact content, so an answer stays true. Two requests can have the same digest,
@@ -45,16 +49,19 @@ public actor HTTPSource: FactorySource {
   /// `transport` sends.
   init(
     _ transport: Transport, _ project: FactoryProject, login: String, commandsIn folder: URL,
-    askEvery every: Duration = .seconds(5)
+    askEvery every: Duration = .seconds(5), onStuck: @escaping @Sendable (FactoryCommand) -> Void = { _ in }
   ) {
     self.init(
       transport, project: project.id, operations: project.operations,
-      saved: SavedCommands(in: folder, factory: transport.address, project: project.id, login: login), askEvery: every)
+      saved: SavedCommands(in: folder, factory: transport.address, project: project.id, login: login), askEvery: every,
+      onStuck: onStuck)
   }
   private init(
     _ transport: Transport, project: String, operations: Set<String>, saved: SavedCommands?,
-    askEvery every: Duration = .seconds(5), answersWithin within: Duration = .seconds(10)
+    askEvery every: Duration = .seconds(5), answersWithin within: Duration = .seconds(10),
+    onStuck: @escaping @Sendable (FactoryCommand) -> Void = { _ in }
   ) {
+    self.onStuck = onStuck
     self.transport = transport
     self.project = project
     self.operations = operations
@@ -149,7 +156,7 @@ public actor HTTPSource: FactorySource {
     async let read = result { () throws(SourceProblem) in try await self.change(of: view, by: deadline) }
     let (critical, change) = (try await marked.get(), try await read.get())
     return ApprovalCard(
-      id: id, digest: Digest(view.scope.scopeDigest), title: written(view.title), isPending: view.state == .known(.pending),
+      id: id, digest: Digest(view.scope.scopeDigest), title: written(view.title), end: view.end,
       isDecidable: view.isDecidable, critical: critical, would: view.consequences.approve,
       isUntrusted: view.labels.untrusted || view.bundle.labels.untrusted,
       steps: view.scope.steps.map { step in
@@ -255,4 +262,19 @@ public actor HTTPSource: FactorySource {
   }
   /// What the evidence of a request names when no rule found anything.
   private static let emptyMark = digest(Data(#"{"hits":[]}"#.utf8))
+}
+
+extension Wire.ApprovalView {
+  fileprivate var end: ApprovalEnd? {
+    switch state {
+    case .known(.pending): nil
+    case .known(.approved): .approved
+    case .known(.consumed): .used
+    case .known(.denied): .denied
+    case .known(.expired): .expired
+    // Only taking an approval back gives this cause.
+    case .known(.voided): voidCause == .known(.revoked) ? .withdrawn : .voided
+    case .other: .unknown
+    }
+  }
 }

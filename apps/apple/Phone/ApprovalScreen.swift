@@ -7,7 +7,33 @@ struct ApprovalPresentation: Equatable {
   let dockTone: FactoryTone
   let irreversibleWarning: String
 
-  static func forState(standing: ApprovalController.Standing, card: ApprovalCard?, canWithdraw: Bool = false) -> ApprovalPresentation {
+  static func endChip(_ end: ApprovalEnd) -> (title: String, tone: FactoryTone) {
+    switch end {
+    case .approved, .used: ("Approved", .success)
+    case .denied: ("Rejected", .neutral)
+    case .expired: ("Expired", .neutral)
+    case .withdrawn: ("Approval taken back", .neutral)
+    case .voided, .unknown: ("Closed", .neutral)
+    }
+  }
+
+  static func cardChip(_ card: ApprovalCard, commandState: CommandState) -> (title: String, tone: FactoryTone) {
+    let pendingTone: FactoryTone = card.critical.isCriticalOrUnknown ? .danger : .attention
+    if let end = card.end { return endChip(end) }
+    if case .done(let cmd) = commandState {
+      return switch cmd.action.kind {
+      case .approve: ("Approved", .success)
+      case .reject: ("Rejected", .neutral)
+      case .withdraw: ("Approval taken back", .neutral)
+      default: ("Closed", .neutral)
+      }
+    }
+    return (card.critical.chipTitle ?? "Waiting for decision", pendingTone)
+  }
+
+  static func forState(
+    standing: ApprovalController.Standing, card: ApprovalCard?, commandState: CommandState = .ready, canWithdraw: Bool = false
+  ) -> ApprovalPresentation {
     let warning: String = if let card {
       switch card.critical {
       case .critical(let hits): "Critical change. Pushing and merging cannot be undone automatically. \(hits.map(\.reason).joined(separator: " "))"
@@ -20,11 +46,16 @@ struct ApprovalPresentation: Equatable {
     case .loading: ("Reading request…", .neutral)
     case .failed: ("Could not read request.", .danger)
     case .changed: ("Request changed. This version cannot be decided.", .danger)
-    case .closedElsewhere:
-      canWithdraw ? ("Approved. Can still be taken back before shipping begins.", .attention) : ("Already closed.", .neutral)
+    case .closedElsewhere(let end):
+      if canWithdraw { ("Approved. Can still be taken back before shipping begins.", .attention) }
+      else { (end.text, (end == .approved || end == .used) ? .success : .neutral) }
     case .unsettled: ("Outcome unknown. See notice above.", .attention)
     case .decided:
-      canWithdraw ? ("Approved. Can still be taken back before shipping begins.", .success) : ("Decision recorded.", .success)
+      if case .done(let cmd) = commandState, cmd.action.kind == .approve {
+        ("Decision recorded. Tap OK above to continue.", .success)
+      } else {
+        ("Decision recorded. Tap OK above to continue.", .neutral)
+      }
     case .notNow(.stale): ("Old answer. Check now before deciding.", .attention)
     case .notNow(.notDecidable): ("Factory takes no decision on this now.", .neutral)
     case .notNow(.notFromHere): ("Decisions are not offered from here.", .neutral)
@@ -73,7 +104,8 @@ struct ApprovalScreen: View {
 
   var body: some View {
     let presentation = ApprovalPresentation.forState(
-      standing: approval.standing, card: approval.card.state.value, canWithdraw: approval.canWithdraw)
+      standing: approval.standing, card: approval.card.state.value,
+      commandState: approval.command.state, canWithdraw: approval.canWithdraw)
     ScrollViewReader { proxy in
       PhoneScroll {
         StaleBanner(state: approval.card.state, isAsking: approval.card.isAsking) { await approval.card.refresh() }
@@ -162,7 +194,8 @@ struct ApprovalScreen: View {
       }
       digestFooter(summary.digest)
     case .failed(.gone) where approval.standing == .decided:
-      FactoryCard(tone: .success) {
+      let isApproved: Bool = if case .done(let cmd) = approval.command.state { cmd.action.kind == .approve } else { false }
+      FactoryCard(tone: isApproved ? .success : nil) {
         Text(verbatim: summary.title).factoryFont(.h3).foregroundStyle(theme.heading)
         Text("Your decision was recorded and this request is closed.").factoryFont(.body).foregroundStyle(theme.text)
       }
@@ -181,8 +214,9 @@ struct ApprovalScreen: View {
     switch approval.standing {
     case .changed:
       FactoryBanner(tone: .danger, title: "This request changed while it was open", message: "Nothing was decided. Go back and open the new request.")
-    case .closedElsewhere where !approval.canWithdraw:
-      FactoryBanner(tone: .attention, title: "Already closed", message: "This request is no longer pending. Nothing more is needed.")
+    case .closedElsewhere(let end) where !approval.canWithdraw:
+      let isYes = end == .approved || end == .used
+      FactoryBanner(tone: isYes ? .success : .neutral, title: isYes ? "Approved" : "Request closed", message: end.text)
     case .notNow(.notDecidable):
       FactoryBanner(tone: .neutral, title: "Not decidable right now", message: "The factory takes no decision on this request now.")
     case .notNow(.notFromHere):
@@ -191,16 +225,24 @@ struct ApprovalScreen: View {
     }
   }
 
+  private func needsAckBeforeWithdraw(_ card: ApprovalCard) -> Bool {
+    !approval.canWithdraw && card.isWithdrawable && card.digest == summary.digest
+      && approval.card.state.isFresh && approval.command.offers(.withdraw)
+      && approval.command.problem == nil && !approval.command.state.isUnsettled && approval.command.state != .ready
+  }
+
   @ViewBuilder
   private func cardContent(_ card: ApprovalCard, presentation: ApprovalPresentation) -> some View {
-    let tone: FactoryTone = card.critical.isCriticalOrUnknown ? .danger : .attention
-    FactoryStateChip(
-      card.isPending ? (card.critical.chipTitle ?? "Waiting for decision") : "Approved",
-      tone: card.isPending ? tone : .success)
+    let chip = ApprovalPresentation.cardChip(card, commandState: approval.command.state)
+    FactoryStateChip(chip.title, tone: chip.tone)
     Text(verbatim: card.title).factoryFont(.h2).foregroundStyle(theme.heading).fixedSize(horizontal: false, vertical: true)
     Text("Asked at \(Clock.short(summary.askedAt))").factoryFont(.detail).foregroundStyle(theme.textSecondary)
     if !card.isPending, approval.canWithdraw {
       withdrawPrompt
+    } else if !card.isPending, needsAckBeforeWithdraw(card) {
+      FactoryBanner(
+        tone: .attention, title: "Approval can still be taken back",
+        message: "Tap OK above to acknowledge the previous result before taking back this approval.")
     }
     if let itemID = summary.item {
       NavigationLink(value: PhoneRoute.item(itemID)) { Label("Open work item", systemImage: "doc.text") }.buttonStyle(PhoneButtonStyle(.secondary))
@@ -305,7 +347,7 @@ struct ApprovalScreen: View {
       FactoryBanner(tone: card.critical.isCriticalOrUnknown ? .danger : .attention, title: "Before you decide", message: presentation.irreversibleWarning)
     }
     if let problem = approval.questionProblem {
-      FactoryBanner(tone: .danger, title: "Could not start confirmation", message: problem.text)
+      FactoryBanner(tone: .danger, title: "Could not start confirmation", message: problem.textOnce)
     }
     if approval.canApprove {
       Button(isPreparing ? "Checking confirmation…" : "Approve…") {
@@ -370,14 +412,17 @@ struct ApprovalScreen: View {
         }
         Button("Take back approval") {
           sheet = nil
-          Task { await approval.withdraw(); await board.refresh() }
-        }.buttonStyle(PhoneButtonStyle(.danger))
+          Task { _ = await approval.withdraw(); await board.refresh() }
+        }.buttonStyle(PhoneButtonStyle(.danger)).disabled(!approval.offers(.withdraw(summary.id, digest: summary.digest)))
       }
     case .approve, .reject:
       let isApprove = active == .approve
       let trimmedCode = code.trimmingCharacters(in: .whitespacesAndNewlines)
       let trimmedReason = rejectReason.trimmingCharacters(in: .whitespacesAndNewlines)
-      let ready = isApprove ? (approval.question == .yes || (approval.question == .code && !trimmedCode.isEmpty)) : !trimmedReason.isEmpty
+      let candidate: FactoryCommand.Action = isApprove
+        ? .approve(summary.id, digest: summary.digest, code: approval.question == .code ? trimmedCode : nil)
+        : .reject(summary.id, digest: summary.digest, reason: trimmedReason)
+      let ready = approval.offers(candidate) && (isApprove ? (approval.question == .yes || !trimmedCode.isEmpty) : !trimmedReason.isEmpty)
       PhoneSheet(title: isApprove ? "Confirm approval" : "Confirm rejection", onClose: { sheet = nil }) {
         Text(isApprove ? "Approve this change?" : "Reject and end item?").factoryFont(.h2).foregroundStyle(theme.heading)
         FactoryBanner(
@@ -392,7 +437,7 @@ struct ApprovalScreen: View {
           FactoryKeyValueRow("Request digest", value: String(card.digest.rawValue.prefix(19)), monospacedValue: true)
         }
         if isApprove, let problem = approval.questionProblem {
-          FactoryBanner(tone: .danger, title: "Confirmation unavailable", message: problem.text)
+          FactoryBanner(tone: .danger, title: "Confirmation unavailable", message: problem.textOnce)
           Button("Try again") { Task { await approval.prepare() } }.buttonStyle(PhoneButtonStyle(.secondary))
         } else if isApprove, approval.question == .code {
           PhoneField(label: "One-time authenticator code", prompt: "6-digit code", text: $code)
@@ -403,9 +448,9 @@ struct ApprovalScreen: View {
           sheet = nil
           if isApprove {
             let c: String? = approval.question == .code ? trimmedCode : nil; code = ""
-            Task { await approval.approve(code: c); await board.refresh() }
+            Task { _ = await approval.approve(code: c); await board.refresh() }
           } else {
-            Task { await approval.reject(reason: trimmedReason); await board.refresh() }
+            Task { _ = await approval.reject(reason: trimmedReason); await board.refresh() }
           }
         }.buttonStyle(PhoneButtonStyle(isApprove ? .primary : .danger)).disabled(!ready)
       }

@@ -17,8 +17,8 @@ export const HARMLESS: readonly (readonly [RegExp, RegExp?])[] = [
   ],
   [/^Files changed: \d+$/, /^ {2}\w+ "/],
   [
-    /^Workflow jobs that each step can start, as the workflow files say\. Jobs that another workflow starts are not looked for:$/,
-    /^ {2}The (push|pull request|merge):( none\.)?$|^ {4}"/,
+    /^Jobs each step can start directly and workflows that may start after them:$/,
+    /^ {2}The (push|pull request|merge):( none\.)?$|^ {4}"|^ {4}Workflow ".*" in ".*" may start after another workflow runs\.$/,
   ],
   [/^Do these steps, each at most once:$/],
   [/^1\. Push commit |^2\. (Open a|Update) pull request |^3\. Merge it into /],

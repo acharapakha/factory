@@ -340,10 +340,13 @@ describe("what a write may rely on", () => {
     fake.relations.push({ source: issue.id, target: other.id, type: "blocks" });
     fake.relations.push({ source: issue.id, target: outside.id, type: "blocks" });
     assert.equal(value(await probe(other.id)).variant, "present_matching");
+    for (let i = 0; i < 51; i++) fake.addComment(issue.id, "Discussion");
+    const before = fake.commands.length;
     assert.equal(errorKind(await probe(outside.id)), "not_found");
     assert.equal(errorKind(await probe(issue.id)), "invalid_input");
     fake.relations.push({ source: other.id, target: issue.id, type: "blocks" });
     assert.equal(value(await probe(other.id)).variant, "present_conflicting");
+    assert.equal(fake.commands.length - before, 2);
     const again = await source.createBlockingRelation({ issueId: issue.id, relatedIssueId: other.id });
     assert.equal(errorKind(again), "conflict");
   });

@@ -35,6 +35,20 @@ function observe(deps: BrokerDependencies, op: BrokerOperation, stepId: string):
   });
 }
 
+export function refShows(
+  observation: Extract<CodeHostProbeObservation, { targetId: string }>,
+  branch: string,
+  sha: string,
+) {
+  const { evidence, targetId } = observation;
+  return (
+    targetId === `refs/heads/${branch}` &&
+    evidence.probe === "ref_equals_sha" &&
+    evidence.branch === branch &&
+    evidence.headSha === sha
+  );
+}
+
 // Connector IDs are repository coordinates. Only a bound observation can prove an opaque target reference.
 function matches(
   op: BrokerOperation,
@@ -44,9 +58,8 @@ function matches(
   const { repo, branch, headRevision, baseBranch, baseRevision, openPr } = op.source;
   const { action, rendered } = step(op, stepId);
   const { evidence: e, targetId } = match;
+  if (action === "git_push") return refShows(match, branch, headRevision);
   if (e.headSha !== headRevision) return false;
-  if (action === "git_push")
-    return e.probe === "ref_equals_sha" && e.branch === branch && targetId === `refs/heads/${branch}`;
   if (
     !e.prNumber ||
     !Number.isSafeInteger(e.prNumber) ||
@@ -75,6 +88,7 @@ function wire(
   stepId: string,
   ref: string,
   outcome: CodeHostProbeOutcome,
+  canSettle: boolean,
 ): ProbeResult | ProbeFailure {
   if (!outcome.ok) return { code: outcome.failure.code, retryable: outcome.failure.retryable, observationRef: ref };
   const { result } = outcome;
@@ -88,6 +102,21 @@ function wire(
         evidenceRef: ref,
       };
     case "present_conflicting":
+      // The exact approved lease proves the absence of the push's effect. Keep the actual ref observation in storage.
+      if (canSettle && step(op, stepId).action === "git_push") {
+        const { expectedOldRevision, headRevision, branch } = op.source;
+        if (
+          expectedOldRevision !== null &&
+          expectedOldRevision !== headRevision &&
+          refShows(result, branch, expectedOldRevision)
+        )
+          return {
+            variant: "absent",
+            authoritative: true,
+            observedAt: new Date(result.evidence.observedAtMs).toISOString(),
+            evidenceRef: ref,
+          };
+      }
       return { variant: "present_conflicting", targetRef, differenceRef: ref };
     case "present_matching":
       return matches(op, stepId, result)
@@ -172,13 +201,14 @@ function look(deps: BrokerDependencies, input: StepProbeRequest) {
     if (current.tag !== "observed" && current.tag !== "reconciling") throw new Refusal("step_not_dispatched");
     // The whole read has to come after the settle time. What appears while it runs may be missing from it.
     const at = deps.clock.now();
+    const { lastDispatchAt } = current;
+    const declaration = settleTime(deps, op, stepId, current);
+    const settlesAt = absenceSettlesAt(declaration, lastDispatchAt);
     const outcome = await observe(deps, op, stepId).catch(() => null);
     const ref = randomUUID();
     const found = outcome
-      ? wire(op, stepId, ref, outcome)
+      ? wire(op, stepId, ref, outcome, settlesAt !== null)
       : { code: "probe_unavailable", retryable: true, observationRef: ref };
-    const { lastDispatchAt } = current;
-    const declaration = settleTime(deps, op, stepId, current);
     const type = classifyProbe(found, declaration, { lastDispatchAt, observedAt: at });
     // The workflow is told the judgment, not what the connector claims.
     const result =
@@ -194,7 +224,6 @@ function look(deps: BrokerDependencies, input: StepProbeRequest) {
     else {
       if (type === "probe_absent_authoritative") await settle(tx, op, stepId, false);
       const next = move(op, stepId, { type, at }).find((effect) => effect.type === "schedule_probe");
-      const settlesAt = absenceSettlesAt(declaration, lastDispatchAt);
       if (next && settlesAt !== null && at < settlesAt && settlesAt < next.at)
         return { result, retryInMs: Math.max(1, settlesAt - deps.clock.now()) };
     }

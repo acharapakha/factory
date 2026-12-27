@@ -64,6 +64,10 @@ export async function latest(
       ? await tx.query(sql.latestMachine, subjectId)
       : await tx.query(sql.latestLayer, layer, subjectId);
   if (!row) return;
+  return checkedLayer({ layer, subjectId }, row);
+}
+
+export function checkedLayer({ layer, subjectId }: Source, row: sql.StoredLayer): SettingsLayerRevision {
   const { values, hash, revision } = row;
   checkLayer(layer, values);
   if (!C.validateDigest(hash) || digest(values as JsonValue) !== hash) invalid("Invalid layer hash");

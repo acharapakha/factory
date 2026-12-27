@@ -8,6 +8,7 @@ public final class CommandController {
   /// Why this device can't say whether a command from before is waiting. Nothing may be decided then.
   public private(set) var problem: SourceProblem?
   @ObservationIgnored private let source: any FactorySource
+  @ObservationIgnored private var dismissal: Task<Void, Never>?
   @ObservationIgnored private let subject: FactoryCommand.Subject?
 
   /// It takes up a command from before that is not settled: one about `subject`, or any without that.
@@ -20,7 +21,41 @@ public final class CommandController {
   public var isAvailable: Bool { source.takesCommands }
   public func offers(_ kind: FactoryCommand.Kind) -> Bool { source.takes(kind) }
 
-  /// Does nothing while another command is not settled.
+  /// Why this ticket can't be started now, or nil.
+  public func startHold(
+    of ticket: TicketKey, _ board: ScreenController<Board>, _ queue: ScreenController<TicketQueue>
+  ) -> StartHold? {
+    .now(ticket, board.state, queue.state, at: board.now())
+  }
+  /// Whether exactly this is still offered: by the newest answers, at this moment. A confirmation shows its button by it
+  /// and closes when it turns false. For a request `ApprovalController.offers` says it.
+  public func offers(
+    _ action: FactoryCommand.Action, _ board: ScreenController<Board>, _ queue: ScreenController<TicketQueue>
+  ) -> Bool {
+    guard state == .ready, problem == nil, offers(action.kind), subject == nil || subject == action.subject else {
+      return false
+    }
+    func item(_ id: ItemID, _ offer: ItemAction) -> Bool {
+      board.state.isFresh(at: board.now()) && board.state.value?.item(id)?.status.offers.contains(offer) == true
+    }
+    return switch action {
+    case .start(let ticket): startHold(of: ticket, board, queue) == nil
+    case .resume(let id): item(id, .resume)
+    case .cancel(let id, _): item(id, .cancel)
+    case .approve, .reject, .withdraw: false
+    }
+  }
+  /// Sends what the owner has confirmed. False when it was no longer offered, and then nothing was sent.
+  @discardableResult
+  public func send(
+    _ action: FactoryCommand.Action, _ board: ScreenController<Board>, _ queue: ScreenController<TicketQueue>
+  ) async -> Bool {
+    guard offers(action, board, queue) else { return false }
+    await send(action)
+    return true
+  }
+
+  /// Sends without a look at the board. Does nothing while another command is not settled.
   public func send(_ action: FactoryCommand.Action) async {
     let command = FactoryCommand(action)
     guard state.apply(.send(command)) else { return }
@@ -31,8 +66,14 @@ public final class CommandController {
       await ask()
     }
   }
-  /// The owner has seen how it ended.
-  public func dismiss() { state.apply(.dismiss) }
+  /// The owner has seen how it ended. Only now its note goes.
+  public func dismiss() {
+    guard let command = state.command, state.apply(.dismiss) else { return }
+    dismissal = Task { [source, dismissal] in
+      await dismissal?.value
+      _ = await source.forget(command)
+    }
+  }
   /// The owner no longer waits for the answer and can decide anew. False when this device can't forget it now.
   @discardableResult
   public func giveUp() async -> Bool {
@@ -43,6 +84,7 @@ public final class CommandController {
   /// Takes up a command from before, and asks what became of one that is not settled. It never sends.
   public func ask() async {
     if state == .ready {
+      await dismissal?.value
       do throws(SourceProblem) {
         let command = try await source.unsettled().first { subject == nil || $0.action.subject == subject }
         problem = nil
@@ -54,8 +96,6 @@ public final class CommandController {
       do throws(SourceProblem) {
         let answer = try await source.outcome(of: command)
         state.apply(answer.map { .answered(command.id, $0) } ?? .unresolved(command.id, .notKnown))
-        // Its end is on the screen now, so its note can go.
-        if state.command == command, !state.isUnsettled { _ = await source.forget(command) }
       } catch {
         state.apply(.unresolved(command.id, .notAsked(error)))
       }

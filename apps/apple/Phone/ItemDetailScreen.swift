@@ -7,6 +7,7 @@ struct ItemDetailScreen: View {
   @Environment(\.scenePhase) private var phase
   let itemID: ItemID
   let board: ScreenController<Board>
+  let queue: ScreenController<TicketQueue>
   let source: any FactorySource
   let appearance: FactoryAppearance
 
@@ -19,8 +20,11 @@ struct ItemDetailScreen: View {
   #endif
   private enum ItemSheetAction: Identifiable { case resume, cancel; var id: Self { self } }
 
-  init(itemID: ItemID, board: ScreenController<Board>, source: any FactorySource, appearance: FactoryAppearance) {
-    self.itemID = itemID; self.board = board; self.source = source; self.appearance = appearance
+  init(
+    itemID: ItemID, board: ScreenController<Board>, queue: ScreenController<TicketQueue>,
+    source: any FactorySource, appearance: FactoryAppearance
+  ) {
+    self.itemID = itemID; self.board = board; self.queue = queue; self.source = source; self.appearance = appearance
     _detail = State(initialValue: .detail(of: itemID, source))
     _command = State(initialValue: CommandController(source, about: .item(itemID)))
   }
@@ -81,7 +85,9 @@ struct ItemDetailScreen: View {
             let reason = cancelReason.trimmingCharacters(in: .whitespacesAndNewlines)
             pendingAction = nil
             Task {
-              await command.send(action == .resume ? .resume(itemID) : .cancel(itemID, reason: reason.isEmpty ? nil : reason))
+              _ = await command.send(
+                action == .resume ? .resume(itemID) : .cancel(itemID, reason: reason.isEmpty ? nil : reason),
+                board, queue)
               await board.refresh()
             }
           }.buttonStyle(PhoneButtonStyle(action == .cancel ? .danger : .primary))
@@ -164,8 +170,8 @@ struct ItemDetailScreen: View {
 
   @ViewBuilder
   private func itemActions(_ item: WorkItem, status: ItemStatus) -> some View {
-    let canResume = status.offers.contains(.resume) && command.offers(.resume)
-    let canCancel = status.offers.contains(.cancel) && command.offers(.cancel)
+    let canResume = command.offers(.resume(itemID), board, queue)
+    let canCancel = command.offers(.cancel(itemID, reason: nil), board, queue)
     if !item.status.offers.isEmpty {
       SectionHeading(title: "Actions")
       if !command.isAvailable || (!command.offers(.resume) && !command.offers(.cancel)) {
@@ -241,7 +247,7 @@ struct ReviewSection: View {
         let (vText, vTone): (String, FactoryTone) = switch answer.verdict {
         case .known(.approve): ("No objection", .success)
         case .known(.askOwner): ("It asks you to look at the change", .attention)
-        case .other(let w): (w, .neutral)
+        case .other: ("Unrecognized verdict", .attention)
         }
         if let expectedChange, !review.isAbout(expectedChange) {
           FactoryBanner(tone: .attention, title: "Review is of an earlier change", message: "The review read an earlier change, not the one in this request.")

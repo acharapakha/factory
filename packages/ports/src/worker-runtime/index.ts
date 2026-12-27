@@ -193,7 +193,10 @@ export interface WorkerRuntime<V extends RuntimeValues> {
   probe(input: V["probeInput"]): Promise<V["probeResult"]>;
   /** Prepares a new session identity. Sends nothing to the model. */
   start(spec: SessionSpec<V>): Promise<SessionHandle<V>>;
-  /** Validates an existing session identity and prepares it. Sends nothing to the model. */
+  /**
+   * Validates an existing session identity and prepares it. Sends nothing to the model.
+   * A runtime declaring `resume: false` rejects with a fatal `resume_unsupported` fault.
+   */
   resume(ref: V["sessionRef"], spec: SessionSpec<V>): Promise<SessionHandle<V>>;
   /** Reads an account's quota; absent when the provider has no such reading. */
   pollQuota?(account: V["account"]): Promise<V["quota"] | null>;

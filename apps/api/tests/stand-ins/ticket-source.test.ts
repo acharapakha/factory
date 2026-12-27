@@ -66,12 +66,17 @@ test("the queue has the open tickets of the file with what each waits for", asyn
   const queue = await readQueue(fileTicketSource(file, "tickets-1"));
   assert.ok(queue.ok, JSON.stringify(queue));
   assert.deepEqual(
-    queue.value.tickets.map(({ key, state, ready, dependsOn }) => [key, state, ready, dependsOn.map((d) => d.state)]),
+    queue.value.list.tickets.map(({ key, state, ready, dependsOn }) => [
+      key,
+      state,
+      ready,
+      dependsOn.map((d) => d.state),
+    ]),
     [
       ["EX-1", "unstarted", true, ["closed"]],
       ["EX-2", "unstarted", false, ["open", "cancelled", "unknown"]],
       ["EX-3", "started", true, []],
     ],
   );
-  assert.equal(queue.value.backlog.count, 1);
+  assert.equal(queue.value.list.backlog.count, 1);
 });

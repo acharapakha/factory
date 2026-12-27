@@ -68,14 +68,14 @@ const over = ({ record, status, undelivered }: ReturnType<typeof sql.latestTry.d
 export const openTicket = async (query: Tx["query"]) => (await query(sql.openTries)).find((found) => !over(found));
 
 /** The tracker's tickets that the project works on, in one read. Unlike for a start, a delivered item is done here. */
-export async function ticketsAtWork(tx: Tx, connectorInstanceId: string): Promise<ReadonlySet<string>> {
+export async function ticketsAtWork(tx: Tx, connectorInstanceId: string): Promise<ReadonlyMap<string, string>> {
   const working = (await tx.query(sql.openTries)).filter(
     (found) =>
       !over(found) &&
       found.status !== "delivered" &&
       found.record.sourceObject.connectorInstanceId === connectorInstanceId,
   );
-  return new Set(working.map(({ ticket }) => ticket.identifier));
+  return new Map(working.map(({ record, ticket }) => [record.sourceObject.sourceObjectId, ticket.identifier]));
 }
 
 /**

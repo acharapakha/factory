@@ -65,7 +65,10 @@ private final class Desk: Sendable {
       }
       let receipt = try? example(
         "commands/CommandReceipt/applied",
-        ["projectId": "proj-1", "commandId": id, "operationName": String(schema.split(separator: ":")[3])])
+        [
+          "projectId": "proj-1", "commandId": id, "operationName": String(schema.split(separator: ":")[3]),
+          "originalSchemaId": schema,
+        ])
       return world.withLock { world in
         world.noted.append(folder.files.count)
         if world.losesCommands { return LocalServer.Answer.none }
@@ -97,6 +100,9 @@ extension LocalServer {
     let body = try #require(last.json)
     #expect(body["commandId"] as? String == command.id.uuidString.lowercased())
     #expect(!last.head.contains("Factory-Step-Up"))
+    // An answer stays noted until the owner has seen it.
+    #expect(desk.folder.files.count == 1)
+    #expect(await source.forget(command) && desk.folder.files.isEmpty)
     return (last.path, body)
   }
   let start = try await sent(.start("LIB-7"))
@@ -116,9 +122,8 @@ extension LocalServer {
   #expect(cancel.body["expectedRevision"] as? String == "rev-3")
   let resume = try await sent(.resume("item-1"))
   #expect(resume.body["payload"] as? NSDictionary == ["target": ["variant": "run", "runId": "run-1"]])
-  // Each was noted before it came, and none is left.
+  // Each was noted before it came.
   #expect(desk.world.withLock { $0.noted } == [1, 1, 1, 1, 1])
-  #expect(desk.folder.files.isEmpty)
 }
 
 /// Why: an owner who presses again after a lost answer, or starts the app again, must not decide twice.
@@ -146,7 +151,11 @@ extension LocalServer {
     return
   }
   #expect(settled.id == command.id)
-  #expect(server.commands.count == 1 && desk.folder.files.isEmpty)
+  // Until the owner has seen it, the app can end and show it again.
+  #expect(server.commands.count == 1 && desk.folder.files.count == 1)
+  screen.dismiss()
+  await screen.ask()
+  #expect(screen.state == .ready && desk.folder.files.isEmpty)
 }
 
 /// Why: a command that never arrived has no receipt, ever. The owner has to be able to go on.
@@ -183,11 +192,14 @@ extension LocalServer {
   let server = try await desk.serve()
   let source = try connect(server.address, desk.folder.url, ["SubmitIntake", "GetCommand", "CancelWork"])
   #expect(FactoryCommand.Kind.allCases.filter(source.takes) == [.start])
+  // Why: a question takes the place of one that the owner is just answering elsewhere.
+  await #expect(throws: SourceProblem.gone) { try await source.question(for: "appr-1", digest: digest) }
   #expect(try await source.send(FactoryCommand(.cancel("item-1", reason: nil))) == .refused(.notOffered))
   #expect(server.questions.isEmpty)
 }
 
-@Test func aRefusalLeavesNothingBehindAndAFailureDoes() async throws {
+/// Why: only what never left can be forgotten without the owner.
+@Test func whatWasSentStaysNotedAndTheRestDoesNot() async throws {
   func said(_ answer: LocalServer.Answer) async throws -> (CommandAnswer?, notes: Int) {
     let folder = CommandTestsFolder()
     let server = try await LocalServer { _ in answer }
@@ -195,9 +207,9 @@ extension LocalServer {
     let said = try? await source.send(FactoryCommand(.start("LIB-7")))
     return (said, folder.files.count)
   }
-  #expect(try await said(problem("access_denied", 404)) == (.refused(.notAllowed), 0))
+  #expect(try await said(problem("access_denied", 404)) == (.refused(.notAllowed), 1))
   #expect(try await said(problem("unauthenticated", 401)) == (.refused(.notSent(.signedOut)), 0))
-  #expect(try await said(problem("unroutable", 422)) == (.refused(.other(code: "unroutable")), 0))
+  #expect(try await said(problem("unroutable", 422)) == (.refused(.other(code: "unroutable")), 1))
   // Why: a factory that breaks in the middle may have done it.
   #expect(try await said(problem("turn_lost", 503)) == (nil, 1))
   #expect(try await said(.init(status: 500, type: "text/plain", body: Data())) == (nil, 1))
@@ -213,7 +225,7 @@ extension LocalServer {
     .approve("appr-1", digest: digest, code: "secret-code"), .reject("appr-2", digest: digest, reason: "Private words"),
     .withdraw("appr-3", digest: digest), .start("LIB-7"), .resume("item-1"), .cancel("item-2", reason: "Private words"),
   ]
-  for action in sent { try saved.keep(FactoryCommand(action)) }
+  for action in sent { try saved.keep(FactoryCommand(action), input: "sha256:made-up") }
   let bytes = try folder.files.map { String(decoding: try Data(contentsOf: $0), as: UTF8.self) }
   #expect(bytes.count == 6)
   for text in bytes { #expect(!["secret-code", "Private words", "made-up-login"].contains(where: text.contains)) }
@@ -242,13 +254,17 @@ extension LocalServer {
   #expect(screen.problem == .loginUnavailable)
   try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder)
   await screen.ask()
-  if case .done = screen.state {} else { Issue.record("\(screen.state)") }
+  guard case .done(let done) = screen.state else {
+    Issue.record("\(screen.state)")
+    return
+  }
   #expect(screen.problem == nil)
+  #expect(await source.forget(done))
 
   _ = try? await source.send(FactoryCommand(.start("LIB-8")))
   let next = try #require(desk.folder.files.first)
   try Data("{}".utf8).write(to: next)
-  #expect(try await source.claimed().unreadable == 1)
+  #expect(try await source.noted().unreadable == 1)
   #expect(desk.folder.files == [next])
 }
 
@@ -271,6 +287,46 @@ extension LocalServer {
   #expect(folder.files.isEmpty)
 }
 
+/// Why: a command that has just left can still arrive, and its receipt with it.
+@Test func aFreshNoteIsNotOfferedToBeDropped() async throws {
+  let desk = Desk()
+  let server = try await desk.serve()
+  desk.world.withLock { $0.losesCommands = true }
+  _ = try? await connect(server.address, desk.folder.url).send(FactoryCommand(.start("LIB-7")))
+  let transport = try #require(Transport(address: server.address, logins: TestLogin(token: "next")))
+  let offered = Mutex(false)
+  let next = HTTPSource(
+    transport, FactoryProject(id: "proj-1", name: "one", operations: everything), login: "next",
+    commandsIn: desk.folder.url
+  ) { _ in offered.withLock { $0 = true } }
+  #expect(try await next.send(FactoryCommand(.start("LIB-7"))) == .refused(.earlierUnsettled))
+  #expect(!offered.withLock { $0 })
+}
+
+/// Why: only this digest tells a receipt for one command from a receipt for another with the same ID. The values were
+/// taken from the contract's own `digest`, over what the bindings of the factory give it.
+@Test func aNoteHoldsTheDigestThatTheReceiptWillHave() async throws {
+  let desk = Desk()
+  let server = try await desk.serve()
+  desk.world.withLock { $0.losesReplies = true }
+  let source = try connect(server.address, desk.folder.url)
+  let expected: [(FactoryCommand.Action, String)] = [
+    (.reject("appr-1", digest: digest, reason: "No, \"später\"/\n"), "f918b86dad815e1e140fea73e032c039e1e896c26ba010e3ca0588a9c1cedc8e"),
+    (.withdraw("appr-1", digest: digest), "86e445a716408eb9d86e5419f608b7cc46fe42a0db5416058fed1560e2e280ad"),
+    (.start("LIB-7"), "0e39a0e358f4ccded8993e6a42a5327c503ad926ed8d7ae2438d8235fd741938"),
+    (.resume("item-1"), "c42a6c451330dc0f674b487624094d37638c743e0e7053c138a973d6dab3ee0e"),
+    (.cancel("item-1", reason: "Too late"), "088fe71d17fb094543a6a3aa8a22165106ef3a700ce4c58ba0c81d5b9f983cf4"),
+    (.cancel("item-1", reason: nil), "76516b8f6bcbe5ba900ed39a0e5ae38447c768b75f4be6ee265007cef9c69b6e"),
+  ]
+  for (action, input) in expected {
+    let command = FactoryCommand(action)
+    _ = try? await source.send(command)
+    let text = String(decoding: try Data(contentsOf: #require(desk.folder.files.first)), as: UTF8.self)
+    #expect(text.contains(input), "\(action)")
+    _ = await source.forget(command)
+  }
+}
+
 /// Why: a receipt that contradicts itself says nothing for sure, and its note is all that is left of the command.
 @Test func aReceiptThatBreaksTheRulesSettlesNothing() async throws {
   func settles(_ change: [String: any Sendable], without gone: String? = nil) async throws -> Bool {
@@ -279,14 +335,15 @@ extension LocalServer {
       guard let id = question.json?["commandId"] as? String,
         let whole = try? example(
           "commands/CommandReceipt/applied",
-          ["projectId": "proj-1", "commandId": id, "operationName": "SubmitIntake"].merging(change) { $1 }),
+          ["projectId": "proj-1", "commandId": id, "operationName": "SubmitIntake", "originalSchemaId": "urn:factory:intake:SubmitIntake:1"]
+            .merging(change) { $1 }),
         var receipt = try? JSONSerialization.jsonObject(with: whole) as? [String: Any]
       else { return nil }
       if let gone { receipt[gone] = nil }
       return (try? JSONSerialization.data(withJSONObject: receipt)).map { .init(status: 202, body: $0) }
     }
     let said = try? await connect(server.address, folder.url).send(FactoryCommand(.start("LIB-7")))
-    #expect((said == nil) == (folder.files.count == 1))
+    #expect(folder.files.count == 1)
     return said != nil
   }
   let decline: [String: any Sendable] = ["code": "access_denied", "recovery": ["variant": "none"] as [String: String]]
@@ -296,6 +353,12 @@ extension LocalServer {
   #expect(try await settles(["disposition": "declined", "decline": decline], without: "resultingRef"))
   #expect(try await !settles(["disposition": "declined", "decline": decline]))
   #expect(try await !settles(["disposition": "declined"], without: "resultingRef"))
+  #expect(try await !settles(["originalSchemaId": "urn:factory:work:StopWork:1"]))
+  #expect(try await !settles(["instanceId": "inst-2"]))
+  let elsewhere = try example("commands/CommandReceipt/applied")
+  let whole = try JSONSerialization.jsonObject(with: elsewhere) as? [String: any Sendable]
+  let ref = try #require(whole?["resultingRef"] as? [String: any Sendable])
+  #expect(try await !settles(["resultingRef": ref.merging(["projectId": "proj-2"]) { $1 }]))
 }
 
 extension String {

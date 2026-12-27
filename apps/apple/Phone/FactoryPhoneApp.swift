@@ -127,11 +127,11 @@ struct PhoneRootView: View {
   private func destination(_ route: PhoneRoute) -> some View {
     switch route {
     case .item(let id):
-      ItemDetailScreen(itemID: id, board: board, source: source, appearance: appearance)
+      ItemDetailScreen(itemID: id, board: board, queue: queue, source: source, appearance: appearance)
     case .approval(let summary):
       ApprovalScreen(summary: summary, board: board, source: source, appearance: appearance)
     case .ticket(let ticket):
-      TicketDetailView(ticket: ticket, board: board, queue: queue, source: source, appearance: appearance)
+      TicketDetailView(initialTicket: ticket, board: board, queue: queue, source: source, appearance: appearance)
     }
   }
 

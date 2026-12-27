@@ -8,6 +8,7 @@ import Testing
 /// Keeps logins in memory. It can refuse to, like a Mac app without a team.
 private final class MemoryLogins: LoginStore {
   struct Full: Error {}
+  let keepsForever = Mutex(false)
   let kept = Mutex<[URL: String]>([:])
   let refuses: Bool
   init(refuses: Bool = false) { self.refuses = refuses }
@@ -16,7 +17,10 @@ private final class MemoryLogins: LoginStore {
     if refuses { throw Full() }
     kept.withLock { $0[factory] = token }
   }
-  func forget(_ factory: URL) { kept.withLock { $0[factory] = nil } }
+  func forget(_ factory: URL) throws {
+    if keepsForever.withLock({ $0 }) { throw Full() }
+    kept.withLock { $0[factory] = nil }
+  }
 }
 
 /// A factory that knows its logins and shows a receipt only to whoever sent the command.
@@ -26,9 +30,13 @@ private final class Gate: Sendable {
     var projects = ["proj-1"]
     /// Paths that get no answer for now.
     var holds: String?
-    /// Who sent a command, and how far it is. Without that there is no receipt.
-    var sent: [String: String] = [:]
+    /// The digest of each command, for each person. Two people can have one with the same ID.
+    var sent: [String: [String: String]] = [:]
+    /// How far each command is. Without that there is no receipt.
     var disposition: String?
+    var hasNoReceipt: Set<String> = []
+    /// Receipts can't be read for now.
+    var isBroken = false
   }
   let world = Mutex(World())
   func set(_ change: (inout World) -> Void) { world.withLock { change(&$0) } }
@@ -53,13 +61,22 @@ private final class Gate: Sendable {
         return answer(
           #"{"projectId":"\#(id)","name":"Name of \#(id)","versions":\#(versions),"operations":["SubmitIntake","GetCommand"],"channels":[]}"#)
       }
-      if let id = question.json?["commandId"] as? String { set { $0.sent[id] = person } }
+      if let sent = question.json, let id = sent["commandId"] as? String,
+        let ticket = (sent["payload"] as? NSDictionary)?["ticketRef"] as? String
+      {
+        let input = #"{"operationName":"SubmitIntake","payload":{"ticketRef":"\#(ticket)"},"preconditions":{},"target":"\#(ticket)"}"#
+        set { $0.sent[person, default: [:]][id] = HTTPSource.digest(Data(input.utf8)) }
+      }
       guard parts.contains("commands"), let id = parts.last else { return LocalServer.Answer.none }
       let world = world.withLock { $0 }
-      guard world.sent[id] == person, let disposition = world.disposition,
+      if world.isBroken { return problem("internal", 503) }
+      guard let input = world.sent[person]?[id], !world.hasNoReceipt.contains(id), let disposition = world.disposition,
         let receipt = try? example(
           "commands/CommandReceipt/applied",
-          ["projectId": parts[2], "commandId": id, "operationName": "SubmitIntake", "disposition": disposition])
+          [
+            "projectId": parts[2], "commandId": id, "operationName": "SubmitIntake", "disposition": disposition,
+            "originalSchemaId": "urn:factory:intake:SubmitIntake:1", "normalizedInputDigest": input,
+          ])
       else { return problem("access_denied", 404) }
       return .init(body: receipt)
     }
@@ -132,7 +149,7 @@ private let start = FactoryCommand.Action.start("LIB-7")
   await #expect(throws: AnswerLost.self) { try await open.send(FactoryCommand(start)) }
   #expect(device.notes.count == 1)
   #expect(next.signOut())
-  #expect(!FileManager.default.fileExists(atPath: device.folder.path()))
+  #expect(device.notes.isEmpty)
   #expect(device.logins.kept.withLock { $0.isEmpty })
   // Why: a screen that is still there must not go on with a login that the owner has ended.
   await #expect(throws: SourceProblem.signedOut) { try await open.board() }
@@ -208,7 +225,7 @@ private let start = FactoryCommand.Action.start("LIB-7")
   // An app that ends before the owner has seen it shows it again.
   let again = await device.start()
   #expect(again.ends.map(\.command.id) == [command.id] && source(again) != nil)
-  await again.seen()
+  await again.seen(command.id)
   #expect(again.ends.isEmpty && device.notes.isEmpty)
   #expect(await device.start().ends.isEmpty)
 }
@@ -234,13 +251,193 @@ private let start = FactoryCommand.Action.start("LIB-7")
     Issue.record("\(session.state)")
     return
   }
-  _ = await session.giveUp()
-  #expect(try await source(session)?.unsettled() == [] && session.ends.isEmpty)
+  // A receipt of Bob's own under the same ID is about something else.
+  let other = String(try #require(device.notes.first).deletingPathExtension().lastPathComponent)
+  gate.set { $0.sent["bob"] = [other: "sha256:" + String(repeating: "0", count: 64)] }
+  await session.signIn(address: session.address, login: "bobs")
+  if case .unclear(0, 1) = session.state {} else { Issue.record("\(session.state)") }
+
+  #expect(await session.giveUp())
+  let bobs = try #require(source(session))
+  #expect(try await bobs.unsettled() == [] && session.ends.isEmpty)
+  // Perhaps it is the same person after all, so the same thing is not sent twice.
+  #expect(try await bobs.send(FactoryCommand(start)) == .refused(.earlierUnsettled))
+  #expect(session.signOut())
   #expect(device.notes.count == 1)
 
-  #expect(session.address == server.address.absoluteString)
-  await session.signIn(address: session.address, login: "made-up-2")
+  await session.signIn(address: server.address.absoluteString, login: "made-up-2")
   #expect(source(session) != nil && session.ends.count == 1)
+}
+
+/// Why: a factory that stumbles once must not turn a command of the same person into one of somebody else.
+@MainActor @Test func aRenewedLoginWaitsForTheReceipt() async throws {
+  let gate = Gate()
+  let server = try await gate.serve()
+  let device = try Device()
+  defer { device.clear() }
+  let session = await device.start()
+  await session.signIn(address: server.address.absoluteString, login: "made-up-1")
+  _ = try? await source(session)?.send(FactoryCommand(start))
+  gate.set { ($0.people, $0.disposition, $0.isBroken) = (["made-up-2": "alice"], "accepted", true) }
+  let next = await device.start()
+  await next.signIn(address: server.address.absoluteString, login: "made-up-2")
+  if case .waiting = next.state {} else { Issue.record("\(next.state)") }
+  gate.set { $0.isBroken = false }
+  await until { source(next) != nil }
+  #expect(try await source(next)?.send(FactoryCommand(start)) == .refused(.earlierUnsettled))
+  #expect(server.questions.filter { $0.head.hasPrefix("POST") }.count == 1)
+}
+
+/// A renewed login that wants to send what the earlier one has sent, of two notes.
+@MainActor private func renewed(_ gate: Gate, _ device: Device, _ server: LocalServer) async -> FactorySession {
+  let session = await device.start()
+  await session.signIn(address: server.address.absoluteString, login: "made-up-1")
+  _ = try? await source(session)?.send(FactoryCommand(start))
+  _ = try? await source(session)?.send(FactoryCommand(.start("LIB-8")))
+  gate.set { $0.people = ["made-up-2": "alice"] }
+  let next = await device.start()
+  await next.signIn(address: server.address.absoluteString, login: "made-up-2")
+  _ = await next.giveUp()
+  try? await Task.sleep(for: .milliseconds(150))
+  return next
+}
+
+/// Why: a command that never arrived has no receipt, ever, and would forbid the same thing on this device for good.
+@MainActor @Test func aCheckedCommandCanBeSentAgain() async throws {
+  let gate = Gate()
+  let server = try await gate.serve()
+  let device = try Device()
+  defer { device.clear() }
+  let session = await renewed(gate, device, server)
+  func posts() -> Int { server.questions.filter { $0.head.hasPrefix("POST") }.count }
+  let open = try #require(source(session))
+  #expect(try await open.send(FactoryCommand(start)) == .refused(.earlierUnsettled))
+  await until { session.stuck?.action == start }
+  #expect(await session.answerStuck(sendAgain: true))
+  #expect(session.stuck == nil && posts() == 2)
+  #expect(try await open.noted().others.map(\.command.action) == [.start("LIB-8")])
+  _ = try? await open.send(FactoryCommand(start))
+  #expect(posts() == 3)
+}
+
+/// Why: who sends again while the first one's end can still be learned may do it twice for nothing.
+@MainActor @Test func nothingIsSentAgainWhileItsEndCanBeLearned() async throws {
+  let gate = Gate()
+  let server = try await gate.serve()
+  let device = try Device()
+  defer { device.clear() }
+  let session = await renewed(gate, device, server)
+  let open = try #require(source(session))
+  gate.set { $0.isBroken = true }
+  #expect(try await open.send(FactoryCommand(start)) == .refused(.earlierUnsettled))
+  try await Task.sleep(for: .milliseconds(30))
+  #expect(session.stuck == nil)
+  gate.set { $0.isBroken = false }
+  _ = try await open.send(FactoryCommand(start))
+  await until { session.stuck != nil }
+  // The receipt comes after all, between the offer and the answer: the note stays, and its end is shown.
+  gate.set { $0.disposition = "applied" }
+  #expect(await session.answerStuck(sendAgain: true))
+  #expect(device.notes.count == 2)
+  await until { session.ends.first?.command.action == start }
+  #expect(try await open.send(FactoryCommand(.start("LIB-8"))) == .refused(.earlierUnsettled))
+  try await Task.sleep(for: .milliseconds(30))
+  #expect(session.stuck == nil)
+}
+
+/// Why: the banner of one person's command must not stand over the sign-in of the next.
+@MainActor @Test func whatHasEndedLeavesWithTheLogin() async throws {
+  let gate = Gate()
+  let server = try await gate.serve()
+  let device = try Device()
+  defer { device.clear() }
+  let session = await device.start()
+  await session.signIn(address: server.address.absoluteString, login: "made-up-1")
+  let (first, second) = (FactoryCommand(start), FactoryCommand(.start("LIB-8")))
+  _ = try? await source(session)?.send(first)
+  _ = try? await source(session)?.send(second)
+  gate.set { ($0.disposition, $0.hasNoReceipt) = ("applied", [second.id.wire]) }
+  let next = await device.start()
+  guard case .unsettled(second, _) = next.state else {
+    Issue.record("\(next.state)")
+    return
+  }
+  #expect(next.ends.map(\.command.id) == [first.id])
+  let folder = try #require(device.notes.first).deletingLastPathComponent().path()
+  gate.set { $0.people = [:] }
+  try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: folder)
+  await until { if case .signedOut = next.state { true } else { false } }
+  try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder)
+  #expect(next.ends.isEmpty && device.notes.count == 2)
+}
+
+/// Why: two windows show the same end, and both can be answered before either has changed.
+@MainActor @Test func anOKIsForOneEndOnly() async throws {
+  let gate = Gate()
+  let server = try await gate.serve()
+  let device = try Device()
+  defer { device.clear() }
+  let session = await device.start()
+  await session.signIn(address: server.address.absoluteString, login: "made-up-1")
+  let (first, second) = (FactoryCommand(start), FactoryCommand(.start("LIB-8")))
+  _ = try? await source(session)?.send(first)
+  _ = try? await source(session)?.send(second)
+  gate.set { $0.disposition = "applied" }
+  let next = await device.start()
+  async let one: Void = next.seen(first.id)
+  async let two: Void = next.seen(first.id)
+  _ = await (one, two)
+  #expect(next.ends.map(\.command.id) == [second.id] && device.notes.count == 1)
+}
+
+/// Why: of two windows that send the same at once, only one may.
+@MainActor @Test func twoWindowsSendOnce() async throws {
+  let server = try await Gate().serve()
+  let device = try Device()
+  defer { device.clear() }
+  let session = await device.start()
+  await session.signIn(address: server.address.absoluteString, login: "made-up-1")
+  let open = try #require(source(session))
+  let windows = [CommandController(open), CommandController(open)]
+  async let one: Void = windows[0].send(start)
+  async let two: Void = windows[1].send(start)
+  _ = await (one, two)
+  #expect(server.questions.filter { $0.head.hasPrefix("POST") }.count == 1)
+}
+
+/// Why: an owner who can't go on must be able to leave, and has to know when that failed.
+@MainActor @Test func everyPageBeforeTheScreensCanBeLeft() async throws {
+  let gate = Gate()
+  gate.set { $0.projects = ["proj-1", "proj-2"] }
+  let server = try await gate.serve()
+  let device = try Device()
+  defer { device.clear() }
+  let session = await device.start()
+  func signIn() async { await session.signIn(address: server.address.absoluteString, login: "made-up-1") }
+  await signIn()
+  if case .choosing = session.state {} else { Issue.record("\(session.state)") }
+  #expect(session.signOut())
+
+  gate.set { $0.projects = ["proj-1"] }
+  await signIn()
+  _ = try? await source(session)?.send(FactoryCommand(start))
+  await signIn()
+  guard case .unsettled = session.state else {
+    Issue.record("\(session.state)")
+    return
+  }
+  device.logins.keepsForever.withLock { $0 = true }
+  #expect(!session.signOut())
+  if case .unsettled = session.state {} else { Issue.record("\(session.state)") }
+  #expect(device.notes.count == 1)
+  let folder = try #require(device.notes.first).deletingLastPathComponent().path()
+  try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder)
+  #expect(await !session.giveUp())
+  try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder)
+  device.logins.keepsForever.withLock { $0 = false }
+  #expect(session.signOut())
+  if case .signedOut(nil) = session.state {} else { Issue.record("\(session.state)") }
+  #expect(device.notes.isEmpty)
 }
 
 /// Why: a file that this app can't read may stand for something that was done.

@@ -48,6 +48,7 @@ public actor StandInSource: FactorySource {
       tickets = TicketQueue(
         answer: .init(at: now(), tickets: [], isComplete: true), failure: nil, isAsking: false, canRefreshFrom: nil)
     case .nobodyNeeded: records = records.filter { ["item-40", "item-39", "item-37", "item-31"].contains($0.id) }
+    case .nothingOpen: records = fixtures.ended.filter { $0.facts.state != .known(.delivered) }
     case .many:
       records = fixtures.open.prefix(2) + fixtures.many
       tickets = fixtures.manyTickets
@@ -202,7 +203,13 @@ public actor StandInSource: FactorySource {
       return cards[id].map { $0.isWithdrawable && $0.digest == digest } == true ? nil : .notAllowed
     case .start(let key):
       let ticket = tickets.answer?.tickets.first { $0.key == key }
-      return ticket.map { $0.isReady && !$0.isStarted } == true ? nil : .notAllowed
+      let board = Board(
+        project: "library-map", asOf: now(), records: records, hasOlder: false, approvals: nil, knowsAllApprovals: false)
+      switch ticket.map(board.hold) {
+      case .some(nil): return nil
+      case .openWork: return .other(code: "open_item")
+      default: return .notAllowed
+      }
     case .resume(let id), .cancel(let id, _):
       let item = records.first { $0.id == id }
       return item == nil || item?.facts.endReason != nil ? .other(code: "no_change") : nil
@@ -244,7 +251,7 @@ public actor StandInSource: FactorySource {
   private func close(_ id: ApprovalID, approved: Bool) {
     guard let card = cards[id], let item = fixtures.summary(card).item else { return }
     // An approval can be taken back for as long as nothing was pushed.
-    cards[id] = approved ? card.with(isPending: false, isWithdrawable: true) : nil
+    cards[id] = approved ? card.approved() : nil
     if approved { later(60) { $0.cards[id] = nil } }
     let end = now().addingTimeInterval(2 * 3_600)
     change(item) {
@@ -288,11 +295,11 @@ public actor StandInSource: FactorySource {
 }
 
 extension ApprovalCard {
-  fileprivate func with(isPending: Bool, isWithdrawable: Bool) -> ApprovalCard {
+  fileprivate func approved() -> ApprovalCard {
     ApprovalCard(
-      id: id, digest: digest, title: title, isPending: isPending, isDecidable: isPending, critical: critical,
+      id: id, digest: digest, title: title, end: .approved, isDecidable: false, critical: critical,
       would: lines.map(\.text).joined(separator: "\n"), isUntrusted: isUntrusted, steps: steps, evidence: evidence,
-      change: change, isWithdrawable: isWithdrawable)
+      change: change, isWithdrawable: true)
   }
 }
 #endif

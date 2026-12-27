@@ -52,7 +52,7 @@ export interface GatewayOptions {
   admit(
     tokenHash: Digest,
     signal: AbortSignal,
-  ): Promise<Result<Admission, "invalid_token" | "attempt_superseded" | "access_denied" | "POLICY_STORE_UNAVAILABLE">>;
+  ): Promise<Result<Admission, "invalid_token" | "access_denied" | "POLICY_STORE_UNAVAILABLE">>;
   readonly catalogue: readonly ToolCatalogueEntry[];
   /** Absolute limits in milliseconds for each stage of a request. */
   readonly timeouts?: Timeouts;

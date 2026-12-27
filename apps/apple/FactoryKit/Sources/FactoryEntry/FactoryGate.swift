@@ -23,11 +23,16 @@ public struct FactoryGate<Screens: View>: View {
           tone: end.answer == .done ? .success : .attention, title: "A request from before has ended",
           message: "\(end.command.action.text). \(end.answer.text)"
         ) {
-          Button("OK") { Task { await session.seen() } }.controlSize(.large)
+          Button("OK") { Task { await session.seen(end.command.id) } }.controlSize(.large)
         }
         .padding(FactorySpacing.sm)
         .background(theme.background)
         .factoryTheme(theme)
+      } else if let command = session.stuck {
+        StuckNote(session: session, command: command)
+          .padding(FactorySpacing.sm)
+          .background(theme.background)
+          .factoryTheme(theme)
       }
       if case .open(let source) = session.state {
         screens(source)
@@ -70,7 +75,7 @@ public struct FactoryGate<Screens: View>: View {
         message: [
           ofOthers > 0 ? "Sent with an earlier login: \(ofOthers). The factory shows this login no receipt." : nil,
           unreadable > 0 ? "Notes that this app can't read: \(unreadable)." : nil,
-          "They may have been carried out. Look at the present state before you decide anew. They stay noted on this device until you sign out.",
+          "They may have been carried out. Look at the present state before you decide anew. They stay noted on this device.",
         ].compactMap(\.self).joined(separator: " ")
       ) {
         GoOnButton(title: "Go on", session: session)
@@ -96,6 +101,31 @@ private struct Notice<Actions: View>: View {
       .padding(FactorySpacing.lg)
     }
     .defaultScrollAnchor(.center, for: .alignment)
+  }
+}
+
+/// The one way on when no receipt can come. It names only what the owner has just tried to send.
+private struct StuckNote: View {
+  let session: FactorySession
+  let command: FactoryCommand
+  @State private var failed = false
+
+  var body: some View {
+    FactoryEmptyState(
+      title: "The same request was sent before",
+      message:
+        "\(command.action.text): an earlier login on this device has sent it, and this login can't learn how it ended. Check on the board or in the terminal first whether it was done. A second one could act twice.",
+      tone: .attention
+    ) {
+      VStack(alignment: .leading, spacing: FactorySpacing.sm) {
+        Button("I have checked, let me send it again") {
+          Task { failed = await !session.answerStuck(sendAgain: true) }
+        }
+        Button("Not now") { Task { _ = await session.answerStuck(sendAgain: false) } }
+      }
+      .buttonStyle(.bordered).controlSize(.large)
+    }
+    .notRemoved($failed)
   }
 }
 
@@ -148,6 +178,7 @@ private struct SignInForm: View {
         login = ""
         Task { await session.signIn(address: address, login: given) }
       }
+      .keyboardShortcut(.defaultAction)
       .disabled(address.isEmpty || login.isEmpty)
       .listRowBackground(theme.surface)
     }
@@ -176,7 +207,7 @@ public struct SignOutButton: View {
         } message: {
           Text(
             session.keepsLogin
-              ? "The login and the notes of requests without an answer are removed from this device."
+              ? "The login and the notes of its requests are removed from this device."
               : "This app can't keep the login, so it asks for it again at each start.")
         }
         .notRemoved($failed)

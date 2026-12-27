@@ -19,7 +19,7 @@ public final class FactorySession {
     /// Nobody can say what became of a command from before. The owner asks again or gives up on it.
     case unsettled(FactoryCommand, CommandState.Unresolved)
     /// Notes that this login can't ask about: files that can't be understood, and commands of an earlier login. The
-    /// owner has to know of them. They stay until the sign-out.
+    /// owner has to know of them. They stay.
     case unclear(unreadable: Int, ofOthers: Int)
     case open(any FactorySource)
   }
@@ -28,7 +28,7 @@ public final class FactorySession {
     case login
     case source(SourceProblem)
   }
-  /// How a command ended that no screen was waiting for.
+  /// How a command ended that no screen asks about any more.
   public struct End: Sendable {
     public let command: FactoryCommand
     public let answer: CommandAnswer
@@ -37,6 +37,8 @@ public final class FactorySession {
   public private(set) var state = State.opening
   /// Shown one by one, from the first. Each stays noted until the owner has seen it.
   public private(set) var ends: [End] = []
+  /// The owner wants to send what an earlier login has sent, too, and nobody can say how that ended.
+  public private(set) var stuck: FactoryCommand?
   /// False when this device can't keep the login, so that it is asked for again at the next start.
   public private(set) var keepsLogin = true
   public var address: String { settings.string(forKey: Self.addressKey) ?? "" }
@@ -90,14 +92,13 @@ public final class FactorySession {
 
   /// Takes a login that was made for this device in the terminal. It is kept only when the factory knows it.
   public func signIn(address text: String, login: String) async {
-    turn += 1
+    leave(.entering)
     let mine = turn
     let login = login.trimmingCharacters(in: .whitespacesAndNewlines)
     guard let address = Self.address(text), let new = connect(address, login) else {
       return state = .signedOut(.address)
     }
     guard Transport.canBeLogin(login) else { return state = .signedOut(.login) }
-    state = .entering
     do throws(SourceProblem) {
       let found = try await HTTPSource.discover(new.transport)
       guard turn == mine else { return }
@@ -136,18 +137,30 @@ public final class FactorySession {
     await settle()
     return true
   }
-  /// The owner has seen how the first of `ends` came out.
-  public func seen() async {
-    guard !ends.isEmpty else { return }
-    _ = await source?.forget(ends.removeFirst().command)
+  /// The owner has seen how exactly this command ended.
+  public func seen(_ id: FactoryCommand.ID) async {
+    guard let index = ends.firstIndex(where: { $0.command.id == id }) else { return }
+    _ = await source?.forget(ends.remove(at: index).command)
   }
 
-  /// Removes every saved command and the login from this device. The login itself is ended in the terminal. False when
-  /// not everything could be removed; the device is still signed in then.
+  /// The owner has checked what `stuck` did, or leaves it at that. Only with `sendAgain` its note goes, so that the
+  /// same thing can be sent anew; this sends nothing. False when this device can't forget it now.
+  public func answerStuck(sendAgain: Bool) async -> Bool {
+    guard let command = stuck, let source else { return true }
+    if sendAgain, await !source.release(command) { return false }
+    if stuck == command { stuck = nil }
+    return true
+  }
+
+  /// Removes the login and then its notes from this device. The login itself is ended in the terminal. False when not
+  /// everything could be removed; the session goes on then, and it can be tried again.
   public func signOut() -> Bool {
     do {
-      try SavedCommands.removeAll(in: folder)
-      if let address = Self.address(address) { try logins.forget(address) }
+      if let address = Self.address(address) {
+        let login = try connection?.login.text ?? kept(for: address)
+        try logins.forget(address)
+        if let login { try SavedCommands.removeAll(of: login, at: address, in: folder) }
+      }
     } catch { return false }
     settings.removeObject(forKey: Self.addressKey)
     settings.removeObject(forKey: Self.projectKey)
@@ -155,19 +168,25 @@ public final class FactorySession {
     leave(.signedOut(nil))
     return true
   }
+  /// The only way out of a login and out of a connection. Nothing that was learned with it stays on a screen; what is
+  /// still noted is found again by the next one.
   private func leave(_ next: State) {
     turn += 1
     connection?.login.end()
-    (connection, source, ends) = (nil, nil, [])
+    (connection, source, ends, stuck) = (nil, nil, [], nil)
     state = next
   }
 
+  private func kept(for address: URL) throws -> String? {
+    try held?.address == address ? held?.login : logins.token(for: address)
+  }
+
   private func open() async {
-    turn += 1
+    leave(state)
     let mine = turn
     guard let address = Self.address(address) else { return state = .signedOut(nil) }
     let login: String?
-    do { login = try held?.address == address ? held?.login : logins.token(for: address) } catch {
+    do { login = try kept(for: address) } catch {
       return state = .waiting(.loginUnavailable)
     }
     guard let login, let new = connect(address, login) else { return state = .signedOut(nil) }
@@ -185,7 +204,11 @@ public final class FactorySession {
     guard let project = found.first(where: { $0.id == last }) ?? (found.count == 1 ? found[0] : nil) else {
       return state = found.isEmpty ? .waiting(.gone) : .choosing(found)
     }
-    source = HTTPSource(new.transport, project, login: new.login.text, commandsIn: folder, askEvery: every)
+    source = HTTPSource(
+      new.transport, project, login: new.login.text, commandsIn: folder, askEvery: every
+    ) { [weak self, login = new.login] command in
+      Task { @MainActor in if let self, self.connection?.login === login { self.stuck = command } }
+    }
     await settle()
   }
   /// The screens come only when each command from before has an end, is known to be under way, or was given up.
@@ -194,7 +217,17 @@ public final class FactorySession {
     turn += 1
     let mine = turn
     do throws(SourceProblem) {
-      let notes = try await source.claimed()
+      let notes = try await source.noted()
+      var others = 0
+      for note in notes.others {
+        let answer = try await source.claim(note.command, input: note.input)
+        guard turn == mine else { return }
+        guard let answer else {
+          others += 1
+          continue
+        }
+        if answer != .accepted { ends.append(End(command: note.command, answer: answer)) }
+      }
       for command in notes.own where !ends.contains(where: { $0.command.id == command.id }) {
         var why = CommandState.Unresolved.notKnown
         var answer: CommandAnswer?
@@ -204,8 +237,8 @@ public final class FactorySession {
         if answer != .accepted { ends.append(End(command: command, answer: answer)) }
       }
       guard turn == mine else { return }
-      let isClear = notes.unreadable + notes.others.count == 0 || passedUnclear
-      state = isClear ? .open(source) : .unclear(unreadable: notes.unreadable, ofOthers: notes.others.count)
+      let isClear = notes.unreadable + others == 0 || passedUnclear
+      state = isClear ? .open(source) : .unclear(unreadable: notes.unreadable, ofOthers: others)
     } catch {
       if turn == mine { state = .waiting(error) }
     }
@@ -245,6 +278,9 @@ extension FactorySession.SignInProblem {
     switch self {
     case .address: "This is no address of a factory. It begins with https://, or with http://127.0.0.1 on this device."
     case .login: "This is no login. Copy the whole line that the terminal printed."
+    // Without a login nothing is tried again by itself.
+    case .source(.offline): "The factory can't be reached from here. Look at the address, then sign in again."
+    case .source(.noAnswer): "The factory gave no usable answer. Look at the address, then sign in again."
     case .source(let problem): problem.text
     }
   }
