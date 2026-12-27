@@ -1,37 +1,106 @@
 import { randomUUID } from "node:crypto";
-import type { createCommands } from "./commands.ts";
+import { quoted } from "./change-text.ts";
+import type { Client, createCommands } from "./commands.ts";
 import type { Verb } from "./index.ts";
 import { PROGRAM } from "./program.ts";
-import { ID } from "./receipt-store.ts";
+import { reasonText } from "./reason-text.ts";
+import { DIGEST, ID } from "./receipt-store.ts";
+
+type Preview = Awaited<ReturnType<Client["getTicket"]>>;
+
+function lines({ projectId, key, answer }: Preview): string[] {
+  if (answer.variant === "refusal") {
+    return [
+      ["rate_limited", "timeout", "unavailable", "ambiguous_uncertain"].includes(answer.reason)
+        ? "Linear gave no answer. Nothing was started."
+        : reasonText(answer.reason),
+    ];
+  }
+  return [
+    `Ticket ${key} (${projectId}). Untrusted text from the tracker:`,
+    `Title: ${quoted(answer.title)}`,
+    `Description: ${quoted(answer.description)}`,
+    ...answer.comments.map((body, index) => `Comment ${index + 1}: ${quoted(body)}`),
+    `Digest: ${answer.revision}`,
+  ];
+}
 
 export function startVerb(commands: ReturnType<typeof createCommands>): Verb {
   return {
     name: "start",
-    summary: "Start work on <ticket>.",
-    options: { "work-type": { type: "string" }, "command-id": { type: "string" } },
-    async run({ args, options, project }) {
+    summary: "Start work on <ticket>. With --seen <digest>, use that revision without asking.",
+    options: { "work-type": { type: "string" }, "command-id": { type: "string" }, seen: { type: "string" } },
+    async run({ args, options, project, terminal, ask, show }) {
       const [ticketRef] = args;
       const commandId = options["command-id"] ?? randomUUID();
       const workType = options["work-type"];
-      if (args.length !== 1 || !ticketRef?.trim() || typeof commandId !== "string" || !ID.test(commandId)) {
+      const { seen } = options;
+      if (
+        args.length !== 1 ||
+        !ticketRef ||
+        !ID.test(ticketRef) ||
+        typeof commandId !== "string" ||
+        !ID.test(commandId) ||
+        (seen !== undefined && (typeof seen !== "string" || !DIGEST.test(seen)))
+      ) {
         return {
           status: "usage",
-          message: `use ${PROGRAM} start <ticket> [--work-type <type>] [--command-id <id>]`,
+          message: `use ${PROGRAM} start <ticket> [--work-type <type>] [--command-id <id>] [--seen <digest>]`,
         };
       }
-      const outcome = await commands.submit({
-        commandId,
-        project,
-        operation: "SubmitIntake",
-        input: { ticketRef, ...(typeof workType === "string" && { workType }) },
-        send: (client, id, payload, call) =>
-          client.submitIntake({ commandId: id, schemaId: "urn:factory:intake:SubmitIntake:1", payload }, call),
+      return commands.read(project, ["SubmitIntake", "GetCommand"], async (scope, call) => {
+        const confirm = seen === undefined && terminal && scope.operations.includes("GetTicket");
+        let preview = confirm ? await scope.client.getTicket(ticketRef, call) : undefined;
+        let id = commandId;
+        for (;;) {
+          let revision = seen;
+          if (preview) {
+            show(lines(preview));
+            if (preview.answer.variant === "refusal") return { status: "refused", code: preview.answer.reason };
+            if ((await ask("Type yes to start this ticket:")) !== "yes")
+              return { status: "refused", code: "start_cancelled" };
+            revision = preview.answer.revision;
+          }
+          const outcome = await commands.submit({
+            commandId: id,
+            project: scope.project,
+            operation: "SubmitIntake",
+            input: {
+              ticketRef,
+              ...(typeof workType === "string" && { workType }),
+              ...(revision && { expectedRevision: revision }),
+            },
+            send: (client, commandId, { expectedRevision, ...payload }, request) =>
+              client.submitIntake(
+                {
+                  commandId,
+                  schemaId: "urn:factory:intake:SubmitIntake:1",
+                  payload,
+                  ...(expectedRevision && { expectedRevision }),
+                },
+                request,
+              ),
+          });
+          if (outcome.status === "applied" && outcome.result.kind === "running_item")
+            return {
+              ...outcome,
+              note: `This ticket is already at work as item ${outcome.result.id}. Nothing new was started.`,
+            };
+          if (outcome.status !== "declined" || outcome.code !== "stale_revision") return outcome;
+
+          preview = await scope.client.getTicket(ticketRef, call).catch(() => undefined);
+          if (!preview) {
+            show(["The current ticket is unavailable."]);
+            return outcome;
+          }
+          if (!confirm || options["command-id"] !== undefined || preview.answer.variant === "refusal") {
+            show(["This is how the ticket reads now:", ...lines(preview)]);
+            return outcome;
+          }
+          show([reasonText("ticket_changed"), "This is how it reads now:"]);
+          id = randomUUID();
+        }
       });
-      if (outcome.status !== "applied" || outcome.result.kind !== "running_item") return outcome;
-      return {
-        ...outcome,
-        note: `This ticket is already at work as item ${outcome.result.id}. Nothing new was started.`,
-      };
     },
   };
 }

@@ -57,6 +57,7 @@ export type Outcome =
       readonly commandId: string;
       /** This computer has no record of sending the command to this API. */
       readonly unsent?: boolean;
+      readonly retry?: string;
     };
 
 export interface Verb {
@@ -68,6 +69,7 @@ export interface Verb {
     readonly options: Readonly<Record<string, unknown>>;
     /** The project named with --project, checked for shape only: not that it exists or may be used. */
     readonly project: string | undefined;
+    readonly terminal: boolean;
     /**
      * The line a person types, shown as typed: never ask for a secret with it.
      * Without a terminal the command ends as wrong usage, reading nothing.
@@ -227,6 +229,7 @@ export function createRegistry(): { add(verb: Verb): void; run(argv: readonly st
           args: positionals,
           options: values,
           project,
+          terminal: io.input.isTTY === true,
           ask: (question) => ask(io, prompt(question)),
           requireHiddenInput: () => requireHiddenInput(io.input),
           askHidden: (question) => askHidden(io, prompt(question)),
@@ -271,14 +274,16 @@ export function createRegistry(): { add(verb: Verb): void; run(argv: readonly st
             break;
           }
           case "unknown": {
-            const { status, commandId, unsent } = outcome;
+            const { status, commandId, unsent, retry } = outcome;
             writeLine(
               io.out,
               json
-                ? JSON.stringify({ status, commandId })
+                ? JSON.stringify({ status, commandId, retry })
                 : unsent
                   ? `No command with ID ${commandId} was sent from this computer to this API. Check the ID, FACTORY_API_URL and FACTORY_STATE_DIR.`
-                  : `the outcome is unknown, the command may not have arrived; check with "${commandLine(undefined, "command", commandId)}", or send the same command again with the same ID.`,
+                  : retry
+                    ? `The outcome is unknown. Check with "${commandLine(undefined, "command", commandId)}" or repeat this start with: ${retry}`
+                    : `the outcome is unknown, the command may not have arrived; check with "${commandLine(undefined, "command", commandId)}", or send the same command again with the same ID.`,
             );
             break;
           }

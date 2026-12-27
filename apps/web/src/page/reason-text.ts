@@ -168,6 +168,7 @@ export const REASONS = new Map<string, string>([
     "The workflow server does not know this item. Nothing was ended. Check that the factory uses the right server and that its data is intact. Try to cancel again seven days after the last sign of work or, for an unconfirmed start, the last start attempt.",
   ],
   // Why a start was refused.
+  ["ticket_changed", "The ticket has changed since you saw it. Nothing was started."],
   ["source_update_failed", "The repository could not be updated, so the work had no current state to start from."],
   ["ticket_not_stored", "The text of the ticket could not be stored. Check the factory's file folder."],
   ["start_not_delivered", "The start could not be delivered. Start the ticket again."],

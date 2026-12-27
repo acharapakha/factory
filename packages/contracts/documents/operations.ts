@@ -418,6 +418,14 @@ export const operations = [
     input: { kind: "choice", name: "scope", choices: ["own", "chain"] },
   },
   {
+    operationId: "GetTicket",
+    method: "GET",
+    path: "/v1/projects/{projectId}/tickets/{id}",
+    scope: "project",
+    status: 200,
+    input: null,
+  },
+  {
     operationId: "GetTicketQueue",
     method: "GET",
     path: "/v1/projects/{projectId}/tickets",

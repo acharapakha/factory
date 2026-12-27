@@ -10,6 +10,7 @@ import {
   validateWorkTypePackEntry,
   type WorkTypePackEntry,
 } from "@acharapakha/factory-contracts";
+import { type Digest, digestBytes } from "@acharapakha/factory-contracts/digest";
 import { err, ok, type ProjectId } from "@acharapakha/factory-contracts/kernel";
 import { assessCandidate, type LocalCandidateState, validateWorkType } from "@acharapakha/factory-domain/work";
 import type {
@@ -35,6 +36,8 @@ interface Ticket {
   identifier: string;
   teamId: string;
   objective: { text: string; labels: Labels };
+  revision: Digest;
+  text: { title: string; description: string; comments: string[] };
   /** For lists, under the objective's labels. */
   title?: string;
 }
@@ -93,6 +96,16 @@ export async function readTicket(reader: Pick<WorkSource, "getIssue">, scope: Sc
     labels: labels([...sources]),
   };
   const title = listTitle(issue.title);
+  // Arrays of strings already serialize in canonical order. JSON also escapes lone surrogates
+  // exactly as the quoted objective does, without replacing them as the list title must.
+  const content = [
+    connectorInstanceId,
+    id,
+    identifier,
+    issue.title,
+    issue.description,
+    issue.comments.map(({ id, body }) => [id, body]),
+  ];
   return ok<Ticket>({
     projectId,
     connectorInstanceId,
@@ -100,6 +113,8 @@ export async function readTicket(reader: Pick<WorkSource, "getIssue">, scope: Sc
     identifier,
     teamId,
     objective,
+    revision: digestBytes(Buffer.from(JSON.stringify(content))),
+    text: { title: issue.title, description: issue.description, comments: issue.comments.map((c) => c.body) },
     ...(title && { title }),
   });
 }

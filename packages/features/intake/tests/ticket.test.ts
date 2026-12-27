@@ -74,6 +74,37 @@ test("read one ticket and preserve its sources", async () => {
   });
 });
 
+// Only changes to the ticket identity or the words the agent gets should require another confirmation.
+test("the revision covers the text and the comments in order, not tracker metadata", async () => {
+  const revision = async (changes: Partial<WorkSourceIssue> = {}) => {
+    const ticket = await read(changes);
+    assert(ticket.ok);
+    return ticket.value.revision;
+  };
+  const original = await revision();
+  const other = { ...comment, id: "another", authorship: { ...comment.authorship, sourceObjectId: "another" } };
+  assert.notEqual(await revision({ title: "Title " }), original);
+  assert.notEqual(await revision({ description: "New" }), original);
+  assert.notEqual(await revision({ comments: [{ ...comment, body: "Edited" }] }), original);
+  assert.notEqual(await revision({ comments: [other] }), original);
+  assert.notEqual(await revision({ comments: [] }), original);
+  const both = await revision({ comments: [comment, other] });
+  assert.notEqual(both, original);
+  assert.notEqual(both, await revision({ comments: [other, comment] }));
+  assert.equal(
+    await revision({
+      labelIds: ["urgent"],
+      priority: 1,
+      state: { ...state, category: "started" },
+      updatedAtMs: 2,
+      sourceRevision: "later",
+      authorship: { ...authorship, sourceRevision: "later" },
+      comments: [{ ...comment, sourceRevision: "new", authorship: { ...comment.authorship, sourceRevision: "new" } }],
+    }),
+    original,
+  );
+});
+
 // Why: PostgreSQL refuses these signs, and a title must never be what stops a start.
 test("a title is kept in a form that storage takes", async () => {
   const title = async (given: string) => {
