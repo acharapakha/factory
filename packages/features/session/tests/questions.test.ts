@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { createServer, request } from "node:http";
 import { connect } from "node:net";
 import { type TestContext, test } from "node:test";
+import { validateLogicalTurn, validateProjectId } from "@acharapakha/factory-contracts";
 import { StorageRefusal } from "@acharapakha/factory-platform-db";
 import { aFence } from "@acharapakha/factory-testkit";
 import { liveAnswers, Refusal } from "../src/activities/host/index.ts";
@@ -274,4 +275,176 @@ test("the host gets an error when nobody answers, the answer is late or it is no
   await assert.rejects(empty.live.policy(execution), { message: "no_live_answer" });
   for (const url of ["http://example.invalid:80", "http://127.0.0.1:80/x"])
     assert.throws(() => liveAnswers({ url, key }));
+  for (const projectId of ["", "../other", "a/b"]) assert.throws(() => liveAnswers({ url: empty.url, key, projectId }));
+});
+
+function stubHost(change: Partial<HostQuestions> = {}) {
+  const asked: string[] = [];
+  const base: HostQuestions = {
+    binding: async () => "bound",
+    original: async () => origin,
+    policy: async () => policy,
+    turn: async () => execution,
+    staged: async () => [identity],
+    ended: async ({ runIds }) => runIds.slice(0, 1),
+    open: async () => true,
+    used: async () => true,
+    ...change,
+  };
+  const note =
+    <Q, A>(name: string, fn: (question: Q) => Promise<A>) =>
+    (question: Q) => {
+      asked.push(name);
+      return fn(question);
+    };
+  const host: HostQuestions = {
+    binding: note("binding", base.binding),
+    original: note("original", base.original),
+    policy: note("policy", base.policy),
+    turn: note("turn", base.turn),
+    staged: note("staged", base.staged),
+    ended: note("ended", base.ended),
+    open: note("open", base.open),
+    used: note("used", base.used),
+  };
+  return { host, asked };
+}
+
+// Why: two projects can carry the same run ID, and usage has no project field. Routing must select each project's own
+// store, refuse unknown selectors and mismatched bodies before reaching any store, and disable the legacy path once
+// more than one project is served.
+test("multi-project listener routes same run ID separately, including usage, and refuses legacy or wrong selector", async (t) => {
+  const p1 = scope.projectId;
+  const p2 = "p-2";
+  assert.ok(validateProjectId(p2));
+  const turn2 = { projectId: p2, assignmentId: "assignment", logicalTurnSeq: 1 };
+  assert.ok(validateLogicalTurn(turn2));
+  const execution2 = { ...execution, logicalTurn: turn2 };
+  const bind2 = { ...bind, projectId: p2 };
+  const journal2 = { ...journal, projectId: p2, logicalTurn: turn2 };
+  const policy2 = { ...policy, branch: "factory/second" };
+
+  const used1: unknown[] = [];
+  const used2: unknown[] = [];
+  const s1 = stubHost({
+    binding: async () => "bound",
+    open: async () => true,
+    used: async (u) => {
+      used1.push(u);
+      return true;
+    },
+  });
+  const s2 = stubHost({
+    binding: async () => "unbound",
+    policy: async () => policy2,
+    turn: async () => execution2,
+    open: async () => false,
+    used: async (u) => {
+      used2.push(u);
+      return true;
+    },
+  });
+
+  await assert.rejects(serveHostQuestions(new Map(), key));
+  await assert.rejects(serveHostQuestions(new Map([["../bad", s1.host]]), key));
+
+  const server = await serveHostQuestions(
+    new Map([
+      [p1, s1.host],
+      [p2, s2.host],
+    ]),
+    key,
+  );
+  t.after(() => server.close());
+
+  const live1 = liveAnswers({ url: server.url, key, projectId: p1 });
+  const live2 = liveAnswers({ url: server.url, key, projectId: p2 });
+
+  assert.equal(await live1.binding(bind), "bound");
+  assert.equal(await live2.binding(bind2), "unbound");
+  assert.deepEqual(await live1.policy(execution), policy);
+  assert.deepEqual(await live2.policy(execution2), policy2);
+  assert.deepEqual(await live1.turn(execution), execution);
+  assert.deepEqual(await live2.turn(execution2), execution2);
+  assert.equal(await live1.open({ projectId: p1 }), true);
+  assert.equal(await live2.open({ projectId: p2 }), false);
+  // Same runId in both projects routes usage to each project's own store.
+  const u1 = { ...used, outputTokens: 20 };
+  const u2 = { ...used, outputTokens: 75 };
+  assert.equal(await live1.used(u1), true);
+  assert.equal(await live2.used(u2), true);
+  assert.deepEqual(used1, [u1]);
+  assert.deepEqual(used2, [u2]);
+
+  // Refusals below must never reach either store.
+  s1.asked.length = 0;
+  s2.asked.length = 0;
+
+  // Legacy unprefixed route is closed once more than one project is configured.
+  const legacy = liveAnswers({ url: server.url, key });
+  await assert.rejects(legacy.binding(bind), { message: "no_live_answer" });
+  await assert.rejects(legacy.used(u1), { message: "no_live_answer" });
+  assert.equal((await post(`${server.url}/host/v1/binding`, bind)).status, 404);
+  assert.equal((await post(`${server.url}/host/v1/used`, u1)).status, 404);
+
+  // Unknown or malformed selector is refused.
+  const unknown = liveAnswers({ url: server.url, key, projectId: "p-unknown" });
+  await assert.rejects(unknown.binding(bind), { message: "no_live_answer" });
+  for (const path of [
+    `/host/v1/projects/p-unknown/binding`,
+    `/host/v1/projects/${p1}/binding/extra`,
+    `/host/v1/projects/${p1}/`,
+    `/host/v1/other/${p1}/binding`,
+  ])
+    assert.equal((await post(`${server.url}${path}`, bind)).status, 404, path);
+
+  // Valid selector with a body naming another project is refused.
+  for (const [question, body] of [
+    ["binding", bind2],
+    ["original", journal2],
+    ["original", { ...journal, logicalTurn: turn2 }],
+    ["policy", execution2],
+    ["turn", execution2],
+    ["staged", execution2],
+    ["ended", { projectId: p2, runIds: [fence.runId] }],
+    ["open", { projectId: p2 }],
+  ] as const)
+    assert.equal((await post(`${server.url}/host/v1/projects/${p1}/${question}`, body)).status, 400, question);
+  await assert.rejects(live1.binding(bind2), { message: "no_live_answer" });
+  assert.deepEqual([s1.asked, s2.asked], [[], []]);
+});
+
+// Why: single-project deployments keep the unprefixed route working until every caller binds a selector, while still
+// serving the prefixed path and refusing other projects.
+test("single-project map keeps both the project-selected and legacy routes", async (t) => {
+  const p1 = scope.projectId;
+  const p2 = "p-2";
+  assert.ok(validateProjectId(p2));
+  const usedCalls: unknown[] = [];
+  const s1 = stubHost({
+    used: async (u) => {
+      usedCalls.push(u);
+      return true;
+    },
+  });
+  const server = await serveHostQuestions(new Map([[p1, s1.host]]), key);
+  t.after(() => server.close());
+
+  const selected = liveAnswers({ url: server.url, key, projectId: p1 });
+  const legacy = liveAnswers({ url: server.url, key });
+  assert.equal(await selected.binding(bind), "bound");
+  assert.equal(await legacy.binding(bind), "bound");
+  assert.equal(await selected.used(used), true);
+  assert.equal(await legacy.used(used), true);
+  assert.equal(usedCalls.length, 2);
+
+  s1.asked.length = 0;
+  assert.equal((await post(`${server.url}/host/v1/projects/${p2}/binding`, { ...bind, projectId: p2 })).status, 404);
+  assert.equal((await post(`${server.url}/host/v1/binding`, { ...bind, projectId: p2 })).status, 400);
+  assert.deepEqual(s1.asked, []);
+
+  // A plain HostQuestions listener without a project map only serves the legacy route.
+  const plain = await open(t);
+  assert.equal((await post(`${plain.url}/host/v1/projects/${p1}/binding`, bind)).status, 404);
+  assert.deepEqual(plain.asked, []);
 });

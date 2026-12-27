@@ -2,11 +2,12 @@
 
 import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { Server } from "node:net";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { checkRules, checkSessionProbeResult, type SessionProbeResult } from "@acharapakha/factory-contracts";
 import { RuntimeFault } from "@acharapakha/factory-ports/worker-runtime";
-import { alive, type Control, type Installed, install, MODEL, TOOLS } from "./fake.ts";
+import { alive, type Control, type Installed, input, install, MODEL, TOKEN, TOOLS } from "./fake.ts";
 
 let fake: Installed;
 beforeEach(() => {
@@ -27,6 +28,21 @@ function assertClean(): void {
     [],
   );
 }
+
+// The HTTP server is already listening when the second bind fails.
+test("a failed web listener leaves no check server", async (t) => {
+  const { mock } = t.mock.method(Server.prototype, "listen");
+  mock.mockImplementationOnce(() => {
+    throw new Error("bind failed");
+  }, 1);
+  try {
+    assert.equal((await fake.probe()).outcome, "inconclusive");
+    assert.equal(mock.callCount(), 2);
+    assert.equal(mock.calls[0]?.result?.listening, false);
+  } finally {
+    mock.calls[0]?.result?.close();
+  }
+});
 
 // Why: a pass is what lets the program run, so it must rest on an open control, all routes and the exact tools.
 test("a closed program passes, with evidence the contract accepts", async () => {
@@ -206,7 +222,46 @@ describe("a check that can't be made names the cause", () => {
     });
 });
 
+// Only a complete answer from a successful command identifies the program.
+test("the version needs one complete line and a clean exit", async () => {
+  for (const leak of ["versionCut", "versionExtra", "versionFailed"]) {
+    fake.set({ leaks: [leak] });
+    await assert.rejects(fake.runtime.pins(), refusal("program_version_unknown"), leak);
+  }
+  fake.set({ leaks: ["versionBlank"] });
+  assert.equal((await fake.runtime.pins()).cliVersion, fake.control.version);
+});
+
 describe("a pass holds for one program and one set of settings", () => {
+  // A launcher can stay byte for byte the same across an update.
+  test("a new version behind the same launcher needs a new check", async () => {
+    assert.equal((await fake.probe()).outcome, "isolated");
+    fake.set({ version: "9.9.9" });
+    await assert.rejects(fake.runtime.start(fake.spec), refusal("check_missing"));
+    assert.equal((await fake.runtime.health()).status, "unavailable");
+  });
+
+  test("a version change during the token wait prevents launch", async () => {
+    const runtime = fake.open({
+      runToken: async () => {
+        fake.set({ version: "9.9.9" });
+        return TOKEN;
+      },
+    });
+    await runtime.probe(await fake.request());
+    const handle = await runtime.start(fake.spec);
+    const events = [];
+    for await (const event of handle.turn(input)) events.push(event);
+    assert.deepEqual(events, [{ type: "error", errorClass: "fatal", detail: "check_missing" }]);
+    assert.equal(fake.launches().length, 0);
+  });
+
+  test("a version change during the check prevents a pass", async () => {
+    fake.set({ leaks: ["versionChanges"] });
+    await assert.rejects(fake.probe(), refusal("program_changed"));
+    await assert.rejects(fake.runtime.start(fake.spec), refusal("check_missing"));
+  });
+
   // Why: an update can open a route again, also one that keeps its version number.
   for (const version of ["0.180.0", "0.179.0"])
     test(`another program file with version ${version} needs a new check`, async () => {

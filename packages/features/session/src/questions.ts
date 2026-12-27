@@ -66,6 +66,7 @@ export interface HostQuestions {
 
 export const HOST_KEY = /^[A-Za-z0-9_-]{43,512}$/;
 export const HOST_PATH = "/host/v1/";
+export const hostProjectPath = (projectId: string) => `${HOST_PATH}projects/${projectId}/`;
 /** For a question and for an answer. A turn's execution lists its deliveries, which is the largest part of one. */
 export const MAX_BYTES = 256 * 1024;
 
@@ -146,14 +147,26 @@ export const answers = {
   used: (value: unknown): value is true => value === true,
 };
 
-/** Answers one question, or `undefined` for a question that doesn't exist or isn't well formed. */
-export function ask(host: HostQuestions, name: string, question: unknown): Promise<unknown> | undefined {
-  if (name === "binding") return validateBindRunTokenRequest(question) ? host.binding(question) : undefined;
-  if (name === "original") return validateJournalRequest(question) ? host.original(question) : undefined;
-  if (name === "ended") return asksForRuns(question) ? host.ended(question) : undefined;
-  if (name === "open") return asksForProject(question) ? host.open(question) : undefined;
+/** Answers one question, or `undefined` for a question that doesn't exist, isn't well formed or names another project. */
+export function ask(
+  host: HostQuestions,
+  name: string,
+  question: unknown,
+  projectId?: string,
+): Promise<unknown> | undefined {
+  const matches = (actual: string) => projectId === undefined || actual === projectId;
+  if (name === "binding")
+    return validateBindRunTokenRequest(question) && matches(question.projectId) ? host.binding(question) : undefined;
+  if (name === "original")
+    return validateJournalRequest(question) &&
+      question.projectId === question.logicalTurn.projectId &&
+      matches(question.projectId)
+      ? host.original(question)
+      : undefined;
+  if (name === "ended") return asksForRuns(question) && matches(question.projectId) ? host.ended(question) : undefined;
+  if (name === "open") return asksForProject(question) && matches(question.projectId) ? host.open(question) : undefined;
   if (name === "used") return isUsage(question) ? host.used(question) : undefined;
-  if (!validateTurnExecution(question)) return undefined;
+  if (!validateTurnExecution(question) || !matches(question.logicalTurn.projectId)) return undefined;
   if (name === "policy") return host.policy(question);
   if (name === "turn") return host.turn(question);
   return name === "staged" ? host.staged(question) : undefined;

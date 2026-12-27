@@ -20,8 +20,11 @@ if (args[0] === "--version") {
     appendFileSync(`${controlFile}.children`, `${process.pid}\n`);
     await delay(60_000);
   }
-  console.log(`${control.version} (Claude Code)`);
-  process.exit(0);
+  const version = leaks("versionChanges") && existsSync(`${controlFile}.launches`) ? "9.9.9" : control.version;
+  if (leaks("versionBlank")) console.log();
+  process.stdout.write(`${version} (Claude Code)${leaks("versionCut") ? "" : "\n"}`);
+  if (leaks("versionExtra")) console.log("another answer");
+  process.exit(leaks("versionFailed") ? 1 : 0);
 }
 
 const option = (name: string): string | undefined => {

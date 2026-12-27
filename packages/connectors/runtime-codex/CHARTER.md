@@ -4,9 +4,8 @@ name: runtime-codex
 purpose: Runs the installed Codex program on the host with its own tools off, after a check has proven that they are.
 owner: core
 implements_port: worker-runtime
-imports: [contracts, ports/worker-runtime]
+imports: [contracts, platform-host-program, ports/worker-runtime]
 external: []
-machines: [codex_session]
 ---
 
 # connector-runtime-codex (module)
@@ -15,9 +14,9 @@ Runs the Codex program that is installed and logged in on this machine, one proc
 
 ## Boundary
 
-- **Owns** the start arguments and environment, the private folder of a turn, the process and its children, the reading of the program's output, and the check.
+- **Owns** the start arguments and environment, the files in the private folder of a turn, the meaning of the program's output, and the check. The process, the turn and the folder itself are of `platform-host-program`.
 - **Does not own** the tools behind the two servers, the run token, retries, a session's place in a run, or the program's login. It never reads a login: the program uses its own.
-- **May import** its own port, the contracts and Node built-ins.
+- **May import** its own port, the contracts, `platform-host-program` and Node built-ins.
 
 ## Interface
 
@@ -55,7 +54,7 @@ When a turn shows a cause, the check throws it as a fixed code: `login_refused`,
 
 ## State
 
-`codex_session` is the life of one turn. Only a result, no open tool call and exit code 0 together complete it. The program has five seconds to end after its result; an exit that had to be forced is a failure. A stop first interrupts, then kills the whole process group, and is reported as an interruption whatever the exit code.
+`host_session` of `platform-host-program` is the life of one turn. Only a result, no open tool call and exit code 0 together complete it. The program has five seconds to end after its result; an exit that had to be forced is a failure. A stop first interrupts, then kills the whole process group, and is reported as an interruption whatever the exit code.
 
 The output doesn't tell whether a tool outside the two servers ran. A call of a name that the check saw refused is recorded as denied. Any other name, and any line that only a tool of the host makes, ends the turn with `host_tool_answered` and takes the pass back.
 
