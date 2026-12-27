@@ -10,6 +10,7 @@ import {
   validateWorkTypePackEntry,
   type WorkTypePackEntry,
 } from "@acharapakha/factory-contracts";
+import { type Digest, digestBytes } from "@acharapakha/factory-contracts/digest";
 import { err, ok, type ProjectId } from "@acharapakha/factory-contracts/kernel";
 import { assessCandidate, type LocalCandidateState, validateWorkType } from "@acharapakha/factory-domain/work";
 import type {
@@ -35,6 +36,8 @@ interface Ticket {
   identifier: string;
   teamId: string;
   objective: { text: string; labels: Labels };
+  revision: Digest;
+  text: { title: string; description: string; comments: string[] };
   /** For lists, under the objective's labels. */
   title?: string;
 }
@@ -70,8 +73,11 @@ export async function readTicket(reader: Pick<WorkSource, "getIssue">, scope: Sc
     e.sourceRevision === revision &&
     revision.length > 0;
   if (!matches(issue.authorship, "issue", id, issue.sourceRevision)) return err("invalid_source");
+  const comments = issue.comments.toSorted(
+    (a, b) => a.createdAtMs - b.createdAtMs || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+  );
   const sources = new Set([id]);
-  for (const c of issue.comments) {
+  for (const c of comments) {
     if (c.issueId !== id || sources.has(c.id) || !matches(c.authorship, "comment", c.id, c.sourceRevision))
       return err("invalid_source");
     sources.add(c.id);
@@ -85,7 +91,7 @@ export async function readTicket(reader: Pick<WorkSource, "getIssue">, scope: Sc
     identifier,
     title: quote(issue.title, id, issue.sourceRevision),
     description: quote(issue.description, id, issue.sourceRevision),
-    comments: issue.comments.map((c) => quote(c.body, c.id, c.sourceRevision)),
+    comments: comments.map((c) => quote(c.body, c.id, c.sourceRevision)),
   });
   if (Buffer.byteLength(data) > 65536) return err("ticket_too_large");
   const objective = {
@@ -93,6 +99,16 @@ export async function readTicket(reader: Pick<WorkSource, "getIssue">, scope: Sc
     labels: labels([...sources]),
   };
   const title = listTitle(issue.title);
+  // Arrays of strings already serialize in canonical order. JSON also escapes lone surrogates
+  // exactly as the quoted objective does, without replacing them as the list title must.
+  const content = [
+    connectorInstanceId,
+    id,
+    identifier,
+    issue.title,
+    issue.description,
+    comments.map(({ id, body }) => [id, body]),
+  ];
   return ok<Ticket>({
     projectId,
     connectorInstanceId,
@@ -100,6 +116,8 @@ export async function readTicket(reader: Pick<WorkSource, "getIssue">, scope: Sc
     identifier,
     teamId,
     objective,
+    revision: digestBytes(Buffer.from(JSON.stringify(content))),
+    text: { title: issue.title, description: issue.description, comments: comments.map((c) => c.body) },
     ...(title && { title }),
   });
 }
@@ -107,6 +125,10 @@ export async function readTicket(reader: Pick<WorkSource, "getIssue">, scope: Sc
 interface Project extends Scope {
   provider: "claude";
   profileId: string;
+  choices?: {
+    bindings: SettingsValues["project.bindings.{role}"];
+    profiles: SettingsValues["user.model_profiles.{id}"];
+  };
   workType: string;
   values: Pick<SettingsValues, "item.history_soft_limit">;
   riskRef: string;
@@ -116,6 +138,40 @@ interface Project extends Scope {
 
 /** A run waits for its provider's limit to reset, which can take days. A review isn't worth that wait. */
 const REVIEW_LIMIT_MS = 30 * 60_000;
+const validWorkTypeEntry = (workType: unknown): workType is WorkTypePackEntry =>
+  validateWorkTypePackEntry(workType) && checkRules(workType).length === 0 && validateWorkType(workType.definition).ok;
+
+function checkRunnableWorkType({ definition, stageBindings }: WorkTypePackEntry) {
+  const cannotRun = (why: string) =>
+    err(`unsupported_work_type: the first version can't run work type ${definition.typeId}: ${why}`);
+  if (definition.requiredOutputs.length || definition.humanCheckpoints.length || definition.completionPredicates.length)
+    return cannotRun("it requires outputs or checkpoints, which are not recorded yet");
+  if (stageBindings.length !== definition.stages.length) return err("invalid_bindings");
+  const bindings = [];
+  for (const { stageId } of definition.stages) {
+    const binding = stageBindings.find((b) => b.stageId === stageId);
+    if (!binding) return err("invalid_bindings");
+    const { gates, parallelism } = binding;
+    if (parallelism !== "single") return cannotRun(`stage ${stageId} runs more than one agent`);
+    const unsupported = gates.filter((g) => g !== "ship_gate");
+    if (unsupported.length)
+      return cannotRun(`stage ${stageId} needs gates that are not carried yet: ${unsupported.join(", ")}`);
+    bindings.push(binding);
+  }
+  return ok(bindings);
+}
+
+const TICKET_TYPES = ["ticket_without_validation", "ticket_with_review"];
+
+/** The project file sets the minimum. Each supported ticket type has its own selection rule. */
+export function chooseWorkType(projectWorkType: string, workTypes: readonly WorkTypePackEntry[], requested?: string) {
+  const typeId = requested ?? projectWorkType;
+  if (!TICKET_TYPES.includes(projectWorkType) || !TICKET_TYPES.includes(typeId)) return err("unsupported_work_type");
+  const [chosen, ...others] = workTypes.filter(({ definition }) => definition.typeId === typeId);
+  if (!chosen || others.length > 0 || !validWorkTypeEntry(chosen)) return err("invalid_work_type");
+  if (projectWorkType === "ticket_with_review" && typeId === "ticket_without_validation") return err("review_weakened");
+  return ok(chosen);
+}
 
 export function buildWorkItemStart(
   project: Project,
@@ -155,32 +211,36 @@ export function buildWorkItemStart(
     provider !== "claude"
   )
     return err("invalid_project");
-  if (!validateWorkTypePackEntry(workType) || checkRules(workType).length || !validateWorkType(workType.definition).ok)
-    return err("invalid_work_type");
-  const { definition, stageBindings } = workType;
+  if (!validWorkTypeEntry(workType)) return err("invalid_work_type");
+  const { definition } = workType;
   if (project.workType !== definition.typeId) return err("work_type_mismatch");
-  const cannotRun = (why: string) =>
-    err(`unsupported_work_type: the first version can't run work type ${definition.typeId}: ${why}`);
-  if (definition.requiredOutputs.length || definition.humanCheckpoints.length || definition.completionPredicates.length)
-    return cannotRun("it requires outputs or checkpoints, which are not recorded yet");
+  const runnable = checkRunnableWorkType(workType);
+  if (!runnable.ok) return runnable;
   const digest = createHash("sha256")
     .update(JSON.stringify([projectId, connectorInstanceId, ticket.id, tryNumber]))
     .digest("hex");
   const itemId = `item-${digest}`;
   if (!validateItemId(itemId)) return err("invalid_item_id");
   const plans = [];
-  if (stageBindings.length !== definition.stages.length) return err("invalid_bindings");
-  for (const { stageId } of definition.stages) {
-    const binding = stageBindings.find((b) => b.stageId === stageId);
-    if (!binding) return err("invalid_bindings");
-    const { gates, parallelism, primaryRole } = binding;
-    if (parallelism !== "single") return cannotRun(`stage ${stageId} runs more than one agent`);
-    const unsupported = gates.filter((g) => g !== "ship_gate");
-    if (unsupported.length)
-      return cannotRun(`stage ${stageId} needs gates that are not carried yet: ${unsupported.join(", ")}`);
+  for (const { stageId, gates, primaryRole } of runnable.value) {
     const taskId: string = `task-${digest}-${plans.length}`;
     if (!validateAssignmentId(taskId)) return err("invalid_assignment");
-    const tasks = gates.includes("ship_gate") ? [] : [{ taskId, provider, profileId, roleMode: "default" as const }];
+    const tasks = [];
+    if (!gates.includes("ship_gate")) {
+      const { choices } = project;
+      let id = profileId;
+      let selected: string = provider;
+      if (choices) {
+        const chain = choices.bindings[primaryRole]?.chain;
+        if (chain?.length !== 1 || !chain[0]) return err(`one_profile:${primaryRole}`);
+        id = chain[0];
+        const profile = choices.profiles[id];
+        if (!profile || (profile.provider !== "claude" && profile.provider !== "codex"))
+          return err(`unknown_profile:${id}`);
+        selected = profile.provider;
+      }
+      tasks.push({ taskId, provider: selected, profileId: id, roleMode: "default" as const });
+    }
     const limit = primaryRole === "validator" ? { timeLimitMs: REVIEW_LIMIT_MS } : {};
     plans.push([stageId, { gates, tasks, ...limit }] as const);
   }
@@ -225,6 +285,7 @@ export async function selectReadyTicket({ reader, project, workType, local }: Re
   const { projectId, connectorInstanceId, allowedTeamIds } = project;
   if (!validateId(connectorInstanceId) || reader.instanceId !== connectorInstanceId) return err("invalid_source");
   if (!allowedTeamIds.length || !allowedTeamIds.every(validateId)) return err("outside_project");
+  if (!TICKET_TYPES.includes(project.workType)) return err("unsupported_work_type");
   const read = await readCandidates(reader, true);
   if (!read.ok) return read;
   const { ordered, complete } = read.value;
@@ -251,6 +312,7 @@ export async function selectReadyTicket({ reader, project, workType, local }: Re
     if (
       !issue ||
       issue.archived ||
+      issue.sourceRevision !== candidate.sourceRevision ||
       issues.size !== refs.size ||
       result.value.some(
         (fact) =>

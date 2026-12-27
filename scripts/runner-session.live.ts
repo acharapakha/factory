@@ -5,12 +5,19 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, write
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { parseHostSettings, parseRunnerConfig } from "../apps/runner/src/bindings/runner.ts";
-import { openSessionHost } from "../apps/runner/src/bindings/session.ts";
-import { ACCOUNT, KEY, machine } from "../apps/runner/tests/machine.ts";
-import { fsArtifactStore } from "../packages/connectors/artifacts-fs/src/index.ts";
-import { canonicalJson, digest, digestBytes, type JsonValue } from "../packages/contracts/src/digest.ts";
 import {
+  hostRegistrations,
+  parseHostSettings,
+  parseRunnerConfig,
+  runRunner,
+} from "../apps/runner/src/bindings/runner.ts";
+import { openSessionHost } from "../apps/runner/src/bindings/session.ts";
+import { ACCOUNT, KEY, machine, PROJECT, runnerAnswers } from "../apps/runner/tests/machine.ts";
+import { fsArtifactStore } from "../packages/connectors/artifacts-fs/src/index.ts";
+import { claudeRuntime } from "../packages/connectors/runtime-claude/src/index.ts";
+import { canonicalJson, digestBytes, type JsonValue } from "../packages/contracts/src/digest.ts";
+import {
+  type ActivityHandler,
   type LaunchContent,
   registerActivities,
   type SessionAssembly,
@@ -21,6 +28,8 @@ import {
   validateItemId,
   validateLogicalTurn,
 } from "../packages/contracts/src/index.ts";
+import { SERVED_TOOLS } from "../packages/features/projects/src/api/index.ts";
+import { WORKSPACE_TOOL_NAMES } from "../packages/features/session/src/activities/host/index.ts";
 import { type HostQuestions, serveHostQuestions } from "../packages/features/session/src/api/index.ts";
 import { StorageRefusal } from "../packages/platform-db/src/index.ts";
 
@@ -28,6 +37,7 @@ const docker = (...args: string[]) => execFileSync("docker", args, { encoding: "
 const socket =
   process.env.DOCKER_HOST?.replace(/^unix:\/\//, "") ??
   (process.platform === "darwin" ? join(homedir(), ".orbstack/run/docker.sock") : "/var/run/docker.sock");
+const secondAccount = "other@example.invalid";
 const json = (value: object): JsonValue => JSON.parse(JSON.stringify(value));
 
 /** One run with stored content and an API that says the run is live, on real containers. */
@@ -35,14 +45,21 @@ async function run(
   t: TestContext,
   says: string,
   {
-    release = "",
-    version = "2.1.356",
+    release,
+    research = false,
+    version,
+    programVersion,
     ...change
-  }: Partial<HostQuestions> & { release?: string; version?: string } = {},
+  }: Partial<HostQuestions> & {
+    release?: string;
+    research?: boolean;
+    version?: string;
+    programVersion?: string;
+  } = {},
 ) {
-  const { env, data, home } = machine(t, { says });
+  const { env, data, home } = machine(t, { says, research, ...(programVersion && { version: programVersion }) });
+  writeFileSync(join(home, "account"), `claude: ${ACCOUNT}\ncodex: ${secondAccount}\n`);
   const program = env.FACTORY_CLAUDE_PROGRAM ?? "";
-  const cliDigest = digestBytes(Buffer.from(release || readFileSync(program)));
   // An image can have another ID than the digest it is named by.
   const named = docker("image", "inspect", "sandbox-base:local", "--format", "{{index .RepoDigests 0}}");
   const image = named.slice(named.indexOf("@") + 1);
@@ -55,6 +72,10 @@ async function run(
       encoding: "utf8",
     }).trim();
   git("init", "--template=", "--initial-branch=main");
+  if (research) {
+    writeFileSync(join(source, "notes"), "sample");
+    git("add", "notes");
+  }
   git("commit", "--quiet", "--allow-empty", "--message=initial");
 
   const fence = { runId: "run-1", attemptId: "attempt-1", generation: 1 };
@@ -72,13 +93,25 @@ async function run(
     sandboxImageDigest: image,
     skills: [],
     rules: "Use the tools.",
+    ...(research && { research: { kind: "brief" as const, itemId, traversalId: "traversal" } }),
     workspace: { repository: "sample", baseRevision: git("rev-parse", "HEAD") },
   };
-  const component = (kind: string) => ({
+  const { adapterVersion, configDigest, cliVersion, cliDigest } = await claudeRuntime({
+    program,
+    profile: launch,
+    tools: [
+      ...SERVED_TOOLS.map((name) => `mcp__factory__${name}`),
+      ...WORKSPACE_TOOL_NAMES.map((name) => `mcp__sandbox__${name}`),
+    ],
+    checkFolder: home,
+    runToken: async () => assert.fail("only reading the release"),
+  }).pins();
+  const releaseDigest = release ? digestBytes(Buffer.from(release)) : cliDigest;
+  const component = (kind: string, version: string, digest: SessionAssembly["cliDigest"]) => ({
     kind,
     family: kind,
-    version: kind === "cli" ? version : "1",
-    digest: kind === "cli" ? cliDigest : digest([kind]),
+    version,
+    digest,
     sourceRevision: "source",
     provenanceRef: "provenance",
     contractRefs: [],
@@ -93,13 +126,17 @@ async function run(
     runtimeManifestRef: "runtime",
     machineId: "machine",
     itemManifestRef: "manifest",
-    resolvedComponents: ["sandbox_image", "cli", "adapter"].map(component),
+    resolvedComponents: [
+      component("sandbox_image", "1", image),
+      component("cli", version ?? cliVersion, releaseDigest),
+      component("adapter", adapterVersion, configDigest),
+    ],
     toolSchemaRefs: [],
     toolDigests: [],
     skillDigests: [],
-    sandboxImageDigest: digest(["sandbox_image"]),
-    cliDigest,
-    adapterDigest: digest(["adapter"]),
+    sandboxImageDigest: image,
+    cliDigest: releaseDigest,
+    adapterDigest: configDigest,
     contractVersions: {},
     policyRevision: "policy",
     authorityCeilingRef: "ceiling",
@@ -130,24 +167,22 @@ async function run(
     turnContentDigest: await put(content),
     possiblySeen: false,
   };
-  const api = await serveHostQuestions(
-    {
-      binding: async () => "bound",
-      original: async () => ({ batchId: execution.batchId, turnContentDigest: execution.turnContentDigest }),
-      policy: async () => ({
-        protectedPaths: [".github/**"],
-        labels: { untrusted: true, sensitive: false, uSources: ["ticket"], sSources: [] },
-        branch: "factory/item",
-      }),
-      turn: async () => execution,
-      staged: async () => [],
-      ended: async () => [],
-      open: async () => false,
-      used: async () => true,
-      ...change,
-    },
-    KEY,
-  );
+  const questions: HostQuestions = {
+    binding: async () => "bound",
+    original: async () => ({ batchId: execution.batchId, turnContentDigest: execution.turnContentDigest }),
+    policy: async () => ({
+      protectedPaths: [".github/**"],
+      labels: { untrusted: true, sensitive: false, uSources: ["ticket"], sSources: [] },
+      branch: "factory/item",
+    }),
+    turn: async () => execution,
+    staged: async () => [],
+    ended: async () => [],
+    open: async () => false,
+    used: async () => true,
+    ...change,
+  };
+  const api = await serveHostQuestions(new Map([[projectId, questions]]), KEY);
   t.after(() => api.close());
   const reports: string[] = [];
   const settings = parseHostSettings({
@@ -162,7 +197,7 @@ async function run(
   let newest = calls;
   const launches = () => (existsSync(join(home, "launches")) ? readFileSync(join(home, "launches"), "utf8") : "");
   const ready = await calls["session.provision.v1"](receipt);
-  if (!release && version === "2.1.356") assert.equal(ready.variant, "ready", JSON.stringify(ready));
+  if (!release && version === undefined) assert.equal(ready.variant, "ready", JSON.stringify(ready));
   t.after(async () => {
     const { runId } = fence;
     // The one that "crashed" lives on in this process. It only has to close its server.
@@ -179,8 +214,30 @@ async function run(
   const again = async () => {
     newest = await open();
   };
-  return { again, api, calls, execution, files, host, launches, list, program, projectId, ready, reports };
+  return { again, api, calls, execution, files, host, hostId, launches, list, program, projectId, ready, reports };
 }
+
+// Why: even a program that calls unlisted tools directly must be unable to write or run a command.
+test("a research sandbox reads the pinned source on an internal network and seals only the brief", async (t) => {
+  const body = { summary: "Read notes", questions: ["What comes next?"], directions: ["Trace reads", "Trace writes"] };
+  const { calls, execution, files, host, hostId, projectId } = await run(t, JSON.stringify(JSON.stringify(body)), {
+    research: true,
+  });
+  const id = docker("ps", "-q", "--filter", `label=factory.instance=factory-${hostId}`);
+  assert.equal(
+    docker("inspect", id, "--format", '{{range .Mounts}}{{if eq .Destination "/workspace"}}{{.RW}}{{end}}{{end}}'),
+    "false",
+  );
+  const network = docker("inspect", id, "--format", "{{.HostConfig.NetworkMode}}");
+  assert.equal(docker("network", "inspect", network, "--format", "{{.Internal}} {{len .Containers}}"), "true 1");
+  const turn = await calls["session.runTurn.v1"](execution);
+  assert.equal(turn.variant, "completed");
+  const journal = JSON.parse(readFileSync(join(host, `${turn.journalRef}.json`), "utf8"));
+  assert.equal(journal.answerDigest, undefined);
+  const kept = await files.get(projectId, journal.resultDigest);
+  assert.ok(kept.ok);
+  assert.deepEqual(JSON.parse(Buffer.from(kept.value).toString()).body, body);
+});
 
 // Why: the worker reads the change from the file store and the commit from the mirror, and nothing else tells it.
 test("a finished turn leaves its commit, its summary and its diff where the worker reads them", async (t) => {
@@ -212,6 +269,7 @@ for (const [name, says] of [
   ["the digest of the run's token", 'createHash("sha256").update(token).digest("hex")'],
   ["the runner's key", JSON.stringify(KEY)],
   ["the account's address", JSON.stringify(ACCOUNT)],
+  ["the other provider's address", JSON.stringify(secondAccount.toUpperCase())],
 ] as const)
   test(`an answer with ${name} is withheld`, async (t) => {
     const canary = "withheld-transcript";
@@ -261,7 +319,7 @@ test("a program that changed since the check or the release does not start, and 
   appendFileSync(updated.program, "// newer\n");
   await assert.rejects(updated.calls["session.runTurn.v1"](updated.execution), lost);
   // A small program that starts the real one stays the same file when the real one is updated.
-  const behind = await run(t, '"finished"');
+  const behind = await run(t, '"finished"', { programVersion: "2.1.355" });
   writeFileSync(join(dirname(behind.program), "control.json"), JSON.stringify({ version: "2.1.357", leaks: [] }));
   await assert.rejects(behind.calls["session.runTurn.v1"](behind.execution), lost);
   const released = await run(t, '"finished"', { release: "another version" });
@@ -283,4 +341,143 @@ test("what a crash left is removed also after the sandbox image was updated", as
   writeFileSync(left, JSON.stringify({ ...marker, image: `sandbox-base@sha256:${"0".repeat(64)}` }));
   await again();
   assert.ok(!existsSync(left));
+});
+
+const second = "22222222-aaaa-4111-8111-111111111111";
+
+// A single explicit role still needs a pass. A reporting outage must be visible and leave the worker running.
+test("reports retry before readiness and log a persistent failure even for one profile", async (t) => {
+  const { env } = machine(t);
+  const counts: number[] = [];
+  const lines: string[] = [];
+  env.FACTORY_RUNNER_URL = await runnerAnswers(t, [PROJECT], assert.fail, async ({ passed }) => {
+    counts.push(passed.length);
+    if (counts.length === 1 || passed.length) throw new Error("busy");
+    return true;
+  });
+  const log = (line: string) => lines.push(line);
+  await runRunner(parseRunnerConfig(env), parseHostSettings(env), log, log, async (_, _config, connected) => {
+    assert.deepEqual(counts, [0, 0]);
+    await connected?.();
+    assert.deepEqual(counts, [0, 0, 1, 1]);
+    assert.match(lines[0] ?? "", /Could not report program checks/);
+    assert.match(lines[1] ?? "", /Runner ready/);
+  });
+  assert.deepEqual(counts, [0, 0, 1, 1, 0]);
+});
+
+// Exercise the registered worker and the API together. A replacement probe invalidates only its own earlier pass.
+test("the API loses one pass on a new probe and the remaining pass on shutdown", { timeout: 30_000 }, async (t) => {
+  const { env } = machine(t);
+  const reports: (readonly string[])[] = [];
+  const withdrawn = Promise.withResolvers<void>();
+  env.FACTORY_RUNNER_URL = await runnerAnswers(t, [PROJECT], assert.fail, async ({ passed }) => {
+    reports.push(passed);
+    if (passed.length === 1) withdrawn.resolve();
+    return true;
+  });
+  env.FACTORY_PROFILES = JSON.stringify({
+    reviewer: { provider: "claude", model: env.FACTORY_CLAUDE_MODEL, effort: "low", modelClass: "review" },
+  });
+  const ignore = () => {};
+  await runRunner(parseRunnerConfig(env), parseHostSettings(env), ignore, ignore, async (_, config, connected) => {
+    assert.deepEqual(reports, [[]]);
+    await connected?.();
+    const [worker] = config.registrations;
+    assert.ok(worker);
+    const probe = registerActivities(worker.activities)["session.probe.v1"] as ActivityHandler<"session.probe.v1">;
+    const changed = `sha256:${"1".repeat(64)}` as const;
+    await probe({
+      projectId: worker.projectId,
+      requestId: "again",
+      profileId: "reviewer",
+      provider: "claude",
+      cliDigest: changed,
+      configDigest: changed,
+      adapterVersion: "1",
+      cliVersion: "1",
+      expectedTools: ["other"],
+      probeGeneration: 2,
+      trigger: "material_change",
+    });
+    await withdrawn.promise;
+  });
+  // The runner checks the extra profile first, then the primary one.
+  const both = reports[1];
+  assert.ok(both && new Set(both).size === 2);
+  assert.deepEqual(reports, [[], both, [both[1]], []]);
+});
+
+// Why: both workers answer the same activity names. Only the host of the registered project may answer its calls.
+test("each project has its own host activities", async (t) => {
+  const { env } = machine(t);
+  const config = parseRunnerConfig({ ...env, FACTORY_PROJECTS: `${PROJECT},${second}` });
+  const registrations = await hostRegistrations(config, parseHostSettings(env), assert.fail);
+  assert.deepEqual(
+    registrations.map(({ projectId }) => projectId),
+    [PROJECT, second],
+  );
+  for (const { activities, projectId } of registrations) {
+    const poll = registerActivities(activities)["session.pollQuota.v1"];
+    const request = { projectId, provider: "claude", providerAccountRef: "host-login" };
+    assert.equal((await poll(request)).variant, "unavailable");
+    const other = config.projectIds.find((id) => id !== projectId);
+    assert.ok(other);
+    await assert.rejects(poll({ ...request, projectId: other }), /access_denied/);
+  }
+});
+
+// Why: an unreadable cleanup plan belongs to one project. The next project can still take work.
+test("only the host that could not recover is left out of the runner", async (t) => {
+  const { env, data } = machine(t);
+  const root = join(data, PROJECT, "host");
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  writeFileSync(join(root, "active.json"), "{");
+  const config = parseRunnerConfig({ ...env, FACTORY_PROJECTS: `${PROJECT},${second}` });
+  const reports: string[] = [];
+  const registrations = await hostRegistrations(config, parseHostSettings(env), (line) => reports.push(line));
+  assert.deepEqual(
+    registrations.map(({ projectId }) => projectId),
+    [second],
+  );
+  const warning = reports.find((line) => line.includes(PROJECT));
+  assert.match(warning ?? "", /stop the factory and start it again/i);
+});
+
+// Why: another project's API can accept the same attempt numbers. Its acknowledgement would erase our checkpoint.
+test("old usage stays pending when only the other project answers for the same run", { timeout: 60_000 }, async (t) => {
+  const { env, data } = machine(t);
+  const {
+    hostId,
+    projectIds: [id],
+  } = parseRunnerConfig(env);
+  assert.ok(id);
+  const folder = join(data, id, "host", "usage", "pending", hostId);
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  const file = join(folder, `journal-${"1".repeat(64)}.json`);
+  const attempt = { runId: "shared", generation: 1, turn: 1 };
+  writeFileSync(file, JSON.stringify({ ...attempt, newInputTokens: 1, cachedInputTokens: 2, outputTokens: 3 }));
+  const outcome = Promise.withResolvers<string>();
+  const unasked = async () => assert.fail("not asked at a start");
+  const other: HostQuestions = {
+    binding: unasked,
+    original: unasked,
+    policy: unasked,
+    turn: unasked,
+    staged: unasked,
+    open: unasked,
+    ended: async () => [],
+    used: async ({ runId, generation, turn, outputTokens }) => {
+      assert.deepEqual({ runId, generation, turn }, attempt);
+      outcome.resolve(`credited ${outputTokens} tokens to the other project`);
+      return true;
+    },
+  };
+  const api = await serveHostQuestions(new Map([[second, other]]), KEY);
+  t.after(() => api.close());
+  await openSessionHost(parseHostSettings({ ...env, FACTORY_RUNNER_URL: api.url }), id, hostId, (line) =>
+    outcome.resolve(line),
+  );
+  assert.match(await outcome.promise, /usage_store_failed/);
+  assert.ok(existsSync(file));
 });

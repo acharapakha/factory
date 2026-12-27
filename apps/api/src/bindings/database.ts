@@ -3,7 +3,7 @@ import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import { validateActorRef } from "@acharapakha/factory-contracts";
 import { keepReady, openRepositories, readiness } from "@acharapakha/factory-platform-db";
 
-/** Why the process can't start. The message names a setting and never its value. */
+/** Why the process can't start. The message may name a setting or a validated project ID. */
 export class StartError extends Error {}
 
 /** The port of an optional address, or `undefined` when its setting is absent. */

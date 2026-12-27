@@ -12,7 +12,7 @@ import { logicalTurnTransition } from "@acharapakha/factory-domain/runs";
 import * as db from "@acharapakha/factory-platform-db";
 import { type ControlOptions, none } from "./control.ts";
 import { refuse } from "./failures.ts";
-import { json, readAnswer, readSealed, readSummary, type Sealed } from "./journal.ts";
+import { json, readAnswer, readBrief, readSealed, readSummary, type Sealed } from "./journal.ts";
 
 const channelRules = {
   checkpointMutations,
@@ -75,6 +75,7 @@ export async function commitTurn({ context, files }: ControlOptions, command: Tu
   const { completion } = sealed;
   // Stored with the commit: a turn that is given up must not leave its change behind.
   const summary = await readSummary(files, sealed);
+  const research = await readBrief(files, sealed);
   const review = await readAnswer(files, sealed);
   return db.commitTurn(
     context,
@@ -83,6 +84,7 @@ export async function commitTurn({ context, files }: ControlOptions, command: Tu
       completion,
       labels: none,
       ...(summary && { summary }),
+      ...(research && { research }),
       ...(review && { review }),
       ...(completion.turnOutcome === "result" && { resultRef: journalRef }),
     },

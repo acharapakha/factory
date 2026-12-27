@@ -161,9 +161,13 @@ const SERVICE = `
     }]);
     const clientAuth = (token) =>
       people[token] ? { authenticate: async () => ({ ok: true, value: people[token] }) } : fileLogins(token);
+    let decisionScans = 0;
     const checks = scan && { protectedValues:["protected-command"],scanner:{
       async scan(bytes) {
-        return Buffer.from(bytes).toString().includes("Fix")
+        const text = Buffer.from(bytes).toString();
+        if (text.includes("retry-decision") && ++decisionScans === 2)
+          return {ok:false,error:{kind:"workspace-failed",code:"private"}};
+        return text.includes("Fix")
           ? {ok:false,error:{kind:"timeout",limitMs:1}}
           : {ok:true,value:[]};
       }
@@ -763,6 +767,7 @@ test("the inbox and the card show what an approval would push and merge", async 
     asked.operation.operationId,
   ]);
   const moved = await as("owner").getApproval(asked.approvalId);
+  assert.equal(moved.title, "This change cannot be shown");
   assert.deepEqual(moved.actions, []);
   assert.match(moved.consequences.approve, /^Approving is not possible/);
   await assert.rejects(decide(asked, { stepUp }), refused("stale_revision"));
@@ -774,6 +779,39 @@ test("the inbox and the card show what an approval would push and merge", async 
   const input = { ...forged.input, approvalScope: { ...altered, scopeDigest: approvalScopeDigest(altered) } };
   await assert.rejects(activity.run(input), { code: "invalid_request", nonRetryable: true });
   await assert.rejects(activity.run({ ...input, authorizationRef: "unknown" }), { code: "invalid_request" });
+});
+
+test("a used approval has an outcome title after the work closes", async (t) => {
+  const { admin, as, ask, challenge, decide, terminal } = await open(t, { approvalCode: false });
+  const asked = await ask("used-title");
+  const { approvalId, itemId } = asked;
+  const owner = as("owner");
+  await decide(asked, { stepUp: { challengeId: await challenge(asked), proof: "yes" } });
+  // The broker has used the approval. The card still has all the facts it had before.
+  await admin.query("update public.approvals set state='consumed' where project_id=$1 and approval_id=$2", [
+    p1,
+    approvalId,
+  ]);
+  assert.equal((await owner.getApproval(approvalId)).title, "Fix the retry");
+  await admin.query("update public.items_projection set status='closed' where project_id=$1 and item_id=$2", [
+    p1,
+    itemId,
+  ]);
+
+  const view = await owner.getApproval(approvalId);
+  const { entries } = await owner.getInbox({ state: "all" });
+  const inbox = entries.find(({ entryId }) => entryId === approvalId)?.body.value;
+  assert.ok(inbox?.variant === "inline" && inbox.data.variant === "approval");
+  const status = await terminal(["status", itemId]);
+  assert.equal(status.status, 0, status.text);
+  assert.deepEqual(
+    {
+      card: view.title,
+      inbox: inbox.data.view.title,
+      status: status.text.split("\n").find((line) => line.startsWith("Approved: ")),
+    },
+    { card: "Approval used", inbox: "Approval used", status: `Approved: ${approvalId} "Approval used"` },
+  );
 });
 
 // Why: an agent may approve what is not critical, so it must hear exactly what the owner's approval covers, and a mark
@@ -867,6 +905,22 @@ test("approval checks follow the right to answer and a note can time out", async
   await assert.rejects(sendBack(asked, { token, note: "Fix this" }), refused("scan_timeout"));
   await assert.rejects(decide(asked, { token, decision: "deny", note: "Fix this" }), refused("scan_timeout"));
   await challenge(asked, token);
+
+  const harmlessApproval = await ask("checked-delegation", false, ["test"], undefined, harmless);
+  const delegated = { token: "other-program", commandId: "retry-decision" };
+  const stale = { ...delegated, commandId, expectedDigest: digest("another change") };
+  await assert.rejects(decide(harmlessApproval, stale), refused("quarantined"));
+  const receipt = await decide(harmlessApproval, delegated);
+  assert.equal(receipt.disposition, "applied");
+  await assert.rejects(decide(harmlessApproval, delegated), (error) => {
+    assert.ok(error instanceof ApiError, String(error));
+    assert.equal(error.problem.code, "POLICY_STORE_UNAVAILABLE");
+    assert.equal(error.problem.retryable, true);
+    assert.equal(error.problem.title, "The service could not read or save its records");
+    assert.doesNotMatch(JSON.stringify(error.problem), /private/);
+    return true;
+  });
+  assert.deepEqual(await decide(harmlessApproval, delegated), receipt);
 });
 
 // Why: this login answers in the owner's place. It may do that only for what no rule calls critical, it must reach nothing
@@ -1523,6 +1577,7 @@ test("two decisions at once give one", async (t) => {
 test("a decision whose write was lost gives the receipt that is stored", async (t) => {
   const { admin, ask, decide } = await open(t);
   const asked = await ask("lost-write");
+  // Other test files store their commands in the same table at the same time, so only this command may fail.
   // The first write fails as a deadlock does, but only once the copy waits for it. The sequence survives that failure: it
   // then holds the time, and at last 2 when the copy was stored, which began before that time, or 3 for the first again.
   await admin.query(`
@@ -1542,7 +1597,7 @@ test("a decision whose write was lost gives the receipt that is stored", async (
       return null;
     end $$;
     create constraint trigger lose_once after insert on public.command_receipts deferrable initially deferred
-      for each row execute function public.lose_once()`);
+      for each row when (new.command_id = 'lost-${asked.id}') execute function public.lose_once()`);
   try {
     const deny = () => decide(asked, { decision: "deny", commandId: `lost-${asked.id}` });
     const both = await Promise.all([deny(), deny()]);

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { IssueFacts, QueueTicket } from "@acharapakha/factory-ports/work-source";
 import { type ReadyTicketQuery, readQueue, selectReadyTicket } from "../src/api/index.ts";
-import { entry, project } from "./project.ts";
+import { ticketEntry as entry, ticketProject as project } from "./project.ts";
 
 function makeIssue(id: string, identifier: string, more: Partial<IssueFacts> = {}): IssueFacts {
   return {
@@ -21,6 +21,7 @@ type Reader = ReadyTicketQuery["reader"];
 const queued = (number: number, dependsOn: QueueTicket["dependsOn"] = []): QueueTicket => ({
   key: `EX-${number}`,
   sourceId: `issue-${number}`,
+  sourceRevision: "rev-1",
   title: "Work",
   url: `https://tracker.example/EX-${number}`,
   category: "unstarted",
@@ -90,6 +91,7 @@ test("choice reads the selected ticket and every blocker together before buildin
 
 const changed = (more: Partial<IssueFacts>) => [{ ...candidate, ...more }, firstBlocker, lastBlocker];
 const cases: Readonly<Record<string, Awaited<ReturnType<Reader["getIssueFacts"]>>>> = {
+  "a different revision than the queue listed": { ok: true, value: changed({ sourceRevision: "rev-2" }) },
   "a removed edge": { ok: true, value: changed({ relations: [edge(4)] }) },
   "a new edge": { ok: true, value: changed({ relations: [...candidate.relations, edge(5)] }) },
   "an unknown edge": { ok: true, value: changed({ relations: [...candidate.relations, edge(5, "unknown")] }) },
@@ -153,7 +155,9 @@ test("choice stops on tracker failure and skips conflicting local aliases before
 
 test("bad queue identities end the choice before a lower ticket can win", async () => {
   const { sourceId: _id, ...missing } = queued(1);
+  const { sourceRevision: _revision, ...unversioned } = queued(1);
   for (const first of [
+    unversioned,
     missing,
     { ...missing, priority: 0 },
     { ...queued(1), sourceId: " " },
@@ -175,6 +179,17 @@ test("bad queue identities end the choice before a lower ticket can win", async 
       error: "malformed_payload",
     });
   }
+});
+
+test("automatic choice refuses a runnable type outside the supported ticket types", async () => {
+  const reader: Reader = {
+    instanceId: "tracker",
+    listQueue: queue([queued(2)]),
+    getIssueFacts: async () => ({ ok: true, value: [second] }),
+  };
+  const workType = { ...entry, definition: { ...entry.definition, typeId: "change" } };
+  const choice = await selectReadyTicket({ reader, project: { ...project, workType: "change" }, workType });
+  assert.deepEqual(choice, { ok: false, error: "unsupported_work_type" });
 });
 
 test("a connector from another instance ends the choice", async () => {

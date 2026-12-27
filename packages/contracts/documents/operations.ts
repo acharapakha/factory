@@ -402,6 +402,14 @@ export const operations = [
     input: null,
   },
   {
+    operationId: "GetResult",
+    method: "GET",
+    path: "/v1/projects/{projectId}/items/{id}/result",
+    scope: "project",
+    status: 200,
+    input: null,
+  },
+  {
     operationId: "GetSettingsChallenge",
     method: "GET",
     path: "/v1/projects/{projectId}/settings/challenges/{challengeId}",
@@ -416,6 +424,14 @@ export const operations = [
     scope: "project",
     status: 200,
     input: { kind: "choice", name: "scope", choices: ["own", "chain"] },
+  },
+  {
+    operationId: "GetTicket",
+    method: "GET",
+    path: "/v1/projects/{projectId}/tickets/{id}",
+    scope: "project",
+    status: 200,
+    input: null,
   },
   {
     operationId: "GetTicketQueue",

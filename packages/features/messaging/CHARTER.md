@@ -42,7 +42,7 @@ A direct owner remark is quoted in the next objective of the addressed writer. I
 
 A final refusal is not retried. A database or file store outage is.
 
-`./activities/host` exports `contentReaders(files)` for the host next to the sandbox. `readLaunch(receipt)` and `readTurn(execution)` read the project's file store by digest and return only content that matches the receipt or execution. They need no database. Turn content does not name its run or turn, so the reader trusts the digest that the workflow puts in the execution. A wrong digest of the same project would open the content of another turn. Session stores the launch content and the assembly as canonical JSON under the digests of the receipt. The assembly names the profile.
+`./activities/host` exports `contentReaders(files)` for the host next to the sandbox. `readLaunch(receipt)` and `readTurn(execution)` read the project's file store by digest and return only content that matches the receipt or execution. They need no database. Turn content does not name its run or turn, so the reader trusts the digest that the workflow puts in the execution. A wrong digest of the same project would open the content of another turn. Session stores the launch content and the assembly as canonical JSON under the digests of the receipt. The assembly names the profile. The reader checks the authority ceiling and sandbox image and returns the versions and digests of the program and adapter from that assembly.
 
 ## State
 

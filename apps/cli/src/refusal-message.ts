@@ -39,6 +39,7 @@ const MESSAGES = new Map<string, string>([
   ["operation_unavailable", "This operation is unavailable in the selected project."],
   ["receipt_store_unavailable", "The local receipt store is unavailable."],
   ["receipt_mismatch", "The receipt does not match the stored command."],
+  ["result_unavailable", "The stored research brief could not be verified. Nothing was shown."],
   ["approval_closed", "This approval request is closed."],
   ["approval_unavailable", "The decision is unavailable. Review the current request and its evidence."],
   ["no_change", "This approval has no single change of files to show."],
@@ -50,6 +51,8 @@ const MESSAGES = new Map<string, string>([
     "change_differs",
     "What the service sent is not the change that this approval is bound to. Nothing of it is shown. Don't approve it.",
   ],
+  ["start_cancelled", "Nothing was started."],
+  ["preview_unavailable", "Update the factory before starting a ticket with --seen. Nothing was started."],
   ["approval_cancelled", "Approval cancelled."],
   ["approval_not_given", "This request is not approved, so there is nothing to take back."],
   [

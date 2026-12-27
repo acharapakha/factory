@@ -31,6 +31,11 @@ function receiptFor(request: C.AssemblyRequest, { assembly: a, content, snapshot
     (!request.resumeFromDigest && a.attemptId !== fence.attemptId) ||
     !C.validateLaunchContent(content) ||
     C.checkRules(content, { schemaId: "urn:factory:session:LaunchContent:1" }).length ||
+    (content.research &&
+      (content.research.itemId !== request.itemId ||
+        content.research.traversalId !== request.traversalId ||
+        request.roleMode !== "code" ||
+        a.toolDigests.length)) ||
     content.sandboxImageDigest !== a.sandboxImageDigest ||
     !isDeepStrictEqual(sortSet(content.skills.map((s) => s.digest)), sortSet(a.skillDigests))
   )

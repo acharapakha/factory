@@ -28,6 +28,7 @@ const control: ActivityOptions = {
   retry: { initialInterval: "1s", maximumInterval: "1m", nonRetryableErrorTypes: finalErrors },
 };
 const write: ActivityOptions = { ...control, startToCloseTimeout: "30s" };
+const summary: ActivityOptions = { ...write, scheduleToCloseTimeout: "1m" };
 const HOST_SCHEDULE_TO_START = "60s";
 function host(id: string): ActivityOptions {
   return {
@@ -75,7 +76,7 @@ export function declaredCalls(count: () => void) {
   }
   return {
     assess: activity("checkIn.assess.v1", (i) => callActivity("checkIn.assess.v1", control, i)),
-    recordSummary: activity("context.recordSummary.v1", (i) => callActivity("context.recordSummary.v1", control, i)),
+    recordSummary: activity("context.recordSummary.v1", (i) => callActivity("context.recordSummary.v1", summary, i)),
     bindBatch: activity("messaging.bindBatch.v1", (i) => callActivity("messaging.bindBatch.v1", control, i)),
     present: activity("messaging.present.v1", (i) => callActivity("messaging.present.v1", control, i)),
     redirect: activity("messaging.redirect.v1", (i) => callActivity("messaging.redirect.v1", control, i)),
@@ -99,8 +100,14 @@ export function declaredCalls(count: () => void) {
     prepareCommit: activity("session.prepareCommit.v1", (i) => callActivity("session.prepareCommit.v1", write, i)),
     provision: (hostId: string) =>
       activity("session.provision.v1", (i) => callActivity("session.provision.v1", host(hostId), i)),
-    readJournal: (hostId: string) =>
-      activity("session.readJournal.v1", (i) => callActivity("session.readJournal.v1", host(hostId), i)),
+    readJournal: (hostId: string, remainingMs?: number) => {
+      const options = host(hostId);
+      if (remainingMs !== undefined) {
+        options.scheduleToCloseTimeout = Math.min(60_000, remainingMs);
+        options.cancellationType = ActivityCancellationType.TRY_CANCEL;
+      }
+      return activity("session.readJournal.v1", (i) => callActivity("session.readJournal.v1", options, i));
+    },
     readTurn: activity("session.readTurn.v1", (i) => callActivity("session.readTurn.v1", control, i)),
     recordAssembly: activity("session.recordAssembly.v1", (i) => callActivity("session.recordAssembly.v1", write, i)),
     recordTransition: activity("session.recordTransition.v1", (i) =>

@@ -1,16 +1,17 @@
 import { isDeepStrictEqual as equal } from "node:util";
 import * as C from "@acharapakha/factory-contracts";
-import { digest, sortSet, verifyReviewAnswer } from "@acharapakha/factory-contracts/digest";
+import { canonicalJson, digest, sortSet, verifyReviewAnswer } from "@acharapakha/factory-contracts/digest";
 import type { Result } from "@acharapakha/factory-contracts/kernel";
 import type { ProjectContext } from "../bindings.ts";
-import { launchOf } from "../statements/assemblies.ts";
+import { activeItem, launchOf } from "../statements/assemblies.ts";
 import * as sql from "../statements/channel.ts";
+import { head } from "../statements/core.ts";
 import { waiting } from "../statements/remarks.ts";
 import * as turns from "../statements/runs.ts";
 import { TransactionError, type Tx } from "../transaction.ts";
-import { priorAnswer, recordActivityWith, repository } from "./activity.ts";
+import { type AfterPositions, priorAnswer, recordActivityWith, repository } from "./activity.ts";
 import { assertSameSummary, saveChangeSummary } from "./assemblies.ts";
-import type { LedgerEntry } from "./evidence.ts";
+import type { Artifact, LedgerEntry } from "./evidence.ts";
 import type { Intent } from "./outbox.ts";
 import { conflict, invalid, superseded } from "./refusal.ts";
 import type { LabelRules, TurnRules } from "./runs.ts";
@@ -220,6 +221,7 @@ interface Checkpoint {
   summary?: C.ChangeSummary;
   /** What a review answered. It has to be about the change that its run was started for. */
   review?: C.ReviewAnswer;
+  research?: { brief: C.ResearchBrief; resultDigest: C.Digest };
   labels: C.Labels;
   publication?: {
     pipelineId: string;
@@ -238,7 +240,17 @@ function validate(command: C.TurnCommit, data: Checkpoint) {
     publication?.proposals.some((p) => "wait" in p || p.message.kind === "question" || "spawn" in p || "ask" in p) ||
     Object.keys(data).some(
       (k) =>
-        !["completion", "resultRef", "summary", "review", "labels", "publication", "entries", "intents"].includes(k),
+        ![
+          "completion",
+          "resultRef",
+          "summary",
+          "review",
+          "research",
+          "labels",
+          "publication",
+          "entries",
+          "intents",
+        ].includes(k),
     ) ||
     data.intents?.some((i) => i.kind === "dispatch" && i.contract === "pipeline.spawnRequested.v1")
   )
@@ -260,6 +272,19 @@ function validate(command: C.TurnCommit, data: Checkpoint) {
   if (summary?.headRevision !== (c.turnOutcome === "result" ? c.wipCommit : undefined))
     invalid("A change summary belongs to every result with a commit, and to nothing else");
   if (data.review && (summary || c.turnOutcome !== "result")) invalid("Only a result without a commit can be a review");
+  if (data.research) {
+    const { brief, resultDigest } = data.research;
+    if (
+      data.review ||
+      summary ||
+      c.turnOutcome !== "result" ||
+      !C.validateResearchBrief(brief) ||
+      brief.projectId !== c.logicalTurn.projectId ||
+      brief.runId !== command.fence.runId ||
+      digest(json(brief)) !== resultDigest
+    )
+      invalid("Invalid research result");
+  }
   const outcome: C.CommittedTurn = {
     logicalTurn: command.logicalTurn,
     checkpointId: command.checkpointId,
@@ -320,6 +345,7 @@ async function publications(
 
 async function checkpoint(
   tx: Tx,
+  afterPositions: AfterPositions,
   command: C.TurnCommit,
   data: Checkpoint,
   outcome: C.CommittedTurn,
@@ -360,17 +386,39 @@ async function checkpoint(
   if (!mutations.ok) invalid(mutations.error);
   if (evidenceIds.length && (await tx.query(sql.evidence, evidenceIds))[0] !== evidenceIds.length)
     invalid("Missing evidence");
-  const labels = await joinedLabels(tx, fence.runId, data.labels, channel.joinLabels);
+  const own = data.research
+    ? channel.joinLabels(data.labels, {
+        untrusted: true,
+        uSources: [checkpointId],
+        sensitive: false,
+        sSources: [],
+      })
+    : data.labels;
+  const labels = await joinedLabels(tx, fence.runId, own, channel.joinLabels);
   // The host sealed a candidate. Only the last one may publish a head or finish the run.
   if (outcome.turnOutcome === "result" && (await tx.query(waiting, fence.runId, t.logicalTurnSeq))[0]) {
     const { resultRef: _, ...rest } = outcome;
     outcome = { ...rest, turnOutcome: "continue", restart: true };
   }
   if (data.summary && !outcome.restart) await saveChangeSummary(tx, t.projectId, row.lineage, data.summary);
-  if (data.review) {
-    // The attempt that wrote the answer, however often its turn was adopted since.
+  if (data.completion.turnOutcome === "result") {
+    // Use the writer's launch even when another attempt adopted the seal.
     const [launch] = await tx.query(launchOf, ...execution(data.completion.fence));
-    if (!launch || !verifyReviewAnswer(launch, data.review)) invalid("The answer is not about the reviewed change");
+    if (data.review && (!launch || !verifyReviewAnswer(launch, data.review)))
+      invalid("The answer is not about the reviewed change");
+    if (launch?.research || data.research) {
+      const brief = data.research?.brief;
+      if (
+        !brief ||
+        !launch?.research ||
+        launch.research.kind !== brief.kind ||
+        launch.research.itemId !== brief.itemId ||
+        launch.research.traversalId !== brief.traversalId ||
+        launch.workspace?.baseRevision !== brief.sourceRevision
+      )
+        invalid("The brief does not match the research launch");
+      if (!(await tx.query(activeItem, brief.itemId, brief.traversalId)).length) superseded("STALE_TRAVERSAL");
+    }
   }
   const posts = await publications(tx, command, data, staged, labels, channel);
   const disposition: C.TurnDisposition = {
@@ -386,18 +434,26 @@ async function checkpoint(
   };
   if (!C.validateContract("urn:factory:messaging:TurnDisposition:1", disposition).ok)
     throw new Error("Invalid disposition");
-  if (
-    !(
-      await tx.query(
-        turns.commit,
-        ...key(t),
-        checkpointId,
-        bytes(hash),
-        JSON.stringify({ command, completion: data.completion, disposition, outcome, review: data.review }),
-      )
-    )[0]
-  )
-    superseded();
+  // The label lock holds the feed steady. Only new facts in this batch advance it.
+  afterPositions(async (locked) => {
+    const [coversThrough = 0] = await locked.query(head);
+    const [saved] = await locked.query(
+      turns.commit,
+      ...key(t),
+      checkpointId,
+      bytes(hash),
+      JSON.stringify({
+        command,
+        completion: data.completion,
+        disposition,
+        outcome,
+        review: data.review,
+        resultDigest: data.research?.resultDigest,
+        coversThrough,
+      }),
+    );
+    if (!saved) superseded();
+  });
   for (const request of mutations.value.staged)
     await tx.query(sql.finish, ...key(t), request.requestIdentity.publicationSlot, JSON.stringify(request));
   for (const delivery of mutations.value.deliveries) await saveDelivery(tx, t, delivery);
@@ -419,7 +475,9 @@ async function checkpoint(
   return { disposition, replay: false };
 }
 
-const activity = recordActivityWith((tx) => ({ checkpoint: checkpoint.bind(undefined, tx) }));
+const activity = recordActivityWith((tx, _project, afterPositions) => ({
+  checkpoint: checkpoint.bind(undefined, tx, afterPositions),
+}));
 /** One command, whatever the order of its sets. */
 function commitIdentity(command: C.TurnCommit) {
   const input = json({
@@ -474,6 +532,38 @@ export async function commitTurn(
       eventId,
     }));
     const cursor = await labelCursor();
+    const artifacts: Artifact[] = [];
+    if (data.research && !replay) {
+      const { brief, resultDigest } = data.research;
+      const { checkpointId, labels, committedAt } = disposition;
+      const aggregate = { kind: "item", id: brief.itemId };
+      artifacts.push({
+        artifactId: checkpointId,
+        digest: resultDigest,
+        storageRef: resultDigest,
+        mediaKind: "research_brief",
+        size: Buffer.byteLength(canonicalJson(json(brief))),
+        contexts: [
+          { kind: "run", id: brief.runId },
+          { kind: "assignment", id: command.logicalTurn.assignmentId },
+          aggregate,
+        ],
+        aggregate,
+        labels,
+        inputs: [],
+        labelCursor: cursor,
+        provenance: {
+          provenanceId: checkpointId,
+          sourceKind: "research_brief",
+          sourceObjectId: brief.traversalId,
+          sourceRevision: brief.sourceRevision,
+          producer: { instanceId: repository(ctx).actor.instanceId, kind: "run", actorId: brief.runId },
+          parentRefs: [],
+          observedAt: committedAt,
+          labels,
+        },
+      });
+    }
     const entries = (data.entries ?? []).map((entry) => ({
       ...entry,
       labelCursor: cursor,
@@ -485,7 +575,7 @@ export async function commitTurn(
     }));
     return {
       result: json(disposition),
-      ...(replay ? {} : { entries, intents: [...intents, ...(data.intents ?? [])] }),
+      ...(replay ? {} : { entries, artifacts, intents: [...intents, ...(data.intents ?? [])] }),
     };
   });
   if (!checked)

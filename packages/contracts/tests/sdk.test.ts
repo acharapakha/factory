@@ -4,6 +4,7 @@ import { getEventListeners } from "node:events";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
+import research from "../fixtures/valid/work/WorkResult/brief.json" with { type: "json" };
 import waiting from "../fixtures/valid/work/WorkStatus/waiting.json" with { type: "json" };
 import { lintedSchemas } from "../scripts/generate.ts";
 import { catalogueOperations } from "../scripts/http.ts";
@@ -52,6 +53,18 @@ test("the generator passes every operation's response schema with its transport 
   assert.deepEqual(missing, []);
 });
 
+// A confirmation must never show a cached answer or an answer for a different ticket.
+test("the ticket preview requires no-store and the requested key", async (t) => {
+  const ticket = fixture("intake/TicketText/ticket");
+  const fresh = () => Response.json(ticket, { headers: { "cache-control": "no-store" } });
+  const requests = replies(t, fresh(), fresh(), Response.json(ticket));
+  const client = sdk.createClient(options);
+  assert.deepEqual(await client.getTicket("EX-1"), ticket);
+  assert.equal(requests[0]?.cache, "no-store");
+  await assert.rejects(client.getTicket("EX-2"), /Invalid response target/);
+  await assert.rejects(client.getTicket("EX-1"), /Invalid API response/);
+});
+
 test("intake posts only a ticket reference and optional work type inside the project command", async (t) => {
   const schemaId = "urn:factory:intake:SubmitIntake:1";
   const commandId = "cmd-1";
@@ -97,6 +110,19 @@ test("the work status client accepts new states and enforces omission rules", as
   await assert.rejects(client.getWorkStatus("item-1"), /Invalid API response/);
 });
 
+// Why: the outer item alone cannot vouch for the agent's text or its origin.
+test("a result refuses another item's brief and a brief marked as trusted", async (t) => {
+  const { result, ...scope } = research.value;
+  replies(
+    t,
+    Response.json({ ...scope, result: { ...result, brief: { ...result.brief, itemId: "other" } } }),
+    Response.json({ ...scope, result: { ...result, labels: { ...result.labels, untrusted: false, uSources: [] } } }),
+  );
+  const client = sdk.createClient(options);
+  await assert.rejects(client.getResult(scope.itemId), /Invalid API response/);
+  await assert.rejects(client.getResult(scope.itemId), /Invalid API response/);
+});
+
 // Why: each catalogued operation has a client method and discovery carries no credentials.
 test("catalogued routes are callable, with scoped paths, queries and one deprecation notice", async (t) => {
   const notices: string[] = [];
@@ -133,8 +159,10 @@ test("catalogued routes are callable, with scoped paths, queries and one depreca
     "getLeaseQueuePosition",
     "getMachineCommand",
     "getProjectCapabilities",
+    "getResult",
     "getSettingsChallenge",
     "getSpend",
+    "getTicket",
     "getTicketQueue",
     "getVersions",
     "getWorkContext",
@@ -142,6 +170,7 @@ test("catalogued routes are callable, with scoped paths, queries and one depreca
     "getWorkReason",
     "getWorkReview",
     "getWorkStatus",
+    "getWriterTalk",
     "humanReport",
     "issueApprovalChallenge",
     "issueInstanceSettingsChallenge",

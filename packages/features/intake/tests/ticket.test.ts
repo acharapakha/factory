@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { validateProjectId, type WorkTypePackEntry } from "@acharapakha/factory-contracts";
 import type { WorkSourceIssue, WorkSourceIssueRef } from "@acharapakha/factory-ports/work-source";
-import { buildWorkItemStart, readTicket } from "../src/api/index.ts";
+import { buildWorkItemStart, chooseWorkType, readTicket } from "../src/api/index.ts";
 import { entry, project } from "./project.ts";
 
 const { projectId } = project;
@@ -41,16 +41,16 @@ const issue: WorkSourceIssue = {
   comments: [comment],
   relations: [],
 };
-function read(changes: Partial<WorkSourceIssue> = {}) {
+function read(changes: Partial<WorkSourceIssue> = {}, scope = project, identifier = "EX-1") {
   return readTicket(
     {
       async getIssue(ref: WorkSourceIssueRef) {
-        assert.deepEqual(ref, { kind: "identifier", identifier: "EX-1" });
+        assert.deepEqual(ref, { kind: "identifier", identifier });
         return { ok: true, value: { ...issue, ...changes } };
       },
     },
-    project,
-    "EX-1",
+    scope,
+    identifier,
   );
 }
 
@@ -72,6 +72,77 @@ test("read one ticket and preserve its sources", async () => {
     description: field("Body", "issue"),
     comments: [field(comment.body, "comment")],
   });
+});
+
+// Only changes to the ticket identity or the words the agent gets should require another confirmation.
+test("the revision covers ticket identity and text, not tracker metadata", async () => {
+  const revision = async (changes: Partial<WorkSourceIssue> = {}, scope = project) => {
+    const ticket = await read(changes, scope, changes.identifier);
+    assert(ticket.ok);
+    return ticket.value.revision;
+  };
+  const original = await revision();
+  const other = { ...comment, id: "another", authorship: { ...comment.authorship, sourceObjectId: "another" } };
+  assert.notEqual(await revision({ identifier: "EX-2" }), original);
+  assert.notEqual(
+    await revision({
+      id: "new",
+      authorship: { ...authorship, sourceObjectId: "new" },
+      comments: [{ ...comment, issueId: "new" }],
+    }),
+    original,
+  );
+  assert.notEqual(
+    await revision(
+      {
+        authorship: { ...authorship, connectorInstanceId: "other" },
+        comments: [{ ...comment, authorship: { ...comment.authorship, connectorInstanceId: "other" } }],
+      },
+      { ...project, connectorInstanceId: "other" },
+    ),
+    original,
+  );
+  assert.notEqual(await revision({ title: "Title " }), original);
+  assert.notEqual(await revision({ description: "New" }), original);
+  assert.notEqual(await revision({ comments: [{ ...comment, body: "Edited" }] }), original);
+  assert.notEqual(await revision({ comments: [other] }), original);
+  assert.notEqual(await revision({ comments: [] }), original);
+  assert.equal(
+    await revision({
+      labelIds: ["urgent"],
+      priority: 1,
+      state: { ...state, category: "started" },
+      updatedAtMs: 2,
+      sourceRevision: "later",
+      authorship: { ...authorship, sourceRevision: "later" },
+      comments: [{ ...comment, sourceRevision: "new", authorship: { ...comment.authorship, sourceRevision: "new" } }],
+    }),
+    original,
+  );
+});
+
+test("tracker comment order leaves the revision and the displayed and started text the same", async () => {
+  const another = (id: string, createdAtMs: number) => ({
+    ...comment,
+    id,
+    body: id,
+    createdAtMs,
+    updatedAtMs: createdAtMs,
+    authorship: { ...comment.authorship, sourceObjectId: id },
+  });
+  const early = another("z", 1);
+  const lateFirst = another("a", 2);
+  const lateSecond = another("b", 2);
+  const first = await read({ comments: [lateSecond, lateFirst, early] });
+  const second = await read({ comments: [lateFirst, early, lateSecond] });
+  assert(first.ok && second.ok);
+  assert.equal(first.value.revision, second.value.revision);
+  assert.deepEqual(first.value.text.comments, ["z", "a", "b"]);
+  const { text } = first.value.objective;
+  assert.deepEqual(
+    JSON.parse(text.slice(text.indexOf("\n") + 1)).comments.map((c: { text: string }) => c.text),
+    ["z", "a", "b"],
+  );
 });
 
 // Why: PostgreSQL refuses these signs, and a title must never be what stops a start.
@@ -114,6 +185,20 @@ test("refuse incomplete reads", async () => {
     "EX-1",
   );
   assert.deepEqual(answer, { ok: false, error: "malformed_payload" });
+});
+
+// A stored choice that cannot name exactly one program must never start on the primary profile.
+test("a missing or ambiguous role choice refuses the start", async () => {
+  const ticket = await read();
+  assert.ok(ticket.ok);
+  const profiles = { default: { provider: "claude", model: "test", effort: "high", modelClass: "coding" } } as const;
+  for (const chain of [[], ["default", "other"], ["missing"]]) {
+    const choices = { bindings: { lead: { chain } }, profiles };
+    assert.deepEqual(buildWorkItemStart({ ...project, choices }, entry, ticket.value), {
+      ok: false,
+      error: chain.length === 1 ? "unknown_profile:missing" : "one_profile:lead",
+    });
+  }
 });
 
 // A retry after a text change still starts the same workflow without waiting for type confirmation.
@@ -255,6 +340,24 @@ test("give each try a stable item ID", async () => {
   assert.deepEqual(buildWorkItemStart(project, entry, ticket.value, 2), next);
   for (const n of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1])
     assert(!buildWorkItemStart(project, entry, ticket.value, n).ok);
+});
+
+test("refuse a selected type outside the supported list, even if it is in the pack", () => {
+  assert.deepEqual(chooseWorkType("ticket_with_review", [entry], entry.definition.typeId), {
+    ok: false,
+    error: "unsupported_work_type",
+  });
+});
+
+test("refuse a project type outside the supported list, even with a supported selection", () => {
+  const ticket: WorkTypePackEntry = {
+    ...entry,
+    definition: { ...entry.definition, typeId: "ticket_without_validation" },
+  };
+  assert.deepEqual(chooseWorkType(entry.definition.typeId, [entry, ticket], ticket.definition.typeId), {
+    ok: false,
+    error: "unsupported_work_type",
+  });
 });
 
 test("owner ticket reads accept startable states without checking blockers", async () => {

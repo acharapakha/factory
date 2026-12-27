@@ -19,6 +19,7 @@ import {
 import { clean, openProject, startRun } from "@acharapakha/factory-platform-db/live-run";
 import { aFence, testRunRules } from "@acharapakha/factory-testkit";
 import { type PipelineOptions, pipelineActivities, readInterruption } from "../src/activities/index.ts";
+import { Lab, stage, task } from "./harness.ts";
 
 async function setup(t: TestContext, options: Partial<PipelineOptions> = {}) {
   const project = await openProject(t);
@@ -196,6 +197,53 @@ test("a repeated transition keeps its answer when the item's intake is stored in
   assert.deepEqual(await record({ causation: root }), first);
   await record({ causation: root, effectSeq: 2, fromState: "running", expectedRevision: 1 });
   assert.equal((await readWork(context, "item-1"))?.item?.workType, "ticket-first");
+});
+
+// Why: a repeated resume must leave the same revision for the owner to act on.
+test("a run resume stores one revision under its command even when repeated", async (t) => {
+  const { openAsClient, projectId, context, store, asOwner } = await setup(t);
+  const owner = await openAsClient();
+  const lab = await Lab.open();
+  t.after(() => lab.env.teardown());
+  const plans = { stagePlans: { build: stage(task("t1", "held")) } };
+  // The workflow lab uses a fixed project. Store its transitions in this test's own project.
+  const record = ({ stageEvidence, ...request }: TransitionRecordRequest) =>
+    store({ ...request, projectId, ...(stageEvidence && { stageEvidence: { ...stageEvidence, projectId } }) });
+  await lab.item(plans, { "pipeline.recordTransition.v1": record }, async (item) => {
+    const { runs } = await item.until("running", ({ heldTurnSlots }) => heldTurnSlots === 1);
+    const [runId] = Object.keys(runs) as RunId[];
+    assert.ok(runId);
+    const { itemId } = item;
+    const give = async (variant: "stop" | "resume") => {
+      const operation = variant === "stop" ? "StopWork" : "ResumeWork";
+      let key = "";
+      await acceptCommand(owner, command(variant, operation, itemId), (commandKey) => {
+        key = commandKey;
+        return {
+          contract: "urn:factory:pipeline:OwnerCommand:1",
+          payload: { variant, commandKey, projectId, itemId, runId },
+        };
+      });
+      return () => item.command({ variant, runId }, key);
+    };
+    const stop = await give("stop");
+    await stop();
+    const before = (await readWork(context, itemId))?.item;
+    assert.ok(before);
+    const resume = await give("resume");
+    await resume();
+    await resume();
+    const after = (await readWork(context, itemId))?.item;
+    assert.equal(after?.revision, before.revision + 1);
+    const causes = await asOwner(
+      `select header->'causation'->>'commandId' as id from public.ledger_entries
+       where project_id=$1 and body->>'factType'='item.transition' and header->'causation'->>'commandId'='resume'`,
+      [projectId],
+    );
+    assert.deepEqual(causes, [{ id: "resume" }]);
+    await item.finishRun("t1");
+    assert.equal((await item.result()).item.tag, "closed");
+  });
 });
 
 // Why: the record of a cancel must lead to who asked for it. A key without a stored command proves nobody.

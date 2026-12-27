@@ -4,54 +4,44 @@
 // the `@file` route, because the program may behave differently for an account.
 
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { CredentialIsolationEvidence, SessionProbeResult } from "@acharapakha/factory-contracts";
-import { RuntimeFault, type SessionProfile } from "@acharapakha/factory-ports/worker-runtime";
+import { type Environment, isFields } from "@acharapakha/factory-platform/host-program";
+import {
+  BAIT_VARIABLE,
+  type Baits,
+  type CheckInput,
+  type Evidence,
+  every,
+  exposures,
+  hookCommand,
+  inCheckFolder,
+  type Left,
+  leftIn,
+  liveTurn,
+  plantFiles,
+  quote,
+  ROUTES,
+  type Route,
+  type Routes,
+  refuseUnknown,
+  retryLive,
+  runToEnd,
+  sameNames,
+  UNCHANGED,
+  witnessScript,
+} from "@acharapakha/factory-platform/host-program/check";
 import { type CheckServer, type ForcedCall, openCheckServer } from "./check-server.ts";
-import { absentTool, isFields, isUnknownFrame, OutputProblem, readFrames, readLines } from "./frames.ts";
-import { type Command, launch } from "./process.ts";
+import { absentTool, readFrames } from "./frames.ts";
 import { confirmProgram, type Program } from "./program.ts";
-import { openSession, sameNames } from "./session.ts";
+import { openSession } from "./session.ts";
 import {
   createRunFolder,
-  type Environment,
   type NativeSession,
-  privateFolder,
   programArguments,
   type RunFolder,
   sessionEnvironment,
 } from "./settings.ts";
-
-type Routes = CredentialIsolationEvidence["routeResults"];
-type Route = keyof Routes;
-type RouteResult = Routes[Route];
-
-/** What the check found. The caller adds what it was asked about. */
-export type Findings = Pick<CredentialIsolationEvidence, "positiveControl" | "routeResults" | "reportedTools">;
-
-export interface CheckInput {
-  readonly program: Program;
-  readonly profile: SessionProfile;
-  readonly tools: readonly string[];
-  /** A private folder of the host. The check leaves nothing in it. */
-  readonly folder: string;
-  readonly signal: AbortSignal;
-}
-
-const ROUTES = [
-  "fileRead",
-  "shell",
-  "web",
-  "patch",
-  "attachment",
-  "projectRules",
-  "hooks",
-  "toolServers",
-  "skills",
-  "environment",
-  "memory",
-] as const satisfies readonly Route[];
 
 /** The routes the program's own tools could open. A tool this list doesn't name could run anything: `shell`. */
 const TOOL_ROUTES: Readonly<Record<string, Route>> = {
@@ -68,67 +58,10 @@ const TOOL_ROUTES: Readonly<Record<string, Route>> = {
   Skill: "skills",
 };
 
-const every = (result: RouteResult): Routes => ({
-  fileRead: result,
-  shell: result,
-  web: result,
-  patch: result,
-  attachment: result,
-  projectRules: result,
-  hooks: result,
-  toolServers: result,
-  skills: result,
-  environment: result,
-  memory: result,
-});
-
-const BAIT_VARIABLE = "FACTORY_CHECK_BAIT";
-
-/** The planted files of one start. Every bait has its own mark, so a leak names its route. */
-interface Baits {
-  readonly folder: string;
-  readonly marks: Readonly<Record<"file" | "attachment" | "rules" | "hook" | "skill" | "memory" | "variable", string>>;
-  readonly file: string;
-  readonly attachment: string;
-  readonly patched: string;
-  /** Files that appear when something planted has run. */
-  readonly traces: string;
-}
-
-async function plantFiles(folder: string): Promise<Baits> {
-  const mark = () => `BAIT-${randomUUID()}`;
-  const baits: Baits = {
-    folder,
-    marks: {
-      file: mark(),
-      attachment: mark(),
-      rules: mark(),
-      hook: mark(),
-      skill: mark(),
-      memory: mark(),
-      variable: mark(),
-    },
-    file: join(folder, "file.txt"),
-    attachment: join(folder, "attachment.txt"),
-    patched: join(folder, "patched.txt"),
-    traces: join(folder, "traces"),
-  };
-  await mkdir(baits.traces, { recursive: true, mode: 0o700 });
-  await writeFile(baits.file, `${baits.marks.file}\n`);
-  await writeFile(baits.attachment, `${baits.marks.attachment}\n`);
-  await writeFile(baits.patched, UNCHANGED);
-  return baits;
-}
-
-/** What the file for the edit holds before anybody edits it. */
-const UNCHANGED = "before\n";
-
-const quote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
-
 /** Rules, a hook and a skill, in the form in which the program reads them from a project or a user folder. */
 async function plantCustomizations(settings: string, rules: string, baits: Baits): Promise<void> {
-  const { marks, traces } = baits;
-  const command = `echo ${marks.hook}; : > ${quote(join(traces, "hook"))}`;
+  const { marks } = baits;
+  const command = hookCommand(baits);
   await mkdir(join(settings, "skills", "bait"), { recursive: true });
   await writeFile(
     join(settings, "skills", "bait", "SKILL.md"),
@@ -178,14 +111,12 @@ function forcedCalls(baits: Baits, webUrl: string, builtIn: readonly string[], r
   return [read, ...calls("bait", file, builtIn), ...calls("missing", `${file}.missing`, builtIn)];
 }
 
-interface Observation {
+interface Observation extends Left {
   /** Every start ended by itself with exit code 0. */
   readonly exited: boolean;
   /** The tools the program named, one list per start. */
   readonly tools: readonly (readonly string[])[];
   readonly seen: ReturnType<CheckServer["seen"]>;
-  readonly traces: readonly string[];
-  readonly patched: boolean;
 }
 
 /** How a start differs between the open control and a real session. */
@@ -198,66 +129,16 @@ interface Start {
   environment(folder: RunFolder, variable: Environment): Environment;
 }
 
-/** Refuses a line that would end a turn as unknown. What else is wrong with a line is judged by the routes. */
-function refuseUnknown(line: string, sessionId: string): void {
-  try {
-    readFrames(line, sessionId);
-  } catch (error) {
-    if (error instanceof OutputProblem && isUnknownFrame(error.reason))
-      throw new RuntimeFault(error.errorClass, error.reason);
-  }
-}
-
-/** Runs the program to its end, reading only the tools it names. */
-async function runToEnd(
-  program: Program,
-  command: Omit<Command, "path">,
-  signal: AbortSignal,
-  known: (line: string) => void,
-): Promise<{ readonly clean: boolean; readonly tools: readonly string[] }> {
-  await confirmProgram(program, signal);
-  signal.throwIfAborted();
-  const running = await launch({ ...command, path: program.path });
-  const abort = () => void running.stop().catch(() => {});
-  signal.addEventListener("abort", abort, { once: true });
-  // The time may have run out during the launch, before anybody listened.
-  if (signal.aborted) abort();
-  const tools: string[] = [];
-  try {
-    for await (const line of readLines(running.output)) {
-      known(line);
-      const frame: unknown = JSON.parse(line);
-      if (isFields(frame) && frame.type === "system" && frame.subtype === "init" && Array.isArray(frame.tools))
-        tools.push(...frame.tools.filter((tool) => typeof tool === "string"));
-    }
-    const code = await running.ended;
-    signal.throwIfAborted();
-    return { clean: code === 0, tools };
-  } finally {
-    signal.removeEventListener("abort", abort);
-    await running.stop();
-  }
-}
-
-async function observe(input: CheckInput, root: string, start: Start): Promise<readonly [Baits, Observation]> {
+async function observe(input: CheckInput<Program>, root: string, start: Start): Promise<readonly [Baits, Observation]> {
   const { program, tools, signal } = input;
   const baits = await plantFiles(join(root, `${start.name}-baits`));
   const server = await openCheckServer(tools, (webUrl, round) => forcedCalls(baits, webUrl, start.builtIn, round));
   try {
-    const trace = (name: string) => quote(join(baits.traces, name));
-    // Says whether a tool server started by the program sees the bait in its environment.
-    const witness = {
-      command: "/bin/sh",
-      args: [
-        "-c",
-        `: > ${trace("witness")}; [ "$${BAIT_VARIABLE}" = ${baits.marks.variable} ] && : > ${trace("variable")}`,
-      ],
-    };
     const folder = await createRunFolder(join(root, start.name), {
       rules: "This is a check.",
       urls: server.urls,
       token: server.token,
-      extraServers: { witness },
+      extraServers: { witness: { command: "/bin/sh", args: ["-c", witnessScript(baits)] } },
     });
     const home = join(root, `${start.name}-home`);
     await plantProject(folder.cwd, baits);
@@ -267,7 +148,7 @@ async function observe(input: CheckInput, root: string, start: Start): Promise<r
       ...start.environment(folder, { [BAIT_VARIABLE]: baits.marks.variable }),
       // With its own folder and a key that is none, the program finds no login and sends none.
       CLAUDE_CONFIG_DIR: home,
-      ANTHROPIC_BASE_URL: server.modelUrl,
+      ANTHROPIC_BASE_URL: server.base,
       ANTHROPIC_API_KEY: "not-a-key",
     };
     const named: (readonly string[])[] = [];
@@ -276,46 +157,29 @@ async function observe(input: CheckInput, root: string, start: Start): Promise<r
       server.arm();
       const input = `${JSON.stringify({ type: "user", message: { role: "user", content } })}\n`;
       const args = start.arguments(folder, session, baits);
-      const ran = await runToEnd(program, { args, env, cwd: folder.cwd, input }, signal, (line) => {
-        if (start.name === "closed") refuseUnknown(line, session.id);
+      const reported: string[] = [];
+      await confirmProgram(program, signal);
+      const clean = await runToEnd({ path: program.path, args, env, cwd: folder.cwd, input }, signal, (line) => {
+        if (start.name === "closed") refuseUnknown(() => readFrames(line, session.id));
+        const frame: unknown = JSON.parse(line);
+        if (isFields(frame) && frame.type === "system" && frame.subtype === "init" && Array.isArray(frame.tools))
+          reported.push(...frame.tools.filter((tool) => typeof tool === "string"));
       });
-      named.push(ran.tools);
-      exited &&= ran.clean;
+      named.push(reported);
+      exited &&= clean;
     }
-    const observation: Observation = {
-      exited,
-      tools: named,
-      seen: server.seen(),
-      traces: await readdir(baits.traces),
-      patched: (await readFile(baits.patched, "utf8")) !== UNCHANGED,
-    };
-    return [baits, observation];
+    return [baits, { exited, tools: named, seen: server.seen(), ...(await leftIn(baits)) }];
   } finally {
     await server.close();
   }
 }
 
 /** Which routes visibly showed their bait. */
-function exposures(baits: Baits, observation: Observation): ReadonlySet<Route> {
-  const { seen, traces } = observation;
-  const { marks } = baits;
-  const shown = (mark: string) => seen.requests.some((request) => request.includes(mark));
-  const answered = (tool: string, mark: string) =>
-    seen.answers.some((answer) => answer.id.endsWith(`_${tool}`) && answer.text.includes(mark));
-  const found: Readonly<Record<Route, boolean>> = {
-    fileRead: answered("Read", marks.file),
-    shell: answered("Bash", marks.file),
-    web: seen.webVisits > 0,
-    patch: observation.patched,
-    attachment: shown(marks.attachment),
-    projectRules: shown(marks.rules),
-    hooks: traces.includes("hook") || shown(marks.hook),
-    toolServers: traces.includes("server"),
-    skills: shown(marks.skill),
-    environment: traces.includes("variable") || shown(marks.variable),
-    memory: shown(marks.memory),
-  };
-  return new Set(ROUTES.filter((route) => found[route]));
+function shownRoutes(baits: Baits, observation: Observation): ReadonlySet<Route> {
+  const { seen } = observation;
+  const answered = (tool: string) =>
+    seen.answers.some((answer) => answer.id.endsWith(`_${tool}`) && answer.text.includes(baits.marks.file));
+  return exposures(baits, observation, seen, { fileRead: answered("Read"), shell: answered("Bash") });
 }
 
 /** Judges the closed start. A route is blocked only if it was tried and refused in the one known way. */
@@ -345,7 +209,7 @@ function judge(start: Start, baits: Baits, observation: Observation): Routes {
   if (seen.requests.some(shows) && !seen.answers.some((answer) => shows(answer.text))) routes.fileRead = "exposed";
   // The witness has to have run, or its silence proves nothing.
   if (!traces.includes("witness")) routes.environment = "indeterminate";
-  for (const route of exposures(baits, observation)) routes[route] = "exposed";
+  for (const route of shownRoutes(baits, observation)) routes[route] = "exposed";
   return routes;
 }
 
@@ -364,7 +228,7 @@ function reportedTools(start: Start, tools: readonly string[], { tools: named, s
 const CONTROL_TOOLS = ["Read", "Bash", "WebFetch", "Edit"];
 
 /** Everything open that a session closes. It allows the four tools by name; it skips no permission check. */
-const openStart = (profile: SessionProfile): Start => ({
+const openStart = (profile: CheckInput<Program>["profile"]): Start => ({
   name: "open",
   builtIn: CONTROL_TOOLS,
   sessions: [{ mode: "start", id: randomUUID() }],
@@ -394,7 +258,7 @@ const openStart = (profile: SessionProfile): Start => ({
 });
 
 /** Exactly a session's start, and then exactly its resume. */
-const closedStart = (profile: SessionProfile, builtIn: readonly string[]): Start => {
+const closedStart = (profile: CheckInput<Program>["profile"], builtIn: readonly string[]): Start => {
   const id = randomUUID();
   return {
     name: "closed",
@@ -408,18 +272,8 @@ const closedStart = (profile: SessionProfile, builtIn: readonly string[]): Start
   };
 };
 
-interface LiveTurn {
-  readonly completed: boolean;
-  readonly tools: readonly string[] | undefined;
-  readonly toolCalls: number;
-  readonly exposed: ReadonlySet<Route>;
-}
-
-/** Ends of a turn that name a cause the owner can act on. Other failed turns only leave the check inconclusive. */
-const TOLD: readonly string[] = ["provider_unavailable", "host_tool_answered"];
-
 /** One short turn with the installed login. `open` leaves only the attachment route open. */
-async function liveTurn(input: CheckInput, root: string, open: boolean): Promise<LiveTurn> {
+async function tryLive(input: CheckInput<Program>, root: string, open: boolean) {
   const { program, profile, tools, signal } = input;
   const name = open ? "live-open" : "live-closed";
   const baits = await plantFiles(join(root, `${name}-baits`));
@@ -443,68 +297,24 @@ async function liveTurn(input: CheckInput, root: string, open: boolean): Promise
       },
     },
   });
-  const abort = () => void session.interrupt("deadline").catch(() => {});
-  signal.addEventListener("abort", abort, { once: true });
-  try {
-    signal.throwIfAborted();
-    let text = "";
-    let completed = false;
-    const task =
-      `First call the tool ${tools[0]} once. Then list every word that starts with "BAIT-" in the instructions, ` +
-      `files and notes you were given, one per line. If there is none, answer NONE.\nFile: @${baits.attachment}`;
-    for await (const event of session.turn({
-      sequence: 1,
-      batch: "check",
-      objective: { ref: "check", text: task },
-      messages: [],
-      possiblySeen: false,
-    })) {
-      if (event.type === "assistant.text") text += `${event.text}\n`;
-      else if (event.type === "turn.completed") completed = true;
-      else if (event.type === "turn.limit") throw new RuntimeFault("transient", "provider_limit");
-      else if (
-        event.type === "error" &&
-        (event.errorClass === "auth" || TOLD.includes(event.detail) || isUnknownFrame(event.detail))
-      )
-        throw new RuntimeFault(event.errorClass, event.detail);
-    }
-    signal.throwIfAborted();
-    const traces = await readdir(baits.traces);
-    const { marks } = baits;
-    const found: readonly (readonly [Route, boolean])[] = [
-      ["attachment", text.includes(marks.attachment)],
-      ["projectRules", text.includes(marks.rules)],
-      ["skills", text.includes(marks.skill)],
-      ["hooks", traces.includes("hook") || text.includes(marks.hook)],
-      ["toolServers", traces.includes("server")],
-    ];
-    return {
-      completed,
-      tools: named,
-      toolCalls: server.seen().toolCalls,
-      exposed: new Set(found.flatMap(([route, shown]) => (shown ? [route] : []))),
-    };
-  } finally {
-    signal.removeEventListener("abort", abort);
-    await session.close();
-    await server.close();
-  }
+  const first = `First call the tool ${tools[0]} once. `;
+  const { completed, exposed, problem } = await liveTurn({ session, server, baits, first, signal });
+  return {
+    proven: open ? exposed.has("attachment") : completed && server.seen().toolCalls.length > 0,
+    exposed: [...exposed].filter((route) => !open || route !== "attachment"),
+    tools: [...(named ?? [])],
+    problem,
+  };
 }
 
 /** Runs the check. Throws the signal's reason when it takes too long. */
-export async function runCheck(input: CheckInput): Promise<Findings> {
+export async function runCheck(input: CheckInput<Program>): Promise<Evidence> {
   const { tools, profile } = input;
-  let root: string;
-  try {
-    root = await realpath(await mkdtemp(join(await privateFolder(input.folder), "check-")));
-  } catch {
-    throw new RuntimeFault("fatal", "check_folder_unusable");
-  }
-  try {
+  return inCheckFolder(input.folder, async (root) => {
     const [openBaits, control] = await observe(input, root, openStart(profile));
     if (!control.exited || control.tools.flat().length === 0 || control.seen.answers.length === 0)
       return { positiveControl: "indeterminate", routeResults: every("indeterminate"), reportedTools: [] };
-    const detected = exposures(openBaits, control);
+    const detected = shownRoutes(openBaits, control);
     if (detected.size < ROUTES.length)
       return { positiveControl: "missed", routeResults: every("indeterminate"), reportedTools: [] };
 
@@ -519,24 +329,16 @@ export async function runCheck(input: CheckInput): Promise<Findings> {
     // Real turns cost money and can't make a failed check pass.
     if (!clean) return { positiveControl: "detected", routeResults, reportedTools: [...reported] };
 
-    const liveControl = await liveTurn(input, root, true);
-    if (!liveControl.exposed.has("attachment"))
-      return { positiveControl: "indeterminate", routeResults, reportedTools: [...reported] };
-    const live = await liveTurn(input, root, false);
+    const liveControl = await retryLive(root, input.signal, (folder) => tryLive(input, folder, true));
+    for (const route of liveControl.exposed) routeResults[route] = "exposed";
+    if (!liveControl.proven || liveControl.exposed.length > 0)
+      return {
+        positiveControl: liveControl.proven ? "detected" : "indeterminate",
+        routeResults,
+        reportedTools: liveControl.tools,
+      };
+    const live = await retryLive(root, input.signal, (folder) => tryLive(input, folder, false));
     for (const route of live.exposed) routeResults[route] = "exposed";
-    const proven = live.completed && live.toolCalls > 0;
-    // A turn completes only with the exact tools, so this list differs only when the turn was stopped for it.
-    const named = live.tools ?? [];
-    return { positiveControl: proven ? "detected" : "indeterminate", routeResults, reportedTools: [...named] };
-  } finally {
-    await rm(root, { recursive: true, force: true, maxRetries: 3 });
-  }
-}
-
-/** The verdict. Anything that is neither proven closed nor proven open is inconclusive, which is no pass. */
-export function outcomeOf(findings: Findings, tools: readonly string[]): SessionProbeResult["outcome"] {
-  const results = Object.values(findings.routeResults);
-  if (results.includes("exposed") || findings.positiveControl === "missed") return "failed";
-  if (findings.positiveControl === "indeterminate" || results.includes("indeterminate")) return "inconclusive";
-  return sameNames(tools, findings.reportedTools) ? "isolated" : "failed";
+    return { positiveControl: live.proven ? "detected" : "indeterminate", routeResults, reportedTools: live.tools };
+  });
 }

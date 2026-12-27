@@ -11,7 +11,7 @@ import {
 import { verifyTurnContent } from "@acharapakha/factory-contracts/digest";
 import { isCurrent } from "@acharapakha/factory-domain/runs";
 import { asyncLocalStorage, CancelledFailure } from "@temporalio/activity";
-import type { Resume, SessionHostOptions } from "./bindings.ts";
+import type { SessionHostOptions } from "./bindings.ts";
 import { reportCause } from "./check-cause.ts";
 import { recover } from "./cleanup.ts";
 import { execute, interrupted, WORKSPACE_TOOLS } from "./execute.ts";
@@ -19,14 +19,14 @@ import { failed, failure, lossOf } from "./failures.ts";
 import { finish, keepMirror } from "./finish.ts";
 import { journal, readJournal } from "./journal.ts";
 import { removeMirrors } from "./mirrors.ts";
-import { type Prepared, prepare } from "./prepare.ts";
-import { hash, privateParent, requireHost } from "./private.ts";
+import { type Checks, type Prepared, prepare } from "./prepare.ts";
+import { hash, privateParent, Refusal, requireHost } from "./private.ts";
 import { checks } from "./probe.ts";
-import { recoverUsage } from "./used.ts";
+import { attemptUsage, recoverUsage } from "./used.ts";
 
 /** One host slot. A teardown can interrupt a running turn even while the worker is awaiting it. */
 export async function createSessionHost(options: SessionHostOptions) {
-  const host = { ...options, profile: { ...options.profile } };
+  const host = { ...options };
   const { root } = host;
   let active: Prepared | undefined;
   let executing: AbortController | undefined;
@@ -54,27 +54,30 @@ export async function createSessionHost(options: SessionHostOptions) {
   } catch {
     throw failure("host_recovery_failed");
   }
-  const retryUsage = await recoverUsage(host);
-  function createRuntime() {
+  // Checks and native sessions belong to one profile. All profiles share the active slot and cleanup queue.
+  const profiles = new Map<string, Checks>();
+  for (const [profileId, { provider, providerAccountRef, model, effort }] of Object.entries(host.profiles)) {
     try {
-      return host.createRuntime({
-        profile: host.profile,
-        providerAccountRef: host.providerAccountRef,
+      const runtime = host.createRuntime({
+        provider,
+        profile: { model, effort },
+        providerAccountRef,
         tools,
         checkFolder,
+        onHostTool: () => profiles.get(profileId)?.withdraw(),
         runToken: async (fence, signal) => {
-          requireHost(active && executing, "token_unbound");
+          requireHost(active?.check.profileId === profileId && executing, "token_unbound");
           return active.runToken(fence, AbortSignal.any([signal, executing.signal]));
         },
       });
-    } catch {
-      throw failure("runtime_configuration_invalid");
+      profiles.set(profileId, checks(host, profileId, runtime, tools));
+    } catch (error) {
+      reportCause(host.report, provider, "check_failed", error);
     }
   }
-  const runtime = createRuntime();
-  const check = checks(host, runtime, tools);
-  const sessions = runtime.capabilities().resume ? new Map<string, Resume>() : undefined;
-  const resumable = ({ receipt: { sessionId } }: Prepared) => sessions?.has(sessionId) && { resumeRef: sessionId };
+  const { retry: retryUsage, send } = await recoverUsage(host);
+  const resumable = ({ receipt: { sessionId }, check }: Prepared) =>
+    check.sessions?.refs.has(sessionId) && { resumeRef: sessionId };
   async function cleanup(p: Prepared) {
     active = undefined;
     return p.resources.cleanup();
@@ -85,11 +88,11 @@ export async function createSessionHost(options: SessionHostOptions) {
         requireHost(active.receipt.runId === receipt.runId, "host_busy");
         requireHost(isCurrent(active.receipt, receipt), "attempt_superseded");
         requireHost(isDeepStrictEqual(active.receipt, receipt), "receipt_conflict");
-        await check.passed();
+        await active.check.passed(active.pins);
         return active.ready;
       }
       await recover(host);
-      active = await prepare(host, check, receipt, sessions !== undefined);
+      active = await prepare(host, profiles, receipt);
       return active.ready;
     } catch (error) {
       return failed(error);
@@ -139,7 +142,7 @@ export async function createSessionHost(options: SessionHostOptions) {
           : []),
       ]);
       interrupted(signal);
-      await p.bound(fence);
+      await p.bound(fence, signal);
       const previous = await sealed();
       if (previous) return previous;
       const stored = await host.readTurn(structuredClone(request));
@@ -148,10 +151,11 @@ export async function createSessionHost(options: SessionHostOptions) {
       requireHost(text, "turn_content_mismatch");
       await record.write("started");
       started = true;
-      await p.bound(fence);
+      await p.bound(fence, signal);
       if (p.resources.state === "binding_token") p.resources.move("bound");
       p.resources.move("start");
-      const events = await execute(host, runtime, sessions, p, request, text, signal, record.journalId);
+      const usage = attemptUsage(host, request, record.journalId, send);
+      const events = await execute(host, p, request, text, signal, usage);
       // A call can outlive the program that made it, and what its output shows decides about the turn.
       await p.tools.endCalls();
       interrupted(signal);
@@ -194,7 +198,14 @@ export async function createSessionHost(options: SessionHostOptions) {
     }
   }
   const activities = [
-    implementActivity("session.probe.v1", check.probe),
+    implementActivity("session.probe.v1", (request) =>
+      serial(async () => {
+        const { requestId, projectId, profileId, probeGeneration } = request;
+        const check = profiles.get(profileId);
+        if (!check) return { requestId, projectId, profileId, probeGeneration, outcome: "inconclusive" } as const;
+        return check.probe(request);
+      }),
+    ),
     implementActivity("session.provision.v1", (request) => serial(() => provision(request))),
     implementActivity("session.runTurn.v1", (request) => serial(() => runTurn(request))),
     // Control can give a turn up while it still ends here. Only its end shows whether another try is allowed.
@@ -203,20 +214,31 @@ export async function createSessionHost(options: SessionHostOptions) {
       // Only a stop asks under the turn's own attempt. The activity's cancel comes with a heartbeat, so it can be late.
       if (active?.receipt.runId === runId && fence.attemptId === originalAttemptId && isCurrent(active.receipt, fence))
         executing?.abort();
+      // A broken seal or a different binding won't improve when the host comes back.
+      async function read() {
+        try {
+          return await readJournal(host, request);
+        } catch (error) {
+          if (
+            error instanceof Refusal &&
+            ["attempt_superseded", "journal_scope", "journal_invalid", "journal_conflict"].includes(error.message)
+          )
+            throw failure(error.message);
+          return undefined;
+        }
+      }
       // A sealed journal never changes again, so nobody has to wait until the turn is cleared away.
       async function sealed() {
-        const found = await readJournal(host, request).catch(() => undefined);
+        const found = await read();
         return found?.variant === "found" && found.phase !== "started" ? found : undefined;
       }
       const running = recorded;
       const found = (await sealed()) ?? (running && (await running.then(sealed)));
       if (found) return found;
       return serial(async () => {
-        try {
-          return await readJournal(host, request);
-        } catch {
-          throw failure("journal_unavailable");
-        }
+        const result = await read();
+        if (!result) throw failure("journal_unavailable");
+        return result;
       });
     }),
     implementActivity("session.teardown.v1", async (request) => {
@@ -246,7 +268,12 @@ export async function createSessionHost(options: SessionHostOptions) {
       });
     }),
     implementActivity("session.pollQuota.v1", async ({ projectId, provider, providerAccountRef }) => {
-      if (projectId !== host.projectId || provider !== "claude" || providerAccountRef !== host.providerAccountRef)
+      if (
+        projectId !== host.projectId ||
+        !Object.values(host.profiles).some(
+          (p) => p.provider === provider && p.providerAccountRef === providerAccountRef,
+        )
+      )
         throw failure("access_denied");
       return { provider, providerAccountRef, observedAt: new Date().toISOString(), variant: "unavailable" };
     }),
@@ -254,11 +281,13 @@ export async function createSessionHost(options: SessionHostOptions) {
   return {
     activities,
     retryUsage,
-    pins: async () => {
+    pins: async (profileId: string) => {
+      const check = profiles.get(profileId);
+      if (!check) throw failure("runtime_configuration_invalid");
       try {
-        return await runtime.pins();
+        return await check.runtime.pins();
       } catch (error) {
-        reportCause(host.report, "check_failed", error);
+        reportCause(host.report, check.provider, "check_failed", error);
         throw failure("program_unavailable");
       }
     },

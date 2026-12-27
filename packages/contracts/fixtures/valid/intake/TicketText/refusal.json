@@ -1,0 +1,7 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "key": "EX-1",
+    "answer": { "variant": "refusal", "reason": "closed_ticket" }
+  }
+}

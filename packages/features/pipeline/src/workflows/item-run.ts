@@ -453,6 +453,8 @@ export class ItemRun {
     const own = task && "runId" in task && task.runId === runId ? task : undefined;
     // The owner has to find out how the value got there, so the item says it. `follow` has noted it.
     if (endedBy(error, SHOWN)) return;
+    if (endedBy(error, "brief_withheld")) return this.#endsWith("brief_withheld");
+    if (endedBy(error, "journal_unread")) return this.#endsWith("journal_unread");
     if (own && !this.#mayFail()) {
       // The item has one profile for a task, so a successor would meet the provider the run just had to leave.
       if (outcome?.variant === "superseded") {
@@ -709,9 +711,8 @@ export class ItemRun {
     if ("runId" in command && command.runId !== undefined) {
       this.#notStopped(command.runId);
       if (command.variant === "stop") state.stoppedRuns = [...state.stoppedRuns, command.runId];
-      // A resume names the revision it was decided on, so one from before this stop must not undo it. Stored first:
-      // whoever sees the run stopping also sees the new revision.
-      if (command.variant === "stop" && patched("stop-raises-revision"))
+      // Store before signalling. An earlier resume must not undo a stop, nor an earlier cancel a resume.
+      if (command.variant === "resume" || (command.variant === "stop" && patched("stop-raises-revision")))
         await this.#record(state.item, { commandKey: command.commandKey });
       return this.commandRun(command.runId, command.variant, cause);
     }

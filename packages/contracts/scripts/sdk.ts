@@ -62,11 +62,17 @@ export function targetField(path: string, schema: JsonObject): string | undefine
     ["/approvals/{id}/question", "approvalId"],
     ["/approvals/{id}/mark", "approvalId"],
     ["/approvals/{id}/returns", "approvalId"],
+    ["/tickets/{id}", "key"],
     ["/human-steps/{id}", "stepId"],
     ["/queue/{requestId}", "requestId"],
   ] as const)
     if (path.endsWith(suffix)) return hasId(field) ? field : undefined;
-  const kind = path.includes("/work/{id}") ? "ItemId" : path.includes("/runs/{id}") ? "RunId" : undefined;
+  const kind =
+    path.includes("/work/{id}") || path.endsWith("/items/{id}/result")
+      ? "ItemId"
+      : path.includes("/runs/{id}")
+        ? "RunId"
+        : undefined;
   if (!kind) return undefined;
   const candidates = kind === "RunId" ? ["runId"] : path.endsWith("/spend") ? ["rootItemId"] : ["itemId", "itemRef"];
   const fields = candidates.filter((key) => {

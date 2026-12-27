@@ -1,29 +1,18 @@
 // Reads the program's output: one JSON object per line. A line this file doesn't know stops the turn, because
 // it means the program changed.
 
-import type { RuntimeErrorClass } from "@acharapakha/factory-ports/worker-runtime";
-import { SERVERS } from "./settings.ts";
-
-const FRAME_BYTES = 16 * 1024 * 1024;
-const TURN_BYTES = 256 * 1024 * 1024;
-
-/** Why the output can't be used: a class and a fixed code, never the output itself. */
-export class OutputProblem extends Error {
-  readonly errorClass: RuntimeErrorClass;
-  readonly reason: string;
-
-  constructor(errorClass: RuntimeErrorClass, reason: string) {
-    super(reason);
-    this.errorClass = errorClass;
-    this.reason = reason;
-  }
-}
-
-export interface Usage {
-  readonly inputTokens?: number;
-  readonly outputTokens?: number;
-  readonly cachedTokens?: number;
-}
+import {
+  count,
+  type Fields,
+  isFields,
+  OutputProblem,
+  parseLine,
+  readNamed,
+  SERVERS,
+  text,
+  type Usage,
+  unknown,
+} from "@acharapakha/factory-platform/host-program";
 
 /** Why the program says that a turn failed. `unknown`: in words this file doesn't know. */
 export type Cause = "quota" | "rate" | "login" | "provider" | "conversation" | "unknown";
@@ -42,45 +31,7 @@ export type Frame =
   /** The model named a tool that isn't one of a server. The program doesn't say here what became of the call. */
   | { readonly kind: "stray"; readonly id: string; readonly tool: string; readonly done: boolean }
   | { readonly kind: "completed"; readonly usage: Usage }
-  | { readonly kind: "failed"; readonly cause: Cause };
-
-type Fields = Readonly<Record<string, unknown>>;
-
-export const isFields = (value: unknown): value is Fields =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
-const UNKNOWN = "unknown_frame";
-const unknown = () => new OutputProblem("adapter_incompatible", UNKNOWN);
-
-/** Whether a reason says that a line was unknown. Its name follows, when it has one. */
-export const isUnknownFrame = (reason: string): boolean => reason === UNKNOWN || reason.startsWith(`${UNKNOWN}_`);
-
-const NAME = /^[A-Za-z0-9_.]{1,64}$/;
-/** The longest reason that a lost turn can carry. */
-const REASON_LENGTH = 64;
-
-/** Names an unknown line by its type and the type of its item. Nothing else of a line may reach a stored reason. */
-function named({ type, item }: Fields): OutputProblem {
-  const names: string[] = [];
-  for (const name of [type, isFields(item) ? item.type : undefined]) {
-    if (typeof name !== "string" || !NAME.test(name)) break;
-    names.push(name.toLowerCase().replaceAll(".", "_"));
-  }
-  return new OutputProblem("adapter_incompatible", [UNKNOWN, ...names].join("_").slice(0, REASON_LENGTH));
-}
-
-function text(fields: Fields, name: string): string {
-  const value = fields[name];
-  if (typeof value !== "string" || value === "") throw unknown();
-  return value;
-}
-
-function count(fields: Fields, name: string): number | undefined {
-  const value = fields[name];
-  if (value === undefined || value === null) return undefined;
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) throw unknown();
-  return value;
-}
+  | { readonly kind: "failed"; readonly cause: Cause; readonly usage: Usage };
 
 /** Runs the model's script and waits for it. The calls inside the script have lines of their own. */
 const DISPATCH: readonly string[] = ["exec", "wait"];
@@ -153,6 +104,20 @@ const CAUSES: readonly (readonly [words: RegExp, cause: Cause])[] = [
   [/^Codex ran out of room in the model's context window/, "conversation"],
 ];
 
+/** The program already includes cache reads and writes in its input total. */
+function counts(usage: Fields): Usage {
+  const input = count(usage, "input_tokens");
+  const output = count(usage, "output_tokens");
+  const cached = count(usage, "cached_input_tokens");
+  const written = count(usage, "cache_write_input_tokens");
+  return {
+    ...(input === undefined ? {} : { inputTokens: input }),
+    ...(output === undefined ? {} : { outputTokens: output }),
+    ...(cached === undefined ? {} : { cachedTokens: cached }),
+    ...(written === undefined ? {} : { cacheWriteTokens: written }),
+  };
+}
+
 function known(fields: Fields): readonly Frame[] {
   switch (fields.type) {
     case "thread.started":
@@ -169,74 +134,25 @@ function known(fields: Fields): readonly Frame[] {
     case "turn.completed": {
       const { usage } = fields;
       if (!isFields(usage)) throw unknown();
-      const input = count(usage, "input_tokens");
-      const output = count(usage, "output_tokens");
-      const cached = count(usage, "cached_input_tokens");
-      return [
-        {
-          kind: "completed",
-          usage: {
-            ...(input === undefined ? {} : { inputTokens: input }),
-            ...(output === undefined ? {} : { outputTokens: output }),
-            ...(cached === undefined ? {} : { cachedTokens: cached }),
-          },
-        },
-      ];
+      return [{ kind: "completed", usage: counts(usage) }];
     }
     case "turn.failed": {
       const said = isFields(fields.error) && typeof fields.error.message === "string" ? fields.error.message : "";
-      return [{ kind: "failed", cause: CAUSES.find(([words]) => words.test(said))?.[1] ?? "unknown" }];
+      const cause = CAUSES.find(([words]) => words.test(said))?.[1] ?? "unknown";
+      const usage = isFields(fields.usage) ? counts(fields.usage) : {};
+      return [{ kind: "failed", cause, usage }];
     }
     default:
       throw unknown();
   }
 }
 
+/** The program writes the name of a type with points. */
+const typeName = (type: unknown) => (typeof type === "string" ? type.replaceAll(".", "_") : type);
+
 /** What one line says. Lines that only report progress give nothing. */
 export function readFrames(line: string): readonly Frame[] {
-  let fields: unknown;
-  try {
-    fields = JSON.parse(line);
-  } catch {
-    throw unknown();
-  }
-  if (!isFields(fields)) throw unknown();
-  try {
-    return known(fields);
-  } catch (error) {
-    throw error instanceof OutputProblem && error.reason === UNKNOWN ? named(fields) : error;
-  }
-}
-
-/** Cuts the output into lines, whatever the pipe's chunks are. A line is decoded once it is whole. */
-export async function* readLines(output: AsyncIterable<Uint8Array>): AsyncGenerator<string> {
-  const decoder = new TextDecoder("utf-8", { fatal: true });
-  const decode = (parts: readonly Uint8Array[]): string => {
-    try {
-      return decoder.decode(Buffer.concat(parts));
-    } catch {
-      throw new OutputProblem("adapter_incompatible", "output_not_utf8");
-    }
-  };
-  let parts: Uint8Array[] = [];
-  let held = 0;
-  let total = 0;
-  for await (const chunk of output) {
-    total += chunk.length;
-    if (total > TURN_BYTES) throw new OutputProblem("fatal", "turn_too_large");
-    let from = 0;
-    for (let end = chunk.indexOf(0x0a); end >= 0; end = chunk.indexOf(0x0a, from)) {
-      if (held + end - from > FRAME_BYTES) throw new OutputProblem("fatal", "frame_too_large");
-      parts.push(chunk.subarray(from, end));
-      const line = decode(parts);
-      parts = [];
-      held = 0;
-      from = end + 1;
-      if (line !== "") yield line;
-    }
-    parts.push(chunk.subarray(from));
-    held += chunk.length - from;
-    if (held > FRAME_BYTES) throw new OutputProblem("fatal", "frame_too_large");
-  }
-  if (held > 0) throw new OutputProblem("transient", "output_cut_off");
+  const fields = parseLine(line);
+  const { type, item } = fields;
+  return readNamed([typeName(type), isFields(item) ? typeName(item.type) : undefined], () => known(fields));
 }

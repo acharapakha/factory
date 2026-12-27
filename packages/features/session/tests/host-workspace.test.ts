@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import type { ChangeSummary } from "@acharapakha/factory-contracts";
 import { removeEndedMirrors } from "../src/activities/host/index.ts";
-import { email, execution, fixtureHost, hash } from "./host-fixture.ts";
+import { execution, fixtureHost, hash, secondEmail } from "./host-fixture.ts";
 
 export function git(cwd: string, ...args: string[]) {
   return execFileSync(
@@ -151,8 +151,8 @@ for (const [corrects, does, files, continued = false] of [
   });
 
 // Why: the agent wrote the address into its commit, so it has it. Another try could commit it in another form.
-test("a commit with the account address ends the turn for good", async (t) => {
-  const f = changed(t, email);
+test("a commit with another account address ends the turn for good", async (t) => {
+  const f = changed(t, secondEmail);
   const a = await f.open();
   await a.ready();
   await assert.rejects(a.run(execution), (error: { details?: { reason?: string }[] }) => {

@@ -7,7 +7,9 @@ const NOT_AS_CHECKED =
   "again: it checks the program and says how to go on. Then start the ticket again.";
 
 /** What a stored reason means for the owner. The code itself is always shown with it. */
-const REASONS = new Map<string, string>([
+export const REASONS = new Map<string, string>([
+  ["writer_finished", "The writer has finished. Use send-back at approval."],
+  ["conversation_full", "The conversation is full."],
   // Why an item ended.
   ["ci_wait_exhausted", "The time for the checks and the merge was over. Nothing was merged."],
   ["ci_never_started", "No check ever appeared for this commit. Nothing was merged. Does the repository run CI?"],
@@ -94,6 +96,14 @@ const REASONS = new Map<string, string>([
     "The agent met a value that must stay secret, such as a login or the address of your account. The output was withheld, and the work was stopped. Find out how the value got into the repository or the commands before you start the ticket again.",
   ],
   [
+    "brief_withheld",
+    "The factory withheld the research brief and stopped the run. The secret scan found a possible secret or could not finish. Check the source files and the scanner before you try again.",
+  ],
+  [
+    "journal_unread",
+    "After five minutes the factory still could not read how the agent's last turn ended. Check the runner and the agent's work before you start the ticket again.",
+  ],
+  [
     "run_end_unproven",
     "An agent's run ended, but it could not be shown that nothing of it goes on and that the agent met no value that must stay secret. So the work was stopped, too. Check that the factory's runner works, and look for such a value in the repository before you start the ticket again.",
   ],
@@ -162,34 +172,52 @@ const REASONS = new Map<string, string>([
     "workflow_gone_while_shipping",
     "You ended it after its workflow had stopped without storing an end. It was shipping, so the change may be merged. Check the repository.",
   ],
+  [
+    "workflow_end_unproven",
+    "You ended the item without proof that all its workflows stopped. They may still run and publish changes. Check the repository before starting more work.",
+  ],
   // Why a cancel was refused.
   [
     "workflow_missing",
-    "The workflow server does not know this item, though it was at work less than seven days ago. Nothing was ended. Check that the factory uses the right server, and that the server's data was not deleted.",
+    "The factory could not find a workflow or part of its history. The item stays open. Check the original server and namespace and restore missing data if possible. Its workflows may still run and publish changes.",
   ],
   // Why a start was refused.
+  ["ticket_changed", "The ticket has changed since you saw it. Nothing was started."],
   ["source_update_failed", "The repository could not be updated, so the work had no current state to start from."],
   ["ticket_not_stored", "The text of the ticket could not be stored. Check the factory's file folder."],
   ["start_not_delivered", "The start could not be delivered. Start the ticket again."],
   ["open_item", "Another ticket of this project is still at work. Wait for its end or cancel it."],
   ["project_changed", "The project got another file while the ticket was read. Start the ticket again."],
+  ["profile_missing", "The release lacks the chosen profile. Check the program and run project setup again."],
+  [
+    "profile_not_checked",
+    "The runner has no matching check for the chosen profile. Check the runner log and restart the factory.",
+  ],
   ["project_not_set_up", "This project is not set up for tickets."],
   ["closed_ticket", "The ticket is closed or archived."],
   ["outside_project", "The ticket belongs to a team outside this project."],
   ["not_found", "The tracker has no such ticket."],
   ["ticket_too_large", "The ticket and its comments are too long."],
-  ["work_type_mismatch", "This project uses another work type."],
-  ["unsupported_work_type", "The project's work type needs steps that are not supported yet."],
+  [
+    "work_type_release_mismatch",
+    "Let any open ticket finish or cancel it. Then stop the factory and run pnpm factory:up again so setup can activate the installed version.",
+  ],
+  ["review_weakened", "This work type weakens the review that the project requires for a change."],
+  ["work_type_mismatch", "This ticket is already at work under another work type. Wait for its end or cancel it."],
+  ["unsupported_work_type", "Choose a ticket type with or without a validator."],
 ]);
 
 /** What is said when only the beginning of a code is known. */
-const FAMILIES = [
+export const FAMILIES = [
   ["dispatch_", "The factory does not know whether a step of shipping was sent. Check the repository."],
   ["operation_", "A step of shipping was refused, or its result could not be proved. Check the repository."],
   ["ship_plan_", "The plan for shipping was not usable."],
   ["plan_rejected_", "The plan for the work was not usable."],
   ["route_to_", "The plan leads to something that is not supported yet."],
 ] as const;
+
+export const acceptMissingReason = (itemId: string) =>
+  `End ${itemId} even though its workflows may still run and publish`;
 
 export function reasonText(code: string): string {
   // What a reason names, such as an item, follows its code after a colon. Some of these have words of their own.

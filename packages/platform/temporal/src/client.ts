@@ -4,13 +4,24 @@ import {
   Client,
   type Connection,
   defaultPayloadConverter,
-  type WorkflowHandle,
+  isGrpcServiceError,
+  NamespaceNotFoundError,
+  ServiceError,
+  type WorkflowExecutionDescription,
+  type WorkflowExecutionStatusName,
   WorkflowNotFoundError,
   WorkflowUpdateRPCTimeoutOrCancelledError,
 } from "@temporalio/client";
 
 import { type ContractKind, type StartName, verifyContract } from "./places.ts";
-import { projectNamespace, RouteMismatchError, verifyRoute, type WorkflowRoute } from "./routes.ts";
+import {
+  parseWorkflowId,
+  projectNamespace,
+  RouteMismatchError,
+  verifyRoute,
+  type WorkflowRoute,
+  type WorkflowTarget,
+} from "./routes.ts";
 
 /** Handle returned by `start` and `signalWithStart`. */
 export interface StartedWorkflow {
@@ -69,23 +80,51 @@ export interface ProjectTemporalClient {
   lookup(
     route: WorkflowRoute,
     deliveryId: string,
-    kind: "start" | "signal" | "update",
+    kind: "start" | "signal" | "update" | "cancelItem",
     updateId?: string,
     limit?: DeliveryLimit,
   ): Promise<"absent" | "duplicate" | "closed" | UpdateOutcome>;
-  /**
-   * Whether the workflow can still work. An answer that proves neither, and a server that can't be asked, reject: they
-   * must never pass for an end. `missing` proves less than `closed`, because an emptied or another server says it too.
-   */
+  /** Open needs only Describe. Closed items also name the children found in their histories. */
   inspect(route: WorkflowRoute, limit?: DeliveryLimit): Promise<WorkflowPresence>;
   describe(route: WorkflowRoute): Promise<unknown>;
   result(route: WorkflowRoute): Promise<unknown>;
 }
 
-export type WorkflowPresence =
-  | { readonly state: "open" | "missing" }
-  /** With the IDs of the workflows it started. Those of a part that has passed its retention are left out. */
-  | { readonly state: "closed"; readonly started: readonly string[] };
+export type ClosedWorkflowStatus = "COMPLETED" | "FAILED" | "CANCELLED" | "TERMINATED" | "TIMED_OUT";
+export type OpenWorkflowStatus = Exclude<WorkflowExecutionStatusName, ClosedWorkflowStatus>;
+interface InspectionClient extends ProjectTemporalClient {
+  namespaceState(limit?: DeliveryLimit): Promise<"registered" | "missing">;
+  listRunning(running: RunningWorkflow[], pageSize?: number, limit?: DeliveryLimit): Promise<void>;
+  inspectDetailed(route: WorkflowRoute, limit?: DeliveryLimit): Promise<WorkflowDetails>;
+}
+
+export interface RunningWorkflow {
+  readonly workflowId: string;
+  readonly runId: string;
+  readonly type: string;
+  readonly taskQueue: string;
+  /** Parsed target when `workflowId` is canonical for this project; `null` otherwise. */
+  readonly target: WorkflowTarget | null;
+}
+
+interface ChildHistory {
+  readonly started: readonly string[];
+  /** A missing predecessor means the list covers only the retained suffix. */
+  readonly missingPredecessor?: string;
+}
+
+export type WorkflowPresence = { readonly state: "open" | "missing" } | ({ readonly state: "closed" } & ChildHistory);
+
+export type WorkflowDetails =
+  | { readonly state: "missing" }
+  | (ChildHistory & {
+      readonly runId: string;
+      readonly type: string;
+      readonly taskQueue: string;
+    } & (
+        | { readonly state: "open"; readonly status: OpenWorkflowStatus }
+        | { readonly state: "closed"; readonly status: ClosedWorkflowStatus }
+      ));
 
 export interface ClientForOptions {
   /** How long an Update may take before its outcome is reported as uncertain. Default: 30 seconds. */
@@ -93,9 +132,81 @@ export interface ClientForOptions {
 }
 
 const CLOSED: ReadonlySet<string> = new Set(["COMPLETED", "FAILED", "CANCELLED", "TERMINATED", "TIMED_OUT"]);
+/** temporal.api.enums.v1.NamespaceState.NAMESPACE_STATE_REGISTERED */
+const NAMESPACE_STATE_REGISTERED = 1;
+const RUNNING_QUERY = 'ExecutionStatus = "Running"';
 
-const isMissing = (error: unknown) =>
-  typeof error === "object" && error !== null && "code" in error && error.code === 5;
+function canonicalTarget(projectId: ProjectId, workflowId: string): WorkflowTarget | null {
+  try {
+    const target = parseWorkflowId(workflowId);
+    return target.kind === "reconciler" && target.id !== projectId ? null : target;
+  } catch (error) {
+    if (error instanceof RouteMismatchError) return null;
+    throw error;
+  }
+}
+
+function isClosedStatus(status: WorkflowExecutionStatusName): status is ClosedWorkflowStatus {
+  return CLOSED.has(status);
+}
+
+// Only the listed protobuf tags are valid here. All fields are singular and length-delimited
+// except google.rpc.Status.code, which must agree with the NOT_FOUND transport code.
+function detailFields(bytes: Buffer, ...tags: number[]) {
+  const fields = new Map<number, Buffer>();
+  for (let offset = 0; offset < bytes.length; ) {
+    const tag = bytes.readUInt8(offset++);
+    if (!tags.includes(tag) || fields.has(tag)) throw new Error("Unexpected gRPC detail field");
+    if (tag === 8) {
+      if (bytes.readUInt8(offset++) !== 5) throw new Error("Conflicting gRPC status");
+      fields.set(tag, bytes.subarray(offset - 1, offset));
+      continue;
+    }
+    let length = 0;
+    for (let shift = 0; ; shift += 7) {
+      const byte = bytes.readUInt8(offset++);
+      if (shift === 28 && byte > 15) throw new Error("Invalid gRPC detail length");
+      length += (byte & 127) * 2 ** shift;
+      if (byte < 128) break;
+    }
+    if (offset + length > bytes.length) throw new Error("Truncated gRPC detail");
+    fields.set(tag, bytes.subarray(offset, offset + length));
+    offset += length;
+  }
+  return fields;
+}
+
+/** NOT_FOUND is shared by namespaces and executions. Never treat conflicting details as either. */
+export function missingTarget(error: unknown, namespace: string): "namespace" | "execution" | "ambiguous" | undefined {
+  const cause = error instanceof ServiceError ? error.cause : error;
+  if (cause instanceof NamespaceNotFoundError) return cause.namespace === namespace ? "namespace" : "ambiguous";
+  if (cause instanceof WorkflowNotFoundError) return "execution";
+  if (!(cause instanceof Error && "code" in cause && cause.code === 5)) return;
+  if (!isGrpcServiceError(cause)) return "metadata" in cause ? "ambiguous" : "execution";
+  const values = cause.metadata.get("grpc-status-details-bin");
+  if (!values.length) return "execution";
+  if (values.length !== 1 || !Buffer.isBuffer(values[0])) return "ambiguous";
+  try {
+    const detail = detailFields(values[0], 8, 18, 26).get(26); // Status.details
+    if (!detail) return "ambiguous";
+    const entry = detailFields(detail, 10, 18);
+    const type = entry
+      .get(10)
+      ?.toString()
+      .replace(/^type\.googleapis\.com\//, "");
+    const value = entry.get(18);
+    if (type === "temporal.api.errordetails.v1.NotFoundFailure") {
+      if (value) detailFields(value, 10, 18);
+      return "execution";
+    }
+    if (type === "temporal.api.errordetails.v1.NamespaceNotFoundFailure" && value) {
+      if (detailFields(value, 10).get(10)?.toString() === namespace) return "namespace";
+    }
+  } catch {
+    return "ambiguous";
+  }
+  return "ambiguous";
+}
 
 const deliveryIdentity = (id: string) => `outbox/${id}`;
 const DEFAULT_UPDATE_TIMEOUT_MS = 30_000;
@@ -106,6 +217,14 @@ export function clientFor(
   projectId: ProjectId,
   options: ClientForOptions = {},
 ): ProjectTemporalClient {
+  return scopedClient(connection, projectId, options);
+}
+
+export function scopedClient(
+  connection: Connection,
+  projectId: ProjectId,
+  options: ClientForOptions,
+): InspectionClient {
   const namespace = projectNamespace(projectId);
   const client = new Client({ connection, namespace });
   const updateTimeoutMs = options.updateTimeoutMs ?? DEFAULT_UPDATE_TIMEOUT_MS;
@@ -117,16 +236,71 @@ export function clientFor(
     return client.withDeadline(deadline, () => client.withAbortSignal(limit.signal, send));
   }
 
-  const checkRoute = (route: WorkflowRoute): void => {
-    verifyRoute(route);
+  const checkRoute = (route: WorkflowRoute) => {
+    const target = verifyRoute(route);
     if (route.projectId !== projectId) {
       throw new RouteMismatchError(`route projectId "${route.projectId}" does not match "${projectId}"`);
     }
+    return target;
   };
   const check = (route: WorkflowRoute, kind: ContractKind, name: string, payload: unknown): void => {
     checkRoute(route);
     verifyContract(kind, name, projectId, route.workflowId, payload);
   };
+
+  async function describeLatest(workflowId: string) {
+    try {
+      return await client.workflow.getHandle(workflowId).describe();
+    } catch (error) {
+      if (error instanceof WorkflowNotFoundError) return null;
+      throw error;
+    }
+  }
+
+  async function childHistory(
+    workflowId: string,
+    latest: WorkflowExecutionDescription,
+    limit?: DeliveryLimit,
+  ): Promise<ChildHistory> {
+    const started: string[] = [];
+    const seen = new Set<string>();
+    let successor: string | undefined;
+    if (!latest.runId) throw new Error("Missing execution run ID");
+    for (let runId: string = latest.runId; runId; ) {
+      limit?.signal.throwIfAborted();
+      if (seen.has(runId)) throw new Error("Cyclic workflow history");
+      seen.add(runId);
+      const handle = client.workflow.getHandle(workflowId, runId);
+      const history = await handle.fetchHistory().catch((error: unknown) => {
+        if (successor && missingTarget(error, namespace) === "execution") return null;
+        throw error;
+      });
+      if (!history) return { started, missingPredecessor: runId };
+      const events = history.events ?? [];
+      const start = events[0]?.workflowExecutionStartedEventAttributes;
+      if (!start) throw new Error("Missing workflow start");
+      // An open execution can grow after Describe. Earlier executions must reach the next run.
+      const last = events.at(-1);
+      const next =
+        last?.workflowExecutionContinuedAsNewEventAttributes ??
+        last?.workflowExecutionFailedEventAttributes ??
+        last?.workflowExecutionTimedOutEventAttributes ??
+        last?.workflowExecutionCompletedEventAttributes;
+      if (successor ? next?.newExecutionRunId !== successor : events.length < latest.historyLength)
+        throw new Error("Incomplete workflow history");
+      for (const [index, event] of events.entries()) {
+        if (event.eventId && event.eventId.toNumber() !== index + 1) throw new Error("Gap in workflow history");
+        const child = event.childWorkflowExecutionStartedEventAttributes;
+        if (!child) continue;
+        const id = child.workflowExecution?.workflowId;
+        if (!id) throw new Error("Missing child in workflow history");
+        started.push(id);
+      }
+      successor = runId;
+      runId = start.continuedExecutionRunId ?? "";
+    }
+    return { started };
+  }
 
   return {
     projectId,
@@ -233,11 +407,14 @@ export function clientFor(
           do {
             const handle = client.workflow.getHandle(route.workflowId, runId);
             const history = await handle.fetchHistory().catch((error: unknown) => {
-              // A missing predecessor is a gap in history. It cannot prove absence.
-              if (!runId && isMissing(error)) return null;
+              // A gap never permits a resend. A closed item can still go to the relay for inspection.
+              if (missingTarget(error, namespace) === "execution") {
+                if (!runId) return "absent";
+                if (closed && kind === "cancelItem") return "closed";
+              }
               throw error;
             });
-            if (!history) return "absent";
+            if (typeof history === "string") return history;
             const events = history.events ?? [];
             const start = events[0]?.workflowExecutionStartedEventAttributes;
             if (!start) throw new Error("Missing workflow start");
@@ -258,7 +435,7 @@ export function clientFor(
               )
                 return "duplicate";
               if (
-                kind === "update" &&
+                (kind === "update" || kind === "cancelItem") &&
                 updateId &&
                 event.workflowExecutionUpdateAcceptedEventAttributes?.protocolInstanceId === updateId
               ) {
@@ -277,42 +454,112 @@ export function clientFor(
       );
     },
 
+    async namespaceState(limit) {
+      return rpc(
+        limit,
+        async (): Promise<"registered" | "missing"> => {
+          let state: number | null | undefined;
+          try {
+            const described = await connection.workflowService.describeNamespace({ namespace });
+            state = described.namespaceInfo?.state;
+          } catch (error) {
+            if (missingTarget(error, namespace) === "namespace") return "missing";
+            throw error;
+          }
+          if (state !== NAMESPACE_STATE_REGISTERED) {
+            throw new RouteMismatchError(`namespace "${namespace}" is not registered (state=${String(state)})`);
+          }
+          return "registered";
+        },
+        limit ? options.updateTimeoutMs : updateTimeoutMs,
+      );
+    },
+
+    async listRunning(running, pageSize, limit) {
+      return rpc(
+        limit,
+        async () => {
+          const tokens = new Set<string>();
+          const executions = new Set<string>();
+          let nextPageToken: Uint8Array = new Uint8Array(0);
+          do {
+            limit?.signal.throwIfAborted();
+            const page = await connection.workflowService.listWorkflowExecutions({
+              namespace,
+              query: RUNNING_QUERY,
+              ...(pageSize === undefined ? {} : { pageSize }),
+              ...(nextPageToken.length === 0 ? {} : { nextPageToken }),
+            });
+            for (const info of page.executions ?? []) {
+              const workflowId = info.execution?.workflowId;
+              const runId = info.execution?.runId;
+              const type = info.type?.name;
+              if (!workflowId || !runId || !type) {
+                throw new Error("Incomplete running workflow execution");
+              }
+              const key = JSON.stringify([workflowId, runId]);
+              if (executions.has(key)) throw new Error("Repeated running workflow execution");
+              executions.add(key);
+              running.push({
+                workflowId,
+                runId,
+                type,
+                taskQueue: info.taskQueue ?? "",
+                target: canonicalTarget(projectId, workflowId),
+              });
+            }
+            nextPageToken = page.nextPageToken ?? new Uint8Array(0);
+            const token = Buffer.from(nextPageToken).toString("base64");
+            if (tokens.has(token)) throw new Error("Repeated visibility page token");
+            tokens.add(token);
+          } while (nextPageToken.length > 0);
+        },
+        limit ? options.updateTimeoutMs : updateTimeoutMs,
+      );
+    },
+
     async inspect(route, limit) {
       checkRoute(route);
+      const { workflowId } = route;
       return rpc(
         limit,
         async (): Promise<WorkflowPresence> => {
-          const latest = await client.workflow
-            .getHandle(route.workflowId)
-            .describe()
-            .catch((error: unknown) => {
-              // A missing namespace has an error of its own, which says nothing about the workflow.
-              if (error instanceof WorkflowNotFoundError) return null;
-              throw error;
-            });
+          const latest = await describeLatest(workflowId);
           if (!latest) return { state: "missing" };
-          if (!CLOSED.has(latest.status.name)) return { state: "open" };
-          const started: string[] = [];
-          for (let runId: string | undefined = latest.runId; runId; ) {
-            const isLatest: boolean = runId === latest.runId;
-            const handle: WorkflowHandle = client.workflow.getHandle(route.workflowId, runId);
-            const history = await handle.fetchHistory().catch((error: unknown) => {
-              if (!isLatest && isMissing(error)) return null;
-              throw error;
-            });
-            if (!history) break;
-            const events = history.events ?? [];
-            const start = events[0]?.workflowExecutionStartedEventAttributes;
-            if (!start) throw new Error("Missing workflow start");
-            for (const event of events) {
-              const child = event.childWorkflowExecutionStartedEventAttributes?.workflowExecution?.workflowId;
-              if (child) started.push(child);
-            }
-            runId = start.continuedExecutionRunId || undefined;
-          }
-          return { state: "closed", started };
+          if (!isClosedStatus(latest.status.name)) return { state: "open" };
+          return { state: "closed", ...(await childHistory(workflowId, latest, limit)) };
         },
         updateTimeoutMs,
+      );
+    },
+
+    async inspectDetailed(route, limit) {
+      checkRoute(route);
+      const { workflowId } = route;
+      return rpc(
+        limit,
+        async (): Promise<WorkflowDetails> => {
+          let latest = await describeLatest(workflowId);
+          // Give the successor one chance to appear within the same inspection deadline.
+          if (latest?.status.name === "CONTINUED_AS_NEW") latest = (await describeLatest(workflowId)) ?? latest;
+          if (!latest) return { state: "missing" };
+          const {
+            runId,
+            type,
+            taskQueue,
+            status: { name: status },
+          } = latest;
+          const details = {
+            runId,
+            type,
+            taskQueue: taskQueue ?? "",
+            ...(await childHistory(workflowId, latest, limit)),
+          };
+          return isClosedStatus(status)
+            ? { state: "closed", status, ...details }
+            : { state: "open", status, ...details };
+        },
+        limit ? options.updateTimeoutMs : updateTimeoutMs,
       );
     },
 

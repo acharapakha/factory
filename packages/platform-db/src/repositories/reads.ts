@@ -2,12 +2,13 @@ import { validateId, validateItemId } from "@acharapakha/factory-contracts";
 import type { ProjectContext } from "../bindings.ts";
 import { StorageRefusal } from "../errors.ts";
 import { read as approval } from "../statements/approvals.ts";
-import { lastReview, summary } from "../statements/assemblies.ts";
+import { lastReview, researchBrief, summary } from "../statements/assemblies.ts";
 import { agentSeconds, waitingForSlot } from "../statements/capacity.ts";
 import { head } from "../statements/core.ts";
 import { bodiesOfItems, read as effect } from "../statements/effects.ts";
 import { startedItems } from "../statements/intakes.ts";
 import * as items from "../statements/items.ts";
+import { missingWorkflows } from "../statements/lost-items.ts";
 import { continuation, remarks } from "../statements/remarks.ts";
 import { itemAttemptUsage, itemTurns, itemUsage, runResult } from "../statements/runs.ts";
 import { lastSnapshot } from "../statements/settings.ts";
@@ -67,6 +68,7 @@ export function reads(tx: Tx, projectId: string) {
       if (!validateItemId(itemId)) invalid("Invalid ID");
       return (await tx.query(summary, itemId, known(headRevision)))[0] ?? null;
     },
+    researchBrief: async (itemId: string) => (await tx.query(researchBrief, known(itemId)))[0] ?? null,
     /** The last review of the item's finished change, if one has started. */
     review: async (itemId: string) => (await tx.query(lastReview, known(itemId)))[0] ?? null,
     approval: async (approvalId: string) => (await tx.query(approval, approvalId))[0] ?? null,
@@ -79,6 +81,8 @@ export function reads(tx: Tx, projectId: string) {
     /** The broker's records of the operations that the items last asked their owner about. Only the broker can read them. */
     itemEffects: async (itemIds: readonly string[]) =>
       new Map((await tx.query(bodiesOfItems, itemIds.map(known))).map(({ itemId, body }) => [itemId, body])),
+    missingWorkflows: async (itemIds: readonly string[]) =>
+      new Set(await tx.query(missingWorkflows, itemIds.map(known))),
     /** Those of the items whose next run waits for a slot. */
     waitingForSlot: async (itemIds: readonly string[]) => new Set(await tx.query(waitingForSlot, itemIds.map(known))),
     /** What the item's runs have used so far, and up to which fact of the project that is known. */

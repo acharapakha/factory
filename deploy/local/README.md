@@ -16,7 +16,7 @@ pnpm factory:secrets
 
 The last command makes the private folders in `~/.factory`. It worked when it prints `The secrets folder is …` and the list of your steps.
 
-## 1. Name the Claude account
+## 1. Name the provider accounts
 
 Write the e-mail address of the account that `claude` is logged in with. The factory never shows it, and no output of an agent may contain it.
 
@@ -26,6 +26,15 @@ Write the e-mail address of the account that `claude` is logged in with. The fac
 
 It prints nothing. If the file was there before, close it for others, too: `chmod 600 ~/.factory/runner/account`.
 
+For more than one provider, edit the same private file. Give each provider one line, including Claude. For example, the file can contain
+
+```text
+claude: you@example.com
+codex: other@example.com
+```
+
+Use plain ASCII addresses of at least eight characters. Restart after changing the file. The factory checks every listed address, ignoring letter case, even when another provider runs the ticket. Listing an address does not enable that provider.
+
 ## 2. Write the project file
 
 ```sh
@@ -33,6 +42,8 @@ cp deploy/local/project.example.yaml ~/.factory/project.yaml
 ```
 
 Open the copy and replace every value in angle brackets. The comments say what each one is. Linear's teams and organization are named by their IDs, not by their short keys. Linear doesn't show the organization's ID. Write `linear:agent:unknown:unknown`: the first start then stops at step `ticket_tracker` and names the right value. Put it into the file and start again. The file holds no password. The first start asks Linear whether the organization and the teams are right.
+
+If the project lists a Codex profile, put `codex` in `PATH` or set `FACTORY_CODEX_PROGRAM` to its absolute path. Setup and the runner use the same path. Include both account addresses in step 1. If setup cannot read a program for an unused profile, it skips that profile and warns you. Open tickets keep their original pins. The runner still runs the primary Claude profile.
 
 You can always change the lines `approvalCode`, `criticalPaths` and `passthrough`, and the rest of the file while no ticket is open. Once a first ticket was started, `configuration` and `profileId` stay as they are, and no setting that protects can be taken out or made looser. Each change counts from the next start.
 
@@ -114,15 +125,17 @@ Each line under `The factory can't start yet:` is one thing to do. Then run `pnp
 | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
 | `there is no folder …`                                                                    | `pnpm factory:secrets`                                                               |
 | `other users can open …` or `Only you may read …`                                         | Run the `chmod` command in the line.                                                 |
-| `Write the e-mail address …` or `… must hold one e-mail address and nothing else`         | Step 1.                                                                              |
+| `Write the e-mail address …` or `… must hold one e-mail address per provider …`           | Step 1.                                                                              |
 | `Set up your approval code …` or `… must say approvalCode: true or …`                     | See "If you want a code for each approval".                                          |
 | `Write the project file …`, `… still has the example's values …` or `… needs the lines …` | Step 2. The line names the places.                                                   |
+| `… has invalid profile settings`                                                          | Run the printed `project check` command and correct the line it names.               |
 | `Docker does not answer`                                                                  | Start Docker.                                                                        |
 | `Docker has no Compose plugin`                                                            | Install Docker Compose.                                                              |
 | `Docker must run on this machine …`                                                       | Choose a local engine with `docker context use`.                                     |
 | `There is no image sandbox-base:local`                                                    | `images/build.sh sandbox-base`                                                       |
 | `Docker gives images built here no digest`                                                | Turn on the containerd image store in Docker's settings, then build the image again. |
 | `The Claude program is not installed`                                                     | Install Claude Code, run `claude` and enter `/login`.                                |
+| `Skipped profile …` or `Codex could not confirm its settings`                             | Check the named program, model and effort. For the Codex path see step 2.            |
 | `GitHub's program gh is not installed`                                                    | Install it and run `gh auth login`.                                                  |
 | `No Claude plugin brings Linear`                                                          | Install a plugin with Linear's server in Claude Code and log in to it.               |
 | `The secret scanner can't be fetched`                                                     | Check the network, then run the command in the line to see why.                      |
@@ -156,7 +169,7 @@ While a ticket is open, a problem with Claude stops only the runner: see the nex
 - **`runner … usage limit …`** `/usage` in `claude` shows when it ends.
 - **`runner … Install the version that last passed …`** Claude updated itself, and the new version is not safe to use here.
 - **`project setup … Setup failed at step …`** The line says what to check: the login of `gh` for `repository_copy`, Linear for `ticket_tracker`, `claude --version` for `runtime_release`.
-- **`project setup … The address of your Claude account appears in this repository …`** Git shows the address of every author, and an agent that reads yours ends its ticket. Use another Claude account or another repository for now.
+- **`project setup … A provider account address appears in this repository …`** An agent that reads a listed address in a file or commit ends its ticket. Use another account or another repository for now.
 - **`project setup … The project has another run slot …`** You changed `profileId` or `FACTORY_PORT`. Put the earlier value back. If no ticket was started yet, you can also give the file a new `projectId`.
 - **`project setup … The project file changed, and ticket … is still open …`** The ticket goes on with the earlier file. Put the earlier values back and start again. Once the ticket has ended or is cancelled, stop the factory, change the file and start it.
 - **`project setup … The project file changed configuration.repos …`** `configuration` and `profileId` are fixed once a ticket was started. Put the earlier value back. For another repository or tracker, give the file a new `projectId`.
@@ -166,6 +179,17 @@ While a ticket is open, a problem with Claude stops only the runner: see the nex
 - **`API … The approval code is required …`** The code's file is damaged. Setting it up again doesn't repair it. Delete `~/.factory/secrets/stepup/owner` and set the code up anew, or write `approvalCode: false`.
 - **`API …` or `worker …` about the database** The database stopped. Look at it with `pnpm stack:logs`.
 - **`worker … Temporal isn't ready …`** Run `pnpm stack:down`, then start again. Your data stays.
+
+## Check an update before stopping the factory
+
+Leave the installed build running. In a separate checkout with the proposed version, install its dependencies and use the same Compose settings as the running stack, including overrides from `.env`. Run `node deploy/local/check.ts`.
+
+The command checks the project file, local prerequisites, stack health and database compatibility. It leaves the running programs and database alone. On success it prints one line and exits 0.
+
+- `ready` means the installed schema matches.
+- `expand` means the new build adds migration steps. Back up the database before applying them.
+
+If the check fails, keep the old build running. Even on success, check outstanding work separately with the installed build's `inventory` command. The candidate doesn't try provider logins or prove that work has ended.
 
 ## When something changed while a ticket is open
 
@@ -192,6 +216,21 @@ node apps/cli/src/main.ts --project <projectId> start <ticket>
 ```
 
 `status <item>` says what happens now and since when, then what comes next and whether somebody has to act. It also shows the agents' time and tokens. Input counts every call of a turn, so the same conversation counts again each time it is sent, mostly as cached input. What Claude uses to shorten a long conversation is missing. At the end it says whether the ticket was delivered, failed (and why) or cancelled. `diff <approval>` prints the exact change before anything is pushed. `approve <approval>` shows what would be done and asks for your yes, or for your code if you want one. Nothing is merged before that. A script answers with `approve <approval> --yes <digest>`: the digest stands in the last line of the card, and a code can't be given this way. For an agent that answers for you, add `--unless-critical`: see "Critical changes". After the approval the change is shipped: it is merged when the checks are green. If a check fails, the item waits up to 30 minutes for a new run of it: `status` names the check and says until when. Run it again at the code host, or `cancel <item>`. The whole wait ends after two hours. A merge that is already being sent then can still land up to two minutes later, and `status` says so. `stop <item>` ends what the agent does now, and the item then waits for you. `resume <item>` lets it go on: the agent starts its step again from the beginning, without the files and commits from before the stop. If it had finished the step, its result counts. Resume only while the runner runs, because a step that finds none fails after a minute. `reject <approval> "<reason>"` ends the work without a merge. For another attempt, change the ticket and start it again. Put `node apps/cli/src/main.ts --project <projectId>` before each of these.
+
+## Check stored projects
+
+With the terminal login above and the migrated database running, use these commands even if the services are stopped or a project file is missing.
+
+```sh
+node deploy/local/factory.ts project inventory
+node deploy/local/factory.ts project idle
+```
+
+`inventory` prints JSON with a `projects` list and an `idle` flag. Each standard project has a `projectId`, `lifecycle`, `version`, `openWork` flag and `openKinds` list. The list of projects includes archived projects. The overall `openKinds` and `idle` also cover evaluation projects.
+
+Both commands name the kinds of work still open. These can be intakes, items, runs, deliveries, turns, approvals or effects. An effect can remain unsettled after its ticket ends. A plan with no pending step or invocation does not count.
+
+`idle` exits with 0 for idle, 2 for open work and 1 if it could not complete the check. **Neither command closes admission.** Close admission before checking for an update. A new ticket can otherwise start as soon as its project has been checked.
 
 ## See the board
 

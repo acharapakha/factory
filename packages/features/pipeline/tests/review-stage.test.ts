@@ -57,6 +57,13 @@ describe("the shipped type with a review", () => {
     });
   });
 
+  // Why: even a review the stage could skip has to explain why its end is unknown.
+  test("a journal outage during review ends the item with its own reason", async () => {
+    await lab.item(reviewed("journal_unread"), {}, async (item) => {
+      assert.partialDeepStrictEqual((await item.result()).item, { tag: "failed", reasonRef: "journal_unread" });
+    });
+  });
+
   test("a review whose provider is gone is ended, and the owner is asked", async () => {
     await lab.item(reviewed("held"), {}, async (item) => {
       const { runs } = await item.until("the review runs", reviewRuns);

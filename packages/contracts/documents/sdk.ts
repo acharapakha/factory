@@ -80,7 +80,12 @@ import {
   validateWithdrawApproval,
   validateWriterTalk,
 } from "../generated/validators/human-desk.js";
-import { validateSubmitIntake, validateTicketQueue, validateTicketQueueInput } from "../generated/validators/intake.js";
+import {
+  validateSubmitIntake,
+  validateTicketQueue,
+  validateTicketQueueInput,
+  validateTicketText,
+} from "../generated/validators/intake.js";
 import {
   validateCapabilities,
   validateCreateProjectRequest,
@@ -129,6 +134,7 @@ import {
   validateWorkListInput,
   validateWorkProgress,
   validateWorkReason,
+  validateWorkResult,
   validateWorkReview,
   validateWorkStatus,
 } from "../generated/validators/work.js";
@@ -216,6 +222,18 @@ export function createClient(options: ClientOptions) {
         { schemaId: "urn:factory:intake:TicketQueue:1" },
       );
     },
+    async getTicket(id: string, call?: CallOptions) {
+      return request(
+        `/v1/projects/${segment(projectId)}/tickets/${segment(id)}`,
+        "GET",
+        200,
+        validateTicketText,
+        call,
+        (result) => result.key === id,
+        undefined,
+        { schemaId: "urn:factory:intake:TicketText:1", noStore: true },
+      );
+    },
     async listWork(filters: WorkListInput = {}, call?: CallOptions) {
       if (!validateWorkListInput(filters)) throw new TypeError("Invalid request");
       const query = new URLSearchParams();
@@ -279,6 +297,18 @@ export function createClient(options: ClientOptions) {
         (result) => result.itemId === id,
         undefined,
         { schemaId: "urn:factory:work:WorkReview:1" },
+      );
+    },
+    async getResult(id: string, call?: CallOptions) {
+      return request(
+        `/v1/projects/${segment(projectId)}/items/${segment(id)}/result`,
+        "GET",
+        200,
+        validateWorkResult,
+        call,
+        (result) => result.itemId === id,
+        undefined,
+        { schemaId: "urn:factory:work:WorkResult:1" },
       );
     },
     async getWorkContext(id: string, depth: WorkContext["depth"], call?: CallOptions) {

@@ -308,10 +308,15 @@ test("the host gets launch and turn content only when it matches its receipt", a
     content,
     profileId: "profile",
     // The host starts no other program than this one.
+    adapterVersion: run.assembly.resolvedComponents.find(({ kind }) => kind === "adapter")?.version,
+    configDigest: run.assembly.adapterDigest,
     cliDigest: run.assembly.cliDigest,
     cliVersion: run.assembly.resolvedComponents.find(({ kind }) => kind === "cli")?.version,
   });
   await assert.rejects(s.readers.readLaunch({ ...receipt, sessionId: "other" }), /assembly does not match/);
+  await assert.rejects(s.readers.readLaunch({ ...receipt, authorityCeilingRef: "other" }), /assembly does not match/);
+  const assemblyDigest = await put({ ...run.assembly, adapterDigest: run.assembly.cliDigest });
+  await assert.rejects(s.readers.readLaunch({ ...receipt, assemblyDigest }), /does not identify/);
   const elsewhere = (await openProject(t)).projectId;
   await assert.rejects(s.readers.readLaunch({ ...receipt, projectId: elsewhere }), /not_found/);
 

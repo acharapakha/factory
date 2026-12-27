@@ -1,0 +1,14 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "key": "EX-1",
+    "answer": {
+      "variant": "ticket",
+      "title": "Greet by name",
+      "description": "Use the given name.",
+      "comments": ["Keep the old greeting when no name is given."],
+      "labels": { "untrusted": true, "sensitive": false, "uSources": ["issue", "comment"], "sSources": [] },
+      "revision": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  }
+}

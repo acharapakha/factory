@@ -8,6 +8,7 @@ imports:
   - connector-github
   - connector-linear-agent
   - connector-runtime-claude
+  - connector-runtime-codex
   - connector-secrets-file
   - connector-stepup-local
   - connector-workspace-clone
@@ -27,7 +28,6 @@ external:
   - { name: "@temporalio/client", verdict: direct, reason: Connect to register a project's namespace during setup }
   - { name: qr, verdict: direct, reason: Draws the approval key as a QR code in the owner's terminal }
   - { name: pg, verdict: direct, dev: true, reason: the live approval proof arranges and reads the database }
-  - { name: yaml, verdict: direct, dev: true, reason: Reads the shipped work type in the item test }
 ---
 
 # api (app)
@@ -48,13 +48,15 @@ The HTTP binding accepts an injected request-bound client authenticator. Without
 
 Set `PGHOST` to serve items. Then `PGHOST`, `PGPORT`, `PGDATABASE` and `FACTORY_SECRETS_ROOT` must name a working database, as for the factory tools, or the process does not start. Without `PGHOST` these operations are refused.
 
-Serving items also requires the scanner, runner key and account address listed under Factory tools, even when the tool server is off. After authorizing the target and before writing, the handler calls the request's check. The whole command and path parameters are checked against the protected values, the caller's bearer and its digest. The pattern scanner checks command IDs, reasons, notes, owner remarks, and the run IDs and revisions used for work control and remarks. A refusal gives `quarantined` with advice on rewriting the text. A timeout gives retryable `scan_timeout`. Neither stores a receipt. A closed connection cancels the scan.
+Serving items also requires the scanner, runner key and all account addresses listed under Factory tools, even when the tool server is off. After authorizing the target and before replaying or writing, the handler checks the serialized command and path parameters and their decoded strings and names for protected values, the caller's bearer and its digest, and secret patterns. This covers owner remarks too. A match or input limit gives `quarantined`. A timeout gives retryable `scan_timeout`. Other scanner failures give retryable `POLICY_STORE_UNAVAILABLE`. These refusals create no receipt. A closed connection cancels the scan.
 
-- `SubmitIntake` reads the ticket and stores its start with the receipt. A repeat of the command answers from storage. While the tracker gives no answer (a limit, a timeout, an outage), nothing is stored and the caller can repeat the command. Until something supplies a project's setup, each start is declined with `project_not_set_up`.
-- `GetWorkStatus` answers what is stored and says `unknown` for the rest. `lastTransitionAt` is the time of the last transition, or of the start while there is none. `GetWorkReason` has why the item ended and until when it waits for CI. `GetWorkProgress` has the pull request, its merge commit and whether the item waits for a run slot, the checks or the code host, or (`resume`) for a person who lets its stopped run go on. It reads what the broker and the slots recorded, and asks the code host nothing. `GetWorkReview` has what the last review of the change answered, or that it runs or is over without a valid answer. A review is over once the item has left its stage, also when its run broke. Once the change was sent back, its answer counts as none (`unanswered`), because it is about an earlier change, until the next review has a session.
+- `GetTicket` asks the tracker for the current text and revision of one ticket, or the reason intake cannot read it. Only the owner in person can ask. The answer must never be cached.
+- `SubmitIntake` checks an optional `expectedRevision` against the same read it stores. An invalid digest gets `invalid_request` without a receipt. A change gets a stored `stale_revision` with reason `ticket_changed`. It starts one of the two implemented ticket types. It uses the project file's work type when the owner leaves the choice out and refuses a choice that drops the project's validator (`review_weakened`). Other types are refused with `unsupported_work_type`. The service checks that the loaded ticket and core packs match the project's active release (`work_type_release_mismatch`) before it reads the ticket, and checks the release again under the start lock. A duplicate start of an open ticket with another work type is declined with `work_type_mismatch:<itemId>`. A repeat of the command answers from storage. While the tracker gives no answer (a limit, a timeout, an outage), nothing is stored and the caller can repeat the command. Until something supplies a project's setup, each start is declined with `project_not_set_up`.
+- `GetWorkStatus` answers what is stored and says `unknown` for the rest. `lastTransitionAt` is the time of the last transition, or of the start while there is none. `GetWorkReason` has why the item ended and until when it waits for CI. `GetWorkProgress` has the pull request, its merge commit and whether the item waits for a run slot, the checks or the code host, or (`resume`) for a person who lets its stopped run go on. A cancel declined for missing history at this revision takes precedence in `waitsFor` as `workflow_missing`. It reads the stored delivery, broker and slot records and asks the code host nothing. `GetWorkReview` has what the last review of the change answered, or that it runs or is over without a valid answer. A review is over once the item has left its stage, also when its run broke. Once the change was sent back, its answer counts as none (`unanswered`), because it is about an earlier change, until the next review has a session.
 - `ListWork` pages through the items that tickets started, the newest start first, with the same three answers for each. All rows of a page come from one moment. The place of an item never changes. An item of an earlier version has no title. A cursor that the project does not know is refused as `invalid_request`.
+- `GetResult` gives a verified owner the committed brief only if the latest run of the current stage visit completed. It reports `none` when there is no such result, including before the first stage. If the file cannot be verified or fails the current secret checks, the whole result is `unavailable`. Never cache the answer. Quote all agent text as untrusted.
 - `GetSpend` gives the owner the item's agent time in seconds (how long its runs held a slot), its turns, and its tokens as the program reported them: `new_input_tokens`, `cached_input_tokens` and `output_tokens`. `turns_without_tokens` counts the turns that the tokens leave out: one still at work, one that failed, or one whose numbers never arrived. Input counts every call of a turn, so the same conversation counts again each time it is sent. No cost is recorded, so the answer is always incomplete. Only `own` is answered. **Limits:** the time is measured with the worker's clock, so a clock that is ahead of the database's shows too little while a run holds its slot. The time of a run whose workflow was lost runs on until the item is cancelled. After that it ends at the run's last recorded change, which can be too early. A run that ended before its first session was assembled belongs to no item yet, so its time is missing.
-- `StopWork`, `ResumeWork` and `CancelWork` store the command for the item's workflow, which decides. `GetCommand` shows the answer. Only a person who owns the project can start, stop, resume or cancel. A member can read.
+- `StopWork`, `ResumeWork` and `CancelWork` store the command for the item's workflow, which decides. `GetCommand` shows the answer. Only a person who owns the project can start, stop, resume or cancel. A member can read. When the workflow cannot take the cancel, the relay checks for closure. Missing history gives `workflow_missing` unless the owner supplies the current `expectedRevision` and the exact item-specific `reason` described in the platform-db charter.
 - A verified owner can read the remarks and current writer with `GetWriterTalk`. `SubmitSteer` accepts a direct remark for that run at the current conversation revision. The remark counts as received when the writer commits the turn that included it.
 - `GetCapabilities` lists the projects the client has a grant on. A project has no stored name yet, so it is called `project-<projectId>`.
 - `GetTicketQueue` answers what the project's tracker last said about its open tickets, and when. All callers share one question and its answer, which is kept in memory. The tracker is asked when it was last asked ten minutes ago or more, or when a caller wants it now and the last question is at least a minute old. A refresh before that gives the stored answer and says from when on it asks again. While it fails, the old answer stays with its time. A changed project file ends it, also for a caller who is already waiting. A ticket that this factory works on is `started`, looked up in one read for each call. If that read fails, so does the call. The stop of the service doesn't end a running question: each of its calls has 60 seconds at most, and there can be five in a row. After 20 seconds a caller gets what is known, and the question goes on. A member can read, so a member's `refresh` uses the owner's plan too.
@@ -69,16 +71,16 @@ Set `FACTORY_MCP_PORT` to serve the factory tools of running agents at `http://1
 - `PGHOST`, `PGPORT` and `PGDATABASE` name the migrated database.
 - `FACTORY_SECRETS_ROOT` holds `postgres/factory_app`.
 - `FACTORY_SCANNER` is the absolute path of the pinned scanner binary.
-- `runner/key` in `FACTORY_SECRETS_ROOT` and the address in `FACTORY_ACCOUNT_FILE` (mode 0600) can be read. These two values and the database password in `postgres/factory_app` must each hold 8 to 4,096 bytes. No tool call or item command may contain one of them.
+- `runner/key` in `FACTORY_SECRETS_ROOT` and all addresses in `FACTORY_ACCOUNT_FILE` (mode 0600) can be read. These values and the database password in `postgres/factory_app` must each hold 8 to 4,096 bytes. No tool call, answer or item command may contain one of them.
 - `FACTORY_INSTANCE_ID` names the instance. The service identity `gateway` of that instance needs a grant on each project.
 
 While the database is down every tool call is refused. The service connects again by itself.
 
 ### Answers for the runner
 
-The runner has no database. Set `FACTORY_RUNNER_PORT` to answer its questions about live runs at `http://127.0.0.1:<port>`. Without it there is no such address. It needs `FACTORY_INSTANCE_ID`, the `PG` settings and `postgres/factory_app` as above, and `runner/key` in `FACTORY_SECRETS_ROOT`. The runner sends that key with every question. Use a new one at each start.
+The runner has no database. Set `FACTORY_RUNNER_PORT` to answer its questions about live runs at `http://127.0.0.1:<port>`. Without it there is no such address. It needs `FACTORY_INSTANCE_ID`, the `PG` settings and `postgres/factory_app` as above, and `runner/key` in `FACTORY_SECRETS_ROOT`. Set `FACTORY_PROJECTS` to the comma-separated list of distinct lowercase project UUIDs the runner serves. If the gateway cannot open a listed project, the API names that ID and stops before announcing readiness. The runner sends that key with every question. Use a new one at each start.
 
-The address stores one thing, what a turn used, as numbers with the run's ID. Everything else it only reads: is a token bound to the live attempt, what was a lost attempt told to run, what must a push respect, and which messages has a turn staged. While the database is down there is no answer, and the runner then doesn't go on.
+The address stores what a turn used as numbers with the run's ID. It keeps the runner's latest set of passed profile checks in memory per project. Restart the runner after restarting the API to supply those checks again. Its other questions only read from the database: is a token bound to the live attempt, what was a lost attempt told to run, what must a push respect, and which messages has a turn staged. While the database is down there is no answer, and the runner then doesn't go on.
 
 ### Local device logins
 
@@ -150,10 +152,11 @@ node apps/api/src/main.ts project setup project.yaml
 | `TEMPORAL_ADDRESS` (`127.0.0.1:7233`)     | Where the project's namespace is registered.                                                                       |
 | `FACTORY_DATA_ROOT`                       | Absolute folder with mode 0700 for artifacts and repository copies.                                                |
 | `FACTORY_INSTANCE_ID`                     | Names the instance. Its `worker` and `gateway` get access to the project.                                          |
-| `FACTORY_HOST_ID`                         | The same as the runner's. The project gets one run slot on this machine.                                           |
+| `FACTORY_HOST_ID`                         | The same as the runner's. Each profile gets one run slot on this machine.                                          |
 | `FACTORY_WORKFLOW_BUILD`                  | The same as the worker's. The release names this build.                                                            |
-| `FACTORY_ACCOUNT_FILE`                    | Holds the address of the Claude account. A repository that shows it is refused.                                    |
-| `FACTORY_CLAUDE_PROGRAM`                  | The installed program. It is asked for its version only.                                                           |
+| `FACTORY_ACCOUNT_FILE`                    | One Claude address or one `provider: address` line per provider. Setup refuses a match in files or history.        |
+| `FACTORY_CLAUDE_PROGRAM`                  | The installed Claude program. Setup asks for its version only.                                                     |
+| `FACTORY_CODEX_PROGRAM`                   | Absolute path required for a Codex profile. Setup asks for the version and bundled model list.                     |
 | `FACTORY_SANDBOX_IMAGE`                   | `<name>@sha256:<digest>`.                                                                                          |
 | `FACTORY_LINEAR_PLUGIN`                   | The folder of the Claude plugin with Linear. Needed when the file names a `work-source` connector.                 |
 
@@ -161,10 +164,21 @@ In the file, a GitHub repository has the `codeHostInstanceId` `github:gh:<hostna
 
 A `work-source` connector has the `connectorInstanceId` `linear:agent:<organization ID>:<organization name>`. Before a project opens, its login is asked for the organization and every team. An active project isn't asked again.
 
-`project check <file>` says whether the file is well formed and names a work type that can run. It needs no login, no database and no network.
+`project check <file>` says whether the file is well formed and names a work type that can run. It needs no login, no database and no network. It checks the model and effort syntax of every profile with its connector. An optional `profiles` map adds named Claude or Codex profiles with `provider`, `model`, `effort` and `modelClass`. A choice in `settings` under `project.bindings.{role}` needs a one-profile `chain` for each active role.
 
-While tickets are open, a project keeps the release they started with, also when Claude, the image or the factory changed, or when Claude tells no version. The command then succeeds, writes nothing and says what is different, what still works and how to go back.
+Setup requires an account address for each provider. When no ticket is open, setup skips an unreadable profile only if no role uses it. The warning names the profile and how to check the program. Without choices, every stage with an agent uses the primary Claude profile. To choose separately for implementation and review, give each role one profile of the appropriate model class. For example, with `ticket_with_review`, primary profile `main` and an additional Codex profile `second` of class `review`:
 
-A changed file is taken while no ticket is open, for example with another `workType` or other settings. The project is closed until the setup has finished. While a ticket is open, the change is refused and the answer names that ticket. Once a ticket was started, `configuration` and `profileId` are fixed, and a file that loosens a protection, also by leaving out a stricter value, is refused. Another `projectId` makes a new project. Stop the services before the change: a worker and a runner read the setup only at their start.
+```yaml
+settings:
+  "project.bindings.{role}":
+    lead: { chain: [main] }
+    validator: { chain: [second] }
+```
 
-A failed step is named, and the same command repeats it. A second run changes nothing. The output holds fixed text, setting names, line numbers and the project ID. The command loads its parts only when it runs, so the service itself never holds the operator's functions or a Temporal client.
+A new ticket with choices requires the selected profiles in the active release and matching runner checks. A refusal names the profile in `profile_missing:<id>` or `profile_not_checked:<id>`. The runner checks again before launch. A review added at ticket start to a project without validation uses the primary Claude profile.
+
+While tickets are open, a project keeps the release they started with, also when a program, the image or the factory changed, or when a program cannot confirm its settings. The command then succeeds, writes nothing and says what is different, what still works and how to go back.
+
+The owner applies the project file. Its `workType` sets the project's rule, and a start cannot select a type below it. A changed file is taken while no ticket is open, for example with another `workType` or other settings. The project is closed until the setup has finished. While a ticket is open, the change is refused and the answer names that ticket. Once a ticket was started, `configuration` and `profileId` are fixed, and a file that loosens a protection, also by leaving out a stricter value, is refused. Another `projectId` makes a new project. Stop the services before the change: a worker and a runner read the setup only at their start.
+
+A failed step is named, and the same command repeats it. A second run changes nothing. The output holds fixed text, setting names, line numbers and project, profile and ticket IDs. The command loads its parts only when it runs, so the service itself never holds the operator's functions or a Temporal client.

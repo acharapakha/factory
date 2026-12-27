@@ -991,6 +991,12 @@
       "major": 1,
       "digest": "sha256:99df889a50b488986d027d9c042e11cbce2907c43b703e82b9f12debc253f9f2"
     },
+    "urn:factory:intake:TicketText:1": {
+      "family": "intake",
+      "name": "TicketText",
+      "major": 1,
+      "digest": "sha256:b943d57a987eeae55ce24823defea61ec388756acc96964873436f31b7eb26a6"
+    },
     "urn:factory:inventory:ContractConsumer:1": {
       "family": "inventory",
       "name": "ContractConsumer",
@@ -1379,7 +1385,7 @@
       "family": "projects",
       "name": "ProjectOperationId",
       "major": 1,
-      "digest": "sha256:7ffa373db5232b1f756a65938499723b74eb4fe5c98c26c48c45236cccd3dd76"
+      "digest": "sha256:06018c80ee7396577b329141696528a55cec5ed1557ea65991b73aa6dd04439e"
     },
     "urn:factory:publication:Publication:1": {
       "family": "publication",
@@ -2129,7 +2135,7 @@
       "family": "session",
       "name": "LaunchContent",
       "major": 1,
-      "digest": "sha256:088520fed26275107646f8e2eda9da81eebab8692fb23c4e967f41702ddec4de"
+      "digest": "sha256:c4b95867399834f7c36780d435e1cc375cf9531045514d6e6efac97bbcddc7aa"
     },
     "urn:factory:session:MailboxWakeup:1": {
       "family": "session",
@@ -2941,6 +2947,12 @@
       "major": 1,
       "digest": "sha256:254f7fcb8219209743f8e5b88a0aaf207b82739432614f8bbdfc6d494da02a2a"
     },
+    "urn:factory:work:ResearchBrief:1": {
+      "family": "work",
+      "name": "ResearchBrief",
+      "major": 1,
+      "digest": "sha256:d8c3abc5ece8f5708e4d0540138c1467cbefc209b93a572a2cb58a329a4cf0db"
+    },
     "urn:factory:work:ResumeWork:1": {
       "family": "work",
       "name": "ResumeWork",
@@ -3006,6 +3018,12 @@
       "name": "WorkReason",
       "major": 1,
       "digest": "sha256:aadfe954dcfef60f8600623a58649d4ffe9953719f111dabb2d9a66ea18c3909"
+    },
+    "urn:factory:work:WorkResult:1": {
+      "family": "work",
+      "name": "WorkResult",
+      "major": 1,
+      "digest": "sha256:b199193f9ec498ad3ba48a6c57967c7da124dd418e14ffa65862625be0cf790e"
     },
     "urn:factory:work:WorkReview:1": {
       "family": "work",
@@ -6483,6 +6501,26 @@
       "outputDigest": "sha256:a573f257b77f369ed674fe4b2ec444d1af0442ee7d5837dc6eb5d06606850b94"
     },
     {
+      "operationId": "GetResult",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/items/{id}/result",
+      "actors": ["owner"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:work:WorkResult:1",
+      "outputDigest": "sha256:b199193f9ec498ad3ba48a6c57967c7da124dd418e14ffa65862625be0cf790e"
+    },
+    {
       "operationId": "GetSettingsChallenge",
       "draft": true,
       "method": "GET",
@@ -6522,6 +6560,27 @@
       "status": 200,
       "outputSchemaId": "urn:factory:usage:SpendRollup:1",
       "outputDigest": "sha256:f21980eed9d63367fa78fc991b13ae1054a5975a1f9c5ddb714a0a95585e6944"
+    },
+    {
+      "operationId": "GetTicket",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/tickets/{id}",
+      "actors": ["owner"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:intake:TicketText:1",
+      "noStore": true,
+      "outputDigest": "sha256:b943d57a987eeae55ce24823defea61ec388756acc96964873436f31b7eb26a6"
     },
     {
       "operationId": "GetTicketQueue",
@@ -7522,6 +7581,7 @@
     "release-receipt-bound",
     "release-workflow-bound",
     "remediation-disposition",
+    "research-workspace",
     "reserved-trigger",
     "resource-status-state",
     "retirement-consumers-bound",
@@ -7569,6 +7629,7 @@
     "work-path-guarded",
     "work-predicates-cover",
     "work-refs-resolve",
+    "work-result-bound",
     "work-status"
   ]
 }

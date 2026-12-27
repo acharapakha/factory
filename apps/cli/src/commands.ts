@@ -3,7 +3,17 @@ import { join } from "node:path";
 import { ApiError, type CallOptions, createClient } from "@acharapakha/factory-contracts/sdk";
 import type { Outcome, Verb } from "./index.ts";
 import { InputCancelled, NoTerminal } from "./input-errors.ts";
-import { digest, ID, type Intent, IntentConflict, OPERATION, receiptStore, StoreUnavailable } from "./receipt-store.ts";
+import { commandLine } from "./program.ts";
+import {
+  digest,
+  ID,
+  type Intent,
+  IntentConflict,
+  isSeenStart,
+  OPERATION,
+  receiptStore,
+  StoreUnavailable,
+} from "./receipt-store.ts";
 
 export type Client = ReturnType<typeof createClient>;
 type Receipt = Awaited<ReturnType<Client["getCommand"]>>;
@@ -58,6 +68,23 @@ function nothingAnswers(error: unknown): boolean {
   // A name with several addresses, such as localhost, fails with one error for each.
   const causes: unknown[] = error.cause instanceof AggregateError ? error.cause.errors : [error.cause];
   return causes.every((cause) => NOT_CONNECTED.includes((cause as NodeJS.ErrnoException | undefined)?.code));
+}
+
+function unknownOutcome({ project, commandId, start }: Intent): Outcome {
+  if (!start) return { status: "unknown", commandId };
+  const { ticketRef, workType, expectedRevision } = start;
+  const type = workType ? ["--work-type", workType] : [];
+  const retry = commandLine(
+    project,
+    "start",
+    ticketRef,
+    ...type,
+    "--command-id",
+    commandId,
+    "--seen",
+    expectedRevision,
+  );
+  return { status: "unknown", commandId, retry };
 }
 
 export function receiptOutcome(
@@ -179,8 +206,15 @@ export function createCommands(binding: () => Binding, { requestMs = 30_000, dis
 
       try {
         const { client: makeClient, store } = context();
-        const { client, project } = await discover(makeClient, command.project, [operation, "GetCommand"]);
-        const intent = { commandId, operation, project, digest: fingerprint };
+        const { client, project, operations } = await discover(makeClient, command.project, [operation, "GetCommand"]);
+        let start: Intent["start"];
+        // Older servers accept expectedRevision but ignore it. Check again at dispatch after a long confirmation.
+        if (operation === "SubmitIntake" && typeof input === "object" && input && "expectedRevision" in input) {
+          if (!operations.includes("GetTicket")) throw new Refusal("preview_unavailable");
+          if (!isSeenStart(input)) throw new Refusal("invalid_request");
+          start = input;
+        }
+        const intent = { commandId, operation, project, digest: fingerprint, ...(start && { start }) };
         let recorded = false;
         const submission = makeClient(project, async () => {
           await store.remember(intent);
@@ -194,7 +228,7 @@ export function createCommands(binding: () => Binding, { requestMs = 30_000, dis
         } catch (error) {
           const failure = knownFailure(error, commandId);
           if (failure) return failure;
-          if (recorded) return { status: "unknown", commandId };
+          if (recorded) return unknownOutcome(intent);
           return {
             status: "refused",
             code: error instanceof TypeError ? "invalid_request" : "request_failed",
@@ -221,7 +255,7 @@ export function createCommands(binding: () => Binding, { requestMs = 30_000, dis
           const receipt = await client.getCommand(commandId, call);
           return await resolveReceipt(client, receipt, intent, call);
         } catch (error) {
-          return knownFailure(error, commandId) ?? { status: "unknown", commandId };
+          return knownFailure(error, commandId) ?? unknownOutcome(intent);
         }
       } catch (error) {
         return knownFailure(error, commandId) ?? { status: "refused", code: "request_failed", commandId };

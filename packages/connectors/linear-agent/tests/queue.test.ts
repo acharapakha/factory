@@ -139,6 +139,32 @@ test("a failed look ends only when all its calls have ended", async () => {
   assert.equal(fake.commands.length, 4);
 });
 
+test("the queue reports the same ticket revision as a fresh read after an edit", async () => {
+  const {
+    source,
+    issues: [issue],
+  } = open();
+  assert(issue);
+  issue.updatedAt += 1000;
+  const { tickets } = await read(source);
+  const batch = await source.getIssueFacts([issue.id]);
+  assert(batch.ok);
+  assert.equal(tickets[0]?.sourceRevision, batch.value[0]?.sourceRevision);
+});
+
+test("unrecognized relation names stay unknown on the final read", async () => {
+  const {
+    fake,
+    source,
+    issues: [first, second],
+  } = open(2);
+  assert(first && second);
+  fake.relations.push({ source: first.id, target: second.id, type: "constructor" });
+  const batch = await source.getIssueFacts([first.id]);
+  assert(batch.ok);
+  assert.equal(batch.value[0]?.relations[0]?.type, "unknown");
+});
+
 test("the queue and one batch read bind candidates and blockers to the same source IDs", async () => {
   const {
     fake,

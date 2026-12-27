@@ -55,7 +55,8 @@ export interface RunRow extends Ledger {
   fence: Fence;
   /** What the run works on. `session.fenceAttempt.v1` does not name it, so it is unknown until the profile is chosen. */
   work?: { readonly itemId: string; readonly traversalId: string; readonly assignmentId: string };
-  outcome?: string;
+  /** Its last fence is a stop: nothing of it can write any more. A new attempt opens it again. */
+  stopped: boolean;
 }
 
 export interface TurnRow {
@@ -279,7 +280,7 @@ export class World {
       ...(this.slot === null ? [] : [`slot of ${this.slot}`]),
       ...[...this.sessions].filter(([, { open }]) => open).map(([sessionId]) => `session ${sessionId}`),
       ...this.turns.filter(({ state }) => state === "reserved").map(({ turn }) => `turn ${turn.logicalTurnSeq}`),
-      ...[...this.runs.values()].filter(({ outcome }) => outcome === undefined).map(({ runId }) => `run ${runId}`),
+      ...[...this.runs.values()].filter(({ stopped }) => !stopped).map(({ runId }) => `run ${runId}`),
     ];
   }
 }

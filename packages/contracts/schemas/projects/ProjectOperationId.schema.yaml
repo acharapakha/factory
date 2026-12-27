@@ -31,8 +31,10 @@ enum:
   - GetInboxEntry
   - GetLeaseQueuePosition
   - GetProjectCapabilities
+  - GetResult
   - GetSettingsChallenge
   - GetSpend
+  - GetTicket
   - GetTicketQueue
   - GetWorkContext
   - GetWorkProgress

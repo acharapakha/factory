@@ -171,6 +171,14 @@ describe("WorkItemWorkflow", () => {
       });
     }
 
+    // Why: a journal the host couldn't read needs a different explanation from a task that failed.
+    test("a journal outage reaches the owner as the reason the item failed", async () => {
+      await lab.item({ stagePlans: { build: stage(task("t1", "journal_unread")) } }, {}, async (item) => {
+        assert.partialDeepStrictEqual((await item.result()).item, { tag: "failed", reasonRef: "journal_unread" });
+        assert.partialDeepStrictEqual(records(item).at(-1), { toState: "failed", reasonRef: "journal_unread" });
+      });
+    });
+
     // Why: a person may take days. The wait must hold no slot or lease, keep its run, and give each back once.
     test("a two-day human step holds no slot and no lease", async () => {
       await lab.item({ stagePlans: { build: stage(task("t1", "held")) } }, {}, async (item) => {
@@ -406,8 +414,34 @@ describe("WorkItemWorkflow", () => {
       });
     });
 
+    // Why: letting the run go on withdraws the choice to end it from the same view.
+    test("a cancel decided before a run went on is refused", async () => {
+      await lab.item({ stagePlans: { build: stage(task("t1", "held")) } }, {}, async (item) => {
+        const { runs } = await item.until("running", running(1));
+        const [runId] = Object.keys(runs) as RunStart["runId"][];
+        assert.ok(runId);
+        await item.command({ variant: "stop", runId });
+        const expectedRevision = String((await item.state()).revision);
+        await item.command({ variant: "resume", runId, expectedRevision });
+        await assert.rejects(
+          item.command({ variant: "cancel", expectedRevision }),
+          (error: unknown) =>
+            error instanceof Error &&
+            error.cause instanceof ApplicationFailure &&
+            error.cause.type === "stale_revision",
+        );
+        const now = await item.state();
+        assert.equal(now.item.tag, "running");
+        assert.equal(
+          (await item.command({ variant: "cancel", expectedRevision: String(now.revision) })).variant,
+          "applied",
+        );
+        assert.equal((await item.result()).item.tag, "cancelled");
+      });
+    });
+
     // Why: whoever sees the run stopping may answer with a resume at once. With the revision from before, it is refused.
-    test("a stop stores its new revision before the run hears of it", async () => {
+    test("a stop and a resume each store their new revision before the run hears of them", async () => {
       const sent: string[][] = [];
       let seen: Item | undefined;
       let revision = 0;
@@ -424,7 +458,9 @@ describe("WorkItemWorkflow", () => {
         await item.command({ variant: "stop", runId });
         assert.equal(sent.length, 1);
         assert.ok(!sent[0]?.includes("session.runCommand.v1"));
-        assert.ok((await item.sent()).some(({ name }) => name === "session.runCommand.v1"));
+        await item.command({ variant: "resume", runId });
+        assert.equal(sent[1]?.filter((name) => name === "session.runCommand.v1").length, 1);
+        assert.equal((await item.sent()).filter(({ name }) => name === "session.runCommand.v1").length, 2);
         await item.finishRun("t1");
         assert.equal((await item.result()).item.tag, "closed");
       });
@@ -476,6 +512,7 @@ describe("WorkItemWorkflow", () => {
     for (const [profile, reason] of [
       ["moves", "run_needs_another_provider"],
       ["shows", "protected_value_shown"],
+      ["brief_withheld", "brief_withheld"],
       ["puzzles", "unknown_frame:system_mystery"],
       ["misfits", "program_mismatch:hook_ran"],
       ["stays_down", "run_not_resumed:provision_failed"],

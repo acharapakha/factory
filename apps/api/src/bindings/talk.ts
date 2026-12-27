@@ -31,7 +31,7 @@ export function talkBindings(db: Repositories, build: string): readonly Binding[
           !payload.text.isWellFormed()
         )
           throw new OperationProblem("invalid_request");
-        await check?.(payload.text, payload.target.runId, command.expectedRevision);
+        await check?.();
         return storeCommand(
           postRemark(
             context,

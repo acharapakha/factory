@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
 import { dockerRuntime } from "@acharapakha/factory-connectors/container-docker";
 import { claudeRuntime } from "@acharapakha/factory-connectors/runtime-claude";
+import { codexRuntime } from "@acharapakha/factory-connectors/runtime-codex";
 import { workspaceClone } from "@acharapakha/factory-connectors/workspace-clone";
 import { type Digest, type ProjectId, registerActivities, toolCatalogue } from "@acharapakha/factory-contracts";
 import { canonicalJson, digestBytes, type JsonValue } from "@acharapakha/factory-contracts/digest";
@@ -14,23 +15,24 @@ import { contentReaders } from "@acharapakha/factory-features/messaging/activiti
 import {
   createSessionHost,
   liveAnswers,
-  Refusal,
+  parseAccountEmails,
+  profileCheck,
   removeEndedMirrors,
 } from "@acharapakha/factory-features/session/activities/host";
 import { MIN_VALUE_BYTES, openScanner } from "@acharapakha/factory-platform/scan";
 import type { HostSettings } from "./runner.ts";
 
-/** The login of the Claude program on this machine. The project's setup records the same name. */
-const ACCOUNT = "host-login";
 const SERVED_TOOLS = ["evidence_read", "get_work_context", "pipeline_read", "record_evidence"];
 
-/** Claude can't be used while a ticket is open, or may be. The rest of the factory can go on without the runner. */
+export class ProgramCheckFailed extends Error {}
+
+/** A ticket is open or may be. The rest of the factory can go on without the runner. */
 export class NoAgent extends Error {}
 
-/** Reads one short line that only this user may read. The error names the place and never the content. */
+/** Reads a short file that only this user may read. The error names the place and never the content. */
 async function privateText(path: string, missing: string): Promise<string> {
   const info = await lstat(path).catch(() => undefined);
-  const text = info?.isFile() && info.size <= 4096 ? (await readFile(path, "latin1")).replace(/\n$/, "") : "";
+  const text = info?.isFile() && info.size <= 4096 ? await readFile(path, "latin1") : "";
   if (!text) throw new Error(`${missing} (${path})`);
   if (info?.uid !== process.getuid?.() || ((info?.mode ?? 0) & 0o7777) !== 0o600)
     throw new Error(`Only you may read ${path}. Run: chmod 600 '${path}'`);
@@ -38,27 +40,93 @@ async function privateText(path: string, missing: string): Promise<string> {
   return text;
 }
 
+const runnerKey = async (path: string) =>
+  (await privateText(path, "The runner has no key for the API")).replace(/\n$/, "");
+
+/** Only a definite "no" from every configured project lets the whole factory stop. */
+export async function runnerStopped(live: HostSettings["live"], projectIds: readonly ProjectId[], why: string) {
+  const key = await runnerKey(live.keyFile).catch(() => undefined);
+  async function openWork(projectId: ProjectId) {
+    if (!key) return undefined;
+    for (let left = 3; ; ) {
+      try {
+        return await liveAnswers({ url: live.url, key, projectId }).open({ projectId });
+      } catch {
+        left -= 1;
+        if (left === 0) return undefined;
+        await pause(1_000);
+      }
+    }
+  }
+  const open = await Promise.all(projectIds.map(openWork));
+  if (open.includes(true)) return new NoAgent(`${why} You can still see and cancel the open ticket`);
+  if (open.includes(undefined)) return new NoAgent(`${why} It could not be found out whether a ticket is open`);
+  return new Error(why);
+}
+
+/** Send replacements in order. A retry or a late ready callback must never restore a withdrawn pass. */
+export async function checkReports(
+  live: HostSettings["live"],
+  ids: readonly ProjectId[],
+  report: (line: string) => void,
+) {
+  const key = await runnerKey(live.keyFile);
+  function project(projectId: ProjectId) {
+    const passed = new Map<string, Digest>();
+    let pending = Promise.resolve();
+    async function send(deadline: number) {
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        try {
+          const answers = liveAnswers({ url: live.url, key, projectId, timeoutMs: 1_000 });
+          await answers.checked({ projectId, passed: [...passed.values()] });
+          return;
+        } catch {
+          if (attempt === 2 || performance.now() + 1_100 >= deadline) break;
+          await pause(100);
+        }
+      }
+      report(
+        `Could not report program checks for ${projectId} to the API. Restart the factory before starting a ticket with role choices.`,
+      );
+    }
+    function publish(deadline = Infinity) {
+      pending = pending.then(() => send(deadline));
+      return pending;
+    }
+    function clear() {
+      passed.clear();
+      return publish();
+    }
+    return { passed, publish, clear };
+  }
+  return new Map(ids.map((id) => [id, project(id)]));
+}
+
+export type CheckReports = Awaited<ReturnType<typeof checkReports>>;
+
 /**
- * Opens the session host of one project on this machine and checks the installed program before any work is taken.
- * The values that no output may contain are the run's token with its digest, the runner's key and the account's
- * address. A sandbox gets no secret, so there is no secret store to read.
+ * Opens the session host of one project on this machine and checks each configured profile before any work is taken.
+ * The values that no output may contain are the run's token with its digest, the runner's key and all account
+ * addresses. A sandbox gets no secret, so there is no secret store to read.
  */
 export async function openSessionHost(
   settings: HostSettings,
   projectId: ProjectId,
   hostId: string,
   report: (line: string) => void,
+  checks?: CheckReports,
 ) {
   const { dataRoot, live, proxy, image, claude } = settings;
-  const accountEmail = await privateText(
-    settings.accountFile,
-    "Write the e-mail address of the Claude account that this machine is logged in with into this file",
+  const accounts = parseAccountEmails(
+    await privateText(settings.accountFile, "Write the provider addresses into this file"),
+    Object.values(settings.profiles).map(({ provider }) => provider),
   );
-  // Plain characters only: an address with anything else in it would never be found in an output.
-  if (!/^[!-?A-~]+@[!-?A-~]+$/.test(accountEmail))
-    throw new Error(`${settings.accountFile} must hold one e-mail address and nothing else`);
-  const key = await privateText(live.keyFile, "The runner has no key for the API");
-  const answers = liveAnswers({ url: live.url, key });
+  if (!accounts.ok) throw new Error(`${settings.accountFile} ${accounts.error}`);
+  const key = await runnerKey(live.keyFile);
+  if (key.length < MIN_VALUE_BYTES) throw new Error(`${live.keyFile} must hold at least ${MIN_VALUE_BYTES} bytes`);
+  const answers = liveAnswers({ url: live.url, key, projectId });
+  const reports = checks?.get(projectId);
+  const passed = reports?.passed ?? new Map<string, Digest>();
   const root = join(dataRoot, projectId, "host");
   const files = fsArtifactStore({ root: join(dataRoot, "artifacts") });
   const stored = await files.health();
@@ -88,33 +156,36 @@ export async function openSessionHost(
   }
   /** The digest of the present run's token. The host names it each time it asks for the token's binding. */
   let tokenDigest: string | undefined;
-  type Program = { readonly cliDigest: Digest; readonly cliVersion: string | undefined };
-  const same = (a: Program, b: Program) => a.cliDigest === b.cliDigest && a.cliVersion === b.cliVersion;
-  /** The program that passed the check at this start. */
-  let checked: Program | undefined;
-  /** The program updates itself. What the check and the release named must still be what is installed. */
-  async function unchanged(approved = checked) {
-    if (checked && approved && same(approved, checked) && same(await host.pins(), checked)) return;
-    report(
-      "The Claude program is not the one that this start or the project's release checked. Start the factory again: it says how to go on",
-    );
-    throw new Refusal("program_changed");
-  }
-
-  /** What the owner can do about a failed check. It ends the start, so it belongs into the last line. */
-  const advice: string[] = [];
+  // Project setup records the same account for profiles that use the same login.
+  const profiles = Object.fromEntries(
+    Object.entries(settings.profiles).map(
+      ([id, profile]) =>
+        [
+          id,
+          { ...profile, providerAccountRef: profile.provider === "codex" ? "codex-host-login" : "host-login" },
+        ] as const,
+    ),
+  );
+  // When no program passes, the last line must also tell the owner what to do.
+  let advice: string[] | undefined = [];
   const host = await createSessionHost({
     root,
     hostId,
     projectId,
-    profileId: settings.profileId,
-    profile: { model: claude.model, effort: claude.effort },
-    providerAccountRef: ACCOUNT,
+    profiles,
+    onInvalidated(id) {
+      if (passed.delete(id)) void reports?.publish();
+    },
     accountKind: "cli_login",
-    accountEmail,
+    accountEmails: accounts.value,
     gatewayUrl: settings.toolsUrl,
     factoryTools: toolCatalogue.flatMap(({ name }) => (SERVED_TOOLS.includes(name) ? [name] : [])),
-    createRuntime: (options) => claudeRuntime({ ...options, program: claude.program }),
+    createRuntime(options) {
+      if (options.provider === "claude") return claudeRuntime({ ...options, program: claude.program });
+      if (options.provider === "codex" && settings.codexProgram)
+        return codexRuntime({ ...options, program: settings.codexProgram });
+      throw new Error("No program configured");
+    },
     containers: {
       ...containers.value,
       // What a crash left names the image of that time, and only the present one is approved. Its folders are emptied
@@ -133,11 +204,7 @@ export async function openSessionHost(
     skill: async () => {
       throw new Error("No skill is installed on this machine");
     },
-    async readLaunch(receipt) {
-      const { cliDigest, cliVersion, ...launch } = await readers.readLaunch(receipt);
-      await unchanged({ cliDigest, cliVersion });
-      return launch;
-    },
+    readLaunch: readers.readLaunch,
     async readTurn(execution) {
       // The host compares this with what it was told to run. A file can't tell what was reserved for this attempt.
       const stored = await answers.turn(execution);
@@ -145,8 +212,6 @@ export async function openSessionHost(
     },
     original: answers.original,
     async binding(request) {
-      // The host asks directly before it starts the program.
-      await unchanged();
       tokenDigest = request.tokenHash.slice("sha256:".length);
       return answers.binding(request);
     },
@@ -177,48 +242,42 @@ export async function openSessionHost(
       await put(Buffer.from(canonicalJson(value)));
       await put(diff);
     },
-    keepAnswer: put,
+    keepArtifact: put,
+    progress: report,
     report(code, next) {
-      if (next) advice.push(next);
+      if (next) advice?.push(next);
       report(`Session host: ${code}${next ? `. ${next}` : ""}`);
     },
   });
 
-  // The pass lives in this process and in the connector, so each start checks again, also with the same program.
-  /** Whether a ticket is open. Undefined: the API gave no answer to any of a few questions, which is not a "no". */
-  async function openWork(): Promise<boolean | undefined> {
-    for (let left = 3; ; ) {
-      try {
-        return await answers.open({ projectId });
-      } catch {
-        left -= 1;
-        if (left === 0) return undefined;
-        await pause(1_000);
+  // Each connector keeps its own pass in memory. A failed check rules out just that profile.
+  const probe = registerActivities(host.activities)["session.probe.v1"];
+  for (const [profileId, { provider }] of Object.entries(profiles)) {
+    try {
+      const pins = await host.pins(profileId);
+      const result = await probe({
+        ...pins,
+        requestId: `start-${randomUUID()}`,
+        projectId,
+        profileId,
+        probeGeneration: 1,
+        trigger: "probe_started",
+      });
+      if (result.outcome === "isolated") {
+        passed.set(profileId, profileCheck(profileId, pins));
+        continue;
       }
+    } catch {
+      // The host reports the fixed cause. Never copy program output into the log.
     }
+    report(`Profile ${profileId} (${provider}) did not pass the check of its closed settings.`);
   }
-  async function refused(outcome: string) {
-    const why = `The Claude program did not pass the check of its closed settings: ${outcome}. ${advice.join(" ")}`;
-    const open = await openWork();
-    if (open === false) return new Error(why.trim());
-    return new NoAgent(
-      `${why.trim()} No agent runs until the factory starts again and Claude passes. ` +
-        (open ? "You can still see and cancel the open ticket" : "It could not be found out whether a ticket is open"),
+  if (!passed.size)
+    throw new ProgramCheckFailed(
+      `The configured profiles did not pass the check. ${[...new Set(advice)].join(" ")} No agent runs until a profile passes at startup.`,
     );
-  }
-  const pins = await host.pins().catch(async () => {
-    throw await refused("unusable");
-  });
-  const result = await registerActivities(host.activities)["session.probe.v1"]({
-    ...pins,
-    requestId: `start-${randomUUID()}`,
-    projectId,
-    profileId: settings.profileId,
-    probeGeneration: 1,
-    trigger: "probe_started",
-  });
-  if (result.outcome !== "isolated") throw await refused(result.outcome);
-  checked = pins;
+
+  advice = undefined;
 
   // A failure only leaves copies of the repository on the disk until the next round.
   const tidy = () =>

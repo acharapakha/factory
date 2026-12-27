@@ -14,6 +14,7 @@ import * as sql from "../statements/relay.ts";
 import { TransactionError, type Tx } from "../transaction.ts";
 import { repository } from "./activity.ts";
 import {
+  acceptMissingReason,
   confirmLost,
   endLost,
   holdLost,
@@ -42,7 +43,7 @@ export interface RelayTargets {
   publishWake(topic: string, eventId: string, signal: AbortSignal): Promise<void>;
   check(intent: sql.Dispatch, limit: DeliveryLimit): Promise<RelayAnswer | "absent">;
   dispatch(intent: sql.Dispatch, limit: DeliveryLimit): Promise<RelayAnswer>;
-  /** Only an item whose workflow is confirmed as gone is ended. Reject when the server can't be asked. */
+  /** Reject when the server cannot be asked. */
   inspect(target: WorkflowTarget, limit: DeliveryLimit): Promise<WorkflowPresence>;
 }
 
@@ -76,12 +77,16 @@ async function deliver(
   const update = contract === "urn:factory:pipeline:OwnerCommand:1";
   if (receiptKey !== null && receiptKey !== dedupeKey) return invalid;
   if (update && (!validateOwnerCommand(payload) || payload.commandKey !== dedupeKey)) return invalid;
-  // A process can die before recording even an uncertain answer.
-  const prior = attempt > 1 || row.ended ? await targets.check(structuredClone(intent), limit) : "absent";
+  // Check Temporal read-only even before the first send. A failed read leaves proof that nothing was sent.
+  if (row.neverSent && row.age >= maxAgeSeconds) return "retry_exhausted";
+  const prior =
+    row.neverSent || attempt > 1 || row.ended ? await targets.check(structuredClone(intent), limit) : "absent";
   if (limit.signal.aborted) return "uncertain";
   // A completed item can still have an open workflow settling its last handlers.
   if (row.ended) return prior === "duplicate" ? prior : "target_rejected";
   if (prior === "absent" && row.age >= maxAgeSeconds) return "retry_exhausted";
+  // The timeout can win while dispatch is still in flight. Drop the proof before calling it.
+  if (prior === "absent") row.neverSent = false;
   const result = prior === "absent" ? await targets.dispatch(intent, limit) : prior;
   if (typeof result === "object")
     return update &&
@@ -92,9 +97,17 @@ async function deliver(
   // The owner cancels the whole item, and nobody is left to do it.
   const cancelled = validateOwnerCommand(payload) && payload.variant === "cancel" && !payload.runId;
   if (result === "target_not_found" && receiptKey && update && cancelled) {
-    const item = await confirmLost(ctx, payload.itemId, (workflow) => targets.inspect(workflow, limit));
+    const { expectedRevision, itemId } = payload;
+    const { preconditions } = intent;
+    // The owner's reason stays in the outbox. Only this exact decision about this item allows missing history.
+    const acceptMissing =
+      expectedRevision !== undefined &&
+      typeof preconditions === "object" &&
+      preconditions !== null &&
+      "reason" in preconditions &&
+      preconditions.reason === acceptMissingReason(itemId);
+    const item = await confirmLost(ctx, itemId, acceptMissing, (workflow) => targets.inspect(workflow, limit));
     if (typeof item === "object") {
-      const { expectedRevision } = payload;
       // Its workflow would have refused it for the same reason.
       return expectedRevision === undefined || expectedRevision === String(item.revision)
         ? { variant: "lost", item }
@@ -196,7 +209,7 @@ export async function relayOnce(
     tx.query(sql.claim, ctx.projectId, leaseMs, kind === "dispatch" ? 1 : kind === "wake" ? 2 : null),
   );
   if (!row) return null;
-  const { id, attempt, nonce, receiptKey, intent, age } = row;
+  const { id, attempt, nonce, receiptKey, intent, age, neverSent: noEarlierSend } = row;
   const controller = new AbortController();
   const duration = Math.ceil(leaseMs * 0.8);
   const limit = { signal: controller.signal, deadline: Date.now() + duration };
@@ -223,7 +236,12 @@ export async function relayOnce(
     const code = failure ?? (typeof result === "string" && (state === "dead" || state === "pending") ? result : null);
     const outcome =
       typeof result === "object" ? result.variant : state === "pending" || state === "published" ? null : result;
-    return { result, state, failure, code, outcome };
+    // A refusal rules out this send alone. A timeout or lost reply rules out nothing.
+    const refused = state === "dead" && result !== "retry_exhausted";
+    const undelivered = row.neverSent || (noEarlierSend && refused);
+    // A dead first claim already proves non-delivery. Keep its specific refusal.
+    const mark = undelivered && (state === "pending" || (state === "dead" && attempt > 1));
+    return { result, state, failure, code, outcome: mark ? "never_sent" : outcome };
   };
   const complete = (answer: Result | Lost) =>
     run(async (tx) => {

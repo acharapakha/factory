@@ -1,12 +1,27 @@
 import {
   type CommandReceipt,
   type ProblemCode,
+  type ProjectId,
+  type RuntimeManifest,
+  type TicketText,
+  validateDigest,
   validateId,
   validateSubmitIntake,
   type WorkTypePackEntry,
 } from "@acharapakha/factory-contracts";
-import { buildWorkItemStart, readTicket } from "@acharapakha/factory-features/intake/api";
-import { declineCommand, type ProjectContext, replayCommand, submitIntake } from "@acharapakha/factory-platform-db";
+import type { Digest } from "@acharapakha/factory-contracts/digest";
+import { buildWorkItemStart, chooseWorkType, readTicket } from "@acharapakha/factory-features/intake/api";
+import { profileCheck } from "@acharapakha/factory-features/session/api";
+import {
+  declineCommand,
+  type ProjectContext,
+  readOpenIntake,
+  readRuntimeRelease,
+  replayCommand,
+  submitIntake,
+  WORK_TYPE_MISMATCH,
+  WORK_TYPE_RELEASE_MISMATCH,
+} from "@acharapakha/factory-platform-db";
 import { commandRequest, openForOwner, type Repositories, readCommand, storeCommand } from "./commands.ts";
 import { type Binding, OperationProblem } from "./http.ts";
 
@@ -14,13 +29,16 @@ export interface IntakeSource {
   /** Reads this project's tracker, and no other. */
   readonly reader: Parameters<typeof readTicket>[0];
   readonly project: Parameters<typeof buildWorkItemStart>[0];
-  /** The project's own work type. */
-  readonly workType: WorkTypePackEntry;
+  /** Every shipped work type. */
+  readonly workTypes: readonly WorkTypePackEntry[];
+  /** The two shipped packs that supply these ticket types and their roles. */
+  readonly shippedPacks: readonly { readonly packId: string; readonly digest: Digest }[];
   /** Of the setup that all this comes from. A start is refused if the project got another one meanwhile. */
   readonly setupDigest?: string;
 }
 interface Options {
   readonly db: Repositories;
+  readonly passed?: ReadonlyMap<ProjectId, ReadonlySet<Digest>>;
   readonly servingBuild: string;
   /** What was set up for this project, or undefined while nothing is. */
   readonly source: (context: ProjectContext) => Promise<IntakeSource | undefined>;
@@ -36,9 +54,49 @@ function refusal(reason: string, code: ProblemCode = "invalid_request"): NonNull
   return { code, recovery: recoveryRef === undefined ? { variant: "none" } : { variant: "ref", recoveryRef } };
 }
 
+/** Only new work needs a pass. A duplicate still names its original item after a runner restart. */
+function checkStart(
+  start: ReturnType<typeof buildWorkItemStart>,
+  manifest: RuntimeManifest,
+  passed: ReadonlySet<Digest> | undefined,
+): ReturnType<typeof buildWorkItemStart> {
+  if (!start.ok) return start;
+  for (const { provider, profileId } of Object.values(start.value.stagePlans).flatMap(({ tasks }) => tasks)) {
+    const pinned = manifest.profiles.find((p) => p.profileId === profileId && p.provider === provider);
+    if (!pinned) return { ok: false, error: `profile_missing:${profileId}` };
+    const { adapter, cli } = pinned;
+    const check = profileCheck(profileId, {
+      provider,
+      adapterVersion: adapter.version,
+      configDigest: adapter.digest,
+      cliVersion: cli.version,
+      cliDigest: cli.digest,
+    });
+    if (!passed?.has(check)) return { ok: false, error: `profile_not_checked:${profileId}` };
+  }
+  return start;
+}
+
 /** Starts a ticket. The receipt is stored with the start, and the relay hands the start to the workflow. */
-export function intakeBindings({ db, servingBuild, source }: Options): readonly Binding[] {
+export function intakeBindings({ db, servingBuild, source, passed }: Options): readonly Binding[] {
   return [
+    [
+      "GetTicket",
+      async (caller, _input, { projectId, id: key = "" }): Promise<TicketText | undefined> => {
+        const context = await openForOwner(db, caller, projectId);
+        if (!context) return undefined;
+        const target = { projectId: context.projectId, key };
+        const refuse = (reason: string): TicketText => ({ ...target, answer: { variant: "refusal", reason } });
+        const setup = await source(context);
+        if (!setup) return refuse("project_not_set_up");
+        const ticket = await readTicket(setup.reader, setup.project, key);
+        if (!ticket.ok) return refuse(ticket.error);
+        // The project may no longer allow this team by the time the tracker answers.
+        if ((await source(context))?.reader !== setup.reader) return refuse("project_changed");
+        const { text, objective, revision } = ticket.value;
+        return { ...target, answer: { variant: "ticket", ...text, labels: objective.labels, revision } };
+      },
+    ],
     [
       "SubmitIntake",
       async (caller, input, { projectId }, _stepUp, check) => {
@@ -46,7 +104,9 @@ export function intakeBindings({ db, servingBuild, source }: Options): readonly 
         if (!context) return undefined;
         await check?.();
         const command = readCommand(input);
-        const { payload } = command;
+        const { payload, expectedRevision } = command;
+        if (expectedRevision !== undefined && !validateDigest(expectedRevision))
+          throw new OperationProblem("invalid_request");
         if (!validateSubmitIntake(payload)) throw new Error("Invalid command");
         const { ticketRef, workType } = payload;
         const request = commandRequest("SubmitIntake", ticketRef, command, { ...payload }, servingBuild);
@@ -58,14 +118,47 @@ export function intakeBindings({ db, servingBuild, source }: Options): readonly 
         if (earlier) return earlier;
         const setup = await source(context);
         if (!setup) return decline("project_not_set_up", "unroutable");
-        const { reader, project, setupDigest } = setup;
-        if (workType !== undefined && workType !== project.workType) return decline("work_type_mismatch");
+        const { reader, project, setupDigest, shippedPacks } = setup;
+        const chosen = chooseWorkType(project.workType, setup.workTypes, workType);
+        if (!chosen.ok) {
+          if (chosen.error === "review_weakened") {
+            const open = await readOpenIntake(context);
+            if (
+              open?.record.sourceObject.connectorInstanceId === project.connectorInstanceId &&
+              open.workType !== workType
+            ) {
+              if (open.ticket.identifier === ticketRef) return decline(`${WORK_TYPE_MISMATCH}:${open.itemId}`);
+              // A renamed ticket keeps its source ID.
+              const ticket = await readTicket(reader, project, ticketRef);
+              if (!ticket.ok && NO_ANSWER.includes(ticket.error))
+                throw new OperationProblem("POLICY_STORE_UNAVAILABLE");
+              if (ticket.ok && ticket.value.id === open.record.sourceObject.sourceObjectId)
+                return decline(`${WORK_TYPE_MISMATCH}:${open.itemId}`);
+            }
+          }
+          return decline(chosen.error);
+        }
+        const release = await readRuntimeRelease(context);
+        if (
+          !release ||
+          release.revoked ||
+          !shippedPacks.every(({ packId, digest }) => {
+            const [pack, ...others] = release.manifest.components.filter(
+              ({ kind, family }) => kind === "work_type_pack" && family === packId,
+            );
+            return pack?.digest === digest && others.length === 0;
+          })
+        )
+          return decline(WORK_TYPE_RELEASE_MISMATCH);
         const ticket = await readTicket(reader, project, ticketRef);
         if (!ticket.ok) {
           if (NO_ANSWER.includes(ticket.error)) throw new OperationProblem("POLICY_STORE_UNAVAILABLE");
           return decline(ticket.error);
         }
+        if (expectedRevision !== undefined && expectedRevision !== ticket.value.revision)
+          return decline("ticket_changed", "stale_revision");
         const { connectorInstanceId, id, identifier, objective, title } = ticket.value;
+        const selectedType = chosen.value.definition.typeId;
         return storeCommand(
           submitIntake(
             context,
@@ -74,10 +167,19 @@ export function intakeBindings({ db, servingBuild, source }: Options): readonly 
               connectorInstanceId,
               sourceObjectId: id,
               ticket: { identifier, objective, ...(title !== undefined && { title }) },
-              workType: project.workType,
+              workType: selectedType,
+              releaseId: release.releaseId,
               ...(setupDigest === undefined ? {} : { setupDigest }),
             },
-            (tryNumber) => buildWorkItemStart(project, setup.workType, ticket.value, tryNumber),
+            (tryNumber) => {
+              const start = buildWorkItemStart(
+                { ...project, workType: selectedType },
+                chosen.value,
+                ticket.value,
+                tryNumber,
+              );
+              return project.choices ? checkStart(start, release.manifest, passed?.get(context.projectId)) : start;
+            },
             refusal,
           ),
         );

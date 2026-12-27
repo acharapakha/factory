@@ -23,14 +23,17 @@ function loggedIn(t: TestContext) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "project-login-")));
   t.after(() => rmSync(root, { recursive: true }));
   const env = { FACTORY_LOGIN_ROOT: root };
-  const { status, stdout } = spawnSync(process.execPath, ["src/main.ts", "login", "create", "laptop"], {
-    cwd: new URL("../", import.meta.url),
-    env,
-    encoding: "utf8",
-    timeout: PROGRAM_LIMIT_MS,
-  });
-  assert.equal(status, 0);
-  return { root, env, token: stdout.trim() };
+  const login = (...args: string[]) => {
+    const result = spawnSync(process.execPath, ["src/main.ts", "login", ...args], {
+      cwd: new URL("../", import.meta.url),
+      env,
+      encoding: "utf8",
+      timeout: PROGRAM_LIMIT_MS,
+    });
+    assert.equal(result.status, 0);
+    return result.stdout.trim();
+  };
+  return { root, env, login, token: login("create", "laptop") };
 }
 
 /** The shipped example, filled in. */
@@ -44,13 +47,27 @@ const example = () =>
 
 // Why: the operator has only this text to go by, and it must never quote a login or start the service instead.
 test("the project command names what is missing and refuses what it can't do", (t) => {
-  assert.equal(command([]), "Use: project setup <file>, or project check <file>");
+  assert.match(command([]), /project inventory.*project idle/);
+  assert.match(command(["idle", "one"]), /project idle/);
+  assert.match(command(["inventory", "one"]), /project inventory/);
   assert.equal(command(["delete", "x"]), "Archiving or deleting a project isn't supported yet.");
   assert.equal(command(["setup", "missing.yaml"]), "Can't read the project file as UTF-8 text.");
   assert.equal(command(["setup", "package.json"]), "Set FACTORY_TOKEN.");
   const wrong = command(["setup", "package.json"], { ...loggedIn(t).env, FACTORY_TOKEN: "synthetic_canary" });
   assert.match(wrong, /^FACTORY_TOKEN is no valid login/);
   assert.ok(!wrong.includes("synthetic_canary"));
+});
+
+// A read covers the entire installation. Reject a program or revoked device before opening the database.
+test("project reads require a current direct owner login", (t) => {
+  const { env, token, login } = loggedIn(t);
+  const delegated = login("create", "bot", "--via", "bridge");
+  login("revoke", "laptop");
+  for (const verb of ["inventory", "idle"]) {
+    const read = (FACTORY_TOKEN: string) => command([verb], { ...env, FACTORY_TOKEN });
+    assert.match(read(delegated), /not a delegated one/);
+    assert.match(read(token), /no valid login/);
+  }
 });
 
 // Why: a good token was called invalid when the login folder was what needed repair.
@@ -70,7 +87,7 @@ test("setup refuses an effort that Claude doesn't have before it reads or change
   const { root, env, token } = loggedIn(t);
   const file = join(root, "project.yaml");
   writeFileSync(file, example().replace(/effort: .*/, "effort: bogus"));
-  const said = command(["setup", file], {
+  const settings = {
     ...env,
     FACTORY_TOKEN: token,
     FACTORY_DATA_ROOT: root,
@@ -80,8 +97,16 @@ test("setup refuses an effort that Claude doesn't have before it reads or change
     FACTORY_HOST_ID: "mac",
     FACTORY_INSTANCE_ID: "local",
     FACTORY_WORKFLOW_BUILD: "build-1",
-  });
-  assert.equal(said, "The profile ID, its model or its effort isn't valid.");
+  };
+  assert.equal(command(["setup", file], settings), "The profile ID, its model or its effort isn't valid.");
+  writeFileSync(file, second.replace("provider: codex", "provider: hidden"));
+  assert.match(command(["setup", file], settings), /Only Claude and Codex/);
+  writeFileSync(file, second);
+  assert.match(command(["setup", file], settings), /Set FACTORY_CODEX_PROGRAM for profile second/);
+  assert.equal(
+    command(["setup", file], { ...settings, FACTORY_CODEX_PROGRAM: "codex" }),
+    "FACTORY_CODEX_PROGRAM must be an absolute path",
+  );
 });
 
 // Why: a wrong ID was found only at the first ticket, or after minutes of starting, and the file couldn't be repaired.
@@ -100,6 +125,16 @@ test("a project file is checked by itself, before anything starts", (t) => {
     });
   };
   assert.deepEqual([check(text).status, check(text).stderr], [0, ""]);
+  for (const text of [second, bound, `${review}\nprofiles:`]) {
+    const { status, stderr } = check(text);
+    assert.equal(status, 0, stderr);
+  }
+  // A file that already worked may have a fixed 64-character ID and no binding choices.
+  const legacy = review.replace("profileId: main", `profileId: ${"a".repeat(64)}`);
+  for (const map of ["{}", "{ lead: { chain: [] } }", "{ validator: { chain: [], distinct_provider_from: lead } }"]) {
+    const { status, stderr } = check(`${legacy}\n  "project.bindings.{role}": ${map}`);
+    assert.equal(status, 0, stderr);
+  }
   for (const [from, to, said] of [
     ["0b1c:example", "0b1c", /linear:agent:<organization ID>:<organization name>/],
     ["github:gh:github.com:octo", "github:octo", /codeHostInstanceId github:gh:<hostname>:<account>/],
@@ -120,3 +155,65 @@ test("a project file is checked by itself, before anything starts", (t) => {
     assert.match(stderr, said);
   }
 });
+
+// Why: the offline check must explain what to fix before setup reaches the host.
+const review = example().replace("ticket_without_validation", "ticket_with_review");
+const line = review.split("\n").length + 1;
+const second = `${review}
+profiles:
+  second: { provider: codex, model: test, effort: high, modelClass: review }`;
+const bound = second.replace(
+  "profiles:",
+  '  "project.bindings.{role}": { lead: { chain: [main] }, validator: { chain: [second] } }\nprofiles:',
+);
+const invalid = /model or its effort isn't valid/;
+for (const [name, text, reason] of [
+  ["primary model", review.replace(/^model: .*/m, "model: NOT_A_MODEL"), invalid],
+  ["primary effort", review.replace("effort: high", "effort: turbo"), invalid],
+  ["duplicate primary", second.replace("second:", "main:"), /already names/],
+  [
+    "additional effort",
+    second.replace("test, effort: high", "test, effort: bogus"),
+    new RegExp(`line ${line + 1}: .*effort`),
+  ],
+  ["unknown class without a binding", second.replace("modelClass: review", "modelClass: made_up"), /model class/],
+  ["empty binding beside profiles", bound.replace("[main]", "[]").replace("[second]", "[]"), /one profile/],
+  ["wrong model class", bound.replace("modelClass: review", "modelClass: coding"), /model class/],
+  ["unknown profile", bound.replace("[second]", "[missing]"), /unknown profile/],
+  ["long chain", bound.replace("[main]", "[main, main]"), /one profile/],
+  ["inactive role", bound.replace("validator:", "researcher:"), /inactive role/],
+  [
+    "distinction from an inactive role",
+    bound.replace("[second]", "[second], distinct_provider_from: researcher"),
+    /inactive role/,
+  ],
+  [
+    "work type with bindings",
+    bound.replace("workType: ticket_with_review", "workType: typo"),
+    /has this workType\. .*: ticket_without_validation, ticket_with_review\./,
+  ],
+  [
+    "impossible distinction",
+    bound.replace("provider: codex", "provider: claude").replace("[second]", "[second], distinct_provider_from: lead"),
+    /different providers/,
+  ],
+  [
+    "distinction between two Codex profiles",
+    `${bound.replace("[main]", "[writer]").replace("[second]", "[second], distinct_provider_from: lead")}\n  writer: { provider: codex, model: test, effort: high, modelClass: coding }`,
+    /different providers/,
+  ],
+  ["incomplete role bindings", `${review}\n  "project.bindings.{role}": { lead: { chain: [main] } }`, /validator/],
+  [
+    "generated review name",
+    second.replace("second:", "main-review:"),
+    new RegExp(`^Project file, line ${line + 1}: .*taken by the generated review profile`),
+  ],
+] as const) {
+  test(`project check explains a refused ${name}`, (t) => {
+    const folder = mkdtempSync(join(tmpdir(), "project-check-"));
+    t.after(() => rmSync(folder, { recursive: true }));
+    const file = join(folder, "project.yaml");
+    writeFileSync(file, text);
+    assert.match(command(["check", file]), reason);
+  });
+}

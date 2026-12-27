@@ -23,7 +23,7 @@ import {
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { err, ok, type Result } from "@acharapakha/factory-contracts/kernel";
 import { filterAuthorizedTools } from "@acharapakha/factory-domain/policy";
-import { type Scanner, scanExact } from "@acharapakha/factory-platform/scan";
+import { type ExactError, type ScanError, type Scanner, scanExact } from "@acharapakha/factory-platform/scan";
 import { type CallToolResult, Server } from "@modelcontextprotocol/server";
 import { definitions } from "./definitions.ts";
 import { defaults, expired, type Timeouts, within } from "./limits.ts";
@@ -60,7 +60,7 @@ export interface GatewayOptions {
     scan(bytes: Uint8Array, signal: AbortSignal): ReturnType<Scanner["scan"]>;
   };
   /** Values that no call and no answer may contain, beside the call's own token. */
-  readonly protectedValues: readonly string[];
+  readonly protectedValues: Parameters<typeof scanExact>[1];
   readonly handlers: {
     readonly get_work_context?: Handler<GetWorkContextInput, WorkContext>;
     readonly record_evidence?: Handler<RecordEvidenceInput, EvidenceAcceptance>;
@@ -120,40 +120,54 @@ function parts(value: unknown) {
   return [JSON.stringify(value), ...texts(value)];
 }
 
-function exact(input: readonly string[], protectedValues: readonly string[], token?: string) {
+function exact(input: readonly string[], protectedValues: GatewayOptions["protectedValues"], token?: string) {
   const values =
     token === undefined
       ? protectedValues
       : [token, digestBytes(Buffer.from(token)).slice("sha256:".length), ...protectedValues];
   // No encoded run crosses the NUL.
-  const result = scanExact(Buffer.from(input.join("\0")), values);
-  return result.ok && result.value.length === 0;
+  return scanExact(Buffer.from(input.join("\0")), values);
 }
 
 export function clean(value: unknown, token: string, { protectedValues }: Pick<GatewayOptions, "protectedValues">) {
-  return exact(parts(value), protectedValues, token);
+  const result = exact(parts(value), protectedValues, token);
+  return result.ok && result.value.length === 0;
+}
+
+function scanRefusal(kind: ExactError["kind"] | ScanError["kind"]) {
+  switch (kind) {
+    case "input-too-large":
+    case "decode-depth-exceeded":
+    case "decode-budget-exceeded":
+    case "report-too-large":
+    case "too-many-findings":
+      return "quarantined";
+    default:
+      return "POLICY_STORE_UNAVAILABLE";
+  }
 }
 
 /** Shared by tool arguments, answers and public commands. No scanner details leave the check. */
 export async function scanJson(
   value: unknown,
   { scanner, protectedValues, timeouts }: Pick<GatewayOptions, "scanner" | "protectedValues" | "timeouts">,
-  { token, text, signal }: { token?: string; text?: readonly string[]; signal?: AbortSignal } = {},
-): Promise<"clean" | "quarantined" | "scan_timeout"> {
+  { token, signal }: { token?: string; signal?: AbortSignal } = {},
+): Promise<"clean" | "quarantined" | "scan_timeout" | "POLICY_STORE_UNAVAILABLE"> {
   try {
     const input = parts(value);
-    if (!exact(input, protectedValues, token)) return "quarantined";
+    const matched = exact(input, protectedValues, token);
+    if (!matched.ok) return scanRefusal(matched.error.kind);
+    if (matched.value.length) return "quarantined";
     if (signal?.aborted) return "scan_timeout";
-    const source = (text ?? input).join("\n");
-    if (!source) return "clean";
-    const bytes = Buffer.from(source);
+    const bytes = Buffer.from(input.join("\n"));
     const scan = await within(timeouts?.scan ?? defaults.scan, (deadline) =>
       scanner.scan(bytes, signal ? AbortSignal.any([signal, deadline]) : deadline),
     );
     if (scan === expired || signal?.aborted || (!scan.ok && scan.error.kind === "timeout")) return "scan_timeout";
-    return scan.ok === true && scan.value.length === 0 ? "clean" : "quarantined";
+    if (!scan.ok) return scanRefusal(scan.error.kind);
+    return scan.value.length ? "quarantined" : "clean";
   } catch {
-    return "quarantined";
+    return "POLICY_STORE_UNAVAILABLE";
   }
 }
 
@@ -162,30 +176,6 @@ function sensitive(value: unknown): boolean {
   if (Array.isArray(value)) return value.some(sensitive);
   if (!isObject(value)) return false;
   return (isObject(value.labels) && value.labels.sensitive === true) || Object.values(value).some(sensitive);
-}
-
-/** Only search text and the free-form fields of a record need the pattern scanner on input. */
-const freeText = new Set([
-  "clientCallId",
-  "text",
-  "statement",
-  "verifyBy",
-  "rationale",
-  "alternatives",
-  "reason",
-  "quote",
-  "url",
-  "repo",
-  "commit",
-  "path",
-  "command",
-  "excerpt",
-  "name",
-]);
-function written(input: unknown): string[] {
-  if (Array.isArray(input)) return input.flatMap(written);
-  if (!isObject(input)) return [];
-  return Object.entries(input).flatMap(([key, value]) => (freeText.has(key) ? texts(value) : written(value)));
 }
 
 const maxOutputBytes = 1024 * 1024;
@@ -201,7 +191,7 @@ async function call(
   const { projectId } = run.assembly;
   const { handlers } = options;
   if (!validateContract(entry.inputSchemaId, input, { projectId }).ok) return failure("invalid_request");
-  const checked = await scanJson(input, options, { token, signal, text: written(input) });
+  const checked = await scanJson(input, options, { token, signal });
   if (checked !== "clean") return failure(checked);
 
   async function dispatch(signal: AbortSignal) {

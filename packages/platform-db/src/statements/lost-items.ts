@@ -1,21 +1,24 @@
 import { type RunId, validateId, validateRunId } from "@acharapakha/factory-contracts";
 import { declare } from "./declare.ts";
 
-// Temporal deletes a closed workflow this long after its end, and never one that is open.
-const longAgo = "< statement_timestamp()-interval '7 days'";
-
-/** Whether the item's workflow has given no sign for so long that Temporal may have deleted it after its end. */
-export const itemQuiet = declare<[string], boolean>(
+/** A refusal belongs to the revision that was cancelled, including zero before the first transition. */
+export const missingWorkflows = declare<[readonly string[]], string>(
   "callback",
-  `select public.last_recorded_at('item',$1) ${longAgo} as quiet`,
-  (row) => row.quiet === true,
+  `select distinct o.target_ref from public.outbox o
+ left join public.items_projection i on (i.project_id,i.item_id)=(o.project_id,o.target_ref)
+ where o.kind=1 and o.target_ref=any($1::varchar[]) and o.state=3 and o.delivery_outcome='workflow_missing'
+   and o.payload->>'expectedRevision'=coalesce(i.revision,0)::text`,
+  ({ target_ref: id }) => {
+    if (!validateId(id)) throw new Error("Invalid stored item");
+    return id;
+  },
 );
+
 /**
  * The runs of the item, and those that its workflow names. A run is linked to its item only once its first session is
- * assembled, so an unfinished one without an item counts for this one. A run that recorded nothing has no time of its
- * own. Its item was there before it, so the item's last sign counts for it.
+ * assembled, so an unfinished one without an item counts for this one.
  */
-export const itemRuns = declare<[string, readonly string[]], { runId: RunId; unfinished: boolean; quiet: boolean }>(
+export const itemRuns = declare<[string, readonly string[]], { runId: RunId; unfinished: boolean }>(
   "callback",
   `with stored as (
   select f.run_id,r.item_id,f.run_state->>'tag' not in ('completed','failed','superseded','cancelled') as unfinished
@@ -26,12 +29,10 @@ export const itemRuns = declare<[string, readonly string[]], { runId: RunId; unf
   union all
   select n.run_id,false from unnest($2::varchar[]) n(run_id) where not exists(select from stored s where s.run_id=n.run_id)
  )
- select run_id,unfinished,
-  coalesce(public.last_recorded_at('run',run_id),public.last_recorded_at('item',$1::varchar)) ${longAgo} as quiet
- from wanted order by run_id collate "C"`,
-  ({ run_id: runId, unfinished, quiet }) => {
+ select run_id,unfinished from wanted order by run_id collate "C"`,
+  ({ run_id: runId, unfinished }) => {
     if (!validateRunId(runId)) throw new Error("Invalid stored run");
-    return { runId, unfinished: unfinished === true, quiet: quiet === true };
+    return { runId, unfinished: unfinished === true };
   },
 );
 /** An approval that opens for the item holds its row for share, so none can open after this. Never waits for a lock. */

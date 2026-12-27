@@ -9,8 +9,9 @@ import { type RuntimeEvent, RuntimeFault, type SessionHandle } from "@acharapakh
 import { alive, type Control, type Installed, input, install, TOKEN, until } from "./fake.ts";
 
 let fake: Installed;
+let withdrawals = 0;
 beforeEach(() => {
-  fake = install();
+  fake = install(() => withdrawals++);
 });
 afterEach(() => {
   for (const pid of fake.children()) if (alive(pid)) process.kill(pid, "SIGKILL");
@@ -95,7 +96,9 @@ describe("a call of a tool that isn't in the list", () => {
   // Why: the tool may have run on this machine, so neither this turn nor the check can be trusted.
   for (const [name, control, detail] of withdrawn)
     test(`answered ${name}: the turn fails and the pass is gone`, async () => {
+      const before = withdrawals;
       assert.equal(await play({ scenario: "host_tool", ...control }), detail);
+      assert.equal(withdrawals, before + 1);
       assert.deepEqual(await fake.runtime.health(), { status: "unavailable", checkId: "claude.check_missing" });
       await assert.rejects(fake.runtime.start(fake.spec), refusal("check_missing"));
       const id = fake.launches().at(-1)?.args.at(-1) ?? "";
@@ -136,6 +139,26 @@ describe("no wait is without an end", () => {
     assert.equal(existsSync(fake.spec.runDir), false);
   });
 
+  // The host checks the program again once the token service has answered.
+  test("a stop waits for the version check at token release", async () => {
+    const runtime = fake.open({
+      runToken: async (_fence, signal) => async () => {
+        fake.set({ leaks: ["versionHangs"] });
+        await runtime.pins(signal);
+        return TOKEN;
+      },
+    });
+    await runtime.probe(await fake.request());
+    const handle = await runtime.start(fake.spec);
+    const end = last(handle);
+    await until(() => fake.children().length > 0, "the token check");
+    const begun = Date.now();
+    await handle.interrupt("stop");
+    assert.deepEqual(fake.children().filter(alive), []);
+    assert.ok(Date.now() - begun < 6_000);
+    assert.equal(await end, "interrupted_stop");
+  });
+
   // Why: exit code 0 after our interrupt says nothing about the turn.
   test("a program that stays after its result is stopped, and that is no success", async () => {
     assert.equal(await play({ scenario: "lingers" }), "exit_mismatch");
@@ -144,6 +167,34 @@ describe("no wait is without an end", () => {
   test("a process outside the group can't keep the turn open", async () => {
     assert.equal(await play({ scenario: "escapes" }), "process_left_behind");
     assert.equal(existsSync(fake.spec.runDir), false);
+  });
+
+  // Why: an update can leave a program that hangs. A handle that is closed must not leave it running.
+  test("a stop ends the question for the version too", async () => {
+    await fake.probe();
+    const handle = await fake.runtime.start(fake.spec);
+    fake.set({ leaks: ["versionHangs"] });
+    const end = last(handle);
+    await until(() => fake.children().length > 0, "the question");
+    const begun = Date.now();
+    await handle.interrupt("stop");
+    // By itself the question would end after 10 seconds.
+    assert.ok(Date.now() - begun < 6_000);
+    assert.deepEqual(fake.children().filter(alive), []);
+    assert.equal(await end, "interrupted_stop");
+  });
+
+  // Why: a stop is an everyday end, but what stayed on this machine is not. The host must hear it both ways.
+  test("a stop doesn't hide a question that nothing ends", { timeout: 30_000 }, async () => {
+    await fake.probe();
+    const handle = await fake.runtime.start(fake.spec);
+    fake.set({ leaks: ["versionHangs"] });
+    const end = last(handle);
+    await until(() => fake.children().length > 0, "the question");
+    await fake.withoutSignals(async () => {
+      await assert.rejects(handle.interrupt("stop"), refusal("process_left_behind"));
+      assert.equal(await end, "process_left_behind");
+    });
   });
 
   test("a program that never tells its version is killed", async () => {

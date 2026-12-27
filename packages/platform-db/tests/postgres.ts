@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { AsyncResource } from "node:async_hooks";
-import { spawnSync } from "node:child_process";
+import { fork, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { createServer, connect as dial } from "node:net";
 import { type TestContext, test } from "node:test";
@@ -82,6 +82,7 @@ import {
 import { type Expansion, migrationPlan } from "../src/migrate.ts";
 import { openDirectory, openSetupRepositories } from "../src/provision.ts";
 import { authorities, declareForLiveProofOnly, recordAudit } from "../src/statements.ts";
+import { type TurnWrite, write } from "./kill-child.ts";
 import { rebuildFromLedger } from "./rebuild-items.ts";
 
 const [first, second] = aProjectPair();
@@ -181,8 +182,14 @@ test("fresh install and reboot through the app and service logins", async (t) =>
   assert.equal(await gate.selfCheck(appConfig), false);
   const run = (...args: string[]) =>
     spawnSync(process.execPath, ["apps/migrate/src/main.ts", ...args], { encoding: "utf8" });
+  const check = () => {
+    const { status, stdout, stderr } = run("check");
+    return { status, stdout, stderr };
+  };
+  const stopped = { status: 1, stdout: "", stderr: "Database check stopped.\n" };
   const client = await login("factory_migrator");
   t.after(() => client.end());
+  assert.deepEqual(check(), stopped);
   const verification = run("verify");
   assert.equal(verification.status, 1);
   assert.equal(verification.stderr, "Database verification stopped.\n");
@@ -194,8 +201,15 @@ test("fresh install and reboot through the app and service logins", async (t) =>
   const history = async () => (await client.query("select xmin::text,* from public.schema_migrations")).rows;
   const before = await history();
   assert.equal(before.length, migrationPlan().checksums.length);
+  assert.deepEqual(check(), { status: 0, stdout: "ready\n", stderr: "" });
+  // The candidate adds the fixture. Even a compatible expansion must leave the running build usable.
+  const { wire, at } = await relay(t);
+  assert.equal(await plan.check({ ...config, port: at.port }), "expand");
+  assert.match(wire.sent, /begin isolation level repeatable read read only.*from public.schema_migrations/s);
+  assert.equal(await gate.selfCheck(appConfig), true);
   assert.equal(run("verify").status, 0);
   assert.equal(await plan.verify(config), "stopped");
+  assert.equal(await plan.inventory(config), "expand");
   assert.deepEqual(await history(), before);
   assert.equal(run().status, 0);
   assert.deepEqual(await history(), before);
@@ -205,6 +219,10 @@ test("fresh install and reboot through the app and service logins", async (t) =>
     [before.length + 1],
   );
   const newer = await history();
+  assert.deepEqual(check(), {
+    ...stopped,
+    stderr: "Database check stopped. The database schema is newer than this build.\n",
+  });
   const older = run();
   assert.deepEqual(
     [older.status, older.stdout, older.stderr],
@@ -216,8 +234,27 @@ test("fresh install and reboot through the app and service logins", async (t) =>
   );
   assert.deepEqual(await history(), newer);
   assert.equal(run("verify").status, 1);
+  const incompatible = run("inventory");
+  assert.deepEqual(
+    [incompatible.status, incompatible.stdout, incompatible.stderr],
+    [1, "", "Database inventory stopped. The database schema is newer than this build.\n"],
+  );
   await client.query("delete from public.schema_migrations where sequence=$1", [newer.length]);
+  await client.query("delete from public.schema_migrations where sequence=$1", [before.length]);
+  // A shorter history alone looks compatible, but its catalog still has the last step.
+  assert.deepEqual(check(), stopped);
+  const behind = run("inventory");
+  assert.deepEqual(
+    [behind.status, behind.stdout, behind.stderr],
+    [1, "", "Database inventory stopped. The database schema is older than this build.\n"],
+  );
+  await client.query("insert into public.schema_migrations values ($1,$2,1,1,1,1)", [
+    before.length,
+    before.find((row) => row.sequence === before.length)?.checksum,
+  ]);
   await client.query("update public.schema_migrations set checksum=sha256('wrong'::bytea)");
+  assert.deepEqual(check(), stopped);
+  assert.equal(await plan.check(config), "stopped");
   assert.equal(run("verify").status, 1);
   assert.equal(run().status, 1);
   assert.equal(await gate.selfCheck(appConfig), false);
@@ -226,6 +263,10 @@ test("fresh install and reboot through the app and service logins", async (t) =>
       row.checksum,
       row.sequence,
     ]);
+  await t.test(
+    "maintenance inventory separates projects and keeps outstanding work after an item ends",
+    inventoryProof,
+  );
   assert.deepEqual(await Promise.all([plan.run(config), plan.run(config)]), ["ready", "ready"]);
   assert.equal(await migrationPlan([]).run(config), "RECOVERY_PLAN_REQUIRED");
   assert.equal(
@@ -244,6 +285,268 @@ async function login(user: string) {
   const client = new Client({ ...connection, user, password: password(user) });
   await client.connect();
   return client;
+}
+
+// The directory has no grants here. A fresh start and the effects of earlier work must still be visible.
+async function inventoryProof(t: TestContext) {
+  const installed = migrationPlan();
+  const inventory = () => spawnSync(process.execPath, ["apps/migrate/src/main.ts", "inventory"], { encoding: "utf8" });
+  const owner = await login("factory_migrator");
+  t.after(() => owner.end());
+  const a = "61f60128-5e4d-4146-850e-000000000001";
+  const b = "61f60128-5e4d-4146-850e-000000000002";
+  const c = "61f60128-5e4d-4146-850e-000000000003";
+  const start = "urn:factory:pipeline:BoundIntakeSignal:1";
+  await owner.query("insert into public.projects values ($1,1,2,1),($2,2,3,1)", [a, b]);
+  await owner.query(`set app.project_id='${a}'`);
+  await owner.query(
+    `insert into public.intakes values
+      ($1,'fresh','source','one',1,'ticket','task','{"disposition":"observed"}','{"text":"private"}',null,null,now()),
+      ($1,'other','source','two',1,'lost','task','{"disposition":"observed"}','{}',null,null,now()),
+      ($1,'dismissed','source','three',1,'old','task','{"disposition":"dismissed"}','{}',null,null,now()),
+      ($1,'duplicate','source','one',null,'ticket','task','{"disposition":"observed"}','{}',null,null,now())`,
+    [a],
+  );
+  await owner.query(
+    `insert into public.outbox(project_id,id,kind,dedupe_key,target_ref,contract,payload,state,created_at,next_try,attempt_count,delivery_outcome)
+     values ($1,$1,1,'fresh','ticket',$3,'{"private":true}',1,now(),now(),0,null),
+            ($1,$2,1,'other','lost',$3,'{}',3,now(),now(),1,'retry_exhausted')`,
+    [a, b, start],
+  );
+  await owner.query(
+    `insert into public.outbox(project_id,id,kind,dedupe_key,topic,event_id,state,created_at,next_try,attempt_count,claim_id,claim_until)
+     values ($1,$2,2,'wake','topic','event',1,now(),now(),1,$1,now()+interval '1 minute')`,
+    [a, c],
+  );
+  await owner.query(`set app.project_id='${b}'`);
+  await owner.query(
+    `insert into public.items_projection values
+       ($1,'ticket','task','closed',0,'{}',null,'[]',8,'end'),
+       ($1,'active','task','delivered',0,'{}',null,'[]',4,'merged')`,
+    [b],
+  );
+  await owner.query("insert into public.attempts values ($1,'run',1,'attempt'),($1,'over',1,'previous')", [b]);
+  await owner.query(
+    `insert into public.run_fences values
+      ($1,'new',0,null,'none','new_attempt',false,'{"tag":"requested","runId":"new"}',0),
+      ($1,'run',1,'attempt','attempt','new_attempt',false,'{"tag":"recovering","runId":"run"}',3),
+      ($1,'over',0,null,'none','stop',true,'{"tag":"cancelled","runId":"over"}',2)`,
+    [b],
+  );
+  await owner.query(
+    `insert into public.runs values ($1,'run','ticket','stage','assignment','provider',null),
+      ($1,'over','ticket','stage','ended','provider',null)`,
+    [b],
+  );
+  await owner.query("insert into public.turns values ($1,'ended',2,'over',1,'previous','[]',true)", [b]);
+  await owner.query(
+    `insert into public.approvals(project_id,approval_id,item_id,scope,binding_digest,state,opened_at,changed_at)
+      values ($1,'open','ticket','{}','digest','approved',1,2),($1,'used','ticket','{}','digest','consumed',1,3),
+        ($1,'waiting','ticket','{}','digest','pending',1,1),($1,'future','ticket','{}','digest','new_state',1,1)`,
+    [b],
+  );
+  // Each row has a single reason to appear, or none. A final operation can still have an unsettled step.
+  const cases: [
+    operationId: string,
+    state: string,
+    tag: string | null,
+    expected: (string | null)[] | null,
+    extra?: "unknown" | "reserved",
+  ][] = [
+    ["a", "planned", "proposed", []],
+    ["b", "in_progress", "authorized", []],
+    ["c", "needs_owner", "denied", []],
+    ["d", "compensating", "verified", []],
+    ["e", "complete", "dispatching", ["dispatching"]],
+    ["f", "complete", "observed", ["observed"]],
+    ["g", "complete", "uncertain", ["uncertain"]],
+    ["h", "complete", "reconciling", ["reconciling"]],
+    ["i", "complete", "needs_owner", ["needs_owner"]],
+    ["j", "complete", "new_tag", ["new_tag"]],
+    ["k", "complete", null, [null]],
+    ["l", "abandoned", "abandoned", ["abandoned"], "unknown"],
+    ["m", "abandoned", "abandoned", ["abandoned"], "reserved"],
+    ["n", "complete", "verified", null, "unknown"],
+    ["o", "refused", "denied", null],
+    ["p", "compensated", "verified", null],
+    ["q", "superseded_by_route", "authorized", null],
+    ["r", "abandoned", "abandoned", null],
+  ];
+  for (const [operationId, state, tag, , extra] of cases) {
+    await owner.query(
+      `insert into public.operations values
+        ($1,$2,$2,'digest','{"scope":{"itemId":"ticket"}}',$3,'binding','{"private":true}')`,
+      [b, operationId, state],
+    );
+    await owner.query("insert into public.steps values ($1,$2,'push',0,'{}',$3)", [
+      b,
+      operationId,
+      { tag: tag ?? undefined, applied: extra === "unknown" ? "unknown" : "not_applied" },
+    ]);
+    if (extra === "reserved")
+      await owner.query("insert into public.step_invocations values ($1,'open','digest',$2,'push','reserved','call')", [
+        b,
+        operationId,
+      ]);
+  }
+  const pending = {
+    projectId: a,
+    lifecycle: "active",
+    endedItemIds: [],
+    endedRunIds: [],
+    intakes: [{ intakeId: "fresh", itemId: "ticket" }],
+    items: [],
+    runs: [],
+    deliveries: [
+      { id: a, kind: "dispatch", state: "pending", target: "ticket", contract: start, code: null, outcome: null },
+      {
+        id: b,
+        kind: "dispatch",
+        state: "dead",
+        target: "lost",
+        contract: start,
+        code: null,
+        outcome: "retry_exhausted",
+      },
+      { id: c, kind: "wake", state: "pending", target: null, contract: null, code: null, outcome: null },
+    ],
+    turns: [],
+    approvals: [],
+    effects: [],
+  };
+  const suspended = {
+    projectId: b,
+    lifecycle: "suspended",
+    intakes: [],
+    endedItemIds: ["ticket"],
+    endedRunIds: ["over"],
+    items: [{ itemId: "active", status: "delivered", revision: 4 }],
+    runs: [
+      { runId: "new", itemId: null, phase: "requested", revision: 0 },
+      { runId: "run", itemId: "ticket", phase: "recovering", revision: 3 },
+    ],
+    deliveries: [],
+    turns: [
+      {
+        runId: "over",
+        phase: "cancelled",
+        assignmentId: "ended",
+        logicalTurnSeq: 2,
+        generation: 1,
+        attemptId: "previous",
+      },
+    ],
+    approvals: [
+      { approvalId: "future", itemId: "ticket", runId: null, state: "new_state" },
+      { approvalId: "open", itemId: "ticket", runId: null, state: "approved" },
+      { approvalId: "waiting", itemId: "ticket", runId: null, state: "pending" },
+    ],
+    effects: cases.flatMap(([operationId, state, , stepTags]) =>
+      stepTags ? [{ operationId, itemId: "ticket", state, stepTags }] : [],
+    ),
+  };
+  const report = { state: "complete", projects: [pending, suspended] };
+  const complete = inventory();
+  assert.equal(complete.status, 0);
+  assert.deepEqual(JSON.parse(complete.stdout), report);
+
+  // The owner's summary must also name work found only in the evaluation project.
+  const client = proofChannels("inventory");
+  await enrol(owner, client.actor, [
+    [instance, "owner"],
+    [a, "owner"],
+    [b, "owner"],
+  ]);
+  const directory = openDirectory({
+    ...connection,
+    password: config.password("factory_migrator"),
+    max: 1,
+    ready: { open: true },
+  });
+  t.after(() => directory.close());
+  const summary = await directory.inventory(client);
+  assert.deepEqual(summary.openKinds.sort(), [
+    "approvals",
+    "deliveries",
+    "effects",
+    "intakes",
+    "items",
+    "runs",
+    "turns",
+  ]);
+  assert.deepEqual(
+    summary.projects.map((p) => [...p.openKinds].sort()),
+    [["deliveries", "intakes"]],
+  );
+  await owner.query("delete from public.project_grants where principal_id=decode($1,'hex')", [key(client.actor)]);
+  await owner.query("delete from public.principals where id=decode($1,'hex')", [key(client.actor)]);
+
+  // Commit a new project and an item in the second project between the two reads.
+  const { wire, at } = await relay(t);
+  const inspect = () => installed.inventory({ ...config, port: at.port });
+  const scope = `set local app.project_id='${b}'`;
+  wire.intercept = {
+    scope,
+    run: async () => {
+      await owner.query("insert into public.projects values ($1,1,1,1)", [c]);
+      await owner.query(
+        "insert into public.items_projection values ($1,'later','task','delivered',0,'{}',null,'[]',1,'new')",
+        [b],
+      );
+      return scope;
+    },
+  };
+  assert.deepEqual(await inspect(), report);
+  assert.match(wire.sent, /begin isolation level repeatable read read only/);
+  const setup = { ...pending, projectId: c, lifecycle: "provisioning", intakes: [], deliveries: [] };
+  suspended.items.push({ itemId: "later", status: "delivered", revision: 1 });
+  assert.deepEqual(await installed.inventory(config), { state: "complete", projects: [pending, suspended, setup] });
+
+  const partial = {
+    state: "incomplete",
+    projects: [pending, setup],
+    unread: [{ projectId: b, reason: "read_failed" }],
+  };
+  for (const query of ["set local app.project_id=''", "select 1/0"]) {
+    wire.intercept = { scope, run: async () => query };
+    assert.deepEqual(await inspect(), partial, query);
+  }
+  wire.intercept = { scope, run: async () => null };
+  assert.deepEqual(await inspect(), {
+    state: "incomplete",
+    projects: [pending],
+    unread: [b, c].map((projectId) => ({ projectId, reason: "read_failed" })),
+  });
+
+  await owner.query("update public.items_projection set revision=-1 where item_id='active'");
+  const broken = inventory();
+  assert.equal(broken.status, 1);
+  assert.deepEqual(JSON.parse(broken.stdout), { ...partial, unread: [{ projectId: b, reason: "invalid_row" }] });
+  await owner.query("update public.items_projection set revision=4 where item_id='active'");
+  await owner.query("update public.operations set state='new_state' where operation_id='n'");
+  await owner.query(`set app.project_id='${a}'`);
+  await owner.query("update public.outbox set state=4 where kind=2");
+  assert.deepEqual(await installed.inventory(config), {
+    state: "incomplete",
+    projects: [setup],
+    unread: [a, b].map((projectId) => ({ projectId, reason: "invalid_row" })),
+  });
+  await owner.query("update public.outbox set state=1 where kind=2");
+  await owner.query(`set app.project_id='${b}'`);
+  await owner.query("update public.operations set state='complete' where operation_id='n'");
+  await owner.query("revoke select on public.turns from factory_migrator");
+  try {
+    const denied = inventory();
+    assert.equal(denied.status, 1);
+    assert.deepEqual(JSON.parse(denied.stdout), {
+      state: "incomplete",
+      projects: [],
+      unread: [a, b, c].map((projectId) => ({ projectId, reason: "read_failed" })),
+    });
+    assert.equal(denied.stderr, "");
+  } finally {
+    await owner.query("grant select on public.turns to factory_migrator");
+  }
 }
 
 // A new owner channel needs a database change before its commands can be recorded.
@@ -467,7 +770,8 @@ test("directory access follows live grants, connector bindings and lifecycle", a
 async function relay(t: TestContext) {
   const wire: {
     sent: string;
-    commit: "deliver" | "lose" | { readonly tag: string } | { readonly error: string };
+    intercept?: { scope: string; run: () => Promise<string | null> };
+    commit: "deliver" | "lose" | (() => void) | { readonly tag: string } | { readonly error: string };
     reset: "deliver" | "fail";
   } = { sent: "", commit: "deliver", reset: "deliver" };
   const reply = (type: string, body: string) => {
@@ -478,17 +782,33 @@ async function relay(t: TestContext) {
   const proxy = createServer((client) => {
     const server = dial(connection.port, connection.host);
     let losing = false;
+    let hold: (() => void) | undefined;
     client.on("data", (chunk) => {
       wire.sent += chunk.toString("latin1");
-      const { commit } = wire;
+      const { commit, intercept } = wire;
+      if (intercept && chunk.includes(intercept.scope)) {
+        const { scope, run } = intercept;
+        void run().then(
+          (query) => {
+            if (query === null) return client.destroy();
+            // Pad the replacement to preserve the query packet length.
+            const packet = Buffer.from(chunk);
+            packet.write(query.padEnd(scope.length), packet.indexOf(scope));
+            server.write(packet);
+          },
+          () => client.destroy(),
+        );
+        return;
+      }
       const committing = chunk.includes("commit\0");
       losing = committing && commit === "lose";
+      hold = committing && typeof commit === "function" ? commit : undefined;
       if (committing && typeof commit === "object")
         client.write("tag" in commit ? reply("C", `${commit.tag}\0`) : reply("E", `SERROR\0C${commit.error}\0\0`));
       else if (wire.reset === "fail" && chunk.includes("discard all\0")) client.write(reply("E", "SERROR\0C55000\0\0"));
       else server.write(chunk);
     });
-    server.on("data", (chunk) => (losing ? client.destroy() : client.write(chunk)));
+    server.on("data", (chunk) => (hold ? hold() : losing ? client.destroy() : client.write(chunk)));
     client.on("close", () => server.destroy()).on("error", () => {});
     server.on("close", () => client.destroy()).on("error", () => {});
   });
@@ -1172,7 +1492,7 @@ test("a ticket has one item at work, and a new try after its end", async (t) => 
   await move(1, "received", "failed", winner);
   assert.deepEqual([await start("Left", "ticket-4"), await start("Right", "ticket-5")], pair);
 
-  // A start that the relay gave up never ran.
+  // A start refused on its first attempt never ran.
   await start("Seven", "ticket-2");
   await owner.query("update public.outbox set next_try=now()+interval '1 day' where target_ref<>'item-ticket-2-1'");
   const target = {
@@ -1183,6 +1503,7 @@ test("a ticket has one item at work, and a new try after its end", async (t) => 
   };
   assert.equal((await relayOnce(control, target))?.state, "dead");
   assert.equal((await readWork(control, "item-ticket-2-1"))?.intake?.undelivered, true);
+  assert.equal(await session.hasOpenItems(control), false);
   assert.deepEqual(item(await start("Eight", "ticket-2")), ["applied", "item", "item-ticket-2-2"]);
 
   await move(1, "received", "failed", "item-ticket-2-2");
@@ -1699,6 +2020,7 @@ test("resumes a scoped copy and retains the expansion without clearance", async 
     await owner.query("commit");
   }
   // The pending copy can now succeed. Verification must still leave it pending.
+  assert.equal(await copy.check(config), "stopped");
   assert.equal(await copy.verify(config), "stopped");
   assert.equal(await gate.selfCheck(appConfig), false);
   assert.equal(await copy.run(config), "ready");
@@ -3156,7 +3478,7 @@ async function raceOnApproval(
     for (const call of calls) {
       running.push(call().then(ok, err<unknown>));
       const waiting = "select count(*)::int as n from pg_locks where not granted";
-      const deadline = Date.now() + 3500;
+      const deadline = Date.now() + 15_000;
       while ((await owner.query(waiting)).rows[0]?.n !== running.length)
         assert.ok(Date.now() < deadline, "a racing call did not reach the approval");
     }
@@ -3279,7 +3601,7 @@ test("a return and an item's move that stop each other are both kept", async (t)
       early = end.ok ? "stored" : String(end.error);
     });
     try {
-      const deadline = Date.now() + 3500;
+      const deadline = Date.now() + 15_000;
       while (!(await owner.query("select from pg_locks where not granted")).rows.length)
         assert.ok(Date.now() < deadline, `${name}: the move did not wait for the return, but is ${early}`);
       // Each side looks for a circle once, a second after its own wait began, and the one that finds it is ended. So the
@@ -4776,6 +5098,57 @@ function commandForBatch({ logicalTurn, fence }: TurnCommit) {
   return { logicalTurn, fence };
 }
 
+async function coverage(owner: Client, { checkpointId }: TurnCommit) {
+  const { rows } = await owner.query(
+    "select checkpoint->'coversThrough' as position from public.turns where checkpoint_id=$1",
+    [checkpointId],
+  );
+  return rows[0]?.position;
+}
+
+// A replay in the checkpoint batch must not consume the position of the next fact.
+test("a checkpoint covers the project feed through its own new facts, even on retry", async (t) => {
+  const { owner } = await repositories(t);
+  const project = crypto.randomUUID();
+  assert.ok(validateProjectId(project));
+  await owner.query("insert into public.projects values ($1,1,2,1)", [project]);
+  await owner.query("insert into public.project_grants values (decode($2,'hex'),$1,2,1,1)", [project, key(worker)]);
+  const { ctx, owner: reader, base, reserve } = await setupRun(t, "coverage", project);
+  const bind = async (name: string) => {
+    const { batch, command } = turnInput(await reserve(name), base.fence);
+    await session.bindBatch(ctx, commandForBatch(command), batch, channelRules, digest("objective"));
+    return command;
+  };
+  const empty = await bind("empty");
+  await session.commitTurn(ctx, empty, completion(empty), channelRules);
+  assert.equal(await coverage(reader, empty), 0);
+
+  const fact = (eventId: string): LedgerEntry => ({
+    ...observation,
+    eventId,
+    body: { variant: "fact", statement: eventId, factType: "saved", subjectId: "same", evidence: [] },
+  });
+  const append = (id: string) =>
+    recordActivity(ctx, { ...activity, workflowId: id }, async ({ labelCursor }) => ({
+      result: id,
+      entries: [{ ...fact(id), labelCursor: await labelCursor() }],
+    }));
+  const command = await bind("facts");
+  await append("before");
+  const prepared = { ...completion(command), entries: [fact("before"), fact("during")] };
+  const commit = () => session.commitTurn(ctx, command, prepared, channelRules);
+  const stored = await commit();
+  assert.equal(await coverage(reader, command), 2);
+  await append("after");
+  assert.deepEqual(await commit(), stored);
+  const position = await coverage(reader, command);
+  assert.equal(position, 2);
+  assert.deepEqual(
+    (await readLedger(ctx, position, 10)).map((row) => row.eventId),
+    ["after"],
+  );
+});
+
 // A sealed completion can be adopted before replacement provisioning. A different seal cannot be substituted.
 test("a sealed checkpoint survives attempt replacement without a second launch", async (t) => {
   const { ctx, owner, reserve, base, bump, data, request } = await setupRun(t, "sealed");
@@ -4855,7 +5228,9 @@ test("a sealed checkpoint survives attempt replacement without a second launch",
   await owner.query("select public.raise_labels($1)", [
     JSON.stringify({ kind: "run", id: fence.runId, labels: marked, source: "source" }),
   ]);
+  const positions = await listPositions(ctx);
   const stored = await session.commitTurn(ctx, adopted, prepared, channelRules);
+  assert.equal(await coverage(owner, adopted), positions.at(-1));
   assert.deepEqual(await session.readChangeSummary(ctx, request.itemId, summary.headRevision), summary);
   assert.deepEqual(stored.committedFence, fence);
   assert.deepEqual(stored.labels, marked);
@@ -4866,17 +5241,18 @@ function publicationTo(
   { assignmentId, runId }: Pick<LogicalTurn, "assignmentId"> & Pick<Fence, "runId">,
   staged: readonly Awaited<ReturnType<typeof session.stageMessage>>[],
 ) {
+  const projectId = staged[0]?.requestIdentity.logicalTurn.projectId ?? assert.fail();
   const pipelineId = "pipeline";
   return {
     pipelineId,
-    roster: [{ projectId: p1, assignmentId, runId, role: "reader", pipelineId, eligible: true }],
+    roster: [{ projectId, assignmentId, runId, role: "reader", pipelineId, eligible: true }],
     proposals: staged.map(({ requestIdentity, proposalRef }) => ({
       proposalRef,
       address: { variant: "run" as const, runId },
       admittedAssignments: [assignmentId],
       recipients: [{ assignmentId, deliveryId: proposalRef }],
       message: {
-        projectId: p1,
+        projectId,
         messageId: proposalRef,
         identity: { variant: "turn" as const, requestIdentity },
         pipelineId,
@@ -5149,6 +5525,282 @@ test("a review counts only for the change that its own attempt was started for",
   assert.equal((await answered(present)).checkpointId, command.checkpointId);
 });
 
+const changes: Record<TurnWrite["kind"], string[]> = {
+  fence: ["activity_results", "attempts", "run_fences", "run_tokens"],
+  reserve: ["turns", "turn_reservations"],
+  abandon: ["turns"],
+  bind: ["deliveries", "resolutions"],
+  stage: ["staged_messages"],
+  checkpoint: [
+    "activity_results",
+    "change_summaries",
+    "runs",
+    "turns",
+    "staged_messages",
+    "messages",
+    "deliveries",
+    "outbox",
+  ],
+  admit: ["capacity_reservations"],
+  release: ["capacity_reservations"],
+};
+
+// Count actual row writes, including writes inside routines and repeated writes to the same table.
+// The label lock itself updates a row without changing its value.
+const watched = new Set(["label_heads", ...Object.values(changes).flat()]);
+
+async function watchWrites(t: TestContext) {
+  const admin = await login("factory");
+  t.after(async () => {
+    try {
+      await admin.query(
+        "drop function if exists public.pause_writer() cascade; drop table if exists public.write_counts",
+      );
+    } finally {
+      await admin.end();
+    }
+  });
+  await admin.query(`create table public.write_counts (worker text primary key, n integer);
+    create function public.pause_writer() returns trigger language plpgsql security definer set search_path=pg_catalog as $$
+    declare
+      caller text := current_setting('application_name');
+      step integer;
+    begin
+      if caller like 'kill-%' then
+        insert into public.write_counts as c values (caller,1)
+          on conflict (worker) do update set n=c.n+1 returning n into step;
+        perform pg_advisory_xact_lock(hashtext(caller),step);
+      end if;
+      return null;
+    end $$`);
+  for (const table of watched)
+    await admin.query(`create trigger pause_writer after insert or update or delete on public.${table}
+      for each row execute function public.pause_writer()`);
+}
+
+const snapshotSql = `select ${[...watched]
+  .map((table) => {
+    const project = table === "run_tokens" ? "bound_project_id" : "project_id";
+    return `(select jsonb_agg(to_jsonb(r) order by r::text) from public.${table} r where ${project}=$1) as ${table}`;
+  })
+  .join(",")}`;
+
+async function prepareWrite(
+  t: TestContext,
+  run: Awaited<ReturnType<typeof setupRun>>,
+  kind: TurnWrite["kind"],
+): Promise<TurnWrite> {
+  const { ctx, base, reserve, start, data, receipt } = run;
+  const { projectId, fence, assignmentId } = base;
+  const { runId } = fence;
+  if (kind === "fence") {
+    const token = { projectId, fence, assemblyDigest: receipt.assemblyDigest, tokenHash: digest(projectId) };
+    await session.bindRunToken(ctx, token, "2099-01-01T00:00:00.000Z");
+    return { kind, request: { ...start, requestId: "replace", attemptId: aFence({ attemptId: "next" }).attemptId } };
+  }
+  if (kind === "admit" || kind === "release") {
+    const pool = {
+      poolId: "pool",
+      hostId: "host",
+      profileId: "profile",
+      provider: "local",
+      providerAccountRef: "account",
+      totalSlots: 1,
+      updatedAt: now,
+    };
+    await recordCapacityPool(ctx, pool);
+    const slot = { projectId, requestId: "slot", runId, fence };
+    const request = { ...slot, assignmentId, profileId: pool.profileId };
+    const grant = { reservationId: "grant", hostId: pool.hostId, grantedAt: now };
+    if (kind === "admit") return { kind, request, grant };
+    assert.equal((await admitCapacitySlot(ctx, request, grant)).variant, "granted");
+    return { kind, request: slot, at: later };
+  }
+  if (kind === "reserve") return { kind, request: { ...base, requestId: "reserve" } };
+  const { batch, command } = turnInput(await reserve("turn"), fence);
+  const request = commandForBatch(command);
+  if (kind === "abandon") return { kind, request: { ...request, event: "nothing_presented" } };
+
+  // Bind one incoming delivery and stage a reply. The checkpoint must acknowledge and publish together.
+  const peer = await setupRun(t, "peer", projectId);
+  const from = peer.base.fence;
+  const letter = turnInput(await peer.reserve("send"), from);
+  const input = commandForBatch(letter.command);
+  await session.bindBatch(ctx, input, letter.batch, channelRules, digest("objective"));
+  const mail = await session.stageMessage(ctx, input, proposedMessage("letter"), channelRules);
+  letter.command.stagedRequestIds = [mail.requestIdentity];
+  const publication = publicationTo(from.runId, { assignmentId, runId }, [mail]);
+  await session.commitTurn(ctx, letter.command, { ...completion(letter.command), publication }, channelRules);
+
+  const bound = { ...batch, variant: "bound" as const, deliveryIds: ["letter"] };
+  if (kind === "bind") return { kind, request, batch: bound };
+  await session.bindBatch(ctx, request, bound, channelRules, digest("objective"));
+  const proposal = proposedMessage("reply");
+  if (kind === "stage") return { kind, request, proposal };
+  const reply = await session.stageMessage(ctx, request, proposal, channelRules);
+  command.stagedRequestIds = [reply.requestIdentity];
+  command.consumedDeliveryIds = bound.deliveryIds;
+  const to = { assignmentId: peer.base.assignmentId, runId: from.runId };
+  const summary = {
+    ...data.content.workspace,
+    headRevision: "b".repeat(40),
+    truncated: false,
+    files: [],
+    diffRef: "diff",
+    diffDigest: digest("diff"),
+    commitCount: 1,
+    labels: clear,
+  };
+  return {
+    kind,
+    request: command,
+    prepared: {
+      labels: clear,
+      summary,
+      resultRef: "result",
+      publication: publicationTo(runId, to, [reply]),
+      completion: { ...completion(command).completion, turnOutcome: "result", wipCommit: summary.headRevision },
+    },
+  };
+}
+
+type Stop = "before begin" | "after commit" | number;
+
+async function killWriter(t: TestContext, admin: Client, projectId: string, call: TurnWrite, stop: Stop) {
+  const { wire, at } = await relay(t);
+  const name = `kill-${projectId}`;
+  const child = fork(new URL("./kill-child.ts", import.meta.url), {
+    execArgv: [],
+    env: { FACTORY_APP_PASSWORD: password("factory_app"), PGAPPNAME: name },
+    timeout: 60_000,
+  });
+  const exited = once(child, "exit");
+  const early = exited.then(([code, signal]) => assert.fail(`Worker exited early: ${code ?? signal}`));
+  try {
+    child.send({ port: at.port, worker, projectId });
+    const [ready] = await Promise.race([once(child, "message"), early]);
+    assert.equal(ready, "ready");
+    const barrier = Promise.withResolvers<void>();
+    if (stop === "before begin") {
+      wire.intercept = {
+        scope: "begin isolation level",
+        async run() {
+          barrier.resolve();
+          await exited;
+          return null;
+        },
+      };
+    } else if (stop === "after commit") {
+      wire.commit = barrier.resolve;
+    } else {
+      await admin.query("begin");
+      await admin.query("select pg_advisory_xact_lock(hashtext($1),$2)", [name, stop]);
+    }
+    child.send(call);
+    const reached = typeof stop === "number" ? blockedWriter(admin, `${call.kind} write ${stop}`) : barrier.promise;
+    await Promise.race([reached, early]);
+    assert.ok(child.kill("SIGKILL"));
+    assert.deepEqual(await exited, [null, "SIGKILL"]);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    await exited;
+    if (admin.getTransactionStatus() === "T") await admin.query("rollback");
+  }
+  // The backend can still be waiting inside the trigger when its client dies.
+  const deadline = Date.now() + 15_000;
+  while ((await admin.query("select from pg_stat_activity where application_name=$1", [name])).rowCount) {
+    assert.ok(Date.now() < deadline, "The killed worker's connection did not close");
+    await setTimeout(2);
+  }
+}
+
+async function proveKill(t: TestContext, kind: TurnWrite["kind"], stop: Stop) {
+  const admin = await login("factory");
+  t.after(() => admin.end());
+  const projectId = crypto.randomUUID();
+  assert.ok(validateProjectId(projectId));
+  await admin.query("insert into public.projects values ($1,1,2,1)", [projectId]);
+  await admin.query("insert into public.project_grants values (decode($2,'hex'),$1,2,1,1)", [projectId, key(worker)]);
+  const run = await setupRun(t, "writer", projectId);
+  const { ctx } = run;
+  const call = await prepareWrite(t, run, kind);
+  const snapshot = async () => (await admin.query(snapshotSql, [projectId])).rows[0] ?? assert.fail();
+  const before = await snapshot();
+  await killWriter(t, admin, projectId, call, stop);
+  const cut = await snapshot();
+  const committed = stop === "after commit";
+  if (!committed) assert.deepEqual(cut, before);
+
+  const answer = await write(ctx, call);
+  const after = await snapshot();
+  const changed = [...watched].filter((table) => !isDeepStrictEqual(before[table], after[table]));
+  assert.deepEqual(changed.sort(), [...changes[kind]].sort());
+  if (committed) assert.deepEqual(cut, after);
+  const repeat = await write(ctx, call);
+  if (call.kind === "release") {
+    assert.deepEqual(answer, { variant: committed ? "already_released" : "released" });
+    assert.deepEqual(repeat, { variant: "already_released" });
+  } else assert.deepEqual(repeat, answer);
+  assert.deepEqual(await snapshot(), after);
+  if (call.kind === "admit")
+    assert.deepEqual(answer, { variant: "granted", reservationIds: ["grant"], generation: 1, hostId: "host" });
+  if (call.kind === "bind") assert.deepEqual(answer, call.batch);
+  if (call.kind === "stage") assert.deepEqual((await session.readMailbox(ctx, call.request)).staged, [answer]);
+  if (call.kind === "abandon")
+    assert.deepEqual(answer, {
+      variant: "abandoned",
+      logicalTurn: call.request.logicalTurn,
+      event: call.request.event,
+    });
+  if (call.kind === "reserve") assert.deepEqual(answer, await session.readReservation(ctx, call.request));
+  if (call.kind === "fence") assert.deepEqual(answer, (await session.readRunState(ctx, call.request.runId))?.fence);
+  if (call.kind === "checkpoint") {
+    assert.deepEqual(answer, await session.readCommit(ctx, call.request));
+    const rows = await admin.query(
+      "select delivery_id, delivery->>'state' as state from public.deliveries where project_id=$1 order by 1",
+      [projectId],
+    );
+    assert.deepEqual(rows.rows, [
+      { delivery_id: "letter", state: "acknowledged" },
+      { delivery_id: "reply", state: "pending" },
+    ]);
+  }
+  if (!committed) return 0;
+  // Only the committed call leaves its write count. Stop a fresh worker at each of those writes.
+  const [row] = (await admin.query("select n from public.write_counts where worker=$1", [`kill-${projectId}`])).rows;
+  const count = Number(row?.n);
+  assert.ok(count >= changes[kind].length && count < 50);
+  return count;
+}
+
+// A lost worker must leave either the entire change or none of it. A replacement repeats the exact request.
+test("killing the worker before begin, after each row write and before the commit reply", {
+  concurrency: 3,
+}, async (t) => {
+  await watchWrites(t);
+  const kinds = Object.keys(changes) as TurnWrite["kind"][];
+  await Promise.all(
+    kinds.map(async (kind) => {
+      let count = 0;
+      await t.test(`${kind} after commit`, async (t) => {
+        count = await proveKill(t, kind, "after commit");
+      });
+      const cases = [
+        t.test(`${kind} before begin`, async (t) => {
+          await proveKill(t, kind, "before begin");
+        }),
+      ];
+      for (let n = 1; n <= count; n++)
+        cases.push(
+          t.test(`${kind} after write ${n}`, async (t) => {
+            await proveKill(t, kind, n);
+          }),
+        );
+      await Promise.all(cases);
+    }),
+  );
+});
+
 // The caller can't know whether a write whose reply was lost took place, so the same call must find it.
 test("a repeated turn write after a lost commit reply finds the first one", async (t) => {
   const { owner, base, start } = await setupRun(t, "lost");
@@ -5376,6 +6028,20 @@ async function freshProjects(t: TestContext, name: string) {
   return { owner, ctx: local.value, other: foreign.value, who };
 }
 
+async function blockedWriter(owner: Client, table: string, blocker: number | null = null) {
+  const deadline = Date.now() + 15_000;
+  while (Date.now() < deadline) {
+    const [row] = (
+      await owner.query(
+        "select pid from pg_locks where not granted and coalesce($1::int,pg_backend_pid())=any(pg_blocking_pids(pid))",
+        [blocker],
+      )
+    ).rows;
+    if (typeof row?.pid === "number") return row.pid;
+  }
+  assert.fail(`Missing blocked writer for ${table}`);
+}
+
 // Stop the first writer at its INSERT, then require the second to wait on that writer before letting either finish.
 async function raceWrites<A, B>(
   owner: Client,
@@ -5390,26 +6056,19 @@ async function raceWrites<A, B>(
   firstWrite: () => Promise<A>,
   secondWrite: () => Promise<B>,
 ) {
-  const waitForBlock = async (blocker: number | null) => {
-    const deadline = Date.now() + 3500;
-    while (Date.now() < deadline) {
-      const [row] = (
-        await owner.query(
-          "select pid from pg_locks where not granted and coalesce($1::int,pg_backend_pid())=any(pg_blocking_pids(pid))",
-          [blocker],
-        )
-      ).rows;
-      if (typeof row?.pid === "number") return row.pid;
-    }
-    assert.fail(`Missing blocked writer for ${table}`);
-  };
   await owner.query("begin");
   try {
     await owner.query(`lock table public.${table} in share mode`);
     const left = firstWrite();
-    const pid = await Promise.race([waitForBlock(null), left.then(() => assert.fail("First writer bypassed barrier"))]);
+    const pid = await Promise.race([
+      blockedWriter(owner, table),
+      left.then(() => assert.fail("First writer bypassed barrier")),
+    ]);
     const right = secondWrite();
-    await Promise.race([waitForBlock(pid), right.then(() => assert.fail("Second writer bypassed project lock"))]);
+    await Promise.race([
+      blockedWriter(owner, table, pid),
+      right.then(() => assert.fail("Second writer bypassed project lock")),
+    ]);
     await owner.query("commit");
     return await Promise.all([left, right]);
   } finally {

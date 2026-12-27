@@ -1,0 +1,146 @@
+import Foundation
+import Testing
+
+@testable import FactoryModel
+
+/// What the terminal's own code answered, written by `scripts/apple-generate.ts`.
+private struct Cases: Decodable {
+  struct Facts: Decodable {
+    struct Task: Decodable {
+      let state: String
+      let phase: Open<ItemFacts.Phase>?
+    }
+    struct Wait: Decodable {
+      let kind: Open<ItemFacts.WaitKind>
+      let reason: String?
+    }
+    let status: Open<ItemFacts.State>
+    let lastChange: Date?
+    let stage: String?
+    let tasks: [Task]?
+    let endReason: String?
+    let waitUntil: Date?
+    let waitsFor: Wait?
+    let merged: Bool?
+    let openApprovals: Int?
+
+    var model: ItemFacts {
+      ItemFacts(
+        state: status, lastChange: lastChange, stage: stage,
+        tasks: tasks?.map { .init(state: $0.state, phase: $0.phase) }, endReason: endReason, waitUntil: waitUntil,
+        waitsFor: waitsFor.map { .init($0.kind, reason: $0.reason) },
+        pullRequest: merged == true ? .known(repository: "o/r", number: 1, url: nil, mergedAs: "revision") : .none)
+    }
+  }
+  struct Status: Decodable {
+    let facts: Facts
+    let now: String
+    let next: String
+    let offers: [String]
+  }
+  struct Reason: Decodable {
+    let code: String
+    let text: String
+  }
+  struct Change: Decodable {
+    let bytes: Data
+    let lines: [String]
+    let writtenOut: Int
+    let binaryFiles: Int
+  }
+  struct Card: Decodable {
+    let lines: [String]
+    let critical: Bool
+    let warns: [Bool]
+  }
+  struct FileCount: Decodable {
+    let lines: [String]
+    let files: Int
+    let point: String?
+  }
+  struct Span: Decodable {
+    let minutes: Int
+    let text: String
+  }
+  let now: Date
+  let status: [Status]
+  let reasons: [Reason]
+  let changes: [Change]
+  let cards: [Card]
+  let fileCounts: [FileCount]
+  let spans: [Span]
+
+  static let all: Cases = {
+    let decoder = JSONDecoder()
+    decoder.dateDecodingStrategy = .custom { decoder in
+      try Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+        .parse(decoder.singleValueContainer().decode(String.self))
+    }
+    let file = Bundle.module.url(forResource: "cases", withExtension: "json")!
+    return try! decoder.decode(Cases.self, from: Data(contentsOf: file))
+  }()
+}
+
+/// Why: Swift only chooses between the terminal's sentences. A wrong choice would tell the owner something untrue.
+@Test func sameStatusAsTheTerminal() {
+  func utc(_ date: Date) -> String {
+    "\(date.formatted(.iso8601.year().month().day())) \(date.formatted(.iso8601.time(includingFractionalSeconds: false)).prefix(5)) UTC"
+  }
+  #expect(Cases.all.status.count > 150)
+  for each in Cases.all.status {
+    let said = ItemStatus(each.facts.model, openApprovals: each.facts.openApprovals, at: Cases.all.now, clock: utc)
+    #expect(said.now == each.now)
+    #expect(said.next == each.next)
+    #expect(Set(said.offers.map(\.rawValue)) == Set(each.offers), "\(each.now)")
+  }
+}
+
+@Test func sameReasonsAndTimesAsTheTerminal() {
+  for each in Cases.all.reasons { #expect(reasonText(each.code) == each.text) }
+  for each in Cases.all.spans { #expect(Clock.span(minutes: each.minutes) == each.text) }
+}
+
+/// Why: a sign that turns text around or can't be seen could make the owner approve something else than they read.
+@Test func sameChangeTextAsTheTerminal() {
+  for each in Cases.all.changes {
+    let text = ChangeText(each.bytes)
+    #expect(text.lines == each.lines)
+    #expect(text.writtenOut == each.writtenOut)
+    #expect(text.binaryFiles == each.binaryFiles)
+  }
+}
+
+/// Why: a line of the factory that nobody knows has to stand where it is read before a decision.
+@Test func sameWarningsAsTheBoard() {
+  for each in Cases.all.cards {
+    #expect(CardLines.warnings(in: each.lines, saidCritical: each.critical) == each.warns)
+  }
+  for each in Cases.all.fileCounts { #expect(CardLines.countPoint(each.lines, files: each.files) == each.point) }
+}
+
+/// Why: a request that names fewer files than its change has would hide the others.
+@Test func aCardWarnsWhenItsFilesDontFit() {
+  let twice = "diff --git a/l b/l\ndeleted file mode 120000\ndiff --git a/l b/l\nnew file mode 100644\n"
+  func warnings(_ would: String, _ change: String) -> Int {
+    ApprovalCard(
+      id: "a", digest: "d", title: "", isPending: true, isDecidable: true, critical: .notCritical, would: would,
+      isUntrusted: false, steps: [], evidence: [],
+      change: .shown(Change(commit: "c", digest: "d", bytes: Data(change.utf8)))
+    ).warnings.count
+  }
+  #expect(warnings("Files changed: 1", twice) == 0)
+  #expect(warnings("Files changed: 1", twice + "diff --git a/m b/m\n") == 1)
+}
+
+@Test func whatAnItemWantsOfTheOwner() {
+  func attention(_ facts: ItemFacts, open: Int? = 0) -> Attention {
+    ItemStatus(facts, openApprovals: open, at: Cases.all.now).attention
+  }
+  let ship = ItemFacts(state: .known(.running), stage: "ship")
+  #expect(attention(ship) == .working)
+  #expect(attention(ship, open: 1) == .needsYou)
+  // Why: an approval may wait that this app can't see.
+  #expect(attention(ship, open: nil) == .unknown)
+  #expect(attention(ItemFacts(state: .other("new_state"))) == .unknown)
+  for each in Attention.allCases { #expect(each.word != each.rawValue && each.mark != (each == .unknown ? "" : "?")) }
+}

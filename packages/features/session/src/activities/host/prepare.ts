@@ -5,8 +5,11 @@ import type { AssemblyReceipt, Fence, ProvisionDisposition } from "@acharapakha/
 import { verifyLaunchContent } from "@acharapakha/factory-contracts/digest";
 import { isCurrent } from "@acharapakha/factory-domain/runs";
 import type { ContainerRuntimeResult } from "@acharapakha/factory-ports/container-runtime";
+import { RuntimeFault } from "@acharapakha/factory-ports/worker-runtime";
+import { validAddress } from "./accounts.ts";
 import type { SessionHostOptions } from "./bindings.ts";
 import { attemptPath, Resources } from "./cleanup.ts";
+import { interrupted, RuntimeLoss } from "./execute.ts";
 import { author, localSource, stageSkills } from "./materialize.ts";
 import { hash, privateParent, Refusal, read, requireHost, take } from "./private.ts";
 import type { checks } from "./probe.ts";
@@ -32,27 +35,32 @@ function made<T>(host: SessionHostOptions, result: ContainerRuntimeResult<T>, co
 }
 export async function prepare(
   host: SessionHostOptions,
-  check: Checks,
+  profiles: ReadonlyMap<string, Checks>,
   receipt: AssemblyReceipt,
-  nativeResume: boolean,
 ) {
   const { projectId, runId, attemptId, generation, sessionId, assemblyDigest } = receipt;
   const fence = { runId, attemptId, generation };
-  requireHost(projectId === host.projectId && receipt.provider === "claude", "provider_unsupported");
+  requireHost(
+    projectId === host.projectId && (receipt.provider === "claude" || receipt.provider === "codex"),
+    "provider_unsupported",
+  );
   account(host.accountKind);
   requireHost(
-    typeof host.accountEmail === "string" && /^[^\s@]+@[^\s@]+$/.test(host.accountEmail),
+    Array.isArray(host.accountEmails) && host.accountEmails.length > 0 && host.accountEmails.every(validAddress),
     "account_email_required",
   );
   const binding = await host.readLaunch(structuredClone(receipt));
-  requireHost(isDeepStrictEqual(receipt, binding.receipt) && binding.profileId === host.profileId, "receipt_mismatch");
+  requireHost(isDeepStrictEqual(receipt, binding.receipt), "receipt_mismatch");
+  const check = profiles.get(binding.profileId);
+  requireHost(check && check.provider === receipt.provider, "profile_mismatch");
   const content = verifyLaunchContent(receipt, binding.content);
   requireHost(content, "launch_content_mismatch");
-  const { model, effort, sandboxImageDigest, skills, workspace, review } = content;
+  const { model, effort, sandboxImageDigest, skills, workspace, review, research } = content;
   requireHost(!workspace?.continueFrom || (content.writer && !review), "launch_content_mismatch");
   requireHost(workspace || !review, "launch_content_mismatch");
-  requireHost(model === host.profile.model && effort === host.profile.effort, "profile_mismatch");
-  const { pins, evidence } = await check.passed();
+  requireHost(model === check.profile.model && effort === check.profile.effort, "profile_mismatch");
+  const { passed } = check;
+  const { pins, evidence } = await passed(binding);
   const { containers, image, root } = host;
   const checked = take(await containers.inspectImage(image), "image_missing");
   requireHost(
@@ -67,7 +75,7 @@ export async function prepare(
   const resources = new Resources(host, {
     receipt,
     image,
-    workspace: !workspace ? "none" : review ? "read_only_clone" : "isolated_clone",
+    workspace: !workspace ? "none" : review || research ? "read_only_clone" : "isolated_clone",
     ...(proxyToken && { proxyHash: hash(proxyToken).slice(7) }),
   });
   const { scope, operationId } = resources;
@@ -120,7 +128,7 @@ export async function prepare(
     const exposed = new AbortController();
     const values = (proxy: boolean) => ({
       provider: [],
-      accountEmail: Buffer.from(host.accountEmail),
+      accountEmails: host.accountEmails,
       rotated: [...sink.rotated(), ...(proxy && proxyToken ? [Buffer.from(proxyToken)] : [])],
       runToken: Buffer.from(token),
     });
@@ -138,7 +146,8 @@ export async function prepare(
         // The bytes stay here. Only the containment reason goes back to the runner.
       },
       contain: sink.contain.bind(sink),
-      release: sink.release.bind(sink),
+      // Keep only the checked brief. A raw transcript can contain secrets encoded as JSON escapes.
+      release: research ? async () => {} : sink.release.bind(sink),
       projectId,
       activeValues: () => values(true),
     };
@@ -147,6 +156,9 @@ export async function prepare(
       await serveWorkspaceTools({
         ...box,
         token,
+        ...(research && { research: true }),
+        ...(review &&
+          workspace && { review: { baseRevision: review.baseRevision, headRevision: workspace.baseRevision } }),
         scan: async (bytes) => {
           const reason = await scan(output, bytes);
           if (reason) await withhold(output, bytes, reason);
@@ -169,16 +181,21 @@ export async function prepare(
       cliDigest: pins.cliDigest,
       sandboxImageDigest,
       tokenHash,
-      nativeResume,
+      nativeResume: !!check.sessions,
     } satisfies ProvisionDisposition;
-    async function bound(presented: Fence) {
+    async function bindingOf(presented: Fence) {
       requireHost(isCurrent(fence, presented), "attempt_superseded");
       const status = await host.binding({ projectId, fence: { ...fence }, assemblyDigest, tokenHash });
       requireHost(status === "bound", status === "attempt_superseded" ? "attempt_superseded" : "token_unbound");
-      requireHost(isDeepStrictEqual((await check.passed()).pins, pins), "material_change");
+    }
+    async function unchanged(signal: AbortSignal) {
+      signal.throwIfAborted();
+      await passed(pins, signal);
     }
     return {
       resources,
+      check,
+      pins,
       receipt,
       ready,
       box,
@@ -188,12 +205,27 @@ export async function prepare(
       view,
       tools,
       exposed: exposed.signal,
-      bound,
+      async bound(presented: Fence, signal: AbortSignal) {
+        await bindingOf(presented);
+        try {
+          await unchanged(signal);
+        } catch (error) {
+          // A stopped version command gives no version. Only a cleanup failure outranks the stop.
+          if (error instanceof RuntimeFault && error.reason.endsWith("_left_behind"))
+            throw new RuntimeLoss(error.errorClass, error.reason);
+          interrupted(signal);
+          throw error;
+        }
+      },
       async runToken(presented: Fence, signal: AbortSignal) {
         requireHost(resources.state === "running" && !signal.aborted, "token_unbound");
-        await bound(presented);
-        requireHost(resources.state === "running" && !signal.aborted, "token_unbound");
-        return token;
+        await bindingOf(presented);
+        // Only the wait for the binding may be abandoned. The version process needs a stop and cleanup.
+        return async () => {
+          await unchanged(signal);
+          requireHost(resources.state === "running" && !signal.aborted, "token_unbound");
+          return token;
+        };
       },
     };
   } catch (error) {

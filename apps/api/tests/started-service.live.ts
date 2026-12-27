@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { type TestContext, test } from "node:test";
+import { describe, type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { deviceLogins } from "@acharapakha/factory-connectors/client-auth-file";
@@ -31,7 +31,9 @@ async function setup(t: TestContext, settings: (projectId: string) => Readonly<R
   for (const folder of ["postgres", "runner"]) mkdirSync(join(home, folder), { mode: 0o700 });
   writeFileSync(join(home, "postgres/factory_app"), project.options.password.revealText(), { mode: 0o600 });
   writeFileSync(join(home, "runner/key"), "synthetic-runner-key", { mode: 0o600 });
-  writeFileSync(join(home, "account"), "owner@example.invalid", { mode: 0o600 });
+  writeFileSync(join(home, "account"), "claude: owner@example.invalid\ncodex: other@example.invalid\n", {
+    mode: 0o600,
+  });
   const env = {
     ...process.env,
     FACTORY_API_PORT: "0",
@@ -116,9 +118,17 @@ const seedItem = (context: Parameters<typeof submitIntake>[0], itemId: string) =
     () => ({ code: "invalid_request", recovery: { variant: "none" } }),
   );
 
+// Each service gets its own project, home, login and port.
+describe("started service", { concurrency: 2 }, () => {
+  test("the owner starts, sees and cancels work through the terminal program", ownerCommands);
+  test("commands with protected values or secret patterns leave no receipt without MCP", protectedValues);
+  test("secret patterns in stored command identifiers are quarantined", protectedIdentifiers);
+  test("a program's login opens approvals and no work, and nothing with the mode off", programLogin);
+});
+
 // Why: everything else tests parts. Here one missing connection, such as the list of projects, leaves the owner with a
 // service that starts and refuses each command.
-test("the owner starts, sees and cancels work through the terminal program", async (t) => {
+async function ownerCommands(t: TestContext) {
   const { factory, grant, projectId, openAsClient, asOwner, stop } = await setup(t);
   const start = (commandId: string) => factory("start", "EX-1", "--command-id", commandId);
   const none = await start("by-nobody");
@@ -153,10 +163,10 @@ test("the owner starts, sees and cancels work through the terminal program", asy
   );
   assert.deepEqual(waiting, [{ variant: "cancel" }, { variant: null }]);
   assert.deepEqual(await stop(), [0, null]);
-});
+}
 
 // Why: the API stores the owner's reason even when there is no tool server.
-test("commands with protected values or secret patterns leave no receipt without MCP", async (t) => {
+async function protectedValues(t: TestContext) {
   const { owner, grant, openAsClient, stop, factory, options } = await setup(t);
   const itemId = "item-private";
   await seedItem(await openAsClient(), itemId);
@@ -179,10 +189,16 @@ test("commands with protected values or secret patterns leave no receipt without
   const refusal = await factory("cancel", itemId, "Fix double encoding like %252520 in query string");
   assert.match(refusal.output, /Remove credentials.*encoding/);
   assert.doesNotMatch(refusal.output, /252520/);
+  const wrapped = Buffer.from("synthetic-runner-key")
+    .toString("base64")
+    .replace(/(.{8})/g, "$1\n");
   for (const reason of [
     options.password.revealText(),
+    "Fix double encoding like %252520 in query string",
     "owner@example.invalid",
+    "OTHER@Example.invalid",
     "synthetic-runner-key",
+    wrapped,
     `ya29.${"x".repeat(32)}`,
   ]) {
     await assert.rejects(
@@ -190,15 +206,18 @@ test("commands with protected values or secret patterns leave no receipt without
       (error) =>
         error instanceof ApiError &&
         error.problem.code === "quarantined" &&
-        /Remove credentials/.test(error.problem.title),
+        error.problem.title ===
+          "Remove credentials, key-like examples and repeated encoding. Try again with plain text." &&
+        !error.problem.retryable &&
+        !JSON.stringify(error.problem).includes(JSON.stringify(reason).slice(1, -1)),
     );
   }
   assert.equal((await cancel("finished")).disposition, "accepted");
   assert.deepEqual(await stop(), [0, null]);
-});
+}
 
 // Why: receipts and queued work commands keep these strings before any workflow can check them.
-test("secret patterns in stored command identifiers are quarantined", async (t) => {
+async function protectedIdentifiers(t: TestContext) {
   const { owner, grant, openAsClient, stop } = await setup(t);
   const itemId = "item-private";
   await seedItem(await openAsClient(), itemId);
@@ -275,10 +294,10 @@ test("secret patterns in stored command identifiers are quarantined", async (t) 
     "accepted",
   );
   assert.deepEqual(await stop(), [0, null]);
-});
+}
 
 // Why: this login acts while nobody looks. The started service must open the approvals to it, and only while the owner wants that.
-test("a program's login opens approvals and no work, and nothing with the mode off", async (t) => {
+async function programLogin(t: TestContext) {
   const denied = (error: unknown) => error instanceof ApiError && error.problem.code === "access_denied";
   for (const on of [true, false]) {
     const { factory, grant, openAsClient, asProgram, stop, projectId } = await setup(t, (own) => ({
@@ -319,4 +338,4 @@ test("a program's login opens approvals and no work, and nothing with the mode o
       await assert.rejects(look(), denied, String(look));
     assert.deepEqual(await stop(), [0, null]);
   }
-});
+}

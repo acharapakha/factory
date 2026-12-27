@@ -57,3 +57,6 @@ export const entry: WorkTypePackEntry = {
     },
   ],
 };
+
+export const ticketProject = { ...project, workType: "ticket_without_validation" };
+export const ticketEntry = { ...entry, definition: { ...entry.definition, typeId: ticketProject.workType } };

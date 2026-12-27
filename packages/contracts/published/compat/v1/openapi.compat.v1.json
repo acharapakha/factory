@@ -5096,6 +5096,51 @@
           }
         }
       }
+    },
+    "/schemas/intake/TicketText/v1": {
+      "post": {
+        "operationId": "TicketText_v1",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TicketText_v1" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TicketText_v1" } } }
+          }
+        }
+      }
+    },
+    "/schemas/work/ResearchBrief/v1": {
+      "post": {
+        "operationId": "ResearchBrief_v1",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ResearchBrief_v1" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ResearchBrief_v1" } } }
+          }
+        }
+      }
+    },
+    "/schemas/work/WorkResult/v1": {
+      "post": {
+        "operationId": "WorkResult_v1",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WorkResult_v1" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WorkResult_v1" } } }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -7733,6 +7778,42 @@
         "type": "object",
         "additionalProperties": false,
         "properties": { "refresh": { "type": "string", "enum": ["when_old", "now"] } }
+      },
+      "TicketText_v1": {
+        "title": "TicketText",
+        "description": "The text intake would use now. To start only this version send revision as expectedRevision on SubmitIntake. The digest covers the connector, ticket ID and key, raw title, description and ordered comment IDs and texts. Changes to tracker timestamps and planning fields leave it alone.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["projectId", "key", "answer"],
+        "properties": {
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+          "key": { "$ref": "#/components/schemas/Id_v1" },
+          "answer": {
+            "type": "object",
+            "discriminator": { "propertyName": "variant" },
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant", "title", "description", "comments", "labels", "revision"],
+                "properties": {
+                  "variant": { "const": "ticket" },
+                  "title": { "type": "string", "maxLength": 65536 },
+                  "description": { "type": "string", "maxLength": 65536 },
+                  "comments": { "type": "array", "items": { "type": "string", "maxLength": 65536 } },
+                  "labels": { "$ref": "#/components/schemas/Labels_v1" },
+                  "revision": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" }
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant", "reason"],
+                "properties": { "variant": { "const": "refusal" }, "reason": { "$ref": "#/components/schemas/Id_v1" } }
+              }
+            ]
+          }
+        }
       },
       "ContractConsumer_v1": {
         "title": "ContractConsumer",
@@ -12617,6 +12698,42 @@
           }
         }
       },
+      "ResearchBrief_v1": {
+        "title": "ResearchBrief",
+        "description": "The host binds the agent's untrusted last message to its run and the source it read.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "projectId", "itemId", "traversalId", "runId", "sourceRevision", "body"],
+        "properties": {
+          "kind": { "const": "brief" },
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+          "itemId": { "$ref": "#/components/schemas/ItemId_v1" },
+          "traversalId": { "$ref": "#/components/schemas/Id_v1" },
+          "runId": { "$ref": "#/components/schemas/RunId_v1" },
+          "sourceRevision": { "type": "string", "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$" },
+          "body": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["summary", "questions", "directions"],
+            "properties": {
+              "summary": { "type": "string", "pattern": "\\S", "maxLength": 2000 },
+              "questions": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 10,
+                "items": { "type": "string", "pattern": "\\S", "maxLength": 500 }
+              },
+              "directions": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 6,
+                "uniqueItems": true,
+                "items": { "type": "string", "pattern": "\\S", "maxLength": 500 }
+              }
+            }
+          }
+        }
+      },
       "RunPhase_v1": {
         "title": "RunPhase",
         "description": "State of the run machine, or unknown when the reader has no reliable state.",
@@ -13042,6 +13159,46 @@
           "itemId": { "$ref": "#/components/schemas/ItemId_v1" },
           "endReason": { "$ref": "#/components/schemas/Id_v1" },
           "ciWaitUntil": { "$ref": "#/components/schemas/Instant_v1" }
+        }
+      },
+      "WorkResult_v1": {
+        "title": "WorkResult",
+        "description": "Quote all agent text as untrusted. Directions are numbered from one in the order received. None means no committed result. Unavailable means the stored artifact could not be verified.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["projectId", "itemId", "result"],
+        "properties": {
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+          "itemId": { "$ref": "#/components/schemas/ItemId_v1" },
+          "result": {
+            "type": "object",
+            "discriminator": { "propertyName": "variant" },
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant"],
+                "properties": { "variant": { "const": "none" } }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant"],
+                "properties": { "variant": { "const": "unavailable" } }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant", "resultDigest", "brief", "labels"],
+                "properties": {
+                  "variant": { "const": "brief" },
+                  "resultDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" },
+                  "brief": { "$ref": "#/components/schemas/ResearchBrief_v1" },
+                  "labels": { "$ref": "#/components/schemas/Labels_v1" }
+                }
+              }
+            ]
+          }
         }
       },
       "WorkReview_v1": {
