@@ -140,7 +140,6 @@ export function commandRefusal(
   }
   const { tag } = now.item;
   const notNow = refuse(`item is ${tag}; cannot ${command.variant}`);
-  // A command for one run leaves the item as it is.
   if ("runId" in command && command.runId !== undefined) {
     // A stop or cancel can cross the end of the run. Until the replacement starts, its predecessor names the wait.
     const waiting = Object.values(now.tasks ?? {}).some((t) => t.tag === "waiting_quota" && t.runId === command.runId);

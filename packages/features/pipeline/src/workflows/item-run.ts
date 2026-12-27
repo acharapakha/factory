@@ -68,6 +68,8 @@ export class RuntimeRevoked extends Error {
 const RANKS = ["first", "step", "result"] as const;
 type Rank = (typeof RANKS)[number];
 
+const MAX_REPLACEMENTS = 10;
+
 /** Why a run or an item is being stopped: the owner's command, or the workflow itself. */
 type Cause = { readonly commandKey: string; readonly reason?: Id } | { readonly causeRef: Id };
 
@@ -98,6 +100,8 @@ export class ItemRun {
   givenUp: "stage_time_over" | "unfinishable" | null = null;
   /** How often the item was stopped or left a stop. Compared only within one run of the workflow. */
   pauses = 0;
+  /** A command naming a predecessor can lift this pause, but never a separate pause of the item. */
+  #pausedForReplacement = false;
   /** The setup requests the desk has not answered yet. */
   #setupRequests = 0;
 
@@ -301,7 +305,10 @@ export class ItemRun {
     if (!moved.ok) return false;
     const after = moved.value.state;
     tasks[assignmentId] = after;
-    if (before.tag === "waiting_quota") this.#notStopped(before.runId);
+    if (before.tag === "waiting_quota") {
+      this.#notStopped(before.runId);
+      if (after.tag === "ready") this.state.replacements += 1;
+    }
     // The run is told first, so an outage of the leases cannot keep it working.
     try {
       await this.#perform(moved.value.effects, cause);
@@ -465,8 +472,13 @@ export class ItemRun {
             command.variant === "cancel" && command.runId === runId && answer?.variant === "applied",
         );
         if (cancelled) this.givenUp ??= "unfinishable";
-        await this.task(assignmentId, { type: "binding_exhausted" });
-        return;
+        // Several children can close before the next start. Each waiting task reserves one replacement.
+        const waiting = this.taskStates().filter((t) => t.tag === "waiting_quota").length;
+        if (cancelled || this.state.replacements + waiting < MAX_REPLACEMENTS || !patched("limit-replacements")) {
+          await this.task(assignmentId, { type: "binding_exhausted" });
+          if (this.state.stoppedRuns.includes(runId)) await this.#holdReplacement();
+          return;
+        }
       }
     }
     this.#notStopped(runId);
@@ -475,7 +487,7 @@ export class ItemRun {
     if (endedBy(error, "brief_withheld")) return this.#endsWith("brief_withheld");
     if (endedBy(error, "journal_unread")) return this.#endsWith("journal_unread");
     if (own && !this.#mayFail()) {
-      // An exact choice cannot switch. Nor can a run that ended outside a running task.
+      // The run cannot switch, or the item has used its last replacement.
       if (outcome?.variant === "superseded") {
         this.#endsWith("run_needs_another_provider");
         return;
@@ -695,6 +707,18 @@ export class ItemRun {
 
   // Owner commands
 
+  async #holdReplacement(cause?: Cause): Promise<boolean> {
+    if (this.state.item.tag !== "running" || !patched("pause-held-replacement")) return false;
+    await this.item({ type: "human_pause" }, cause);
+    this.#pausedForReplacement = true;
+    return true;
+  }
+
+  #holdsReplacement(): boolean {
+    const { runs, stoppedRuns } = this.state;
+    return stoppedRuns.some((id) => !runs[id]);
+  }
+
   #notStopped(runId: RunId): void {
     this.state.stoppedRuns = this.state.stoppedRuns.filter((stopped) => stopped !== runId);
   }
@@ -729,11 +753,20 @@ export class ItemRun {
     const cause: Cause = { commandKey: command.commandKey, ...(reason === undefined ? {} : { reason }) };
     if ("runId" in command && command.runId !== undefined) {
       this.#notStopped(command.runId);
-      if (command.variant === "stop") state.stoppedRuns = [...state.stoppedRuns, command.runId];
+      const waiting = !state.runs[command.runId];
+      if (command.variant === "stop") {
+        state.stoppedRuns = [...state.stoppedRuns, command.runId];
+        if (waiting && (await this.#holdReplacement(cause))) return;
+      } else if (waiting) {
+        if (command.variant === "cancel") this.givenUp ??= "unfinishable";
+        if (this.#pausedForReplacement && (command.variant === "cancel" || !this.#holdsReplacement())) {
+          this.#pausedForReplacement = false;
+          return this.item({ type: "human_resume" }, cause);
+        }
+      }
       // Store before signalling. An earlier resume must not undo a stop, nor an earlier cancel a resume.
       if (command.variant === "resume" || (command.variant === "stop" && patched("stop-raises-revision")))
         await this.#record(state.item, { commandKey: command.commandKey });
-      if (command.variant === "cancel" && !state.runs[command.runId]) this.givenUp ??= "unfinishable";
       return this.commandRun(command.runId, command.variant, cause);
     }
     switch (command.variant) {
@@ -746,6 +779,9 @@ export class ItemRun {
       case "resume":
         if (state.runsStopped) for (const [runId] of this.openRuns()) await this.commandRun(runId, "resume", cause);
         state.runsStopped = false;
+        this.#pausedForReplacement = false;
+        if (this.#holdsReplacement() && patched("pause-held-replacement"))
+          state.stoppedRuns = state.stoppedRuns.filter((id) => state.runs[id] !== undefined);
         return this.item({ type: "human_resume" }, cause);
       case "cancel": {
         const openTasks = this.taskStates().map((task) => task.assignmentId);

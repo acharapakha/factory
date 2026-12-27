@@ -24,6 +24,7 @@ const finish = defineSignal("test.finish");
  * profile does the same but can't show that work may go on without the run.
  */
 async function run(start: RunStart): Promise<RunOutcome> {
+  if (start.role === "keeps_moving") return ends(start, "moves", {});
   // A replacement finishes the work, or waits for the review deadline. The first run can lose a race to cancel.
   if (start.role && start.predecessor) return ends(start, start.role === "validator" ? "held" : "default", {});
   if (start.role && start.role !== "unproven_moves") {

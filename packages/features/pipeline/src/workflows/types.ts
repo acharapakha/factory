@@ -145,6 +145,8 @@ export interface WorkItemState extends ItemConfig {
   shipPhase: ShipPhase | null;
   /** How often the change was joined with a target branch that moved, over all passes through the ship stage. */
   joins: number;
+  /** Automatic replacements started across all tasks and passes of this item. */
+  replacements: number;
   /** A push may have left the factory, even if a probe later proved it absent. */
   pushTried: boolean;
   /** While the merge waits for CI: when that wait ends for good. */

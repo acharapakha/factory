@@ -860,10 +860,15 @@ describe("the ship stage", () => {
       await item.command({ variant: "cancel" });
       await item.result();
       const shipped = await item.continueAgain((state) => {
-        for (const field of ["shipPhase", "ciWaitUntil", "unfinishable", "releasedCheckIns"]) delete state[field];
+        for (const field of ["shipPhase", "ciWaitUntil", "unfinishable", "releasedCheckIns", "replacements"])
+          delete state[field];
       });
       await item.called("approval.request.v1", 2);
-      await item.until("asked by the second one", (s) => approvalPending(s) && s.item.tag === "running");
+      const carried = await item.until(
+        "asked by the second one",
+        (s) => approvalPending(s) && s.item.tag === "running",
+      );
+      assert.equal(carried.replacements, 0);
       await item.resolveApproval("approved");
       assert.equal((await shipped.result()).item.tag, "closed");
       assert.deepEqual(host.sent, MERGED);
