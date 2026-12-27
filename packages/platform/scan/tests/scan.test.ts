@@ -2,10 +2,25 @@
 // pinned binary (fetched and checksum-verified by scripts/fetch-gitleaks.ts).
 
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { type ChildProcess, execFileSync } from "node:child_process";
+import { subscribe, unsubscribe } from "node:diagnostics_channel";
+import {
+  chmodSync,
+  closeSync,
+  constants,
+  copyFileSync,
+  mkdtempSync,
+  openSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { after, describe, test } from "node:test";
+import { dirname, join } from "node:path";
+import { after, describe, type TestContext, test } from "node:test";
 import { types } from "node:util";
 import { runInNewContext } from "node:vm";
 import { FACTORY_RULE_IDS, type Finding, openScanner, type TrustedScanner } from "../src/index.ts";
@@ -300,6 +315,37 @@ describe("bounds", () => {
   const wrap = (inner: string): string => Buffer.from(`data=${inner}\n`).toString("base64");
   const token = PROVIDER_TOKENS["anthropic-oauth-token"];
 
+  test("UTF-8 text next to an encoded token still counts towards the depth limit", async () => {
+    const input = encodeURIComponent("é".repeat(20) + wrap(token));
+    const result = await (await scanner({ maxDecodeDepth: 1 })).scan(text(input));
+    assert.deepEqual(result, { ok: false, error: { kind: "decode-depth-exceeded", limit: 1 } });
+  });
+
+  test("only printable UTF-8 bytes count towards the 90% threshold", async () => {
+    const engine = await scanner({ maxDecodeDepth: 0 });
+    const nineBytes = encodeURIComponent("é字🌍");
+    assert.deepEqual(await engine.scan(text(`${nineBytes}%FF`)), {
+      ok: false,
+      error: { kind: "decode-depth-exceeded", limit: 0 },
+    });
+    // Each run falls below the threshold with controls, malformed or incomplete sequences.
+    const binary = [
+      "%FF%FF",
+      "%00%00",
+      "%C2%80",
+      "%C0%AF",
+      "%E0%80%80",
+      "%ED%A0%80",
+      "%F4%90%80%80",
+      "%F0%80%80%80",
+      "%F0%9F",
+      "%F0%9F%8C",
+      "%C2%C2",
+    ];
+    const input = binary.map((suffix) => nineBytes + suffix).join(" ");
+    assert.deepEqual(await engine.scan(text(input)), { ok: true, value: [] });
+  });
+
   test("a secret one layer past maxDecodeDepth fails the scan instead of passing clean", async () => {
     const atDepth = async (maxDecodeDepth: number, input: string) =>
       (await scanner({ maxDecodeDepth })).scan(text(`blob: ${input}\n`));
@@ -379,4 +425,93 @@ describe("the binary", () => {
       ["jwt"],
     );
   });
+});
+
+// Why: cancellation has to stop the real engine, even after it started.
+test("aborting a scan kills the running scanner", async (t) => {
+  const controller = new AbortController();
+  const observe = (event: unknown) => {
+    const child = (event as { process: ChildProcess }).process;
+    child.once("spawn", () => controller.abort());
+  };
+  subscribe("child_process", observe);
+  t.after(() => unsubscribe("child_process", observe));
+  const result = await (await scanner()).scan(text("plain"), controller.signal);
+  assert.ok(!result.ok && result.error.kind === "aborted");
+});
+
+function observeExecutables(t: TestContext): string[] {
+  const paths: string[] = [];
+  const observe = (event: unknown) => {
+    const child = (event as { process: ChildProcess }).process;
+    child.once("spawn", () => paths.push(child.spawnfile));
+  };
+  subscribe("child_process", observe);
+  t.after(() => unsubscribe("child_process", observe));
+  return paths;
+}
+
+// Why: a private executable can be reused only while its bytes still match the pin.
+test("scans reuse one program and refuse a changed copy", async (t) => {
+  const paths = observeExecutables(t);
+  const trusted = await scanner();
+  await Promise.all([trusted.scan(text("a")), (await scanner()).scan(text("b"))]);
+  const [file] = paths;
+  assert.ok(file);
+  assert.deepEqual(paths, [file, file]);
+  assert.notEqual(file, binaryPath);
+  chmodSync(file, 0o700);
+  writeFileSync(file, "changed");
+  try {
+    assert.deepEqual(await trusted.scan(text("c")), { ok: false, error: { kind: "binary-checksum-mismatch" } });
+    assert.equal(paths.length, 2);
+  } finally {
+    copyFileSync(binaryPath, file);
+    chmodSync(file, 0o500);
+  }
+});
+
+test("a scan replaces a missing executable with a verified copy in a read-only folder", async (t) => {
+  const paths = observeExecutables(t);
+  const trusted = await scanner();
+  const input = text(PROVIDER_TOKENS.jwt);
+  const first = await trusted.scan(input);
+  assert.ok(first.ok && first.value.some((f) => f.rule === "jwt"));
+  const [file] = paths;
+  assert.ok(file);
+  chmodSync(dirname(file), 0o700);
+  rmSync(file);
+  assert.deepEqual(await trusted.scan(input), first);
+  const replacement = paths[1];
+  assert.ok(replacement && replacement !== file);
+  assert.equal(statSync(dirname(replacement)).mode & 0o777, 0o500);
+});
+
+test("a scan refuses a pipe in place of its executable without waiting for a writer", async (t) => {
+  const paths = observeExecutables(t);
+  const trusted = await scanner();
+  assert.ok((await trusted.scan(text("plain"))).ok);
+  const [file] = paths;
+  assert.ok(file);
+  const folder = dirname(file);
+  const mode = statSync(folder).mode & 0o777;
+  chmodSync(folder, 0o700);
+  rmSync(file);
+  execFileSync("mkfifo", [file]);
+  // Release a blocking open so a regression fails the assertion and leaves no thread behind.
+  let pipe: number | undefined;
+  const release = setTimeout(() => {
+    pipe = openSync(file, constants.O_RDWR | constants.O_NONBLOCK);
+  }, 1000);
+  try {
+    assert.deepEqual(await trusted.scan(text("plain")), { ok: false, error: { kind: "binary-not-file" } });
+    assert.equal(pipe, undefined);
+  } finally {
+    clearTimeout(release);
+    if (pipe !== undefined) closeSync(pipe);
+    rmSync(file);
+    copyFileSync(binaryPath, file);
+    chmodSync(file, 0o500);
+    chmodSync(folder, mode);
+  }
 });

@@ -46,10 +46,18 @@ public struct TicketQueue: Hashable, Sendable {
     public let tickets: [Ticket]
     /// False when the list is cut.
     public let isComplete: Bool
-    public init(at: Date, tickets: [Ticket], isComplete: Bool) {
+    /// Tickets in backlog or triage, not marked to do.
+    public let backlogCount: Int
+    /// False when the backlog count is cut.
+    public let isBacklogComplete: Bool
+    public init(
+      at: Date, tickets: [Ticket], isComplete: Bool, backlogCount: Int = 0, isBacklogComplete: Bool = true
+    ) {
       self.at = at
       self.tickets = tickets
       self.isComplete = isComplete
+      self.backlogCount = backlogCount
+      self.isBacklogComplete = isBacklogComplete
     }
   }
   public struct Failure: Hashable, Sendable {
@@ -64,6 +72,8 @@ public struct TicketQueue: Hashable, Sendable {
   /// board has the same limit.
   static var freshFor: TimeInterval { 12 * 60 }
 
+  /// Which tracker the project uses, or nil when it has none that the factory can read.
+  public let source: String?
   /// Nil when the tracker never answered.
   public let answer: Answer?
   /// The last try, when it failed. The answer before it stays.
@@ -72,7 +82,10 @@ public struct TicketQueue: Hashable, Sendable {
   public let isAsking: Bool
   /// From when on the tracker can be asked again.
   public let canRefreshFrom: Date?
-  public init(answer: Answer?, failure: Failure?, isAsking: Bool, canRefreshFrom: Date?) {
+  public init(
+    answer: Answer?, failure: Failure?, isAsking: Bool, canRefreshFrom: Date?, source: String? = nil
+  ) {
+    self.source = source
     self.answer = answer
     self.failure = failure
     self.isAsking = isAsking

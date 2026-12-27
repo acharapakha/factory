@@ -1,10 +1,26 @@
 import FactoryModel
 import Foundation
+import Synchronization
 
 /// The commands to one project whose end the owner has not seen, in a file for each. They survive the end of the app, and
 /// a sign-out takes only those of the login that leaves. They can't be read while the device is locked, and no backup takes them along.
-struct SavedCommands: Sendable {
-  /// What has to be known to ask for a receipt and to say what it is about. No code, no reason.
+final class SavedCommands: Sendable {
+  /// Only this connection can write through this store. Sign-out and a late answer cannot pass each other.
+  private let closed = Mutex(false)
+  func close(_ clean: () throws -> Void) rethrows {
+    try closed.withLock {
+      try clean()
+      $0 = true
+    }
+  }
+  private func change(_ write: () throws -> Void) throws {
+    try closed.withLock {
+      guard !$0 else { throw SourceProblem.signedOut }
+      try write()
+    }
+  }
+
+  /// What has to be known to ask for a receipt and to say what it is about. No authenticator code or private words.
   private struct Note: Codable {
     let id: UUID
     let operation: String
@@ -13,6 +29,7 @@ struct SavedCommands: Sendable {
     let input: String
     let login: String
     let at: Date
+    var refusal: String?
 
     init(_ command: FactoryCommand, input: String, login: String) {
       (id, operation, at) = (command.id, command.action.kind.rawValue, .now)
@@ -88,20 +105,37 @@ struct SavedCommands: Sendable {
     return found
   }
 
-  func keep(_ command: FactoryCommand, input: String) throws {
+  func details(of command: FactoryCommand) throws(SourceProblem) -> (input: String, refusal: String?) {
+    let note: Note
+    do {
+      let data = try Data(contentsOf: own.appending(path: file(command.id)))
+      note = try JSONDecoder().decode(Note.self, from: data)
+    } catch { throw .loginUnavailable }
+    guard note.login == login, note.id == command.id, let action = note.command?.action,
+      action.kind == command.action.kind, action.subject == command.action.subject, action.digest == command.action.digest
+    else { throw .noAnswer }
+    return (note.input, note.refusal)
+  }
+
+  func keep(_ command: FactoryCommand, input: String, refusal: String? = nil) throws {
+    var note = Note(command, input: input, login: login)
+    if let refusal { note.refusal = Wire.ProblemCodeValue(rawValue: refusal)?.rawValue ?? "unknown" }
+    try change { try write(note) }
+  }
+  private func write(_ note: Note) throws {
     let attributes: [FileAttributeKey: Any] = [.posixPermissions: 0o700, .protectionKey: FileProtectionType.complete]
     try FileManager.default.createDirectory(at: own, withIntermediateDirectories: true, attributes: attributes)
     var (values, root) = (URLResourceValues(), root)
     values.isExcludedFromBackup = true
     try root.setResourceValues(values)
-    let file = own.appending(path: file(command.id))
-    try JSONEncoder().encode(Note(command, input: input, login: login)).write(to: file, options: [.atomic, .completeFileProtection])
+    let file = own.appending(path: file(note.id))
+    try JSONEncoder().encode(note).write(to: file, options: [.atomic, .completeFileProtection])
     // The command leaves only when its note would survive a power cut.
     let handle = try FileHandle(forUpdating: file)
     defer { try? handle.close() }
     try handle.synchronize()
   }
-  func remove(_ command: FactoryCommand) throws { try Self.remove(own.appending(path: file(command.id))) }
+  func remove(_ command: FactoryCommand) throws { try change { try Self.remove(own.appending(path: file(command.id))) } }
   /// What this login has sent, to every project.
   static func removeAll(of login: String, at factory: URL, in root: URL) throws {
     guard try root.exists() else { return }

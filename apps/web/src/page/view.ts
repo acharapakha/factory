@@ -146,9 +146,15 @@ function told(row: Row, now: number, approvalsKnown: boolean): Told {
     case "received":
     case "triaging":
     case "ready":
-      return at !== undefined && now - Date.parse(at) >= BEGINS_WITHIN_MS
-        ? ["stuck", `The work has not begun. ${WORKER}`]
-        : ["waiting", "The ticket is accepted. The work has not begun yet."];
+      if (at === undefined || now - Date.parse(at) < BEGINS_WITHIN_MS)
+        return ["waiting", "The ticket is accepted. The work has not begun yet."];
+      if (status.status === "received")
+        return [
+          "stuck",
+          `No progress is recorded. ${WORKER} The factory may have stopped trying to start the item. If the workflow is missing and the start was never confirmed, cancel can end the item seven days after the last start attempt.`,
+          "end",
+        ];
+      return ["stuck", `The work has not begun. ${WORKER}`];
     case "awaiting_type":
       return ["needs_you", "Somebody has to choose the kind of work."];
     case "running": {
@@ -277,3 +283,5 @@ export function age(instant: string, now: number): string {
 /** Whether both are on the same day, where the browser is. */
 export const sameDay = (instant: string, now: number) =>
   new Date(instant).toDateString() === new Date(now).toDateString();
+
+export { type Blocker, evaluateQueue, inProgressText, type QueueState, queueOf } from "./queue-rules.ts";

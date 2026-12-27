@@ -6,6 +6,7 @@ import struct CryptoKit.SHA256
 /// The real factory. It reads what the board in the browser reads, by the same rules. The commands are in
 /// `HTTPCommands.swift`.
 public actor HTTPSource: FactorySource {
+  public nonisolated let boardReads = BoardReads()
   let transport: Transport
   nonisolated let project: String
   /// What the factory offers in this project.
@@ -225,7 +226,7 @@ public actor HTTPSource: FactorySource {
     do throws(SourceProblem) {
       return try await transport.ask(read, by: deadline)
     } catch {
-      if error == .signedOut { throw error }
+      if error == .signedOut || error == .gone { throw error }
       return nil
     }
   }
@@ -240,7 +241,7 @@ public actor HTTPSource: FactorySource {
     // The factory answers after 20 seconds, even while the tracker still thinks.
     let queue = try await transport.ask(read, by: .now + .seconds(25))
     try same(queue.projectId)
-    return TicketQueue(queue)
+    return try TicketQueue(queue)
   }
 
   public nonisolated func changes() -> AsyncStream<Void> {

@@ -10,14 +10,18 @@ import Testing
 private actor Held: FactorySource {
   enum Call: Hashable { case question, send }
   nonisolated let inner = StandInSource(.everyday, pace: 0.01)
+  nonisolated var boardReads: BoardReads { inner.boardReads }
   private(set) var sent: [FactoryCommand] = []
   private(set) var questions = 0
+  private(set) var prepared: ApprovalID?
+  func discardQuestion(for id: ApprovalID) async { if prepared == id { prepared = nil } }
   private var held: Set<Call> = []
   private var waiting: [Call: [CheckedContinuation<Void, Never>]] = [:]
   private var questionProblem: SourceProblem?
   private var cardProblem: SourceProblem?
   private var sendProblem: SourceProblem?
   private var hasNewTitle = false
+  private var listed: ApprovalSummary?
   /// The approved request has been acted on.
   private var isUsed = false
 
@@ -26,6 +30,7 @@ private actor Held: FactorySource {
   func failCard(_ problem: SourceProblem?) { cardProblem = problem }
   func failSend(_ problem: SourceProblem?) { sendProblem = problem }
   func rename() { hasNewTitle = true }
+  func list(_ approval: ApprovalSummary) { listed = approval }
   func use() { isUsed = true }
   func hold(_ call: Call) { held.insert(call) }
   /// Lets the oldest one go on.
@@ -44,7 +49,7 @@ private actor Held: FactorySource {
         facts: old.facts, version: old.version)
     }
     return Board(
-      project: board.project, asOf: board.asOf, records: records, hasOlder: board.hasOlder, approvals: board.approvals,
+      project: board.project, asOf: board.asOf, records: records, hasOlder: board.hasOlder, approvals: listed.map { [$0] } ?? board.approvals,
       knowsAllApprovals: board.knowsAllApprovals)
   }
   func approval(_ id: ApprovalID) async throws(SourceProblem) -> ApprovalCard {
@@ -63,6 +68,7 @@ private actor Held: FactorySource {
     questions += 1
     await pass(.question)
     if let questionProblem { throw questionProblem }
+    prepared = approval
     return .yes
   }
   func send(_ command: FactoryCommand) async throws(AnswerLost) -> CommandAnswer {
@@ -144,7 +150,6 @@ private let item = FactoryDesk.Subject.item("item-35")
   await desk.approval(Fixtures.critical)?.card.refresh()
   desk.confirm(.command(.approve), about: subject)
   let second = try #require(desk.confirmation?.id)
-  for _ in 0..<100 { await Task.yield() }
   #expect(await source.questions == 1)
   await source.letOne(.question)
   try await until { await source.isWaiting(.question) }
@@ -155,8 +160,10 @@ private let item = FactoryDesk.Subject.item("item-35")
   // A rejection is chosen while the second one is open.
   desk.confirm(.command(.reject), about: subject)
   let rejection = try #require(desk.confirmation)
+  await source.failQuestion(.offline)
   await source.letOne(.question)
-  for _ in 0..<100 { await Task.yield() }
+  await desk.questions[Fixtures.critical]?.task.value
+  #expect(desk.questions.isEmpty)
   #expect(desk.confirmation == rejection)
   #expect(await !desk.carryOut(second, "No"))
   #expect(await !desk.carryOut(rejection.id, "  "))
@@ -171,6 +178,9 @@ private let item = FactoryDesk.Subject.item("item-35")
   desk.confirm(.command(.approve), about: subject)
   try await until { desk.confirmation?.readiness == .ready(needsCode: false) }
   desk.goBack()
+  await desk.questions[Fixtures.critical]?.task.value
+  #expect(desk.questions.isEmpty)
+  #expect(await source.prepared == nil)
   await source.failQuestion(.offline)
   desk.confirm(.command(.approve), about: subject)
   try await until { desk.confirmation?.readiness == .failed(.offline) }
@@ -200,6 +210,24 @@ private let item = FactoryDesk.Subject.item("item-35")
   desk.command(item)?.dismiss()
   await desk.follow()
   #expect(desk.outstanding.isEmpty && desk.command(item) == nil)
+}
+
+/// Why: how the first one ended would else stand under a request that asks for something else.
+@MainActor @Test func aResultThatWasNotReadIsNotReplaced() async throws {
+  let source = Held()
+  let desk = try await desk(source)
+  let old = try #require(desk.approval(Fixtures.critical)?.listed)
+  try await yes(desk, .reject)
+  await source.list(
+    ApprovalSummary(
+      id: old.id, item: nil, title: old.title, askedAt: old.askedAt, critical: old.critical, digest: "changed",
+      isDecidable: true))
+  await desk.board.refresh()
+  desk.close(subject)
+  #expect(desk.open(subject))
+  #expect(desk.approval(old.id)?.digest == old.digest && desk.approval(old.id)?.standing == .decided)
+  desk.approval(old.id)?.command.dismiss()
+  #expect(desk.open(subject) && desk.approval(old.id)?.digest == "changed")
 }
 
 /// Why: the factory no longer lists what is approved, and an older card must not hide what was done since.

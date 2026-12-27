@@ -165,7 +165,7 @@ export const REASONS = new Map<string, string>([
   // Why a cancel was refused.
   [
     "workflow_missing",
-    "The workflow server does not know this item, though it was at work less than seven days ago. Nothing was ended. Check that the factory uses the right server, and that the server's data was not deleted.",
+    "The workflow server does not know this item. Nothing was ended. Check that the factory uses the right server and that its data is intact. Try to cancel again seven days after the last sign of work or, for an unconfirmed start, the last start attempt.",
   ],
   // Why a start was refused.
   ["source_update_failed", "The repository could not be updated, so the work had no current state to start from."],
@@ -178,8 +178,13 @@ export const REASONS = new Map<string, string>([
   ["outside_project", "The ticket belongs to a team outside this project."],
   ["not_found", "The tracker has no such ticket."],
   ["ticket_too_large", "The ticket and its comments are too long."],
-  ["work_type_mismatch", "This project uses another work type."],
-  ["unsupported_work_type", "The project's work type needs steps that are not supported yet."],
+  [
+    "work_type_release_mismatch",
+    "Let any open ticket finish or cancel it. Then stop the factory and run pnpm factory:up again so setup can activate the installed version.",
+  ],
+  ["review_weakened", "This work type weakens the review that the project requires for a change."],
+  ["work_type_mismatch", "This ticket is already at work under another work type. Wait for its end or cancel it."],
+  ["unsupported_work_type", "Choose a ticket type with or without a validator."],
 ]);
 
 /** What is said when only the beginning of a code is known. */

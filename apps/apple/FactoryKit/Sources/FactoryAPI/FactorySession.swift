@@ -35,6 +35,8 @@ public final class FactorySession {
     public let answer: CommandAnswer
   }
 
+  /// Identifies the sign-in that showed a recovery button, even when the next one has the same notes.
+  public private(set) var signInID = UUID()
   public private(set) var state = State.opening
   /// Shown one by one, from the first. Each stays noted until the owner has seen it.
   public private(set) var ends: [End] = []
@@ -131,11 +133,13 @@ public final class FactorySession {
   }
   /// The owner looks at the present state and decides anew. This doesn't say that nothing was done. False when this
   /// device can't forget the command now.
-  public func giveUp() async -> Bool {
+  public func giveUp(_ id: FactoryCommand.ID?, signIn: UUID) async -> Bool {
+    guard signIn == signInID else { return true }
     switch state {
-    case .unsettled(let command, _):
+    case .unsettled(let command, _) where command.id == id:
       guard let source, await source.forget(command) else { return false }
-    case .unclear: passedUnclear = true
+      guard source === self.source else { return true }
+    case .unclear where id == nil: passedUnclear = true
     default: return true
     }
     await settle()
@@ -151,10 +155,10 @@ public final class FactorySession {
 
   /// The owner has checked what `stuck` did, or leaves it at that. Only with `sendAgain` its note goes, so that the
   /// same thing can be sent anew; this sends nothing. False when this device can't forget it now.
-  public func answerStuck(sendAgain: Bool) async -> Bool {
-    guard let command = stuck, let source else { return true }
+  public func answerStuck(_ id: FactoryCommand.ID, signIn: UUID, sendAgain: Bool) async -> Bool {
+    guard signIn == signInID, let command = stuck, command.id == id, let source else { return true }
     if sendAgain, await !source.release(command) { return false }
-    if stuck == command { stuck = nil }
+    if source === self.source, stuck == command { stuck = nil }
     return true
   }
 
@@ -165,7 +169,10 @@ public final class FactorySession {
       if let address = Self.address(address) {
         let login = try connection?.login.text ?? kept(for: address)
         try logins.forget(address)
-        if let login { try SavedCommands.removeAll(of: login, at: address, in: folder) }
+        if let login {
+          func clean() throws { try SavedCommands.removeAll(of: login, at: address, in: folder) }
+          if let saved = source?.saved { try saved.close(clean) } else { try clean() }
+        }
       }
     } catch { return false }
     settings.removeObject(forKey: Self.addressKey)
@@ -178,6 +185,8 @@ public final class FactorySession {
   /// still noted is found again by the next one.
   private func leave(_ next: State) {
     turn += 1
+    signInID = UUID()
+    source?.saved?.close {}
     connection?.login.end()
     (connection, source, desk, ends, stuck) = (nil, nil, nil, [], nil)
     state = next

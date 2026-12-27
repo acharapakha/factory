@@ -1,0 +1,115 @@
+{
+  "description": "One session handle: one turn of the program, from launch to exit. Only a clean exit after an accepted result completes it.",
+  "initial": "prepared",
+  "states": ["prepared", "launching", "opening", "streaming", "settling", "stopping", "completed", "failed"],
+  "final": ["completed", "failed"],
+  "events": ["turn", "launched", "refused", "initialized", "result", "violation", "stop", "exited"],
+  "transitions": [
+    {
+      "from": "prepared",
+      "event": "turn",
+      "to": "launching"
+    },
+    {
+      "from": "prepared",
+      "event": "stop",
+      "to": "failed"
+    },
+    {
+      "from": "launching",
+      "event": "launched",
+      "to": "opening"
+    },
+    {
+      "from": "launching",
+      "event": "stop",
+      "to": "stopping"
+    },
+    {
+      "from": "launching",
+      "event": "refused",
+      "to": "failed"
+    },
+    {
+      "from": "opening",
+      "event": "initialized",
+      "to": "streaming"
+    },
+    {
+      "from": "opening",
+      "event": "violation",
+      "to": "stopping"
+    },
+    {
+      "from": "opening",
+      "event": "stop",
+      "to": "stopping"
+    },
+    {
+      "from": "opening",
+      "event": "exited",
+      "to": "failed"
+    },
+    {
+      "from": "streaming",
+      "event": "result",
+      "to": "settling"
+    },
+    {
+      "from": "streaming",
+      "event": "violation",
+      "to": "stopping"
+    },
+    {
+      "from": "streaming",
+      "event": "stop",
+      "to": "stopping"
+    },
+    {
+      "from": "streaming",
+      "event": "exited",
+      "to": "failed"
+    },
+    {
+      "from": "settling",
+      "event": "exited",
+      "to": "completed",
+      "guard": "clean"
+    },
+    {
+      "from": "settling",
+      "event": "exited",
+      "to": "failed"
+    },
+    {
+      "from": "settling",
+      "event": "violation",
+      "to": "stopping"
+    },
+    {
+      "from": "settling",
+      "event": "stop",
+      "to": "stopping"
+    },
+    {
+      "from": "stopping",
+      "event": "stop",
+      "to": "stopping"
+    },
+    {
+      "from": "stopping",
+      "event": "violation",
+      "to": "stopping"
+    },
+    {
+      "from": "stopping",
+      "event": "refused",
+      "to": "failed"
+    },
+    {
+      "from": "stopping",
+      "event": "exited",
+      "to": "failed"
+    }
+  ]
+}

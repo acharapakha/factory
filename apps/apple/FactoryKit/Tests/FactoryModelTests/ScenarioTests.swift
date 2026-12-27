@@ -85,6 +85,8 @@ extension FactoryDesk {
   desk.critical.command.dismiss()
   try await desk.say(.approve, " 123456\n")
   #expect(desk.critical.standing == .decided)
+  desk.critical.command.dismiss()
+  #expect(!String(reflecting: desk.critical.command.done).contains("123456"))
 }
 
 /// Why: what is open on a screen must not be decided after it became something else.

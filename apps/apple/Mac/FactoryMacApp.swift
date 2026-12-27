@@ -1,6 +1,7 @@
 import FactoryAPI
 import FactoryEntry
 import FactoryModel
+import FactoryTheme
 import SwiftUI
 
 #if DEBUG
@@ -13,67 +14,67 @@ struct FactoryMacApp: App {
   @State private var session = FactorySession(service: "com.example.factory.mac")
   #if DEBUG
     /// The made-up factory, when the app is started with `-scenario <name>`.
-    private let standIn = Scenario.fromLaunch.map { StandInSource($0) }
+    @State private var standIn = Scenario.fromLaunch.map { FactoryDesk(StandInSource($0)) }
   #endif
+  @AppStorage("theme") private var theme = FactoryThemeID.solarizedDark
+  @AppStorage("textSize") private var textSize = 0
+
+  /// The Mac has no text size of its own for apps, so the View menu offers one.
+  private static let sizes = DynamicTypeSize.allCases.filter { $0 >= .large }
 
   var body: some Scene {
-    WindowGroup { screens }
-      .defaultSize(width: 900, height: 600)
+    Window("Factory", id: "desk") {
+      screens
+        .environment(\.dynamicTypeSize, Self.sizes[min(max(textSize, 0), Self.sizes.count - 1)])
+        .factoryTheme(FactoryTheme(id: theme))
+        .frame(minWidth: 760, minHeight: 520)
+    }
+    .defaultSize(width: 1_180, height: 780)
+    .commands {
+      DeskCommands()
+      CommandGroup(before: .toolbar) {
+        Picker("Theme", selection: $theme) {
+          ForEach(FactoryThemeID.allCases) { Text($0.displayName).tag($0) }
+        }
+        Button("Bigger Text") { textSize += 1 }.keyboardShortcut("+").disabled(textSize >= Self.sizes.count - 1)
+        Button("Smaller Text") { textSize -= 1 }.keyboardShortcut("-").disabled(textSize <= 0)
+        Divider()
+      }
+    }
   }
 
   /// The only place that knows which factory the screens show.
   @ViewBuilder private var screens: some View {
     #if DEBUG
-      if let standIn { BoardScreen(source: standIn) } else { real }
+      if let standIn { DeskWindow(standIn) } else { real }
     #else
       real
     #endif
   }
   private var real: some View {
-    FactoryGate(session) { BoardScreen(source: $0) }
+    FactoryGate(session) { DeskWindow($0) }
   }
 }
 
-/// The first screen, to build on. It shows the list and lets one item be chosen.
-struct BoardScreen: View {
-  @State private var board: ScreenController<Board>
-  @State private var chosen: ItemID?
+/// The screens of one sign-in. Whoever signs in anew gets a new desk, on which nothing of the old one lies.
+struct DeskWindow: View {
+  @State private var desk: Desk
+  init(_ core: FactoryDesk) { _desk = State(initialValue: Desk(core)) }
+  var body: some View { DeskView(desk: desk) }
+}
 
-  init(source: any FactorySource) {
-    _board = State(initialValue: .board(source))
-  }
-
-  var body: some View {
-    NavigationSplitView {
-      switch board.state {
-      case .loading: ProgressView("Asking the factory")
-      case .failed(let problem):
-        ContentUnavailableView("No answer", systemImage: "wifi.slash", description: Text(problem.text))
-      case .fresh(let shown, _), .stale(let shown, _, _):
-        List(shown.items, selection: $chosen) { item in
-          VStack(alignment: .leading) {
-            Text("\(item.status.attention.mark) \(item.ticket.rawValue)").font(.headline)
-            Text(item.title ?? "No title").lineLimit(2)
-          }
-        }
-        .opacity(board.state.isFresh ? 1 : 0.6)
+/// The menu entries for the desk in front. Before the owner is signed in there is none.
+private struct DeskCommands: Commands {
+  @FocusedValue(Desk.self) private var desk
+  var body: some Commands {
+    CommandGroup(before: .toolbar) {
+      Group {
+        Button("Needs You") { desk?.page = .needsYou }.keyboardShortcut("1")
+        Button("Board") { desk?.page = .board }.keyboardShortcut("2")
+        Button("Ask Again") { Task { await desk?.refresh() } }.keyboardShortcut("r")
       }
-      SignOutButton().padding(8)
-    } detail: {
-      if let item = board.state.value?.item(chosen) {
-        VStack(alignment: .leading, spacing: 12) {
-          Text(item.title ?? "No title").font(.title2)
-          if let note = board.state.staleNote { Label(note, systemImage: "clock.badge.exclamationmark") }
-          let status = item.status(in: board.state)
-          Text(status.now)
-          Text("Next: \(status.next)").foregroundStyle(.secondary)
-        }
-        .padding()
-        .frame(maxWidth: 640, maxHeight: .infinity, alignment: .topLeading)
-      } else {
-        ContentUnavailableView("Choose an item", systemImage: "list.bullet")
-      }
+      .disabled(desk == nil)
+      Divider()
     }
-    .task { await board.run() }
   }
 }

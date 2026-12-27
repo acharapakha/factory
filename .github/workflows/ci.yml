@@ -313,7 +313,10 @@ jobs:
       - run: swift test --package-path FactoryKit
       # A release has no made-up factory. Its code and the tests have to build without it.
       - run: swift build --package-path FactoryKit -c release --build-tests -Xswiftc -enable-testing
+      - run: swift test -c release --package-path FactoryKit --filter stress500Tickets1500DependenciesMeetsBudget
       - run: xcodebuild build -quiet -project Factory.xcodeproj -scheme FactoryMac -destination platform=macOS
+      # The screens of the Mac app, drawn in windows that never open.
+      - run: swift test --package-path Mac
       # Run the package tests and the phone's own checks on the same device.
       - run: |
           set -eo pipefail
