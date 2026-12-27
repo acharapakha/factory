@@ -10,6 +10,8 @@ function problemText({ name, repository, linearTeam }: Row, { code, step, subjec
   const team = JSON.stringify(linearTeam ?? "");
   const teams = matches.slice(0, TEAMS).map((match) => `${match.key} (${JSON.stringify(match.name)})`);
   if (matches.length > TEAMS) teams.push(`and ${matches.length - TEAMS} more`);
+  // Without a name it is a project that this login may not see.
+  const other = subject === undefined ? "another project" : `the project ${subject}`;
   switch (code) {
     case "repository_not_found":
       return `GitHub shows no repository ${repository} to the factory's login. Check the address. If it is right, the login has no access to it.`;
@@ -26,9 +28,9 @@ function problemText({ name, repository, linearTeam }: Row, { code, step, subjec
     case "team_ambiguous":
       return `${team} does not name exactly one Linear team. Ask again with the key of the right one: ${teams.join(", ")}.`;
     case "team_in_use":
-      return `The Linear team ${team} already belongs to the project ${subject}. A team can have one project only.`;
+      return `The Linear team ${team} already belongs to ${other}. A team can have one project only.`;
     case "repository_in_use":
-      return `The repository ${repository} already belongs to the project ${subject}.`;
+      return `The repository ${repository} already belongs to ${other}.`;
     case "name_in_use":
       return `The name ${subject ?? name} is already taken. Ask again with another name.`;
     case "too_many_projects":
@@ -46,7 +48,7 @@ function problemText({ name, repository, linearTeam }: Row, { code, step, subjec
   }
 }
 
-export function projectText(row: Row, closedBecause?: InstanceProjects["closedBecause"]): string {
+function projectText(row: Row, closedBecause?: InstanceProjects["closedBecause"]): string {
   if (row.problem) return problemText(row, row.problem);
   switch (row.state) {
     case "checking":
@@ -70,8 +72,25 @@ export function projectText(row: Row, closedBecause?: InstanceProjects["closedBe
   }
 }
 
+/** A row as it is given out: without private paths, and without the name of a project that `rows` doesn't open. */
+export function shownProject(
+  { found, problem, ...row }: Row,
+  rows: readonly Row[],
+  closedBecause?: InstanceProjects["closedBecause"],
+) {
+  const { skippedPaths: _, ...facts } = found ?? {};
+  const { subject, ...reason } = problem ?? {};
+  const named =
+    problem?.code === "name_in_use" || rows.some(({ projectId, name }) => projectId !== undefined && name === subject);
+  const shown = {
+    ...row,
+    ...(problem && { problem: { ...reason, ...(named && { subject }) } as Problem }),
+  };
+  return { ...shown, ...(found && { found: facts }), now: projectText(shown, closedBecause) };
+}
+
 export const CLOSED = {
   maintenance: "The factory is being updated or backed up, so it takes no new projects now. Ask again later.",
-  restart_needed: "The factory takes no new projects until the owner starts it again.",
+  restart_needed: "New projects can't be added right now. The owner has to update or restart the factory.",
   launcher_gone: "The factory's launcher does not run, so nobody would set the project up. The owner has to start it.",
 } as const;

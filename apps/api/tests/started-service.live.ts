@@ -261,6 +261,25 @@ async function chatLogin(t: TestContext) {
   assert.deepEqual(await stop(), [0, null]);
 }
 
+/** One call of the agents' tool, as a chat's app makes it. */
+async function callTool(env: Record<string, string>, name: string, input: object) {
+  const child = spawn(process.execPath, [file("../../cli/src/mcp.ts")], { env, stdio: ["pipe", "pipe", "inherit"] });
+  const send = (message: object) => child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+  const clientInfo = { name: "test", version: "1.0.0" };
+  send({ id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo } });
+  send({ method: "notifications/initialized" });
+  send({ id: 2, method: "tools/call", params: { name, arguments: input } });
+  try {
+    for await (const line of createInterface({ input: child.stdout })) {
+      const { id, result } = JSON.parse(line);
+      if (id === 2) return JSON.parse(result.content[0].text);
+    }
+  } finally {
+    child.kill();
+  }
+  return assert.fail("the tool gave no answer");
+}
+
 // Why: the parts are proven alone. Here the real logins and grants decide who may bring in a repository.
 async function projectRequests(t: TestContext) {
   const { env, publish } = boot(t);
@@ -285,7 +304,19 @@ async function projectRequests(t: TestContext) {
   await grantInstance();
   await assert.rejects(ask(program), refused("access_denied"));
   assert.equal((await ask(owner)).state, "checking");
-  assert.equal((await ask(chat, "octo/site")).name, "site");
+  // The agents' tool refuses a login that opens no project. A chat's login has to open what its owner's does.
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "factory-chat-")));
+  t.after(() => rmSync(home, { recursive: true }));
+  writeFileSync(join(home, "login"), chatToken, { mode: 0o600 });
+  const tool = (name: string, input = {}) =>
+    callTool({ FACTORY_API_URL: address, FACTORY_TOKEN_FILE: join(home, "login") }, name, input);
+  const opened: { name: string }[] = (await tool("factory_projects")).projects;
+  assert.deepEqual(
+    opened.map(({ name }) => name),
+    ["first"],
+  );
+  const asked = await tool("factory_project_add", { repository: "octo/site", team: "Docs" });
+  assert.deepEqual([asked.status, asked.project?.name], ["pending", "site"], JSON.stringify(asked));
   await assert.rejects(ask(chat, `octo/ghp_${"x9Kd2Lm4Qz".repeat(4).slice(0, 36)}`), refused("quarantined"));
   assert.equal(readdirSync(folder).length, 2);
   const names = async (who: typeof owner) => (await who.listInstanceProjects()).projects.map(({ name }) => name);

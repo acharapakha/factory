@@ -39,6 +39,10 @@ export async function terminalServer(t: TestContext, scenario = "pending", repor
       if (scenario === "talk-lost") throw new Error("Lost connection");
       throw new OperationProblem("POLICY_STORE_UNAVAILABLE");
     }]);
+    // Every other server lets this login read the conversation, and nothing is asked in it.
+    if (bindings.length && !bindings.some(([name]) => name === "GetWriterConversation"))
+      bindings.push(["GetWriterConversation", (_caller, _input, { id }) =>
+        ({ itemId: id, pipelineId: "pipe-1", runId: "run-1", revision: "3", reviewedThrough: 0, entries: [] })]);
     if (scenario.startsWith("paused")) {
       let moved = false;
       const status = bindings.find(([name]) => name === "GetWorkStatus");
@@ -78,13 +82,13 @@ export async function terminalServer(t: TestContext, scenario = "pending", repor
       costReads++;
       return JSON.parse(process.env.REPORT) ?? undefined;
     }]);
-    // The router gives out a conversation only after a scan.
+    // The router gives out a conversation, and a ticket to a chat, only after a scan.
     const checks = { protectedValues: [], scanner: { scan: async () => ({ ok: true, value: [] }) } };
     const authenticate = process.env.FACTORY_LOGIN_ROOT ? clientAuth : (token) =>
       token === "synthetic-chat"
         ? { authenticate: async () => ({ ok: true, value: chatOf(principal("alice")) }) }
         : options.clientAuth(token);
-    const server = await startHttp({ ...options, clientAuth: authenticate, ...(scenario === "asks" && { checks }) }, bindings);
+    const server = await startHttp({ ...options, clientAuth: authenticate, checks }, bindings);
     const requests = [];
     server.prependListener("request", (request) => requests.push(request.url));
     if (scenario === "disconnect") server.prependListener("request", (request) => {

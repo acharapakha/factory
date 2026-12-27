@@ -35,12 +35,16 @@ export function ticketVerb(commands: ReturnType<typeof createCommands>): Verb {
       const [key] = args;
       if (args.length !== 1 || !key || !ID.test(key))
         return { status: "usage", message: `use ${PROGRAM} ticket <ticket>` };
-      return commands.read(project, ["GetTicket"], async ({ client }, call) => {
+      const outcome = await commands.read(project, ["GetTicket"], async ({ client }, call) => {
         const preview = await client.getTicket(key, call);
         if (preview.answer.variant === "refusal")
           return { status: "refused", code: preview.answer.reason, ticketPreview: true };
         return { status: "ok", data: preview, text: lines(preview).join("\n") };
       });
+      if (outcome.status !== "refused" || outcome.code !== "quarantined") return outcome;
+      const sentence =
+        "The ticket or a comment holds something that looks like a login or a private value, so a chat login can't read it. The owner can remove it in the tracker.";
+      return { ...outcome, sentence };
     },
   };
 }

@@ -14,7 +14,7 @@ import { type HttpOperation, operations } from "@acharapakha/factory-contracts/o
 import { type GatewayOptions, scanJson } from "@acharapakha/factory-features/gateway/api";
 import type { ClientAuth } from "@acharapakha/factory-ports/client-auth";
 import { capabilityBindings, type VisibleProjects } from "./capabilities.ts";
-import { mayCall } from "./chat-login.ts";
+import { isChat, mayCall } from "./chat-login.ts";
 import { readInput, readStepUp, type StepUp } from "./http-input.ts";
 import { isLocalCall } from "./local-call.ts";
 
@@ -328,6 +328,11 @@ export async function startHttp(
     if (result === undefined) return problem(request, response, "access_denied");
     const talk = route.operationId === "GetWriterTalk" || route.operationId === "GetWriterConversation";
     if (talk && !(await cleanResult(result))) return problem(request, response, "POLICY_STORE_UNAVAILABLE");
+    // Tracker text can hold a pasted credential. The owner can read it there, but a chat passes on what it reads.
+    if (route.operationId === "GetTicket" && isChat(principal)) {
+      const scanned = await scan(result);
+      if (scanned !== "clean") throw new OperationProblem(scanned);
+    }
     if (talk || researchRead || route.operationId === "GetTicket") response.setHeader("cache-control", "no-store");
     // The contract asks for this header, so that no browser shows evidence as a page.
     sendJson(response, route.status, result, route.operationId === "GetEntryEvidence");

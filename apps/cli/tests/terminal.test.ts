@@ -215,15 +215,18 @@ test("status calls the approval unknown when the inbox holds more than it could 
   assert.doesNotMatch(stdout, /Nobody has to/);
 });
 
-test("status warns the owner about an unreadable conversation and keeps a member's view unchanged", async (t) => {
+// Why: a question that this login may not read still waits for somebody.
+test("status never says that nobody has to act when it could not read the conversation", async (t) => {
   const { run } = await setup(t, "talk-withheld");
   const { stdout } = await run("status", "item-1");
   assert.match(stdout, /^Writer's question: Unknown\./m);
   assert.doesNotMatch(stdout, /Nobody has to/);
   assert.equal(JSON.parse((await run("status", "item-1", "--json")).stdout).openQuestionId, null);
-  const member = await (await setup(t, "talk-denied")).run("status", "item-1");
-  assert.doesNotMatch(member.stdout, /Writer's question/);
-  assert.match(member.stdout, /Nobody has to/);
+  const member = await setup(t, "talk-denied");
+  const denied = (await member.run("status", "item-1")).stdout;
+  assert.match(denied, /^Writer's question: Unknown\./m);
+  assert.doesNotMatch(denied, /Nobody has to/);
+  assert.equal(JSON.parse((await member.run("status", "item-1", "--json")).stdout).openQuestion, null);
 });
 
 // Why: unknown stands only for a value that should be there, so the owner can trust that a missing line means nothing.

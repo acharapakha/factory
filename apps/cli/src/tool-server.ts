@@ -6,6 +6,7 @@ import { changeText } from "./change-text.ts";
 import { agentBinding, chatLoginCheck } from "./commands.ts";
 import { INTRO, LOGIN, RULES } from "./guide.ts";
 import { ticketBody } from "./intake.ts";
+import { REQUEST_ID } from "./project.ts";
 import { DIGEST } from "./receipt-store.ts";
 import { type Progress, type Reason, summary, type Work } from "./status-text.ts";
 import { factoryRegistry } from "./verbs.ts";
@@ -64,7 +65,7 @@ const items = ({ items, next }: Json): Json => ({
 function item(data: Json): Json {
   const work = data as Json & Work & Partial<Reason & Progress>;
   const openApprovals = Array.isArray(data.waitingApprovals) ? data.waitingApprovals.length : null;
-  const openQuestion = data.openQuestionId === null ? null : Boolean(data.openQuestionId);
+  const { openQuestion } = data as { openQuestion?: boolean | null };
   const { now, next } = summary({ work, reason: work, progress: work, openApprovals, openQuestion }, Date.now());
   return {
     ...pick(
@@ -74,6 +75,7 @@ function item(data: Json): Json {
       "lastTransitionAt",
       "endReason",
       "waitingApprovals",
+      "openQuestion",
       "openQuestionId",
       "pullRequest",
       "review",
@@ -198,10 +200,16 @@ export function toolServer(): McpServer {
       repository: { type: "string", maxLength: 200, description: "GitHub repository: owner/name or its address." },
       team: { type: "string", maxLength: 200, description: "The key or the full name of the Linear team." },
       name: { type: "string", maxLength: 64, description: "Default: the repository's name." },
+      requestId: {
+        type: "string",
+        pattern: REQUEST_ID.source,
+        description:
+          "Only to repeat a call whose outcome was pending or unknown: the requestId it named, with the same input.",
+      },
     },
     ["repository", "team"],
     (input) => ({
-      options: [...named("team", input.team), ...named("name", input.name)],
+      options: [...named("team", input.team), ...named("name", input.name), ...named("request-id", input.requestId)],
       words: ["project", "add", word(input.repository)],
     }),
     true,

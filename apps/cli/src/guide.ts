@@ -14,6 +14,7 @@ export const RULES = [
 
 export const LOGIN = [
   "Ask the owner for a separate chat login made with login create <device> --chats.",
+  "The owner adds the very first project of a factory in the terminal. After that a chat can ask for more.",
   "Never use the owner's login or a program login made with --via.",
   "Never print a login or the file that holds it.",
 ];
@@ -49,7 +50,7 @@ const GUIDE = [
   "- 0: done. The answer is on standard output.",
   "- 1: refused or failed. `code` and `message` are in the last line of standard error.",
   "- 2: wrong usage.",
-  "- 3: pending or unknown. Don't send it again as new: use `command <id>`, or repeat it with the same --command-id.",
+  "- 3: pending or unknown. Don't send it again as new: use `command <id>`, or repeat it with the same --command-id. A project request is found in `project list` and repeated only with its --request-id.",
   "",
   "## Rules",
   ...list(RULES),

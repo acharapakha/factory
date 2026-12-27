@@ -58,6 +58,15 @@ export type Outcome =
     }
   | { readonly status: "usage"; readonly message: string }
   | { readonly status: "pending"; readonly commandId: string }
+  /** A request for a project. It is no command, so only its own ID finds it again. */
+  | {
+      readonly status: "project_request";
+      readonly state: "pending" | "unknown";
+      readonly requestId: string;
+      readonly message: string;
+      readonly retry: string;
+      readonly project?: object;
+    }
   | {
       readonly status: "unknown";
       readonly commandId: string;
@@ -87,7 +96,16 @@ export interface Verb {
   }): Promise<Outcome>;
 }
 
-const EXIT = { ok: 0, applied: 0, refused: 1, declined: 1, usage: 2, pending: 3, unknown: 3 } as const;
+const EXIT = {
+  ok: 0,
+  applied: 0,
+  refused: 1,
+  declined: 1,
+  usage: 2,
+  pending: 3,
+  unknown: 3,
+  project_request: 3,
+} as const;
 
 /** Options every command takes, before the verb or after it. */
 const GLOBALS = {
@@ -279,6 +297,16 @@ export function createRegistry(): { add(verb: Verb): void; run(argv: readonly st
               json
                 ? JSON.stringify({ status, commandId })
                 : `Pending: ${commandId}. The factory has the command and is not done with it yet. See what came of it with: ${commandLine(undefined, "command", commandId)}`,
+            );
+            break;
+          }
+          case "project_request": {
+            const { state, requestId, message, retry, project } = outcome;
+            writeLine(
+              io.out,
+              json
+                ? JSON.stringify({ status: state, requestId, message, project, retry })
+                : `${message} Look with "${commandLine(undefined, "project", "list")}". To ask again, use only ${retry}. Without the ID it would be a second request.`,
             );
             break;
           }

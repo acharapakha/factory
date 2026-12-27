@@ -40,7 +40,7 @@ const SERVICE = `
   const owner = await logins.owner();
   const server = await startHttp({
     host: "127.0.0.1", port: 0, clientAuth,
-    checks: { protectedValues: [], scanner: { scan: async () => ({ ok: true, value: [] }) } },
+    checks: { protectedValues: [], scanner: { scan: async (bytes) => ({ ok: true, value: bytes.includes("EX-LEAK") ? [{}] : [] }) } },
     visibleProjects: () => readiness.served().map((projectId) => ({ projectId, name: "project-" + projectId })),
   }, [...tickets, ...instanceProjects({
     owner: logins.owner, readiness, folder: process.env.FACTORY_PROJECT_REQUESTS,
@@ -146,6 +146,13 @@ test("a chat asks for a project, follows it and starts a ticket in it", async (t
   const { digest } = (await chat.call("ticket", inDocs)).json;
   const started = (await chat.call("start", { ...inDocs, digest })).json;
   assert.partialDeepStrictEqual(started, { status: "applied", project: second, result: { id: "item-1" } });
+
+  // Why: a chat passes on what it reads. What the owner sees in the terminal stays as it is.
+  const leak = await chat.call("ticket", { ticket: "EX-LEAK", project: second });
+  assert.deepEqual([leak.isError, leak.json.code], [true, "quarantined"]);
+  assert.match(leak.json.message, /ticket or a comment.*looks like a login/);
+  const own = [main, "ticket", "EX-LEAK", "--project", second];
+  assert.match((await promisify(execFile)(process.execPath, own, { env: as("owner", owner) })).stdout, /^Digest: /m);
 
   login(["revoke", "chats"], owner);
   const late = await chat.call("project_add", { repository: "octo/site", team: "Site" });
