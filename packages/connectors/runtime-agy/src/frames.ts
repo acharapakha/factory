@@ -19,7 +19,7 @@ export type Cause = "quota" | "rate" | "login" | "provider" | "settings" | "unkn
 export type Frame =
   | { readonly kind: "session"; readonly id: string }
   /** A piece of an answer of the model. An answer has several pieces and may have no words at all. */
-  | { readonly kind: "text"; readonly text: string; readonly done: boolean }
+  | { readonly kind: "text"; readonly text: string; readonly done: boolean; readonly usage: Usage }
   | {
       readonly kind: "tool";
       readonly id: string;
@@ -28,16 +28,18 @@ export type Frame =
       /** `missing`: the program has no such tool, so nothing ran. */
       readonly state: "open" | "ok" | "error" | "missing";
     }
+  /** A tool of the program that it doesn't name. */
+  | { readonly kind: "unnamed" }
   /** The model could not be reached or gave nothing. The program tries again by itself. */
   | { readonly kind: "retry" }
   | { readonly kind: "completed"; readonly usage: Usage }
-  | {
-      readonly kind: "failed";
-      readonly cause: Cause;
-      readonly usage: Usage;
-      /** How long a used-up allowance stays so. */
-      readonly resetsInMs?: number;
-    };
+  | ({ readonly kind: "failed"; readonly usage: Usage } & Reason);
+
+export interface Reason {
+  readonly cause: Cause;
+  /** How long a used-up allowance stays so. */
+  readonly resetsInMs?: number;
+}
 
 const MISSING = /^unknown tool: "/;
 
@@ -66,7 +68,9 @@ function step(step: Fields): readonly Frame[] {
     case "agent_response": {
       const { text_delta: words = "", state } = step;
       if (typeof words !== "string" || (state !== "ACTIVE" && state !== "DONE")) throw unknown();
-      return [{ kind: "text", text: words, done: state === "DONE" }];
+      return [
+        { kind: "text", text: words, done: state === "DONE", usage: isFields(step.usage) ? counts(step.usage) : {} },
+      ];
     }
     case "tool":
       return [tool(step)];
@@ -75,17 +79,20 @@ function step(step: Fields): readonly Frame[] {
     case "user_input":
     // The program shortened a long conversation.
     case "checkpoint":
+      return [];
     // So it calls its two readers of what a tool server offers beside tools, and doesn't say more.
     case "unknown":
-      return [];
+      return [{ kind: "unnamed" }];
     default:
       throw unknown();
   }
 }
 
 /** The program tells a cause only in words. They are its own: neither a ticket nor the model can write this line. */
+const QUOTA = /quota reached\./i;
+const COMPLAINT = "AGY_ERROR: ";
 const CAUSES: readonly (readonly [words: RegExp, cause: Cause])[] = [
-  [/quota reached\./i, "quota"],
+  [QUOTA, "quota"],
   [/\bError 429, /, "rate"],
   [/\bError 40[13], |^authentication failed/, "login"],
   [/\bError 5\d\d, /, "provider"],
@@ -93,9 +100,27 @@ const CAUSES: readonly (readonly [words: RegExp, cause: Cause])[] = [
 ];
 
 const RESETS_IN = /Resets in (?:(\d{1,4})h)?(?:(\d{1,2})m)?(?:(\d{1,2})s)?\./;
-function resetsIn(said: string): number | undefined {
+function usedUp(said: string): Reason {
   const [, hours = 0, minutes = 0, seconds = 0] = RESETS_IN.exec(said) ?? [];
-  return ((Number(hours) * 60 + Number(minutes)) * 60 + Number(seconds)) * 1000 || undefined;
+  const resetsInMs = ((Number(hours) * 60 + Number(minutes)) * 60 + Number(seconds)) * 1000;
+  return { cause: "quota", ...(resetsInMs > 0 && { resetsInMs }) };
+}
+
+/** The program's own complaint about a failed turn. Its first words are for people, so only the structured line counts. */
+export function readComplaint(complaint: string): Reason | undefined {
+  const line = complaint.split("\n").findLast((line) => line.startsWith(COMPLAINT));
+  if (line === undefined) return;
+  let said: unknown;
+  try {
+    said = JSON.parse(line.slice(COMPLAINT.length));
+  } catch {
+    return;
+  }
+  if (!isFields(said) || typeof said.short_error !== "string") return;
+  const { short_error: words, status, error_code: code } = said;
+  if (code === 429 && status === "RESOURCE_EXHAUSTED") return QUOTA.test(words) ? usedUp(words) : { cause: "rate" };
+  if (code === 401 || code === 403) return { cause: "login" };
+  return typeof code === "number" && code >= 500 && code < 600 ? { cause: "provider" } : undefined;
 }
 
 /** The program counts cached input apart from the other input. Thinking is already part of its output. */
@@ -120,8 +145,7 @@ function result(result: Fields): Frame {
     return { kind: "completed", usage };
   const said = typeof error === "string" ? error : "";
   const cause = CAUSES.find(([words]) => words.test(said))?.[1] ?? "unknown";
-  const resetsInMs = cause === "quota" ? resetsIn(said) : undefined;
-  return { kind: "failed", cause, usage, ...(resetsInMs !== undefined && { resetsInMs }) };
+  return { kind: "failed", usage, ...(cause === "quota" ? usedUp(said) : { cause }) };
 }
 
 function known(fields: Fields): readonly Frame[] {

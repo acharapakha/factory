@@ -10,7 +10,7 @@ import { after, afterEach, before, beforeEach, describe, test } from "node:test"
 import { openSession, type SessionPlan } from "@acharapakha/factory-connectors/runtime-agy";
 import { HostProblem } from "@acharapakha/factory-platform/host-program";
 import type { RuntimeEvent, RuntimeValues, TurnInput } from "@acharapakha/factory-ports/worker-runtime";
-import { type Control, type Installed, install, PROFILE, TOKEN, TOOLS } from "./fake.ts";
+import { alive, type Control, type Installed, install, PROFILE, TOKEN, TOOLS } from "./fake.ts";
 
 const input: TurnInput<RuntimeValues> = {
   sequence: 1,
@@ -27,9 +27,20 @@ let fake: Installed;
 let withdrawn = 0;
 /** Both tool servers. The stand-in for the program never calls them; the connector asks them before it starts it. */
 let urls: SessionPlan["urls"];
-const servers = createServer((request, response) => {
-  const known = request.headers.authorization === `Bearer ${TOKEN}`;
-  response.writeHead(request.url === "/moved" ? 307 : known ? 200 : 401, { location: "/sandbox" }).end();
+const OPENED = { jsonrpc: "2.0", id: 1, result: { capabilities: { tools: {} } } };
+const ANSWERS: Readonly<Record<string, string>> = {
+  "/empty": "",
+  "/refused": JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32000, message: "no" } }),
+  "/other": JSON.stringify({ ...OPENED, id: 2 }),
+  "/toolless": JSON.stringify({ ...OPENED, result: { capabilities: {} } }),
+};
+const servers = createServer(({ url = "", headers }, response) => {
+  const known = headers.authorization === `Bearer ${TOKEN}`;
+  // One of the two answers as a stream. The protocol allows both.
+  const type = url === "/factory" ? "text/event-stream" : "application/json";
+  const opened = JSON.stringify(OPENED);
+  response.writeHead(url === "/moved" ? 307 : known ? 200 : 401, { location: "/sandbox", "content-type": type });
+  response.end(ANSWERS[url] ?? (url === "/factory" ? `event: message\ndata: ${opened}\n\n` : opened));
 });
 before(async () => {
   fake = install();
@@ -45,13 +56,6 @@ beforeEach(() => {
   withdrawn = 0;
 });
 
-const alive = (pid: number) => {
-  try {
-    return process.kill(pid, 0);
-  } catch {
-    return false;
-  }
-};
 afterEach(() => {
   // Why: nothing of a run may stay behind, however it ended. The token is in its folder.
   assert.equal(existsSync(fake.plan().runDir), false);
@@ -63,7 +67,7 @@ afterEach(() => {
 
 type Events = RuntimeEvent<RuntimeValues>[];
 async function play(control: Partial<Control>, change: Partial<SessionPlan> = {}): Promise<Events> {
-  fake.set({ lines: undefined, ...control });
+  fake.set({ lines: undefined, complaint: undefined, ...control });
   const events: Events = [];
   const plan = fake.plan({ urls, onHostTool: () => (withdrawn += 1), ...change });
   for await (const event of openSession(plan).turn(input)) events.push(event);
@@ -87,6 +91,7 @@ const step = (step_index: number, step_type: string, state: string, more: object
   line("step_update", { step_index, step_type, state, ...more });
 const tool = (at: number, name: string, state: string, more: object = {}) =>
   step(at, "tool", state, { tool_name: name, tool_info: { name, parameters: {}, ...more } });
+const answer = step(9, "agent_response", "DONE", { text_delta: "Done.\n" });
 const end = (more: object = {}) =>
   line("result", { status: "SUCCESS", response: "Done.\n", usage: { input_tokens: 0, output_tokens: 0 }, ...more });
 
@@ -124,18 +129,23 @@ describe("recordings of the real program", () => {
   });
 
   // Why: the host waits, asks for a login or starts again by these. One taken for another wastes a run or a day.
-  for (const [scenario, last] of [
+  for (const [scenario, last, used] of [
     ["rate-limit", { type: "turn.limit", kind: "rate", resetsAt: null, detail: "provider_limit" }],
     ["login-refused", error("auth", "login_refused")],
     ["no-login", error("auth", "login_refused")],
     ["wrong-model", error("adapter_incompatible", "start_settings_refused")],
     // The program would let the model go on without its tools and call that a success.
-    ["no-server", error("transient", "tool_server_unavailable")],
-    // The program would ask again without end.
-    ["empty-answers", error("transient", "empty_answers")],
+    ["no-server", error("transient", "tool_server_unavailable"), usage(2)],
+    // The program would ask again without end. Each of these answers was paid for.
+    ["empty-answers", error("transient", "empty_answers"), usage(6)],
   ] as const)
     test(`${scenario} ends with its own cause`, async () => {
-      assert.deepEqual((await play({ scenario })).at(-1), last);
+      const events = await play({ scenario });
+      assert.deepEqual(events.at(-1), last);
+      assert.deepEqual(
+        events.filter(({ type }) => type === "usage"),
+        used === undefined ? [] : [used],
+      );
     });
 });
 
@@ -152,6 +162,40 @@ test("a used-up plan says when it resets", async () => {
   assert.ok(wait >= 0 && wait < 30_000, String(wait));
 });
 
+// Why: the host can wait for the reset instead of losing the turn. The words are from a real account, in text mode and
+// after a part of the answer. That such lines come on standard error was observed with a stand-in model.
+describe("a complaint about a used-up plan", () => {
+  const short_error =
+    "RESOURCE_EXHAUSTED (code 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2m20s.";
+  const said = { short_error, status: "RESOURCE_EXHAUSTED", error_code: 429, code_kind: "http", retryable: true };
+  const structured = `AGY_ERROR: ${JSON.stringify(said)}\n`;
+  const complaint = `error: Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2m20s. (response may be truncated)\n${structured}`;
+  const unknown = end({ status: "ERROR", error: "something else", finished_reason: "error" });
+  const words = step(1, "agent_response", "DONE", { text_delta: complaint });
+
+  for (const [name, lines] of [
+    ["without a result", [init, step(1, "agent_response", "ACTIVE", { text_delta: "Partly" })]],
+    ["after a result that doesn't say it", [init, unknown]],
+  ] as const)
+    test(`is a limit with its reset, ${name}`, async () => {
+      const from = Date.now();
+      const last = (await play({ lines, complaint })).at(-1);
+      assert.ok(last?.type === "turn.limit" && last.resetsAt !== null, JSON.stringify(last));
+      assert.equal(last.kind, "quota");
+      const wait = Date.parse(last.resetsAt) - from - 140_000;
+      assert.ok(wait >= 0 && wait < 30_000, String(wait));
+    });
+
+  test("counts only on the program's own channel and in its structured form", async () => {
+    for (const given of ["", complaint.replace(structured, ""), structured.replace(":429", ":418")])
+      assert.deepEqual(
+        (await play({ lines: [init, words, unknown], complaint: given })).at(-1),
+        error("transient", "turn_failed"),
+        given,
+      );
+  });
+});
+
 // Why: the program calls all of these a success and exits with 0. The work isn't done.
 describe("a success that is none", () => {
   for (const [name, more] of [
@@ -161,6 +205,17 @@ describe("a success that is none", () => {
   ] as const)
     test(name, async () => {
       assert.deepEqual((await play({ lines: [init, end(more)] })).at(-1), error("transient", "turn_failed"));
+    });
+
+  // Why: the program's summary of the turn also holds what was said before the last call.
+  const name = "mcp_factory_record_evidence";
+  for (const [what, lines] of [
+    ["words before a call and none after it", [answer, tool(10, name, "ACTIVE"), tool(10, name, "DONE")]],
+    ["words before a call without a name", [answer, step(10, "unknown", "DONE")]],
+    ["an answer that isn't finished", [answer, step(10, "agent_response", "ACTIVE", { text_delta: "And" })]],
+  ] as const)
+    test(what, async () => {
+      assert.deepEqual((await play({ lines: [init, ...lines, end()] })).at(-1), error("transient", "answer_missing"));
     });
 
   test("a call without an answer", async () => {
@@ -210,10 +265,18 @@ test("a shortened conversation and a repeated report change nothing", async () =
     tool(2, name, "ACTIVE"),
     tool(2, name, "ACTIVE"),
     tool(2, name, "DONE"),
+    answer,
     end(),
   ];
   const types = (await play({ lines })).map(({ type }) => type);
-  assert.deepEqual(types, ["session.started", "tool.requested", "tool.completed", "usage", "turn.completed"]);
+  assert.deepEqual(types, [
+    "session.started",
+    "tool.requested",
+    "tool.completed",
+    "assistant.text",
+    "usage",
+    "turn.completed",
+  ]);
 });
 
 test("a stop ends the program and is told as a stop", async () => {
@@ -224,7 +287,27 @@ test("a stop ends the program and is told as a stop", async () => {
     events.push(event);
     if (event.type === "session.started") void handle.interrupt("stop");
   }
-  assert.deepEqual(events.slice(1), [error("transient", "interrupted_stop")]);
+  // The program tells what the turn used only after the stop.
+  const used = { type: "usage", inputTokens: 10, outputTokens: 1, cachedTokens: 6, quality: "exact" };
+  assert.deepEqual(events.slice(1), [used, error("transient", "interrupted_stop")]);
+});
+
+// Why: the host's lookup may never answer. The run then could neither be stopped nor cleaned up.
+test("a stop ends the wait for the token", { timeout: 10_000 }, async () => {
+  const asked = Promise.withResolvers<void>();
+  const token = () => {
+    asked.resolve();
+    return new Promise<string>(() => {});
+  };
+  const handle = openSession(fake.plan({ urls, token }));
+  const events: Events = [];
+  const read = (async () => {
+    for await (const event of handle.turn(input)) events.push(event);
+  })();
+  await asked.promise;
+  await handle.interrupt("stop");
+  await read;
+  assert.deepEqual(events, [error("transient", "interrupted_stop")]);
 });
 
 describe("the start", () => {
@@ -317,7 +400,9 @@ describe("the start", () => {
     for (const change of [
       { token: async () => TOKEN.replace("run", "old") },
       { urls: { ...urls, sandbox: "http://127.0.0.1:1/sandbox" } },
-      { urls: { ...urls, factory: urls.factory.replace("factory", "moved") } },
+      ...["moved", "empty", "refused", "other", "toolless"].map((path) => ({
+        urls: { ...urls, factory: urls.factory.replace("factory", path) },
+      })),
     ])
       assert.deepEqual(await play({ scenario: "called" }, change), [error("transient", "tool_server_unavailable")]);
     assert.equal(starts(), before);

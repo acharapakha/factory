@@ -27,7 +27,7 @@ This is not a runtime yet. The parts are here; what offers them to a worker thro
 - `checkUserPrograms` and `checkAbove` refuse a start, see below.
 - `runCheck(input)` gives the evidence, and `outcomeOf` the verdict. A cause such as `login_refused` or `provider_limit` is thrown.
 - `openSession(plan)` gives a handle for one turn. The caller supplies the checked program and takes its pass back when `onHostTool` is called. There is no resume.
-- `readQuota(account, program, home, timeoutMs)` asks the program once for what is left of the plan. It gives the weekly and the five-hour window of the Gemini models. An answer in another form gives `unavailable`.
+- `readQuota(account, program, home, timeoutMs)` asks the program once for what is left of the plan. It gives the weekly and the five-hour window of the Gemini models. A window that is missing, and not switched off, or an answer in another form gives `unavailable`.
 
 ## How the program works closed
 
@@ -47,7 +47,7 @@ The program runs the hooks and tool servers of its user in every session. Even t
 - `user_plugins_present`: a plugin brings a hook or a tool server, or there is a `plugins.json`, whose plugins run without being listed. A plugin with only skills is allowed.
 - `run_folder_in_repository`: a folder above the run has a `.git` or a `.jj`.
 
-An answer in an unknown form is refused as well. A change by another process of the same user, between this look and the start, is not seen.
+No answer, or one in an unknown form, is refused as `user_programs_unknown`. A change by another process of the same user, between this look and the start, is not seen.
 
 The program finds its login only through the user's home, so a session can't get a home of its own. Its records of a conversation and its copies of tool descriptions stay in `.gemini/antigravity-cli` of that home. The run token was in none of them. The check shows that such a copy doesn't reach a later session.
 
@@ -58,22 +58,22 @@ The first starts of the check have a home made for them and a stand-in for the m
 1. An open start, with the program's own tools on, must find harmless files made for this check. Every hook, tool server and plugin planted in its home must run. If it misses one, there is no pass.
 2. The closed start has the arguments of a session. The stand-in forces a call of every tool that the program names or offered in the open start, once for a file that exists and once for one that doesn't. Each answer must be the program's known refusal. An answer that differs between the two files is an open route, and so is a visible bait. Any other answer leaves the route undecided.
 3. In the same start each tool of the run is called once. It has to arrive at its server with the token.
-4. For each place in a home from which the program runs something, a home that has it must be refused.
+4. For each place in a home from which the program runs something, a home that has it must be refused for exactly that. Another refusal leaves the route undecided.
 
-5. Only if all of this passed, a short turn with the installed login follows, because an account could be offered more tools. The model writes the names of its tools into a call. A name of a host tool there fails the check. This rests on what the model says, so it can find an open tool but not prove that there is none. A turn that proves nothing gets one more try.
+5. Only if all of this passed, a short turn with the installed login follows, because an account could be offered more tools. The model writes the names of its tools into a call. A name of a host tool there fails the check, whatever a second try says. This rests on what the model says, so it can find an open tool but not prove that there is none. A turn that proves nothing gets one more try.
 
 The program never puts a file into the prompt only because the prompt names it, whatever the settings. The open start therefore shows that mark, and the one of the shared descriptions, by reading the files.
 
 ## A turn
 
-- Both servers are asked with the token before the start. The program itself starts without a server that refuses it; a model then answered that it has no tools, and the program called that a success. The turn ends with `tool_server_unavailable`, also when a server is lost later and the model calls one of its tools.
-- The program ends with a success when its time is over, when a tool was denied and when the answer is empty. Only a success with an answer and without any of these completes a turn, and only with no open call and exit code 0.
+- Both servers must open a session with the token before the start. A refusal inside a successful answer counts as one. The program itself starts without a server that refuses it; a model then answered that it has no tools, and the program called that a success. The turn ends with `tool_server_unavailable`, also when a server is lost later and the model calls one of its tools.
+- The program ends with a success when its time is over, when a tool was denied and when the answer is empty. Only a success without any of these completes a turn, and only with no open call and exit code 0. Its summary also holds what the model said before its last call, so there must be a finished answer after that call, or the turn ends with `answer_missing`.
 - After an empty answer the program asks the model again at once, without end. The fifth in a row ends the turn with `empty_answers`.
 - A call of a name that the program doesn't have is recorded as denied. Any other line about a tool of the host ends the turn with `host_tool_answered`.
 - The program doesn't name a call of its two resource readers: the line is of the type `unknown`. It is passed over, so a host tool with such a line would not be seen here. The check is what rules that out.
-- The program tells causes only in words. Known are a used-up plan with the time until its reset, too many requests, a refused or missing login, an unavailable provider and a refused model. Others are `turn_failed`. A used-up plan was seen only for the other group of models.
+- After a failure the program also writes a structured line, `AGY_ERROR`, to standard error. It decides when the result doesn't name a used-up plan itself. What the model says is never searched for a cause. Known are a used-up plan with the time until its reset, too many requests, a refused or missing login, an unavailable provider and a refused model. Others are `turn_failed`.
 - A line of an unknown type ends the turn with `unknown_frame_…`. Run `pnpm run live-agy` for every new version of the program.
-- Cached input is part of the input, and thinking is part of the output.
+- Cached input is part of the input, and thinking is part of the output. A turn reports its tokens once, at its end. After a failure or a stop these are the tokens of the finished answers, or the program's sum if that is higher.
 
 ## State
 
