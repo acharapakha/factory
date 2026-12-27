@@ -1513,7 +1513,7 @@
       "InstanceProjects_v1": {
         "title": "InstanceProjects",
         "$comment": "lifecycle: draft.",
-        "description": "Projects and requests to add projects on this instance.",
+        "description": "Projects of this instance, with the requests to add or change one.",
         "type": "object",
         "additionalProperties": false,
         "required": ["acceptsProjects", "projects"],
@@ -1535,7 +1535,7 @@
                 "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
                 "revision": { "$ref": "#/components/schemas/Id_v1" },
                 "requestId": {
-                  "description": "The client-generated request ID, visible only to the caller who submitted it.",
+                  "description": "The client-generated ID of the latest request, visible only to the caller who submitted it. For a change it is the ID of the command.",
                   "type": "string",
                   "format": "uuid"
                 },

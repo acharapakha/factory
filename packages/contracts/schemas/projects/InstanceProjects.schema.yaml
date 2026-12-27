@@ -2,7 +2,7 @@ $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:projects:InstanceProjects:1
 title: InstanceProjects
 $comment: "lifecycle: draft."
-description: Projects and requests to add projects on this instance.
+description: Projects of this instance, with the requests to add or change one.
 type: object
 additionalProperties: false
 required: [acceptsProjects, projects]
@@ -23,10 +23,12 @@ properties:
         projectId: { $ref: "urn:factory:common:ProjectId:1" }
         revision: { $ref: "urn:factory:common:Id:1" }
         requestId:
-          description: The client-generated request ID, visible only to the caller who submitted it.
+          description: >-
+            The client-generated ID of the latest request, visible only to the caller who submitted it. For a change it is
+            the ID of the command.
           type: string
           format: uuid
-        # These are the submitted values, even when discovery returns another spelling.
+        # The submitted values, even when discovery returns another spelling. A change of a project has neither.
         repository: { $ref: "urn:factory:projects:ProjectRepository:1" }
         linearTeam: { $ref: "urn:factory:projects:ProjectTeamName:1" }
         state: { $ref: "urn:factory:projects:InstanceProjectState:1" }

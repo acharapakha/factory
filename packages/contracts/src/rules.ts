@@ -3221,8 +3221,10 @@ function instanceProjectRules(
       state === "refused" ||
       state === "setting_up" ||
       [requestId, found, repository, linearTeam].some((value) => value !== undefined);
-    if (request && (repository === undefined || linearTeam === undefined))
-      fail(at, "A request must include the submitted repository and team");
+    // A request to change a project names neither: the project's file knows its teams only by their IDs.
+    const named = [repository, linearTeam].filter((value) => value !== undefined).length;
+    if (request && named !== 2 && (named === 1 || found !== undefined))
+      fail(at, "A request must include both the submitted repository and team, or neither for a change of a project");
 
     const problemPath = `${at}/problem`;
     if (!isRecord(problem)) {

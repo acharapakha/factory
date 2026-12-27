@@ -1272,6 +1272,29 @@ operations:
     inputSchemaId: urn:factory:projects:ProjectLifecycleCommand:1
     outputSchemaId: urn:factory:commands:CommandReceipt:1
 
+  - operationId: ChangeProject
+    draft: true
+    method: POST
+    path: /v1/projects/{projectId}/changes
+    actors: [human_owner]
+    scope: project
+    idempotency: C
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        POLICY_STORE_UNAVAILABLE,
+        IDEMPOTENCY_CONFLICT,
+        stale_revision,
+      ]
+    status: 202
+    requiresRevision: true
+    inputSchemaId: urn:factory:projects:ChangeProjectCommand:1
+    outputSchemaId: urn:factory:commands:CommandReceipt:1
+
   - operationId: PrepareEnrollment
     draft: true
     method: POST

@@ -132,11 +132,13 @@ test("addressable projects require UUIDs and the list cannot repeat either ID", 
   assert.ok(list([request, { ...request, name: "other" }]));
 });
 
-test("a request gives its submitted repository and team even when its ID is hidden", () => {
+// A project's file knows its teams only by their IDs, so a request to change it can't name one.
+test("a request gives both its submitted repository and team, or neither for a change", () => {
   assert.ok(list([request]));
-  assert.ok(!list([{ name: "docs", state: "checking" }]));
+  assert.ok(list([{ name: "docs", state: "checking", projectId }]));
+  assert.ok(list([{ ...row, requestId }]));
   assert.ok(!list([{ ...request, linearTeam: undefined }]));
-  assert.ok(!list([{ ...row, requestId }]));
+  assert.ok(!list([{ ...request, repository: undefined }]));
   assert.ok(!list([{ ...row, found }]));
 });
 

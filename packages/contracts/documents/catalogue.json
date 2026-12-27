@@ -1417,6 +1417,12 @@
       "major": 1,
       "digest": "sha256:710f464bfd4d8f8af66d7a87408ec1b7901f97fbb4a3bfe46f75ffdec227d1dc"
     },
+    "urn:factory:projects:ChangeProjectCommand:1": {
+      "family": "projects",
+      "name": "ChangeProjectCommand",
+      "major": 1,
+      "digest": "sha256:6d881d4bf1d170d00943b41b066011b101a160b754dd9de2eefb7bcd75b72198"
+    },
     "urn:factory:projects:CreateProjectRequest:1": {
       "family": "projects",
       "name": "CreateProjectRequest",
@@ -1433,7 +1439,7 @@
       "family": "projects",
       "name": "InstanceProjects",
       "major": 1,
-      "digest": "sha256:5ec3785f55a8d1444e33ea7dbd62bb08deaed70ae0333c8bd8fd0608b1cc3e07"
+      "digest": "sha256:7854586f96d7ac62d691722b7d459636cbcb7ea46df5d661933b7086bb30fe85"
     },
     "urn:factory:projects:NonProjectOperationId:1": {
       "family": "projects",
@@ -1469,7 +1475,7 @@
       "family": "projects",
       "name": "ProjectOperationId",
       "major": 1,
-      "digest": "sha256:818666cb5b7aab49b7be987355f26dcd5aa1e29585feb74263176efbd779e72d"
+      "digest": "sha256:92d4f83e4e812ccd6a56ba382f439eb4812669443377e1eaf34d44b3ea22b0e1"
     },
     "urn:factory:projects:ProjectRepository:1": {
       "family": "projects",
@@ -6381,6 +6387,32 @@
       "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
     },
     {
+      "operationId": "ChangeProject",
+      "draft": true,
+      "method": "POST",
+      "path": "/v1/projects/{projectId}/changes",
+      "actors": ["human_owner"],
+      "scope": "project",
+      "idempotency": "C",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "IDEMPOTENCY_CONFLICT",
+        "stale_revision",
+        "login_unavailable"
+      ],
+      "status": 202,
+      "requiresRevision": true,
+      "inputSchemaId": "urn:factory:projects:ChangeProjectCommand:1",
+      "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
+      "inputDigest": "sha256:6d881d4bf1d170d00943b41b066011b101a160b754dd9de2eefb7bcd75b72198",
+      "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
+    },
+    {
       "operationId": "CloseAttach",
       "method": "POST",
       "path": "/v1/projects/{projectId}/runs/{id}/attach/close",
@@ -7535,7 +7567,7 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:projects:InstanceProjects:1",
-      "outputDigest": "sha256:5ec3785f55a8d1444e33ea7dbd62bb08deaed70ae0333c8bd8fd0608b1cc3e07"
+      "outputDigest": "sha256:7854586f96d7ac62d691722b7d459636cbcb7ea46df5d661933b7086bb30fe85"
     },
     {
       "operationId": "ListLeases",

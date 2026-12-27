@@ -77,6 +77,25 @@ export const operations = [
     },
   },
   {
+    operationId: "ChangeProject",
+    method: "POST",
+    path: "/v1/projects/{projectId}/changes",
+    scope: "project",
+    status: 202,
+    input: {
+      kind: "command",
+      schemaId: "urn:factory:projects:ChangeProjectCommand:1",
+      fields: [
+        { name: "commandId", schemaId: "urn:factory:common:CommandId:1", required: true },
+        { name: "expectedRevision", schemaId: "urn:factory:common:Id:1", required: false },
+        { name: "supersedesCommandId", schemaId: "urn:factory:common:CommandId:1", required: false },
+        { name: "payload", schemaId: "urn:factory:projects:ChangeProjectCommand:1", required: true },
+      ],
+      targets: [],
+      matchCommandId: false,
+    },
+  },
+  {
     operationId: "CloseAttach",
     method: "POST",
     path: "/v1/projects/{projectId}/runs/{id}/attach/close",
