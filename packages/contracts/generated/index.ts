@@ -452,6 +452,7 @@ export type { AutomaticReturnRequest } from "./types/ship/AutomaticReturnRequest
 export type { BaseJoin } from "./types/ship/BaseJoin.ts";
 export type { BaseJoinRequest } from "./types/ship/BaseJoinRequest.ts";
 export type { ChangeSummary } from "./types/ship/ChangeSummary.ts";
+export type { CheckEnd } from "./types/ship/CheckEnd.ts";
 export type { CriticalMark } from "./types/ship/CriticalMark.ts";
 export type { GateAssessment } from "./types/ship/GateAssessment.ts";
 export type { GateAssessmentInput } from "./types/ship/GateAssessmentInput.ts";
@@ -1057,6 +1058,7 @@ export {
   validateBaseJoin,
   validateBaseJoinRequest,
   validateChangeSummary,
+  validateCheckEnd,
   validateCriticalMark,
   validateGateAssessment,
   validateGateAssessmentInput,

@@ -1,0 +1,20 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:ship:CheckEnd:1
+title: CheckEnd
+$comment: "lifecycle: draft."
+description: How a command that the host ran in a sandbox ended.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, exitCode]
+    properties:
+      variant: { const: exited }
+      exitCode: { type: integer, minimum: 0, maximum: 255 }
+  - type: object
+    additionalProperties: false
+    required: [variant, reason]
+    properties:
+      variant: { const: not_finished }
+      reason: { type: string, enum: [time_limit, output_limit, sandbox_failed] }
