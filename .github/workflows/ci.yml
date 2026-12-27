@@ -95,7 +95,7 @@ jobs:
             count=$(grep -czE "^($2|${3-$toolchain})" "$RUNNER_TEMP/changed") || [ $? -eq 1 ]
             if [ "$count" -gt 0 ]; then echo "$1=true"; else echo "$1=false"; fi | tee -a "$GITHUB_OUTPUT"
           }
-          job local-stack 'deploy/local/|apps/migrate/|packages/platform-db/|\.github/dependabot\.yml$'
+          job local-stack 'deploy/local/|apps/migrate/|apps/api/src/bindings/project-requests\.ts$|packages/platform-db/|\.github/dependabot\.yml$'
           # One of its tests installs this repository in a sandbox and runs all tests of the ports.
           job images 'images/|apps/proxy/|packages/ports/|packages/connectors/(container-docker|runtime-claude|workspace-clone)/|packages/features/session/(src/activities/host/|tests/host-fixture\.ts$)|scripts/session-host\.live\.ts$'
           job container-runtime 'images/|packages/ports/(src/container-runtime/|package\.json$)|packages/connectors/(container-docker/|package\.json$)'
@@ -264,7 +264,7 @@ jobs:
       - uses: $/.github/actions/setup
         with:
           mode: restore
-      - run: node --test deploy/local/test/factory.test.ts deploy/local/test/projects.test.ts deploy/local/test/recovery.test.ts deploy/local/test/stack.test.ts deploy/local/test/bootstrap.test.ts deploy/local/test/compose-rendered.test.ts deploy/local/test/trace-gate.test.mjs
+      - run: node --test deploy/local/test/factory.test.ts deploy/local/test/projects.test.ts deploy/local/test/project-requests.test.ts deploy/local/test/recovery.test.ts deploy/local/test/stack.test.ts deploy/local/test/bootstrap.test.ts deploy/local/test/compose-rendered.test.ts deploy/local/test/trace-gate.test.mjs
         timeout-minutes: 5
 
   trace-storage:

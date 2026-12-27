@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -13,9 +14,10 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
+import { readState, requestKey, requestPaths, store } from "../../../apps/api/src/bindings/project-requests.ts";
 import { machineDefaults } from "../../../packages/features/projects/src/api/index.ts";
 import { loadPacks } from "../../../packages/platform/packs/src/index.ts";
-import { readProjects } from "../projects.ts";
+import { ProjectConflict, projectFileProblem, readProjects } from "../projects.ts";
 
 const { common, presets } = await loadPacks();
 const defaults = machineDefaults({ image: "none", dataRoot: "/" }, { common, presets });
@@ -144,4 +146,156 @@ test("project discovery requires private real folders and files", (t) => {
   renameSync(folder, join(home, "other"));
   symlinkSync(join(home, "other"), folder);
   assert.throws(() => readProjects(home, defaults), /projects must be a real folder.*0700/);
+});
+
+// An archived or unserved project still has a file and would block the next start.
+test("a draft checks the full set in its final position without installing a file", (t) => {
+  const { home, folder, write } = installation(t);
+  const legacy = write("project.yaml", file(1));
+  const draft = { file: write("pending", file(2)), name: "docs" };
+  const read = () => readProjects(home, defaults, "", draft);
+  const refused = (code: string) =>
+    assert.throws(read, (error) => projectFileProblem(error, join(folder, `${draft.name}.yaml`)) === code);
+  chmodSync(legacy, 0o644);
+  refused("project_files_invalid");
+  chmodSync(legacy, 0o600);
+  draft.name = "factory";
+  refused("name_in_use");
+  mkdirSync(folder, { mode: 0o700 });
+  const archived = write("projects/zebra.yaml", file(3));
+  draft.name = "zebra";
+  refused("name_in_use");
+  draft.name = "docs";
+  write("pending", file(2).replace("octo:repo2", "OCTO:Repo3"));
+  refused("repository_in_use");
+  write("pending", file(2).replace("team2", "team3"));
+  assert.throws(
+    read,
+    (error) =>
+      error instanceof ProjectConflict &&
+      error.file === archived &&
+      error.earlier === join(folder, "docs.yaml") &&
+      projectFileProblem(error, join(folder, `${draft.name}.yaml`)) === "team_in_use",
+  );
+  write("pending", file(2));
+  const { projects } = read();
+  assert.deepEqual(
+    projects.map((p) => p.label),
+    ["factory", "docs", "zebra"],
+  );
+  projects[1]?.checkFile();
+  assert.equal(readProjects(home, defaults).projects.length, 2);
+});
+
+test("only project names can select a draft's destination", (t) => {
+  const { home, write } = installation(t);
+  const pending = write("pending", file(2));
+  for (const name of ["../project", "Docs"]) {
+    assert.throws(() => readProjects(home, defaults, "", { file: pending, name }), /Invalid project name/);
+  }
+});
+
+test("conflicts between installed files are not attributed to an unrelated draft", (t) => {
+  const { home, folder, write } = installation(t);
+  mkdirSync(folder, { mode: 0o700 });
+  write("project.yaml", file(1));
+  const draft = { file: write("pending", file(2)), name: "docs" };
+  for (const conflict of [file(3).replace("octo:repo3", "octo:repo1"), file(3).replace("team3", "team1")]) {
+    write("projects/zebra.yaml", conflict);
+    assert.throws(
+      () => readProjects(home, defaults, "", draft),
+      (error) => projectFileProblem(error, join(folder, "docs.yaml")) === "project_files_invalid",
+    );
+  }
+});
+
+test("find confines the answer to the owner's request and leaves a readable refusal", async (t) => {
+  const { home, write } = installation(t);
+  t.mock.property(process, "env", { FACTORY_LOGIN_ROOT: home });
+  const { logins } = await import("../../../apps/api/src/bindings/logins.ts");
+  const { projectCommand } = await import("../../../apps/api/src/bindings/projects.ts");
+  const env = { FACTORY_TOKEN: (await logins.create("desk"))() };
+  const owner = await logins.owner();
+  assert.ok(owner);
+  const request = {
+    instanceId: owner.instanceId,
+    principalScopeId: "owner",
+    requestId: crypto.randomUUID(),
+    repository: "octo/docs",
+    linearTeam: "Docs",
+    name: "docs",
+    since: new Date().toISOString(),
+  };
+  const first = write("project.yaml", file(1));
+  const projectId = crypto.randomUUID();
+  const folder = join(home, "requests");
+  mkdirSync(folder, { mode: 0o700 });
+  const paths = requestPaths(folder, requestKey(request));
+  await store(folder, request);
+  let matches = [
+    { key: "_OPS", name: "Ops" },
+    { key: "bad key", name: "Other" },
+  ];
+  const find = (input: string, source: string, ...extra: string[]) =>
+    projectCommand(["find", input, source, projectId, ...extra], env, {
+      repository: async () => ({
+        ok: true,
+        hostname: "github.com",
+        account: "author",
+        repo: { owner: "octo", name: "docs" },
+        baseBranch: "main",
+      }),
+      team: async () => ({ ok: false, code: "team_not_found", matches }),
+    });
+
+  await t.test("the caller cannot supply output paths", async () => {
+    await assert.rejects(find(paths.request, first, paths.draft, first), /Use project find/);
+    assert.equal(readFileSync(first, "utf8"), file(1));
+  });
+  await t.test("neither output may replace the first file, even through a link", async () => {
+    const link = join(home, "link");
+    symlinkSync(paths.draft, link);
+    for (const source of [paths.found, link]) {
+      const target = source === link ? paths.draft : paths.found;
+      writeFileSync(target, file(1));
+      await assert.rejects(find(paths.request, source), /Invalid project request/);
+      assert.equal(readFileSync(target, "utf8"), file(1));
+    }
+  });
+  await t.test("another caller's request is refused", async () => {
+    const other = { ...request, principalScopeId: "other" };
+    await store(home, other);
+    const paths = requestPaths(home, requestKey(other));
+    await assert.rejects(find(paths.request, first), /Invalid project request/);
+    assert.ok(!existsSync(paths.found));
+  });
+  for (const reason of ["invalid key", "too many bytes"]) {
+    await t.test(reason, async () => {
+      // The reply alone fits in 64 KiB. Adding the state fields takes it over.
+      if (reason === "too many bytes")
+        matches = Array.from({ length: 154 }, () => ({ key: "DOCS", name: "🌊".repeat(100) }));
+      writeFileSync(paths.draft, "earlier draft");
+      await find(paths.request, first);
+      assert.ok(!existsSync(paths.draft));
+      const { ok, ...problem } = JSON.parse(readFileSync(paths.found, "utf8"));
+      assert.equal(ok, false);
+      assert.equal(problem.code, "team_not_found");
+      const state = { state: "refused", projectId, since: request.since, problem: { step: "checking", ...problem } };
+      writeFileSync(paths.state, JSON.stringify(state), { mode: 0o600 });
+      assert.deepEqual(readState(paths.state), state);
+    });
+  }
+  await t.test("a folder replaced during discovery cannot redirect draft removal", async () => {
+    const other = write(`${requestKey(request)}.draft.yaml`, "unrelated");
+    await assert.rejects(
+      projectCommand(["find", paths.request, first, projectId], env, {
+        repository: async () => {
+          renameSync(folder, join(home, "original"));
+          symlinkSync(home, folder);
+          return { ok: false, code: "repository_not_found" };
+        },
+      }),
+    );
+    assert.equal(readFileSync(other, "utf8"), "unrelated");
+  });
 });
