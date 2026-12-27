@@ -1,8 +1,10 @@
 import {
   type DelegateInput,
   type DelegationSettings,
+  foldLiteralRoot,
   type Id,
   type RequestIdentity,
+  type StageBinding,
   validateDelegateInput,
   validateDelegationSettings,
 } from "@acharapakha/factory-contracts";
@@ -45,7 +47,8 @@ export type DelegationRefusal =
 interface Admission {
   readonly settings?: Readonly<DelegationSettings>;
   readonly stageId: Id;
-  readonly stages: readonly { readonly stageId: Id }[];
+  /** Stage bindings in traversal order. */
+  readonly stages: readonly Readonly<Pick<StageBinding, "stageId" | "primaryRole">>[];
   readonly role: "writer" | "helper";
   readonly depth: number;
   readonly remainingMs: number;
@@ -62,29 +65,32 @@ type Decision =
   | { readonly reason: "accepted"; readonly provider: Id; readonly timeLimitMs: number; readonly reviewer: Id | null }
   | DelegationRefusal;
 
+function validCount(value: number): boolean {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+
 function decide({ settings = delegationDefaults, ...facts }: Admission, plan: Plan, counts: Counts): Decision {
   if (!validateDelegationSettings(settings) || !settings.enabled) return { reason: "disabled" };
   if (!validateDelegateInput(plan)) return { reason: "invalid_request" };
-  if (facts.depth >= settings.maxDepth) return { reason: "depth_exceeded", limit: settings.maxDepth };
+  if (!validCount(facts.depth) || facts.depth >= settings.maxDepth)
+    return { reason: "depth_exceeded", limit: settings.maxDepth };
   if (facts.role !== "writer" || facts.stageId !== "implement") return { reason: "writer_only" };
-  if (!facts.stages.some((s) => s.stageId === "review")) return { reason: "delegation_needs_review" };
-  if (counts.helpers + plan.parts.length > settings.maxHelpers)
+  const implement = facts.stages.findIndex((s) => s.stageId === "implement");
+  if (implement < 0 || !facts.stages.some((s, i) => i > implement && s.primaryRole === "validator"))
+    return { reason: "delegation_needs_review" };
+  if (!validCount(counts.helpers) || counts.helpers + plan.parts.length > settings.maxHelpers)
     return { reason: "helper_limit", limit: settings.maxHelpers };
-  if (counts.round >= settings.maxRounds) return { reason: "round_limit", limit: settings.maxRounds };
+  if (!validCount(counts.round) || counts.round >= settings.maxRounds)
+    return { reason: "round_limit", limit: settings.maxRounds };
   if (facts.spend !== "available") return { reason: "unknown_spend" };
-  if (!Number.isSafeInteger(facts.remainingMs) || facts.remainingMs <= 0)
-    return { reason: "time_up", limit: settings.helperTimeMs };
+  if (!Number.isSafeInteger(facts.remainingMs) || facts.remainingMs <= 0) return { reason: "time_up", limit: 0 };
 
   const paths: string[] = [];
   for (const [index, part] of plan.parts.entries()) {
     if (part.dependsOn?.some((i) => i >= index)) return { reason: "invalid_dependency" };
     for (const path of part.paths) {
-      const root = path.endsWith("/**") ? path.slice(0, -3) : path;
-      if (
-        root !== root.trim() ||
-        /[\\:*?[\]{}]|\p{Cc}/u.test(root) ||
-        root.split("/").some((p) => !p || p === "." || p === ".." || p.toLowerCase() === ".git")
-      )
+      const root = foldLiteralRoot(path);
+      if (root === undefined || root.includes(":") || root.split("/").some((p) => p !== p.trim() || p === ".git"))
         return { reason: "invalid_path" };
       paths.push(`${root}/`);
     }
@@ -125,7 +131,15 @@ type Round = Counts &
     readonly decision: Extract<Decision, { reason: "accepted" }>;
     readonly ends: readonly (PartEnd | { readonly outcome: "skipped" })[];
   };
-const stops = ["cancelled", "stage_time_over", "spend_limit", "run_end_unproven", "protected_value_shown"] as const;
+const stops = [
+  "needs_split",
+  "writer_failed",
+  "cancelled",
+  "stage_time_over",
+  "spend_limit",
+  "run_end_unproven",
+  "protected_value_shown",
+] as const;
 type Stop = { readonly cause: (typeof stops)[number] };
 
 export type DelegationState =

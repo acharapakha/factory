@@ -1174,6 +1174,6 @@ keys:
     min_layer: project
     max_layer: project
     machine_settable: true
-    widen_gate: none
+    widen_gate: t3
     apply: new_items
     pending: true

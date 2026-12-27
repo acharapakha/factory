@@ -8,6 +8,7 @@ import {
 } from "@acharapakha/factory-contracts";
 import { type DelegationEvent, type DelegationState, delegationDefaults, delegationTransition } from "../src/index.ts";
 import { assignmentId, projectId, turnSeq } from "./ids.ts";
+import { readPack } from "./pack.ts";
 
 const initial = { tag: "writing", helpers: 0, round: 0 } as const;
 const settings = { ...delegationDefaults, enabled: true };
@@ -33,7 +34,10 @@ function request(parts = [part("src")], facts: Partial<Request["facts"]> = {}, r
       role: "writer",
       depth: 0,
       stageId: "implement",
-      stages: [{ stageId: "implement" }, { stageId: "review" }],
+      stages: [
+        { stageId: "implement", primaryRole: "lead" },
+        { stageId: "review", primaryRole: "validator" },
+      ],
       remainingMs: 3600000,
       spend: "available",
       providers: ["a", "b"],
@@ -80,13 +84,25 @@ test("the project and tool drafts are closed, off and absent from live settings 
   assert.equal(admit(request(undefined, { settings: delegationDefaults })).decision.reason, "disabled");
 });
 
+test("a validator must follow implement, whatever the stage is called", () => {
+  const decision = (stages: Request["facts"]["stages"]) => admit(request(undefined, { stages })).decision.reason;
+  for (const name of ["ticket", "ticket-with-review", "ticket-first"]) {
+    const { stageBindings } = readPack(`pack-ticket/work-types/${name}.yaml`);
+    assert.equal(decision(stageBindings), name === "ticket-first" ? "delegation_needs_review" : "accepted", name);
+  }
+  const implement = { stageId: "implement", primaryRole: "lead" } as const;
+  const review = { stageId: "review", primaryRole: "validator" } as const;
+  assert.equal(decision([review, implement]), "delegation_needs_review");
+  assert.equal(decision([implement, { ...review, primaryRole: "lead" }]), "delegation_needs_review");
+  assert.equal(decision([review]), "delegation_needs_review");
+});
+
 test("only a writer with review, time and known spend can reserve a helper", () => {
   const decision = (facts: Partial<Request["facts"]>) => admit(request(undefined, facts)).decision;
-  assert.equal(decision({ stages: [{ stageId: "implement" }] }).reason, "delegation_needs_review");
   assert.equal(decision({ role: "helper", depth: 1, settings: { ...settings, maxDepth: 2 } }).reason, "writer_only");
   assert.deepEqual(decision({ depth: 1 }), { reason: "depth_exceeded", limit: 1 });
   assert.equal(decision({ spend: "unknown" }).reason, "unknown_spend");
-  assert.equal(decision({ remainingMs: 0 }).reason, "time_up");
+  assert.deepEqual(decision({ remainingMs: 0 }), { reason: "time_up", limit: 0 });
   assert.equal(decision({ helper: "c" }).reason, "provider_unavailable");
   assert.equal(decision({ helper: "b" }).reason, "no_independent_reviewer");
   assert.equal(decision({ writers: ["b"] }).reason, "no_independent_reviewer");
@@ -104,6 +120,33 @@ test("only a writer with review, time and known spend can reserve a helper", () 
   });
 });
 
+test("equivalent roots and their descendants overlap after folding", () => {
+  for (const [a, b] of [
+    ["src", "SRC"],
+    ["src/**", "Src/a.ts"],
+    ["café", "cafe\u0301"],
+    ["Straße", "STRASSE"],
+  ] as const)
+    assert.equal(admit(request([part(a), part(b)])).decision.reason, "overlapping_paths", b);
+});
+
+test("roots must be literal and safe in both their original and folded spellings", () => {
+  for (const path of [
+    "．．/etc",
+    "src／etc",
+    ".git /config",
+    "src/ file",
+    ".ＧＩＴ/config",
+    "src/\u202ea",
+    "a/\ud800",
+    "a\u2028b",
+    "src/＊",
+    "a/!(b)",
+    "src/+(a)",
+  ])
+    assert.equal(admit(request([part(path)])).decision.reason, "invalid_path", path);
+});
+
 test("roots are literal, disjoint at segment boundaries and dependencies point backwards", () => {
   for (const path of ["../root", "/src", "a//b", "a/./b", "a/../b", "a\\b", ".git/config", "*.ts", "C:/tmp"])
     assert.equal(admit(request([part(path)])).decision.reason, "invalid_path", path);
@@ -111,6 +154,17 @@ test("roots are literal, disjoint at segment boundaries and dependencies point b
     assert.equal(admit(request([part(path), part("src/**")])).decision.reason, "overlapping_paths");
   assert.equal(admit(request([part("src", 0)])).decision.reason, "invalid_dependency");
   assert.equal(admit(request([part("src"), part("src2", 0)])).tag, "helping");
+});
+
+test("depth and counts must be nonnegative safe integers", () => {
+  for (const value of [-1, 0.5, Number.NaN]) {
+    assert.equal(admit(request(undefined, { depth: value })).decision.reason, "depth_exceeded");
+    const pending = delegationTransition({ ...initial, helpers: value }, request());
+    assert.ok(pending.ok && pending.value.state.tag === "admitting");
+    assert.equal(pending.value.state.decision.reason, "helper_limit");
+  }
+  for (const round of [-1, 0.5])
+    assert.equal(admit(request(undefined, {}, round), { ...initial, round }).decision.reason, "round_limit");
 });
 
 test("a refusal names the limit and permits just one solo result", () => {
@@ -160,6 +214,23 @@ test("a closing writer can split again within both limits", () => {
   const last = step(next, end(0, 2));
   assert.deepEqual(admit(request(undefined, {}, 2), last).decision, { reason: "round_limit", limit: 2 });
   assert.equal(admit(request(undefined, { settings: { ...settings, maxRounds: 3 } }, 2), last).tag, "helping");
+});
+
+test("a writer can require a split or fail without a result, and unsafe stops still win", () => {
+  const alone = admit(request(undefined, { spend: "unknown" }));
+  const closing = step(admit(request()), end(0));
+  const drained = { type: "drained", mergeProven: false } as const;
+  for (const writer of [initial, alone, closing]) {
+    for (const cause of ["needs_split", "writer_failed"] as const) {
+      const stopping = step(writer, { type: "stop", cause });
+      const final = step(stopping, drained);
+      assert.equal(final.tag, "failed");
+      assert.equal(final.cause, cause);
+      if (cause === "needs_split") step(stopping, { type: "stop", cause: "writer_failed" });
+      const unsafe = step(stopping, { type: "stop", cause: "run_end_unproven" });
+      assert.equal(delegationTransition(unsafe, { type: "stop", cause }).ok, false);
+    }
+  }
 });
 
 test("stopping drains the run, keeps unsafe ends visible and respects a proven merge", () => {
