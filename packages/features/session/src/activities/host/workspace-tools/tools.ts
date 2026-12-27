@@ -49,7 +49,7 @@ const define = (
 const runTool = (hosts: readonly string[] = []) =>
   define(
     "run",
-    `Run a Bash command in /workspace and return its output and exit code. When it ends, every process it started ends too, so start and use a server in the same command. ${hosts.length ? `The network reaches only ${hosts.join(", ")}, over HTTPS.` : "There is no network."}`,
+    `Run a Bash command in /workspace and return its output and exit code. When it ends, every process it started ends too, so start and use a server in the same command. ${hosts.length ? `The network allows only HTTPS to ${hosts.join(", ")}.` : "There is no network."}`,
     {
       command: { type: "string", maxLength: 65_536, description: "The Bash command." },
       timeout_seconds: {
@@ -184,7 +184,7 @@ const lastBytes = (bytes: Buffer, limit: number) => {
 };
 
 export interface ToolOptions extends Sandbox {
-  /** What the container's network reaches, for the agent to know. The proxy decides. */
+  /** What the container's network allows, for the agent to know. The proxy decides. */
   readonly hosts?: readonly string[];
   readonly research?: boolean;
   /** The two commits pinned by the host for a read-only review. */

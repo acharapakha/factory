@@ -226,16 +226,21 @@ for (const fails of [false, true])
 // Why: an agent that is told there is no network never installs the packages, so it can't run the repository's checks.
 for (const [hosts, says] of [
   [[], /There is no network\.$/],
-  [["registry.npmjs.org", "github.com"], /The network reaches only registry\.npmjs\.org, github\.com, over HTTPS\.$/],
+  [["registry.npmjs.org", "github.com"], /The network allows only HTTPS to registry\.npmjs\.org, github\.com\.$/],
 ] as const)
-  test(`the agent is told what its network reaches, with ${hosts.length} hosts`, async (t) => {
+  test(`the agent is told what its network allows, with ${hosts.length} hosts`, async (t) => {
     const f = changed(t);
-    f.options.proxy = { containerId: "proxy", settingsFile: join(f.root, "settings.json") };
+    const settingsFile = join(f.root, "settings.json");
+    f.options.proxy = { containerId: "proxy", settingsFile };
     f.options.repository = async () => ({ path: f.workspace, hosts });
     let listed = "";
+    let granted: unknown;
     f.state.turn = async function* () {
       yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
       listed = await askTools(f, "tools/list");
+      granted = existsSync(settingsFile)
+        ? JSON.parse(readFileSync(settingsFile, "utf8")).runs.flatMap((run: { hosts: string[] }) => run.hosts)
+        : [];
       yield { type: "turn.completed", stopReason: "end" };
     };
     const a = await f.open();
@@ -243,6 +248,7 @@ for (const [hosts, says] of [
     await a.run(execution);
     const { tools } = JSON.parse(listed).result;
     assert.match(tools.find(({ name }: { name: string }) => name === "run").description, says);
+    assert.deepEqual(granted, hosts);
     await a.end();
   });
 
