@@ -9,36 +9,51 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import {
+  type AgyValues,
+  agyRuntime,
   fixSettings,
-  openSession,
-  outcomeOf,
   programReader,
   readQuota,
-  runCheck,
   userHome,
 } from "@acharapakha/factory-connectors/runtime-agy";
+import type { AssignmentId, AttemptId, ProjectId, RunId } from "@acharapakha/factory-contracts";
 import { openCheckServer } from "@acharapakha/factory-platform/host-program/check";
-import type { RuntimeEvent, RuntimeValues } from "@acharapakha/factory-ports/worker-runtime";
+import type { RuntimeEvent } from "@acharapakha/factory-ports/worker-runtime";
 
 const TOOLS = ["mcp__factory__record_evidence", "mcp__sandbox__read_file"];
-const settings = fixSettings({ model: "gemini-4-hydrogen-low", effort: "low" }, TOOLS);
+const PROFILE = { model: "gemini-4-hydrogen-low", effort: "low" };
 const root = realpathSync(mkdtempSync(join(tmpdir(), "agy-live-")));
 after(() => rmSync(root, { recursive: true, force: true }));
 
 test("the installed program passes the check, works, stops and refuses a wrong token", async (t) => {
   for (const name of ["checks", "runs"]) mkdirSync(join(root, name), { mode: 0o700 });
-  const read = programReader(process.env.AGY_PROGRAM ?? "/opt/homebrew/bin/agy", settings, 20_000);
-  const program = await read();
-  const { profile } = settings;
+  const program = process.env.AGY_PROGRAM ?? "/opt/homebrew/bin/agy";
 
-  const quota = await readQuota("account-1", program, userHome(), 30_000);
+  // Before the check, so that a used-up plan is seen before it costs anything.
+  const installed = await programReader(program, fixSettings(PROFILE, TOOLS), 20_000)();
+  const quota = await readQuota("account-1", installed, userHome(), 30_000);
   assert.equal(quota.variant, "observed");
   t.diagnostic(JSON.stringify(quota.windows));
 
-  const signal = AbortSignal.timeout(180_000);
-  const evidence = await runCheck({ program, profile, tools: TOOLS, folder: join(root, "checks"), signal });
-  t.diagnostic(`${program.version}: ${JSON.stringify(evidence)}`);
-  assert.equal(outcomeOf(evidence, TOOLS), "isolated");
+  let token = "";
+  const runtime = agyRuntime({
+    program,
+    profile: PROFILE,
+    tools: TOOLS,
+    checkFolder: join(root, "checks"),
+    runToken: async () => token,
+  });
+  const project = "project-1" as ProjectId;
+  const result = await runtime.probe({
+    ...(await runtime.pins()),
+    requestId: "request-1",
+    projectId: project,
+    profileId: "profile-1",
+    probeGeneration: 1,
+    trigger: "probe_started",
+  });
+  t.diagnostic(JSON.stringify(result));
+  assert.equal(result.outcome, "isolated");
   assert.deepEqual(readdirSync(join(root, "checks")), []);
 
   const inputSchema = { type: "object", properties: { note: { type: "string" } } };
@@ -49,17 +64,22 @@ test("the installed program passes the check, works, stops and refuses a wrong t
     model: () => {},
   });
   t.after(() => server.close());
-  const run = async (text: string, token: string, stopAtStart = false) => {
-    const events: RuntimeEvent<RuntimeValues>[] = [];
+  const run = async (text: string, given: string, stopAtStart = false) => {
+    token = given;
+    const events: RuntimeEvent<AgyValues>[] = [];
     const runDir = join(root, "runs", "one");
-    const handle = openSession({
-      profile,
-      tools: TOOLS,
+    const handle = await runtime.start({
+      project,
+      assignment: "assignment-1" as AssignmentId,
+      fence: { runId: "run-1" as RunId, attemptId: "attempt-1" as AttemptId, generation: 1 },
+      assembly: "assembly-1",
+      workspace: { kind: "clone", path: "/workspace" },
       runDir,
-      program: read,
-      rules: "Do exactly what the objective says. Be brief.",
-      urls: server.urls,
-      token: async () => token,
+      prompt: "Do exactly what the objective says. Be brief.",
+      gatewayUrl: server.urls.factory,
+      workspaceToolsUrl: server.urls.sandbox,
+      profile: PROFILE,
+      ceiling: "ceiling-1",
     });
     const objective = { ref: "objective-1", text };
     for await (const event of handle.turn({ sequence: 1, batch: "b", objective, messages: [], possiblySeen: false })) {
