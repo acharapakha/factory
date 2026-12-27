@@ -25,6 +25,7 @@ import { type Completion, Turn } from "./turn.ts";
 
 const PROVE_CLEANUP = "prove-host-cleanup";
 const ACCOUNT_QUOTA = "account-quota";
+const METER_TURN = "meter-turn";
 const REPORTED_QUOTA_RESET = "reported-quota-reset";
 const MAX_QUOTA_RETRIES = 3;
 const PROFILE_WAITS = "finite-profile-waits";
@@ -395,11 +396,19 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     await boundaryIO.observe(settings, false, committed);
     return committed;
   }
-  async function abandon(event: wire.TurnAbandonEvent) {
+  async function abandon(reason: wire.TurnAbandonEvent) {
     requireValid(turn);
     await account();
     const { turn: logicalTurn, fence } = turn.state;
-    const disposition = await io.abandonTurn({ logicalTurn, fence, event });
+    // Admission may never have written a row. The turn itself must then prove non-launch.
+    const notLaunched = turn.notLaunched && patched(METER_TURN);
+    const event = notLaunched ? "nothing_presented" : reason;
+    const disposition = await io.abandonTurn({
+      logicalTurn,
+      fence,
+      event,
+      ...(notLaunched && { notLaunched }),
+    });
     let committed: wire.CommittedTurn | undefined;
     if (disposition.variant === "already_committed") {
       leavingProvider = false;
@@ -1012,15 +1021,23 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     return done === true;
   }
   /** Takes note of how a turn ended. Only a journal that says so shows that the turn is no reason to stop. */
-  function judge(turn: UnreadTurn, journal: wire.JournalRef | undefined) {
-    const same = (other?: HandedTurn) =>
-      other?.attemptId === turn.attemptId && other.logicalTurn.logicalTurnSeq === turn.logicalTurn.logicalTurnSeq;
-    if (same(handed)) handed = undefined;
-    unread = unread.filter((other) => !same(other));
+  function judge(lost: UnreadTurn, journal: wire.JournalRef | undefined) {
+    const matches = (attemptId: string, logicalTurn: wire.LogicalTurn) =>
+      attemptId === lost.attemptId && logicalTurn.logicalTurnSeq === lost.logicalTurn.logicalTurnSeq;
+    // Only a missing journal leaves the host's before-input report uncontested.
+    if (
+      turn?.notLaunched &&
+      matches(turn.state.fence.attemptId, turn.state.turn) &&
+      journal?.variant !== "missing" &&
+      patched("check-launch-against-journal")
+    )
+      turn.notLaunched = false;
+    if (handed && matches(handed.attemptId, handed.logicalTurn)) handed = undefined;
+    unread = unread.filter(({ attemptId, logicalTurn }) => !matches(attemptId, logicalTurn));
     const refusal = journal?.variant === "found" && withheld(journal.loss?.reason);
     if (refusal) told = refusal;
     // A file that says only that the turn began was cut off before the host could write down what it saw.
-    else if (journal?.variant !== "found" || journal.phase === "started") unread = [...unread, turn];
+    else if (journal?.variant !== "found" || journal.phase === "started") unread = [...unread, lost];
   }
   async function lastJournal(hostId: string, request: wire.JournalRequest) {
     let journal: wire.JournalRef | undefined;
@@ -1229,6 +1246,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       delete turn.batchId;
       if (turn.objectiveRef !== pending.advice[0]) delete turn.objectiveRef;
     }
+    turn.notLaunched = !sealed;
     turn.adopted = continuation === "adopt_native_resume";
     await move({ type: "attempt_started", turn: reserved, providerEligible: true });
     if (sealed && (finishFirst || !interrupted())) {
@@ -1258,6 +1276,31 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     }
     await boundaryIO.observe(settings, true);
     if (interrupted()) return;
+    if (settings.values["spend.hard_cap"].variant !== "off" && patched(METER_TURN)) {
+      const { logicalTurn, fence } = invocation;
+      let decision: wire.TurnMeterResult["decision"];
+      try {
+        ({ decision } = await io.meterTurn({ projectId, logicalTurn, fence, snapshotRef: settings.snapshotRef }));
+      } catch (error) {
+        const cause = failure(error);
+        if (cause instanceof ApplicationFailure && cause.type === "attempt_superseded") {
+          await condition(interrupted);
+          return;
+        }
+        if (!(error instanceof ActivityFailure)) throw error;
+        decision = "spend_unknown";
+      }
+      if (interrupted()) return;
+      if (decision !== "allow") {
+        turn.step({ type: "crash_before_input" });
+        await move({ type: "turn_lost" });
+        return end(
+          decision,
+          decision === "spend_limit" ? "The spending limit was reached" : "Could not check spending",
+        );
+      }
+    }
+    turn.notLaunched = false;
     let result: wire.TurnExecutionResult;
     execution = new CancellationScope({ cancellable: true });
     try {

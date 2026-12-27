@@ -6,9 +6,10 @@ import { type Fence, type ReviewAnswer, type TurnCommit, validateRunId } from "@
 import { digest } from "@acharapakha/factory-contracts/digest";
 import type { AllActivities } from "@acharapakha/factory-contracts/temporal";
 import * as db from "@acharapakha/factory-platform-db";
+import { resolveTestSettings } from "@acharapakha/factory-testkit";
 import { ApplicationFailure } from "@temporalio/activity";
 import { head, lost, openDatabase, type Project, project, steps, untrusted } from "./control-lab.ts";
-import { Lab } from "./harness.ts";
+import { at, fixture, Lab } from "./harness.ts";
 
 const races = Number(process.env.CONTROL_RACES ?? 50);
 const lab = new Lab();
@@ -69,6 +70,75 @@ test("a run fences, reserves, takes a turn, commits it once and ends", async () 
   const [stored] = await p.rows("select checkpoint->'disposition'->'labels' as labels from public.turns");
   assert.deepEqual(stored?.labels, untrusted);
 });
+
+// The control lab redelivers every request. Its provider has no price, so only a token limit lets it start.
+for (const mode of ["tokens", "missing", "money", "outage"] as const)
+  test(`a stored limit checks each turn once (${mode})`, async () => {
+    const p = await project(database);
+    const { snapshot, start, executions, fakes } = p.f;
+    const cap =
+      mode === "money"
+        ? ({ variant: "money", limit: { amount: "1", currency: "USD" } } as const)
+        : ({ variant: "tokens", limit: 3 } as const);
+    const saved = await db.recordSnapshot(
+      p.context,
+      {
+        workflowId: "turn-settings",
+        effectSeq: 1,
+        machineId: "machine",
+        resolvedAt: at,
+        labels: snapshot.snapshotRef.labels,
+        provenanceRef: "settings",
+      },
+      { scope: { projectId: start.projectId }, applyPoint: "next_turn" },
+      () => resolveTestSettings({ project: { revision: 1, values: { "spend.hard_cap": cap } } }),
+    );
+    snapshot.snapshotRef = saved.snapshotRef;
+    snapshot.snapshotHash = saved.snapshotHash;
+    snapshot.values["spend.hard_cap"] = cap;
+    if (mode === "outage") {
+      // The check failed before storage. A later run of the same item must still be able to work.
+      const earlier = {
+        start: { ...start, runId: fixture().start.runId },
+        fakes: {
+          ...fakes,
+          "session.meterTurn.v1": async () => {
+            throw new Error("storage unavailable");
+          },
+        },
+      };
+      await assert.rejects(lab.run(earlier), endedBy("spend_unknown"));
+      assert.equal(executions.length, 0);
+      assert.deepEqual(await p.rows("select decision from public.turn_meter"), []);
+      assert.deepEqual((await db.readTogether(p.context, (read) => read.projectSpendRows())).attempts, []);
+      assert.equal((await lab.run(p.f)).result.variant, "completed");
+      assert.equal(executions.length, 1);
+      return;
+    }
+    fakes["session.runTurn.v1"] = async (input) => {
+      executions.push(input);
+      if (mode === "tokens")
+        await db.recordTurnUsage(p.context, {
+          runId: start.runId,
+          generation: input.fence.generation,
+          turn: input.logicalTurn.logicalTurnSeq,
+          newInputTokens: 1,
+          cachedInputTokens: 1,
+          outputTokens: 1,
+        });
+      return p.host.seal(input, { turnOutcome: executions.length === 1 ? "continue" : "result", wipCommit: head })
+        .result;
+    };
+    const refusal = mode === "tokens" ? "spend_limit" : "spend_unknown";
+    await assert.rejects(lab.run(p.f), endedBy(refusal));
+    assert.equal(executions.length, mode === "money" ? 0 : 1);
+    const decisions = await p.rows("select decision from public.turn_meter order by logical_turn_seq");
+    assert.deepEqual(
+      decisions.map((row) => row.decision),
+      mode === "money" ? [refusal] : ["allow", refusal],
+    );
+    assert.ok((await turnsOf(p)).every((row) => !row.reserved));
+  });
 
 // Why: running a finished turn again costs money and can change the result.
 test("a journal sealed before the crash is committed by the next attempt and not run again", async () => {

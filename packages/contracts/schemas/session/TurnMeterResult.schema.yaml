@@ -1,0 +1,12 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:TurnMeterResult:1
+title: TurnMeterResult
+$comment: "lifecycle: draft."
+description: The stored spending decision for this turn and attempt.
+type: object
+additionalProperties: false
+required: [logicalTurn, fence, decision]
+properties:
+  logicalTurn: { $ref: "urn:factory:common:LogicalTurn:1" }
+  fence: { $ref: "urn:factory:common:Fence:1" }
+  decision: { type: string, enum: [allow, spend_limit, spend_unknown] }
