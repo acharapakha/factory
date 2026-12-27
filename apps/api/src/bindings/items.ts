@@ -27,8 +27,8 @@ export async function openItems(
   tracker: OpenTracker,
   { approvalCode, passthrough }: { readonly approvalCode: boolean; readonly passthrough: ProjectId | undefined },
 ) {
-  if (env.PGHOST === undefined) return undefined;
   const ready = projectReadiness(env, passthrough);
+  if (env.PGHOST === undefined) return undefined;
   const login = await databaseLogin(env);
   const owner = await logins.owner().catch(() => {
     throw new StartError("The logins in FACTORY_LOGIN_ROOT can't be read");

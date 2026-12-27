@@ -63,6 +63,7 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
 
   // The operations are the app's own, so they run as in the service: in their own process.
   const code = `
+    import { operatorClient } from "@acharapakha/factory-testkit/postgres";
     import { openRepositories } from "@acharapakha/factory-platform-db";
     import { commandBindings } from "./src/bindings/commands.ts";
     import { startHttp } from "./src/bindings/http.ts";
@@ -78,6 +79,18 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
       password: { revealText: () => FACTORY_APP_PASSWORD }, ready: { open: true },
     });
     const source = await itemSource(PROJECT, WORK_TYPE);
+    if (process.env.ARCHIVE_ON_READ) {
+      const read = source.reader.getIssue;
+      source.reader.getIssue = async (ref) => {
+        const operator = await operatorClient();
+        try {
+          await operator.query("update public.projects set lifecycle=4 where id=$1", [PROJECT]);
+        } finally {
+          await operator.end();
+        }
+        return read(ref);
+      };
+    }
     process.on("message", () => process.send([...source.asked.values()].reduce((total, count) => total + count, 0)));
     const checks = ${scan} && {protectedValues:["protected-command"], scanner:{
       async scan(bytes) {
@@ -190,6 +203,15 @@ test("an inactive project keeps its receipts without asking the tracker", async 
   }
   assert.equal(await trackerReads(), 1);
 });
+
+// Archiving makes even a decline read-only. Both writes must still give the caller an HTTP answer.
+for (const ticket of ["EX-1", "EX-3"]) {
+  test(`archiving during the tracker read returns unroutable for ${ticket}`, async (t) => {
+    const { start, owner } = await setup(t, { env: { ARCHIVE_ON_READ: "1" } });
+    await assert.rejects(start("archiving", ticket), problem("unroutable"));
+    await assert.rejects(owner.getCommand("archiving"), problem("access_denied"));
+  });
+}
 
 // Unlike the queue, a preview spends a tracker read and reveals the full text.
 test("only the owner in person can preview a ticket", async (t) => {

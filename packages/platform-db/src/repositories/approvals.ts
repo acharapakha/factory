@@ -5,7 +5,7 @@ import type { Instant, Result } from "@acharapakha/factory-contracts/kernel";
 import type { ProjectContext } from "../bindings.ts";
 import { type RefusalCode, StorageRefusal, TransactionError } from "../errors.ts";
 import * as sql from "../statements/approvals.ts";
-import { projectActive } from "../statements/projects.ts";
+import { projectActive } from "../statements/project-active.ts";
 import { type SentBack, save } from "../statements/ship.ts";
 import { clock } from "../statements/step-up.ts";
 import { principalKey, type Tx } from "../transaction.ts";

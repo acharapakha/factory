@@ -12,7 +12,8 @@ import {
 import type { Result } from "@acharapakha/factory-contracts/kernel";
 import type { ProjectContext } from "../bindings.ts";
 import * as sql from "../statements/intakes.ts";
-import { projectActive, readSetup } from "../statements/projects.ts";
+import { projectActive } from "../statements/project-active.ts";
+import { readSetup } from "../statements/projects.ts";
 import type { Tx } from "../transaction.ts";
 import { rejectNul, repository } from "./activity.ts";
 import { enqueueIntent } from "./outbox.ts";

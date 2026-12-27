@@ -17,6 +17,7 @@ import {
   readRuntimeRelease,
   replayCommand,
   submitIntake,
+  TransactionError,
   WORK_TYPE_MISMATCH,
   WORK_TYPE_RELEASE_MISMATCH,
 } from "@acharapakha/factory-platform-db";
@@ -87,8 +88,15 @@ export function intakeBindings({ db, servingBuild, source, ready }: Options): re
         if (!validateSubmitIntake(payload)) throw new Error("Invalid command");
         const { ticketRef, workType } = payload;
         const request = commandRequest("SubmitIntake", ticketRef, command, { ...payload }, servingBuild);
+        // The project can become read-only while the tracker is answering.
+        const store = (work: Promise<CommandReceipt>) =>
+          storeCommand(work).catch(async (error: unknown) => {
+            if (error instanceof TransactionError && error.code === "rejected" && !(await isProjectActive(context)))
+              throw new OperationProblem("unroutable");
+            throw error;
+          });
         const decline = (reason: string, code?: ProblemCode) =>
-          storeCommand(declineCommand(context, request, refusal(reason, code)));
+          store(declineCommand(context, request, refusal(reason, code)));
 
         // A repeat must not depend on the tracker, or on what the ticket says by now.
         const earlier = await storeCommand(replayCommand(context, request).then((receipt) => receipt ?? null));
@@ -139,7 +147,7 @@ export function intakeBindings({ db, servingBuild, source, ready }: Options): re
           return decline("ticket_changed", "stale_revision");
         const { connectorInstanceId, id, identifier, objective, title } = ticket.value;
         const selectedType = chosen.value.definition.typeId;
-        return storeCommand(
+        return store(
           submitIntake(
             context,
             request,

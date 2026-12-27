@@ -2,9 +2,24 @@ import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs
 import { isAbsolute } from "node:path";
 import { formats, type ProjectId, validateProjectId } from "@acharapakha/factory-contracts";
 import { StartError } from "./database.ts";
-import { parseRunnerProjects } from "./runner.ts";
 
 export type ProjectReady = (projectId: ProjectId) => boolean;
+
+export function parseRunnerProjects(raw: string | undefined): readonly ProjectId[] {
+  const trimmed = raw?.trim() ?? "";
+  if (!trimmed) throw new StartError("FACTORY_PROJECTS must name at least one project");
+  const projectIds: ProjectId[] = [];
+  const seen = new Set<string>();
+  for (const part of trimmed.split(",")) {
+    const projectId = part.trim();
+    if (!validateProjectId(projectId) || !formats.uuid(projectId))
+      throw new StartError("FACTORY_PROJECTS names an invalid projectId");
+    if (seen.has(projectId)) throw new StartError("FACTORY_PROJECTS names a project more than once");
+    seen.add(projectId);
+    projectIds.push(projectId);
+  }
+  return projectIds;
+}
 
 /** Read the supervisor's latest replacement, including while a start holds the project lock. Never reuse a past answer. */
 function published(file: string, boot: string, projectId: ProjectId): boolean {
@@ -33,13 +48,14 @@ export function projectReadiness(env: NodeJS.ProcessEnv, passthrough: ProjectId 
   const { FACTORY_PROJECTS: list, FACTORY_READINESS_FILE: file, FACTORY_BOOT_ID: boot } = env;
   const legacy = file === undefined && boot === undefined;
   // A standalone program login used to name its one project through the switch alone.
-  const projects = list ? parseRunnerProjects(list) : legacy && passthrough && list === undefined ? [passthrough] : [];
+  const projects = list !== undefined ? parseRunnerProjects(list) : legacy && passthrough ? [passthrough] : [];
   if (passthrough && (projects.length !== 1 || projects[0] !== passthrough))
     throw new StartError("FACTORY_PASSTHROUGH needs exactly its own project in FACTORY_PROJECTS");
+  if (legacy) return (projectId) => projects.length === 1 && projects[0] === projectId;
+  if (!boot || !formats.uuid(boot) || !file || !isAbsolute(file))
+    throw new StartError("Set FACTORY_BOOT_ID to a UUID and FACTORY_READINESS_FILE to an absolute path");
   return (projectId) => {
     if (!projects.includes(projectId)) return false;
-    if (legacy) return projects.length === 1;
-    if (!file || !isAbsolute(file) || !boot || !formats.uuid(boot)) return false;
     try {
       return published(file, boot, projectId);
     } catch {

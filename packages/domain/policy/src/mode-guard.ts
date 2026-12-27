@@ -25,6 +25,7 @@ const GUARDED = [
   "packages/features/human-desk/src/api/who-approves.ts",
   "packages/features/projects/src/switches.ts",
   "packages/connectors/github/src/changed-files.ts",
+  "packages/platform-db/src/statements/project-active.ts",
   "apps/api/src/bindings/program-reach.ts",
   "apps/api/src/bindings/readiness.ts",
   "apps/api/src/bindings/switches.ts",
@@ -44,6 +45,8 @@ const WATCHED = new Map([
       "approvalCode",
       "approveWithoutOwner",
       "isOwner",
+      "isProjectActive",
+      "methodOf",
       "ownerScope",
       "programMay",
       "programMayWithdraw",
@@ -51,7 +54,12 @@ const WATCHED = new Map([
       "roleOfCaller",
     ],
   ],
-  ["packages/platform-db/src/repositories/approvals.ts", ["approveWithoutOwner", "mayApprove", "nothingCritical"]],
+  ["packages/platform-db/src/directory.ts", ["active"]],
+  [
+    "packages/platform-db/src/repositories/approvals.ts",
+    ["approveWithoutOwner", "mayApprove", "nothingCritical", "projectActive"],
+  ],
+  ["packages/platform-db/src/repositories/projects.ts", ["projectActive"]],
   ["packages/platform-db/src/repositories/activity.ts", ["actsFor", "grantee", "isOwner", "sponsor"]],
   ["packages/features/broker/src/activities/authority.ts", ["approverConfigured", "approverEligible"]],
   ["packages/features/broker/src/activities/dispatch.ts", ["approval_not_usable"]],
@@ -60,7 +68,7 @@ const WATCHED = new Map([
   ["packages/features/ship/src/activities/store.ts", ["critical", "sentBack", "takenBack", "ticketNamed"]],
   ["packages/features/session/src/activities/host/push.ts", ["leadsToOne", "protectedPaths", "unnamed", "unsafeLink"]],
   ["packages/features/projects/src/api/index.ts", ["approvalCode", "criticalPathsOf", "passthrough", "passthroughOf"]],
-  ["apps/api/src/bindings/approvals.ts", ["approvalCode", "owner", "passthrough"]],
+  ["apps/api/src/bindings/approvals.ts", ["approvalCode", "owner", "passthrough", "ready"]],
   ["apps/api/src/bindings/items.ts", ["approvalCode", "approving", "owner", "passthrough", "programReach", "ready"]],
   ["apps/api/src/bindings/serve.ts", ["approvalCode", "approvalNeedsCode", "passthrough", "programsMayApprove"]],
   [
@@ -72,8 +80,8 @@ const WATCHED = new Map([
   [
     "deploy/local/factory.ts",
     [
-      ...["FACTORY_APPROVAL_CODE", "FACTORY_CRITICAL_PATHS", "FACTORY_PASSTHROUGH", "approvalCode", "criticalPaths"],
-      ...["criticalPathsOf", "passthrough", "passthroughOf"],
+      ...["FACTORY_APPROVAL_CODE", "FACTORY_CRITICAL_PATHS", "FACTORY_PASSTHROUGH", "FACTORY_PROJECTS"],
+      ...["approvalCode", "criticalPaths", "criticalPathsOf", "passthrough", "passthroughOf"],
     ],
   ],
 ]);
