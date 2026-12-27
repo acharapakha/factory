@@ -1261,7 +1261,12 @@ function recoveryHome(t: TestContext) {
   const putJson = (name: string, value: unknown) => put(name, JSON.stringify(value));
   for (const name of ["factory.ts", "recovery.ts", "supervisor.ts"])
     copyFileSync(join(import.meta.dirname, "..", name), file(`deploy/local/${name}`));
-  for (const path of ["packages/features", "packages/contracts", "packages/platform/temporal/src/routes.ts"])
+  for (const path of [
+    "packages/features",
+    "packages/contracts",
+    "packages/domain",
+    "packages/platform/temporal/src/routes.ts",
+  ])
     symlinkSync(join(repository, path), file(path));
   put("packages/platform/scan/scripts/fetch-gitleaks.ts", 'console.log("/scanner")');
   put(
@@ -1278,7 +1283,7 @@ function recoveryHome(t: TestContext) {
           const state = states[route.workflowId] ?? "missing";
           const type = kind === "wi" ? "WorkItemWorkflow" : "session.RunWorkflow.v1";
           return {route, target: {kind: kind === "wi" ? "work_item" : "run", id},
-            presence: {state, type, taskQueue: "control"}};
+            presence: {state, status: states.status ?? "RUNNING", type, taskQueue: "control"}};
         })};
       });
     }`,
@@ -1431,7 +1436,14 @@ esac
     assert.match(text, /The factory runs/);
     return { text, calls: readFileSync(file("calls"), "utf8") };
   }
-  return { at, run, start, put, putJson, snapshot, volumes, containers, healthy, compose };
+  const check = () =>
+    spawnSync(process.execPath, [file("deploy/local/recovery.ts")], {
+      cwd: root,
+      env: { ...env, FACTORY_PROJECTS: PROJECT },
+      encoding: "utf8",
+      timeout: 15_000,
+    });
+  return { at, run, start, check, put, putJson, snapshot, volumes, containers, healthy, compose };
 }
 
 // Why: an ordinary start can change open work. A recovery must wait for Postgres, skip setup and let the
@@ -1527,7 +1539,7 @@ test("the local report distinguishes pending starts, lost histories and unread p
   const other = "22222222-bbbb-4222-8222-222222222222";
   const lost = snapshot({
     ...intake,
-    runs: [{ runId: "x", revision: 1 }],
+    runs: [{ runId: "x", phase: "requested", revision: 1 }],
     items: [{ itemId: "ended", revision: 2 }],
     deliveries: [delivery, { ...delivery, id: "lost", state: "dead" }],
   });
@@ -1700,4 +1712,84 @@ test("recovery flags stranded turns and blocks an inactive configured project", 
   const { text } = await start("resume");
   assert.match(text, /Needs owner: .*suspended.*divergent/s);
   assert.doesNotMatch(text, /Starting (runner|worker)/);
+});
+
+// Each unknown value alone must keep the worker off, even when the item already needs its owner.
+test("recovery names and blocks unknown approvals, receipts and run phases", (t) => {
+  const { check, putJson, snapshot } = recoveryHome(t);
+  const effect = (tag: string | null) => ({
+    effects: [{ operationId: "op", itemId: null, state: "complete", stepTags: ["verified", tag] }],
+  });
+  putJson("temporal", { "run/r": "open" });
+  for (const [rows, reason] of [
+    [{ approvals: [{ approvalId: "a", itemId: "ended", state: "new_state" }] }, /approval a.*new_state/],
+    [effect("new_tag"), /operation op.*new_tag/],
+    [effect(null), /operation op.*missing tag/],
+    [{ runs: [{ runId: "r", phase: "new_phase" }] }, /run\/r.*new_phase/],
+    [{ turns: [{ runId: "r", phase: "unknown", logicalTurnSeq: 4 }] }, /run\/r.*unknown.*turn 4/],
+  ] as const) {
+    putJson("inventory", snapshot({ endedItemIds: ["ended"], ...rows }));
+    const result = check();
+    assert.equal(result.status, 75, result.stdout);
+    assert.match(result.stdout, reason);
+    assert.match(result.stdout, /Recovery check: divergent/);
+  }
+});
+
+// Inventory includes even a verified step if its invocation still holds a reservation.
+test("resume leaves the relay available for known work that needs its owner", async (t) => {
+  const { start, put, putJson, snapshot } = recoveryHome(t);
+  await start("up");
+  put("mounted", "");
+  putJson(
+    "inventory",
+    snapshot({
+      endedItemIds: ["ended"],
+      approvals: [{ approvalId: "a", itemId: "ended", state: "approved" }],
+      effects: [
+        { operationId: "held", itemId: null, state: "complete", stepTags: ["verified"] },
+        { operationId: "late", itemId: null, state: "abandoned", stepTags: ["uncertain"] },
+        { operationId: "op", itemId: null, state: "needs_owner", stepTags: [] },
+        { operationId: "step", itemId: null, state: "in_progress", stepTags: ["needs_owner"] },
+        { operationId: "left", itemId: "ended", state: "planned", stepTags: [] },
+      ],
+      items: [{ itemId: "paused" }],
+    }),
+  );
+  putJson("temporal", { "wi/paused": "open", status: "PAUSED" });
+  const { text } = await start("resume");
+  for (const reason of [
+    "approval a.*approved",
+    "held.*verified",
+    "late.*uncertain",
+    "op is needs_owner",
+    "step.*needs_owner",
+    "left.*planned",
+    "wi/paused.*PAUSED",
+  ])
+    assert.match(text, new RegExp(`Needs owner: .*${reason}`));
+  assert.match(text, /Recovery check: divergent.*Starting worker/s);
+});
+
+// An open workflow is safe to resume only once its execution status is known.
+test("recovery distinguishes an unresolved continuation from an unknown workflow status", (t) => {
+  const { check, putJson, snapshot } = recoveryHome(t);
+  putJson(
+    "inventory",
+    snapshot({
+      runs: [{ runId: "r", phase: "in_turn" }],
+      turns: [{ runId: "r", phase: "in_turn", logicalTurnSeq: 1 }],
+      approvals: [{ approvalId: "a", itemId: "active", state: "pending" }],
+      effects: [{ operationId: "op", itemId: "active", state: "in_progress", stepTags: ["dispatching"] }],
+    }),
+  );
+  putJson("temporal", { "run/r": "open" });
+  assert.match(check().stdout, /Recovery check: consistent/);
+  for (const status of ["UNKNOWN", "UNSPECIFIED", "CONTINUED_AS_NEW"]) {
+    putJson("temporal", { "run/r": "open", status });
+    const result = check();
+    assert.equal(result.status, 75, result.stdout);
+    const prefix = status === "CONTINUED_AS_NEW" ? "Waiting" : "Needs owner";
+    assert.match(result.stdout, new RegExp(`${prefix}: .*run/r.*${status}`));
+  }
 });

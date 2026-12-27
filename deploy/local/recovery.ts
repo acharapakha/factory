@@ -6,6 +6,10 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { ProjectId } from "../../packages/contracts/src/index.ts";
 import { CONTROL_QUEUE } from "../../packages/contracts/src/temporal.ts";
+import { EFFECT_OPERATION_FINAL } from "../../packages/domain/effects/src/machines/effect_operation.generated.ts";
+import { EFFECT_STEP_STATES } from "../../packages/domain/effects/src/machines/effect_step.generated.ts";
+import { APPROVAL_STATES } from "../../packages/domain/policy/src/machines/approval.generated.ts";
+import { RUN_STATES } from "../../packages/domain/runs/src/machines/run.generated.ts";
 import { buildRoute, WORKFLOW_TYPE } from "../../packages/platform/temporal/src/routes.ts";
 import type { migrationPlan } from "../../packages/platform-db/src/migrate.ts";
 import type { Machine, Places, Stack } from "./factory.ts";
@@ -228,6 +232,10 @@ function inventory(env: NodeJS.ProcessEnv): Promise<Inventory | string> {
 
 const itemStart = "urn:factory:pipeline:BoundIntakeSignal:1";
 const runStart = "urn:factory:session:RunStart:1";
+const approvalStates = new Set<string>(APPROVAL_STATES);
+const finalOperations = new Set<string>(EFFECT_OPERATION_FINAL);
+const stepStates = new Set<string>(EFFECT_STEP_STATES);
+const runPhases = new Set<string>(RUN_STATES);
 
 function request({ projectId: id, intakes, items, runs }: Project) {
   // Inventory validates every directory ID before returning a project.
@@ -266,12 +274,31 @@ async function compare(snapshot: Inventory, address: string, projectId: string) 
       if (row.state === "dead") owner.push(`${delivery} is dead`);
       else work.push(`${delivery} awaits the relay`);
     }
-    for (const row of project.approvals) work.push(`${id} approval ${row.approvalId} is ${row.state}`);
-    for (const row of project.effects) work.push(`${id} operation ${row.operationId} is ${row.state}`);
+    const endedItems = new Set(project.endedItemIds);
+    for (const row of project.approvals) {
+      const approval = `${id} approval ${row.approvalId} is ${row.state}`;
+      if (!approvalStates.has(row.state)) blocked.push(approval);
+      else if (endedItems.has(row.itemId)) owner.push(`${approval} on ended item ${row.itemId}`);
+      else work.push(approval);
+    }
+    // Inventory includes a final operation only for an unsettled step or an unreleased reservation.
+    for (const { operationId, itemId, state, stepTags } of project.effects) {
+      const tags = stepTags.map((tag) => tag ?? "missing tag").join(", ");
+      const pending = tags ? ` (pending steps or reservations: ${tags})` : "";
+      const operation = `${id} operation ${operationId} is ${state}${pending}`;
+      if (stepTags.some((tag) => tag === null || !stepStates.has(tag))) blocked.push(operation);
+      else if (itemId !== null && endedItems.has(itemId)) owner.push(`${operation} on ended item ${itemId}`);
+      else if (finalOperations.has(state) || state === "needs_owner" || stepTags.includes("needs_owner"))
+        owner.push(operation);
+      else work.push(operation);
+    }
+    for (const { runId, phase } of project.runs)
+      if (!runPhases.has(phase)) blocked.push(`${id} run/${runId} has unknown phase ${phase}`);
     const endedRuns = new Set(project.endedRunIds);
     for (const row of project.turns) {
       const turn = `${id} run/${row.runId} (${row.phase}) reserves turn ${row.logicalTurnSeq}`;
-      if (endedRuns.has(row.runId)) owner.push(turn);
+      if (!runPhases.has(row.phase)) blocked.push(turn);
+      else if (endedRuns.has(row.runId)) owner.push(turn);
       else work.push(turn);
     }
     const result = results.find((r) => r.projectId === id);
@@ -297,13 +324,17 @@ async function compare(snapshot: Inventory, address: string, projectId: string) 
         (presence.type !== WORKFLOW_TYPE[target.kind] || presence.taskQueue !== route.taskQueue)
       )
         blocked.push(`${name} has a different workflow type or queue`);
-      else if (presence.state === "open") work.push(`${name} is open`);
-      else if (presence.state === "missing" && pending) work.push(`${name} awaits its start from the relay`);
+      else if (presence.state === "open") {
+        const status = `${name} is ${presence.status}`;
+        if (presence.status === "RUNNING") work.push(`${name} is open`);
+        else if (presence.status === "PAUSED") owner.push(status);
+        else if (presence.status === "CONTINUED_AS_NEW") waiting.push(status);
+        else blocked.push(status);
+      } else if (presence.state === "missing" && pending) work.push(`${name} awaits its start from the relay`);
       else owner.push(`${name} is ${presence.state}`);
     }
     // A workflow can still be cleaning up after storing its end. Only a recorded end explains an extra workflow.
     const expected = new Set(routes.map((r) => r.workflowId));
-    const endedItems = new Set(project.endedItemIds);
     for (const { workflowId, target, type, taskQueue } of result.running) {
       const name = `${id} running workflow ${JSON.stringify(workflowId)}`;
       if (!target || type !== WORKFLOW_TYPE[target.kind] || taskQueue !== CONTROL_QUEUE)

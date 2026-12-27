@@ -558,7 +558,9 @@ export function scopedClient(
       return rpc(
         limit,
         async (): Promise<WorkflowDetails> => {
-          const latest = await describeLatest(workflowId);
+          let latest = await describeLatest(workflowId);
+          // Give the successor one chance to appear within the same inspection deadline.
+          if (latest?.status.name === "CONTINUED_AS_NEW") latest = (await describeLatest(workflowId)) ?? latest;
           if (!latest) return { state: "missing" };
           const {
             runId,
