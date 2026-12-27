@@ -14,6 +14,7 @@ import { resultBindings } from "./result.ts";
 import { openChecks } from "./scan.ts";
 import { spendBindings } from "./spend.ts";
 import { readApprovalCode } from "./step-up.ts";
+import { talkBindings } from "./talk.ts";
 import { ticketBindings } from "./tickets.ts";
 import { workBindings } from "./work.ts";
 
@@ -35,7 +36,7 @@ export async function openItems(
   });
   const data = env.FACTORY_DATA_ROOT;
   if (data !== undefined && !isAbsolute(data)) throw new StartError("FACTORY_DATA_ROOT must be an absolute folder.");
-  const checks = await openChecks(env);
+  const checks = await openChecks(env, login.password);
   const passed = new Map<ProjectId, ReadonlySet<Digest>>();
   const checked: NonNullable<HostQuestions["checked"]> = async ({ projectId, passed: pins }) => {
     passed.set(projectId, new Set(pins));
@@ -50,6 +51,7 @@ export async function openItems(
     ...resultBindings(db, files),
     ...intakeBindings({ db, servingBuild, source, passed }),
     ...workBindings(db, servingBuild),
+    ...talkBindings(db, servingBuild),
     ...spendBindings(db),
     ...commandBindings(approving),
     ...ticketBindings(db, source),

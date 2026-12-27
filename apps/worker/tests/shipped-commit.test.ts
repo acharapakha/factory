@@ -213,6 +213,7 @@ const RETURNED_WRITER = `
     returns: async () => history,
     shipRecord: async (kind, id) => kind === "automatic_return" ? { body: records.get(id) } : null,
     shipRecords: async () => [],
+    pendingRemarks: async () => [],
   };
   const resume = (overrides = {}) => resolver.earlier(writer, { ...read, ...overrides });
   const ships = () => resolver.source(scope, read);

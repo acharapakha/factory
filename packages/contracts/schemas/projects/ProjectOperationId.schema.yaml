@@ -41,6 +41,7 @@ enum:
   - GetWorkReason
   - GetWorkReview
   - GetWorkStatus
+  - GetWriterTalk
   - HumanReport
   - IssueApprovalChallenge
   - IssueSettingsChallenge

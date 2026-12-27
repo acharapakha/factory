@@ -65,6 +65,28 @@ test("runs on the granted host and returns the committed result", async () => {
   }
   assert.equal(f.executions[0]?.turnContentDigest, turnContentDigest);
   assert.equal(f.commits[0]?.journalRef, "journal");
+
+  // An older worker scheduled the transition directly after commit, without a patch marker.
+  const events = histories[0]?.events;
+  assert.ok(events);
+  const index = events.findIndex(
+    (e) => e.activityTaskScheduledEventAttributes?.activityType?.name === "session.readTurn.v1",
+  );
+  const read = events[index];
+  assert.ok(read?.activityTaskScheduledEventAttributes);
+  const before = events.slice(0, index).findLastIndex((e) => e.workflowTaskCompletedEventAttributes) + 1;
+  const first = events[before];
+  assert.ok(first?.eventId);
+  const legacy = events.slice(0, before);
+  legacy.push({
+    ...read,
+    eventId: first.eventId,
+    activityTaskScheduledEventAttributes: {
+      ...read.activityTaskScheduledEventAttributes,
+      activityType: { name: "session.recordTransition.v1" },
+    },
+  });
+  await Worker.runReplayHistory({ workflowBundle: lab.bundle }, { events: legacy }, `run/${f.start.runId}`);
 });
 
 function readyProfile(profileId: string = selected.profileId, providerAccountRef = "account", pollQuota = true) {
@@ -3281,6 +3303,58 @@ test("replays a recorded history from before summary isolation, both mid-run and
     await Worker.runReplayHistory({ workflowBundle: lab.bundle }, { events: slice }, "run/recorded");
 });
 
+// A normal end closes the host. A remark that won at checkpoint needs a new attempt on the same host.
+test("a late remark restarts the writer and only the second result finishes the run", async () => {
+  const f = fixture();
+  const provision = f.fakes["session.provision.v1"];
+  assert.ok(provision);
+  const sessions = new Set<string>();
+  f.fakes["session.provision.v1"] = async (receipt) => {
+    sessions.add(receipt.sessionId);
+    return provision(receipt);
+  };
+  f.fakes["session.readTurn.v1"] = async (i) => ({
+    ...i,
+    askIds: [],
+    checkIns: [],
+    failureObservations: [],
+    ...(i.logicalTurn.logicalTurnSeq === 1
+      ? { turnOutcome: "continue" as const, restart: true }
+      : { turnOutcome: "result" as const, resultRef: "second" }),
+  });
+  const { result } = await lab.run(f);
+  assert.deepEqual(result, { variant: "completed", runId: f.start.runId, resultRef: "second" });
+  assert.equal(sessions.size, 2);
+  assert.notEqual(f.commits[0]?.fence.attemptId, f.commits[1]?.fence.attemptId);
+});
+
+// The restart leaves no session behind. With one turn per history, only what is carried over names the account.
+test("a role keeps its account and host when a remark restarts it at the end of a history", async () => {
+  const f = fixture();
+  const run = roleRun(f);
+  f.snapshot.values["run.turns_per_history"] = 1;
+  const asked: ProfileChoiceRequest[] = [];
+  f.fakes["scheduling.chooseProfile.v1"] = async (request) => {
+    asked.push(request);
+    return { ...selected, skipped: [] };
+  };
+  f.fakes["session.readTurn.v1"] = async (i) => ({
+    ...i,
+    askIds: [],
+    checkIns: [],
+    failureObservations: [],
+    ...(i.logicalTurn.logicalTurnSeq === 1
+      ? { turnOutcome: "continue" as const, restart: true }
+      : { turnOutcome: "result" as const, resultRef: "second" }),
+  });
+  const { result, histories } = await lab.run(run);
+  assert.deepEqual(result, { variant: "completed", runId: f.start.runId, resultRef: "second" });
+  assert.ok(histories.length > 1);
+  assert.deepEqual(
+    asked.map((i) => i.profileId),
+    [undefined, selected.profileId],
+  );
+});
 // These runs had already waited for settings or polled a blocked account before the worker changed.
 for (const name of ["refused", "quota"])
   test(`replays the earlier profile wait for ${name}`, async () => {

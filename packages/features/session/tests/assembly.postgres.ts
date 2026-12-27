@@ -305,6 +305,7 @@ test("the same facts give the same launch digest, and another skill, model or im
   files.clear();
   assert.deepEqual(await assemble(request), receipt);
   const expected: LaunchContent = {
+    writer: true,
     workspace,
     model: "model",
     effort: "high",

@@ -167,7 +167,7 @@ async function ownerCommands(t: TestContext) {
 
 // Why: the API stores the owner's reason even when there is no tool server.
 async function protectedValues(t: TestContext) {
-  const { owner, grant, openAsClient, stop, factory } = await setup(t);
+  const { owner, grant, openAsClient, stop, factory, options } = await setup(t);
   const itemId = "item-private";
   await seedItem(await openAsClient(), itemId);
   const commandId = "retry";
@@ -193,6 +193,7 @@ async function protectedValues(t: TestContext) {
     .toString("base64")
     .replace(/(.{8})/g, "$1\n");
   for (const reason of [
+    options.password.revealText(),
     "Fix double encoding like %252520 in query string",
     "owner@example.invalid",
     "OTHER@Example.invalid",

@@ -1,0 +1,26 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:WriterTalk:1
+title: WriterTalk
+$comment: "lifecycle: draft."
+description: >-
+  The owner's remarks in order. Only a run named here may receive a new remark.
+  Received means that the writer committed the turn with the remark in its input.
+type: object
+additionalProperties: false
+required: [itemId, revision, entries]
+properties:
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  revision: { $ref: "urn:factory:common:Id:1" }
+  runId: { $ref: "urn:factory:common:RunId:1" }
+  entries:
+    type: array
+    maxItems: 32
+    items:
+      type: object
+      additionalProperties: false
+      required: [id, runId, text, state]
+      properties:
+        id: { $ref: "urn:factory:common:Id:1" }
+        runId: { $ref: "urn:factory:common:RunId:1" }
+        text: { type: string, minLength: 1, maxLength: 65536 }
+        state: { type: string, enum: [pending, received, cancelled] }

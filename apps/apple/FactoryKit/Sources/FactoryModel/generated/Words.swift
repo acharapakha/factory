@@ -98,6 +98,8 @@ enum Words {
     "cancelled.unknown": Sentence(now: "Cancelled. The reason is unknown.", next: "nothing more happens with this item. A new start of the ticket makes a new one."),
   ]
   static let reasons: [String: String] = [
+    "writer_finished": "The writer has finished. Use send-back at approval.",
+    "conversation_full": "The conversation is full.",
     "ci_wait_exhausted": "Time ran out before the checks and merge finished. Check the pull request before starting the ticket again.",
     "ci_returns_exhausted": "Checks failed after the ticket used both returns. Review the open pull request and fix the remaining failure there.",
     "ci_return_unconfirmed": "The factory could not confirm whether it saved the failed check for the agent. Check the pull request and the worker before starting again.",

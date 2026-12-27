@@ -8,6 +8,8 @@ const NOT_AS_CHECKED =
 
 /** What a stored reason means for the owner. The code itself is always shown with it. */
 export const REASONS = new Map<string, string>([
+  ["writer_finished", "The writer has finished. Use send-back at approval."],
+  ["conversation_full", "The conversation is full."],
   // Why an item ended.
   [
     "ci_wait_exhausted",

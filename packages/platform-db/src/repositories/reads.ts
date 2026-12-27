@@ -9,6 +9,7 @@ import { bodiesOfItems, read as effect } from "../statements/effects.ts";
 import { startedItems } from "../statements/intakes.ts";
 import * as items from "../statements/items.ts";
 import { missingWorkflows } from "../statements/lost-items.ts";
+import { continuation, remarks } from "../statements/remarks.ts";
 import { itemAttemptUsage, itemTurns, itemUsage, runResult } from "../statements/runs.ts";
 import { lastSnapshot, snapshotByRef } from "../statements/settings.ts";
 import * as ship from "../statements/ship.ts";
@@ -51,6 +52,10 @@ export function reads(tx: Tx, projectId: string) {
       (await tx.query(items.earlierPass, known(itemId), known(assignmentId), known(traversalId)))[0] ?? null,
     /** The journal of the turn that gave the run's result. */
     runResult: async (runId: string) => (await tx.query(runResult, known(runId)))[0] ?? null,
+    continuation: async (runId: string) => (await tx.query(continuation, known(runId)))[0] ?? null,
+    async pendingRemarks(itemId: string) {
+      return (await tx.query(remarks, known(itemId))).filter((r) => r.state === "pending").map((r) => r.id);
+    },
     stageOutputs: (itemId: string) => tx.query(items.outputs, known(itemId)),
     settingsLayer: async (source: Source) => (await latest(tx, projectId, source)) ?? null,
     /** The settings last resolved for the project on this machine. */
