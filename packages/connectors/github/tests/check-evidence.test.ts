@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
-import { type CheckLogs, githubCodeHost } from "@acharapakha/factory-connectors/github";
+import { type CheckLogs, githubCodeHost, type ObserveAttempts } from "@acharapakha/factory-connectors/github";
 import type { CheckEntry } from "@acharapakha/factory-ports/code-host";
 
 const repo = { owner: "octo", name: "widget" };
@@ -150,10 +150,10 @@ function fixture(timeoutMs = 15000, hostname = "github.com") {
     baseSha,
     checks: { headSha, overall: "failed" as const, entries },
   });
-  const read = async (entries?: readonly CheckEntry[]) => {
+  const read = async (entries?: readonly CheckEntry[], observe?: ObserveAttempts) => {
     const host = open();
     try {
-      return await host.readCheckEvidence(input(entries));
+      return await host.readCheckEvidence(input(entries), observe);
     } finally {
       await host.dispose();
     }
@@ -248,6 +248,94 @@ test("binds carried-over jobs to the attempts that ran them", async () => {
 
   f.json(f.head.path, { total_count: 1, jobs: [{ ...f.head.job, run_attempt: 1 }] });
   assert.deepEqual(await f.read(), { kind: "unavailable", reason: "identity_unknown" });
+});
+
+function rerun() {
+  const f = fixture();
+  const first = f.head.path.replace("/2/", "/1/");
+  const check = { ...f.head.check, id: 30, url: `${root}/check-runs/30` };
+  const job = { ...f.head.job, id: 40, url: `${root}/actions/jobs/40`, run_attempt: 1, check_run_url: check.url };
+  f.json(check.url, check);
+  f.json(first, { total_count: 1, jobs: [job] });
+  const reports: Parameters<ObserveAttempts>[] = [];
+  const read = () => f.read([aggregate, entry], (...args) => reports.push(args));
+  return { ...f, first, job, check, reports, read };
+}
+
+test("reports the exact matrix job on each attempt that ran it and only its effective base", async () => {
+  const f = rerun();
+  f.head.run.run_attempt = 3;
+  f.head.job.run_attempt = 3;
+  f.summary.run_attempt = 3;
+  f.json(f.head.path.replace("/2/", "/3/"), { total_count: 2, jobs: [f.summary, f.head.job] });
+  const other = { ...f.job, id: 39, url: `${root}/actions/jobs/39`, name: "package (web) / test" };
+  f.json(f.head.path, { total_count: 1, jobs: [{ ...other, id: 38, url: `${root}/actions/jobs/38`, run_attempt: 2 }] });
+  f.json(f.first, { total_count: 2, jobs: [other] }, { link: `<${f.first}&page=2>; rel="next"` });
+  f.json(`${f.first}&page=2`, { total_count: 2, jobs: [f.job] });
+  const result = await f.read();
+  assert.equal(result.kind, "available");
+  assert.ok(!("attempts" in result));
+  const latest = { ...result.failed, name, conclusion: "failure" };
+  const earlier = { ...latest, attempt: 1, jobId: 40, checkRunId: 30 };
+  assert.deepEqual(f.reports, [[[latest, earlier], [{ ...result.passed, name, conclusion: "success" }]]]);
+  assert.deepEqual(
+    f.calls.filter((c) => c.url.endsWith("/logs")).map((c) => c.url),
+    [api],
+  );
+});
+
+test("an earlier attempt without the job adds no observation", async () => {
+  const f = rerun();
+  f.json(f.first, { total_count: 0, jobs: [] });
+  assert.equal((await f.read()).kind, "available");
+  assert.deepEqual(
+    f.reports.map(([head]) => head.map((j) => j.attempt)),
+    [[2]],
+  );
+});
+
+test("a previous success stays a success through a login retry", async () => {
+  const f = rerun();
+  f.check.conclusion = f.job.conclusion = "success";
+  f.answers.set(api, () => (f.logins.length === 1 ? new Response(null, { status: 401 }) : Response.redirect(signed)));
+  assert.equal((await f.read()).kind, "available");
+  assert.deepEqual(
+    f.reports.map(([head]) => head.map((j) => j.conclusion)),
+    [["failure", "success"]],
+  );
+});
+
+test("incomplete or conflicting earlier attempts withhold the whole history before downloading", async () => {
+  const changes: ((f: ReturnType<typeof rerun>) => unknown)[] = [
+    (f) => f.answers.delete(f.first),
+    (f) => Object.assign(f.job, { run_attempt: 2 }),
+    (f) => Object.assign(f.check, { head_sha: baseSha }),
+    (f) => Object.assign(f.job, { check_run_url: f.head.check.url }),
+    (f) => Object.assign(f.job, { id: f.head.job.id, url: f.head.job.url }),
+    (f) => {
+      f.job.conclusion = f.check.conclusion = "unknown";
+    },
+    (f) =>
+      f.json(f.first, {
+        total_count: 2,
+        jobs: [f.job, { ...f.job, id: 39, url: `${root}/actions/jobs/39` }],
+      }),
+  ];
+  for (const change of changes) {
+    const f = rerun();
+    change(f);
+    assert.deepEqual(await f.read(), { kind: "unavailable", reason: "identity_unknown" }, String(change));
+    assert.deepEqual(f.reports, []);
+    assert.ok(!f.calls.some((c) => c.url.endsWith("/logs")));
+  }
+});
+
+test("a page from another attempt cannot prove that the matrix job was carried over", async () => {
+  const f = fixture();
+  f.base.run.run_attempt = 3;
+  f.json(f.base.path.replace("/2/", "/3/"), { total_count: 1, jobs: [{ ...f.base.job, name: "other" }] });
+  assert.deepEqual(await f.read(), { kind: "unavailable", reason: "base_unknown" });
+  assert.ok(!f.calls.some((c) => c.url.endsWith("/logs")));
 });
 
 test("only one redirect to a log host that GitHub publishes is allowed", async () => {

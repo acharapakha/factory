@@ -1431,6 +1431,7 @@ export {
   fetchWorkflowFilesAtCommit,
   gitObject,
   is404,
+  isCheckConclusion,
   isPositiveInt,
   lookupBranchRef,
   matchesFullName,

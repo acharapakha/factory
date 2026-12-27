@@ -10,7 +10,7 @@ import type {
   CodeHostUnknownFact,
 } from "@acharapakha/factory-ports/code-host";
 import { type Access, type PermissionSet, renewOnce } from "./access.ts";
-import { type CheckLogs, readEvidence } from "./check-evidence.ts";
+import { type CheckLogs, type ObserveAttempts, type Reading, readEvidence } from "./check-evidence.ts";
 import { fetchMergeRule, fetchRepoVisibility, gatherLiveFacts, type MergeRule, type ReadSession } from "./facts.ts";
 import { type GhLogin, ghBase, ghCredentials } from "./gh.ts";
 import { gitOperations } from "./git.ts";
@@ -43,7 +43,7 @@ import type { OpenWriter } from "./write.ts";
 /** For a stand-in of this host, which has to judge its checks in the same way. */
 export { judgeChecks } from "@acharapakha/factory-ports/code-host";
 export { type ChangedFile, changedFiles } from "./changed-files.ts";
-export type { CheckLogs } from "./check-evidence.ts";
+export type { CheckLogs, ObserveAttempts } from "./check-evidence.ts";
 export type { MergeRule } from "./facts.ts";
 export type { GhExec, GhLogin } from "./gh.ts";
 export { NON_FAST_FORWARD } from "./git.ts";
@@ -109,6 +109,10 @@ interface Scope {
 }
 
 interface GitHubCodeHost extends CodeHost, CheckEvidenceReader {
+  readCheckEvidence(
+    input: Parameters<CheckEvidenceReader["readCheckEvidence"]>[0],
+    observe?: ObserveAttempts,
+  ): Promise<CheckEvidence>;
   checkAccess(repo: CodeHostRepo, permissionSet: PermissionSet): Promise<CodeHostResult<CodeHostGrantedPermissions>>;
   /** Makes or updates a bare copy of one branch on this host and gives the commit GitHub has now. */
   mirrorRepository(mirror: RepositoryMirror): Promise<CodeHostResult<{ readonly revision: string }>>;
@@ -468,7 +472,7 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
       canQuery: (name) =>
         gh
           ? entry.grantedPermissions.pull === "read" &&
-            ["contents", "pull_requests", "checks", "statuses"].includes(name)
+            ["contents", "pull_requests", "checks", "statuses", "actions"].includes(name)
           : Object.hasOwn(entry.grantedPermissions, name),
       get,
       getPages: (url) => pages(url, maxPages, get, aliases),
@@ -509,13 +513,13 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
     render: renderPr,
     liveFacts: (target) => gatherLiveFacts(openReadSession, now, target, runner),
     checkAccess,
-    async readCheckEvidence(input) {
+    async readCheckEvidence(input, observe) {
       if (!logs) return { kind: "unavailable", reason: "log_withheld" };
       const unknown = { kind: "unavailable", reason: "identity_unknown" } as const;
       try {
         const repo = { ...input.repo };
         const target = { ...input, checks: structuredClone(input.checks) };
-        const read = async (signal: AbortSignal, again: boolean): Promise<CheckEvidence> => {
+        const read = async (signal: AbortSignal, again: boolean): Promise<Reading> => {
           readCheckpoint();
           const token = await verifiedToken(repo, "read");
           if (!token.ok) return unknown;
@@ -529,13 +533,17 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
             },
           };
           const opened = await openReadSession(repo, login);
-          if (!opened.ok) return unknown;
+          if (!opened.ok || !opened.value.canQuery("actions")) return unknown;
           const session = opened.value;
           const visibility = await fetchRepoVisibility(session, repo.owner, repo.name);
           const evidence =
             visibility.status === "known"
-              ? await readEvidence(session, target, logs, (job, step) =>
-                  stepLog(transport, signal, login, session, job, step),
+              ? await readEvidence(
+                  session,
+                  target,
+                  logs,
+                  (job, step) => stepLog(transport, signal, login, session, job, step),
+                  observe !== undefined,
                 )
               : unknown;
           // A refused or expired login has to prove everything again, once.
@@ -543,7 +551,9 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
             ? read(signal, false)
             : evidence;
         };
-        return await withinRead(4 * timeoutMs, (signal) => read(signal, true));
+        const { attempts, ...evidence } = await withinRead(4 * timeoutMs, (signal) => read(signal, true));
+        if (attempts) observe?.(...attempts);
+        return evidence;
       } catch {
         return { kind: "unavailable", reason: "log_unavailable" };
       }
