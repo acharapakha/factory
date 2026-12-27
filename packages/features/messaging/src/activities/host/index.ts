@@ -16,7 +16,9 @@ export interface LaunchBinding {
   /** The program that the approved release names. */
   readonly cliDigest: Digest;
   /** Its bytes can stay the same when it only starts another program. */
-  readonly cliVersion: string | undefined;
+  readonly cliVersion: string;
+  readonly adapterVersion: string;
+  readonly configDigest: Digest;
 }
 
 /**
@@ -47,12 +49,27 @@ export function contentReaders(files: Pick<ArtifactStore, "get">) {
         assembly.assignmentId !== assignmentId ||
         assembly.sessionId !== sessionId ||
         assembly.runId !== runId ||
-        assembly.provider !== provider
+        assembly.provider !== provider ||
+        assembly.authorityCeilingRef !== receipt.authorityCeilingRef ||
+        assembly.sandboxImageDigest !== content.sandboxImageDigest
       )
         throw new Error("The assembly does not match its receipt");
-      const { profileId, cliDigest, resolvedComponents } = assembly;
-      const cliVersion = resolvedComponents.find(({ kind }) => kind === "cli")?.version;
-      return { receipt, content, profileId, cliDigest, cliVersion };
+      const { profileId, cliDigest, adapterDigest, resolvedComponents } = assembly;
+      const version = (kind: string, digest: Digest) => {
+        const matches = resolvedComponents.filter((ref) => ref.kind === kind);
+        if (matches.length !== 1 || matches[0]?.digest !== digest)
+          throw new Error("The assembly does not identify one program and configuration");
+        return matches[0].version;
+      };
+      return {
+        receipt,
+        content,
+        profileId,
+        cliDigest,
+        cliVersion: version("cli", cliDigest),
+        adapterVersion: version("adapter", adapterDigest),
+        configDigest: adapterDigest,
+      };
     },
     async readTurn(execution: TurnExecution): Promise<{ execution: TurnExecution; content: TurnContent }> {
       const content = verifyTurnContent(
