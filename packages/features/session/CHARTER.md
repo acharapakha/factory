@@ -223,7 +223,7 @@ A session host has no database. `./api` exports `hostStore({ db, principal, proj
 
 ### Host activities
 
-The read-only researcher can also return a triage finding or a single test for the unreleased bug route. `session.reproduce.v1` runs the sealed test on the original revision. The result is a report from untrusted code and cannot authorize shipping.
+The read-only researcher can also return a triage finding or a single test for the unreleased bug route. `session.reproduce.v1` runs the sealed test on the original revision. The result is a report from untrusted code and cannot authorize shipping. **Before the bug route is released,** the host must ask control after writing the reproduction's marker whether the item still holds its turn, as it does for a session. Until then an item whose workflow is terminated from outside can give up its slot just before the reproduction starts.
 
 `await createSessionHost(options)` opens one worker slot shared by all profiles of a project. A second run cannot take that slot until the first session ends. Pass its `activities` to `registerActivities`. Use a dedicated private root on persistent local storage, outside every container mount. One host owns each root. Hosts in one runner can share a proxy settings file. Only that process may write it. Each successful update also removes credentials whose revocation failed. After ten seconds without a result the runner reports `proxy_writer_stopped` and refuses all further updates to that file. Each refused update repeats the advice. Check the disk, then stop the factory and start it again with the same projects so the runner can recover their cleanup plans. Supply the same data root to the workspace and container connectors.
 
