@@ -6,7 +6,7 @@ import { after, before, describe, test } from "node:test";
 import { ApplicationFailure } from "@temporalio/workflow";
 import type { WorkItemSnapshot } from "../src/workflows/index.ts";
 import type { Fakes } from "./contract-checks.ts";
-import { AT, type Item, Lab, PROJECT, RELEASED, shippedType, stage, task } from "./harness.ts";
+import { AT, DIGEST, type Item, Lab, PROJECT, RELEASED, resolved, shippedType, stage, task } from "./harness.ts";
 
 const approvalPending = (state: WorkItemSnapshot) => state.approval?.state === "pending";
 const reviewRuns = (state: WorkItemSnapshot) =>
@@ -33,10 +33,46 @@ describe("the shipped type with a review", () => {
     assert.equal((await item.runStarts()).length, 2);
   };
 
-  for (const profile of ["default", "gives_up", "moves", "puzzles", "misfits"])
+  for (const profile of ["default", "gives_up", "moves", "puzzles", "misfits", "quota_reset_too_far"])
     test(`a review that ends as "${profile}" leads to the owner`, async () => {
       await lab.item(reviewed(profile), {}, delivers);
     });
+
+  // The reviewer may already have handed in a result when its runtime is revoked.
+  test("a completed review is repeated when its runtime is revoked during assessment", async () => {
+    const waiting = Promise.withResolvers<void>();
+    let first = true;
+    const calls: Fakes = {
+      "releases.resolveRuntime.v1": async ({ trigger }) =>
+        trigger.variant === "runtime_revoked" ? resolved("rt-2", 2) : resolved("rt-1"),
+      "pipeline.assessStage.v1": async ({ requestId, ...stageOf }) => {
+        if (stageOf.stageId === "review" && first) {
+          first = false;
+          await waiting.promise;
+        }
+        return { variant: "passed", evidence: { ...stageOf, assessmentRef: requestId, outputs: [], checkpoints: [] } };
+      },
+    };
+    await lab.item(reviewed("default"), calls, async (item) => {
+      await item.called("pipeline.assessStage.v1", 2);
+      await item.signal("pipeline.runtimeRevoked.v1", {
+        revocationId: "revo-1",
+        componentDigest: DIGEST,
+        scope: { projectId: PROJECT },
+        effectiveAt: AT,
+        affectedManifestRefs: ["rt-1"],
+      });
+      waiting.resolve();
+      await item.until("approval pending", approvalPending);
+      const reviews = (await item.runStarts()).filter((run) => run.assignmentId === "review-1");
+      assert.deepEqual(
+        reviews.map((run) => run.stageRuntime.runtimeManifestRef),
+        ["rt-1", "rt-2"],
+      );
+      await item.resolveApproval("approved");
+      assert.equal((await item.result()).item.tag, "closed");
+    });
+  });
 
   test("a review without the evidence of its stage leads to the owner", async () => {
     const finding: Fakes = {
@@ -146,10 +182,18 @@ describe("the shipped type with a review", () => {
     });
 
   // Why: nobody can list every way in which a run can fail. Only its own word lets the item go on without it.
-  for (const profile of ["breaks", "unproven_gives_up", "unproven_moves", "unproven_puzzles", "unproven_misfits"])
+  for (const profile of [
+    "breaks",
+    "unproven_gives_up",
+    "unproven_moves",
+    "unproven_puzzles",
+    "unproven_misfits",
+    "unproven_quota_reset_too_far",
+  ])
     test(`a review that ends as "${profile}" ends the item`, async () => {
       await lab.item(reviewed(profile), {}, async (item) => {
-        assert.partialDeepStrictEqual((await item.result()).item, { tag: "failed", reasonRef: "run_end_unproven" });
+        const end = await item.until("failure or approval", (s) => s.item.tag === "failed" || approvalPending(s));
+        assert.partialDeepStrictEqual(end.item, { tag: "failed", reasonRef: "run_end_unproven" });
       });
     });
 

@@ -134,6 +134,9 @@ const LINES: readonly (readonly [source: string | null, example: string, place: 
   ],
   ["Critical or not: unknown, because the factory has no judgment that belongs to this approval.", "", "box"],
   ["No second agent checked this change. Only you and the repository's checks stand before the merge.", "", "box"],
+  ["No valid review of this change is available. Only you can approve it.", "", "box"],
+  ["The reviewer raised an objection. Read it in the item's status before approving.", "", "box"],
+  ["A second agent reviewed this change and raised no objection. That does not approve it.", "", "box"],
 ];
 
 // Why: whoever decides reads the box and may skip the rest. A warning that is only in the long text is easily missed.
