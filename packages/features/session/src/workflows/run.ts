@@ -1002,7 +1002,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   }
 
   function withheld(reason: string | undefined) {
-    if (reason === "out_of_scope")
+    if (reason === "out_of_scope" && start.delegation?.variant === "helper")
       return ApplicationFailure.nonRetryable("The helper wrote outside its declared paths", reason);
     if (reason === "brief_withheld")
       return ApplicationFailure.nonRetryable("The research brief did not pass the secret scan", reason);

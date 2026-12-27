@@ -55,6 +55,10 @@ export interface LaunchContent {
          * @maxItems 64
          */
         allowedPaths: string[];
+        /**
+         * Original delegated head revision before this helper made any commits.
+         */
+        startHead?: string;
       }
     | {
         variant: "closing";

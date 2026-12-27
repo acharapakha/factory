@@ -151,10 +151,11 @@ export function objectiveDerivation(
 ): Derivation {
   // The owner's own words leave the content as it is. The ticket beside them is untrusted anyway.
   const all = [...sources.map(marked), ...words.map(({ labels }) => labels), ...received];
+  const uniqueSources = [...new Map(sources.map((s) => [s.id, s])).values()];
   return {
     labels: all.reduce(joinLabels, context),
     inputs: [
-      ...sources.map(({ id, digest }) => ({ kind: "artifact" as const, id, digest })),
+      ...uniqueSources.map(({ id, digest }) => ({ kind: "artifact" as const, id, digest })),
       ...words.map(({ citationId: id, textDigest: digest }) => ({ kind: "citation" as const, id, digest })),
     ],
     parentRefs: [...sources, ...words].map((s) => s.provenanceRef),

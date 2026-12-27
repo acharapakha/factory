@@ -16,7 +16,7 @@ import {
   readTogether,
   readTurnSources,
   recordTurnObjective,
-  StorageRefusal,
+  StorageError,
   scanMailbox,
   withheld,
 } from "@acharapakha/factory-platform-db";
@@ -46,7 +46,7 @@ async function settle<T>(work: Promise<T>): Promise<T> {
   try {
     return await work;
   } catch (error) {
-    if (error instanceof StorageRefusal) throw ApplicationFailure.nonRetryable(error.message, error.code);
+    if (error instanceof StorageError && error.final) throw ApplicationFailure.nonRetryable(error.message, error.code);
     throw error;
   }
 }
@@ -151,8 +151,15 @@ export function messagingActivities({ context, files }: MessagingOptions) {
     let delegationObjective: DelegationObjective | undefined;
     if (found.delegation) {
       const { delegation } = found;
-      const parent = await readTogether(context, (read) => read.delegation(delegation.parentRunId));
       const traversalId = item.route.at(-1)?.traversalId;
+      const { parent, reports } = await readTogether(context, async (read) => {
+        const parent = await read.delegation(delegation.parentRunId);
+        const reports =
+          parent && delegation.variant === "closing"
+            ? await read.helperReports(parent.itemId, parent.traversalId, parent.runId)
+            : [];
+        return { parent, reports };
+      });
       if (!parent?.completed || parent.itemId !== run.itemId || parent.traversalId !== traversalId)
         refuse("invalid_request", "Missing parent delegation");
       received.push(
@@ -178,15 +185,22 @@ export function messagingActivities({ context, files }: MessagingOptions) {
         const parts: Extract<DelegationObjective, { variant: "closing" }>["parts"][number][] = [];
         for (const [partIndex, part] of parent.plan.parts.entries()) {
           const end = parent.ends[partIndex];
-          if (!end) refuse("invalid_request", "Missing delegation part end");
+          if (!end) refuse("invalid_request", `Missing delegation end for part ${partIndex}`);
           if (end.outcome === "done" && end.head) headRevision = end.head.headRevision;
           let report: string | undefined;
           if ("reportRef" in end && end.reportRef !== undefined) {
-            if (!validateDigest(end.reportRef)) refuse("invalid_request", "Invalid helper report reference");
-            report = await text(end.reportRef);
-            const source = artifacts.find((a) => a.mediaKind === "helper_report" && a.digest === end.reportRef);
-            if (source) used.push(source);
-            else received.push({ untrusted: true, sensitive: false, uSources: [end.reportRef], sSources: [] });
+            if (!validateDigest(end.reportRef))
+              refuse("invalid_request", `Invalid helper report reference for part ${partIndex}`);
+            const produced = reports.find((r) => r.partIndex === partIndex);
+            if (!produced || produced.reportDigest !== end.reportRef)
+              refuse("invalid_request", `Missing helper report checkpoint for part ${partIndex}`);
+            const source = artifacts.find(
+              (a) =>
+                a.id === produced.checkpointId && a.mediaKind === "helper_report" && a.digest === produced.reportDigest,
+            );
+            if (!source) refuse("invalid_request", `Missing helper report artifact for part ${partIndex}`);
+            report = await text(produced.reportDigest);
+            used.push(source);
           }
           parts.push({
             partIndex,

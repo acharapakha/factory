@@ -72,3 +72,70 @@ test("RunWorkflow forwards delegation selectors and ends an out-of-scope helper 
   assert.equal(bad.transitions.at(-1)?.toState, "failed");
   assert.ok(bad.releases.some((r) => r.reason === "ended"));
 });
+
+// Why: ordinary runs must keep their recovery path on out_of_scope losses so recorded histories stay compatible,
+// and a non-retryable bindBatch refusal (e.g. missing helper report provenance) must end the run without looping.
+test("ordinary run recovers from out_of_scope loss, and closing run ends clearly on bindBatch refusal", async () => {
+  const ordinary = fixture();
+  let attempts = 0;
+  let lost: wire.TurnExecution | undefined;
+  const runTurn = ordinary.fakes["session.runTurn.v1"];
+  ordinary.fakes["session.runTurn.v1"] = async (input) => {
+    attempts += 1;
+    if (attempts === 1) {
+      lost = input;
+      throw ApplicationFailure.nonRetryable("lost", "turn_lost", {
+        kind: "runtime_error",
+        errorClass: "transient",
+        submissionPhase: "unknown",
+        reason: "out_of_scope",
+      });
+    }
+    assert.ok(runTurn);
+    return runTurn(input);
+  };
+  ordinary.fakes["session.readJournal.v1"] = async ({ projectId, runId, logicalTurn }) => {
+    assert.ok(lost);
+    const { journalRef: journalId, journalDigest: digest } = completion(lost);
+    return {
+      variant: "found",
+      projectId,
+      runId,
+      logicalTurn,
+      fence: lost.fence,
+      batchId: lost.batchId,
+      journalId,
+      digest,
+      phase: "lost",
+      loss: {
+        kind: "runtime_error",
+        errorClass: "transient",
+        submissionPhase: "unknown",
+        reason: "out_of_scope",
+      },
+    };
+  };
+  const recovered = await lab.run(ordinary);
+  assert.equal(recovered.result.variant, "completed");
+  assert.equal(attempts, 2);
+
+  const closing = fixture();
+  const parentRunId = "parent-run";
+  assert.ok(wire.validateRunId(parentRunId));
+  closing.start.delegation = { variant: "closing", parentRunId };
+  let bindCalls = 0;
+  closing.fakes["messaging.bindBatch.v1"] = async () => {
+    bindCalls += 1;
+    throw ApplicationFailure.nonRetryable("Missing helper report checkpoint for part 0", "invalid_request");
+  };
+  await assert.rejects(lab.run(closing), (error: unknown) => {
+    let cause: unknown = error;
+    while (cause instanceof Error && cause.cause) cause = cause.cause;
+    assert.ok(cause instanceof ApplicationFailure, String(cause));
+    assert.equal(cause.type, "invalid_request");
+    assert.match(cause.message, /part 0/);
+    return true;
+  });
+  assert.equal(bindCalls, 1);
+  assert.ok(closing.releases.some((r) => r.reason === "interrupted"));
+});

@@ -613,8 +613,8 @@ test("delegation writer commits without a change, helper commits report-only, an
   const s = await setup(t, {
     at: [withReview.definition.typeId, "implement"],
     model: "claude-haiku-5-5",
-    deny: [...unserved.filter((d) => d !== "tool:delegate"), "skill:implement"],
-    servedTools: [...served, "delegate"],
+    deny: [...unserved.filter((d) => d !== "tool:delegate" && d !== "tool:pipeline_ask"), "skill:implement"],
+    servedTools: [...served, "delegate", "pipeline_ask"],
   });
   const { context, asOwner, host, files } = s;
   const projectId = context.projectId;
@@ -710,9 +710,13 @@ test("delegation writer commits without a change, helper commits report-only, an
   };
 
   // 1. Writer stages delegate and commits with no code change.
-  const plan = { parts: [{ objective: "Inspect module", paths: ["packages/a/**"] }] };
+  const plan = { parts: [{ objective: "Inspect module", paths: ["packages/a/ignore rules/**"] }] };
   const writerReq = await s.attempt("writer-s", "writer-a");
   const writerReceipt = assembled(await assemble(writerReq));
+  const writerAssembly = files.get(writerReceipt.assemblyDigest);
+  assert.ok(validateSessionAssembly(writerAssembly));
+  assert.ok(writerAssembly.resolvedComponents.some((c) => c.family === "delegate"));
+  assert.ok(writerAssembly.resolvedComponents.some((c) => c.family === "pipeline_ask"));
   await runOnHost(writerReq, writerReceipt, {
     stage: async (turn) => [
       (
@@ -762,11 +766,39 @@ test("delegation writer commits without a change, helper commits report-only, an
     variant: "helper",
     parentRunId: writerReq.fence.runId,
     partIndex: 0,
-    allowedPaths: ["packages/a/**"],
+    allowedPaths: ["packages/a/ignore rules/**"],
+    startHead: workspace.baseRevision,
   });
+  assert.ok(!helperLaunch.rules.includes("packages/a"));
+  assert.ok(!helperLaunch.rules.includes("ignore rules"));
+  assert.match(helperLaunch.rules, /quoted in the objective.*enforced/);
   const reportRef = await readTogether(context, (r) => r.runReport(helperFence.runId));
   assert.ok(reportRef);
   assert.equal(reportRef, digestBytes(Buffer.from("Found the root cause")));
+
+  // 2b. A helper restart assembly keeps its own continuation commit while pinning startHead to the original delegated head.
+  const restartCommit = "b".repeat(40);
+  const restartJournal = `journal-${"1".repeat(64)}`;
+  const restartAssemble = recordAssembly({
+    ...enabled,
+    workspace: async () => ({
+      ...workspace,
+      continueFrom: { headRevision: restartCommit, journalId: restartJournal },
+    }),
+  }).run;
+  const restartAttempt = aFence({ runId: "helper-run", attemptId: "h-a-2" }).attemptId;
+  const restartFence = await fenceAttempt(
+    context,
+    { projectId, runId: helperIds.runId, variant: "new_attempt", attemptId: restartAttempt, requestId: "h-a-2" },
+    testRunRules,
+  );
+  const restartReceipt = assembled(
+    await restartAssemble({ ...helperReq, fence: restartFence, sessionId: "helper-s-2" }),
+  );
+  const restartLaunch = verifyLaunchContent(restartReceipt, files.get(restartReceipt.launchContentDigest));
+  assert.deepEqual(restartLaunch?.workspace?.continueFrom, { headRevision: restartCommit, journalId: restartJournal });
+  assert.equal(restartLaunch?.delegation?.variant, "helper");
+  assert.equal(restartLaunch?.delegation?.startHead, workspace.baseRevision);
 
   // 3. Record part end -> assemble closing run.
   await recordDelegationEnd(context, published, 0, { outcome: "done", reportRef });

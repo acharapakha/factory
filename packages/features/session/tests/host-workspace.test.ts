@@ -5,6 +5,7 @@ import fs from "node:fs/promises";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { type ChangeSummary, validateRunId } from "@acharapakha/factory-contracts";
+import { ok } from "@acharapakha/factory-contracts/kernel";
 import { removeEndedMirrors } from "../src/activities/host/index.ts";
 import { execution, fixtureHost, hash, secondEmail } from "./host-fixture.ts";
 
@@ -408,6 +409,7 @@ test("a helper commits inside its paths with a report, or finishes report-only w
   assert.equal(summary?.baseRevision, parent.baseRevision);
   assert.deepEqual(summary?.files.map(({ path }) => path).sort(), ["inside/part.txt", "outside/writer.txt"]);
   assert.deepEqual(committed.kept, ["Implemented inside/part.txt"]);
+  assert.deepEqual(committed.released, []);
   const journal1 = JSON.parse(readFileSync(join(committed.root, `${r1.journalRef}.json`), "utf8")) as {
     reportDigest?: string;
     summaryDigest?: string;
@@ -425,6 +427,7 @@ test("a helper commits inside its paths with a report, or finishes report-only w
   assert.equal(r2.wipCommit, undefined);
   assert.deepEqual(reportOnly.errors, []);
   assert.deepEqual(reportOnly.kept, ["Checked files, no edits needed"]);
+  assert.deepEqual(reportOnly.released, []);
   const journal2 = JSON.parse(readFileSync(join(reportOnly.root, `${r2.journalRef}.json`), "utf8")) as {
     reportDigest?: string;
     summaryDigest?: string;
@@ -553,4 +556,234 @@ test("a closing run adopts an unchanged in-pass head with its own mirror and sum
   assert.equal(saved?.summary.baseRevision, parent.baseRevision);
   assert.equal(saved?.summary.headRevision, parent.parentHead);
   assert.ok(saved && existsSync(saved.mirror));
+});
+
+// Why: an existing symlink in the commit tree must not let a helper link escape scope, and symlink cycles must fail.
+test("helper symlink traversal through an existing tree link or cycle is refused while a plain link passes", async (t) => {
+  const parent = await prepareParentHead(t);
+  // Seed an existing base symlink inside/alias -> ../outside in the parent head.
+  const baseWithLink = delegatedHost(t, parent, { variant: "closing", parentRunId }, (ws) => {
+    symlinkSync("../outside", join(ws, "inside", "alias"));
+    git(ws, "add", ".");
+    git(ws, "commit", "-qm", "base alias");
+  });
+  let aliasMirror = "";
+  baseWithLink.options.stage = async (_id, _s, _d, path) => {
+    aliasMirror = path;
+  };
+  const setupHost = await baseWithLink.open();
+  await setupHost.ready();
+  const setupRes = await setupHost.run(execution);
+  await setupHost.end();
+  assert.equal(setupRes.variant, "completed");
+  assert.ok(setupRes.wipCommit);
+  const aliasedParent = { baseRevision: parent.baseRevision, parentHead: setupRes.wipCommit, mirror: aliasMirror };
+
+  for (const [label, mutate] of [
+    [
+      "target traversing existing base symlink",
+      (ws: string) => {
+        symlinkSync("alias/writer.txt", join(ws, "inside", "new"));
+        git(ws, "add", ".");
+        git(ws, "commit", "-qm", "through alias");
+      },
+    ],
+    [
+      "target landing on existing base symlink",
+      (ws: string) => {
+        symlinkSync("alias", join(ws, "inside", "new"));
+        git(ws, "add", ".");
+        git(ws, "commit", "-qm", "to alias");
+      },
+    ],
+    [
+      "mutual symlink circle",
+      (ws: string) => {
+        symlinkSync("b", join(ws, "inside", "a"));
+        symlinkSync("a", join(ws, "inside", "b"));
+        git(ws, "add", ".");
+        git(ws, "commit", "-qm", "circle");
+      },
+    ],
+    [
+      "self symlink circle",
+      (ws: string) => {
+        symlinkSync("loop", join(ws, "inside", "loop"));
+        git(ws, "add", ".");
+        git(ws, "commit", "-qm", "self circle");
+      },
+    ],
+    [
+      "directory ancestor circle",
+      (ws: string) => {
+        symlinkSync(".", join(ws, "inside", "loop"));
+        git(ws, "add", ".");
+        git(ws, "commit", "-qm", "dir circle");
+      },
+    ],
+  ] as const) {
+    const f = delegatedHost(
+      t,
+      aliasedParent,
+      { variant: "helper", parentRunId, partIndex: 0, allowedPaths: ["inside/**"] },
+      mutate,
+    );
+    const a = await f.open();
+    await a.ready();
+    await assert.rejects(
+      a.run(execution),
+      (error: { details?: { reason?: string }[] }) => error.details?.[0]?.reason === "out_of_scope",
+      label,
+    );
+    assert.deepEqual(f.kept, []);
+    await a.end();
+  }
+
+  // Plain link to a regular file inside allowedPaths is still accepted.
+  const okHost = delegatedHost(
+    t,
+    aliasedParent,
+    { variant: "helper", parentRunId, partIndex: 0, allowedPaths: ["inside/**"] },
+    (ws) => {
+      symlinkSync("a.txt", join(ws, "inside", "ok-link"));
+      git(ws, "add", ".");
+      git(ws, "commit", "-qm", "plain link");
+    },
+  );
+  okHost.state.reply = "Added link";
+  const a = await okHost.open();
+  await a.ready();
+  const res = await a.run(execution);
+  await a.end();
+  assert.equal(res.variant, "completed");
+  assert.equal(res.wipCommit, okHost.state.head);
+});
+
+// Why: helper transcripts must never be stored before checks pass, and a pattern secret in the report must be
+// reported as a secret even when the commit is also out of scope.
+test("helper pattern-only secret in report is withheld before path scope check and stores no transcript", async (t) => {
+  const parent = await prepareParentHead(t);
+  const f = delegatedHost(
+    t,
+    parent,
+    { variant: "helper", parentRunId, partIndex: 0, allowedPaths: ["inside/**"] },
+    (ws) => {
+      writeFileSync(join(ws, "outside", "extra.txt"), "out of scope");
+      git(ws, "add", ".");
+      git(ws, "commit", "-qm", "out");
+    },
+  );
+  f.state.reply = "Found secret PATTERN_SECRET_VALUE";
+  const baseOutput = f.options.output;
+  f.options.output = (receipt) => ({
+    ...baseOutput(receipt),
+    scanner: {
+      scan: async (bytes) =>
+        ok(
+          Buffer.from(bytes).includes("PATTERN_SECRET_VALUE")
+            ? [{ kind: "rule", rule: "fixture", startLine: 1, endLine: 1, startColumn: 1, endColumn: 20 }]
+            : [],
+        ),
+    },
+  });
+  const a = await f.open();
+  await a.ready();
+  await assert.rejects(a.run(execution), (error: { details?: { reason?: string }[] }) => {
+    assert.equal(error.details?.[0]?.reason, "report_withheld");
+    return true;
+  });
+  assert.deepEqual(f.released, []);
+  assert.deepEqual(f.kept, []);
+  assert.ok(!f.steps.includes("stage"));
+  await a.end();
+});
+
+// Why: after a late remark forces a restart, an unchanged final turn must preserve and re-seal the helper's earlier commit.
+test("helper restart after late remark keeps and re-seals its earlier commit when the last turn adds nothing", async (t) => {
+  const parent = await prepareParentHead(t);
+  const turn1 = delegatedHost(
+    t,
+    parent,
+    { variant: "helper", parentRunId, partIndex: 0, allowedPaths: ["inside/**"], startHead: parent.parentHead },
+    (ws) => {
+      writeFileSync(join(ws, "inside", "part.txt"), "helper-work");
+      git(ws, "add", ".");
+      git(ws, "commit", "-qm", "helper commit");
+    },
+  );
+  let turn1Mirror = "";
+  turn1.options.stage = async (_id, _s, _d, path) => {
+    turn1Mirror = path;
+  };
+  const h1 = await turn1.open();
+  await h1.ready();
+  const r1 = await h1.run(execution);
+  await h1.end();
+  assert.equal(r1.variant, "completed");
+  assert.ok(r1.wipCommit);
+
+  // Turn 2 restarts from the helper's own commit (continueFrom) while startHead remains the original delegated head.
+  const turn2 = delegatedHost(
+    t,
+    { baseRevision: parent.baseRevision, parentHead: r1.wipCommit, mirror: turn1Mirror },
+    { variant: "helper", parentRunId, partIndex: 0, allowedPaths: ["inside/**"], startHead: parent.parentHead },
+    () => {},
+  );
+  turn2.state.reply = "Reviewed remark, earlier commit is complete";
+  let resealed: { summary: ChangeSummary; mirror: string } | undefined;
+  turn2.options.stage = async (_id, summary, _d, mirror) => {
+    resealed = { summary, mirror };
+  };
+  const h2 = await turn2.open();
+  await h2.ready();
+  const r2 = await h2.run(execution);
+  await h2.end();
+  assert.equal(r2.variant, "completed");
+  assert.equal(r2.wipCommit, r1.wipCommit);
+  assert.equal(resealed?.summary.headRevision, r1.wipCommit);
+  assert.equal(resealed?.summary.baseRevision, parent.baseRevision);
+  assert.ok(resealed && existsSync(resealed.mirror));
+  const j2 = JSON.parse(readFileSync(join(turn2.root, `${r2.journalRef}.json`), "utf8")) as {
+    summaryDigest?: string;
+    reportDigest?: string;
+  };
+  assert.ok(j2.summaryDigest);
+  assert.equal(j2.reportDigest, hash("Reviewed remark, earlier commit is complete"));
+});
+
+// Why: a report-only helper must provide non-blank text, while a helper that commits may leave report text empty.
+test("report-only helper refuses blank text while a committed helper allows empty text", async (t) => {
+  const parent = await prepareParentHead(t);
+  const delegation = { variant: "helper" as const, parentRunId, partIndex: 0, allowedPaths: ["inside/**"] };
+
+  for (const blank of ["", "   \n\t  "]) {
+    const empty = delegatedHost(t, parent, delegation, () => {});
+    empty.state.reply = blank;
+    const h = await empty.open();
+    await h.ready();
+    await assert.rejects(h.run(execution), (error: { details?: { reason?: string }[] }) => {
+      assert.equal(error.details?.[0]?.reason, "invalid_report");
+      return true;
+    });
+    assert.deepEqual(empty.kept, []);
+    await h.end();
+  }
+
+  const committed = delegatedHost(t, parent, delegation, (ws) => {
+    writeFileSync(join(ws, "inside", "part.txt"), "work");
+    git(ws, "add", ".");
+    git(ws, "commit", "-qm", "work");
+  });
+  committed.state.reply = "";
+  const h = await committed.open();
+  await h.ready();
+  const res = await h.run(execution);
+  await h.end();
+  assert.equal(res.variant, "completed");
+  assert.equal(res.wipCommit, committed.state.head);
+  assert.deepEqual(committed.kept, [""]);
+  const j = JSON.parse(readFileSync(join(committed.root, `${res.journalRef}.json`), "utf8")) as {
+    reportDigest?: string;
+  };
+  assert.equal(j.reportDigest, hash(""));
 });
