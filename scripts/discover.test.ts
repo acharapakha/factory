@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -86,4 +86,36 @@ test("discover selects what a pull request changes", (t) => {
   assert.deepEqual(selected("docs/page.md"), []);
   assert.deepEqual(selected("packages/one/cases.json"), ["one"]);
   assert.deepEqual(selected("scripts/tool.ts"), ["one", "other"]);
+});
+
+test("a viewer-only change selects the CLI terminal tests", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "discover-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const output = join(root, "output");
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+  const git = (...args: string[]) =>
+    execFileSync("git", ["-c", "user.name=Tester", "-c", "user.email=test@example.com", ...args], { cwd: root, env });
+  git("init", "--template=", "-b", "main");
+  writeFileSync(join(root, "package.json"), JSON.stringify({ name: "root", private: true }));
+  writeFileSync(join(root, "pnpm-workspace.yaml"), "packages: [apps/*]\n");
+  for (const app of ["cli", "other", "viewer"]) {
+    const dir = join(root, "apps", app);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: `@acharapakha/factory-${app}` }));
+  }
+  git("add", "--all");
+  git("commit", "-m", "Create independent apps");
+  writeFileSync(join(root, "apps/viewer/main.ts"), "");
+  git("add", "--all");
+  git("commit", "-m", "Change only the viewer");
+  execFileSync("bash", ["-c", run.replace(/^ {8}/gm, "")], {
+    cwd: root,
+    env: { ...env, GITHUB_OUTPUT: output, SINCE: "HEAD^" },
+  });
+  const packages = readFileSync(output, "utf8").match(/^packages=(.*)$/m)?.[1];
+  assert.ok(packages);
+  assert.deepEqual(
+    JSON.parse(packages).map(({ id }: { id: string }) => id),
+    ["cli", "viewer"],
+  );
 });

@@ -207,6 +207,8 @@ export interface TrackerUpdate {
   readonly state: "pending" | "sending" | "verifying" | "needs_owner";
   readonly reason: string | null;
   readonly claims: number;
+  /** Read back the outstanding claim without retrying it. */
+  readonly verifyOnly?: boolean;
 }
 interface TrackerFacts {
   intakeId: string;
@@ -346,9 +348,9 @@ export const supersedeEarlierTries = declare<[string, string, number], void>(
      and u.state in ('pending','needs_owner')`,
   () => {},
 );
-export const supersedeTrackerUpdates = declare<[string], void>(
+export const supersedeTrackerUpdates = declare<[string, TrackerUpdate["state"]], void>(
   "callback",
-  "update public.tracker_updates set state='superseded' where item_id=$1 and state in ('pending','needs_owner')",
+  "update public.tracker_updates set state='superseded' where item_id=$1 and state=$2",
   () => {},
 );
 

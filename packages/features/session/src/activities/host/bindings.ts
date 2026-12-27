@@ -114,6 +114,15 @@ export interface SessionHostOptions {
   workspace: Workspace;
   /** Dedicated to this host. Install observeTurns in the worker before sending it turns. */
   observer?: Worker;
+  /** Synchronous handoff only. The runner owns redaction and export outside the turn. */
+  tracing?: {
+    protect(...values: string[]): () => void;
+    start(
+      turn: Pick<TurnExecution, "logicalTurn" | "fence">,
+      provider: string,
+      model: string,
+    ): (failed: boolean) => void;
+  };
   proxy?: { containerId: string; settingsFile: string };
   repository(id: string): Promise<{ path: string; hosts: readonly string[] }>;
   skill(id: string): Promise<readonly { path: string; bytes: Uint8Array; executable: boolean }[]>;

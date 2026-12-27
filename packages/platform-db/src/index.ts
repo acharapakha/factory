@@ -143,6 +143,7 @@ export {
   readTurnSources,
   recordItemText,
   recordRunEvidence,
+  recordRunOutline,
   recordTurnObjective,
   withheld,
 } from "./repositories/run-evidence.ts";
@@ -183,4 +184,5 @@ export {
 } from "./repositories/tracker-updates.ts";
 export type { RunToken } from "./statements/assemblies.ts";
 export type { QuotaAccount, QuotaReading, QuotaRetry } from "./statements/quota.ts";
+export type { RunMetadata } from "./statements/run-evidence.ts";
 export type { ReservedTurn, StoredRunState } from "./statements/runs.ts";

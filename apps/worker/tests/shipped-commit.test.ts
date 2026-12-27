@@ -28,6 +28,7 @@ const SETUP = `
     delegation: async () => null,
     traversalRuns: async (_item, id) => stages[Number(id.slice(1))].runs.map((run, i) => ({ runId: id + "-" + i, ...run })),
     changeSummary: async (_item, head) => ({ baseRevision: head === joined?.headRevision ? joined.baseRevision : base }),
+    earlierLabels: async () => [],
     returns: async () => [],
     // The last pass is the one that ships.
     shipRecords: async () =>
@@ -251,7 +252,7 @@ test("a returned writer resumes the sealed change and ships the whole correction
     representationDigest: digest("previous"),
     traversalId: "red",
   };
-  for (const check of [CORRECTION, COMPARISON]) {
+  for (const check of [CORRECTION, COMPARISON, LABELS]) {
     execFileSync(process.execPath, ["--input-type=module", "--eval", RETURNED_WRITER + check], {
       cwd: new URL("../", import.meta.url),
       input: JSON.stringify({ root, journal, base, pushed, revised, final, amended, proof }),
@@ -289,6 +290,7 @@ const RETURNED_WRITER = `
       { runId: id, phase: "completed", assignmentId, headRevision: id === "previous" ? start : head },
     ],
     changeSummary: async (_, headRevision) => ({ repository: "repo", baseRevision: base, headRevision }),
+    earlierLabels: async () => [],
     runResult: async id => id === "previous" ? "journal-" + "2".repeat(64) : journal,
     returns: async () => history,
     shipRecord: async (kind, id) => kind === "automatic_return" ? { body: records.get(id) } : null,
@@ -357,6 +359,44 @@ const COMPARISON = `
     headRevision: pushed, paths: ["new.test.ts", "old.test.ts", "source.ts"],
   });
   await assert.rejects(facts("f".repeat(40)), /can't be read/);
+`;
+
+// The corrected pass did not read the first writer's source again. Both the gate and the broker still ship its work.
+const LABELS = `
+  import { cpSync } from "node:fs";
+  import { join } from "node:path";
+  const first = { untrusted: true, sensitive: false, uSources: ["outside"], sSources: [] };
+  const next = { untrusted: false, sensitive: true, uSources: [], sSources: ["private"] };
+  const expected = { ...first, sensitive: true, sSources: next.sSources };
+  const summaries = new Map([
+    [pushed, { baseRevision: base, headRevision: pushed, labels: first }],
+    [revised, { baseRevision: base, headRevision: revised, labels: next }],
+  ]);
+  read.changeSummary = async (_, revision) => summaries.get(revision);
+  read.earlierLabels = async (item, revision) =>
+    item === itemId && revision === revised ? [summaries.get(pushed).labels] : [];
+  const proposed = await resolves();
+  assert.deepEqual(proposed.labels, expected);
+  const { title, body } = proposed;
+  assert.deepEqual(await resolver.resolve({ scope }, read, { title, body }), proposed);
+  const facts = await resolver.facts({ scope }, await ships(), {
+    ...read,
+    settingsSnapshot: async () => ({ snapshot: { values: { "policy.protected_paths": [] } } }),
+    settingsLayer: async () => null,
+  });
+  assert.deepEqual(facts.changeSet.labels, expected);
+  assert.deepEqual(facts.evidence[0].ref.labels, expected);
+  assert.deepEqual(summaries.get(revised).labels.uSources, []);
+
+  // An owner return can ship a join. Only the writer's head has a recorded start.
+  history[0] = { kind: "sent_back", number: 1, recordId: "owner" };
+  const joined = { from: revised, previousBase: base, baseRevision: pushed, headRevision: final, mirror: "copy" };
+  cpSync(join(root, projectId, "host", journal + ".git"), join(root, projectId, "joined", "copy"), { recursive: true });
+  summaries.set(final, { baseRevision: pushed, headRevision: final, labels: next });
+  read.shipRecords = async () => [{ request: { traversalId: "ship", number: 1 }, result: { variant: "joined" }, joined }];
+  const afterJoin = await resolves();
+  assert.equal(afterJoin.headRevision, final);
+  assert.deepEqual(afterJoin.labels, expected);
 `;
 
 // Why: the program could have approved under older rules before the merge waited for checks.

@@ -2,7 +2,14 @@ import { validateId, validateItemId, validateSettingsSnapshotResult } from "@ach
 import type { ProjectContext } from "../bindings.ts";
 import { StorageRefusal } from "../errors.ts";
 import { read as approval } from "../statements/approvals.ts";
-import { direction, lastReview, researchResult, selectedRun, summary } from "../statements/assemblies.ts";
+import {
+  direction,
+  earlierLabels,
+  lastReview,
+  researchResult,
+  selectedRun,
+  summary,
+} from "../statements/assemblies.ts";
 import { agentSeconds, waitingForSlot } from "../statements/capacity.ts";
 import { head, priorActivity } from "../statements/core.ts";
 import { stageFinal } from "../statements/delegations.ts";
@@ -90,6 +97,8 @@ export function reads(tx: Tx, projectId: string) {
       if (!validateItemId(itemId)) invalid("Invalid ID");
       return (await tx.query(summary, itemId, known(headRevision)))[0] ?? null;
     },
+    earlierLabels: (itemId: string, headRevision: string) =>
+      tx.query(earlierLabels, known(itemId), known(headRevision)),
     bugInput: (itemId: string, stage: "reproduce" | "implement") => bugInput(tx, known(itemId), stage),
     untrustedReproduction: async (itemId: string, traversalId: string) =>
       (await tx.query(items.reproduction, known(itemId), known(traversalId)))[0] ?? null,

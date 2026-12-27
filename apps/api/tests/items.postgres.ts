@@ -555,7 +555,7 @@ test("a start records the verified channel with the original actor", async (t) =
 
 // Why: the owner's grant is the authority, and the record must still say that a chat acted, on no verified channel.
 test("a chat of the owner starts a ticket in its own name and reads what the owner reads", async (t) => {
-  const { client, start, owner, asOwner, projectId } = await setup(t);
+  const { client, start, owner, asOwner, projectId } = await setup(t, { scan: true });
   const chat = client("chat");
   const receipt = await start("by-chat", "EX-1", "chat");
   assert.equal(receipt.disposition, "applied");

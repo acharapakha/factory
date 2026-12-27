@@ -23,6 +23,7 @@ import { readApprovalCode } from "./step-up.ts";
 import { stepBindings } from "./steps.ts";
 import { talkBindings } from "./talk.ts";
 import { ticketBindings } from "./tickets.ts";
+import { trackerDelivery } from "./tracker-updates.ts";
 import { watchBindings } from "./watch.ts";
 import { workBindings } from "./work.ts";
 
@@ -90,10 +91,12 @@ export async function openItems(
   const { db: opened, close } = await openDatabase(login, 8);
   const database = chatReach(opened, logins.owner);
   const db = servedProjects(database, served);
-  const source = await projectSource(tracker, db, env).catch(async (error: unknown) => {
-    await close();
-    throw error;
-  });
+  const { source, delivery } = await projectSource(tracker, db, env)
+    .then((source) => ({ source, delivery: trackerDelivery(env, db, source) }))
+    .catch(async (error: unknown) => {
+      await close();
+      throw error;
+    });
   // Only approvals and a program's own receipts go through this.
   const approving = programReach(db, owner, passthrough, ready);
   const files = data === undefined ? undefined : fsArtifactStore({ root: join(data, "artifacts") });
@@ -142,5 +145,17 @@ export async function openItems(
       projectId,
       name: `project-${projectId}`,
     }));
-  return { bindings, checks, checked, runner, visibleProjects, close };
+  return {
+    bindings,
+    checks,
+    checked,
+    runner,
+    visibleProjects,
+    delivery,
+    stopReads: source.stopReads,
+    async close() {
+      await source.dispose();
+      await close();
+    },
+  };
 }

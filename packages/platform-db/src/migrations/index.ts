@@ -25,6 +25,7 @@ import { research } from "./research.ts";
 import { runEnd } from "./run-end.ts";
 import { evidenceInputs, runEvidence } from "./run-evidence.ts";
 import { runOrder } from "./run-order.ts";
+import { runOutline } from "./run-outline.ts";
 import { runs } from "./runs.ts";
 import { settings } from "./settings.ts";
 import { ship } from "./ship.ts";
@@ -75,5 +76,6 @@ export const migrations: readonly Expansion[] = [
   projectChanges,
   evidenceInputs,
   watchTiming,
+  runOutline,
   delegations,
 ];

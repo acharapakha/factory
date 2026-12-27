@@ -243,6 +243,13 @@ importers:
       '@acharapakha/factory-contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      '@modelcontextprotocol/server':
+        specifier: 2.6.0
+        version: 2.6.0
+    devDependencies:
+      '@modelcontextprotocol/client':
+        specifier: 2.6.0
+        version: 2.6.0
 
   apps/migrate:
     dependencies:
@@ -272,6 +279,15 @@ importers:
       '@acharapakha/factory-ports':
         specifier: workspace:*
         version: link:../../packages/ports
+
+  apps/viewer:
+    dependencies:
+      '@acharapakha/factory-connectors':
+        specifier: workspace:*
+        version: link:../../packages/connectors
+      '@acharapakha/factory-contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
 
   apps/web:
     dependencies:
