@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { ActivityContractError, validateContract } from "@acharapakha/factory-contracts";
 import { createQuotaStateActivity, quotaWrites } from "@acharapakha/factory-features/accounting/activities";
 import type { QuotaAccount } from "@acharapakha/factory-platform-db";
-import { aLogicalTurn } from "@acharapakha/factory-testkit";
+import { aFence, aLogicalTurn } from "@acharapakha/factory-testkit";
 import { ApplicationFailure } from "@temporalio/activity";
 
 const AT = "2026-12-22T12:00:00.000Z";
@@ -78,13 +78,13 @@ test("the oldest window bounds freshness and a missed poll invalidates even a re
 
 // A reset at or before the observation cannot date a new allowance or prove a limit has cleared.
 test("an invalid reset never grants a balance and a limit without a usable reset allows only a trial", async () => {
-  const at = async (now: string, limitReached: boolean) => {
+  const at = async (now: string, limitReached: boolean, resetsAt = AT) => {
     const window = {
       kind: "5h",
       unit: "percent" as const,
       remaining: limitReached ? 0 : 80,
       limitReached,
-      resetsAt: AT,
+      resetsAt,
     };
     return createQuotaStateActivity(
       async () => ({
@@ -100,9 +100,27 @@ test("an invalid reset never grants a balance and a limit without a usable reset
   };
   assert.equal((await at(AT, false)).availability, "unknown");
   assert.equal((await at(AT, true)).availability, "limited");
-  const trial = await at("2026-12-22T12:00:30.000Z", true);
+  const retry = "2026-12-22T12:00:30.000Z";
+  const trial = await at(retry, true);
   assert.equal(trial.availability, "unknown");
   assert.deepEqual(trial.windows, []);
+  assert.equal((await at(retry, true, "2026-12-30T12:00:00.000Z")).availability, "limited");
+  const distant = "2026-12-30T12:00:00.001Z";
+  assert.equal((await at(AT, true, distant)).windows[0]?.resetsAt, undefined);
+  assert.equal((await at(retry, true, distant)).availability, "unknown");
+});
+
+// Neither a successful turn nor a provider outage can set a plan deadline.
+test("only a limit can name a quota reset", async () => {
+  const logicalTurn = aLogicalTurn();
+  const resetsAt = "2026-12-22T13:00:00.000Z";
+  const record = quotaWrites({ projectId: logicalTurn.projectId })["usage.recordQuotaTurn.v1"];
+  for (const outcome of ["outage", "success"] as const) {
+    await assert.rejects(
+      record({ account: query, logicalTurn, fence: aFence(), observedAt: AT, outcome, resetsAt }),
+      invalid,
+    );
+  }
 });
 
 // Why: a non-canonical clock or malformed quota input must fail immediately as non-retryable invalid_request, never hang.

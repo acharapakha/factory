@@ -45,8 +45,15 @@ async function checkTime(tx: Tx, observedAt: C.Instant) {
   if (Date.parse(observedAt) > now + 60_000) invalid("Quota observation too far in the future");
 }
 
+type EarlyReset = (account: sql.QuotaAccount, observedAt: C.Instant, evidenceRef: C.Id) => boolean;
+
 // A delayed poll can still have a newer reading for one window. Never date a retained window by that poll.
-async function observe(tx: Tx, project: string, value: C.QuotaObservation): Promise<C.ObservationDisposition> {
+async function observe(
+  tx: Tx,
+  project: string,
+  value: C.QuotaObservation,
+  earlyReset?: EarlyReset,
+): Promise<C.ObservationDisposition> {
   const input = structuredClone(value);
   if (!C.validateContract("urn:factory:usage:QuotaObservation:1", input).ok) invalid("Invalid quota observation");
   const { provider, providerAccountRef, observedAt } = input;
@@ -76,13 +83,21 @@ async function observe(tx: Tx, project: string, value: C.QuotaObservation): Prom
     }
     if (!changed) return { variant: duplicate ? "duplicate" : "superseded", currentRevision };
     account.readings = [...readings.values()];
+    const { limit } = account;
+    if (
+      limit?.retryAt &&
+      limit.observedAt < observedAt &&
+      observedAt < limit.retryAt &&
+      earlyReset?.(structuredClone(account), observedAt, evidenceRef)
+    )
+      account.limit = { ...limit, retryAt: observedAt, earlyTrial: true };
   }
   return { variant: "accepted", revision: await save(tx, account) };
 }
 
 export const recordQuotaActivity = recordActivityWith(
   (tx, project) => ({
-    observe: (value: C.QuotaObservation) => observe(tx, project, value),
+    observe: (value: C.QuotaObservation, earlyReset?: EarlyReset) => observe(tx, project, value, earlyReset),
     async retry(
       query: C.QuotaQuery,
       cause: "limit" | "outage",
@@ -98,7 +113,11 @@ export const recordQuotaActivity = recordActivityWith(
       await checkTime(tx, observedAt);
       const prior = account[cause];
       if (prior && prior.observedAt > observedAt) return account.revision;
-      if (prior?.observedAt === observedAt && prior.consecutiveFailures >= consecutiveFailures) return account.revision;
+      if (prior?.observedAt === observedAt) {
+        if (prior.consecutiveFailures > consecutiveFailures) return account.revision;
+        const extendsWait = retryAt && prior.retryAt && retryAt > prior.retryAt;
+        if (prior.consecutiveFailures === consecutiveFailures && !extendsWait) return account.revision;
+      }
       account[cause] = retry;
       return save(tx, account);
     },

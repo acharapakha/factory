@@ -8,6 +8,16 @@ import { aFence, aLogicalTurn } from "@acharapakha/factory-testkit";
 
 const account = { provider: "claude", providerAccountRef: "subscription" };
 const at = (seconds: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, seconds)).toISOString();
+const room = { kind: "5h", unit: "percent", remaining: 80, limitReached: false } as const;
+const poll = (seconds: number) => ({
+  ...account,
+  variant: "observed" as const,
+  observedAt: at(seconds),
+  origin: "rpc" as const,
+  evidenceRef: `poll-${seconds}`,
+  windows: [room],
+  measurementQuality: "reported" as const,
+});
 
 async function setup(t: TestContext) {
   const { context } = await openProject(t);
@@ -88,15 +98,7 @@ test("one refusal per attempt, doubling after a failed trial and clearing after 
 // An outage has its own retry clock. A late successful turn cannot dismiss a longer plan limit.
 test("a successful trial clears only the elapsed cause and never revives a prior balance", async (t) => {
   const { observe, record, state, stored, turn } = await setup(t);
-  await observe({
-    ...account,
-    variant: "observed",
-    observedAt: at(0),
-    origin: "rpc",
-    evidenceRef: "poll",
-    windows: [{ kind: "5h", unit: "percent", remaining: 80, limitReached: false }],
-    measurementQuality: "reported",
-  });
+  await observe(poll(0));
   await record(turn(1, 1, "outage"));
   assert.equal((await state(30)).availability, "unavailable");
   assert.equal((await state(31)).availability, "unknown");
@@ -105,4 +107,62 @@ test("a successful trial clears only the elapsed cause and never revives a prior
   assert.equal((await stored())?.outage?.retryAt, null);
   assert.equal((await state(99)).availability, "limited");
   assert.equal((await state(100)).availability, "unknown");
+});
+
+// Other profiles sharing the account can have turns in flight when the first refusal arrives.
+test("overlapping refusals can extend a reset but only a failed trial increases backoff", async (t) => {
+  const { record, stored, turn } = await setup(t);
+  await record({ ...turn(1, 10, "limit"), resetsAt: "2099-12-31T23:59:59.000Z" });
+  assert.equal((await stored())?.limit?.retryAt, at(40));
+  await record(turn(2, 11, "limit"));
+  assert.equal((await stored())?.limit?.retryAt, at(40));
+  await record({ ...turn(3, 12, "limit"), resetsAt: at(300) });
+  assert.equal((await stored())?.limit?.retryAt, at(300));
+  await record(turn(4, 300, "limit"));
+  assert.equal((await stored())?.limit?.retryAt, at(360));
+});
+
+// A slower host can report the longest reset last. A committed trial still supersedes old evidence.
+test("a delayed reset extends an existing wait and cannot replace a newer success", async (t) => {
+  const { record, stored, turn } = await setup(t);
+  await record(turn(1, 11, "limit"));
+  await record({ ...turn(2, 10, "limit"), resetsAt: at(300) });
+  assert.deepEqual((await stored())?.limit, { observedAt: at(11), retryAt: at(300), consecutiveFailures: 1 });
+  await record(turn(3, 300, "success"));
+  await record({ ...turn(4, 9, "limit"), resetsAt: at(600) });
+  assert.equal((await stored())?.limit?.retryAt, null);
+});
+
+// A lagging provider can still report room during either kind of wait.
+test("a reading during a wait stays stale at the deadline", async (t) => {
+  const { observe, record, state, turn } = await setup(t);
+  await record(turn(1, 0, "outage"));
+  await observe(poll(5));
+  assert.equal((await state(30)).availability, "unknown");
+  await record(turn(2, 31, "limit"));
+  await observe(poll(35));
+  assert.equal((await state(36)).freshness, "stale");
+  assert.equal((await state(61)).availability, "unknown");
+  await observe(poll(62));
+  assert.equal((await state(62)).availability, "available");
+});
+
+// A plan may renew early. Only a complete provider reading can open a trial.
+test("an early reset permits a trial until the next refusal starts another wait", async (t) => {
+  const { observe, record, state, stored, turn } = await setup(t);
+  const both = [room, { ...room, kind: "7d" }];
+  await record({ ...turn(1, 0, "limit"), resetsAt: at(3600) });
+  await observe({ ...poll(119), windows: both });
+  await observe(poll(120));
+  await observe({ ...poll(121), windows: both, measurementQuality: "estimated" });
+  await observe({ ...poll(122), windows: [room, { ...room, kind: "7d", limitReached: true }] });
+  assert.equal((await stored())?.limit?.retryAt, at(3600));
+  await observe({ ...poll(123), windows: both });
+  assert.equal((await stored())?.limit?.retryAt, at(123));
+  assert.equal((await state(123)).availability, "unknown");
+  await observe({ ...poll(124), windows: both });
+  assert.equal((await state(124)).freshness, "stale");
+  await record(turn(2, 125, "limit"));
+  assert.equal((await stored())?.limit?.retryAt, at(185));
+  assert.equal((await state(125)).availability, "limited");
 });
