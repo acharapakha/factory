@@ -1,11 +1,14 @@
 // The apps for Mac and iPhone say what the terminal says. This writes the terminal's own words as Swift, and cases that
 // the Swift code has to answer like the terminal. The terminal's code is asked, never copied.
 import { changeText } from "../apps/cli/src/change-text.ts";
+import { ticketPreviewRefusal } from "../apps/cli/src/preview-refusal.ts";
 import { missingWorkflowCommand } from "../apps/cli/src/program.ts";
 import { FAMILIES, REASONS, reasonText } from "../apps/cli/src/reason-text.ts";
+import { refusalMessage } from "../apps/cli/src/refusal-message.ts";
 import { workText } from "../apps/cli/src/status-text.ts";
 import { span } from "../apps/cli/src/usage-text.ts";
 import { CRITICAL, FILES, fileCountPoint, HARMLESS, warningsIn } from "../apps/web/src/page/card-lines.ts";
+import { FAILURES } from "../apps/web/src/page/queue-view.ts";
 import { looks } from "../apps/web/src/page/view.ts";
 
 type Facts = Parameters<typeof workText>[0];
@@ -187,6 +190,8 @@ function statusCases(): readonly Case[] {
         JSON.stringify(known)
           .replaceAll("{names}", "unit:linux")
           .replaceAll("{stage}", "measure")
+          // Swift has a sentence of its own for a reason without words.
+          .replaceAll('"endReason":"{reason}"', '"endReason":"no_route"')
           .replaceAll(/\{(value|reason)\}/g, "something_new"),
       ),
   );
@@ -222,7 +227,10 @@ const CHANGES = [
   "+a\ttab and a \\ sign\n+plain \\ sign\n\n+cr\r\n",
   "+turned \u202e around\n+zero\u200bwidth\n+filler \u3164 and \ufe0f\n+\ufeffmark\n+soft\u00adhyphen\n+line\u2028end\n",
   "+tag \u{e0041}\n+emoji \u{1f469}\u200d\u{1f4bb}\n+é and e\u0301\n",
-  "diff --git a/b.png b/b.png\nGIT binary patch\nliteral 3\nKcmZQzU\n\nliteral 0\nHcmV?d00001\n\ndiff --git a/c b/c\n+c\n",
+  `diff --git a/b.png b/b.png\nnew file mode 100644\nindex ${"0".repeat(64)}..debaecd2438cb088fbf5f4740c5b416a0eaecebcd32da9ba43828131a6300a72\n` +
+    "GIT binary patch\nliteral 3\nKcmZQbOacG_Cji6%\n\nliteral 0\nHcmV?d00001\n\n" +
+    `diff --git a/c b/c\nnew file mode 100644\nindex ${"0".repeat(64)}..2abe107e3b1b618efafa0df5e5f1118e5bf86694eb8c185741e67795ae314aa4\n` +
+    "--- /dev/null\n+++ b/c\n@@ -0,0 +1 @@\n+c\n",
 ];
 const NOT_UTF8 = [Uint8Array.of(43, 0xff, 92, 65, 10, 43, 0xc3, 10), Uint8Array.of(43, 0xed, 0xa0, 0x80, 9, 10)];
 
@@ -245,16 +253,24 @@ const CARDS: readonly (readonly string[])[] = [
   ["  an indented first line", "Files changed: ٣", "MAKE A CRITICAL CHANGE. A rule says so.", "  a rule"],
 ];
 
+/** Refusals that come with no reason of their own. */
+const REFUSALS = [
+  ...["invalid_request", "unroutable", "quarantined", "scan_timeout", "IDEMPOTENCY_CONFLICT"].map(
+    (code) => [code, refusalMessage(code)] as const,
+  ),
+  ["ambiguous_uncertain", ticketPreviewRefusal("ambiguous_uncertain")] as const,
+];
+
 /** All that Swift has to answer like the TypeScript code. */
 export function wordCases(): string {
   const bytes = [...CHANGES.map((text) => new TextEncoder().encode(text)), ...NOT_UTF8];
   const cases = {
     now: new Date(NOW).toISOString(),
     status: statusCases().map((known) => ({ facts: known, ...said(known) })),
-    reasons: [...REASONS.keys(), "plan_rejected_x", "not_known", "ci_failed:unit"].map((code) => ({
-      code,
-      text: reasonText(code),
-    })),
+    reasons: [
+      ...[...REASONS.keys(), "plan_rejected_x", "ci_failed:unit"].map((code) => ({ code, text: reasonText(code) })),
+      ...REFUSALS.map(([code, text]) => ({ code, text: `${text} (${code})` })),
+    ],
     changes: bytes.map((change) => ({ bytes: Buffer.from(change).toString("base64"), ...changeText(change) })),
     fileCounts: CARDS.flatMap((lines) =>
       [1, 2].map((files) => ({ lines, files, point: fileCountPoint(lines, files) })),
@@ -292,8 +308,9 @@ export function wordsSwift(): string {
     const offered = offers.length ? `, offers: [${offers.map((offer) => `.${offer}`).join(", ")}]` : "";
     return `    ${literal(name)}: Sentence(now: ${literal(template(now))}, next: ${literal(template(next))}${offered}),`;
   });
-  const reasons = [...REASONS].map(([code, text]) => `    ${literal(code)}: ${literal(text)},`);
+  const reasons = [...REASONS, ...REFUSALS].map(([code, text]) => `    ${literal(code)}: ${literal(text)},`);
   const families = FAMILIES.map(([start, text]) => `    (${literal(start)}, ${literal(text)}),`);
+  const failures = Object.entries(FAILURES).map(([code, text]) => `    ${literal(code)}: ${literal(text)},`);
   const attention = Object.entries(looks).map(
     ([state, { word, mark }]) => `    ${literal(state)}: (word: ${literal(word)}, mark: ${literal(mark)}),`,
   );
@@ -317,6 +334,9 @@ ${reasons.join("\n")}
   ]
   static let reasonFamilies: [(start: String, text: String)] = [
 ${families.join("\n")}
+  ]
+  static let trackerFailures: [String: String] = [
+${failures.join("\n")}
   ]
   static let attention: [String: (word: String, mark: String)] = [
 ${attention.join("\n")}

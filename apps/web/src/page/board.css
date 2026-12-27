@@ -1,5 +1,6 @@
 :root {
   font-size: var(--body-size);
+  scroll-padding-top: calc(var(--notice-height, 0px) + 2 * var(--spacing-2));
 }
 
 body {
@@ -95,10 +96,6 @@ h2,
   font-size: var(--text-heading-2-size);
   font-weight: 700;
 }
-/* The notice about old data stays at the top and must not cover the place that a link leads to. */
-h2[id] {
-  scroll-margin-top: 110px;
-}
 h3 {
   font-size: var(--text-heading-3-size);
 }
@@ -109,6 +106,9 @@ code,
 pre {
   font-family: var(--font-family-code);
   font-size: var(--text-code-size);
+}
+h1 > code {
+  font-size: inherit;
 }
 pre {
   padding: 10px 14px;
@@ -228,15 +228,16 @@ main > [role="status"]:empty {
 .points {
   display: grid;
   gap: 6px;
-  max-width: 80ch;
-  padding-left: 1rem;
+  max-width: var(--line-length);
 }
 /* Two names can differ in white space alone. */
 .files code,
 .subjects code {
   white-space: pre-wrap;
 }
+.points,
 .subjects {
+  list-style-type: disc;
   padding-left: 1rem;
 }
 .times {
@@ -270,7 +271,8 @@ main > [role="status"]:empty {
 }
 /* Sentences, so a line is no longer than one can follow. */
 .lines.prose {
-  max-width: 84ch;
+  font-size: var(--text-body-size);
+  max-width: var(--code-line-length);
 }
 .part {
   display: block;
@@ -280,7 +282,6 @@ main > [role="status"]:empty {
   text-indent: 0;
 }
 .lines > [data-file] {
-  scroll-margin-top: 110px;
   padding-block: var(--spacing-2) 2px;
   color: var(--strong);
   font-weight: 700;
@@ -313,6 +314,7 @@ summary {
 }
 summary::before {
   content: "▸";
+  font-size: var(--text-heading-2-size);
   color: var(--color-text-secondary);
 }
 details[open] > summary::before {
