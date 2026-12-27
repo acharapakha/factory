@@ -114,50 +114,116 @@ function valid(input: PushInput) {
   );
 }
 
-function unsafeTarget(bytes: Buffer, links: readonly { path: string }[]) {
-  if (!bytes.length || bytes.length > 4096 || bytes.includes(0) || !isUtf8(bytes)) return true;
-  const target = bytes.toString("utf8");
-  if (win32.isAbsolute(target) || target.includes("\\")) return true;
-  // Going up from a named directory is lexically safe but can leave the repo when that name is a link.
-  const segments = target.split("/");
-  const named = segments.findIndex((segment) => segment !== "" && segment !== "." && segment !== "..");
-  if (named !== -1 && segments.includes("..", named)) return true;
-  return links.some(({ path }) => {
-    const resolved = posix.join(posix.dirname(path), target);
-    return resolved === ".." || resolved.startsWith("../");
-  });
+const MAX_LINK_STEPS = 40;
+/** For all ways of one link together. Names that differ only in case can double them at each step. */
+const MAX_LINK_WALKS = 1_000;
+
+type LinkTree = ReturnType<typeof indexLinks>;
+
+function indexLinks({ symlinks, directories }: { symlinks: Map<string, string>; directories: string[] }) {
+  return {
+    links: symlinks,
+    byFolded: Map.groupBy(symlinks.keys(), foldPlainPath),
+    directories: new Set(directories.map(foldPlainPath)),
+    // A name that isn't plain has no folded form, but a link can still lead through it.
+    unfolded: new Set(directories.filter((path) => !foldPlainPath(path))),
+  };
 }
 
-/**
- * Whether a symlink's resolved repo-relative `target` passes through or lands on any symlink in that commit's
- * `tree`, or forms a cycle with `from` or the repository root. `tree` holds all symlink paths in the commit tree.
- */
-export function targetTraversesLink(tree: ReadonlySet<string>, target: string, from?: string): boolean {
-  const normalized = target.replace(/\/+$/, "");
-  if (!normalized || normalized === ".") return true;
-  const segments = normalized.split("/");
-  if (segments.some((s) => s === "" || s === "." || s === "..")) return true;
-  const foldedTarget = foldPlainPath(normalized);
-  if (foldedTarget === undefined) return true;
-  if (from !== undefined) {
-    const foldedFrom = foldPlainPath(from);
-    if (foldedFrom === undefined || foldedFrom === foldedTarget || foldedFrom.startsWith(`${foldedTarget}/`))
-      return true;
+// Discover dependencies even when a target fails validation. Only a link affected in either
+// tree needs a valid resolution, and only its new destinations are subject to policy.
+function resolveLink(tree: LinkTree, from: string, changed: ReadonlySet<string>, blobs: ReadonlyMap<string, Buffer>) {
+  const start = foldPlainPath(from);
+  const places = new Set<string>();
+  const finished = new Set<string>();
+  let affected = false;
+  let valid = true;
+  let walks = 0;
+
+  function walk(path: string, suffix: string[], depth: number) {
+    if (++walks > MAX_LINK_WALKS) {
+      // Not every way was followed, so a changed link may be on one of them.
+      affected = true;
+      valid = false;
+      return;
+    }
+    if (changed.has(path)) affected = true;
+    const id = tree.links.get(path);
+    const bytes = id ? blobs.get(id) : undefined;
+    if (depth > MAX_LINK_STEPS || !bytes?.length || bytes.length > 4096 || bytes.includes(0) || !isUtf8(bytes)) {
+      valid = false;
+      return;
+    }
+    // Reuse a completed branch only with the same remaining depth.
+    const rest = suffix.join("/");
+    const state = `${depth}\0${path}\0${rest}`;
+    if (finished.has(state)) return;
+    const target = bytes.toString("utf8");
+    if (win32.isAbsolute(target)) {
+      valid = false;
+      return;
+    }
+
+    const dir = posix.dirname(path);
+    const direct = posix.join(dir, target).replace(/\/+$/, "");
+    const combined = posix.join(direct, rest).replace(/\/+$/, "");
+    const end = foldPlainPath(combined);
+    const link = foldPlainPath(path);
+    const loops = (name?: string) => !name || name === end || name.startsWith(`${end}/`);
+    if (!end || loops(link) || loops(start) || target.includes("\\")) valid = false;
+    if (path !== from) places.add(path);
+    if (direct !== ".") places.add(direct);
+    places.add(combined);
+
+    // Do not collapse "name/.." before finding out whether name itself redirects the walk.
+    const parts = target.split("/");
+    const named = parts.findIndex((part) => part && part !== "." && part !== "..");
+    if (named !== -1 && parts.includes("..", named)) valid = false;
+    const remaining = parts.concat(suffix);
+    let prefix = dir;
+    for (const [i, part] of remaining.entries()) {
+      if (!part || part === ".") continue;
+      prefix = posix.join(prefix, part);
+      if (prefix === ".") continue;
+      const folded = foldPlainPath(prefix);
+      if (!folded) {
+        valid = false;
+        if (tree.links.has(prefix)) walk(prefix, remaining.slice(i + 1), depth + 1);
+        if (tree.unfolded.has(prefix)) continue;
+        break;
+      }
+      const matches = tree.byFolded.get(folded);
+      if (matches) {
+        const tail = remaining.slice(i + 1);
+        for (const match of matches) walk(match, tail, depth + 1);
+      }
+      // A real directory and a link can have the same folded name.
+      if (!tree.directories.has(folded)) break;
+    }
+    finished.add(state);
   }
-  if (!tree.size) return false;
-  const foldedTree = new Set<string>();
-  for (const link of tree) {
-    const folded = foldPlainPath(link);
-    if (folded !== undefined) foldedTree.add(folded);
+
+  walk(from, [], 1);
+  return { affected, valid, places };
+}
+
+function resolveCommitLinks(
+  before: LinkTree,
+  after: LinkTree,
+  changed: ReadonlySet<string>,
+  blobs: ReadonlyMap<string, Buffer>,
+) {
+  const symlinks = new Set(changed);
+  const targets = new Set<string>();
+  let unsafeLink = false;
+  for (const path of after.links.keys()) {
+    const current = resolveLink(after, path, changed, blobs);
+    if (!current.affected && !resolveLink(before, path, changed, blobs).affected) continue;
+    symlinks.add(path);
+    if (!current.valid) unsafeLink = true;
+    for (const place of current.places) targets.add(place);
   }
-  let prefix = "";
-  for (const segment of segments) {
-    prefix = prefix ? `${prefix}/${segment}` : segment;
-    if (tree.has(prefix)) return true;
-    const folded = foldPlainPath(prefix);
-    if (folded === undefined || foldedTree.has(folded)) return true;
-  }
-  return false;
+  return { symlinks, targets, unsafeLink };
 }
 
 async function collect(input: PushInput, add: (bytes: Buffer) => void) {
@@ -168,25 +234,30 @@ async function collect(input: PushInput, add: (bytes: Buffer) => void) {
   // Include intermediate versions and raw blob bytes, even when the final diff is empty or binary.
   const paths = new Set(combined.files.map((file) => file.path));
   const blobs = new Set(combined.blobs);
-  const links = [...combined.symlinks];
+  type Change = typeof combined;
+  const pushChanges = new Set([combined]);
+  const scopeChanges = new Set<Change>();
   const patches: Buffer[] = [];
   const names = new Set<string>();
-  const commitChanges = new Map<string, Awaited<ReturnType<typeof git.changes>>>();
-  const commitTrees = new Map<string, ReadonlySet<string>>();
+  const commitChanges = new Map<string, Change>([[`${baseRevision}:${headRevision}`, combined]]);
+  const commitTrees = new Map<string, LinkTree>();
+  async function changes(parent: string, id: string) {
+    const key = `${parent}:${id}`;
+    const change = commitChanges.get(key) ?? (await git.changes(parent, id));
+    commitChanges.set(key, change);
+    return change;
+  }
   add(combined.patch);
   for (const { id, parent } of commits) {
-    const change = parent === baseRevision && id === headRevision ? combined : await git.changes(parent, id);
-    commitChanges.set(`${parent}:${id}`, change);
+    const change = await changes(parent, id);
+    pushChanges.add(change);
     patches.push(change.patch);
-    if (change !== combined) {
-      add(change.patch);
-      for (const link of change.symlinks) links.push(link);
-    }
+    if (change !== combined) add(change.patch);
     add(await git.read("commit", id));
     // Scan tree names once, including unchanged entries. Only changes are subject to path policy.
-    const { names: treePaths, symlinks: treeLinks } = await git.tree(id);
-    commitTrees.set(id, treeLinks);
-    const fresh = treePaths.filter((path) => !names.has(path));
+    const listing = await git.tree(id);
+    commitTrees.set(id, indexLinks(listing));
+    const fresh = listing.names.filter((path) => !names.has(path));
     add(Buffer.from(fresh.join("\n")));
     for (const path of fresh) names.add(path);
     for (const { path } of change.files) paths.add(path);
@@ -195,61 +266,67 @@ async function collect(input: PushInput, add: (bytes: Buffer) => void) {
   // Deleted paths may only exist in the base.
   const changed = [...paths];
   add(Buffer.from(changed.filter((path) => !names.has(path)).join("\n")));
-  const targets = new Set<string>();
   const blobBytes = new Map<string, Buffer>();
-  const byBlob = Map.groupBy(links, (link) => link.blob);
-  let unsafeLink = false;
   for (const blob of blobs) {
     const bytes = await git.read("blob", blob);
     blobBytes.set(blob, bytes);
     add(bytes);
-    const uses = byBlob.get(blob);
-    if (uses && unsafeTarget(bytes, uses)) unsafeLink = true;
-    for (const { path } of uses ?? []) targets.add(posix.join(posix.dirname(path), bytes.toString("utf8")));
   }
-  let scopeResult: { ancestry: boolean; changed: string[]; targets: string[]; unsafeLink: boolean } | undefined;
-  if (input.scope) {
-    const { startHead } = input.scope;
-    const ancestry = startHead === baseRevision ? true : await git.isAncestor(startHead, headRevision);
-    if (!ancestry) {
-      scopeResult = { ancestry: false, changed: [], targets: [], unsafeLink: false };
-    } else {
-      const scopeCommits = startHead === baseRevision ? commits : await git.commitsBetween(startHead, headRevision);
-      const scopeCombined = startHead === baseRevision ? combined : await git.changes(startHead, headRevision);
-      const scopePaths = new Set(scopeCombined.files.map((file) => file.path));
-      const scopeLinks: { commitId: string; link: { path: string; blob: string } }[] = scopeCombined.symlinks.map(
-        (link) => ({ commitId: headRevision, link }),
-      );
-      for (const { id, parents } of scopeCommits) {
-        for (const p of parents) {
-          const change = commitChanges.get(`${p}:${id}`) ?? (await git.changes(p, id));
-          for (const { path } of change.files) scopePaths.add(path);
-          for (const link of change.symlinks) scopeLinks.push({ commitId: id, link });
-        }
-      }
-      const scopeTargets = new Set<string>();
-      let scopeUnsafeLink = false;
-      for (const { commitId, link } of scopeLinks) {
-        const bytes = blobBytes.get(link.blob) ?? (await git.read("blob", link.blob));
-        if (unsafeTarget(bytes, [link])) {
-          scopeUnsafeLink = true;
-          continue;
-        }
-        const target = posix.join(posix.dirname(link.path), bytes.toString("utf8"));
-        const treeLinks = commitTrees.get(commitId) ?? (await git.tree(commitId)).symlinks;
-        if (targetTraversesLink(treeLinks, target, link.path)) scopeUnsafeLink = true;
-        else scopeTargets.add(target);
-      }
-      scopeResult = {
-        ancestry: true,
-        changed: [...scopePaths],
-        targets: [...scopeTargets],
-        unsafeLink: scopeUnsafeLink,
-      };
+
+  const start = input.scope?.startHead;
+  if (start && (start === baseRevision || (await git.isAncestor(start, headRevision)))) {
+    const scopeCommits = start === baseRevision ? commits : await git.commitsBetween(start, headRevision);
+    scopeChanges.add(await changes(start, headRevision));
+    for (const { id, parents } of scopeCommits) {
+      for (const parent of parents) scopeChanges.add(await changes(parent, id));
     }
   }
-  const symlinks = [...new Set(links.map((link) => link.path))];
-  return { git, commits, combined, patches, changed, symlinks, targets: [...targets], unsafeLink, scopeResult };
+
+  // Share the trees, uncached link blobs and resolutions between policy and helper checks.
+  const missing = new Set<string>();
+  async function tree(id: string) {
+    const cached = commitTrees.get(id);
+    const index = cached ?? indexLinks(await git.tree(id));
+    commitTrees.set(id, index);
+    for (const blob of index.links.values()) if (!blobBytes.has(blob)) missing.add(blob);
+    return index;
+  }
+  const pairs = [];
+  for (const change of commitChanges.values()) {
+    if (change.symlinks.size) pairs.push({ change, before: await tree(change.base), after: await tree(change.head) });
+  }
+  await git.readBlobs(missing, blobBytes);
+  const symlinks = new Set<string>();
+  const targets = new Set<string>();
+  let unsafeLink = false;
+  const scopePaths = new Set<string>();
+  for (const change of scopeChanges) for (const file of change.files) scopePaths.add(file.path);
+  let scopeUnsafeLink = false;
+  for (const { change, before, after } of pairs) {
+    const resolved = resolveCommitLinks(before, after, change.symlinks, blobBytes);
+    if (pushChanges.has(change)) {
+      unsafeLink ||= resolved.unsafeLink;
+      for (const path of resolved.symlinks) symlinks.add(path);
+      for (const target of resolved.targets) targets.add(target);
+    }
+    if (scopeChanges.has(change)) {
+      scopeUnsafeLink ||= resolved.unsafeLink;
+      for (const path of resolved.symlinks) scopePaths.add(path);
+      for (const target of resolved.targets) scopePaths.add(target);
+    }
+  }
+  const scopeResult = scopeChanges.size && !scopeUnsafeLink ? [...scopePaths] : undefined;
+  return {
+    git,
+    commits,
+    combined,
+    patches,
+    changed,
+    symlinks: [...symlinks],
+    targets: [...targets],
+    unsafeLink,
+    scopeResult,
+  };
 }
 
 type Collected = Awaited<ReturnType<typeof collect>>;
@@ -275,7 +352,7 @@ async function scanPush(host: Inspector, parts: Buffer[], bytes: Buffer): Promis
 }
 
 function checkScope(scope: NonNullable<PushInput["scope"]>, { scopeResult }: Collected): Result<void, PushError> {
-  if (!scopeResult?.ancestry || scopeResult.unsafeLink) return err({ kind: "out_of_scope" });
+  if (!scopeResult) return err({ kind: "out_of_scope" });
   const roots = scope.allowedPaths.map(foldLiteralRoot);
   if (roots.some((root) => root === undefined)) return err({ kind: "out_of_scope" });
   const allowed = (path: string) => {
@@ -283,8 +360,7 @@ function checkScope(scope: NonNullable<PushInput["scope"]>, { scopeResult }: Col
     if (folded === undefined) return false;
     return roots.some((root) => root !== undefined && (folded === root || folded.startsWith(`${root}/`)));
   };
-  if (scopeResult.changed.some((path) => !allowed(path)) || scopeResult.targets.some((target) => !allowed(target)))
-    return err({ kind: "out_of_scope" });
+  if (!scopeResult.every(allowed)) return err({ kind: "out_of_scope" });
   return ok(undefined);
 }
 

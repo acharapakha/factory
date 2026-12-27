@@ -312,7 +312,7 @@ Stop the factory and leave PostgreSQL and Temporal running. Finish or cancel a p
 node deploy/local/factory.ts project archive "$projectId"
 ```
 
-Check the UUID and version before entering your six-digit authenticator code. If work or a binding blocks archive, the command lists its kind and ID. A stopped project can be archived too. If a command for one of its tickets still waits, start the project first so that it is delivered. In doubt it refuses, because an archive is permanent: a push that was given up and later found on GitHub blocks it, for example. Two cases can't be settled yet and keep the project from being archived: such a late write, and a turn of an ended run that the factory does not give back by itself. A ticket status that the factory could not set in Linear and left to you does not block the archive and stays as it is. To recover a lost answer, repeat the command with `--command-id <id>` using the ID printed before the prompt.
+Check the UUID and version before entering your six-digit authenticator code. If work or a binding blocks archive, the command lists its kind and ID. A stopped project can be archived too. If a command for one of its tickets still waits, start the project first so that it is delivered. In doubt it refuses, because an archive is permanent: a push that was given up and later found on GitHub blocks it until you [answer it](#answer-a-push-that-was-found-late), for example. Some cases can't be settled yet and keep the project from being archived: a pull request or merge that was found late, a write whose outcome stays unknown, a repository that can't be read any more, and a turn of an ended run that the factory does not give back by itself. A ticket status that the factory could not set in Linear and left to you does not block the archive and stays as it is. To recover a lost answer, repeat the command with `--command-id <id>` using the ID printed before the prompt.
 
 The UUID can never be reactivated or reused. You can remove or replace its project file and reuse its repository, teams and profile names. If you keep the file and it conflicts with another one, or its approval code is no longer set up, `factory:up` asks the running database which project is archived. With the stack stopped it refuses: run `pnpm stack:up` first, or remove the file. After the next `factory:up`, read earlier tickets and diffs with `--project <UUID>`. The launcher skips setup and starts no worker or runner for it.
 
@@ -339,7 +339,21 @@ An ended item with a retained stage turn still counts as work. If its workflow d
 node deploy/local/factory.ts project recheck PROJECT OPERATION
 ```
 
-This checks GitHub again for uncertain writes and prior absences. Later edits to verified steps do not block settlement. It sends no writes to the code host. A missing reply or conflicting result leaves the turn held. Only a matching result or authoritative absence can settle an uncertain call. After `settled`, the worker checks workflow closure and host cleanup before releasing the turn.
+The first line of the answer says whether the command settled the operation, recorded something or only looked. It checks GitHub again for uncertain writes and prior absences. With your login it also accepts an exact match of a write that was still open. Later edits to verified steps do not block settlement. It sends no writes to the code host. A missing reply or conflicting result leaves the turn held. Only a matching result or authoritative absence can settle an uncertain call. After `Settled.`, the worker checks workflow closure and host cleanup before releasing the turn.
+
+### Answer a push that was found late
+
+A push can land after the factory had given it up, or the ticket's branch can show another commit than the planned one. The command then shows the repository, the branch, the commit that was found and the planned one. Answer with the commit that it showed:
+
+```sh
+node deploy/local/factory.ts project recheck PROJECT OPERATION accept COMMIT
+node deploy/local/factory.ts project recheck PROJECT OPERATION by-hand COMMIT
+```
+
+- `accept` records the push as this ticket's push. It isn't possible if the commit isn't the approved one, its approval no longer stands or a rule refused it. The command says so.
+- `by-hand` records that you dealt with the push yourself. It also works once the branch is gone.
+
+GitHub is read again before the answer is stored. If the branch shows something else by then, nothing is stored. Either way the ticket keeps its status, the factory opens no pull request for it, and nothing changes on GitHub. The answer is stored with your name and the time, and it is final. The operation then no longer blocks an archive.
 
 If Temporal history is missing, check the server and namespace and restore history if possible. If you accept that missing workflows could still run and publish, use the current item revision and the exact reason below. Replace both occurrences of ITEM. This also works after the item has ended. Known open workflows, a busy host and unsettled shipments still prevent release.
 

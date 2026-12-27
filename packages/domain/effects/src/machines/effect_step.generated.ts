@@ -14,7 +14,6 @@ export const EFFECT_STEP_STATES = [
 ] as const;
 export const EFFECT_STEP_FINAL = [
   "verified",
-  "denied",
   "abandoned",
 ] as const;
 export const EFFECT_STEP_EVENTS = [
@@ -37,6 +36,7 @@ export const EFFECT_STEP_EVENTS = [
   "authorization_denied",
   "final_check_condition_unmet",
   "dispatch_ended_without_effect",
+  "found_after_release",
 ] as const;
 export const EFFECT_STEP_GUARDS = [
   "within_retry_budget",
@@ -73,7 +73,9 @@ export type EffectStepTransitionId =
   | "observed.probe_absent_authoritative.reconciling"
   | "observed.probe_absent_nonauth_or_unavailable.reconciling"
   | "proposed.final_check_condition_unmet.denied"
-  | "authorized.dispatch_ended_without_effect.proposed";
+  | "authorized.dispatch_ended_without_effect.proposed"
+  | "proposed.found_after_release.needs_owner"
+  | "denied.found_after_release.needs_owner";
 
 export const EFFECT_STEP_INITIAL = "proposed" satisfies EffectStepTag;
 
@@ -113,6 +115,9 @@ export function effectStepStep(
       }
       if (type === "final_check_condition_unmet") {
         return { id: "proposed.final_check_condition_unmet.denied", to: "denied" };
+      }
+      if (type === "found_after_release") {
+        return { id: "proposed.found_after_release.needs_owner", to: "needs_owner" };
       }
       return null;
     case "authorized":
@@ -182,6 +187,11 @@ export function effectStepStep(
       }
       if (type === "owner_abandon") {
         return { id: "needs_owner.owner_abandon.abandoned", to: "abandoned" };
+      }
+      return null;
+    case "denied":
+      if (type === "found_after_release") {
+        return { id: "denied.found_after_release.needs_owner", to: "needs_owner" };
       }
       return null;
     default:

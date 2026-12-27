@@ -1581,7 +1581,9 @@ export async function runProject(
   program = join(import.meta.dirname, "../../apps/api/src/main.ts"),
   inspect?: typeof import("../../packages/platform/temporal/src/inspection.ts").inspectTemporal,
 ) {
-  const recheck = args[0] === "recheck" && args.length === 3;
+  const recheck =
+    args[0] === "recheck" &&
+    (args.length === 3 || (args.length === 5 && (args[3] === "accept" || args[3] === "by-hand")));
   const abandon = args[0] === "abandon" && args.length === 2;
   const settings = args[0] === "settings" && (args[1] === "explain" || args[1] === "history") && args.length === 4;
   const add =
@@ -1598,7 +1600,7 @@ export async function runProject(
     (args.length !== 1 || (args[0] !== "inventory" && args[0] !== "idle"))
   )
     throw new Error(
-      "Use factory.ts project inventory, idle, abandon <project UUID>, archive <project UUID> [--command-id <id>], recheck <project UUID> <operation>, settings explain|history <project UUID> <settings key> or settings add <project UUID> policy.protected_paths <path> [--command-id <id>].",
+      "Use factory.ts project inventory, idle, abandon <project UUID>, archive <project UUID> [--command-id <id>], recheck <project UUID> <operation> [accept|by-hand <commit>], settings explain|history <project UUID> <settings key> or settings add <project UUID> policy.protected_paths <path> [--command-id <id>].",
     );
   const problem = folderProblem(at.home);
   if (problem) throw new Error(problem);
