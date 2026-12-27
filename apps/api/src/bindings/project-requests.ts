@@ -15,11 +15,14 @@ import {
 import { open } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import {
+  type ClientPrincipal,
   type Digest,
   formats,
   type InstanceProjects,
+  OWNER_CHANNELS,
   type ProjectId,
   type ProjectRequestProblemCode,
+  validateCommandId,
   validateContract,
   validateDigest,
   validateId,
@@ -248,7 +251,7 @@ function removeTemporary(file: string): void {
 // A reader can finish publication if the writer paused or died between link and unlink.
 function finishPublication(file: string, fd: number): void {
   const folder = dirname(file);
-  const prefix = `.${basename(file, ".request.json")}.`;
+  const prefix = `.${basename(file).replace(/\.(request|control)\.json$/, "")}.`;
   const request = fstatSync(fd, { bigint: true });
   for (const name of readdirSync(folder)) {
     if (!name.startsWith(prefix) || !name.endsWith(".new") || !formats.uuid(name.slice(prefix.length, -4))) continue;
@@ -275,7 +278,7 @@ function readRecord<T>(file: string, valid: (value: unknown) => value is T, limi
       throw new Error("Unsafe project request record.");
     // Without a name left, it was replaced after it was opened. It is still whole, and as it was a moment ago.
     if (stat.nlink > 1) {
-      if (file.endsWith(".request.json")) finishPublication(file, fd);
+      if (file.endsWith(".request.json") || file.endsWith(".control.json")) finishPublication(file, fd);
       if (fstatSync(fd).nlink > 1) throw new Error("Linked project request record.");
     }
     // Bound the read itself even if the file grows after fstat.
@@ -332,7 +335,20 @@ export async function store(folder: string, request: ProjectRequest) {
     throw new Error("Invalid project request record.");
   const key = requestKey(candidate);
   const { request: file } = requestPaths(folder, key);
-  const next = join(folder, `.${key}.${randomUUID()}.new`);
+  const stored = await publish(file, text, key);
+  const current = readRequest(file);
+  if (!current) throw new Error("Project request vanished after publication.");
+  syncFolder(folder);
+  const same =
+    current.repository === candidate.repository &&
+    current.linearTeam === candidate.linearTeam &&
+    current.name === candidate.name;
+  const status = stored ? "stored" : same ? "existing" : "conflict";
+  return { status, request: current };
+}
+
+async function publish(file: string, text: string, key: string) {
+  const next = join(dirname(file), `.${key}.${randomUUID()}.new`);
   let stored = false;
   const temporary = await open(next, "wx", 0o600);
   try {
@@ -353,13 +369,45 @@ export async function store(folder: string, request: ProjectRequest) {
     removeTemporary(next);
   }
 
-  const current = readRequest(file);
-  if (!current) throw new Error("Project request vanished after publication.");
-  syncFolder(folder);
-  const same =
-    current.repository === candidate.repository &&
-    current.linearTeam === candidate.linearTeam &&
-    current.name === candidate.name;
-  const status = stored ? "stored" : same ? "existing" : "conflict";
-  return { status, request: current };
+  return stored;
+}
+
+// One outstanding command per project. Only this launcher may take it. The receipt lives in the database.
+export interface Control {
+  projectId: ProjectId;
+  bootId: string;
+  instanceId: string;
+  channel: Extract<ClientPrincipal, { verifiedOwnerChannel: true }>["channel"];
+  commandId: string;
+  expectedRevision: string;
+  variant: "suspend" | "resume";
+}
+
+function isControl(value: unknown): value is Control {
+  return (
+    fields(value, ["projectId", "bootId", "instanceId", "channel", "commandId", "expectedRevision", "variant"]) &&
+    uuid(value.projectId) &&
+    uuid(value.bootId) &&
+    validateId(value.instanceId) &&
+    OWNER_CHANNELS.some((channel) => channel === value.channel) &&
+    validateCommandId(value.commandId) &&
+    validateId(value.expectedRevision) &&
+    (value.variant === "suspend" || value.variant === "resume")
+  );
+}
+
+export function readControl(file: string) {
+  const input = readRecord(file, isControl);
+  if (input && basename(file) !== `${input.projectId}.control.json`) throw new Error("Wrong project control file");
+  return input;
+}
+
+export async function storeControl(folder: string, input: Control) {
+  privateFolder(folder);
+  if (!isControl(input)) throw new Error("Invalid lifecycle command");
+  const file = join(folder, `${input.projectId}.control.json`);
+  if (await publish(file, JSON.stringify(input), input.projectId)) return file;
+  const prior = readControl(file);
+  if (prior?.commandId !== input.commandId || prior.bootId !== input.bootId) return;
+  return prior.variant === input.variant && prior.expectedRevision === input.expectedRevision ? file : "conflict";
 }

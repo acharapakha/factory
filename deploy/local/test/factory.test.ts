@@ -44,6 +44,7 @@ import {
 } from "../factory.ts";
 import { type Program, type Projects, type Supervision, supervise } from "../supervisor.ts";
 import { reopen, waitForUpdate } from "../update.ts";
+import { freePorts } from "./free-ports.ts";
 
 const repository = realpathSync(join(import.meta.dirname, "../../.."));
 const PROJECT = "11111111-aaaa-4111-8111-111111111111";
@@ -95,6 +96,9 @@ async function waitForExit(pid: number): Promise<void> {
   await pause(10);
 }
 
+/** For a test that waits for a line or a call. It runs in real time, also if the test has its own clock. */
+const LIMIT = { timeout: 60_000 };
+
 /** A program that says it is ready and notes in `log` when it was told to stop. */
 const lasting = (name: string, log: string, more = ""): Program => ({
   name,
@@ -109,6 +113,12 @@ const lasting = (name: string, log: string, more = ""): Program => ({
      setInterval(() => {}, 1000); say("start ${name}"); ${more}; console.log("ready");`,
   ],
 });
+/** It fails once `file` is there. Before that, its last line could overtake the one that says it is ready. */
+const failsOnce = (file: string) => `setInterval(() => {
+  if (!require("node:fs").existsSync(${JSON.stringify(file)})) return;
+  console.error('lost');
+  process.exit(4);
+}, 5)`;
 const step = (name: string, code: string, undo?: string): Program => ({
   name,
   cwd: tmpdir(),
@@ -140,12 +150,18 @@ async function run(
   const pids = new Set<number>();
   const stop = new AbortController();
   const { running: onRunning, ...rest } = more;
+  let current: number[] = [];
+  // A test that ran out of time leaves them behind.
+  t.after(() => {
+    for (const pid of current.filter(alive)) process.kill(-pid, "SIGKILL");
+  });
   const result = await supervise({
     programs: programs(log),
     signal: stop.signal,
     report: (line) => reported.push(line),
     running: async (all) => {
-      for (const { pid } of all) pids.add(pid);
+      current = all.map(({ pid }) => pid);
+      for (const pid of current) pids.add(pid);
       await onRunning?.(all);
     },
     onReady: () => stop.abort(),
@@ -154,6 +170,7 @@ async function run(
     () => "stopped",
     (error: Error) => error.message,
   );
+  current = [];
   assert.deepEqual([...pids].filter(alive), [], "a program is still running");
   return {
     result,
@@ -259,18 +276,32 @@ test("exit 75 after readiness fails supervision even if the readiness line comes
 });
 
 // Why: the exit code during teardown cannot turn a readiness deadline into an opt-out.
-test("a timeout still fails startup when the stopped worker exits 75", async (t) => {
-  const { result, noted } = await run(t, (log) => [
+test("a timeout still fails startup when the stopped worker exits 75", LIMIT, async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { result, noted } = await run(
+    t,
+    (log) => [
+      {
+        ...lasting(
+          "worker",
+          log,
+          'process.removeAllListeners("SIGTERM"); process.on("SIGTERM", () => { say("exit 75"); process.exit(75); })',
+        ),
+        maySitOut: "continue",
+        ready: /^never$/,
+        withinMs: 300,
+      },
+      lasting("runner", log),
+    ],
     {
-      ...lasting("worker", log, 'process.removeAllListeners("SIGTERM"); process.on("SIGTERM", () => process.exit(75))'),
-      maySitOut: "continue",
-      ready: /^never$/,
-      withinMs: 300,
+      // Not before the worker could write its note, however slow the computer is.
+      report: (line) => {
+        if (line === "[worker] ready") t.mock.timers.tick(300);
+      },
     },
-    lasting("runner", log),
-  ]);
+  );
   assert.equal(result, "worker was not ready in 0.3 s");
-  assert.deepEqual(noted, ["start worker"]);
+  assert.deepEqual(noted, ["start worker", "exit 75"]);
 });
 
 test("a project timeout stops its partner and allows the next project to start", async (t) => {
@@ -722,7 +753,8 @@ test("a project added while the factory runs fails alone and starts again once i
 });
 
 // Why: whatever goes wrong with a new project, those that work must not notice it, and the caller has to hear why.
-test("a project that can't start is taken back with the reason, and the others go on", async (t) => {
+test("a project that can't start is taken back with the reason, and the others go on", LIMIT, async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   let unwritable = false;
   const { result, noted } = await serving(
     t,
@@ -743,6 +775,10 @@ test("a project that can't start is taken back with the reason, and the others g
     },
     {
       onProjectFailure: () => assert.fail("asked about a project that never served"),
+      // Not before the runner could write its note, however slow the computer is.
+      report: (line) => {
+        if (line === "[slow runner] ready") t.mock.timers.tick(300);
+      },
       running: (all) => {
         if (unwritable && all.some(({ name }) => name === "runner-b")) throw new Error("could not save the ID");
       },
@@ -875,19 +911,15 @@ test("a program that ends is noticed although something it started keeps its out
 });
 
 // Why: a factory of which one part is gone looks alive and does nothing, so it must stop and say which part it was.
-test("a program that fails or ends by itself stops the others and is named", async (t) => {
+test("a program that fails or ends by itself stops the others and is named", LIMIT, async (t) => {
   const broken = await run(t, (log) => [lasting("api", log), step("migration", "process.exit(3)")]);
   assert.equal(broken.result, "migration ended with exit code 3");
   assert.deepEqual(broken.noted, ["start api", "stop api"]);
 
-  const lost = await run(
-    t,
-    (log) => [
-      lasting("api", log),
-      lasting("worker", log, "setImmediate(() => { console.error('lost'); process.exit(4); })"),
-    ],
-    { onReady: () => {} },
-  );
+  const started = join(home(t), "started");
+  const lost = await run(t, (log) => [lasting("api", log), lasting("worker", log, failsOnce(started))], {
+    onReady: () => writeFileSync(started, ""),
+  });
   assert.equal(lost.result, "worker ended with exit code 4: lost");
   assert.deepEqual(lost.noted, ["start api", "start worker", "stop api"]);
 
@@ -899,16 +931,12 @@ test("a program that fails or ends by itself stops the others and is named", asy
 
 // Why: a page that only shows things may never end a ticket. The owner has to hear that it is gone, once and with the
 // way to get it back, and a stop still has to find all that runs.
-test("a program that the others don't need can fail or end, and the others go on", async (t) => {
+test("a program that the others don't need can fail or end, and the others go on", LIMIT, async (t) => {
   const back = "Start all of it again.";
   const aside = (log: string, more: string): Program => ({ ...lasting("board", log, more), aside: back });
   // It waits until all have started, however slow the computer is.
   const started = join(home(t), "started");
-  const dies = `setInterval(() => {
-    if (!require("node:fs").existsSync(${JSON.stringify(started)})) return;
-    console.error('lost');
-    process.exit(4);
-  }, 5)`;
+  const dies = failsOnce(started);
   /** Stops everything as soon as this was reported. */
   const until = (last: RegExp) => {
     const stop = new AbortController();
@@ -1063,8 +1091,7 @@ test("a program that does not stop is killed, with what it started", async (t) =
   const child = Number(/child (\d+)/.exec(reported.join("\n"))?.[1]);
   assert.ok(child > 0);
   // The killed child is gone once its new parent has collected it.
-  for (let tries = 0; alive(child) && tries < 1000; tries += 1) await new Promise((next) => setImmediate(next));
-  assert.equal(alive(child), false);
+  await waitForExit(child);
 });
 
 const config = execFileSync("docker", ["compose", "-f", "deploy/local/compose.yaml", "config", "--format", "json"], {
@@ -1403,7 +1430,7 @@ if [ "$1" = ps ]; then ${ps}; else cat "$HOME/config"; fi
       { mode: 0o755 },
     );
   docker("exit 0");
-  const stopped = (port = 18791) => {
+  const stopped = (port: number) => {
     const { status, stderr } = spawnSync(process.execPath, [join(repository, "deploy/local/update.ts"), "stopped"], {
       cwd: user,
       env: { HOME: user, PATH: `${user}:/bin:/usr/bin`, FACTORY_PORT: String(port) },
@@ -1419,10 +1446,12 @@ if [ "$1" = ps ]; then ${ps}; else cat "$HOME/config"; fi
 // Why: a launcher can hold its lock before it binds a port, and its children can outlive it.
 test("stopped refuses a held start lock, surviving process, busy port or leftover proxy", async (t) => {
   const { user, at, docker, stopped } = installedUpdate(t);
+  const first = await freePorts(6);
+  const taken = first + 2;
   {
     using lock = new DatabaseSync(join(at.home, "start.lock"));
     lock.exec("BEGIN EXCLUSIVE");
-    assert.match(stopped(), /Another start/);
+    assert.match(stopped(first), /Another start/);
     const failed = spawnSync(process.execPath, ["deploy/local/factory.ts", "up", "--after-update"], {
       env: { HOME: user, PATH: user },
       encoding: "utf8",
@@ -1431,22 +1460,22 @@ test("stopped refuses a held start lock, surviving process, busy port or leftove
   }
   writeFileSync(join(user, "ps"), "#!/bin/sh\necho earlier\n", { mode: 0o755 });
   writeFileSync(at.running, JSON.stringify([{ name: "worker", pid: process.pid, since: "earlier" }]));
-  assert.match(stopped(), /earlier start still runs.*worker/);
+  assert.match(stopped(first), /earlier start still runs.*worker/);
   writeFileSync(join(user, "ps"), "#!/bin/sh\nexit 1\n");
-  assert.match(stopped(), /Cannot identify a process/);
+  assert.match(stopped(first), /Cannot identify a process/);
   writeFileSync(at.running, "[]");
   const server = createServer();
   t.after(() => void server.close());
-  await once(server.listen(18791, "127.0.0.1"), "listening");
-  for (const port of [18791, 18790, 18789]) assert.match(stopped(port), /uses port 18791/);
+  await once(server.listen(taken, "127.0.0.1"), "listening");
+  for (const port of [taken, taken - 1, taken - 2]) assert.match(stopped(port), new RegExp(`uses port ${taken}`));
   docker("echo old");
-  assert.match(stopped(18792), /proxy's container/);
+  assert.match(stopped(taken + 1), /proxy's container/);
   docker("exit 1");
-  assert.match(stopped(18792), /cannot check.*proxy/);
+  assert.match(stopped(taken + 1), /cannot check.*proxy/);
 });
 
 // Why: even a project with no work can still be setting up. A large Compose file must reach inventory too.
-test("stopped reports provisioning from the installed inventory with a large stack configuration", (t) => {
+test("stopped reports provisioning and the work of a stopped project from the installed inventory with a large stack configuration", async (t) => {
   const { user, stopped } = installedUpdate(t);
   writeFileSync(join(user, "config"), config + " ".repeat(1 << 20));
   mkdirSync(join(user, "apps/migrate/src"), { recursive: true });
@@ -1461,9 +1490,16 @@ test("stopped reports provisioning from the installed inventory with a large sta
     approvals: [],
     effects: [],
   };
-  const inventory = { state: "complete", projects: [project] };
-  writeFileSync(join(user, "apps/migrate/src/main.ts"), `console.log(JSON.stringify(${JSON.stringify(inventory)}))`);
-  assert.match(stopped(), new RegExp(`${PROJECT} provisioning`));
+  const inventory = (changes: object) => {
+    const report = { state: "complete", projects: [{ ...project, ...changes }] };
+    writeFileSync(join(user, "apps/migrate/src/main.ts"), `console.log(JSON.stringify(${JSON.stringify(report)}))`);
+  };
+  const port = await freePorts(4);
+  inventory({});
+  assert.match(stopped(port), new RegExp(`${PROJECT} provisioning`));
+  // Nothing ends the work of a stopped project, so the answer names the way out.
+  inventory({ lifecycle: "suspended", deliveries: [{}] });
+  assert.match(stopped(port), new RegExp(`${PROJECT} is stopped.*deliveries: 1. Start it: project start ${PROJECT}`));
 });
 
 // Why: even a build without admission can have a pending delivery after its last visible ticket ended.
@@ -1865,10 +1901,11 @@ test("the update check reports missing prerequisites while the installed factory
   writeFileSync(join(tools, "docker"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
   const server = createServer();
   t.after(() => void server.close());
-  await once(server.listen(18_790, "127.0.0.1"), "listening");
+  const port = await freePorts(4);
+  await once(server.listen(port, "127.0.0.1"), "listening");
   const { status, stdout, stderr } = spawnSync(process.execPath, ["deploy/local/check.ts"], {
     cwd: repository,
-    env: { HOME: user, PATH: `${tools}:/bin:/usr/bin`, FACTORY_PORT: "18790" },
+    env: { HOME: user, PATH: `${tools}:/bin:/usr/bin`, FACTORY_PORT: String(port) },
     encoding: "utf8",
   });
   assert.equal(status, 1);
@@ -1974,15 +2011,16 @@ test("a start names every folder and file that others can read, with the command
 test("a start goes on when another program uses the board's port, and only then", async (t) => {
   const [board, api] = [createServer(), createServer()];
   t.after(() => [board, api].map((other) => other.close()));
-  await once(board.listen(18_793, "127.0.0.1"), "listening");
+  const first = await freePorts(4);
+  await once(board.listen(first + 3, "127.0.0.1"), "listening");
   const user = home(t);
   assert.equal(factory("secrets", user).status, 0);
-  const problems = () => factory("up", user, "/bin:/usr/bin", { FACTORY_PORT: "18790" }).stderr;
+  const problems = () => factory("up", user, "/bin:/usr/bin", { FACTORY_PORT: String(first) }).stderr;
   const without = problems();
   assert.match(without, /can't start yet/);
   assert.doesNotMatch(without, /Another program uses port/);
-  await once(api.listen(18_790, "127.0.0.1"), "listening");
-  assert.match(problems(), /Another program uses port 18790/);
+  await once(api.listen(first, "127.0.0.1"), "listening");
+  assert.match(problems(), new RegExp(`Another program uses port ${first}`));
 });
 
 function releases(t: TestContext, home: string) {

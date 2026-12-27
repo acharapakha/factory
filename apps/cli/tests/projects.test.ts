@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -76,10 +76,39 @@ async function api(
         operations: ["GetCapabilities", "GetVersions", "ListInstanceProjects", "RequestProject"],
       });
     if (request.url === `/v1/projects/${projectId}/capabilities`)
-      return answer({ projectId, versions, name: "one", operations: ["GetTicket", "SubmitIntake"], channels: [] });
+      return answer({
+        projectId,
+        versions,
+        name: "one",
+        operations: [
+          "GetTicket",
+          "SubmitIntake",
+          ...(listed[0]?.revision ? ["GetCommand", "ControlProjectLifecycle"] : []),
+        ],
+        channels: [],
+      });
     if (request.method === "POST") {
       const body = JSON.parse(Buffer.concat(await request.toArray()).toString());
       sent.push(body);
+      if (request.url === `/v1/projects/${projectId}/lifecycle`) {
+        const { commandId, schemaId } = body;
+        const fixture = new URL(
+          "../../../packages/contracts/fixtures/valid/commands/CommandReceipt/applied.json",
+          import.meta.url,
+        );
+        const { resultingRef, ...receipt } = JSON.parse(await readFile(fixture, "utf8")).value;
+        return answer(
+          {
+            ...receipt,
+            projectId,
+            commandId,
+            originalSchemaId: schemaId,
+            operationName: "ControlProjectLifecycle",
+            resultingRef: { ...resultingRef, projectId, kind: "project", id: projectId },
+          },
+          202,
+        );
+      }
       if (sent.length <= lose) return response.destroy();
       if (repeat) return refuse(repeat);
       return answer({ requestId: body.requestId, name: "docs", state: stored, since }, 202);
@@ -139,6 +168,21 @@ async function api(
   }
   return { run, call, sent, brief, polls: () => polls };
 }
+
+test("stop and start use the named project's revision and the owner command", async (t) => {
+  for (const [action, variant] of [
+    ["stop", "suspend"],
+    ["start", "resume"],
+  ] as const) {
+    const { run, sent } = await api(t, [], {
+      listed: [{ projectId, state: action === "stop" ? "ready" : "paused", revision: "4" }],
+    });
+    const result = await run("project", action, "docs");
+    assert.equal(result.status, 0, result.stderr);
+    assert.partialDeepStrictEqual(sent, [{ expectedRevision: "4", payload: { variant } }]);
+    assert.match(result.stdout, /Applied/);
+  }
+});
 
 const add = ["project", "add", asked.repository, "--team", asked.linearTeam];
 

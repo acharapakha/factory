@@ -30,6 +30,15 @@ const openWork = (turns: boolean) => `select item_id,status,revision,null as int
   and not exists(select from public.items_projection p where p.item_id=i.item_id)
   and not ${UNDELIVERED}`;
 export const OPEN_WORK = openWork(true);
+export const openItemId = declare<[], string>(
+  "private",
+  `select item_id from (${OPEN_WORK}) work
+ union all select target_ref from (${pendingDeliveries(true)}) d where kind=1 limit 1`,
+  (row) => {
+    if (!validateId(row.item_id)) throw new Error("Invalid open item");
+    return row.item_id;
+  },
+);
 // An undelivered workflow message still needs a compatible receiver, even without an item row.
 export const needsBuild = (turns: boolean, humanSteps = true) =>
   `exists(${openWork(turns)}) or exists(select from (${pendingDeliveries(humanSteps)}) d where kind=1)`;

@@ -57,7 +57,7 @@ Setup stores explicit bindings in the project layer and configured profiles in t
 
 `confirmProjectChange(change, host)` checks both owner scopes and asks for a six-digit authenticator code for one protected path addition or permanent archive. It builds the terminal preview and challenge from the same subject, including the project, command, login, setup and pinned revisions. A successful answer spends the code. The caller must pass the verified state to `checkedProjectChange` with freshly read inputs and database time under the project lock. Only the returned subject may be applied.
 
-`archiveProject` replays the owner’s command before requesting proof. A new archive needs an active standard project with no outstanding work or live connector binding. It checks the confirmed version and snapshot again under lock and takes the permanent archive transition. Setup and history stay readable.
+`archiveProject` replays the owner’s command before requesting proof. A new archive needs an active or suspended standard project with no outstanding work or live connector binding. It checks the confirmed version and snapshot again under lock and takes the permanent archive transition. Setup and history stay readable.
 
 ## State
 

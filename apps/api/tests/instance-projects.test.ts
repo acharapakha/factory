@@ -39,6 +39,8 @@ const found = {
 };
 
 const SERVICE = `
+  import { readdirSync, renameSync } from "node:fs";
+  import { dirname, join } from "node:path";
   import { startHttp } from "./src/bindings/http.ts";
   import { instanceProjects } from "./src/bindings/instance-projects.ts";
   import { projectReadiness } from "./src/bindings/readiness.ts";
@@ -71,7 +73,13 @@ const SERVICE = `
   }, instanceProjects({
     owner: async () => person.actor, readiness, folder: process.env.FACTORY_PROJECT_REQUESTS,
     ownsInstance: async (who) => ("actor" in who ? who.actor : who).actorId === person.actor.actorId,
-    listProjects: async () => process.env.VISIBLE?.split(",") ?? readiness.served().filter((id) => id !== process.env.HIDDEN),
+    listProjects: async () => {
+      // What the launcher writes while the database is asked.
+      for (const folder of [dirname(process.env.FACTORY_READINESS_FILE), process.env.FACTORY_PROJECT_REQUESTS])
+        for (const name of folder ? readdirSync(folder) : [])
+          if (name.endsWith(".next")) renameSync(join(folder, name), join(folder, name.slice(0, -5)));
+      return process.env.VISIBLE?.split(",") ?? readiness.served().filter((id) => id !== process.env.HIDDEN);
+    },
   }));
   console.log("http://127.0.0.1:" + server.address().port);
 `;
@@ -100,14 +108,17 @@ async function setup(t: TestContext, extra: NodeJS.ProcessEnv = {}) {
       served = [first],
       ready = served,
       names = { [first]: "factory", [second]: "docs" },
+      file = "",
     }: {
       served?: string[];
       ready?: string[];
       names?: Record<string, string>;
+      /** An ending. A file that ends with .next takes its place during the next list. */
+      file?: string;
     } = {},
   ) =>
     writeFileSync(
-      env.FACTORY_READINESS_FILE,
+      env.FACTORY_READINESS_FILE + file,
       JSON.stringify({ bootId: env.FACTORY_BOOT_ID, served, ready, names, additions }),
       { mode: 0o600 },
     );
@@ -144,11 +155,11 @@ async function setup(t: TestContext, extra: NodeJS.ProcessEnv = {}) {
     files,
     ask: (who: string, fields: object = {}) => as(who).requestProject({ requestId: randomUUID(), ...docs, ...fields }),
     /** What the launcher writes beside the newest request of this name. */
-    progress(name: string, state: object | string) {
+    progress(name: string, state: object | string, ending = "") {
       for (const file of files()) {
         if (JSON.parse(readFileSync(join(folder, file), "utf8")).name !== name) continue;
         const text = typeof state === "string" ? state : JSON.stringify({ since, draftDigest: digest, ...state });
-        writeFileSync(join(folder, file.replace(".request.", ".state.")), text, { mode: 0o600 });
+        writeFileSync(join(folder, file.replace(".request.", ".state.") + ending), text, { mode: 0o600 });
         return;
       }
       assert.fail(`no request for ${name}`);
@@ -335,6 +346,20 @@ test("the list shows each caller their own requests and only the projects they c
   publish({ open: true }, { served });
   assert.equal((await ask("chat", { requestId: mine.requestId })).state, "ready");
   assert.equal(row(await as("chat").listInstanceProjects(), "docs")[0]?.state, "ready");
+});
+
+// Why: a chat took a project that had just become ready for one that doesn't run, and gave up.
+test("a project that becomes ready while the list is read is not down", async (t) => {
+  const { ask, as, publish, progress } = await setup(t);
+  await ask("chat");
+  const served = [first, second];
+  progress("docs", { projectId: second, state: "starting", found });
+  publish({ open: true }, { served, ready: [first] });
+  publish({ open: true }, { served, file: ".next" });
+  progress("docs", { projectId: second, state: "ready", found }, ".next");
+  const state = async () => row(await as("chat").listInstanceProjects(), "docs")[0]?.state;
+  assert.equal(await state(), "starting");
+  assert.equal(await state(), "ready");
 });
 
 test("a project the caller can't open isn't named", async (t) => {

@@ -997,14 +997,21 @@ test("the SDK lists ready projects and requests with closed states and reason co
     },
   };
   const view = fixture("projects/InstanceProjects/projects-and-requests");
+  const paused = {
+    ...view,
+    projects: [{ name: "docs", projectId: "51c046a4-4d4a-4a46-92c7-8fd5d76ff6fc", state: "paused", revision: "7" }],
+  };
+
   const requests = replies(
     t,
     Response.json(view),
+    Response.json(paused),
     Response.json({ ...view, projects: [{ ...refused, state: "unknown" }] }),
     Response.json({ ...view, projects: [{ ...refused, problem: { ...refused.problem, code: "unknown" } }] }),
   );
   const client = sdk.createClient(options);
   assert.deepEqual(await client.listInstanceProjects(), view);
+  assert.deepEqual(await client.listInstanceProjects(), paused);
   await assert.rejects(client.listInstanceProjects(), /Invalid API response/);
   await assert.rejects(client.listInstanceProjects(), /Invalid API response/);
   for (const request of requests) {

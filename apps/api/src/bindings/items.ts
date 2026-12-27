@@ -123,6 +123,8 @@ export async function openItems(
       owner: logins.owner,
       readiness,
       folder: requests,
+      db,
+      bootId: env.FACTORY_BOOT_ID,
       async ownsInstance(who) {
         const instance = await opened.resolveScope(who, "_instance");
         return instance.ok && isOwner(instance.value);
