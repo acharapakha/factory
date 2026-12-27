@@ -66,8 +66,9 @@ async function listOf(
 ) {
   const page = workPage(rows);
   let inboxReads = 0;
+  const cursors: (string | null)[] = [];
   const server = createServer((request, response) => {
-    const { pathname } = new URL(request.url ?? "", "http://localhost");
+    const { pathname, searchParams } = new URL(request.url ?? "", "http://localhost");
     const send = (body: unknown) =>
       response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body));
     if (pathname === "/versions") return send(VERSIONS);
@@ -77,7 +78,10 @@ async function listOf(
       const operations = ["ListWork", "GetInbox"];
       return send({ versions: VERSIONS, projectId: "proj-1", name: "one", operations, channels: [] });
     }
-    if (pathname === `${PROJECT}/work`) return send(page);
+    if (pathname === `${PROJECT}/work`) {
+      cursors.push(searchParams.get("cursor"));
+      return send(page);
+    }
     if (pathname === `${PROJECT}/inbox`) {
       inboxReads++;
       return inbox === "lost" ? response.destroy() : send(inboxPage());
@@ -100,6 +104,7 @@ async function listOf(
         );
       }),
     inboxReads: () => inboxReads,
+    cursors,
   };
 }
 
@@ -131,31 +136,41 @@ Older items: node apps/cli/src/main.ts list --after aXRlbS0x
   const { items, ...rest } = JSON.parse((await run("--json")).stdout);
   const rows = items.map(({ now: _, next: __, ...row }: Record<string, unknown>) => row);
   assert.deepEqual({ ...rest, items: rows }, page);
+  const again = "nothing more happens with this item. A new start of the ticket makes a new one.";
+  const done = ["Delivered.", "nothing. The work on this ticket is done."];
+  assert.deepEqual(
+    items.map(({ now, next }: Record<string, unknown>) => [now, next]),
+    [done, done, ["Failed. The reason is unknown.", again], ["Cancelled. The reason is unknown.", again]],
+  );
   assert.equal(inboxReads(), 0);
 });
 
 // Why: a cursor comes from an earlier ticket, so "none was started" would be wrong behind it.
 test("an empty list says whether there are no tickets or only no older ones", async (t) => {
-  const { run, inboxReads } = await listOf(t, []);
+  const { run, inboxReads, cursors } = await listOf(t, []);
   assert.equal(
     (await run()).stdout,
     "No ticket of this project was started yet. Start one: node apps/cli/src/main.ts start <ticket>\n",
   );
   assert.equal((await run("--after", "aXRlbS0x")).stdout, "There are no older items.\n");
+  assert.deepEqual(cursors, [null, "aXRlbS0x"]);
   assert.equal(inboxReads(), 0);
 });
 
 test("list with several open tickets reads the inbox once and shows its approvals", async (t) => {
-  const { run, inboxReads } = await listOf(t, [OPEN, ["item-2", "running"], ...ENDED], "answers");
+  const { run, inboxReads } = await listOf(t, [...ENDED, OPEN, ["item-2", "running"]], "answers");
   const { status, stdout, stderr } = await run();
   assert.equal(status, 0, stderr);
-  assert.match(stdout, /approval-of-item-1/);
-  assert.match(stdout, /approval-of-item-2/);
+  // Each approval stands under its own ticket.
+  const [, one = "", two = ""] = stdout.split(/^ITEM-[12] /m);
+  assert.match(one, /approval-of-item-1/);
+  assert.match(two, /approval-of-item-2/);
+  assert.doesNotMatch(one, /approval-of-item-2/);
   assert.equal(inboxReads(), 1);
 });
 
 test("a connection lost at the inbox still fails a list with an open ticket", async (t) => {
-  const { run, inboxReads } = await listOf(t, [OPEN, ...ENDED]);
+  const { run, inboxReads } = await listOf(t, [...ENDED, OPEN]);
   const { status, stdout, stderr } = await run("--json");
   assert.deepEqual({ status, stdout }, { status: 1, stdout: "" });
   assert.equal(JSON.parse(stderr).code, "request_failed");
