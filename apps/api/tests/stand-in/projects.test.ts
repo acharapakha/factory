@@ -7,6 +7,7 @@ import { createInterface } from "node:readline";
 import { type TestContext, test } from "node:test";
 import { validateCommandId, validateProjectId } from "@acharapakha/factory-contracts";
 import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
+import "@acharapakha/factory-testkit/leftovers";
 
 const [SHOP, DOCS, NEXT] = [1, 2, 3].map((number) => `00000000-0000-4000-8000-00000000000${number}`);
 const refused = (code: string) => (error: unknown) => error instanceof ApiError && error.problem.code === code;
