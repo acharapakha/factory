@@ -1,0 +1,8 @@
+{
+  "value": {
+    "parts": [
+      { "objective": "Add the parser", "paths": ["src/**"] },
+      { "objective": "Check the parser", "paths": ["tests"], "dependsOn": [0] }
+    ]
+  }
+}

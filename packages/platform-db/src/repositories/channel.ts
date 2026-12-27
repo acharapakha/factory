@@ -3,18 +3,19 @@ import * as C from "@acharapakha/factory-contracts";
 import { canonicalJson, digest, sortSet, verifyReviewAnswer } from "@acharapakha/factory-contracts/digest";
 import type { Result } from "@acharapakha/factory-contracts/kernel";
 import type { ProjectContext } from "../bindings.ts";
-import { activeItem, launchOf } from "../statements/assemblies.ts";
+import { result as assemblyOf, currentTraversal, launchOf } from "../statements/assemblies.ts";
 import * as sql from "../statements/channel.ts";
 import { head } from "../statements/core.ts";
+import { type Head, savePlan } from "../statements/delegations.ts";
 import { waiting, writer } from "../statements/remarks.ts";
 import { itemEvidence, maxItemEvidence } from "../statements/run-evidence.ts";
 import * as turns from "../statements/runs.ts";
 import { TransactionError, type Tx } from "../transaction.ts";
-import { type AfterPositions, priorAnswer, recordActivityWith, repository } from "./activity.ts";
+import { type AfterPositions, priorAnswer, recordActivityWith, rejectNul, repository } from "./activity.ts";
 import { assertSameSummary, saveChangeSummary } from "./assemblies.ts";
 import type { Artifact, LedgerEntry } from "./evidence.ts";
 import type { Intent } from "./outbox.ts";
-import { conflict, invalid, superseded } from "./refusal.ts";
+import { conflict, invalid, stale, superseded } from "./refusal.ts";
 import type { LabelRules, TurnRules } from "./runs.ts";
 import { assertFence, bytes, execution, joinedLabels, json, key, reserved } from "./runs.ts";
 
@@ -227,12 +228,39 @@ interface Proposal {
   admissionRef: string;
 }
 export async function stageMessage(ctx: ProjectContext, input: C.BatchRequest, value: Proposal, channel: StageRules) {
+  return stage(ctx, input, structuredClone(value), channel);
+}
+
+export async function stageDelegation(
+  ctx: ProjectContext,
+  input: C.BatchRequest,
+  value: { plan: C.DelegateInput; admissionRef: string },
+  channel: StageRules,
+) {
+  const { plan, admissionRef } = structuredClone(value);
+  if (
+    !C.validateDelegateInput(plan) ||
+    plan.parts.some(({ objective, paths }) => !objective.isWellFormed() || paths.some((path) => !path.isWellFormed()))
+  )
+    invalid("Invalid delegation");
+  rejectNul(plan);
+  const inputDigest = digest(json(plan));
+  return stage(ctx, input, { tool: "delegate", inputDigest, proposalRef: inputDigest, admissionRef }, channel, plan);
+}
+
+async function stage(
+  ctx: ProjectContext,
+  input: C.BatchRequest,
+  value: Proposal,
+  channel: StageRules,
+  plan?: C.DelegateInput,
+) {
   const request = structuredClone(input);
-  const { tool, inputDigest, proposalRef, admissionRef } = structuredClone(value);
+  const { tool, inputDigest, proposalRef, admissionRef } = value;
   const { logicalTurn: t, fence } = request;
   if (
     !C.validateBatchRequest(request) ||
-    tool !== "pipeline_send" ||
+    tool !== (plan ? "delegate" : "pipeline_send") ||
     !C.validateDigest(inputDigest) ||
     !C.validateId(proposalRef) ||
     !C.validateId(admissionRef)
@@ -243,6 +271,7 @@ export async function stageMessage(ctx: ProjectContext, input: C.BatchRequest, v
     const slots = await tx.query(sql.slots, ...key(t));
     const match = slots.find((s) => s.tool === tool && s.request.inputDigest === inputDigest);
     if (match) return adopted(match.request, row.lineage, admissionRef, channel);
+    if (plan && slots.some((s) => s.tool === tool)) conflict("The turn already has a delegation");
     const publicationSlot = (slots.at(-1)?.request.requestIdentity.publicationSlot ?? 0) + 1;
     const staged: C.StagedRequest = {
       requestIdentity: { logicalTurn: t, publicationSlot },
@@ -271,6 +300,7 @@ export async function stageMessage(ctx: ProjectContext, input: C.BatchRequest, v
       )[0]
     )
       throw new TransactionError("conflict");
+    if (plan) await tx.query(savePlan, ctx.projectId, ...key(t), publicationSlot, JSON.stringify(plan));
     return next.value.state.request;
   });
 }
@@ -422,7 +452,7 @@ async function checkpoint(
   if (!row || row.reason || !equal(row.fence, fence)) superseded();
   if (row.committed) {
     if (row.committed.digest !== hash) conflict();
-    if (data.summary && !row.committed.outcome.restart) await assertSameSummary(tx, row.lineage, data.summary);
+    await assertSameSummary(tx, row, data.summary);
     return { disposition: row.committed.disposition, replay: true };
   }
   const next = channel.logicalTurnTransition(
@@ -437,9 +467,8 @@ async function checkpoint(
   if (!binding || binding.batch.variant === "empty" || binding.batch.batchId !== batchId) invalid("Invalid batch");
   if (!binding.objectiveDigest) invalid("Missing objective");
   await checkObjectiveReceipt(tx, binding.batch, binding.objectiveDigest, data.completion.fence);
-  const staged = (await tx.query(sql.lockSlots, ...key(t))).map((s) =>
-    adopted(s.request, row.lineage, checkpointId, channel),
-  );
+  const slots = await tx.query(sql.lockSlots, ...key(t));
+  const staged = slots.map((s) => adopted(s.request, row.lineage, checkpointId, channel));
   const bound = await tx.query(sql.bound, ...key(t));
   if (
     !equal(
@@ -448,8 +477,6 @@ async function checkpoint(
     )
   )
     invalid("Invalid membership");
-  const mutations = channel.checkpointMutations({ command, currentFence: fence, lineage: row.lineage, staged, bound });
-  if (!mutations.ok) invalid(mutations.error);
   if (evidenceIds.length && (await tx.query(sql.evidence, evidenceIds))[0] !== evidenceIds.length)
     invalid("Missing evidence");
   const own = data.research
@@ -461,21 +488,43 @@ async function checkpoint(
       })
     : data.labels;
   const labels = await joinedLabels(tx, fence.runId, own, channel.joinLabels);
+  const delegation = slots.find((s) => s.tool === "delegate")?.request.requestIdentity;
+  const messages = command.stagedRequestIds.filter((id) => !equal(id, delegation));
+  let delegationHead: Head | undefined;
+  let summaryDigest: C.Digest | null = null;
   if (data.completion.turnOutcome === "result") {
     // Use the launch that produced the result even when another attempt adopted the seal.
     const [launch] = await tx.query(launchOf, ...execution(data.completion.fence));
+    // Unconsumed deliveries return to pending regardless of which staged requests are published.
+    const consumed = new Set(consumedDeliveryIds);
     if (
       launch?.writer &&
       !launch.review &&
       !launch.research &&
-      (mutations.value.deliveries.some((d) => d.state === "pending") ||
+      (bound.some((d) => !consumed.has(d.deliveryId)) ||
         (await tx.query(waiting, fence.runId, t.logicalTurnSeq, t.assignmentId))[0]) &&
       (await currentWriter(tx, fence.runId, t.assignmentId))
     ) {
       const { resultRef: _, ...rest } = outcome;
       outcome = { ...rest, turnOutcome: "continue", restart: true };
     }
-    if (data.summary && !outcome.restart) await saveChangeSummary(tx, t.projectId, row.lineage, data.summary);
+    if (data.summary)
+      summaryDigest = outcome.restart
+        ? digest(json(data.summary))
+        : await saveChangeSummary(tx, t.projectId, row.lineage, data.summary, channel);
+    if (outcome.turnOutcome === "result" && messages.length < command.stagedRequestIds.length) {
+      if (!launch?.writer || !launch.workspace || launch.review || launch.research || data.review || data.research)
+        invalid("Only a writer can delegate");
+      if (!data.summary) {
+        const [assembly] = await tx.query(assemblyOf, ...execution(data.completion.fence));
+        if (!assembly || !(await tx.query(currentTraversal, assembly.request.itemId, assembly.request.traversalId))[0])
+          stale("STALE_TRAVERSAL");
+      }
+      const { continueFrom, start, baseRevision } = launch.workspace;
+      delegationHead = data.summary
+        ? { headRevision: data.summary.headRevision, journalId: data.completion.journalRef }
+        : (continueFrom ?? start ?? { headRevision: baseRevision });
+    }
     if (data.review && (!launch || !verifyReviewAnswer(launch, data.review)))
       invalid("The answer is not about the reviewed change");
     if (launch?.research || data.research) {
@@ -489,10 +538,27 @@ async function checkpoint(
         launch.workspace?.baseRevision !== brief.sourceRevision
       )
         invalid("The result does not match the research launch");
-      if (!(await tx.query(activeItem, brief.itemId, brief.traversalId)).length) superseded("STALE_TRAVERSAL");
+      if (!(await tx.query(currentTraversal, brief.itemId, brief.traversalId))[0]) stale("STALE_TRAVERSAL");
     }
   }
-  const posts = await publications(tx, command, data, staged, labels, channel);
+  // A continuation abandons the delegation, including when mail arrived after the seal.
+  const mail = { ...command, stagedRequestIds: messages };
+  const mutations = channel.checkpointMutations({
+    command: delegationHead ? command : mail,
+    currentFence: fence,
+    lineage: row.lineage,
+    staged,
+    bound,
+  });
+  if (!mutations.ok) invalid(mutations.error);
+  const posts = await publications(
+    tx,
+    mail,
+    data,
+    staged.filter((r) => !equal(r.requestIdentity, delegation)),
+    labels,
+    channel,
+  );
   const disposition: C.TurnDisposition = {
     logicalTurn: t,
     checkpointId,
@@ -520,6 +586,8 @@ async function checkpoint(
         disposition,
         outcome,
         review: data.review,
+        summaryDigest,
+        delegationHead,
         resultDigest: data.research?.resultDigest,
         coversThrough,
       }),
@@ -653,10 +721,9 @@ export async function commitTurn(
   if (!checked)
     await repository(ctx).run(async (tx) => {
       await assertFence(tx, command.fence);
-      if (!data.summary) return;
       const [row] = await tx.query(turns.shareTurn, ...key(command.logicalTurn));
       if (!row) superseded();
-      if (!row.committed?.outcome.restart) await assertSameSummary(tx, row.lineage, data.summary);
+      await assertSameSummary(tx, row, data.summary);
     });
   return dispositionOf(stored, command);
 }

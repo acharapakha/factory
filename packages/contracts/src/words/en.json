@@ -1,4 +1,24 @@
 {
+  "program": "node apps/cli/src/main.ts",
+  "looks": {
+    "stuck": { "word": "Stuck", "mark": "▲" },
+    "needs_you": { "word": "Needs you", "mark": "◆" },
+    "waiting": { "word": "Waiting", "mark": "◷" },
+    "working": { "word": "Working", "mark": "●" },
+    "unknown": { "word": "State unknown", "mark": "?" },
+    "delivered": { "word": "Delivered", "mark": "✓" },
+    "failed": { "word": "Failed", "mark": "×" },
+    "cancelled": { "word": "Cancelled", "mark": "–" }
+  },
+  "failures": {
+    "timeout": "It took too long.",
+    "unavailable": "It could not be reached.",
+    "rate_limited": "The limit of the plan or of the tracker is reached for now.",
+    "unauthenticated": "The login to it no longer works. Sign in to it again.",
+    "forbidden": "The login may not read these tickets.",
+    "malformed_payload": "Its answer contradicted itself or had an unknown form, so nothing of it was used.",
+    "unsupported": "The factory can't list the tickets of this tracker."
+  },
   "reasons": {
     "writer_finished": "The writer has finished. Use send-back at approval.",
     "conversation_full": "The conversation is full.",

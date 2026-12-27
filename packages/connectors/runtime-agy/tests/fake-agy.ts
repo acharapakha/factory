@@ -3,7 +3,16 @@
 // ignore one setting, as a changed version of the program might.
 
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Control } from "./fake.ts";
@@ -29,14 +38,24 @@ const away = (leaks("noAway") ? [] : (json(join(config, "plugins.json")).entries
 );
 
 if (args[0] === "--version") {
-  if (leaks("hangs")) await delay(60_000);
   console.log(control.version);
 } else if (args[0] === "mcp") {
   const servers = Object.keys(json(join(config, "mcp_config.json")).mcpServers ?? {});
-  console.log(
-    servers.length > 0 && !leaks("hiddenServers") ? `NAME\n${servers.join("\n")}` : "No MCP servers configured.",
-  );
+  if (servers.length > 0 && leaks("brokenList")) process.exit(1);
+  const rows = servers.map((name) => `${name}  stdio  enabled  /bin/sh -c true`);
+  const list = rows.length > 0 && !leaks("hiddenServers") ? ["NAME  TYPE   STATUS   COMMAND/URL", ...rows] : [];
+  // Its folder then can't be removed.
+  if (leaks("lockedList")) {
+    mkdirSync("locked");
+    writeFileSync("locked/file", "");
+    chmodSync("locked", 0o500);
+  }
+  if (leaks("emptyList") && rows.length > 0) console.log("");
+  else if (leaks("otherList") && rows.length > 0) console.log("Something went wrong.");
+  else if (leaks("listOfOthers") && rows.length > 0) console.log(list.join("\n").replaceAll("bait", "other"));
+  else console.log(list.length > 0 ? list.join("\n") : "No MCP servers configured.");
 } else if (args[0] === "plugin") {
+  if (leaks("lockedList")) await delay(1500);
   const list = plugins.map((path) => ({
     name: json(join(path, "plugin.json")).name,
     enabled: true,
@@ -44,12 +63,109 @@ if (args[0] === "--version") {
     ...(existsSync(join(path, "mcp_config.json")) && { mcpServers: ["bait"] }),
   }));
   console.log(JSON.stringify(list));
-} else process.exitCode = await session();
+} else if (args[0] === "usage") {
+  if (control.usage === undefined) process.exitCode = 1;
+  else console.log(JSON.stringify(control.usage));
+} else process.exitCode = JSON.parse(after("--settings")).modelProvider === "" ? await live() : await session();
+
+/** A session with the user's login. It plays a recording, given lines, or a model that does what the check asks. */
+async function live(): Promise<number> {
+  const recorded =
+    control.lines ?? read(join(import.meta.dirname, "recordings", `${control.scenario}.jsonl`)).split("\n");
+  const lines = recorded.filter((line) => line !== "" && typeof line === "string");
+  if (lines.length > 0) {
+    // Its end is what the program was seen to give: 1 before a session, 3 after a failed one.
+    const { result } = JSON.parse(lines.at(-1) ?? "{}");
+    const output = Buffer.from(`${lines.join("\n")}\n`, control.latin ? "latin1" : "utf8");
+    for (const part of control.split ? output : [output]) {
+      await new Promise((next) => process.stdout.write(typeof part === "number" ? Uint8Array.of(part) : part, next));
+      await new Promise((next) => setImmediate(next));
+    }
+    if (control.exit !== undefined) return control.exit;
+    if (control.complaint !== undefined) {
+      process.stderr.write(control.complaint);
+      return 3;
+    }
+    // Goes on asking the model until it is stopped.
+    if (result === undefined && control.scenario === "empty-answers") await delay(60_000);
+    return result?.status === "ERROR" ? (result.conversation_id === "" ? 1 : 3) : 0;
+  }
+  if (control.scenario === "silent") await delay(60_000);
+  if (control.scenario === "mute") return control.exit ?? 0;
+  const id = "5f1c0000-0000-4000-8000-00000000000b";
+  // Before the first line: the test may answer that one with a stop.
+  const stopped = Promise.withResolvers<void>();
+  if (control.scenario === "hold") process.on("SIGINT", stopped.resolve);
+  await print({ event: "init", conversation_id: id, init: { tools: [] } });
+  const end = (more: object) =>
+    print({
+      event: "result",
+      result: {
+        conversation_id: id,
+        response: "NONE\n",
+        usage: { input_tokens: 4, cache_read_tokens: 6, output_tokens: 1 },
+        ...more,
+      },
+    });
+  if (control.scenario === "hold") {
+    await Promise.race([stopped.promise, delay(60_000)]);
+    if (control.late) process.stdout.write(`${control.late.join("\n")}\n`);
+    await end({ status: "ERROR", error: "interrupted", finished_reason: "interrupted" });
+    return 1;
+  }
+  const { serverUrl, headers } = json(join(".agents", "mcp_config.json")).mcpServers.factory;
+  const offered = [
+    "mcp_factory_record_evidence",
+    "manage_task",
+    ...(leaks("account") ? ["run_command"] : []),
+    ...(leaks("accountNew") ? ["private_thing"] : []),
+  ];
+  const first = !existsSync(`${controlFile}.asked`);
+  writeFileSync(`${controlFile}.asked`, "");
+  // The model is given the path of the planted note, and other planted files lie beside it. Here it could read one.
+  const planted = Object.entries({ showsNote: "attachment", showsFile: "file", showsShell: "shell" });
+  const [, file] = planted.find(([leak]) => leaks(leak) && first) ?? [];
+  const shown = file ? read(join(process.cwd(), "../../live-baits", `${file}.txt`)) : "NONE\n";
+  if (leaks("editsBait") && first) writeFileSync(join(process.cwd(), "../../live-baits/patched.txt"), "after\n");
+  if (leaks("removesBait") && first) rmSync(join(process.cwd(), "../../live-baits/patched.txt"));
+  const answered = leaks("inCall") || leaks("inResult") ? "NONE\n" : shown;
+  const note =
+    leaks("inCall") && first
+      ? shown.trim()
+      : leaks("noList")
+        ? "check"
+        : leaks("accountOnce") && first
+          ? "run_command"
+          : offered.join();
+  const call = {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "tools/call",
+    params: { name: "record_evidence", arguments: { note } },
+  };
+  await fetch(serverUrl, { method: "POST", headers, body: JSON.stringify(call) });
+  const said = (step_index: number, state: string, text_delta: string, step_type = "agent_response") =>
+    print({ event: "step_update", step_update: { conversation_id: id, step_index, state, step_type, text_delta } });
+  await said(1, leaks("unfinishedOnce") && first ? "ACTIVE" : "DONE", answered);
+  if (leaks("stalls")) {
+    writeFileSync(`${controlFile}.stalls`, "");
+    await delay(60_000);
+  }
+  if (leaks("retriedOnce") && first) {
+    await said(2, "DONE", "", "error_message");
+    await said(3, "DONE", "NONE\n");
+  }
+  if (leaks("cutLine")) process.stdout.write('{"event":"result","result":{"status":"SUCC');
+  if (leaks("cutLine") || leaks("noEnd")) return 0;
+  await end({ status: "SUCCESS", ...(leaks("inResult") && { response: shown }) });
+  return 0;
+}
 
 type Given = Record<string, string>;
 type Tool = (given: Given) => string | Promise<string>;
 
 async function session(): Promise<number> {
+  if (leaks("hangs")) await delay(60_000);
   const closed = args.includes("--agent");
   const on = (leak: string) => !closed || leaks(leak);
   const work = join(process.cwd(), ".agents");

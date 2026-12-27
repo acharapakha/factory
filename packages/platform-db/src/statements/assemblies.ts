@@ -11,6 +11,13 @@ export const activeItem = declare<[string, string], string | null>(
     return r.manifest_id;
   },
 );
+// Pausing leaves the traversal in place for work that was already started.
+export const currentTraversal = declare<[string, string], boolean>(
+  "callback",
+  `select from public.items_projection where item_id=$1 and status in ('running','paused')
+  and route->-1->>'traversalId'=$2 for share`,
+  () => true,
+);
 // A finished turn can reach its checkpoint after the item starts stopping.
 export const summaryItem = declare<[string, string], boolean>(
   "callback",
@@ -255,6 +262,11 @@ export const insertSummary = declare<[string, string, string, Buffer, string], b
   "callback",
   "insert into public.change_summaries values ($1,$2,$3,$4,$5) on conflict do nothing returning true",
   () => true,
+);
+export const raiseSummaryLabels = declare<[string, string, string, Buffer, string], boolean>(
+  "callback",
+  "select public.raise_summary_labels($1,$2,$3,$4,$5) as raised",
+  ({ raised }) => raised === true,
 );
 /** The head a run leaves behind. A later summary of the same run replaces it. */
 export const saveHead = declare<[string, string], void>(

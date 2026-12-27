@@ -6,6 +6,7 @@ import { capacity } from "./capacity.ts";
 import { channel } from "./channel.ts";
 import { citations } from "./citations.ts";
 import { commandChannels } from "./command-channels.ts";
+import { delegations } from "./delegations.ts";
 import { effects } from "./effects.ts";
 import { factTime } from "./fact-time.ts";
 import { humanSteps } from "./human-steps.ts";
@@ -76,4 +77,5 @@ export const migrations: readonly Expansion[] = [
   evidenceInputs,
   watchTiming,
   runOutline,
+  delegations,
 ];
