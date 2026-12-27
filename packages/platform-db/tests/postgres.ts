@@ -7835,6 +7835,7 @@ async function archivePlan(t: TestContext, name: string) {
       tx.operation = op;
     },
   );
+  await raw.query(`update public.operations set body=jsonb_set(body,'{observations}','[]')`);
   await raw.query(
     `insert into public.approvals(project_id,approval_id,item_id,scope,binding_digest,state,opened_at,changed_at)
      values ($1,$2,$3,$4,$5,'denied',1,2)`,
@@ -7874,6 +7875,13 @@ test("archive exempts only a complete unsent plan of an ended item with closed a
   await raw.query("delete from public.step_invocations");
   await raw.query(`update public.operations set body=jsonb_set(body,'{attempts}','[{}]')`);
   assert.deepEqual(await inspect(), blockedOperation);
+  // Withdrawing an approval in time refuses the attempt before anything is reserved or sent.
+  await raw.query(`update public.operations set body=jsonb_set(body,'{attempts}',
+    '[{"request":{"stepId":"first"},"answer":{"receiptState":"denied"}}]')`);
+  assert.deepEqual(await inspect(), []);
+  await invocation("released");
+  assert.deepEqual(await inspect(), blockedOperation);
+  await raw.query("delete from public.step_invocations");
   await raw.query(`update public.operations set body=jsonb_set(body,'{attempts}','[]')`);
   assert.deepEqual(await inspect(), []);
   await raw.query(`update public.steps set receipt=jsonb_set(receipt,'{tag}','"authorized"') where step_id='second';
@@ -7922,6 +7930,25 @@ test("archive distinguishes verified effects from uncertain calls, reservations 
   await raw.query("update public.step_invocations set state='released'");
   await receipt("denied", "not_applied");
   assert.deepEqual(await inspect(), []);
+  // An owner's recheck can find a write that landed after a probe had released it. The receipt stays as it was.
+  const observe = (result: object) =>
+    raw.query(
+      `update public.operations set body=jsonb_set(body,'{observations}',
+        (body->'observations')||jsonb_build_object('stepId','first','result',$1::jsonb))`,
+      [JSON.stringify(result)],
+    );
+  await observe({ variant: "absent", authoritative: true });
+  assert.deepEqual(await inspect(), []);
+  for (const variant of ["present_matching", "present_conflicting"]) {
+    await observe({ variant });
+    assert.deepEqual(await inspect(), blockedOperation);
+    // Neither proves that the write is gone.
+    await observe({ code: "probe_unavailable" });
+    await observe({ variant: "absent", authoritative: false });
+    assert.deepEqual(await inspect(), blockedOperation);
+    await observe({ variant: "absent", authoritative: true });
+    assert.deepEqual(await inspect(), []);
+  }
   // The host answered after a probe had already released the invocation.
   await raw.query(`update public.operations set body=jsonb_set(body,'{attempts,0,receipt}','{}')`);
   assert.deepEqual(await inspect(), blockedOperation);
