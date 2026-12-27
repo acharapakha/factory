@@ -42,6 +42,9 @@ struct DecisionPage: View {
                 Task { await approval.card.refresh() }
               }
             }
+            if case .failed = approval.card.state {
+              Button("Ask again") { Task { await desk.refresh() } }.buttonStyle(DeskButton())
+            }
             if let card { parts(card) }
           }
         }

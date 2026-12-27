@@ -1,8 +1,10 @@
 // The apps for Mac and iPhone say what the terminal says. This writes the terminal's own words as Swift, and cases that
 // the Swift code has to answer like the terminal. The terminal's code is asked, never copied.
 import { changeText } from "../apps/cli/src/change-text.ts";
+import { ticketPreviewRefusal } from "../apps/cli/src/preview-refusal.ts";
 import { missingWorkflowCommand } from "../apps/cli/src/program.ts";
 import { FAMILIES, REASONS, reasonText } from "../apps/cli/src/reason-text.ts";
+import { refusalMessage } from "../apps/cli/src/refusal-message.ts";
 import { workText } from "../apps/cli/src/status-text.ts";
 import { span } from "../apps/cli/src/usage-text.ts";
 import { CRITICAL, FILES, fileCountPoint, HARMLESS, warningsIn } from "../apps/web/src/page/card-lines.ts";
@@ -251,16 +253,24 @@ const CARDS: readonly (readonly string[])[] = [
   ["  an indented first line", "Files changed: ٣", "MAKE A CRITICAL CHANGE. A rule says so.", "  a rule"],
 ];
 
+/** Refusals that come with no reason of their own. */
+const REFUSALS = [
+  ...["invalid_request", "unroutable", "quarantined", "scan_timeout", "IDEMPOTENCY_CONFLICT"].map(
+    (code) => [code, refusalMessage(code)] as const,
+  ),
+  ["ambiguous_uncertain", ticketPreviewRefusal("ambiguous_uncertain")] as const,
+];
+
 /** All that Swift has to answer like the TypeScript code. */
 export function wordCases(): string {
   const bytes = [...CHANGES.map((text) => new TextEncoder().encode(text)), ...NOT_UTF8];
   const cases = {
     now: new Date(NOW).toISOString(),
     status: statusCases().map((known) => ({ facts: known, ...said(known) })),
-    reasons: [...REASONS.keys(), "plan_rejected_x", "ci_failed:unit"].map((code) => ({
-      code,
-      text: reasonText(code),
-    })),
+    reasons: [
+      ...[...REASONS.keys(), "plan_rejected_x", "ci_failed:unit"].map((code) => ({ code, text: reasonText(code) })),
+      ...REFUSALS.map(([code, text]) => ({ code, text: `${text} (${code})` })),
+    ],
     changes: bytes.map((change) => ({ bytes: Buffer.from(change).toString("base64"), ...changeText(change) })),
     fileCounts: CARDS.flatMap((lines) =>
       [1, 2].map((files) => ({ lines, files, point: fileCountPoint(lines, files) })),
@@ -298,7 +308,7 @@ export function wordsSwift(): string {
     const offered = offers.length ? `, offers: [${offers.map((offer) => `.${offer}`).join(", ")}]` : "";
     return `    ${literal(name)}: Sentence(now: ${literal(template(now))}, next: ${literal(template(next))}${offered}),`;
   });
-  const reasons = [...REASONS].map(([code, text]) => `    ${literal(code)}: ${literal(text)},`);
+  const reasons = [...REASONS, ...REFUSALS].map(([code, text]) => `    ${literal(code)}: ${literal(text)},`);
   const families = FAMILIES.map(([start, text]) => `    (${literal(start)}, ${literal(text)}),`);
   const failures = Object.entries(FAILURES).map(([code, text]) => `    ${literal(code)}: ${literal(text)},`);
   const attention = Object.entries(looks).map(

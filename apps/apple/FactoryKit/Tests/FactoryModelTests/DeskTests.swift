@@ -62,11 +62,11 @@ private actor Held: FactorySource {
   }
   func approval(_ id: ApprovalID) async throws(SourceProblem) -> ApprovalCard {
     if let cardProblem { throw cardProblem }
-    let card = try await inner.approval(id)
     if incomplete {
       let bytes = Data("diff --git a/x b/x\n".utf8)
       return Fixtures(start: .now).card(id, change: .shown(Diffs.change(bytes, commit: Fixtures.criticalCommit)))
     }
+    let card = try await inner.approval(id)
     guard isUsed else { return card }
     return ApprovalCard(
       id: card.id, digest: card.digest, title: card.title, end: .used, isDecidable: false, critical: card.critical,
@@ -384,6 +384,43 @@ private let item = FactoryDesk.Subject.item("item-35")
   #expect(desk.offers(subject) == [.reject])
   desk.confirm(.command(.approve), about: subject)
   #expect(desk.confirmation == nil)
+
+  let approval = try #require(desk.approval(Fixtures.critical))
+  let project = try #require(desk.board.state.value?.project)
+  let command = "node apps/cli/src/main.ts --project \(project) approve \(approval.id) --full --digest \(approval.digest)"
+  #expect(approval.incompleteChange?.hasSuffix(command) == true)
+  // Why: the owner copies the line into a shell.
+  for (id, digest) in [("a$(x)", approval.digest), (approval.id, "sha256:$(x)")] as [(ApprovalID, Digest)] {
+    let odd = ApprovalController(id, digest: digest, board: desk.board, source)
+    await odd.card.refresh()
+    #expect(odd.incompleteChange?.contains("main.ts") == false)
+  }
+}
+
+/// Why: a page that is open while the login loses the project and gets it back said "approved" again after the factory
+/// had said something newer.
+@MainActor @Test func aLossOfAccessBringsNoOlderEndBack() async throws {
+  let source = Held()
+  let desk = try await desk(source)
+  let approval = try #require(desk.approval(Fixtures.critical))
+  func lose() async {
+    await source.set { $0.denied = true }
+    await desk.refresh()
+    #expect(approval.end == nil && approval.standing == .failed(.gone))
+    await source.set { $0.denied = false }
+    await desk.refresh()
+  }
+  await source.failCard(.offline)
+  try await yes(desk, .approve)
+  await approval.command.dismiss()
+  await lose()
+  // No card has said anything else since.
+  #expect(approval.end == .approved)
+  await source.failCard(nil)
+  await approval.card.refresh()
+  #expect(approval.canWithdraw)
+  await lose()
+  #expect(approval.end == nil && approval.standing == .loading)
 }
 
 /// Why: whoever may no longer read a project still saw what was open of it.

@@ -43,6 +43,7 @@
       var sending: CheckedContinuation<CommandAnswer, Never>?
       var holdSend = false
       var questions = 0, answered = 0
+      var boardProblem: SourceProblem?
       var approved: ApprovalCard?
       var replacementRun: String?
       var cardOverride: [ApprovalID: ApprovalCard] = [:]
@@ -56,6 +57,7 @@
       func emitChange() { streams.withLock { for c in $0.values { c.yield() } } }
 
       func board() async throws(SourceProblem) -> Board {
+        if let boardProblem { throw boardProblem }
         let answer = try await base.board()
         boardCalls += 1
         guard approved != nil || replacementRun != nil else { return answer }
@@ -161,6 +163,11 @@
             } else {
               await desk.board.refresh()
               navigation.path(.needsYou, desk: desk).wrappedValue = [.approval("approval-41")]
+              if CommandLine.arguments.contains("-lostProject") {
+                source.boardProblem = .gone
+                await desk.refresh()
+                source.boardProblem = nil
+              }
             }
           }
           .onChange(of: phase) {

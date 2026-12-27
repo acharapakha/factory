@@ -146,6 +146,7 @@ struct Answer: Equatable {
 /// The only place to send something from. When its words need more room than there is, they scroll and the buttons stay.
 struct AnswerBar: View {
   @Environment(\.factoryTheme) private var theme
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
   let desk: Desk
   let place: Desk.Place
   let answer: Answer
@@ -169,6 +170,8 @@ struct AnswerBar: View {
   }
 
   private var isUnread: Bool { confirming?.isRead == false }
+  /// In large words all that is not needed for reading would leave no room to read. It comes when all was read.
+  private var onlyReads: Bool { isUnread && dynamicTypeSize.isAccessibilitySize }
 
   var body: some View {
     ScrollViewReader { bar(scroll: $0) }
@@ -188,8 +191,8 @@ struct AnswerBar: View {
       if confirming != nil && desk.core.confirmationStatus == .checking {
         Words(desk.whyChecking(), .detail, tone: .attention)
       }
-      if isUnread && confirming?.readiness != .asking { Words(FactoryModel.Confirmation.unreadText, .detail, tone: .attention) }
-      if approves && desk.hasUnreadChange(place) {
+      if isUnread && !onlyReads && confirming?.readiness != .asking { Words(FactoryModel.Confirmation.unreadText, .detail, tone: .attention) }
+      if approves && !onlyReads && desk.hasUnreadChange(place) {
         Words("You have not opened the change yet.", .detail, tone: .attention)
       }
       input.layoutPriority(1)
@@ -245,6 +248,7 @@ struct AnswerBar: View {
       case .asking: Words("Asking the factory how to confirm it", .detail)
       case .failed(let problem):
         Words("The factory can't be asked to confirm it. Nothing was sent. \(problem.textOnce)", tone: .danger)
+      case .ready(needsCode: true) where isUnread: EmptyView()
       case .ready(needsCode: true): field("One-time code from your authenticator") { SecureField("", text: $words) }
       case .ready, nil: EmptyView()
       }
@@ -292,11 +296,13 @@ struct AnswerBar: View {
         let text = asking(confirming.what)
         let typed = words
         if isUnread { DeskAction("Read on", key: .downArrow, .command, isMain: true) { reading.readOn(scroll) } }
-        // It takes two keys, so that a key pressed twice confirms nothing.
-        DeskAction(text.confirm, key: .return, .command, tone: text.tone, isMain: text.tone == nil) {
-          Task { await desk.core.carryOut(confirming.id, typed) }
+        if !onlyReads {
+          // It takes two keys, so that a key pressed twice confirms nothing.
+          DeskAction(text.confirm, key: .return, .command, tone: text.tone, isMain: text.tone == nil) {
+            Task { await desk.core.carryOut(confirming.id, typed) }
+          }
+          .disabled(!confirming.isComplete(typed) || !desk.core.isConfirmationValid)
         }
-        .disabled(!confirming.isComplete(typed) || !desk.core.isConfirmationValid)
       }
     } else {
       ForEach(FactoryCommand.Kind.allCases.filter { answer.offers.contains(.command($0)) }, id: \.self) { kind in

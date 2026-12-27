@@ -51,6 +51,8 @@
       var canForget = true
       var isCardSilent = false
       var isOffline = false
+      /// This login may not read the project.
+      var isDenied = false
       var newDigest: Digest?
       var text: TicketText?
       var edit: @Sendable (inout ItemRecord) -> Void = { _ in }
@@ -77,6 +79,7 @@
       }
       func board() async throws(SourceProblem) -> Board {
         try await pass(.board)
+        if isDenied { throw .gone }
         let board = try await inner.board()
         let records = board.items.map { item in
           var record = item.record
@@ -496,6 +499,15 @@
       #expect(await reads(at: .approval("approval-41")) == [.board, .approval, .detail])
       #expect(await reads(at: .item("item-38")) == [.board, .detail])
       #expect(await reads(at: .ticket("LIB-51")) == [.board, .queue])
+
+      // Why: after a refusal of the project the open page stayed empty although the project was readable again.
+      desk.open(.approval("approval-41"))
+      await source.set { $0.isDenied = true }
+      await desk.refresh()
+      #expect(desk.core.approval("approval-41")?.card.state.value == nil)
+      await source.set { $0.isDenied = false }
+      await desk.refresh()
+      #expect(desk.core.approval("approval-41")?.card.state.value != nil && desk.detail?.state.value != nil)
     }
 
     @Test func whoeverHasGoneElsewhereIsNotTakenBack() async throws {
@@ -572,6 +584,10 @@
         _ key: String, _ modifiers: NSEvent.ModifierFlags = [], _ location: SourceLocation = #_sourceLocation
       ) async throws {
         try await Screens.until(location) { try await tryKey(key, modifiers) }
+      }
+      var sides: NSSplitViewController? { Self.sides(window.contentView) }
+      private static func sides(_ view: NSView?) -> NSSplitViewController? {
+        (view as? NSSplitView)?.delegate as? NSSplitViewController ?? view?.subviews.lazy.compactMap(sides).first
       }
       var fields: [NSTextField] { Self.fields(window.contentView) }
       private static func fields(_ view: NSView?) -> [NSTextField] {
@@ -722,12 +738,33 @@
       }
     }
 
-    @Test func theCodeIsNotShownAndItsFieldAlwaysIs() async throws {
-      for (text, size) in [(DynamicTypeSize.large, CGSize(width: 1_180, height: 900)), (Self.largest, Self.smallest)] {
+    @Test func theCodeIsNotShownAndItsFieldIsOnceAllWasRead() async throws {
+      let cases: [(DynamicTypeSize, CGSize, opensQueue: Bool)] = [
+        (.large, CGSize(width: 1_180, height: 900), false), (.xxxLarge, Self.smallest, true), (Self.largest, Self.smallest, false),
+        (Self.largest, Self.smallest, true),
+      ]
+      for (text, size, opensQueue) in cases {
         let desk = await made(TestSource(.code))
         _ = try await opened(desk)
         let keys = try await Keys(desk, text, size: size)
         try await keys.press("a", [.command, .shift])
+        try await Self.until { desk.core.confirmation?.readiness == .ready(needsCode: true) }
+        // The queue at the side takes half of the smallest window when the owner opens it.
+        if opensQueue {
+          let sides = try #require(keys.sides)
+          if sides.splitViewItems[0].isCollapsed { sides.toggleSidebar(nil) }
+          try await Self.until { !sides.splitViewItems[0].isCollapsed }
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        // Why: beside the field the smallest window had no room for what has to be read first.
+        var pages = 0
+        while desk.core.confirmation?.isRead == false, pages < 80 {
+          #expect(keys.fields.isEmpty)
+          try await keys.press(Keys.down, .command)
+          try await Task.sleep(for: .milliseconds(60))
+          pages += 1
+        }
+        #expect(desk.core.confirmation?.isRead == true && (text < .accessibility1 || pages > 1), "\(pages) pages")
         try await Self.until { keys.fields.count == 1 }
         keys.window.layoutIfNeeded()
         let field = keys.fields[0]

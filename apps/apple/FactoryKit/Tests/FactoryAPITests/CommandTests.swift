@@ -80,6 +80,8 @@ private final class Desk: Sendable {
     /// Receipts get no answer for now.
     var holdsReceipts = false
     var refusal: String?
+    /// Why the factory declines each command, in its receipt.
+    var decline: (code: String, reason: String?)?
     /// The item and the queue as they are now.
     var (revision, run, phase) = ("rev-3", "run-1", "stopped")
     var queue: Data?
@@ -129,12 +131,15 @@ private final class Desk: Sendable {
       }
       let input: NSDictionary = ["operationName": operation, "target": target, "preconditions": conditions, "payload": payload]
       guard let bytes = try? JSONSerialization.data(withJSONObject: input, options: [.sortedKeys, .withoutEscapingSlashes]) else { return nil }
-      let receipt = try? example(
-        "commands/CommandReceipt/applied",
-        [
-          "projectId": "proj-1", "commandId": id, "operationName": operation, "originalSchemaId": schema,
-          "normalizedInputDigest": world.withLock { $0.wrongInput } ? digest.rawValue : HTTPSource.digest(bytes),
-        ])
+      var said: [String: Any] = [
+        "projectId": "proj-1", "commandId": id, "operationName": operation, "originalSchemaId": schema,
+        "normalizedInputDigest": world.withLock { $0.wrongInput } ? digest.rawValue : HTTPSource.digest(bytes),
+      ]
+      if let (code, reason) = world.withLock({ $0.decline }) {
+        let recovery = reason.map { ["variant": "ref", "recoveryRef": $0] } ?? ["variant": "none"]
+        said.merge(["disposition": "declined", "resultingRef": NSNull(), "decline": ["code": code, "recovery": recovery]]) { $1 }
+      }
+      let receipt = try? example("commands/CommandReceipt/applied", said)
       return world.withLock { world in
         world.noted.append(folder.files.count)
         if world.losesCommands { return LocalServer.Answer.none }
@@ -287,6 +292,7 @@ extension LocalServer {
   let source = try connect(server.address, desk.folder.url)
   let refusals: [(String, Refusal)] = [
     ("invalid_request", .wrongCode), ("access_denied", .notAllowed), ("private-words", .other(code: "unknown")),
+    ("scan_timeout", .other(code: "scan_timeout")),
   ]
   for (code, expected) in refusals {
     desk.world.withLock { $0.refusal = code }
@@ -304,6 +310,24 @@ extension LocalServer {
     #expect(try await next.outcome(of: found) == .refused(expected))
     #expect(server.questions.count == before)
     #expect(await next.forget(found) && desk.folder.files.isEmpty)
+  }
+}
+
+/// Why: the code is the same for many things. Only the reason tells the owner what to do.
+@Test func aDeclinedStartSaysWhy() async throws {
+  let desk = Desk()
+  let server = try await desk.serve()
+  let refusals: [(code: String, reason: String?, Refusal, says: String)] = [
+    ("invalid_request", "open_item", .other(code: "open_item"), "Another ticket of this project is still at work"),
+    ("invalid_request", "work_type_mismatch:item-1", .other(code: "work_type_mismatch:item-1"), "another work type"),
+    ("unroutable", nil, .other(code: "unroutable"), "no eligible route"),
+    ("stale_revision", "ticket_changed", .notAsShown, "changed since it was shown"),
+  ]
+  for (code, reason, expected, words) in refusals {
+    desk.world.withLock { $0.decline = (code, reason) }
+    let source = try connect(server.address, folder())
+    #expect(try await source.send(FactoryCommand(start)) == .refused(expected))
+    #expect(expected.text.contains(words))
   }
 }
 
@@ -415,6 +439,8 @@ extension LocalServer {
   #expect(try await said(problem("access_denied", 404)) == (.refused(.notAllowed), 1))
   #expect(try await said(problem("unauthenticated", 401)) == (.refused(.notSent(.signedOut)), 0))
   #expect(try await said(problem("unroutable", 422)) == (.refused(.other(code: "unroutable")), 1))
+  // Why: the scan comes before anything is done, so nothing would ever settle this one.
+  #expect(try await said(problem("scan_timeout", 504)) == (.refused(.other(code: "scan_timeout")), 1))
   // Why: a factory that breaks in the middle may have done it.
   #expect(try await said(problem("turn_lost", 503)) == (nil, 1))
   #expect(try await said(.init(status: 500, type: "text/plain", body: Data())) == (nil, 1))

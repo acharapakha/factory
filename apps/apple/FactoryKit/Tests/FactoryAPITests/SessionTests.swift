@@ -20,8 +20,12 @@ private final class MemoryLogins: LoginStore {
   let kept = Mutex<[URL: String]>([:])
   let refuses: Bool
   init(refuses: Bool = false) { self.refuses = refuses }
-  func token(for factory: URL) -> String? { kept.withLock { $0[factory] } }
+  func token(for factory: URL) -> String? {
+    #expect(!Thread.isMainThread)
+    return kept.withLock { $0[factory] }
+  }
   func keep(_ token: String, for factory: URL) throws {
+    #expect(!Thread.isMainThread)
     if refuses { throw Full() }
     kept.withLock { $0[factory] = token }
   }

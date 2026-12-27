@@ -3254,6 +3254,30 @@
   {
    "code": "ci_failed:unit",
    "text": "CI failed. Nothing was merged. (ci_failed:unit)"
+  },
+  {
+   "code": "invalid_request",
+   "text": "The request is invalid. (invalid_request)"
+  },
+  {
+   "code": "unroutable",
+   "text": "The request has no eligible route. (unroutable)"
+  },
+  {
+   "code": "quarantined",
+   "text": "Remove credentials, key-like examples and repeated encoding. Try again with plain text. (quarantined)"
+  },
+  {
+   "code": "scan_timeout",
+   "text": "The secret scan timed out. Try again. (scan_timeout)"
+  },
+  {
+   "code": "IDEMPOTENCY_CONFLICT",
+   "text": "This command ID was already used for something else. Run the command again with a new --command-id, or without one. (IDEMPOTENCY_CONFLICT)"
+  },
+  {
+   "code": "ambiguous_uncertain",
+   "text": "Linear gave no answer. Nothing was started. (ambiguous_uncertain)"
   }
  ],
  "changes": [

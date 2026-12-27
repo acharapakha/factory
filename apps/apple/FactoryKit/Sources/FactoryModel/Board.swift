@@ -78,7 +78,7 @@ public struct Board: Hashable, Sendable {
       if record.facts.waitsFor?.kind.word == "workflow_missing", let revision = record.version?.revision {
         let ids = ["project": project, "item": record.id.rawValue, "revision": revision]
         // Each value is going straight into a shell command.
-        if ids.values.allSatisfy({ $0.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}/) != nil }) {
+        if ids.values.allSatisfy(isID) {
           status.recoveryCommand = ItemStatus.fill(Words.missingWorkflowCommand, ids)
         }
       }

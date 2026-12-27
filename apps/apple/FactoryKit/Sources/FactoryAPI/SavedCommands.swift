@@ -119,7 +119,10 @@ final class SavedCommands: Sendable {
 
   func keep(_ command: FactoryCommand, input: String, refusal: String? = nil) throws {
     var note = Note(command, input: input, login: login)
-    if let refusal { note.refusal = Wire.ProblemCodeValue(rawValue: refusal)?.rawValue ?? "unknown" }
+    if let refusal {
+      let isKnown = refusal == Transport.scanTimeout || Wire.ProblemCodeValue(rawValue: refusal) != nil
+      note.refusal = isKnown ? refusal : "unknown"
+    }
     try change { try write(note) }
   }
   private func write(_ note: Note) throws {

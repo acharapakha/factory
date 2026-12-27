@@ -113,10 +113,9 @@ public final class FactorySession {
     do throws(SourceProblem) {
       let found = try await HTTPSource.discover(new.transport)
       guard turn == mine else { return }
-      do {
-        try logins.keep(login, for: address)
-        (keepsLogin, held) = (true, nil)
-      } catch { (keepsLogin, held) = (false, (login, address)) }
+      let isKept = await Self.keep(login, for: address, logins)
+      guard turn == mine else { return }
+      (keepsLogin, held) = (isKept, isKept ? nil : (login, address))
       settings.set(address.absoluteString, forKey: Self.addressKey)
       settings.removeObject(forKey: Self.projectKey)
       passedUnclear = false
@@ -213,8 +212,11 @@ public final class FactorySession {
     state = next
   }
 
-  private func kept(for address: URL) throws -> String? {
-    try held?.address == address ? held?.login : logins.token(for: address)
+  @concurrent private static func keep(_ login: String, for address: URL, _ logins: any LoginStore) async -> Bool {
+    (try? logins.keep(login, for: address)) != nil
+  }
+  @concurrent private static func kept(for address: URL, _ logins: any LoginStore) async throws -> String? {
+    try logins.token(for: address)
   }
 
   private func open() async {
@@ -222,9 +224,11 @@ public final class FactorySession {
     let mine = turn
     guard let address = Self.address(address) else { return state = .signedOut(nil) }
     let login: String?
-    do { login = try kept(for: address) } catch {
-      return state = .waiting(.loginUnavailable)
+    do { login = try await held?.address == address ? held?.login : Self.kept(for: address, logins) } catch {
+      if turn == mine { state = .waiting(.loginUnavailable) }
+      return
     }
+    guard turn == mine else { return }
     guard let login, let new = connect(address, login) else { return state = .signedOut(nil) }
     do throws(SourceProblem) {
       let found = try await HTTPSource.discover(new.transport)

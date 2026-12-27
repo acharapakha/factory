@@ -24,13 +24,13 @@ struct ItemDetailScreen: View {
       if let item = board.state.value?.item(itemID) { itemBody(item) }
       else if case .failed(let problem) = board.state {
         FactoryEmptyState(title: "Could not load item", message: problem.text, tone: .danger) {
-          Button("Try again") { Task { await desk.refresh() } }.buttonStyle(PhoneButtonStyle(.primary))
+          Button("Try again") { Task { await refresh() } }.buttonStyle(PhoneButtonStyle(.primary))
         }
       } else if case .loading = board.state { LoadingCard("Loading item…") }
       else { FactoryEmptyState(title: "Item not found", message: "This item is no longer on the board.", tone: .neutral) }
     }
     .safeAreaInset(edge: .bottom, spacing: 0) { CommandDock(controller: command) }
-    .refreshable { async let b: Void = desk.refresh(); async let d: Void = detail.refresh(); _ = await (b, d) }
+    .refreshable { await refresh() }
     .navigationTitle(board.state.value?.item(itemID)?.ticket.rawValue ?? itemID.rawValue)
     .navigationBarTitleDisplayMode(.inline).toolbarVisibility(.hidden, for: .tabBar)
     .task(id: phase == .background) {
@@ -38,6 +38,9 @@ struct ItemDetailScreen: View {
       async let d: Void = detail.run(); async let c: Void = command.run(); _ = await (d, c)
     }
   }
+
+  /// After a refusal the project has to be readable again before anything of it is asked for.
+  private func refresh() async { await desk.refresh(); await detail.refresh() }
 
   @ViewBuilder
   private func itemBody(_ item: WorkItem) -> some View {

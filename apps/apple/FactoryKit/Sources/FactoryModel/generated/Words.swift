@@ -203,6 +203,12 @@ enum Words {
     "review_weakened": "This work type weakens the review that the project requires for a change.",
     "work_type_mismatch": "This ticket is already at work under another work type. Wait for its end or cancel it.",
     "unsupported_work_type": "Choose a ticket type with or without a validator.",
+    "invalid_request": "The request is invalid.",
+    "unroutable": "The request has no eligible route.",
+    "quarantined": "Remove credentials, key-like examples and repeated encoding. Try again with plain text.",
+    "scan_timeout": "The secret scan timed out. Try again.",
+    "IDEMPOTENCY_CONFLICT": "This command ID was already used for something else. Run the command again with a new --command-id, or without one.",
+    "ambiguous_uncertain": "Linear gave no answer. Nothing was started.",
   ]
   static let reasonFamilies: [(start: String, text: String)] = [
     ("dispatch_", "The factory does not know whether a step of shipping was sent. Check the repository."),

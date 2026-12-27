@@ -361,13 +361,15 @@ extension HTTPSource {
     switch receipt.disposition {
     case .known(.accepted): return .accepted
     case .known(.applied): return .done
-    case .known(.declined): return .refused(await refusal(receipt.decline?.code.word ?? "declined", of: command.action))
+    case .known(.declined):
+      let reason: String? = if case .ref(let ref) = receipt.decline?.recovery { ref.recoveryRef } else { nil }
+      return .refused(await refusal(receipt.decline?.code.word ?? "declined", reason, of: command.action))
     case .other: return nil
     }
   }
 
-  /// The factory has one code for several things, so it is asked what is so now.
-  private func refusal(_ code: String, of action: FactoryCommand.Action, restored: Bool = false) async -> Refusal {
+  /// The factory has one code for several things, so it is asked what is so now. `reason` says more than the code.
+  private func refusal(_ code: String, _ reason: String? = nil, of action: FactoryCommand.Action, restored: Bool = false) async -> Refusal {
     switch (action, code) {
     case (.approve(let id, _, _), "stale_revision"), (.reject(let id, _, _), "stale_revision"):
       if restored { return .changed }
@@ -381,7 +383,7 @@ extension HTTPSource {
       return now.map { $0.state != .known(.issued) } == true ? .confirmationOver : .notAllowed
     case (.start, "stale_revision"), (.resume, "stale_revision"), (.cancel, "stale_revision"): return .notAsShown
     case (_, "access_denied"): return .notAllowed
-    default: return .other(code: code)
+    default: return .other(code: reason ?? code)
     }
   }
 }

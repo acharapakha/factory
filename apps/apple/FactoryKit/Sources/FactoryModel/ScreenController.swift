@@ -5,7 +5,7 @@ import Observation
 @MainActor @Observable public final class BoardReads {
   // A live screen must renew its own refused read.
   fileprivate var refused: [ObjectIdentifier: SourceProblem] = [:]
-  fileprivate var problem: SourceProblem? {
+  var problem: SourceProblem? {
     refused.values.contains(.signedOut) ? .signedOut : refused.values.first
   }
   fileprivate let boards = NSHashTable<ScreenController<Board>>.weakObjects()
@@ -46,6 +46,8 @@ public final class ScreenController<Value: Sendable> {
     return answer
   }
   public private(set) var isAsking = false
+  /// The time of the last question that got an answer. It stays when the answer itself is taken away.
+  private(set) var lastAnswered: Date?
 
   @ObservationIgnored private let read: @Sendable () async throws(SourceProblem) -> Value
   @ObservationIgnored private let changes: @Sendable () -> AsyncStream<Void>
@@ -100,6 +102,7 @@ public final class ScreenController<Value: Sendable> {
         let value = try await read()
         guard !Task.isCancelled else { return }
         answer.apply(.answered(value, at: at))
+        lastAnswered = at
         boardReads?.answered(ObjectIdentifier(Value.self))
         // An answer can take so long that it is old when it comes.
         look()

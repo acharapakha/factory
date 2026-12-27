@@ -74,10 +74,11 @@ public final class ApprovalController {
   }
 
   public var outsideTitle: OutsideTitle? { listed?.outsideTitle ?? card.state.value?.outsideTitle }
-  /// What was done from here, as long as no card was asked for later. It says more than the older card that is shown.
+  /// What was done from here, as long as no card was asked for later. It says more than the older card that is shown. A
+  /// later card counts also after it was taken away, and whoever may not read the project now is told nothing.
   private var newer: FactoryCommand.Kind? {
-    guard let done = command.done, done.digest == digest else { return nil }
-    return card.state.readAt.map { $0 >= done.at } ?? false ? nil : done.kind
+    guard let done = command.done, done.digest == digest, source.boardReads.problem == nil else { return nil }
+    return card.lastAnswered.map { $0 >= done.at } ?? false ? nil : done.kind
   }
   /// How it was closed, by the newest that is known. Nil while it waits.
   public var end: ApprovalEnd? {
@@ -106,7 +107,10 @@ public final class ApprovalController {
     if case .done = command { return .decided }
     if let newer { return .closedElsewhere(newer) }
     guard let shown = card.value else {
-      if case .failed(let problem) = card { return problem == .gone ? .closedElsewhere(.unknown) : .failed(problem) }
+      // Without the project nobody can tell whether the request is closed.
+      if case .failed(let problem) = card {
+        return problem == .gone && board != .failed(.gone) ? .closedElsewhere(.unknown) : .failed(problem)
+      }
       return .loading
     }
     let listed = board.value?.approvals.first { $0.id == id }
@@ -127,8 +131,12 @@ public final class ApprovalController {
   /// Why the change can't be approved here although it is shown, and the way that is left.
   public var incompleteChange: String? {
     guard case .shown(let change) = card.state.value?.change, !change.isComplete else { return nil }
-    return "This app can't show the whole change, so it can't be approved here. "
-      + "Read it and decide in the terminal: node apps/cli/src/main.ts approve \(id) --full"
+    let text = "This app can't show the whole change, so it can't be approved here. Read it and decide in the terminal"
+    // Each value is going straight into a shell command.
+    guard let project = board.state.value?.project, isID(project), isID(id.rawValue),
+      digest.rawValue.wholeMatch(of: /sha256:[0-9a-f]{64}/) != nil
+    else { return "\(text)." }
+    return "\(text): node apps/cli/src/main.ts --project \(project) approve \(id) --full --digest \(digest)"
   }
 
   /// Whether the approval of exactly this digest can still be taken back, once the owner has

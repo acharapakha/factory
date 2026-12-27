@@ -90,7 +90,9 @@ final class Desk {
 
   /// Asks again for all that is on the screen.
   func refresh() async {
-    var asked: [@MainActor () async -> Void] = [core.refresh]
+    // After a refusal the project has to be readable again before anything of it is asked for.
+    await core.refresh()
+    var asked: [@MainActor () async -> Void] = []
     if page == .board {
       asked.append(queue.refresh)
     } else if let place {

@@ -93,7 +93,7 @@ struct ApprovalScreen: View {
         standingBanner
         cardBody
       }
-      .refreshable { async let b: Void = desk.refresh(); async let c: Void = approval.card.refresh(); async let d: Void = detail?.refresh() ?? (); _ = await (b, c, d) }
+      .refreshable { await refresh() }
       .safeAreaInset(edge: .bottom, spacing: 0) { dock(presentation, proxy: proxy) }
     }
     .fullScreenCover(isPresented: $isReadingChange) { changeReader }
@@ -102,6 +102,12 @@ struct ApprovalScreen: View {
       guard phase != .background else { return }
       async let a: Void = approval.run(); async let d: Void = detail?.run() ?? (); _ = await (a, d)
     }
+  }
+
+  /// After a refusal the project has to be readable again before anything of it is asked for.
+  private func refresh() async {
+    await desk.refresh()
+    async let c: Void = approval.card.refresh(); async let d: Void = detail?.refresh() ?? (); _ = await (c, d)
   }
 
   @ViewBuilder
@@ -134,7 +140,7 @@ struct ApprovalScreen: View {
       details(approval.digest)
     case .failed(let problem):
       FactoryEmptyState(title: "Could not read request", message: problem.text, tone: .danger) {
-        Button("Try again") { Task { await approval.card.refresh() } }.buttonStyle(PhoneButtonStyle(.primary))
+        Button("Try again") { Task { await refresh() } }.buttonStyle(PhoneButtonStyle(.primary))
       }
     case .fresh(let card, _), .stale(let card, _, _):
       cardContent(card)

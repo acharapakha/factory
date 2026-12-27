@@ -144,6 +144,14 @@ nonisolated final class PhoneUITests: XCTestCase {
     XCTAssertFalse(app.staticTexts["Could not read request"].exists || app.buttons["Try again"].exists)
   }
 
+  /// Why: the button asked only for the request, and nothing of a refused project is read before the project itself.
+  @MainActor func testTryAgainBringsTheRequestBackAfterTheProjectWasRefused() {
+    let app = launch("-lostProject")
+    tap(app.buttons["Try again"])
+    XCTAssertTrue(app.buttons["Go to decision"].waitForExistence(timeout: 10))
+    XCTAssertFalse(app.buttons["Try again"].exists)
+  }
+
   @MainActor func testBoardOpensATicketWithoutShowingTrackerCodes() {
     let app = launch("-boardTest")
     // The list draws only what is in sight, and a ticket that waits stands far down.

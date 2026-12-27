@@ -37,6 +37,9 @@ struct Transport: Sendable {
     }
   }
 
+  /// The contract has it in no list of codes.
+  static let scanTimeout = "scan_timeout"
+
   enum Sent: Sendable {
     case receipt(Wire.CommandReceipt)
     /// The factory did nothing, and says why.
@@ -68,6 +71,8 @@ struct Transport: Sendable {
       guard let code = code(data) else { return .lost }
       // The login is checked before anything is read. Other failures of the factory itself say nothing about the command.
       if code == "login_unavailable" { return .notSent(.noAnswer) }
+      // The scan comes before the command is noted or done, so there will be no receipt.
+      if code == Self.scanTimeout { return .refused(code: code) }
       guard (400..<500).contains(status) else { return .lost }
       if let problem = Self.problem(code), problem != .gone { return .notSent(problem) }
       return .refused(code: code)
