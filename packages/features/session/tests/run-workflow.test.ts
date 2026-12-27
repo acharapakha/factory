@@ -859,6 +859,56 @@ for (const cause of ["live limit", "journal limit", "live outage", "journal outa
     assert.equal(f.commits.length, 0);
   });
 
+// Fail long enough to cross the end limit, even on a worker that would otherwise retry forever.
+for (const [cause, activity] of [
+  ["live limit", "session.abandonTurn.v1"],
+  ["journal limit", "scheduling.release.v1"],
+  ["journal outage", "recovery.ingestJournal.v1"],
+  ["live outage", "session.abandonTurn.v1"],
+] as const)
+  test(`a ${cause} bounds retries of ${activity} before failover`, async () => {
+    const f = fixture();
+    const run = interruptedRole(f, cause);
+    const fences = fencesOf(f);
+    if (cause === "live outage")
+      f.fakes["session.readJournal.v1"] = async ({ projectId, runId, logicalTurn }) => ({
+        variant: "missing",
+        projectId,
+        runId,
+        logicalTurn,
+      });
+    let retries = 0;
+    const unavailable = async (): Promise<never> => {
+      if (++retries > 12) throw ApplicationFailure.nonRetryable("still unavailable");
+      throw new Error("no connection");
+    };
+    if (activity === "scheduling.release.v1") {
+      const release = f.fakes[activity];
+      assert.ok(release);
+      f.fakes[activity] = (input) => (input.reason === "turn_abandoned" ? unavailable() : release(input));
+    } else f.fakes[activity] = unavailable;
+    await assert.rejects(lab.run(run), endedWith("end_overdue", /didn't in time/));
+    assert.ok(retries > 1);
+    assert.equal(fences.at(-1), "stop");
+  });
+
+test("a permanent journal refusal still records the live outage after fencing", async () => {
+  const f = fixture();
+  const run = interruptedRole(f, "live outage");
+  const fences = fencesOf(f);
+  f.fakes["session.readJournal.v1"] = async () => {
+    throw ApplicationFailure.nonRetryable("invalid journal", "journal_invalid");
+  };
+  const writes: [string | undefined, string][] = [];
+  f.fakes["usage.recordQuotaTurn.v1"] = async (turn) => {
+    writes.push([fences.at(-1), turn.outcome]);
+    return { variant: "accepted", revision: f.reports.push(turn) };
+  };
+  await assert.rejects(lab.run(run), endedWith("journal_invalid", /invalid journal/));
+  assert.deepEqual(writes, [["stop", "outage"]]);
+  assert.deepEqual(f.reports[0]?.fence, f.executions[0]?.fence);
+});
+
 test("a live outage without a journal counts but cannot authorize a switch", async () => {
   const f = fixture();
   const run = interruptedRole(f, "live outage");
@@ -895,6 +945,13 @@ test("a stored result wins when giving up a turn for a switch", async () => {
     checkpointId: "stored",
     logicalTurn,
   });
+  // Once storage confirms the checkpoint, a slow read must not cost the result.
+  const read = f.fakes["session.readTurn.v1"];
+  assert.ok(read);
+  f.fakes["session.readTurn.v1"] = async (input) => {
+    if (Context.current().info.attempt <= 12) throw new Error("no connection");
+    return read(input);
+  };
   assert.equal((await lab.run(interruptedRole(f, "journal outage"))).result.variant, "completed");
   assert.deepEqual([f.executions.length, f.commits.length], [1, 0]);
 });
@@ -2725,6 +2782,23 @@ test("cancels a suspended binding in its next history", async (t) => {
   assert.equal(f.releases.length, 0);
 });
 
+// A provisioned run must also leave when the account runs out between turns.
+test("a refusal before the next turn bounds the wait to release the slot", async () => {
+  const f = fixture();
+  keepWorking(f);
+  const grant = f.fakes["scheduling.admit.v1"];
+  const release = f.fakes["scheduling.release.v1"];
+  assert.ok(grant && release);
+  f.fakes["scheduling.admit.v1"] = async (input) =>
+    f.commits.length ? { variant: "binding_exhausted", hostId: "host", providerAccountRef: "account" } : grant(input);
+  f.fakes["scheduling.release.v1"] = async (input) => {
+    if (input.reason === "limit" && Context.current().info.attempt <= 12) throw new Error("no connection");
+    return release(input);
+  };
+  await assert.rejects(lab.run(f), endedWith("end_overdue", /didn't in time/));
+  assert.equal(f.releases.at(-1)?.reason, "interrupted");
+});
+
 // Only a fresh run can choose another account after the agent has seen the work.
 for (const removed of [true, false])
   test(`exhaustion before the second turn ${removed ? "ends the session" : "cannot supersede without teardown"}`, async () => {
@@ -3329,32 +3403,49 @@ test("a late remark restarts the writer and only the second result finishes the 
 });
 
 // The restart leaves no session behind. With one turn per history, only what is carried over names the account.
-test("a role keeps its account and host when a remark restarts it at the end of a history", async () => {
-  const f = fixture();
-  const run = roleRun(f);
-  f.snapshot.values["run.turns_per_history"] = 1;
-  const asked: ProfileChoiceRequest[] = [];
-  f.fakes["scheduling.chooseProfile.v1"] = async (request) => {
-    asked.push(request);
-    return { ...selected, skipped: [] };
-  };
-  f.fakes["session.readTurn.v1"] = async (i) => ({
-    ...i,
-    askIds: [],
-    checkIns: [],
-    failureObservations: [],
-    ...(i.logicalTurn.logicalTurnSeq === 1
-      ? { turnOutcome: "continue" as const, restart: true }
-      : { turnOutcome: "result" as const, resultRef: "second" }),
+for (const limited of [false, true])
+  test(`a role restarts for a remark on the same account and host before ${limited ? "switching" : "finishing"}`, async () => {
+    const f = fixture();
+    const run = roleRun(f);
+    f.snapshot.values["run.turns_per_history"] = 1;
+    f.fakes["settings.snapshot.v1"] = async ({ applyPoint }) =>
+      applyPoint === "next_turn" ? { ...f.snapshot, effectiveScope: { projectId: f.start.projectId } } : f.snapshot;
+    if (limited)
+      f.fakes["session.runTurn.v1"] = async ({ logicalTurn, fence }) =>
+        logicalTurn.logicalTurnSeq === 1
+          ? completion({ logicalTurn, fence })
+          : { variant: "limit_hit", kind: "quota", logicalTurn, fence };
+    const asked: ProfileChoiceRequest[] = [];
+    f.fakes["scheduling.chooseProfile.v1"] = async (request) => {
+      asked.push(request);
+      return { ...selected, skipped: [] };
+    };
+    f.fakes["session.readTurn.v1"] = async (i) => ({
+      ...i,
+      askIds: [],
+      checkIns: [],
+      failureObservations: [],
+      ...(i.logicalTurn.logicalTurnSeq === 1
+        ? { turnOutcome: "continue" as const, restart: true }
+        : { turnOutcome: "result" as const, resultRef: "second" }),
+    });
+    const { result, histories } = await lab.run(run);
+    if (limited) assert.deepEqual(result, { variant: "superseded", runId: f.start.runId, cause: "failover_decided" });
+    else assert.deepEqual(result, { variant: "completed", runId: f.start.runId, resultRef: "second" });
+    const checks = histories.flatMap(({ events }) =>
+      (events ?? []).flatMap((e) =>
+        e.activityTaskScheduledEventAttributes?.activityType?.name === "session.workerStatus.v1"
+          ? [e.activityTaskScheduledEventAttributes.taskQueue?.name]
+          : [],
+      ),
+    );
+    assert.deepEqual(checks, ["run.host", "run.host"]);
+    assert.ok(histories.length > 1);
+    assert.deepEqual(
+      asked.map((i) => i.profileId),
+      [undefined, selected.profileId],
+    );
   });
-  const { result, histories } = await lab.run(run);
-  assert.deepEqual(result, { variant: "completed", runId: f.start.runId, resultRef: "second" });
-  assert.ok(histories.length > 1);
-  assert.deepEqual(
-    asked.map((i) => i.profileId),
-    [undefined, selected.profileId],
-  );
-});
 // These runs had already waited for settings or polled a blocked account before the worker changed.
 for (const name of ["refused", "quota"])
   test(`replays the earlier profile wait for ${name}`, async () => {

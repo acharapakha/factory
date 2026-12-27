@@ -11,7 +11,6 @@ import {
   log,
   patched,
   setHandler,
-  sleep,
   TimeoutFailure,
   uuid4,
   workflowInfo,
@@ -202,6 +201,11 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   /** No attempt of the run can write any more. */
   let fenced = !carried;
   let cancelled = false;
+  // A sealed result or a racing checkpoint can still settle a refusal.
+  let leavingProvider = false;
+  function leaveProvider() {
+    if (patched("bound-provider-refusal")) leavingProvider = true;
+  }
   let resultRef: string | undefined;
   let approvalPending = false;
   /** A cancel holds for good. A fence can replace it while the run is stopping, so it is kept until the run is stopped. */
@@ -324,6 +328,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     const disposition = await io.abandonTurn({ logicalTurn, fence, event });
     let committed: wire.CommittedTurn | undefined;
     if (disposition.variant === "already_committed") {
+      leavingProvider = false;
       const stored = await io.readTurn({ logicalTurn, checkpointId: disposition.checkpointId });
       // Before the read: it ends the session when the writer has to restart for a remark.
       if (patched(ACCOUNT_QUOTA) && reportedTurn !== logicalTurn.logicalTurnSeq) {
@@ -526,6 +531,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         return answer.hostId;
       }
       if (answer.variant === "binding_exhausted") {
+        if (state.tag === "admitting") leaveProvider();
         polling = { ...answer, provider, ...(pollable && { pollable }) };
         await release("limit");
         return;
@@ -978,7 +984,11 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
             (cause.type === "journal_unavailable" || cause.type === "host_unreachable"));
         if (!unavailable) {
           // A permanent refusal proves no end. Don't repeat it when closing the run.
-          if (handed) judge(handed, undefined);
+          if (handed) {
+            const lost = handed;
+            judge(lost, undefined);
+            if (lost.outageFence && patched("store-unread-outage")) await journalQuota(lost, undefined, true);
+          }
           throw error;
         }
       } finally {
@@ -1013,6 +1023,9 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     judge(lost, found);
     if (found?.variant === "found" && patched(ACCOUNT_QUOTA)) {
       requireValid(runs.isCurrent(priorFence, found.fence) && found.batchId === turn.batchId);
+      if (found.phase === "completed") leavingProvider = false;
+      else if (switching && (found.phase === "limit_hit" || found.loss?.reason === "provider_unavailable"))
+        leaveProvider();
       await journalQuota(lost, found);
     } else if (lost.outageFence) await journalQuota(lost, found);
     if (!journal) {
@@ -1182,8 +1195,10 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       // For a chain, read the sealed outcome before recording an outage. A result wins and the
       // account accepts just one report for the attempt.
       if (loss.reason === "provider_unavailable" && patched(ACCOUNT_QUOTA)) {
-        if (switching && handed) handed.outageFence = invocation.fence;
-        else {
+        if (switching && handed) {
+          handed.outageFence = invocation.fence;
+          leaveProvider();
+        } else {
           if (handed) handed.outageReported = true;
           await report(session.hostId, invocation, "outage");
         }
@@ -1211,6 +1226,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     } finally {
       execution = undefined;
     }
+    if (switching && result.variant === "limit_hit") leaveProvider();
     if (patched(ACCOUNT_QUOTA)) await observed(session.hostId, result);
     if (interrupted() && !(result.variant === "completed" && patched("finished-turn-first"))) return;
     turn.step({ type: "adapter_turn_started" });
@@ -1374,6 +1390,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
             : { variant: "superseded", runId, cause: "failover_decided" };
       }
       if (state.tag === "stopped") {
+        leavingProvider = false;
         wait = undefined;
         // What fails here is tried again before the run goes on, and once more when it ends.
         await within(CLEAR_MS, () => release("interrupted"));
@@ -1523,9 +1540,12 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   const overdueFailure = () => ApplicationFailure.nonRetryable("The run had to end and didn't in time", "end_overdue");
   /** A run that has nothing left to hand in comes to its end in time, whatever it hangs on. */
   async function overdue(): Promise<never> {
-    await condition(() => cancelled || told !== undefined || state.tag === "failed" || state.tag === "superseded");
-    await sleep(END_MS);
-    throw overdueFailure();
+    const ending = () =>
+      leavingProvider || cancelled || told !== undefined || state.tag === "failed" || state.tag === "superseded";
+    while (true) {
+      await condition(ending);
+      if (!(await condition(() => !ending(), END_MS))) throw overdueFailure();
+    }
   }
   return CancellationScope.nonCancellable(async () => {
     cancelled ||= pending.commands.some((c) => "kind" in c && c.kind === "cancel");

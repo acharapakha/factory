@@ -11,6 +11,7 @@ import {
 } from "@acharapakha/factory-contracts";
 import type { Digest } from "@acharapakha/factory-contracts/digest";
 import { buildWorkItemStart, chooseWorkType, readTicket } from "@acharapakha/factory-features/intake/api";
+import { checkActiveBindings } from "@acharapakha/factory-features/projects/api";
 import { profileCheck } from "@acharapakha/factory-features/session/api";
 import {
   declineCommand,
@@ -58,6 +59,7 @@ function refusal(reason: string, code: ProblemCode = "invalid_request"): NonNull
 function checkStart(
   start: ReturnType<typeof buildWorkItemStart>,
   choices: NonNullable<IntakeSource["project"]["choices"]>,
+  workType: WorkTypePackEntry,
   manifest: RuntimeManifest,
   passed: ReadonlySet<Digest> | undefined,
 ): ReturnType<typeof buildWorkItemStart> {
@@ -75,18 +77,11 @@ function checkStart(
     });
     if (!passed?.has(check)) return `profile_not_checked:${profileId}`;
   }
-  for (const task of Object.values(start.value.stagePlans).flatMap(({ tasks }) => tasks)) {
-    if (task.role === undefined) {
-      const error = refusalFor(task.profileId, task.provider);
-      if (error) return { ok: false, error };
-      continue;
-    }
-    // Scheduling checks again against the pinned stage. One checked alternative lets the ticket start.
-    const chain = choices.bindings[task.role]?.chain ?? [];
-    const errors = chain.map((id) => refusalFor(id, choices.profiles[id]?.provider));
-    if (!errors.includes(undefined)) return { ok: false, error: errors[0] ?? `one_profile:${task.role}` };
-  }
-  return start;
+  const roles = workType.stageBindings.flatMap(({ stageId, primaryRole }) =>
+    start.value.stagePlans[stageId]?.tasks.length ? [primaryRole] : [],
+  );
+  const error = checkActiveBindings(choices, roles, refusalFor);
+  return error ? { ok: false, error } : start;
 }
 
 /** Starts a ticket. The receipt is stored with the start, and the relay hands the start to the workflow. */
@@ -191,7 +186,7 @@ export function intakeBindings({ db, servingBuild, source, passed }: Options): r
                 tryNumber,
               );
               return project.choices
-                ? checkStart(start, project.choices, release.manifest, passed?.get(context.projectId))
+                ? checkStart(start, project.choices, chosen.value, release.manifest, passed?.get(context.projectId))
                 : start;
             },
             refusal,

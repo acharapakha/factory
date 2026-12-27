@@ -543,7 +543,7 @@ async function writing(t: TestContext) {
         testRunRules,
       ),
     });
-  async function finish({ logicalTurn, batchId }: TurnExecution, turnOutcome: "result" | "continue" = "result") {
+  async function finish({ logicalTurn, batchId, fence }: TurnExecution, turnOutcome: "result" | "continue" = "result") {
     const checkpointId = `finish-${logicalTurn.logicalTurnSeq}`;
     const candidate = logicalTurn.logicalTurnSeq === 1;
     const command = aTurnCommit({
@@ -776,6 +776,42 @@ test("only a writer that can still take a turn keeps a remark pending", async (t
   }
   await s.asOwner("update public.items_projection set status='running',route='[]'");
   assert.equal((await talk())?.entries[0]?.state, "cancelled");
+});
+
+// The checkpoint restarts the writer, but its next turn hits a limit before acknowledging the remark.
+test("a replacement provider receives the waiting remark after a writer restart", async (t) => {
+  const { s, run, post, talk, text, next, finish } = await writing(t);
+  await firstMove(s, run.runId, "provisioning");
+  const first = await present(s, run);
+  await post();
+  assert.equal((await finish(first.execution)).restart, true);
+  const { logicalTurn, fence } = (await next()).execution;
+  await abandonTurn(s.context, { logicalTurn, fence, event: "failover_fresh_session" }, testRunRules);
+  await s.asOwner("update public.run_fences set run_state=$1 where run_id=$2", [
+    JSON.stringify({ runId: run.runId, tag: "superseded" }),
+    run.runId,
+  ]);
+  await fenceAttempt(
+    s.context,
+    { variant: "stop", runId: run.runId, projectId: s.projectId, requestId: "close" },
+    testRunRules,
+  );
+  const between = await talk();
+  assert.equal(between?.runId, undefined);
+  assert.equal(between?.entries[0]?.state, "pending");
+  const replacement = await startRun(s, "replacement", {
+    item: "writing",
+    assignment: run.assignmentId,
+    traversal: "writing",
+    writing: baseRevision,
+    provider: "codex",
+  });
+  await firstMove(s, replacement.runId, "provisioning");
+  const { execution, content } = await present(s, replacement);
+  assert.ok(content.objective.includes(JSON.stringify(text)));
+  assert.equal((await talk())?.entries[0]?.state, "pending");
+  assert.equal((await finish(execution)).turnOutcome, "result");
+  assert.equal((await talk())?.entries[0]?.state, "received");
 });
 
 // A stopped run can receive more remarks until another run takes over the same work.

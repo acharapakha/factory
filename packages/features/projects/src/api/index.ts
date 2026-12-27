@@ -6,7 +6,13 @@ import {
   validateSettingsPatchForProject,
 } from "@acharapakha/factory-contracts";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
-import { type ResolutionInputs, type RoleBindingMap, resolve } from "@acharapakha/factory-domain/settings";
+import {
+  type ModelProfileMap,
+  type ResolutionInputs,
+  type RoleBindingMap,
+  resolve,
+  validateBindingChains,
+} from "@acharapakha/factory-domain/settings";
 import { isMap, isNode, isScalar } from "yaml";
 import { profilesKey, readProfiles } from "../profiles.ts";
 import { mapping, readProjectYaml } from "../project-yaml.ts";
@@ -50,6 +56,31 @@ const fields = [
   "passthrough",
 ];
 const bindingsKey = "project.bindings.{role}";
+
+/** Apply the setup rule again with only the profiles that passed on this runner. */
+export function checkActiveBindings(
+  choices: { bindings: RoleBindingMap; profiles: ModelProfileMap },
+  requiredRoles: readonly string[],
+  refusalFor: (id: string, provider: string | undefined) => string | undefined,
+) {
+  const bindings: RoleBindingMap = {};
+  let firstRefusal: string | undefined;
+  for (const role of requiredRoles) {
+    const binding = choices.bindings[role];
+    if (!binding) return `one_profile:${role}`;
+    let refusal: string | undefined;
+    const chain = binding.chain.filter((id) => {
+      const error = refusalFor(id, choices.profiles[id]?.provider);
+      refusal ??= error;
+      return !error;
+    });
+    if (!chain.length) return refusal ?? `one_profile:${role}`;
+    firstRefusal ??= refusal;
+    bindings[role] = { ...binding, chain };
+  }
+  const checked = validateBindingChains({ bindings, profiles: choices.profiles, requiredRoles });
+  if (!checked.ok) return firstRefusal ?? checked.error.code.toLowerCase();
+}
 
 export function parseProjectFile(text: string, defaults: ResolutionInputs) {
   const read = readProjectYaml(text);

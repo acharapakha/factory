@@ -1114,7 +1114,9 @@ for (const [writer, reviewer, type] of [
     const explicit = writer !== reviewer;
     const bindings = {
       lead: { chain: writer === "chain" ? ["main", "second"] : [writer] },
-      ...(type === "ticket_with_review" && { validator: { chain: [reviewer] } }),
+      ...(type === "ticket_with_review" && {
+        validator: { chain: [reviewer], ...(writer === "chain" && { distinct_provider_from: "lead" }) },
+      }),
     };
     write(explicit ? `"project.bindings.{role}": ${JSON.stringify(bindings)}` : undefined, type);
     withTracker(file, "linear:agent:0b1c:example");
@@ -1167,6 +1169,11 @@ for (const [writer, reviewer, type] of [
           const others = checks.filter(([id]) => id !== reviewer).map(([, check]) => check);
           await live.checked({ projectId, passed: others });
           assert.equal((await start("partial")).decline.recovery.recoveryRef, "profile_not_checked:" + reviewer);
+          if (writer === "chain") {
+            // Both roles have a checked profile, but both would use Claude.
+            await live.checked({ projectId, passed: checks.filter(([id]) => id !== "second").map(([, check]) => check) });
+            assert.equal((await start("same")).decline?.recovery.recoveryRef, "profile_not_checked:second");
+          }
           // Only the fallback writer passed its check.
           const ready = checks.filter(([id]) => writer !== "chain" || id !== "main");
           await live.checked({ projectId, passed: ready.map(([, check]) => check) });
