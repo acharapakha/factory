@@ -1121,7 +1121,7 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
     context,
     hostId: "mac",
     packs: { roles, workTypes, digests },
-    writerProvider: async () => undefined,
+    writers: async () => undefined,
   });
   const workType = ticket.definition.typeId;
   const manifest = await promotion["releases.resolveItemManifest.v1"]({

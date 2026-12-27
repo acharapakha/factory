@@ -23,6 +23,12 @@ import {
 } from "@acharapakha/factory-contracts";
 import { err, ok, type Result } from "@acharapakha/factory-contracts/kernel";
 
+/** Delegated work needs an independent review even if every part used the same provider. */
+export interface ReviewWriters {
+  readonly providers: readonly string[];
+  readonly delegated: boolean;
+}
+
 export interface AssemblyInput {
   readonly session: Pick<
     SessionAssembly,
@@ -55,6 +61,7 @@ export interface AssemblyInput {
   readonly revokedDigests: readonly string[];
   /** Restrictions pinned at stage entry and those in force for the session both apply. */
   readonly binding?: SettingsValues["project.bindings.{role}"][string];
+  readonly writers?: ReviewWriters;
   readonly roleProviders?: Readonly<Record<string, string>>;
   readonly resumeFrom?: SessionAssembly;
 }
@@ -205,6 +212,16 @@ export function assembleSession(input: AssemblyInput): Result<SessionAssembly, r
   const distinct = new Set<string>(role.distinctProviderFrom);
   for (const binding of [input.binding, settings["project.bindings.{role}"]?.[role.roleId]])
     if (binding?.distinct_provider_from) distinct.add(binding.distinct_provider_from);
+  if (input.writers) {
+    const { providers, delegated } = input.writers;
+    if (
+      !isList(providers, validateId) ||
+      !providers.length ||
+      ((delegated || distinct.has("lead")) && providers.includes(profile.provider))
+    )
+      return err([{ rejected: "provider_independence_unproven", role: "lead" }]);
+    distinct.delete("lead");
+  }
   for (const otherRole of distinct) {
     const otherProvider = Object.hasOwn(roleProviders, otherRole) ? roleProviders[otherRole] : undefined;
     if (!validateId(otherProvider) || otherProvider === profile.provider) {

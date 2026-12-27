@@ -10,7 +10,7 @@ const commit = (digit: string) => digit.repeat(40);
 const [base, replaced, built, read] = [commit("a"), commit("b"), commit("c"), commit("d")];
 
 /** The storage's answers for an item that went through these stages, and the worker's own resolver over them. */
-const SCRIPT = `
+const SETUP = `
   import { readFileSync } from "node:fs";
   import { loadPacks } from "@acharapakha/factory-platform/packs";
   import { shipping, writesIn } from "./src/bindings/shipping.ts";
@@ -24,6 +24,8 @@ const SCRIPT = `
       ticket: { identifier: "EX-1", objective: { labels: { uSources: [] } } },
       record: { sourceObject: { sourceObjectId: "id-1" } },
     }),
+    stageFinal: async () => null,
+    delegation: async () => null,
     traversalRuns: async (_item, id) => stages[Number(id.slice(1))].runs.map((run, i) => ({ runId: id + "-" + i, ...run })),
     changeSummary: async (_item, head) => ({ baseRevision: head === joined?.headRevision ? joined.baseRevision : base }),
     returns: async () => [],
@@ -33,7 +35,7 @@ const SCRIPT = `
     runResult: async (runId) => "journal-" + runId,
   };
   const ship = { itemId: "item-1", traversalId: "t" + (stages.length - 1), stageId: "ship", requestId: "req-1" };
-  const { source, reviewed, writerProvider } = shipping({
+  const { source, reviewed, writer, earlier } = shipping({
     projectId: "11111111-aaaa-4111-8111-000000000001",
     machineId: "machine",
     dataRoot: "/data",
@@ -49,11 +51,15 @@ const SCRIPT = `
     criticalPaths: [],
     passthrough: false,
   });
+`;
+const SCRIPT =
+  SETUP +
+  `
   const traversal = "t" + (stages.length - 2);
   const review = await reviewed("item-1", traversal, read);
-  const writer = await writerProvider("item-1", traversal, read);
+  const writers = review?.writers;
   const ships = (await source(ship, read))?.headRevision ?? null;
-  console.log(JSON.stringify({ ships, reviewed: review?.workspace.baseRevision ?? null, writer }));
+  console.log(JSON.stringify({ ships, reviewed: review?.workspace.baseRevision ?? null, writers }));
 `;
 type Run = { phase: string; headRevision: string | null; provider: string };
 const ended = (phase: string, headRevision: string | null = null, provider = "claude"): Run => ({
@@ -76,6 +82,70 @@ function asked(stages: Stage[], joined?: Readonly<Record<string, string>>): unkn
   return JSON.parse(stdout);
 }
 
+// A helper and the closing writer can seal the same head. Only the closing journal can start a review or a return.
+test("one stored result selects the review, ship and return and excludes every contributor after a correction", () => {
+  const script =
+    SETUP +
+    `
+    import assert from "node:assert/strict";
+    const itemId = "item-1";
+    const assignmentId = "lead";
+    const runs = [
+      { runId: "planner", assignmentId, phase: "completed", provider: "first", headRevision: "${replaced}" },
+      { runId: "closing", assignmentId, phase: "completed", provider: "last", headRevision: "${built}" },
+      { runId: "helper", assignmentId: "part", phase: "completed", provider: "second", headRevision: "${built}" },
+      { runId: "report", assignmentId: "read", phase: "completed", provider: "reader", headRevision: null },
+      { runId: "failed", assignmentId: "lost", phase: "failed", provider: "failed", headRevision: "${read}" },
+    ];
+    const final = { runId: "closing", headRevision: "${built}", journalId: "journal-closing" };
+    read.traversalRuns = async () => runs;
+    read.stageFinal = async () => final;
+    read.earlierPass = async () => "t0";
+    read.delegation = async id => id === "planner" ? { decision: { reason: "accepted" } } : null;
+    read.changeSummary = async (_, head) => ({ baseRevision: base, diffDigest: "diff-" + head });
+    const writers = { delegated: true, providers: ["first", "last", "second"] };
+    assert.deepEqual(await reviewed(itemId, "t1", read), {
+      writers, workspace: { repository: "repo", baseRevision: final.headRevision },
+      review: { baseRevision: base, journalId: final.journalId, diffDigest: "diff-" + final.headRevision },
+    });
+    assert.equal((await source(ship, read)).headRevision, final.headRevision);
+    assert.deepEqual(await writer(ship, read), { assignmentId, headRevision: final.headRevision, baseRevision: base });
+    assert.deepEqual(await earlier({ itemId, assignmentId, traversalId: "again" }, read),
+      { headRevision: final.headRevision, journalId: final.journalId });
+    const returned = {
+      ...read,
+      returns: async () => [{ kind: "sent_back" }],
+      itemAttemptUsage: async () => [{ stageId: null, traversalId: "prior" }],
+      stageFinal: async (_, pass) => pass === "prior" ? final : null,
+      traversalRuns: async (_, pass) => pass === "prior" ? runs : [
+        { runId: "again", assignmentId, phase: "completed", provider: "first", headRevision: "${read}" },
+      ],
+    };
+    assert.deepEqual((await reviewed(itemId, "t1", returned)).writers, writers);
+    for (const bad of [null, { ...final, journalId: "journal-helper" }, { ...final, headRevision: "${read}" }]) {
+      const wrong = { ...read, stageFinal: async () => bad };
+      assert.equal(await source(ship, wrong), null);
+      assert.equal(await reviewed(itemId, "t1", wrong), undefined);
+      await assert.rejects(earlier({ itemId, assignmentId, traversalId: "again" }, wrong));
+    }
+    // A planning commit alone must not pass the ordinary single-change rule.
+    assert.equal(await source(ship, { ...read, stageFinal: async () => null, traversalRuns: async () => [runs[0]] }), null);
+    const refused = {
+      ...read,
+      traversalRuns: async () => [runs[0], runs[1]],
+      delegation: async id => id === "planner" ? { decision: { reason: "disabled" } } : null,
+    };
+    assert.equal((await reviewed(itemId, "t1", refused)).writers.delegated, false);
+    const skipped = { ...read, item: async () => ({ workType, route: [stages[0], stages[2]] }) };
+    assert.equal(await source(ship, skipped), null);
+  `;
+  const stages = ["implement", "review", "ship"].map((stageId, i) => ({ stageId, traversalId: `t${i}` }));
+  execFileSync(process.execPath, ["--input-type=module", "--eval", script], {
+    cwd: new URL("../", import.meta.url),
+    input: JSON.stringify({ workType: "ticket_with_review", base, stages }),
+  });
+});
+
 // Why: a review runs between the change and its shipping. If its run counted as the last work, another commit than the
 // one that was built would ship, or none. The shipped packs decide which stage writes, so they are the real ones here.
 for (const [name, review] of [
@@ -96,7 +166,7 @@ for (const [name, review] of [
         ["implement", ended("superseded", read), ended("completed", built, "codex"), ended("failed", read)],
         ["review", review],
       ),
-      { ships: built, reviewed: built, writer: "codex" },
+      { ships: built, reviewed: built, writers: { providers: ["codex"], delegated: false } },
     );
   });
 
@@ -126,7 +196,11 @@ test("a change that was joined with its target branch ships joined, and its revi
     ["review", ended("completed")],
   ];
   const join = { from: built, previousBase: base, baseRevision: moved, headRevision: joined, mirror: "copy" };
-  assert.deepEqual(asked(stages, join), { ships: joined, reviewed: built, writer: "claude" });
+  assert.deepEqual(asked(stages, join), {
+    ships: joined,
+    reviewed: built,
+    writers: { providers: ["claude"], delegated: false },
+  });
 });
 
 // A return chooses the exact journal to resume. A later owner return changes that start but keeps the last push as
@@ -204,6 +278,8 @@ const RETURNED_WRITER = `
       repository: "repo", baseRevision: base, record: { sourceObject: { sourceObjectId: "id" } },
       ticket: { identifier: "example", objective: { labels: { uSources: [] } } },
     }),
+    stageFinal: async () => null,
+    delegation: async () => null,
     earlierPass: async () => "previous",
     traversalRuns: async (_, id) => [
       { runId: id, phase: "completed", assignmentId, headRevision: id === "previous" ? start : head },

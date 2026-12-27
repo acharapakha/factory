@@ -11,21 +11,27 @@ import {
 import { canonicalJson, digest, digestBytes } from "@acharapakha/factory-contracts/digest";
 import {
   acceptCommand,
+  bindBatch,
+  commitTurn,
   type RelayTargets,
   readStageOutputs,
   readTogether,
   readWork,
   recordAdmission,
+  recordDelegationDecision,
+  recordDelegationEnd,
   recordReproduction,
   recordRunTransition,
+  recordStageFinal,
   relayOnce,
+  stageDelegation,
   submitDirection,
   submitIntake,
 } from "@acharapakha/factory-platform-db";
 import { clean, openProject, sealResearch, startRun } from "@acharapakha/factory-platform-db/live-run";
-import { aFence, testRunRules } from "@acharapakha/factory-testkit";
+import { aFence, aTurnCommit, testChannelRules, testRunRules } from "@acharapakha/factory-testkit";
 import { type PipelineOptions, pipelineActivities, readInterruption } from "../src/activities/index.ts";
-import { Lab, stage, task } from "./harness.ts";
+import { Lab, shippedType, stage, task } from "./harness.ts";
 
 async function setup(t: TestContext, options: Partial<PipelineOptions> = {}) {
   const project = await openProject(t);
@@ -408,6 +414,122 @@ test("a stage passes only when the last run of each assignment ended with a stor
   await isFinding();
   await summarize(second);
   assert.equal((await ask()).variant, "passed");
+});
+
+// A planner's single commit could pass by itself. After a report-only helper, the old rule rejected the whole pass.
+test("only the chosen result passes a split implementation and only with a review stage", async (t) => {
+  const { entry } = shippedType("ticket-with-review");
+  const project = await setup(t, { workTypes: [entry, shippedType("ticket-first").entry] });
+  const { context, projectId, asOwner, assess } = project;
+  const baseRevision = "a".repeat(40);
+  const scope = { item: "split", traversal: "split", writing: baseRevision };
+  const planner = await startRun(project, "planner", scope);
+  const { itemId } = planner;
+  const stage = { stageId: "implement", traversalId: "traversal-split" };
+  const visit = (workType: string) =>
+    asOwner("update public.items_projection set work_type=$2,route=$3 where project_id=$1", [
+      projectId,
+      workType,
+      JSON.stringify([stage]),
+    ]);
+  const ask = (requestId: string) => assess({ ...stage, itemId, projectId, requestId });
+  const complete = async ({ logicalTurn, fence, runId }: typeof planner, headRevision?: string) => {
+    const input = { logicalTurn, fence };
+    const batchId = `batch-${runId}`;
+    const journalId = `journal-${digest(runId).slice(7)}`;
+    await bindBatch(
+      context,
+      input,
+      {
+        logicalTurn,
+        batchId,
+        variant: "objective_only",
+        objectiveRef: "objective",
+        possiblySeen: false,
+        refused: [],
+      },
+      testChannelRules,
+      digest("objective"),
+    );
+    const plan = { requestHandle: "split", parts: [{ objective: "Read the tests", paths: ["tests"] }] };
+    const stagedRequests =
+      runId === planner.runId
+        ? [(await stageDelegation(context, input, { plan, admissionRef: "yes" }, testChannelRules)).requestIdentity]
+        : [];
+    await commitTurn(
+      context,
+      aTurnCommit({
+        ...input,
+        checkpointId: `checkpoint-${runId}`,
+        batchId,
+        journalRef: journalId,
+        stagedRequestIds: stagedRequests,
+      }),
+      {
+        labels: clean,
+        resultRef: journalId,
+        completion: {
+          ...input,
+          variant: "completed",
+          journalRef: journalId,
+          journalDigest: digest(runId),
+          usageRef: "usage",
+          consumedDeliveryIds: [],
+          stagedRequests,
+          turnOutcome: "result",
+          failureObservations: [],
+          stopReason: "end",
+          ...(headRevision && { wipCommit: headRevision }),
+        },
+        ...(headRevision && {
+          summary: {
+            repository: "repo",
+            baseRevision,
+            headRevision,
+            truncated: false,
+            files: [],
+            diffRef: "diff",
+            diffDigest: digest(headRevision),
+            commitCount: 1,
+            labels: clean,
+          },
+        }),
+      },
+      testChannelRules,
+    );
+    await asOwner(
+      `update public.run_fences set run_state=jsonb_build_object('runId',run_id,'tag','completed'),terminal=true where run_id=$1`,
+      [runId],
+    );
+    return journalId;
+  };
+  await complete(planner, "b".repeat(40));
+  await visit(entry.definition.typeId);
+  const request = await readTogether(context, (read) => read.delegation(planner.runId));
+  assert.ok(request);
+  await recordDelegationDecision(context, request, {
+    reason: "accepted",
+    provider: "local",
+    reviewer: null,
+    timeLimitMs: 1200,
+  });
+  assert.equal((await ask("planning")).variant, "finding");
+  await complete(await startRun(project, "report", scope));
+  await recordDelegationEnd(context, request, 0, { outcome: "done", reportRef: "report" });
+  const closing = await startRun(project, "closing", { ...scope, assignment: "planner" });
+  const headRevision = "c".repeat(40);
+  const journalId = await complete(closing, headRevision);
+  await visit(entry.definition.typeId);
+  await recordStageFinal(context, {
+    itemId,
+    traversalId: stage.traversalId,
+    runId: closing.runId,
+    headRevision,
+    journalId,
+  });
+  assert.equal((await ask("closing")).variant, "passed");
+  await visit(shippedType("ticket-first").entry.definition.typeId);
+  assert.equal((await ask("no-review")).variant, "finding");
 });
 
 // Why: a review commits nothing, so asking it for a change would send every one of them back.

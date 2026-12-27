@@ -479,3 +479,20 @@ test("assembly needs separate providers for both the role and the binding", () =
     );
   refused({ ...request, roleProviders: { architect: "other" } }, "provider_independence_unproven");
 });
+
+// A single provider can have written every part. Counting distinct providers cannot tell whether the work was split.
+test("a validator cannot launch or resume on a provider that contributed to a split change", () => {
+  const base = input();
+  const validator: AssemblyInput = {
+    ...base,
+    role: { ...base.role, roleId: "validator", writeAccess: "none", independentContext: true },
+  };
+  const writers = { delegated: true, providers: ["other"] };
+  const resumeFrom = assembled({ ...validator, writers });
+  for (const providers of [["provider-1"], ["other", "provider-1"], [], ["other", ""]]) {
+    const request = { ...validator, writers: { delegated: true, providers } };
+    refused(request, "provider_independence_unproven");
+    refused({ ...request, resumeFrom }, "provider_independence_unproven");
+  }
+  assembled({ ...validator, writers: { delegated: false, providers: ["provider-1"] } });
+});

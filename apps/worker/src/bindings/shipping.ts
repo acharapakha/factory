@@ -18,6 +18,7 @@ import {
   publishedChange,
   pullRequestText,
 } from "@acharapakha/factory-features/broker/activities";
+import { stageChange } from "@acharapakha/factory-features/pipeline/activities";
 import type { githubRepository } from "@acharapakha/factory-features/projects/api";
 import type { AssemblyHost } from "@acharapakha/factory-features/session/activities";
 import { joinedMirrors, lastJoin, type ShipResolver } from "@acharapakha/factory-features/ship/activities";
@@ -74,8 +75,6 @@ interface ForRuns {
   ): Promise<{ readonly headRevision: string; readonly journalId: string } | undefined>;
   /** What a review in this stage is about: the agent's own finished change, before any join with the target branch. */
   reviewed(itemId: string, traversalId: string, read: Reads): ReturnType<AssemblyHost["reviewed"]>;
-  /** The provider of the run that finished the change this stage would review. */
-  writerProvider(itemId: string, traversalId: string, read: Reads): Promise<string | undefined>;
 }
 
 /** Whether a change that the owner sends back from this pass is worked on again. Not every work type has such a way. */
@@ -124,26 +123,32 @@ export function shipping({
     if (!itemId || !item) return null;
     const at = item.route.findIndex((step) => step.traversalId === traversalId);
     const before = item.route.slice(0, Math.max(at, 0)).reverse();
-    return changeIn(
+    const change = await changeIn(
       itemId,
       item,
       before.filter(({ stageId }) => writes(item.workType, stageId)).map((step) => step.traversalId),
       read,
     );
+    // The gate binds a missing review to the review pass immediately before shipping.
+    if (change?.delegated && item.route[at]?.stageId !== "review" && before[0]?.stageId !== "review") return null;
+    return change;
   }
   /** The change of the first of these passes that had a run. */
   async function changeIn(itemId: string, item: Item, passes: readonly string[], read: Reads) {
     const intake = await read.intake(itemId);
     if (intake?.repository !== repoId || !intake.baseRevision) return null;
+    const type = workTypes.find(({ definition }) => definition.typeId === item.workType);
     for (const pass of passes) {
       const runs = await read.traversalRuns(itemId, pass);
+      const change = await stageChange(read, itemId, pass, runs, type);
+      if (change === null) return null;
       if (runs.length === 0) continue;
-      const [run, ...others] = runs.filter(({ phase, headRevision }) => phase === "completed" && headRevision !== null);
-      // Two finished changes would need a choice, and nothing says which of them the owner means.
-      if (!run?.headRevision || others.length > 0) return null;
+      const completed = runs.filter(({ phase, headRevision }) => phase === "completed" && headRevision !== null);
+      const run = change?.run ?? (completed.length === 1 ? completed[0] : undefined);
+      if (!run?.headRevision) return null;
       const { headRevision } = run;
       const summary = await read.changeSummary(itemId, headRevision);
-      const journalId = await read.runResult(run.runId);
+      const journalId = change?.journalId ?? (await read.runResult(run.runId));
       if (summary?.baseRevision !== intake.baseRevision || !journalId) return null;
       const path = join(dataRoot, projectId, "host", `${journalId}.git`);
       const { ticket, record } = intake;
@@ -157,7 +162,8 @@ export function shipping({
         ticket: named,
         ownSources,
         summary,
-        provider: run.provider,
+        delegated: change?.delegated ?? false,
+        providers: completed.map((r) => r.provider),
         headRevision,
         baseRevision,
         journalId,
@@ -167,6 +173,26 @@ export function shipping({
     return null;
   }
   type Change = NonNullable<Awaited<ReturnType<typeof finishedChange>>>;
+
+  /** The route drops prior passes on return. Their turns still identify the traversals, even without token counts. */
+  async function writersOf(change: Change, read: Reads) {
+    const { itemId, item, assignmentId } = change;
+    const providers = new Set(change.providers);
+    let delegated = change.delegated;
+    if ((await read.returns(itemId)).length) {
+      const type = workTypes.find(({ definition }) => definition.typeId === item.workType);
+      const attempts = await read.itemAttemptUsage(itemId);
+      for (const pass of new Set(attempts.filter((a) => a.stageId === null).map((a) => a.traversalId))) {
+        const runs = await read.traversalRuns(itemId, pass);
+        if (!runs.some((r) => r.assignmentId === assignmentId)) continue;
+        const prior = await stageChange(read, itemId, pass, runs, type);
+        if (prior === null) return undefined;
+        if (prior?.delegated) delegated = true;
+        for (const run of runs) if (run.phase === "completed" && run.headRevision) providers.add(run.provider);
+      }
+    }
+    return { delegated, providers: delegated ? [...providers] : change.providers };
+  }
 
   /** An owner return can change the next starting commit, but only an automatic return proves a push. */
   async function lastPush(itemId: string, read: Reads) {
@@ -318,15 +344,14 @@ export function shipping({
       }
       return () => joinChange({ ...joining, projectId, dataRoot, repository }, change, leftOver);
     },
-    async writerProvider(itemId, traversalId, read) {
-      return (await finishedChange(itemId, traversalId, read))?.provider;
-    },
     async reviewed(itemId, traversalId, read) {
       const change = await finishedChange(itemId, traversalId, read);
       if (!change) return undefined;
       const { headRevision, baseRevision, journalId, summary } = change;
+      const writers = await writersOf(change, read);
+      if (!writers) return undefined;
       return {
-        writerProvider: change.provider,
+        writers,
         workspace: { repository: repoId, baseRevision: headRevision },
         review: { baseRevision, diffDigest: summary.diffDigest, journalId },
       };

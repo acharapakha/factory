@@ -19,7 +19,7 @@ import {
 } from "@acharapakha/factory-contracts";
 import { canonicalJson, type JsonValue, sortSet } from "@acharapakha/factory-contracts/digest";
 import { compile } from "@acharapakha/factory-domain/policy";
-import { type AssemblyError, assembleSession } from "@acharapakha/factory-domain/runs";
+import { type AssemblyError, assembleSession, type ReviewWriters } from "@acharapakha/factory-domain/runs";
 import {
   type ProjectContext,
   readItem,
@@ -64,7 +64,7 @@ export interface AssemblyHost {
 }
 
 /** The commit under review as the workspace, and what the answer is checked against. */
-type Reviewed = Required<Pick<LaunchContent, "workspace" | "review">> & { writerProvider: string };
+type Reviewed = Required<Pick<LaunchContent, "workspace" | "review">> & { writers: ReviewWriters };
 
 interface Assembled {
   assembly: SessionAssembly;
@@ -274,8 +274,7 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
 
   const reviewed = reviews ? await host.reviewed(itemId, traversalId) : undefined;
   if (reviews && !reviewed) refuse("The item has no finished change to review");
-  if (reviewed && !validateId(reviewed.writerProvider))
-    return refusal([{ rejected: "provider_independence_unproven", role: "lead" }]);
+  if (reviewed && !reviewed.writers) return refusal([{ rejected: "provider_independence_unproven", role: "lead" }]);
   const stageSettings = await stored(
     readTogether(context, (read) => read.settingsSnapshotByRef(stageRuntime.settingsSnapshotRef)),
   );
@@ -303,7 +302,7 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
     common: packs.common,
     role,
     ...(binding && { binding }),
-    ...(reviewed && { roleProviders: { lead: reviewed.writerProvider } }),
+    ...(reviewed && { writers: reviewed.writers }),
     roleMode: request.roleMode,
     purpose: request.purpose,
     workType,
