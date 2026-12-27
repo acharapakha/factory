@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import type { CodeHostHealth, CodeHostRepo, CodeHostResult } from "@acharapakha/factory-ports/code-host";
 import { type Access, type PermissionSet, rejected, renewOnce } from "./access.ts";
 import { entity, matchesFullName } from "./facts.ts";
-import { authFailed, type client, fail, invalid, ok, readCheckpoint, record, validRepo } from "./http.ts";
+import { authFailed, type client, fail, invalid, ok, readCheckpoint, record, unavailable, validRepo } from "./http.ts";
 
 export type GhExec = (command: {
   readonly file: "gh";
@@ -74,6 +74,7 @@ export function ghCredentials(
   now: () => number,
   timeoutMs: number,
   signal: AbortSignal,
+  diagnose = false,
 ) {
   const allowed = new Set(base.ok ? allowedRepos.map(nameOf) : []);
   let cached: LoginToken | undefined;
@@ -176,6 +177,8 @@ export function ghCredentials(
         identity.login.toLowerCase() !== account.toLowerCase()
       ) {
         forget(token);
+        if (diagnose && (!record(identity) || typeof identity.login !== "string" || !identity.login))
+          return unavailable("Invalid account response");
         return authFailed(rejected.gh.error.reason);
       }
       token.verified = true;
@@ -187,17 +190,19 @@ export function ghCredentials(
     async function readRole() {
       const response = await send(url, "GET");
       if (!response.ok)
-        return response.error.kind === "unavailable" && response.error.statusCode === 404 ? denied() : response;
+        return !diagnose && response.error.kind === "unavailable" && response.error.statusCode === 404
+          ? denied()
+          : response;
       const { body, oauthScopes } = response.value;
       if (invalidated()) return rejected.gh;
       if (
         !entity(body, url, "") ||
         !matchesFullName(body.full_name, owner, name) ||
         !record(body.permissions) ||
-        body.permissions.pull !== true ||
-        (permission !== "read" && body.permissions.push !== true)
+        typeof body.permissions.pull !== "boolean"
       )
-        return denied();
+        return diagnose ? unavailable("Invalid repository response") : denied();
+      if (body.permissions.pull !== true || (permission !== "read" && body.permissions.push !== true)) return denied();
       if (permission !== "read" && oauthScopes !== null) {
         const scopes = oauthScopes.split(",").map((scope) => scope.trim());
         if (!scopes.includes("repo") && !(body.visibility === "public" && scopes.includes("public_repo")))

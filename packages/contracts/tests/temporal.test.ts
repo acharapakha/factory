@@ -249,6 +249,13 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "stepKey",
   },
   {
+    id: "humanDesk.progressStep.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["humanDesk.HumanStepWorkflow"],
+    identity: "workflowEffectSeq",
+  },
+  {
     id: "humanDesk.recordReport.v1",
     kind: "activity",
     execution: "control",

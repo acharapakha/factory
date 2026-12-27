@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
-import { githubCodeHost } from "@acharapakha/factory-connectors/github";
+import { githubCodeHost, githubReadGuide } from "@acharapakha/factory-connectors/github";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import type { BrokerDependencies } from "@acharapakha/factory-features/broker/activities";
 import {
@@ -52,7 +52,17 @@ async function readSetup(context: ProjectContext, { projectId, hostId, buildId }
   const [repo, ...others] = configuration.repos;
   const place = repo && githubRepository(repo);
   if (!repo || !place || others.length > 0) throw new Error(`Project ${projectId} must name one repository on GitHub`);
-  return { repoId: repo.repoId, baseRef: repo.baseRef, connectorInstanceId: repo.codeHostInstanceId, place };
+  const guide = githubReadGuide(place);
+  const reader = guide &&
+    stored.snapshot &&
+    stored.ownerLayer && {
+      ...guide,
+      repoId: repo.repoId,
+      setupDigest: stored.digest,
+      ownerId: stored.ownerLayer.subjectId,
+      reminders: stored.snapshot.values["human_step.remind_schedule"],
+    };
+  return { reader, repoId: repo.repoId, baseRef: repo.baseRef, connectorInstanceId: repo.codeHostInstanceId, place };
 }
 
 /** Serves one project until a shutdown signal, or until something it can't work without is gone. */
@@ -86,6 +96,7 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
       machineId: hostId,
       dataRoot,
       repository,
+      reader: repository.reader,
       service: actor,
       criticalPaths,
       passthrough,
@@ -98,7 +109,11 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
       host,
       async updateSource() {
         const path = repositoryPath(dataRoot, projectId, repoId);
-        const copied = await host.mirrorRepository({ repo: place.repo, branch: baseRef, path });
+        // The mirror checks read access itself. Reopen the login even after a successful check.
+        const source = codeHost(place);
+        const copied = await source
+          .mirrorRepository({ repo: place.repo, branch: baseRef, path })
+          .finally(() => source.dispose?.());
         if (copied.ok) return ok({ repository: repoId, baseRevision: copied.value.revision });
         const { kind } = copied.error;
         // GitHub may answer again. Everything else needs a person.

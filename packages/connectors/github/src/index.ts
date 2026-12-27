@@ -15,6 +15,7 @@ import { fetchMergeRule, fetchRepoVisibility, gatherLiveFacts, type MergeRule, t
 import { type GhLogin, ghBase, ghCredentials } from "./gh.ts";
 import { gitOperations } from "./git.ts";
 import { type GitExec, gitRunner } from "./git-runner.ts";
+import { readGuide } from "./guide.ts";
 import {
   apiBase,
   authFailed,
@@ -53,6 +54,8 @@ export type { RepositoryMirror } from "./mirror.ts";
 export { pullRequestUrl } from "./pr-read.ts";
 export { type PublishedCommit, type PublishedRange, type PublishedTexts, publishedTexts } from "./published.ts";
 
+export const githubReadGuide = readGuide.bind(undefined, githubCodeHost);
+
 export interface Credential {
   reveal(): Uint8Array;
   revealText(): string;
@@ -80,6 +83,8 @@ export interface GitHubCodeHostOptions extends CommonOptions {
 }
 export interface GitHubCliOptions extends CommonOptions {
   readonly gh: GhLogin;
+  /** Keep missing repositories and malformed replies distinct for setup checks. */
+  readonly diagnoseAccess?: boolean;
   readonly auth?: Pick<GitHubAuthProvider, "getWebhookSecret">;
 }
 
@@ -423,7 +428,7 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
   const gh = "gh" in options ? options.gh : undefined;
   const source =
     "gh" in options
-      ? ghCredentials(options.gh ?? {}, base, request, now, timeoutMs, runner.signal)
+      ? ghCredentials(options.gh ?? {}, base, request, now, timeoutMs, runner.signal, options.diagnoseAccess)
       : appCredentials(options, base, request, now, maxPages);
   const hostname = gh?.hostname ?? "github.com";
   const instanceId =

@@ -238,7 +238,17 @@ export async function HumanStepWorkflow(
     const at = now();
     const deadline = Math.min(nextCheckAt, nextReminderAt ?? nextCheckAt);
     if (deadline > at) {
-      await condition(() => queue.length > 0, deadline - at);
+      if (machine.tag !== "with_human" && machine.tag !== "verifying") return invalidTransition();
+      await io.progress({
+        ...start,
+        workflowId: `hs/${stepId}`,
+        effectSeq: ++state.effectSeq,
+        state: machine.tag,
+        nextCheckAt: new Date(nextCheckAt).toISOString(),
+        ...(nextReminderAt !== null && { nextReminderAt: new Date(nextReminderAt).toISOString() }),
+      });
+      const remaining = deadline - now();
+      if (remaining > 0) await condition(() => queue.length > 0, remaining);
     } else if (nextCheckAt <= at) {
       if (machine.tag === "verifying" && state.checkIndex > 0 && move({ type: "recheck_due" }) !== "verify")
         invalidTransition();

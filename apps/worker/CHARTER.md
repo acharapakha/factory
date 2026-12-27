@@ -61,7 +61,7 @@ Owns the process of the control worker: its settings, its connections, and the b
 | `FACTORY_APPROVAL_CODE`                                                  | Must be `false` when `FACTORY_PASSTHROUGH` names the project                                                                        |
 
 - `src/bindings/service.ts` puts everything together. `serve(config, report, outside)` takes another code host for a test on this machine.
-- `src/bindings/activities.ts` lists the control activities, and every activity the workflows call on this queue. **While a called activity has no entry, the worker refuses to start** and names it, because its caller would wait for ever. `tests/activities.test.ts` compares the list with the features' charters. Human steps and migrations are answered with a final refusal.
+- `src/bindings/activities.ts` lists the control activities, and every activity the workflows call on this queue. **While a called activity has no entry, the worker refuses to start** and names it, because its caller would wait for ever. `tests/activities.test.ts` compares the list with the features' charters. The worker serves the GitHub read step. Human reports and migrations get a final refusal.
 - `src/bindings/shipping.ts` tells the ship gate and the broker about a change. All of it comes from storage, and from the mirror that the runner sealed.
 - `src/bindings/relay.ts` delivers what the other programs stored. Nobody listens for wakes: every reader asks again after a while.
 - `src/bindings/workflows.ts` lists the feature workflows and is the entry of the one workflow bundle.

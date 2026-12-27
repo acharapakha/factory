@@ -172,7 +172,8 @@ const ACTIVITY_PAIR_CHECKS: {
 };
 
 /** Failure codes raised by implementActivity at the activity boundary. */
-export type ActivityContractErrorCode = "invalid_request" | "contract_violation";
+export type ActivityContractErrorCode =
+  "invalid_request" | "contract_violation" | "UNVERIFIED_CLOSING_EVIDENCE" | "IDEMPOTENCY_CONFLICT";
 
 /**
  * Typed non-retryable error thrown when an activity receives an invalid input (`invalid_request`)

@@ -45,7 +45,7 @@ function done(lastSeq: number, count: number, reports: number) {
 function checkClosure(desk: Desk, outcome: unknown) {
   for (const [i, request] of desk.checks.entries()) assert.deepEqual(request, { ...START, observationSeq: i + 1 });
   for (const [i, request] of desk.notices.entries()) assert.equal(request.noticeSeq, i + 1);
-  assert.deepEqual(desk.records, [{ ...START, workflowId: `hs/${stepId}`, effectSeq: 1, outcome }]);
+  assert.deepEqual(desk.records, [{ ...START, workflowId: `hs/${stepId}`, effectSeq: desk.progress + 1, outcome }]);
   assert.deepEqual(desk.events.slice(-2), ["record", "outcome"]);
   assert.deepEqual(desk.notices.at(-1), { ...START, notice: "outcome", noticeSeq: desk.notices.length });
 }
@@ -214,7 +214,7 @@ test("lost answers and redelivery across a 30-day outage post each judgment once
   ]);
   assert.equal(desk.runs.length, 5);
   assert.equal(desk.runs[0]?.at(-1), "messaging.publishOwner.v1");
-  assert.deepEqual(desk.runs[2], ["humanDesk.observeStep.v1"]);
+  assert.deepEqual(desk.runs[2], ["humanDesk.progressStep.v1", "humanDesk.observeStep.v1"]);
   assert.deepEqual(
     desk.timers.map(toMinute),
     [2, 7, 7, 7, 7].map((days) => days * 86400),

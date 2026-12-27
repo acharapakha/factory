@@ -76,6 +76,7 @@ export class Desk {
   reports: RecordReportRequest[] = [];
   posts: PublishOwnerRequest[] = [];
   records: RecordStepRequest[] = [];
+  progress = 0;
   checks: unknown[] = [];
   withdrawals: unknown[] = [];
   opens: unknown[] = [];
@@ -128,6 +129,10 @@ async function reply<T>(label: string, answer: T) {
 }
 
 const activities = registerActivities([
+  implementActivity("humanDesk.progressStep.v1", async ({ state, stepId, effectSeq }) => {
+    requireValid(effectSeq === ++desk.progress);
+    return { state, stepId };
+  }),
   implementActivity("humanDesk.openStep.v1", async (input) => {
     const answer = desk.open(input.stepId, input, () => {
       desk.opens.push(input);

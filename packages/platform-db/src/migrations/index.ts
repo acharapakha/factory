@@ -7,6 +7,7 @@ import { citations } from "./citations.ts";
 import { commandChannels } from "./command-channels.ts";
 import { effects } from "./effects.ts";
 import { factTime } from "./fact-time.ts";
+import { humanSteps } from "./human-steps.ts";
 import { intakes } from "./intakes.ts";
 import { items } from "./items.ts";
 import { lastRecorded } from "./last-recorded.ts";
@@ -47,4 +48,5 @@ export const migrations: readonly Expansion[] = [
   factTime,
   turnUsage,
   commandChannels,
+  humanSteps,
 ];

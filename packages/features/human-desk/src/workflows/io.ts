@@ -10,6 +10,7 @@ import type {
   RecordReportRequest,
   RecordStepRequest,
   StepNotificationRequest,
+  StepProgress,
 } from "@acharapakha/factory-contracts";
 import { type ActivityOptions, ApplicationFailure } from "@temporalio/workflow";
 import { callActivity } from "./generated/calls.ts";
@@ -111,4 +112,9 @@ export async function withdraw(request: HumanStepWithdrawnSignal) {
 export async function record(request: RecordStepRequest) {
   const result = await callActivity("humanDesk.recordStep.v1", control, request);
   if (!object(result) || result.stepId !== request.stepId || !id(result.factRef)) invalidReply();
+}
+
+export async function progress(request: StepProgress) {
+  const result = await callActivity("humanDesk.progressStep.v1", control, request);
+  if (!object(result) || result.stepId !== request.stepId || result.state !== request.state) invalidReply();
 }

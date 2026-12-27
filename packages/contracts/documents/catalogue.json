@@ -889,6 +889,12 @@
       "major": 1,
       "digest": "sha256:15a1597d024470558b38ddd3f6c1fff97364383c2ed1fb650af88db8a7c8fc54"
     },
+    "urn:factory:human-desk:StepProgress:1": {
+      "family": "human-desk",
+      "name": "StepProgress",
+      "major": 1,
+      "digest": "sha256:b5741c0f7c40fc6ba3d708d109f8b32927cee64f4880b290670ba3f4c48c4987"
+    },
     "urn:factory:human-desk:StepReportRef:1": {
       "family": "human-desk",
       "name": "StepReportRef",
@@ -3377,6 +3383,26 @@
       "identity": "stepKey",
       "authority": "workflowControl",
       "evidence": ["HumanStepOpened"],
+      "failures": ["invalid_request", "access_denied", "IDEMPOTENCY_CONFLICT"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "humanDesk.progressStep.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "human-desk",
+      "callers": ["humanDesk.HumanStepWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:human-desk:StepProgress:1",
+      "inputDigest": "sha256:b5741c0f7c40fc6ba3d708d109f8b32927cee64f4880b290670ba3f4c48c4987",
+      "output": ["urn:factory:tools:HumanStepRef:1"],
+      "outputDigests": {
+        "urn:factory:tools:HumanStepRef:1": "sha256:1935f22c3695cbbee307a9d2275687731101d9b538c880f860a3904e9c2fb43c"
+      },
+      "identity": "workflowEffectSeq",
+      "authority": "workflowControl",
+      "evidence": [],
       "failures": ["invalid_request", "access_denied", "IDEMPOTENCY_CONFLICT"],
       "lifecycle": "draft",
       "version": "1.0.0"

@@ -54,6 +54,7 @@ const ACTIVITIES: Readonly<Record<ActivityName, ContractPlaces>> = {
   "humanDesk.notifyStep.v1": { ...stepOnly, ...SCOPE, step: ["stepId", "observation.stepId?"] },
   "humanDesk.observeStep.v1": { ...stepOnly, ...SCOPE, step: STEP },
   "humanDesk.openStep.v1": { ...stepOnly, ...SCOPE, step: STEP },
+  "humanDesk.progressStep.v1": { ...stepOnly, ...SCOPE, step: STEP, workflowId: "workflowId" },
   "humanDesk.recordReport.v1": { ...stepOnly, project: PROJECT, step: STEP },
   "humanDesk.recordStep.v1": {
     ...stepOnly,

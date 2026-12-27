@@ -40,6 +40,7 @@ import type { RecordStepReceipt } from "../generated/types/human-desk/RecordStep
 import type { RecordStepRequest } from "../generated/types/human-desk/RecordStepRequest.ts";
 import type { StepNotificationReceipt } from "../generated/types/human-desk/StepNotificationReceipt.ts";
 import type { StepNotificationRequest } from "../generated/types/human-desk/StepNotificationRequest.ts";
+import type { StepProgress } from "../generated/types/human-desk/StepProgress.ts";
 import type { VerifiedHumanOutcome } from "../generated/types/human-desk/VerifiedHumanOutcome.ts";
 import type { WithdrawWaiterResult } from "../generated/types/human-desk/WithdrawWaiterResult.ts";
 import type { AdmissionAssessment } from "../generated/types/intake/AdmissionAssessment.ts";
@@ -220,6 +221,7 @@ export const activityNames = [
   "humanDesk.notifyStep.v1",
   "humanDesk.observeStep.v1",
   "humanDesk.openStep.v1",
+  "humanDesk.progressStep.v1",
   "humanDesk.recordReport.v1",
   "humanDesk.recordStep.v1",
   "humanDesk.requestStep.v1",
@@ -322,6 +324,7 @@ export const activities = {
   "humanDesk.notifyStep.v1": { kind: "activity", name: "humanDesk.notifyStep.v1", execution: "control" } as const,
   "humanDesk.observeStep.v1": { kind: "activity", name: "humanDesk.observeStep.v1", execution: "control" } as const,
   "humanDesk.openStep.v1": { kind: "activity", name: "humanDesk.openStep.v1", execution: "control" } as const,
+  "humanDesk.progressStep.v1": { kind: "activity", name: "humanDesk.progressStep.v1", execution: "control" } as const,
   "humanDesk.recordReport.v1": { kind: "activity", name: "humanDesk.recordReport.v1", execution: "control" } as const,
   "humanDesk.recordStep.v1": { kind: "activity", name: "humanDesk.recordStep.v1", execution: "control" } as const,
   "humanDesk.requestStep.v1": { kind: "activity", name: "humanDesk.requestStep.v1", execution: "control" } as const,
@@ -481,6 +484,7 @@ export interface AllActivities {
   readonly "humanDesk.notifyStep.v1": (input: StepNotificationRequest) => Promise<StepNotificationReceipt>;
   readonly "humanDesk.observeStep.v1": (input: HumanStepObservationRequest) => Promise<ExternalObservation>;
   readonly "humanDesk.openStep.v1": (input: OpenStepRequest) => Promise<OpenStepResult>;
+  readonly "humanDesk.progressStep.v1": (input: StepProgress) => Promise<HumanStepRef>;
   readonly "humanDesk.recordReport.v1": (input: RecordReportRequest) => Promise<RecordReportReceipt>;
   readonly "humanDesk.recordStep.v1": (input: RecordStepRequest) => Promise<RecordStepReceipt>;
   readonly "humanDesk.requestStep.v1": (input: HumanStepRequest) => Promise<HumanStepRef | HumanStepRefusal>;

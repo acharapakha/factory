@@ -116,6 +116,11 @@ The machine definitions live in `machines/` and their generated tables live in `
 - `ticketsAtWork(connectorInstanceId)`, one of the reads of `readTogether`, maps each source ID to its ticket key at start for items that can still do something, also one that is stopping. A delivered one is done.
 - `recordAdmission(context, intakeId, outcome)` ends an intake, with the repository and its base revision or with the reason. The first outcome stays, and every later call gets it.
 
+### Human steps
+
+- `recordHumanStep` gives the desk the same replay and ledger transaction for one item and its single waiter. A step pins the owner's grant key, target, instructions and schedule. Lock it before adding observations and notices, recording progress, withdrawing or closing.
+- `readHumanStep` checks the scope and reads the schedule and last check before a call to the code host. No transaction waits on that call.
+
 ### Approvals, invocations and step-up
 
 The statement allowlist also includes `approvals`, `effects`, `ship` and `step-up`. The desk owns approvals, challenges and receipts. The ship gate owns its records. The platform holds the private installation store and broker tables. The app supplies policy functions and trusted identity. No credentials enter an activity request or the ledger.
