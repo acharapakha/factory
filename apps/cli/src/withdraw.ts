@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { ApiError } from "@acharapakha/factory-contracts/sdk";
+import { PROGRAM } from "@acharapakha/factory-contracts/words";
 import { approvalCard } from "./approval-card.ts";
 import type { createCommands } from "./commands.ts";
 import type { Verb } from "./index.ts";
-import { PROGRAM } from "./program.ts";
 import { ID } from "./receipt-store.ts";
 
 const OPERATION = "WithdrawApproval";
