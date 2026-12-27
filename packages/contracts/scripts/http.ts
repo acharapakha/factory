@@ -14,7 +14,7 @@ import { bundle, expand, lintedSchemas } from "./generate.ts";
 import { contentFreeMachine } from "./machine.ts";
 import { isTemplate } from "./profile.ts";
 import { type Authored, isJson, isObject, type Json, type JsonObject, parseId } from "./schemas.ts";
-import { envelope, pathParameterNames, queryOf, readFields, renderSdk, targetField } from "./sdk.ts";
+import { envelope, jsonRequestId, pathParameterNames, queryOf, readFields, renderSdk, targetField } from "./sdk.ts";
 
 const FILE = "http/operations.yaml";
 const PROJECT = "/v1/projects/{projectId}";
@@ -27,7 +27,7 @@ const CORE = "urn:factory:bootstrap:BootstrapProblem:1";
 const SDK = `${DOCUMENTS}/sdk.ts`;
 const OPERATIONS = `${DOCUMENTS}/operations.ts`;
 
-// Mirrors operations.schema.json. A write's input is the payload without its command envelope.
+// Mirrors operations.schema.json. A command's input is the payload without its envelope.
 export interface Operation {
   readonly operationId: string;
   readonly method: "GET" | "POST" | "PATCH";
@@ -45,6 +45,7 @@ export interface Operation {
   readonly reservedTenant?: true;
   readonly stepUp?: "optional" | "required";
   readonly binaryUpload?: true;
+  readonly plainJson?: true;
   readonly draft?: true;
   readonly pending?: true;
   readonly noStore?: true;
@@ -163,7 +164,28 @@ function lint(rows: Operation[], schemas: readonly Authored[], report: (line: st
         "has an invalid upload declaration",
         "Use the enrollment upload route and binary transport",
       );
-    if (method === "GET") {
+    if (o.plainJson) {
+      if (
+        method !== "POST" ||
+        scope !== "instance" ||
+        !input ||
+        !jsonRequestId(authored.get(input), authored.get(output)) ||
+        o.idempotency !== "C" ||
+        o.status !== 202 ||
+        output === receipt(scope) ||
+        resultSchemaId ||
+        o.requiresRevision ||
+        o.payloadRevision ||
+        o.reservedTenant ||
+        o.stepUp ||
+        o.binaryUpload
+      )
+        fail(
+          "plain-json",
+          "has an invalid plain JSON declaration",
+          "Use an instance POST returning its result with 202 and require a UUID requestId in both schemas",
+        );
+    } else if (method === "GET") {
       if (o.status !== 200 || o.idempotency !== "R" || resultSchemaId || o.requiresRevision)
         fail("read", "is not a read", "Use R and 200 with a single response schema");
       if (input && (queryOf(o) || (authored.has(input) && !readFields(o, authored.get(input)))))
@@ -300,7 +322,8 @@ function document(rows: Operation[], schemas: readonly Authored[], surface: stri
         },
       };
     }
-    const request = o.inputSchemaId && method !== "GET" ? ref(envelopeId(o)) : undefined;
+    const request =
+      o.inputSchemaId && method !== "GET" ? ref(o.plainJson ? o.inputSchemaId : envelopeId(o)) : undefined;
     const body =
       request && o.requiresRevision
         ? { ...request, required: ["expectedRevision"] }
@@ -377,6 +400,7 @@ function envelopeId(o: Operation) {
 
 function inputMetadata(o: Operation, byId: ReadonlyMap<string, JsonObject>) {
   const { inputSchemaId: schemaId } = o;
+  if (schemaId && o.plainJson) return { kind: "json", schemaId };
   const schema = schemaId && byId.get(schemaId);
   const properties = schema && isObject(schema.properties) ? schema.properties : {};
   if (schemaId && o.method !== "GET") {
@@ -421,7 +445,7 @@ function build(root: string, report: (line: string) => void = () => {}) {
   if (findings.length) return { findings, documents };
   const served = rows.filter((o) => !o.pending);
   const uses: Authored[] = served.flatMap((o) =>
-    o.inputSchemaId && o.method !== "GET"
+    o.inputSchemaId && o.method !== "GET" && !o.plainJson
       ? [
           {
             file: FILE,

@@ -47,6 +47,8 @@ import {
 import { openProject, startRun } from "@acharapakha/factory-platform-db/live-run";
 import { aProjectPair } from "@acharapakha/factory-testkit";
 import { Client } from "pg";
+import { chatOf } from "./fixtures/client-sessions.ts";
+import { callHandlers } from "./fixtures/handlers.ts";
 import { inboxPages } from "./fixtures/read-pages.ts";
 import { boot, waiting } from "./fixtures/readiness.ts";
 
@@ -108,6 +110,8 @@ const program = (name: string, onBehalfOf = `holder-${run}`): ClientPrincipal =>
   clientId: `helper-${name}`,
 });
 const people: Readonly<Record<string, ClientPrincipal>> = {
+  talker: chatOf(human("holder", "one")),
+  "strange-chat": chatOf(human("somebody", "one")),
   owner: human("holder", "one"),
   "owner-again": human("holder", "two"),
   "colleague-login": human("colleague", "one"),
@@ -140,21 +144,27 @@ const SERVICE = `
   import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
   import { openRepositories } from "@acharapakha/factory-platform-db";
   import { approvalBindings } from "./src/bindings/approvals.ts";
+  import { chatReach } from "./src/bindings/chat-login.ts";
   import { commandBindings } from "./src/bindings/commands.ts";
   import { OperationProblem, startHttp } from "./src/bindings/http.ts";
+  import { servedProjects } from "./src/bindings/items.ts";
   import { projectReadiness } from "./src/bindings/readiness.ts";
   import { programReach } from "./src/bindings/program-reach.ts";
   import { workBindings } from "./src/bindings/work.ts";
   import { clientAuth as fileLogins } from "./src/bindings/logins.ts";
   process.once("message", async ({ address, password, people, owner, approvalCode, passthrough, scan, seed, recoveryHashes, projectId, fileRoot }) => {
-    const repositories = openRepositories({
+    const repositories = chatReach(openRepositories({
       ...address, password: { revealText: () => password }, max: 8, ready: { open: true },
-    });
+    }), owner);
     // As src/bindings/items.ts does it: only approvals and receipts open the project with the mode on for a program.
-    const ready = projectReadiness(process.env, passthrough);
-    const approving = programReach(repositories, owner, passthrough, ready);
+    const { served, ready } = projectReadiness(process.env, passthrough);
+    const db = servedProjects(repositories, served);
+    const approving = programReach(db, owner, passthrough, ready);
     const bindings = [...approvalBindings({
-      repositories: approving,
+      repositories: {
+        resolveScope: (caller, ref) =>
+          ref === "_instance" ? repositories.resolveScope(caller, ref) : approving.resolveScope(caller, ref),
+      },
       owner,
       ready,
       approvalCode,
@@ -162,7 +172,7 @@ const SERVICE = `
       credentials: async () => ({ seed: Buffer.from(seed, "hex"), recoveryHashes }),
       files: fsArtifactStore({ root: fileRoot }),
       servingBuild: "build",
-    }), ...commandBindings(approving), ...workBindings(repositories, "build")].map(([id, handler]) => [id, async (...call) => {
+    }), ...commandBindings(approving), ...workBindings(db, "build")].map(([id, handler]) => [id, async (...call) => {
       try {
         return await handler(...call);
       } catch (error) {
@@ -235,7 +245,11 @@ async function open(
   const files = fsArtifactStore({ root: fileRoot });
   const child = spawn(process.execPath, ["--input-type=module", "--eval", SERVICE], {
     cwd: new URL("../", import.meta.url),
-    env: { FACTORY_LOGIN_ROOT: loginRoot, FACTORY_PROJECTS: passthrough ?? p1, ...settings },
+    env: {
+      FACTORY_LOGIN_ROOT: loginRoot,
+      FACTORY_PROJECTS: passthrough ?? (approvalCode ? `${p1},${p2}` : p1),
+      ...settings,
+    },
     stdio: ["ignore", "pipe", "pipe", "ipc"],
   });
   const closed = once(child, "close");
@@ -1046,6 +1060,89 @@ test("a program with its own login approves what is not critical, and nothing el
   assert.equal(await state(owners), "approved");
 });
 
+// Why: a chat reads text from anywhere. With every switch on that lets a program or a plain yes approve, it still can't.
+test("a chat of the owner reads an approval and has no way to answer it", async (t) => {
+  const { admin, as, ask, challenge, decide, sendBack, withdraw, state, terminal } = await open(t, {
+    approvalCode: false,
+    passthrough: p1,
+  });
+  const asked = await ask("chat-reads", false, ["test"], undefined, harmless, Buffer.from("change"));
+  const chat = as("talker");
+  const view = await chat.getApproval(asked.approvalId);
+  assert.deepEqual(view, { ...(await as("owner").getApproval(asked.approvalId)), actions: [] });
+  assert.equal((await chat.getApprovalMark(asked.approvalId)).state, "not_critical");
+  const entry = (await chat.getInbox({ state: "open", limit: 100 })).entries.find(
+    ({ entryId }) => entryId === asked.approvalId,
+  );
+  assert.deepEqual(entry?.actions, []);
+  await assert.rejects(as("strange-chat").getApproval(asked.approvalId), refused("access_denied"));
+
+  const stepUp = { challengeId: await challenge(asked), proof: "yes" };
+  const attempts = [
+    () => decide(asked, { token: "talker" }),
+    () => decide(asked, { token: "talker", decision: "deny" }),
+    () => decide(asked, { token: "talker", stepUp }),
+    () => challenge(asked, "talker"),
+    () => sendBack(asked, { token: "talker" }),
+    () => withdraw(asked, "talker"),
+  ];
+  for (const attempt of attempts) await assert.rejects(attempt(), refused("access_denied"), String(attempt));
+  for (const args of [
+    ["approve", asked.approvalId, "--yes", asked.scopeDigest],
+    ["approve", asked.approvalId, "--yes", asked.scopeDigest, "--unless-critical"],
+    ["reject", asked.approvalId, "no"],
+  ])
+    assert.equal((await terminal(args, { token: "talker" })).status, 1, args.join(" "));
+  assert.equal(await state(asked), "pending");
+
+  // Behind the list of operations: the approvals themselves know no chat, with its own command or a used one.
+  const { owner, talker: caller, program: helper } = people;
+  assert.ok(owner && caller && helper);
+  type Attempt = readonly [operation: string, commandId: string, payload: object];
+  const answer = (who: ClientPrincipal, ...attempts: Attempt[]) =>
+    callHandlers(
+      'import { approvalBindings } from "./src/bindings/approvals.ts";',
+      `approvalBindings({
+        repositories: { resolveScope: (who, ref) => db.resolveScope(who, ref, owner) },
+        owner, ready: () => true, approvalCode: false, passthrough: true,
+        credentials: async () => null, servingBuild: "build",
+      })`,
+      owner.actor,
+      attempts.map(([operation, commandId, payload]) => ({
+        caller: who,
+        operation,
+        input: {
+          commandId,
+          schemaId: "urn:factory:test:Command:1",
+          payload: { expectedDigest: asked.scopeDigest, ...payload },
+        },
+        path: { projectId: p1, id: asked.approvalId },
+      })),
+    );
+  const no = { code: "access_denied" };
+  const programYes: Attempt = ["SubmitApprovalDecision", "program-yes", { decision: "approve" }];
+  assert.deepEqual(
+    await answer(
+      caller,
+      ["SubmitApprovalDecision", "chat-yes", { decision: "approve" }],
+      ["SubmitApprovalDecision", "chat-no", { decision: "deny" }],
+      ["IssueApprovalChallenge", "chat-ask", {}],
+      ["SendBackApproval", "chat-back", { note: "Again" }],
+    ),
+    [no, no, no, no],
+  );
+  assert.equal(await state(asked), "pending");
+  // The same yes counts from a program, so only the kind of login made the difference.
+  await answer(helper, programYes);
+  assert.equal(await state(asked), "approved");
+  assert.deepEqual(await answer(caller, programYes, ["WithdrawApproval", "chat-back-out", {}]), [no, no]);
+  assert.equal(await state(asked), "approved");
+  // Other tests share this database, and there a chat may start a ticket. So only this chat's receipts count.
+  const receipts = "select 1 from public.command_receipts where receipt->'actor'->>'actorId'=$1";
+  assert.notDeepEqual((await admin.query(receipts, [helper.actor.actorId])).rows, []);
+  assert.deepEqual((await admin.query(receipts, [caller.actor.actorId])).rows, []);
+});
+
 // Why: a reviewer is an agent, too. Its yes must approve nothing, and without its yes the mode must work as it did.
 test("what a reviewer said changes nothing about who may approve", async (t) => {
   const { admin, as, ask, ctx, decide, state, signals } = await open(t, { approvalCode: false, passthrough: p1 });
@@ -1132,6 +1229,8 @@ test("a project that loses readiness needs the owner's code even for a pending q
   assert.equal(await state(asked), "pending");
   await decide(asked, { stepUp: { challengeId, proof: recoveryCode() } });
   assert.equal(await state(asked), "approved");
+  publish([], undefined, []);
+  await assert.rejects(as("owner").getApproval(asked.approvalId), refused("access_denied"));
 });
 
 // A decision can wait on storage long after its caller and proof were checked.
@@ -1158,7 +1257,9 @@ test("a waiting approval cannot use a yes or a program after readiness is lost",
 
 // The owner still sees this project's history, but only another project has a file.
 test("an unconfigured project cannot inherit plain confirmation from the configured one", async (t) => {
-  const { ask, as } = await open(t, { approvalCode: false, env: { FACTORY_PROJECTS: p2 } });
+  const { env, publish } = boot(t);
+  publish([p2], undefined, [p1, p2]);
+  const { ask, as } = await open(t, { approvalCode: false, env: { ...env, FACTORY_PROJECTS: p2 } });
   const { approvalId, scopeDigest } = await ask("no-file");
   const owner = as("owner");
   const commandId = randomUUID();

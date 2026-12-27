@@ -2,16 +2,19 @@ import { isAbsolute, join } from "node:path";
 import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
 import type { Digest, ProjectId } from "@acharapakha/factory-contracts";
 import type { HostQuestions } from "@acharapakha/factory-features/session/api";
+import { isOwner, type openRepositories } from "@acharapakha/factory-platform-db";
 import { admissionBindings } from "./admission.ts";
 import { approvalBindings } from "./approvals.ts";
 import type { VisibleProjects } from "./capabilities.ts";
+import { chatReach } from "./chat-login.ts";
 import { commandBindings } from "./commands.ts";
 import { databaseLogin, openDatabase, StartError } from "./database.ts";
+import { instanceProjects } from "./instance-projects.ts";
 import { intakeBindings } from "./intake.ts";
 import { logins } from "./logins.ts";
 import { programReach } from "./program-reach.ts";
 import { type OpenTracker, projectSource } from "./project-source.ts";
-import { parseRunnerProjects, projectReadiness } from "./readiness.ts";
+import type { ProjectReadiness } from "./readiness.ts";
 import { resultBindings } from "./result.ts";
 import { openChecks } from "./scan.ts";
 import { spendBindings } from "./spend.ts";
@@ -23,6 +26,22 @@ import { workBindings } from "./work.ts";
 
 const servingBuild = "api";
 
+type Database = Pick<ReturnType<typeof openRepositories>, "resolveScope" | "listProjects">;
+
+// An update drains the listed projects. A grant elsewhere must never let a start bypass it.
+export function servedProjects(database: Database, served: () => readonly ProjectId[]): Database {
+  return {
+    async resolveScope(caller, ref, sponsor) {
+      if (!served().some((id) => id === ref)) return { ok: false, error: "not_found" };
+      return database.resolveScope(caller, ref, sponsor);
+    },
+    async listProjects(caller) {
+      const projects = served();
+      return (await database.listProjects(caller)).filter((id) => projects.includes(id));
+    },
+  };
+}
+
 /**
  * The operations on items. Without `PGHOST` there are none. With it the database must work, and the installation must
  * have an owner, or the process stops.
@@ -31,36 +50,29 @@ export async function openItems(
   env: NodeJS.ProcessEnv,
   tracker: OpenTracker,
   { approvalCode, passthrough }: { readonly approvalCode: boolean; readonly passthrough: ProjectId | undefined },
+  readiness: ProjectReadiness,
 ) {
-  const ready = projectReadiness(env, passthrough);
   if (env.PGHOST === undefined) return undefined;
+  const { served, ready } = readiness;
   const login = await databaseLogin(env);
   const owner = await logins.owner().catch(() => {
     throw new StartError("The logins in FACTORY_LOGIN_ROOT can't be read");
   });
-  // A standalone program login may name its one project through the switch alone.
-  const projects = new Set<string>(
-    env.FACTORY_PROJECTS === undefined && passthrough ? [passthrough] : parseRunnerProjects(env.FACTORY_PROJECTS),
-  );
+  if (!served) throw new StartError("FACTORY_PROJECTS must name at least one project");
   const data = env.FACTORY_DATA_ROOT;
   if (data !== undefined && !isAbsolute(data)) throw new StartError("FACTORY_DATA_ROOT must be an absolute folder.");
+  const requests = env.FACTORY_PROJECT_REQUESTS;
+  if (requests !== undefined && !isAbsolute(requests))
+    throw new StartError("FACTORY_PROJECT_REQUESTS must be an absolute folder.");
   const checks = await openChecks(env, login.password);
   const passed = new Map<ProjectId, ReadonlySet<Digest>>();
   const checked: NonNullable<HostQuestions["checked"]> = async ({ projectId, passed: pins }) => {
     passed.set(projectId, new Set(pins));
     return true;
   };
-  const { db: database, close } = await openDatabase(login, 8);
-  // An update drains the listed projects. A grant elsewhere must never let a start bypass it.
-  const db: Pick<typeof database, "resolveScope" | "listProjects"> = {
-    async resolveScope(caller, ref, sponsor) {
-      if (!projects.has(ref)) return { ok: false, error: "not_found" };
-      return database.resolveScope(caller, ref, sponsor);
-    },
-    async listProjects(caller) {
-      return (await database.listProjects(caller)).filter((id) => projects.has(id));
-    },
-  };
+  const { db: opened, close } = await openDatabase(login, 8);
+  const database = chatReach(opened, owner);
+  const db = servedProjects(database, served);
   const source = await projectSource(tracker, db, env).catch(async (error: unknown) => {
     await close();
     throw error;
@@ -78,6 +90,18 @@ export async function openItems(
     ...stepBindings(db, servingBuild),
     ...commandBindings(approving),
     ...ticketBindings(db, source),
+    ...(owner
+      ? instanceProjects({
+          owner,
+          readiness,
+          folder: requests,
+          async ownsInstance(who) {
+            const instance = await opened.resolveScope(who, "_instance");
+            return instance.ok && isOwner(instance.value);
+          },
+          listProjects: (caller) => db.listProjects(caller),
+        })
+      : []),
     // Before the first login there is nobody who could approve.
     ...(owner
       ? approvalBindings({

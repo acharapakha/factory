@@ -14,6 +14,7 @@ import { type HttpOperation, operations } from "@acharapakha/factory-contracts/o
 import { type GatewayOptions, scanJson } from "@acharapakha/factory-features/gateway/api";
 import type { ClientAuth } from "@acharapakha/factory-ports/client-auth";
 import { capabilityBindings, type VisibleProjects } from "./capabilities.ts";
+import { mayCall } from "./chat-login.ts";
 import { readInput, readStepUp, type StepUp } from "./http-input.ts";
 import { isLocalCall } from "./local-call.ts";
 
@@ -279,7 +280,7 @@ export async function startHttp(
     const segments = decodePath(path);
     if (!segments) return problem(request, response, "invalid_request");
     const route = match(request.method ?? "", segments);
-    if (!route) return problem(request, response, "access_denied");
+    if (!route || !mayCall(principal, route.operationId)) return problem(request, response, "access_denied");
     const params = Object.fromEntries(route.parameters.map(({ name, index }) => [name, segments[index] ?? ""]));
     if (!Object.values(params).every(validateId)) return problem(request, response, "invalid_request");
 
@@ -311,7 +312,7 @@ export async function startHttp(
     const result: unknown =
       researchRead || route.operationId === "SubmitDirection"
         ? await route.handler(principal, input.value, params, undefined, check, cleanResult)
-        : checks && route.input?.kind === "command"
+        : checks && (route.input?.kind === "command" || route.input?.kind === "json")
           ? await route.handler(principal, input.value, params, security.stepUp, check)
           : security.stepUp
             ? await route.handler(principal, input.value, params, security.stepUp)

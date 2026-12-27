@@ -48,7 +48,8 @@ import {
 import { clean, now, openProject, startRun } from "@acharapakha/factory-platform-db/live-run";
 import { aFence, aLogicalTurn, aRelease, testRunRules } from "@acharapakha/factory-testkit";
 import { operatorClient } from "@acharapakha/factory-testkit/postgres";
-import { principal } from "./fixtures/client-sessions.ts";
+import { chatOf, principal } from "./fixtures/client-sessions.ts";
+import { callHandlers } from "./fixtures/handlers.ts";
 import { ownSpendOnly, workPages } from "./fixtures/read-pages.ts";
 import { boot, waiting } from "./fixtures/readiness.ts";
 
@@ -77,9 +78,11 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
     import { operatorClient } from "@acharapakha/factory-testkit/postgres";
     import { openRepositories } from "@acharapakha/factory-platform-db";
     import { admissionBindings } from "./src/bindings/admission.ts";
+    import { chatReach } from "./src/bindings/chat-login.ts";
     import { commandBindings } from "./src/bindings/commands.ts";
     import { startHttp } from "./src/bindings/http.ts";
     import { intakeBindings } from "./src/bindings/intake.ts";
+    import { servedProjects } from "./src/bindings/items.ts";
     import { projectReadiness } from "./src/bindings/readiness.ts";
     import { resultBindings } from "./src/bindings/result.ts";
     import { spendBindings } from "./src/bindings/spend.ts";
@@ -87,12 +90,15 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
     import { talkBindings } from "./src/bindings/talk.ts";
     import { ticketBindings } from "./src/bindings/tickets.ts";
     import { workBindings } from "./src/bindings/work.ts";
+    import { principal } from "./tests/fixtures/client-sessions.ts";
     import { clientAuth, itemSource } from "./tests/fixtures/items-service.ts";
     const { FACTORY_APP_PASSWORD, POSTGRES_PORT, PROJECT, WORK_TYPE } = process.env;
-    const db = openRepositories({
+    const database = chatReach(openRepositories({
       host: "127.0.0.1", port: Number(POSTGRES_PORT), database: "factory", max: 4,
       password: { revealText: () => FACTORY_APP_PASSWORD }, ready: { open: true },
-    });
+    }), principal("owner-" + PROJECT).actor);
+    const { served, ready } = projectReadiness(process.env);
+    const db = servedProjects(database, served);
     const source = await itemSource(PROJECT, WORK_TYPE);
     let resultFault;
     process.on("message", (request) => {
@@ -131,7 +137,7 @@ async function setup(t: TestContext, { defaultWorkType = "ticket_without_validat
     }, [
       ...admissionBindings(db, "test"),
       ...intakeBindings({
-        db, servingBuild: "test", ready: projectReadiness(process.env), researchAvailable: true,
+        db, servingBuild: "test", ready, researchAvailable: true,
         // Simulate removing this setup before EX-10 returns to the preview binding.
         source: async () => source.asked.has("EX-10") ? undefined : source,
       }),
@@ -363,6 +369,9 @@ test("a private repository denial reaches the owner through steps and text statu
   assert.deepEqual((await owner.listHumanSteps({ itemId: other })).items, []);
   await assert.rejects(member.getHumanStepDetails(stepId), problem("access_denied"));
   await assert.rejects(member.getHumanStep(stepId), problem("access_denied"));
+  // A chat of the owner reads the owner's step, and the terminal offers it no report.
+  assert.match(await cli("chat", "steps", "show", stepId), /gh auth login/);
+  assert.doesNotMatch(await cli("chat", "steps", "show", stepId), /steps report/);
   await assert.rejects(member.listHumanSteps(), problem("access_denied"));
   assert.match(await cli("member", "status", itemId), /The ticket is accepted\./);
   assert.ok((await cli("owner", "steps", "list")).includes(`--project ${projectId} steps show ${stepId}`));
@@ -383,14 +392,9 @@ test("a private repository denial reaches the owner through steps and text statu
 test("only the current private readiness file permits a new start", async (t) => {
   const { env, publish } = boot(t);
   const { start, trackerReads, projectId, owner } = await setup(t, { env });
-  const refused = async (id: string) => {
-    assert.deepEqual((await start(id)).decline, {
-      code: "unroutable",
-      recovery: { variant: "ref", recoveryRef: "project_not_ready" },
-    });
-  };
+  const refused = (id: string) => assert.rejects(start(id), problem("access_denied"));
   await refused("missing");
-  assert.deepEqual((await owner.getTicket("EX-1")).answer, { variant: "refusal", reason: "project_not_ready" });
+  await assert.rejects(owner.getTicket("EX-1"), problem("access_denied"));
   publish([projectId], crypto.randomUUID());
   await refused("stale");
   publish([crypto.randomUUID()]);
@@ -401,6 +405,12 @@ test("only the current private readiness file permits a new start", async (t) =>
   publish([]);
   writeFileSync(env.FACTORY_READINESS_FILE, "{");
   await refused("invalid");
+  publish([], undefined, [projectId]);
+  assert.deepEqual((await owner.getTicket("EX-1")).answer, { variant: "refusal", reason: "project_not_ready" });
+  assert.deepEqual((await start("early")).decline, {
+    code: "unroutable",
+    recovery: { variant: "ref", recoveryRef: "project_not_ready" },
+  });
   assert.equal(await trackerReads(), 0);
   publish([projectId]);
   const receipt = await start("served");
@@ -539,6 +549,96 @@ test("a start records the verified channel with the original actor", async (t) =
     ),
     [{ actor: principal(`owner-${projectId}`).actor, channel: "ios", together: true }],
   );
+});
+
+// Why: the owner's grant is the authority, and the record must still say that a chat acted, on no verified channel.
+test("a chat of the owner starts a ticket in its own name and reads what the owner reads", async (t) => {
+  const { client, start, owner, asOwner, projectId } = await setup(t);
+  const chat = client("chat");
+  const receipt = await start("by-chat", "EX-1", "chat");
+  assert.equal(receipt.disposition, "applied");
+  assert.deepEqual(await start("by-chat", "EX-1", "chat"), receipt);
+  assert.deepEqual(
+    await asOwner(
+      `select r.receipt->'actor' as actor, c.channel from public.command_receipts r
+       left join public.command_channels c using (project_id,command_key) where r.command_id='by-chat'`,
+    ),
+    [{ actor: chatOf(principal(`owner-${projectId}`)).actor, channel: null }],
+  );
+  const id = receipt.resultingRef?.id;
+  const commandId = "by-chat";
+  assert.ok(validateItemId(id) && validateCommandId(commandId));
+  assert.deepEqual(await chat.getCommand(commandId), receipt);
+  // It is no command of the owner, and the owner's commands are none of its own.
+  await assert.rejects(owner.getCommand(commandId), problem("access_denied"));
+  for (const read of [
+    (who: typeof chat) => who.getWorkStatus(id),
+    (who: typeof chat) => who.listWork(),
+    (who: typeof chat) => who.getSpend(id, "own"),
+    (who: typeof chat) => who.getAdmission(),
+    (who: typeof chat) => who.getProjectSpend(),
+    (who: typeof chat) => who.getResult(id),
+    (who: typeof chat) => who.listHumanSteps(),
+  ]) {
+    const { asOf: _, ...seen } = { asOf: undefined, ...(await read(chat)) };
+    const { asOf: __, ...own } = { asOf: undefined, ...(await read(owner)) };
+    assert.deepEqual(seen, own, String(read));
+    // Acting for a member opens nothing: only the owner's own grant counts.
+    await assert.rejects(read(client("chat-of-member")), problem("access_denied"), String(read));
+  }
+  assert.equal((await chat.getTicket("EX-2")).answer.variant, "ticket");
+  await assert.rejects(start("by-other-chat", "EX-2", "chat-of-member"), problem("access_denied"));
+});
+
+// Why: the list of operations is one lock. With it open by mistake, each command must still ask for the owner in person.
+test("without the list, a chat's command on work, talk, steps or starts still finds no owner", async (t) => {
+  const project = await setup(t);
+  const { projectId } = project;
+  const caller = principal(`owner-${projectId}`);
+  const { itemId, runId } = await startRun(project, "writing", { writing: "b".repeat(40) });
+  const command = (payload: object) => ({
+    commandId: "behind",
+    schemaId: "urn:factory:test:Command:1",
+    expectedRevision: "0",
+    payload,
+  });
+  const target = { variant: "run", runId };
+  const steer = { variant: "direct", text: "Do it", target, reviewedThrough: 0 };
+  const inputs: Record<string, object> = {
+    CancelWork: command({ target: { variant: "item" } }),
+    DrainAdmission: { ...command({ draining: true }), expectedRevision: undefined },
+    HumanReport: command({ commandId: "behind", outcome: "done" }),
+    ResumeWork: command({ target }),
+    StopWork: command({ runId }),
+    SubmitDirection: command({ choice: "decline", resultDigest: digest("brief") }),
+    SubmitSteer: command(steer),
+  };
+  const call = (who: typeof caller, names: string[]) =>
+    callHandlers(
+      `import { admissionBindings } from "./src/bindings/admission.ts";
+       import { resultBindings } from "./src/bindings/result.ts";
+       import { stepBindings } from "./src/bindings/steps.ts";
+       import { talkBindings } from "./src/bindings/talk.ts";
+       import { workBindings } from "./src/bindings/work.ts";`,
+      `[admissionBindings(db, "test"), resultBindings(db, undefined), workBindings(db, "test"),
+        talkBindings(db, "test"), stepBindings(db, "test")].flat()`,
+      caller.actor,
+      names.map((operation) => ({
+        caller: who,
+        operation,
+        input: inputs[operation] ?? {},
+        path: { projectId, id: itemId },
+      })),
+    );
+  const names = Object.keys(inputs);
+  // Each handler returned nothing: it found no owner.
+  assert.deepEqual(
+    await call(chatOf(caller), names),
+    names.map(() => ({})),
+  );
+  assert.deepEqual(await project.asOwner("select command_id from public.command_receipts"), []);
+  // The same input is good, so it was the caller that was refused.
+  assert.equal((await call(caller, ["SubmitSteer"]))[0]?.value?.disposition, "applied");
 });
 
 // Why: this is all the owner sees of a start. Two items for one ticket, or another tenant's item, must not come of it.
@@ -2043,11 +2143,8 @@ async function postedQuestion(t: TestContext, text: string, options: string[]) {
 test("the owner sees the writer's choices while idle and the selected option in order with remarks", async (t) => {
   const text = "Warn?\nYou\x1b[2J";
   const options = ["No", "Yes\u202e"];
-  const { owner, member, unverified, stranger, baseUrl, scope, read, asOwner, waitUntil } = await postedQuestion(
-    t,
-    text,
-    options,
-  );
+  const { client, owner, member, unverified, stranger, baseUrl, scope, read, asOwner, waitUntil } =
+    await postedQuestion(t, text, options);
   const { itemId, runId } = scope;
   for (const client of [member, unverified, stranger])
     await assert.rejects(client.getWriterConversation(itemId), problem("access_denied"));
@@ -2064,6 +2161,7 @@ test("the owner sees the writer's choices while idle and the selected option in 
     state: "open",
   };
   assert.deepEqual(await read(), { ...scope, revision: "1", reviewedThrough: 1, entries: [question] });
+  assert.deepEqual(await client("chat").getWriterConversation(itemId), await read());
   const state = await mkdtemp(join(tmpdir(), "factory-conversation-"));
   t.after(() => rm(state, { recursive: true, force: true }));
   const cli = (...args: string[]) => talkCli(baseUrl, state, ...args);

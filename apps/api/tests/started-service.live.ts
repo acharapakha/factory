@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -68,9 +68,10 @@ async function setup(t: TestContext, settings: (projectId: string) => Readonly<R
   const address = /^Listening on (http:\S+)$/.exec(String(line))?.[1];
   assert.ok(address, String(line));
 
-  const factoryStreams = async (...args: string[]) => {
+  const factoryStreams = (...args: string[]) => terminalOf(token, ...args);
+  const terminalOf = async (login: string, ...args: string[]) => {
     const child = spawn(process.execPath, [file("../../cli/src/main.ts"), ...args], {
-      env: { PATH: process.env.PATH, FACTORY_API_URL: address, FACTORY_TOKEN: token, FACTORY_STATE_DIR: state },
+      env: { PATH: process.env.PATH, FACTORY_API_URL: address, FACTORY_TOKEN: login, FACTORY_STATE_DIR: state },
       stdio: ["ignore", "pipe", "pipe"],
     });
     let output = "";
@@ -105,8 +106,31 @@ async function setup(t: TestContext, settings: (projectId: string) => Readonly<R
     });
     return createClient({ baseUrl: address, token: made.stdout.trim(), projectId: project.projectId });
   };
+  /** The owner's command for logins, in their own terminal. */
+  const ownerLogin = async (...args: string[]) =>
+    (
+      await run(process.execPath, [file("../src/main.ts"), "login", ...args], { env: { ...env, FACTORY_TOKEN: token } })
+    ).stdout.trim();
   const ownerFor = (projectId: string) => createClient({ baseUrl: address, token, projectId });
-  return { ...project, grant, factory, factoryStreams, owner: ownerFor(project.projectId), ownerFor, asProgram, stop };
+  return {
+    ...project,
+    grant,
+    /** Makes this person an owner of the installation, as the first project setup does. The ID is that of `_instance`. */
+    grantInstance: () =>
+      project.asOwner("insert into public.project_grants values (decode($1,'hex'),$2,1,1,1)", [
+        key,
+        "00000000-0000-4000-8000-000000000000",
+      ]),
+    address,
+    factory,
+    factoryStreams,
+    owner: ownerFor(project.projectId),
+    ownerFor,
+    asProgram,
+    ownerLogin,
+    terminalOf,
+    stop,
+  };
 }
 
 /** Stores an item, as a start with a setup would. */
@@ -197,14 +221,92 @@ async function terminalDrain(t: TestContext) {
   assert.deepEqual(await stop(), [0, null]);
 }
 
+// Why: the owner gives this login to every chat. The started service must open the owner's project to it, for one command.
+async function chatLogin(t: TestContext) {
+  const { factory, grant, openAsClient, asOwner, ownerLogin, terminalOf, projectId, stop } = await setup(t, (own) => ({
+    FACTORY_APPROVAL_CODE: "false",
+    FACTORY_PASSTHROUGH: own,
+  }));
+  await grant(1);
+  const itemId = "item-of-owner";
+  await seedItem(await openAsClient(), itemId);
+  const token = await ownerLogin("create", "chats", "--chats");
+  const chat = (...args: string[]) => terminalOf(token, ...args);
+  const started = await chat("start", "EX-1", "--command-id", "by-chat");
+  assert.match(started.output, /declined: .*\(project_not_set_up\) Command by-chat\./);
+  const [stored] = await asOwner("select receipt->'actor' as actor from public.command_receipts where command_id=$1", [
+    "by-chat",
+  ]);
+  assert.deepEqual(
+    Object.entries((stored?.actor ?? {}) as object)
+      .filter(([key]) => ["kind", "onBehalfOf", "via"].includes(key))
+      .sort(),
+    [
+      ["kind", "client"],
+      ["onBehalfOf", "owner"],
+      ["via", "chats"],
+    ],
+  );
+  assert.match((await chat("status", itemId)).output, /^Item: item-of-owner$/m);
+  for (const read of ["list", "spend", "admission"])
+    assert.equal((await chat(read)).output, (await factory(read)).output, read);
+  for (const args of [
+    ["cancel", itemId],
+    ["admission", "drain"],
+    ["steer", itemId, "Do it"],
+  ])
+    assert.match((await chat("--project", projectId, ...args)).output, /refused: /, args.join(" "));
+  await ownerLogin("revoke", "chats");
+  assert.match((await chat("status", itemId)).output, /unauthenticated/);
+  assert.deepEqual(await stop(), [0, null]);
+}
+
+// Why: the parts are proven alone. Here the real logins and grants decide who may bring in a repository.
+async function projectRequests(t: TestContext) {
+  const { env, publish } = boot(t);
+  const folder = realpathSync(mkdtempSync(join(tmpdir(), "factory-requests-")));
+  t.after(() => rmSync(folder, { recursive: true }));
+  const service = await setup(t, () => ({ ...env, FACTORY_PROJECT_REQUESTS: folder }));
+  const { grant, grantInstance, owner, ownerLogin, asProgram, projectId, address, stop } = service;
+  publish([projectId], undefined, undefined, { names: { [projectId]: "first" }, additions: { open: true } });
+  await grant(1);
+  const chatToken = await ownerLogin("create", "chats", "--chats");
+  const chat = createClient({ baseUrl: address, token: chatToken, projectId });
+  const program = await asProgram();
+  const ask = (who: typeof owner, repository = "octo/docs") =>
+    who.requestProject({ requestId: crypto.randomUUID(), repository, linearTeam: "Docs" });
+  const refused = (code: string) => (error: unknown) => error instanceof ApiError && error.problem.code === code;
+
+  // Owning a project is not owning the installation, and a chat has no more than its owner.
+  for (const who of [owner, chat, program]) {
+    await assert.rejects(ask(who), refused("access_denied"));
+    await assert.rejects(who.listInstanceProjects(), refused("access_denied"));
+  }
+  await grantInstance();
+  await assert.rejects(ask(program), refused("access_denied"));
+  assert.equal((await ask(owner)).state, "checking");
+  assert.equal((await ask(chat, "octo/site")).name, "site");
+  await assert.rejects(ask(chat, `octo/ghp_${"x9Kd2Lm4Qz".repeat(4).slice(0, 36)}`), refused("quarantined"));
+  assert.equal(readdirSync(folder).length, 2);
+  const names = async (who: typeof owner) => (await who.listInstanceProjects()).projects.map(({ name }) => name);
+  assert.deepEqual(await names(owner), ["first", "docs", "site"]);
+  assert.deepEqual(await names(chat), ["first", "site"]);
+  assert.ok((await chat.getCapabilities()).operations.includes("RequestProject"));
+  await ownerLogin("revoke", "chats");
+  await assert.rejects(ask(chat), refused("unauthenticated"));
+  assert.deepEqual(await stop(), [0, null]);
+}
+
 // Each service gets its own project, home, login and port.
 describe("started service", { concurrency: 2 }, () => {
   test("the owner starts, sees and cancels work through the terminal program", ownerCommands);
   test("commands with protected values or secret patterns leave no receipt without MCP", protectedValues);
   test("secret patterns in stored command identifiers are quarantined", protectedIdentifiers);
   test("a program's login opens approvals and no work, and nothing with the mode off", programLogin);
+  test("a chat's login starts and reads for the owner and gives no other command", chatLogin);
+  test("the owner and their chat ask for a project once the owner owns the installation", projectRequests);
   test("the API serves only FACTORY_PROJECTS and drains each project separately", separateDrains);
-  test("a missing readiness file explains the refused start in the terminal", missingReadiness);
+  test("the API follows only the current boot’s published projects for reads and commands", publishedProjects);
   test("the terminal drains, reads and reopens without changing the manual policy", terminalDrain);
 });
 
@@ -247,14 +349,56 @@ async function ownerCommands(t: TestContext) {
   assert.deepEqual(await stop(), [0, null]);
 }
 
-// A running API can still be waiting for this project's worker and runner.
-async function missingReadiness(t: TestContext) {
-  const { env } = boot(t);
-  const { factory, grant, stop } = await setup(t, () => env);
+// A running API can still be waiting for a project's worker and runner, or have lost the list altogether.
+async function publishedProjects(t: TestContext) {
+  const { env, publish } = boot(t);
+  const { factory, projectId, owner, ownerFor, grant, stop } = await setup(t, () => env);
   await grant(1);
+  const denied = (error: unknown) => error instanceof ApiError && error.problem.code === "access_denied";
+  const choices = async () => (await owner.getCapabilities()).authorizedChoices;
+  const closed = async () => {
+    assert.deepEqual(await choices(), []);
+    await assert.rejects(owner.getAdmission(), denied);
+  };
+  await closed();
+  publish([], undefined, [projectId]);
   const result = await factory("start", "EX-1", "--command-id", "early");
   assert.equal(result.code, 1);
   assert.match(result.output, /worker and runner.*\(project_not_ready\)/);
+
+  const other = await openProject(t);
+  const added = ownerFor(other.projectId);
+  const both = [projectId, other.projectId].sort();
+  publish(both);
+  assert.deepEqual(await choices(), [projectId]);
+  await grant(1, other);
+  assert.deepEqual(await choices(), both);
+  assert.deepEqual((await added.getTicket("EX-1")).answer, { variant: "refusal", reason: "project_not_set_up" });
+  const commandId = "close";
+  assert.ok(validateCommandId(commandId));
+  const drain = {
+    commandId,
+    schemaId: "urn:factory:intake:DrainAdmission:1",
+    payload: { draining: true },
+  } as const;
+  assert.equal((await added.drainAdmission(drain)).disposition, "applied");
+  publish([projectId]);
+  await assert.rejects(added.getAdmission(), denied);
+  await assert.rejects(added.drainAdmission(drain), denied);
+  assert.deepEqual(await choices(), [projectId]);
+  assert.equal((await owner.getAdmission()).draining, false);
+
+  publish([projectId], crypto.randomUUID());
+  await closed();
+  publish([projectId]);
+  chmodSync(env.FACTORY_READINESS_FILE, 0o644);
+  await closed();
+  publish([projectId]);
+  writeFileSync(env.FACTORY_READINESS_FILE, "{");
+  await closed();
+  publish([other.projectId]);
+  assert.equal((await added.getAdmission()).draining, true);
+  await assert.rejects(owner.getAdmission(), denied);
   assert.deepEqual(await stop(), [0, null]);
 }
 
