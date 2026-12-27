@@ -16,15 +16,19 @@ const fieldsAt = (value: unknown, name: string): unknown => (isFields(value) ? v
 
 /** One unreadable window hides them all: it could be the one that stops the account. */
 function windowsOf(answer: unknown, now: number): QuotaWindow[] | undefined {
-  const groups = list(fieldsAt(fieldsAt(fieldsAt(answer, "command"), "data"), "groups"));
+  const command = fieldsAt(answer, "command");
+  if (fieldsAt(answer, "status") !== "SUCCESS" || fieldsAt(command, "name") !== "usage") return;
+  const groups = list(fieldsAt(fieldsAt(command, "data"), "groups"));
   const [group, second] = groups?.filter(({ name }) => name === GROUP) ?? [];
   const buckets = list(group?.buckets);
   if (buckets === undefined || second !== undefined) return;
   const windows: QuotaWindow[] = [];
+  const told = new Set<string>();
   for (const { window, disabled, remaining_fraction: left, reset_time: reset } of buckets) {
-    if (disabled === true) continue;
     const kind = KINDS[String(window)];
-    if (kind === undefined || windows.some((known) => known.kind === kind)) return;
+    if (kind === undefined || told.has(kind)) return;
+    told.add(kind);
+    if (disabled === true) continue;
     if (typeof left !== "number" || !(left >= 0 && left <= 1)) return;
     const resetsAt = typeof reset === "string" ? Date.parse(reset) : undefined;
     // A reset in the past can't be used to schedule another attempt.
@@ -32,12 +36,13 @@ function windowsOf(answer: unknown, now: number): QuotaWindow[] | undefined {
     windows.push({
       kind,
       unit: "percent",
-      remaining: Math.floor(left * 100),
+      // Not rounded down: with nothing left the account would wait for its reset.
+      remaining: Number((left * 100).toPrecision(12)),
       limitReached: left === 0,
       ...(resetsAt !== undefined && { resetsAt: new Date(resetsAt).toISOString() }),
     });
   }
-  return windows.length > 0 ? windows : undefined;
+  return windows.length > 0 && told.size === Object.keys(KINDS).length ? windows : undefined;
 }
 
 /** Asks the program once. `home` is where it finds its login. The account's name comes from the host, not from it. */

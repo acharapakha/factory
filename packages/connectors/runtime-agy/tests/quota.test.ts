@@ -40,9 +40,16 @@ async function read(usage: unknown) {
 // Why: the group of the other models was used up while this one had half its week left. Mixed, they'd stop all work.
 test("only the group of the started models counts", async () => {
   assert.deepEqual(await read(gemini(weekly, short)), [
-    { kind: "7d", unit: "percent", remaining: 48, limitReached: false, resetsAt: at },
-    { kind: "5h", unit: "percent", remaining: 27, limitReached: false, resetsAt: at },
+    { kind: "7d", unit: "percent", remaining: 48.39, limitReached: false, resetsAt: at },
+    { kind: "5h", unit: "percent", remaining: 27.7, limitReached: false, resetsAt: at },
   ]);
+});
+
+// Why: the host takes nothing left for a stop until the reset, a week in the worst case.
+test("a little left isn't nothing", async () => {
+  const windows = await read(gemini({ ...weekly, remaining_fraction: 0.005 }, short));
+  assert.ok(Array.isArray(windows));
+  assert.equal(windows[0]?.remaining, 0.5);
 });
 
 test("a used-up window is a limit, and one that is off is none", async () => {
@@ -59,6 +66,9 @@ test("an answer in another form gives no windows", async () => {
     answer(others),
     answer({ name: "Gemini Models", buckets: [weekly] }, { name: "Gemini Models", buckets: [short] }),
     gemini(),
+    gemini(weekly),
+    { ...gemini(weekly, short), status: "ERROR" },
+    { ...gemini(weekly, short), command: { ...gemini(weekly, short).command, name: "models" } },
     gemini(weekly, { ...short, window: "daily" }),
     gemini(weekly, weekly),
     gemini(weekly, { ...short, remaining_fraction: 27 }),
@@ -77,7 +87,7 @@ test("a user with a tool server of their own is not asked", async () => {
   const asked = () => fake.launches().filter(({ args }) => args[0] === "usage").length;
   const before = asked();
   await assert.rejects(
-    read(gemini(weekly)),
+    read(gemini(weekly, short)),
     (error: unknown) => error instanceof HostProblem && error.reason === "user_tool_servers_present",
   );
   assert.equal(asked(), before);
