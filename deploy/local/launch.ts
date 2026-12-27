@@ -53,7 +53,8 @@ export function launch(
 ) {
   const bootId = randomUUID();
   const file = join(home, "readiness.json");
-  const publish = (ready: string[]) => write(file, JSON.stringify({ bootId, ready }));
+  let served: string[] = [];
+  const publish = (ready: string[]) => write(file, JSON.stringify({ bootId, served, ready }));
   const clear = () => publish([]);
   clear();
   const several = projects.length > 1;
@@ -96,6 +97,9 @@ export function launch(
     }
     for (const project of selected) project.checkFile();
     const recoveryOnly = satOut.includes("recovery check");
+    // A project stays readable even if its worker or runner subsequently stops.
+    served = selected.map((p) => p.projectId);
+    publish([]);
     const api = jobs.api(selected, recoveryOnly);
     const start = afterUpdate && selected.length ? [rehearse(jobs.close(selected))] : [];
     start.push(rehearse({ ...api, env: { ...api.env, FACTORY_BOOT_ID: bootId, FACTORY_READINESS_FILE: file } }));
