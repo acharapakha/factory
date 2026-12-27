@@ -134,6 +134,10 @@ node apps/api/src/main.ts stepup enroll
 
 The setup can't know which recovery codes an approval has used, so a used one still allows a new setup. It doesn't repair a damaged file: the owner deletes that file and sets the code up anew.
 
+### Project change confirmation
+
+The local operator shows the project UUID, change, revision and command ID before asking for six hidden digits in an interactive terminal. Project changes always require an enrolled authenticator, including when a merge takes a plain yes. They share the installation owner's spent codes and lockout with approvals. A confirmation expires after five minutes.
+
 ### Project setup
 
 The owner sets up a project from a file:

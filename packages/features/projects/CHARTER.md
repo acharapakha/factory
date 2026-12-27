@@ -12,7 +12,7 @@ external:
     verdict: direct
     reason: Strict YAML parsing with source locations
 api:
-  imports: [contracts, kernel, domain-settings, platform-db]
+  imports: [contracts, kernel, domain-policy, domain-settings, platform-db, ports/step-up]
 ---
 
 # Projects
@@ -21,7 +21,7 @@ Check project files and set up projects from them.
 
 ## Boundary
 
-The caller supplies host and pack defaults and verifies owner proof before applying changes. No files are opened here: the app passes the steps that reach Temporal, folders, the repository host and the installed programs. The app chooses the implementation of the work-source port.
+The caller supplies host and pack defaults. The feature binds the owner's proof to the proposed change. No files are opened here: the app passes the steps that reach Temporal, folders, the repository host and the installed programs. The app chooses the implementation of the work-source port.
 
 ## Interface
 
@@ -48,6 +48,8 @@ Setup stores explicit bindings in the project layer and configured profiles in t
 - `repositoryPath(dataRoot, projectId, repoId)` names the bare copy of a repository.
 - Owner settings that change after setup don't reach the project in the first version: its services read the copy made by the last setup that finished.
 - A changed file takes an active project back into provisioning, so it never looks active with settings it doesn't have. While a ticket is open it is refused before anything is written. Once a ticket was started, the whole `configuration` and the profile ID are fixed. The copy of a repository that a ticket may have used is never replaced. Archiving or deleting a project is not supported.
+
+`confirmProjectChange(change, host)` checks both owner scopes and asks for a six-digit authenticator code for one protected path addition or permanent archive. It builds the terminal preview and challenge from the same subject, including the project, command, login, setup and pinned revisions. A successful answer spends the code. The caller must pass the verified state to `checkedProjectChange` with freshly read inputs and database time under the project lock. Only the returned subject may be applied.
 
 ## State
 

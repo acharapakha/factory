@@ -1478,3 +1478,96 @@ test("a legacy review keeps its digest and ticket until the owner applies explic
     ["main", "main-review"],
   );
 });
+
+// A code spent on a project change must also be spent for approvals, even in another session.
+test("project confirmation and approvals share the owner's codes and lockout", async (t) => {
+  const { projectId, run } = project("confirmation");
+  await run();
+  const { rows } = await operator.query("select version from public.projects where id=$1", [projectId]);
+  // The next test with this fixture owner must not inherit the lockout.
+  t.after(() =>
+    within(
+      "00000000-0000-4000-8000-000000000000",
+      `delete from public.step_up_store where owner_id=(
+        select principal_id from public.project_grants where target_project_id='${projectId}' and grant_kind=1)`,
+    ),
+  );
+  const program = `
+    import assert from "node:assert/strict";
+    import { createHmac, randomBytes } from "node:crypto";
+    import { mkdirSync, writeFileSync } from "node:fs";
+    import { join } from "node:path";
+    import { localStepUp } from "@acharapakha/factory-connectors/stepup-local";
+    import { openRepositories, readProjectSetup, stepUpStore } from "@acharapakha/factory-platform-db";
+    import { ownerLogin } from "./src/bindings/project-operator.ts";
+    import { proveProjectChange } from "./src/bindings/project-proof.ts";
+
+    const { FACTORY_SECRETS_ROOT: root, FACTORY_APP_PASSWORD, POSTGRES_PORT } = process.env;
+    const projectId = process.argv[1];
+    const principal = await ownerLogin(process.env);
+    const db = openRepositories({
+      host: "127.0.0.1", port: Number(POSTGRES_PORT), database: "factory",
+      password: { revealText: () => FACTORY_APP_PASSWORD }, max: 1, ready: { open: true },
+    });
+    try {
+      const project = await db.resolveScope(principal, projectId);
+      const { digest: setupDigest, snapshot } = await readProjectSetup(project.value);
+      const { snapshotRef, layerRevisionRefs } = snapshot;
+      const change = {
+        projectId, principal, projectVersion: Number(process.argv[2]), setupDigest, snapshotRef, layerRevisionRefs,
+        expectedRevision: Number(layerRevisionRefs.at(-1).revision), commandId: "protect",
+        operation: "add_protected_path", path: "tools/**", prior: [], effective: snapshot.values["policy.protected_paths"],
+      };
+      let output = "";
+      const terminal = {
+        isTTY: true,
+        write(text) { output += text; },
+        async readHidden() {
+          assert.match(output, /tools.*protect/s);
+          return code;
+        },
+      };
+      const prove = () => proveProjectChange(change, db, process.env, terminal);
+      await assert.rejects(prove, /stepup enroll/);
+      assert.equal(output, "");
+      const seed = randomBytes(20);
+      mkdirSync(join(root, "stepup"), { mode: 0o700 });
+      const record = { version: 1, seedHex: seed.toString("hex"), recoveryHashes: ["a".repeat(64)] };
+      writeFileSync(join(root, "stepup/owner"), JSON.stringify(record), { mode: 0o600 });
+      const counter = Buffer.alloc(8);
+      counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30000)));
+      const mac = createHmac("sha1", seed).update(counter).digest();
+      const digits = (mac.readUInt32BE(mac.readUInt8(19) & 15) & 0x7fffffff) % 1000000;
+      const code = String(digits).padStart(6, "0");
+      const proof = await prove();
+      assert.equal(proof.proof.method, "totp");
+      assert.ok(!output.replace(projectId, "").includes(code) && !output.includes(record.seedHex));
+
+      const other = await db.resolveScope({ ...principal, sessionId: "other" }, "_instance");
+      const approval = localStepUp({ ...stepUpStore(other.value), seed, recoveryHashes: [] });
+      const challenge = await approval.challenge("approval", "digest");
+      for (let left = 4; left > 0; left--)
+        assert.deepEqual(await approval.verify(challenge.value, code, "digest"),
+          { ok: false, error: { kind: "invalid_code", attemptsLeft: left } });
+      await assert.rejects(prove, /locked/);
+      assert.equal((await approval.challenge("another", "digest")).error.kind, "locked");
+      output = "";
+      await assert.rejects(prove, /locked/);
+      assert.equal(output, "");
+    } finally {
+      await db.close();
+    }
+  `;
+  const result = spawnSync(
+    process.execPath,
+    ["--input-type=module", "--eval", program, projectId, String(rows[0]?.version)],
+    {
+      cwd: new URL("../", import.meta.url),
+      env: { ...environment(), FACTORY_SECRETS_ROOT: root },
+      encoding: "utf8",
+      timeout: 30_000,
+    },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, "");
+});
